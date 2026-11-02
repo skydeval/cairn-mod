@@ -23,6 +23,7 @@
 //! content: nothing here calls into [`crate::decode`].
 
 pub mod chain;
+pub mod e5;
 
 #[cfg(test)]
 mod tests;
@@ -207,6 +208,8 @@ pub enum LiveSource {
     PrismIndex {
         /// `live.at`.
         at: DateTime<Utc>,
+        /// The answer was `degraded`: it never clears `live_from_fallback`.
+        degraded: bool,
     },
     /// The author's PDS; `state_at` is cairn's time of the answer.
     Pds,
@@ -318,7 +321,7 @@ pub async fn apply_live(
         live_from_fallback: false,
     });
     let (state_at, source_col) = match source {
-        LiveSource::PrismIndex { at } => (at, "prism_index"),
+        LiveSource::PrismIndex { at, .. } => (at, "prism_index"),
         LiveSource::Pds => (now, "pds"),
     };
     if stored.state_at.is_some_and(|s| state_at < s) {
@@ -331,7 +334,8 @@ pub async fn apply_live(
             }
             LiveFact::Deleted => stored.deleted_at.is_some(),
         };
-        if !agrees {
+        let degraded = matches!(source, LiveSource::PrismIndex { degraded: true, .. });
+        if !agrees || degraded {
             return Ok(LiveOutcome::HeldByFallback);
         }
         sqlx::query("UPDATE subject_record_state SET live_from_fallback = false WHERE uri = $1")

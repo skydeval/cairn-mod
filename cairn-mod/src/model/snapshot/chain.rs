@@ -1,4 +1,5 @@
-//! The source chain.
+//! The source chain (, "Deletions and E5",
+//! "E5 fallback", "Parsed answers that are not final", "Request budget").
 //!
 //! [`read_sources`] runs the reads, with no lock held; [`apply_read`] then
 //! stores what they returned, under the URI's lock, in the caller's
@@ -6,15 +7,23 @@
 //!
 //! - **`tools.kryphocron.feed.postPrivate`:** E5, then the author's PDS when
 //!   E5 answers `RecordNotFound`, or, as the flagged fallback, when E5's read
-//!   failed and the fallback is open (the fallback clocks are 's; the
-//!   caller says whether it is open). When the stored live state is a
-//!   deletion the author's PDS reported, an E5 `RecordNotFound` ends the read
-//!   there.
+//!   failed and the fallback is open (the caller decides, from the clocks of
+//!   [`super::e5`]); under `e5 = "absent"` E5 is not called and the PDS read
+//!   is the flagged fallback. When the stored live state is a deletion the
+//!   author's PDS reported, an E5 `RecordNotFound` ends the read there.
 //! - **Public `app.bsky.*`:** `[snapshot] public_sources` in order, the first
-//!   that has the record; `prism` is skipped for `app.bsky.feed.generator`,
-//!   an `appview:` source is used only for `app.bsky.feed.post` and
-//!   `app.bsky.graph.starterpack`. A failed read moves on. The same deletion
-//!   rule ends the read at an E5 `RecordNotFound`.
+//!   that has the record; `prism` is skipped for `app.bsky.feed.generator`
+//!   and under `e5 = "absent"`; an `appview:` source is used only for
+//!   `app.bsky.feed.post` and `app.bsky.graph.starterpack`. A failed read
+//!   moves on. The same deletion rule ends the read at an E5
+//!   `RecordNotFound`.
+//! - **Not final:** a `degraded` E5 answer is stored and applied but settles
+//!   nothing ([`ReadOutcome::degraded`]); `versions: []` with `live` applies
+//!   the live state, stores no version and is not a "no record": the PDS is
+//!   read only on a capture read.
+//! - **Budget:** with a deadline, every source read is cut at it (a cut read
+//!   is a failed read), E5 at most `e5_cap`; the author's DID is resolved
+//!   concurrently with the first E5 read, and only a PDS read waits for it.
 //!
 //! A source "has the record" on success; it "does not have it" only on a
 //! parsed not-found; anything else is a failed read. A read is
@@ -22,16 +31,18 @@
 //! re-evaluates the URI's report rows.
 
 use std::future::Future;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
+use tokio::time::Instant;
 use url::Url;
 
 use super::{
     LiveFact, LiveSource, NewVersion, Provenance, SourceKind, Stored, apply_live, reevaluate,
     store_version,
 };
-use crate::clients::pds::{Read, RecordAnswer, RecordRef, RecordSource};
+use crate::clients::pds::{Read, ReadFailure, RecordAnswer, RecordRef, RecordSource};
 use crate::config::PublicSource;
 use crate::telemetry::Redacted;
 
@@ -66,14 +77,32 @@ pub enum IndexAnswer {
         versions: Vec<IndexVersion>,
         /// The live state, when given.
         live: Option<IndexLive>,
-        /// prism's `degraded` flag (refined by ).
+        /// prism's `degraded` flag: parsed, but settles nothing.
         degraded: bool,
     },
     /// A parsed `RecordNotFound` (status 400): prism does not hold the
     /// record now. Never a deletion.
-    NotFound,
-    /// A failed read.
+    NotFound {
+        /// prism's `degraded` flag.
+        degraded: bool,
+    },
+    /// A failed read (a `429` included).
     Failed(String),
+}
+
+impl IndexAnswer {
+    /// Whether the answer is parsed (it clears the failure clocks).
+    pub fn is_parsed(&self) -> bool {
+        !matches!(self, Self::Failed(_))
+    }
+
+    /// Whether prism flagged the answer `degraded`.
+    pub fn is_degraded(&self) -> bool {
+        matches!(
+            self,
+            Self::Versions { degraded: true, .. } | Self::NotFound { degraded: true }
+        )
+    }
 }
 
 /// E5, `tools.cairn.appview.getRecordVersions` (the client is ).
@@ -121,14 +150,53 @@ pub struct ChainInput<'a> {
     pub private: bool,
     /// `[snapshot] public_sources`.
     pub public_sources: &'a [PublicSource],
-    /// The author's PDS, when the DID resolved.
+    /// The author's PDS, when already resolved (see
+    /// [`read_sources_resolving`] to resolve beside E5).
     pub pds_host: Option<&'a Url>,
-    /// The E5 fallback is open for this URI (#21; always for intake and
-    /// the capture, L58).
+    /// The E5 fallback is open for this URI ([`super::e5::fallback_open`]).
     pub fallback_open: bool,
+    /// A capture read: report intake, or the capture before a
+    /// takedown. The fallback is always open, and `versions: []` with
+    /// `live` reads the PDS.
+    pub capture: bool,
+    /// `[snapshot] e5 = "absent"`.
+    pub e5_absent: bool,
     /// The stored live state is a deletion the author's PDS reported
     /// ([`super::deletion_stands`], read before the reads).
     pub deletion_stands: bool,
+    /// The request's deadline (10 s from its start), when inside one.
+    pub deadline: Option<Instant>,
+    /// E5's own cap within the budget (5 s while the fallback is open, 3 s
+    /// on intake's capture read; [`super::e5::e5_cap`]).
+    pub e5_cap: Option<Duration>,
+}
+
+impl<'a> ChainInput<'a> {
+    /// An input for `uri` with every option off.
+    pub fn new(
+        uri: &'a str,
+        did: &'a str,
+        collection: &'a str,
+        rkey: &'a str,
+        private: bool,
+        public_sources: &'a [PublicSource],
+    ) -> Self {
+        Self {
+            uri,
+            did,
+            collection,
+            rkey,
+            private,
+            public_sources,
+            pds_host: None,
+            fallback_open: false,
+            capture: false,
+            e5_absent: false,
+            deletion_stands: false,
+            deadline: None,
+            e5_cap: None,
+        }
+    }
 }
 
 /// Why the PDS was read for a private post.
@@ -136,8 +204,19 @@ pub struct ChainInput<'a> {
 pub enum PdsReason {
     /// E5 has no record.
     NoRecord,
-    /// The flagged fallback: E5's read failed.
+    /// The flagged fallback: E5's read failed and the fallback is open, or
+    /// `e5 = "absent"`.
     Fallback,
+    /// A capture read's PDS read on an E5 answer without a version (L58,
+    /// L57/L60): flagged like the fallback.
+    Capture,
+}
+
+impl PdsReason {
+    /// Whether versions it stores are flagged `e5_fallback`.
+    pub fn flagged(self) -> bool {
+        matches!(self, Self::Fallback | Self::Capture)
+    }
 }
 
 /// One source's answer.
@@ -160,6 +239,11 @@ pub struct ReadOutcome {
     pub answers: Vec<Answer>,
     /// Some source gave a parsed answer.
     pub completed: bool,
+    /// An E5 answer was `degraded`: the read settles nothing (a report row
+    /// stays due on its schedule).
+    pub degraded: bool,
+    /// The author's PDS as resolved for this read.
+    pub pds_host: Option<Url>,
 }
 
 /// Whether an appview serves this collection's raw records.
@@ -170,112 +254,197 @@ pub fn appview_serves(collection: &str) -> bool {
     )
 }
 
-fn failed_pds() -> Read<RecordAnswer> {
+fn unread_pds(why: &str) -> Read<RecordAnswer> {
     Read {
         sent_at: Utc::now(),
         host: Url::parse("https://unresolved.invalid").expect("static url"),
-        outcome: RecordAnswer::Failed(crate::clients::pds::ReadFailure::Fetch(
-            "the author's PDS is not known".into(),
-        )),
+        outcome: RecordAnswer::Failed(ReadFailure::Fetch(why.to_owned())),
     }
 }
 
-/// Read the subject's sources in order (no lock held).
+/// `fut` cut at `deadline`, and at `cap` from now.
+async fn within<T>(
+    deadline: Option<Instant>,
+    cap: Option<Duration>,
+    fut: impl Future<Output = T>,
+    on_timeout: impl FnOnce() -> T,
+) -> T {
+    let mut until = deadline;
+    if let Some(c) = cap {
+        let capped = Instant::now() + c;
+        until = Some(until.map_or(capped, |d| d.min(capped)));
+    }
+    match until {
+        None => fut.await,
+        Some(u) => tokio::time::timeout_at(u, fut)
+            .await
+            .unwrap_or_else(|_| on_timeout()),
+    }
+}
+
+/// Read the subject's sources in order (no lock held), with the PDS host
+/// given in the input.
 pub async fn read_sources<I: IndexSource, R: RecordSource, A: AppviewSource>(
     input: &ChainInput<'_>,
     index: &I,
     pds: &R,
     appview: &A,
 ) -> ReadOutcome {
+    let host = input.pds_host.cloned();
+    read_sources_resolving(input, index, pds, appview, async move { host }).await
+}
+
+/// Read the subject's sources in order (no lock held), resolving the
+/// author's PDS with `resolve` concurrently with the first E5 read (
+/// "Request budget").
+pub async fn read_sources_resolving<I, R, A, F>(
+    input: &ChainInput<'_>,
+    index: &I,
+    pds: &R,
+    appview: &A,
+    resolve: F,
+) -> ReadOutcome
+where
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    F: Future<Output = Option<Url>>,
+{
     let record = RecordRef {
         did: input.did,
         collection: input.collection,
         rkey: input.rkey,
     };
-    let mut answers = Vec::new();
-    let mut completed = false;
-
-    let read_pds = |reason: Option<PdsReason>| {
+    let deadline = input.deadline;
+    let e5_read = || {
+        within(
+            deadline,
+            input.e5_cap,
+            index.get_record_versions(input.uri),
+            || IndexAnswer::Failed("over the request budget".into()),
+        )
+    };
+    let resolve = within(deadline, None, resolve, || None);
+    let read_record = |host: Option<Url>| {
         let record = &record;
         async move {
-            let read = match input.pds_host {
-                Some(host) => pds.get_record(host, record, None).await,
-                None => failed_pds(),
-            };
-            Answer::Pds(read, reason)
+            match host {
+                Some(h) => {
+                    within(deadline, None, pds.get_record(&h, record, None), || {
+                        unread_pds("over the request budget")
+                    })
+                    .await
+                }
+                None => unread_pds("the author's PDS is not known"),
+            }
         }
     };
 
+    let mut answers = Vec::new();
+    let mut completed = false;
+    let mut degraded = false;
+
     if input.private {
-        let e5 = index.get_record_versions(input.uri).await;
-        let next = match &e5 {
-            IndexAnswer::Versions { .. } => {
-                completed = true;
-                None
-            }
-            IndexAnswer::NotFound => {
-                completed = true;
-                (!input.deletion_stands).then_some(PdsReason::NoRecord)
-            }
-            IndexAnswer::Failed(_) => input.fallback_open.then_some(PdsReason::Fallback),
+        let (host, next) = if input.e5_absent {
+            (resolve.await, Some(PdsReason::Fallback))
+        } else {
+            let (host, e5) = tokio::join!(resolve, e5_read());
+            degraded |= e5.is_degraded();
+            let next = match &e5 {
+                IndexAnswer::Versions { versions, .. } => {
+                    completed = true;
+                    (versions.is_empty() && input.capture).then_some(PdsReason::Capture)
+                }
+                IndexAnswer::NotFound { .. } => {
+                    completed = true;
+                    (!input.deletion_stands).then_some(PdsReason::NoRecord)
+                }
+                IndexAnswer::Failed(_) => {
+                    (input.fallback_open || input.capture).then_some(PdsReason::Fallback)
+                }
+            };
+            answers.push(Answer::Index(e5));
+            (host, next)
         };
-        answers.push(Answer::Index(e5));
         if let Some(reason) = next {
-            let a = read_pds(Some(reason)).await;
-            if let Answer::Pds(r, _) = &a {
-                completed |= !matches!(r.outcome, RecordAnswer::Failed(_));
-            }
-            answers.push(a);
+            let r = read_record(host.clone()).await;
+            completed |= !matches!(r.outcome, RecordAnswer::Failed(_));
+            answers.push(Answer::Pds(r, Some(reason)));
         }
-        return ReadOutcome { answers, completed };
+        return ReadOutcome {
+            answers,
+            completed,
+            degraded,
+            pds_host: host,
+        };
     }
 
-    for source in input.public_sources {
+    let applicable: Vec<&PublicSource> = input
+        .public_sources
+        .iter()
+        .filter(|s| match s {
+            PublicSource::Prism => {
+                !input.e5_absent && input.collection != "app.bsky.feed.generator"
+            }
+            PublicSource::Appview(_) => appview_serves(input.collection),
+            _ => true,
+        })
+        .collect();
+    // DID resolution beside the first E5 read, when E5 comes first.
+    let (host, mut first_e5) = if matches!(applicable.first(), Some(PublicSource::Prism)) {
+        let (h, a) = tokio::join!(resolve, e5_read());
+        (h, Some(a))
+    } else {
+        (resolve.await, None)
+    };
+
+    for source in applicable {
         let (has, parsed, answer) = match source {
             PublicSource::Prism => {
-                if input.collection == "app.bsky.feed.generator" {
-                    continue;
-                }
-                let a = index.get_record_versions(input.uri).await;
-                let has = matches!(&a, IndexAnswer::Versions { .. });
-                let parsed = !matches!(&a, IndexAnswer::Failed(_));
-                if matches!(&a, IndexAnswer::NotFound) && input.deletion_stands {
+                let a = match first_e5.take() {
+                    Some(a) => a,
+                    None => e5_read().await,
+                };
+                degraded |= a.is_degraded();
+                let has =
+                    matches!(&a, IndexAnswer::Versions { versions, .. } if !versions.is_empty());
+                if matches!(&a, IndexAnswer::NotFound { .. }) && input.deletion_stands {
                     answers.push(Answer::Index(a));
                     return ReadOutcome {
                         answers,
                         completed: true,
+                        degraded,
+                        pds_host: host,
                     };
                 }
-                (has, parsed, Answer::Index(a))
+                // `versions: []` with `live` is parsed and not a "no
+                // record": it ends the read like an answer with a version.
+                let ends = matches!(&a, IndexAnswer::Versions { .. });
+                (has || ends, a.is_parsed(), Answer::Index(a))
             }
             PublicSource::Pds => {
-                let a = read_pds(None).await;
-                let (has, parsed) = match &a {
-                    Answer::Pds(r, _) => (
-                        matches!(r.outcome, RecordAnswer::Version(_)),
-                        !matches!(r.outcome, RecordAnswer::Failed(_)),
-                    ),
-                    _ => (false, false),
-                };
-                (has, parsed, a)
+                let r = read_record(host.clone()).await;
+                let has = matches!(r.outcome, RecordAnswer::Version(_));
+                let parsed = !matches!(r.outcome, RecordAnswer::Failed(_));
+                (has, parsed, Answer::Pds(r, None))
             }
             PublicSource::RecordCache(url) => {
-                let Ok(host) = Url::parse(url.as_str()) else {
-                    continue;
-                };
-                let r = pds.get_record(&host, &record, None).await;
+                let host = Url::parse(url.as_str()).ok();
+                let r = read_record(host).await;
                 let has = matches!(r.outcome, RecordAnswer::Version(_));
                 let parsed = !matches!(r.outcome, RecordAnswer::Failed(_));
                 (has, parsed, Answer::Cache(r))
             }
             PublicSource::Appview(url) => {
-                if !appview_serves(input.collection) {
-                    continue;
-                }
-                let Ok(host) = Url::parse(url.as_str()) else {
-                    continue;
+                let a = match Url::parse(url.as_str()) {
+                    Ok(h) => {
+                        within(deadline, None, appview.get_record(&h, input.uri), || {
+                            AppviewAnswer::Failed("over the request budget".into())
+                        })
+                        .await
+                    }
+                    Err(_) => AppviewAnswer::Failed("bad appview url".into()),
                 };
-                let a = appview.get_record(&host, input.uri).await;
                 let has = matches!(a, AppviewAnswer::Version { .. });
                 let parsed = !matches!(a, AppviewAnswer::Failed(_));
                 (has, parsed, Answer::Appview(a))
@@ -287,7 +456,12 @@ pub async fn read_sources<I: IndexSource, R: RecordSource, A: AppviewSource>(
             break;
         }
     }
-    ReadOutcome { answers, completed }
+    ReadOutcome {
+        answers,
+        completed,
+        degraded,
+        pds_host: host,
+    }
 }
 
 /// What [`apply_read`] did.
@@ -301,8 +475,62 @@ pub struct Applied {
     pub reevaluated: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn nv<'a>(
+    input: &'a ChainInput<'a>,
+    intake: bool,
+    source: SourceKind,
+    provenance: Provenance,
+    e5_fallback: bool,
+    given_cid: Option<&'a str>,
+    value: &'a serde_json::Value,
+    indexed_at: Option<DateTime<Utc>>,
+) -> NewVersion<'a> {
+    NewVersion {
+        uri: input.uri,
+        did: input.did,
+        given_cid,
+        value,
+        source,
+        provenance,
+        e5_fallback,
+        source_relay: None,
+        indexed_at,
+        intake,
+    }
+}
+
+async fn set_state_flags(
+    conn: &mut PgConnection,
+    input: &ChainInput<'_>,
+    reread_due: bool,
+    e5_last_state: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(input.uri)
+    .bind(input.did)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE subject_record_state
+         SET e5_reread_due = e5_reread_due OR $2,
+             e5_last_state = coalesce($3, e5_last_state)
+         WHERE uri = $1",
+    )
+    .bind(input.uri)
+    .bind(reread_due)
+    .bind(e5_last_state)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Store a pass's answers under the URI's lock (in the caller's
-/// transaction): versions, live state, and, for a completed read, the
+/// transaction): versions, live state, the URI's E5 failure clock (a
+/// private post's version query only), the flagged-fallback marks
+/// (`e5_reread_due`), `e5_last_state`, and, for a completed read, the
 /// re-evaluation. `intake` marks intake's write (it relabels a
 /// `reveal_fetch` row).
 ///
@@ -316,105 +544,116 @@ pub async fn apply_read(
     intake: bool,
 ) -> Result<Applied, sqlx::Error> {
     let mut applied = Applied::default();
-    #[allow(clippy::too_many_arguments)]
-    fn nv<'a>(
-        input: &'a ChainInput<'a>,
-        intake: bool,
-        source: SourceKind,
-        provenance: Provenance,
-        e5_fallback: bool,
-        given_cid: Option<&'a str>,
-        value: &'a serde_json::Value,
-        indexed_at: Option<DateTime<Utc>>,
-    ) -> NewVersion<'a> {
-        NewVersion {
-            uri: input.uri,
-            did: input.did,
-            given_cid,
-            value,
-            source,
-            provenance,
-            e5_fallback,
-            source_relay: None,
-            indexed_at,
-            intake,
-        }
-    }
     for answer in &outcome.answers {
         match answer {
-            Answer::Index(IndexAnswer::Versions { versions, live, .. }) => {
-                for v in versions {
-                    let r = store_version(
-                        conn,
-                        nv(
-                            input,
-                            intake,
-                            SourceKind::PrismIndex,
-                            Provenance::Index,
-                            false,
-                            Some(v.cid.as_str()),
-                            &v.value.0,
-                            Some(v.indexed_at),
-                        ),
-                    )
-                    .await?;
-                    note(&mut applied, r);
+            Answer::Index(e5) => {
+                if input.private {
+                    super::e5::record_uri_clock(conn, input.uri, input.did, e5.is_parsed()).await?;
                 }
-                if let Some(l) = live {
-                    apply_live(
-                        conn,
-                        input.uri,
-                        input.did,
-                        &LiveFact::Current(l.cid.clone()),
-                        LiveSource::PrismIndex { at: l.at },
-                        input.private,
-                    )
-                    .await?;
+                match e5 {
+                    IndexAnswer::Versions {
+                        versions,
+                        live,
+                        degraded,
+                    } => {
+                        for v in versions {
+                            let r = store_version(
+                                conn,
+                                nv(
+                                    input,
+                                    intake,
+                                    SourceKind::PrismIndex,
+                                    Provenance::Index,
+                                    false,
+                                    Some(v.cid.as_str()),
+                                    &v.value.0,
+                                    Some(v.indexed_at),
+                                ),
+                            )
+                            .await?;
+                            note(&mut applied, r);
+                        }
+                        if let Some(l) = live {
+                            apply_live(
+                                conn,
+                                input.uri,
+                                input.did,
+                                &LiveFact::Current(l.cid.clone()),
+                                LiveSource::PrismIndex {
+                                    at: l.at,
+                                    degraded: *degraded,
+                                },
+                                input.private,
+                            )
+                            .await?;
+                        }
+                        if input.private {
+                            let last = live
+                                .as_ref()
+                                .map(|l| l.cid.clone())
+                                .or_else(|| versions.first().map(|v| v.cid.clone()));
+                            set_state_flags(conn, input, false, last.as_deref()).await?;
+                        }
+                    }
+                    IndexAnswer::NotFound { degraded } => {
+                        if input.private && !degraded {
+                            set_state_flags(conn, input, false, Some("not_held")).await?;
+                        }
+                    }
+                    IndexAnswer::Failed(_) => {}
                 }
             }
-            Answer::Index(_) => {}
-            Answer::Pds(read, reason) => match &read.outcome {
-                RecordAnswer::Version(v) => {
-                    let r = store_version(
-                        conn,
-                        nv(
-                            input,
-                            intake,
-                            SourceKind::Pds,
-                            Provenance::AuthorPds,
-                            *reason == Some(PdsReason::Fallback),
-                            v.cid.as_deref(),
-                            &v.value.0,
-                            None,
-                        ),
-                    )
-                    .await?;
-                    if let Stored::Version { cid, .. } = &r {
+            Answer::Pds(read, reason) => {
+                let flagged = reason.is_some_and(PdsReason::flagged);
+                match &read.outcome {
+                    RecordAnswer::Version(v) => {
+                        let r = store_version(
+                            conn,
+                            nv(
+                                input,
+                                intake,
+                                SourceKind::Pds,
+                                Provenance::AuthorPds,
+                                flagged,
+                                v.cid.as_deref(),
+                                &v.value.0,
+                                None,
+                            ),
+                        )
+                        .await?;
+                        if let Stored::Version { cid, .. } = &r {
+                            apply_live(
+                                conn,
+                                input.uri,
+                                input.did,
+                                &LiveFact::Current(cid.clone()),
+                                LiveSource::Pds,
+                                input.private,
+                            )
+                            .await?;
+                            if flagged {
+                                set_state_flags(conn, input, true, None).await?;
+                            }
+                        }
+                        note(&mut applied, r);
+                    }
+                    RecordAnswer::NotFound => {
                         apply_live(
                             conn,
                             input.uri,
                             input.did,
-                            &LiveFact::Current(cid.clone()),
+                            &LiveFact::Deleted,
                             LiveSource::Pds,
                             input.private,
                         )
                         .await?;
+                        if *reason == Some(PdsReason::Fallback) {
+                            set_state_flags(conn, input, true, None).await?;
+                        }
                     }
-                    note(&mut applied, r);
+                    RecordAnswer::Failed(_) => {}
                 }
-                RecordAnswer::NotFound => {
-                    apply_live(
-                        conn,
-                        input.uri,
-                        input.did,
-                        &LiveFact::Deleted,
-                        LiveSource::Pds,
-                        input.private,
-                    )
-                    .await?;
-                }
-                RecordAnswer::Failed(_) => {}
-            },
+            }
             Answer::Cache(read) => {
                 if let RecordAnswer::Version(v) = &read.outcome {
                     let r = store_version(

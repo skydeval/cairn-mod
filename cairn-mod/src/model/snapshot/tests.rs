@@ -322,7 +322,10 @@ async fn the_state_at_rule(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = pub_uri("app.bsky.feed.post");
     let now = db_now(&pool).await;
-    let e5 = |at| LiveSource::PrismIndex { at };
+    let e5 = |at| LiveSource::PrismIndex {
+        at,
+        degraded: false,
+    };
     assert_eq!(
         apply_live(
             &mut c,
@@ -406,7 +409,10 @@ async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) 
             &uri,
             DID,
             &LiveFact::Current("bafyold".into()),
-            LiveSource::PrismIndex { at: later },
+            LiveSource::PrismIndex {
+                at: later,
+                degraded: false
+            },
             true
         )
         .await
@@ -433,7 +439,10 @@ async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) 
             &uri,
             DID,
             &LiveFact::Current("bafynew".into()),
-            LiveSource::PrismIndex { at: later },
+            LiveSource::PrismIndex {
+                at: later,
+                degraded: false
+            },
             true
         )
         .await
@@ -449,7 +458,10 @@ async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) 
             &uri,
             DID,
             &LiveFact::Current("bafyedit".into()),
-            LiveSource::PrismIndex { at: later2 },
+            LiveSource::PrismIndex {
+                at: later2,
+                degraded: false
+            },
             true
         )
         .await
@@ -747,8 +759,14 @@ impl Fixture {
             private,
             public_sources: &self.sources,
             pds_host: Some(&self.host),
-            fallback_open: false,
-            deletion_stands: false,
+            ..ChainInput::new(
+                uri,
+                DID,
+                collection,
+                uri.rsplit('/').next().unwrap(),
+                private,
+                &self.sources,
+            )
         }
     }
 
@@ -799,7 +817,7 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
         .answers
         .lock()
         .unwrap()
-        .push_back(IndexAnswer::NotFound);
+        .push_back(IndexAnswer::NotFound { degraded: false });
     f.records
         .answers
         .lock()
@@ -869,7 +887,7 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
         .answers
         .lock()
         .unwrap()
-        .push_back(IndexAnswer::NotFound);
+        .push_back(IndexAnswer::NotFound { degraded: false });
     f.records
         .answers
         .lock()
@@ -888,7 +906,7 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
         .answers
         .lock()
         .unwrap()
-        .push_back(IndexAnswer::NotFound);
+        .push_back(IndexAnswer::NotFound { degraded: false });
     let input = ChainInput {
         deletion_stands: true,
         ..f.input(&uri, PP, true)
@@ -903,7 +921,7 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
         .answers
         .lock()
         .unwrap()
-        .push_back(IndexAnswer::NotFound);
+        .push_back(IndexAnswer::NotFound { degraded: false });
     let input = ChainInput {
         deletion_stands: true,
         ..f.input(&puri, "app.bsky.feed.post", false)
@@ -1001,12 +1019,17 @@ async fn a_dropped_pds_version_sets_no_live_state(pool: PgPool) {
         .answers
         .lock()
         .unwrap()
-        .push_back(IndexAnswer::NotFound);
+        .push_back(IndexAnswer::NotFound { degraded: false });
     f.records.answers.lock().unwrap().insert(PDS.into(), bad);
     let (_, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
     assert_eq!(a.dropped, 1);
     let mut c = pool.acquire().await.unwrap();
-    assert_eq!(live_state(&mut c, &uri).await.unwrap(), None);
+    // The row holds only E5 bookkeeping: live state not known.
+    let s = live_state(&mut c, &uri).await.unwrap().unwrap();
+    assert_eq!(
+        (s.current_cid, s.deleted_at, s.state_at),
+        (None, None, None)
+    );
 }
 
 /// Nothing on the snapshot path decodes private content, and no path in
@@ -1016,8 +1039,12 @@ fn no_decode_and_no_version_delete() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![root.join("model/snapshot.rs")];
     for e in std::fs::read_dir(root.join("model/snapshot")).unwrap() {
-        files.push(e.unwrap().path());
+        let p = e.unwrap().path();
+        if p.is_file() {
+            files.push(p);
+        }
     }
+    assert!(files.len() >= 3, "{files:?}");
     for f in &files {
         if f.file_name().is_some_and(|n| n == "tests.rs") {
             continue;
