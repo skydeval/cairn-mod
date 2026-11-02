@@ -8,11 +8,17 @@
 //! 2. the config and the signing key file (exit 78
 //!    unless mode 0600 and owned by the effective UID,);
 //! 3. the instance lock, waited for without exiting;
-//! 4. the database pool, then the listener: nothing is bound before the
-//!    lock is held.
+//! 4. the database pool;
+//! 5. the scope watcher's startup read (E1 within 10 s, else the persisted
+//!    scope, else unscoped,) and the E5 instance clock from
+//!    `service_state`;
+//! 6. the listener: nothing is bound before the lock is held and the mode
+//!    is known.
 //!
-//! While serving, the lock connection is checked every 5 s; a failed check
-//! exits 70. SIGTERM or SIGINT shuts down gracefully (exit 0).
+//! While serving, the scope watcher reads E1 every 60 s (10 s after a
+//! failure), the E5 probe runs every 60 s while the instance clock is set,
+//! and the lock connection is checked every 5 s; a failed check exits 70.
+//! SIGTERM or SIGINT shuts down gracefully (exit 0).
 
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
@@ -21,11 +27,53 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::auth::key::SigningKey;
+use crate::auth::outbound::ServiceSigner;
+use crate::clients::did::DidResolver;
+use crate::clients::http::HttpClient;
+use crate::clients::prism::e1::E1Client;
+use crate::clients::prism::e5::E5Client;
+use crate::clients::prism::{CallClass, PrismClient};
+use crate::clock::SystemClock;
 use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
+use crate::model::scope::{MembershipSource, ScopeWatcher};
+use crate::model::snapshot::chain::IndexSource;
+use crate::model::snapshot::e5::{InstanceClock, run_probe};
 use crate::telemetry::Metrics;
 use crate::{db, process};
+
+/// The upstreams `cairn serve` starts its background readers with.
+#[derive(Debug)]
+pub struct Upstreams<M, I> {
+    /// E1, for the scope watcher.
+    pub e1: Arc<M>,
+    /// E5 versions with the probe's (exempt) call class.
+    pub e5_probe: Arc<I>,
+}
+
+/// The production upstreams: the prism clients over the hardened client,
+/// signing as the service with the label key.
+pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Client, E5Client> {
+    let http = HttpClient::new();
+    let resolver = DidResolver::new(http.clone());
+    let signer = ServiceSigner::new(
+        loaded.config.service.did.as_str(),
+        key,
+        Arc::new(SystemClock),
+    );
+    let prism = Arc::new(PrismClient::new(
+        http,
+        resolver,
+        signer,
+        loaded.config.prism.did.as_str(),
+        loaded.config.prism.url.clone(),
+    ));
+    Upstreams {
+        e1: Arc::new(E1Client::new(prism.clone())),
+        e5_probe: Arc::new(E5Client::new(prism, CallClass::Exempt)),
+    }
+}
 
 /// The default listen address of `cairn serve`.
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
@@ -89,9 +137,8 @@ async fn shutdown_signal() {
     tracing::info!(event = "shutdown_requested");
 }
 
-/// The serving part of `cairn serve`, after hardening and config: wait for
-/// the instance lock, connect, bind `listen`, and serve until `shutdown`
-/// completes (exit 0) or the lock connection fails its check (exit 70).
+/// The serving part of `cairn serve`, after hardening and config, with the
+/// production upstreams ([`prism_upstreams`]).
 pub async fn serve_until(
     loaded: &Loaded,
     key: Arc<SigningKey>,
@@ -99,12 +146,31 @@ pub async fn serve_until(
     metrics: Metrics,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> ExitCode {
+    let upstreams = prism_upstreams(loaded, key.clone());
+    serve_with(loaded, key, listen, metrics, upstreams, shutdown).await
+}
+
+/// Wait for the instance lock, connect, start the scope watcher and the E5
+/// probe, bind `listen`, and serve until `shutdown` completes (exit 0) or
+/// the lock connection fails its check (exit 70).
+pub async fn serve_with<M, I>(
+    loaded: &Loaded,
+    key: Arc<SigningKey>,
+    listen: SocketAddr,
+    metrics: Metrics,
+    upstreams: Upstreams<M, I>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> ExitCode
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+{
     let url = &loaded.config.database.url.0;
     let mut lock = InstanceLock::acquire(url, instance::RETRY).await;
 
-    // Held for the handlers later issues add; connecting after the lock
-    // keeps a waiting process from opening a pool it cannot use.
-    let _pool = match db::connect(url).await {
+    // Connecting after the lock keeps a waiting process from opening a pool
+    // it cannot use.
+    let pool = match db::connect(url).await {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(event = "database_unreachable", error = %db::describe_connect_error(&e));
@@ -112,10 +178,36 @@ pub async fn serve_until(
         }
     };
 
+    // The mode before anything is served; only the watcher changes it.
+    let (mut watcher, _scope) =
+        ScopeWatcher::new(pool.clone(), upstreams.e1, loaded.config.service.mode);
+    watcher.startup().await;
+    let watcher_task = tokio::spawn(watcher.run());
+
+    // The E5 instance clock survives restarts; the probe clears it.
+    let e5_clock = match InstanceClock::load(&pool).await {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            watcher_task.abort();
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    let probe_task = tokio::spawn(run_probe(
+        pool.clone(),
+        e5_clock,
+        upstreams.e5_probe,
+        loaded.config.service.did.as_str().to_owned(),
+        loaded.config.snapshot.e5_absent,
+    ));
+    let background = [watcher_task, probe_task];
+    let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
+
     let listener = match tokio::net::TcpListener::bind(listen).await {
         Ok(l) => l,
         Err(e) => {
             tracing::error!(event = "bind_failed", addr = %listen, error = %e.kind());
+            stop_background();
             return ExitCode::from(STARTUP_FAILED);
         }
     };
@@ -130,6 +222,7 @@ pub async fn serve_until(
         r = server => Ok(r),
         lost = lock.watch(instance::CHECK_INTERVAL, instance::CHECK_TIMEOUT) => Err(lost),
     };
+    stop_background();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;
@@ -155,8 +248,96 @@ mod tests {
     use crate::db::locks::INSTANCE_CLASS;
     use crate::testing::{config_with, db_url};
 
+    use std::collections::HashMap;
+
+    use crate::config::Mode;
+    use crate::model::scope::{E1Caller, E1Failed, Memberships};
+    use crate::model::snapshot::chain::IndexAnswer;
+
     fn test_key() -> Arc<SigningKey> {
         Arc::new(SigningKey::from_bytes([0x42; 32]))
+    }
+
+    /// E1 answering one scope, after a delay.
+    #[derive(Debug)]
+    struct FakeE1(Mode, Duration);
+
+    impl MembershipSource for FakeE1 {
+        async fn memberships(
+            &self,
+            _dids: &[String],
+            _caller: E1Caller,
+        ) -> Result<Memberships, E1Failed> {
+            tokio::time::sleep(self.1).await;
+            Ok(Memberships {
+                scope: self.0,
+                statuses: HashMap::new(),
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct NoIndex;
+
+    impl IndexSource for NoIndex {
+        async fn get_record_versions(&self, _uri: &str) -> IndexAnswer {
+            IndexAnswer::NotFound { degraded: false }
+        }
+    }
+
+    fn fakes() -> Upstreams<FakeE1, NoIndex> {
+        Upstreams {
+            e1: Arc::new(FakeE1(Mode::Community, Duration::ZERO)),
+            e5_probe: Arc::new(NoIndex),
+        }
+    }
+
+    #[sqlx::test]
+    async fn the_scope_is_read_and_persisted_before_the_listener_binds(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let loaded = config_with(&url, "/k", "");
+        let addr = free_addr();
+        let (_rec, metrics) = Metrics::unregistered();
+        let upstreams = Upstreams {
+            e1: Arc::new(FakeE1(Mode::Community, Duration::from_millis(800))),
+            e5_probe: Arc::new(NoIndex),
+        };
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            serve_with(&loaded, test_key(), addr, metrics, upstreams, async {
+                let _ = stop_rx.await;
+            })
+            .await
+        });
+        let mut up = false;
+        for _ in 0..100 {
+            if listening(addr).await {
+                up = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(up, "serves");
+        // The moment the listener answers, the startup read has completed.
+        let scope: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'observed_scope'")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scope.unwrap()["scope"], "community");
+        stop_tx.send(()).unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn the_production_upstreams_sign_for_the_configured_prism() {
+        let loaded = config_with("postgres://u@h/d", "/k", "");
+        let up = prism_upstreams(&loaded, test_key());
+        assert_eq!(up.e5_probe.class(), CallClass::Exempt);
     }
 
     #[test]
@@ -200,7 +381,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test(migrations = false)]
+    #[sqlx::test]
     async fn waits_for_the_lock_before_binding_then_serves_and_stops(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
         let loaded = config_with(&url, "/k", "");
@@ -210,7 +391,7 @@ mod tests {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_until(&loaded, test_key(), addr, metrics, async {
+            serve_with(&loaded, test_key(), addr, metrics, fakes(), async {
                 let _ = stop_rx.await;
             })
             .await
@@ -255,14 +436,22 @@ mod tests {
         assert!(released, "the lock is released on stop");
     }
 
-    #[sqlx::test(migrations = false)]
+    #[sqlx::test]
     async fn a_killed_lock_backend_exits_70_within_10_s(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
         let loaded = config_with(&url, "/k", "");
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_until(&loaded, test_key(), addr, metrics, std::future::pending()).await
+            serve_with(
+                &loaded,
+                test_key(),
+                addr,
+                metrics,
+                fakes(),
+                std::future::pending(),
+            )
+            .await
         });
         let mut pid = None;
         for _ in 0..50 {

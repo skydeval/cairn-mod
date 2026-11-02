@@ -1,7 +1,9 @@
 //! The prism clients: the shared base every E1 and E5
-//! call goes through. The methods themselves (`getMemberships`,
-//! `getRecordVersions`, `listPrivatePosts`) and their answer parsing build on
-//! [`PrismClient::query`].
+//! call goes through. The methods themselves build on [`PrismClient::query`]:
+//! [`e1`] (`getMemberships`, the scope and membership source) and [`e5`]
+//! (`getRecordVersions`, the index source, and `listPrivatePosts`), each
+//! answer checked against the committed `tools.cairn.appview.*` lexicons
+//! ([`crate::clients::lexicon`]).
 //!
 //! **Trust.** The base URL is the `#bsky_appview` endpoint of the
 //! configured `[prism] did`'s DID document (either id form), resolved through
@@ -24,6 +26,9 @@
 //! the probe ([`CallClass::Exempt`]) take tokens like interactive calls. A
 //! `429` from prism is a failed read of that call and pauses the bucket for
 //! its `Retry-After` (at most 60 s), or 5 s without one.
+
+pub mod e1;
+pub mod e5;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -316,6 +321,61 @@ impl PrismClient {
             return Err(PrismReadError::RateLimited);
         }
         Ok(answer)
+    }
+}
+
+/// Test helpers for the method clients.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::Arc;
+
+    use chrono::Utc;
+    use url::Url;
+
+    use super::PrismClient;
+    use crate::auth::key::SigningKey;
+    use crate::auth::outbound::ServiceSigner;
+    use crate::clients::did::DidResolver;
+    use crate::clients::http::{FetchPolicy, HttpClient};
+    use crate::clock::ManualClock;
+    use crate::testing::{Reply, StubServer};
+
+    /// prism's DID in the tests.
+    pub const PRISM: &str = "did:plc:prism";
+
+    /// A stub serving prism's DID document (endpoint: the stub) and a
+    /// client for it; the caller scripts the methods.
+    pub async fn stub_prism() -> (StubServer, Arc<PrismClient>) {
+        let stub = StubServer::start().await;
+        let clock = ManualClock::at(Utc::now());
+        let http = HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        });
+        let resolver = DidResolver::with(
+            http.clone(),
+            Url::parse(&stub.url()).unwrap(),
+            Arc::new(clock.clone()),
+        );
+        stub.script(
+            "GET",
+            &format!("/{PRISM}"),
+            [Reply::json(
+                200,
+                &serde_json::json!({
+                    "id": PRISM,
+                    "service": [{"id": "#bsky_appview", "type": "BskyAppView",
+                                 "serviceEndpoint": stub.url()}]
+                }),
+            )],
+        );
+        let signer = ServiceSigner::new(
+            "did:web:mod.example",
+            Arc::new(SigningKey::from_bytes([0x42; 32])),
+            Arc::new(clock),
+        );
+        let client = PrismClient::new(http, resolver, signer, PRISM, None);
+        (stub, Arc::new(client))
     }
 }
 

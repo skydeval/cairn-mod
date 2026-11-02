@@ -1,0 +1,339 @@
+//! E5: `tools.cairn.appview.getRecordVersions`
+//! (the [`IndexSource`]) and `tools.cairn.appview.listPrivatePosts`.
+//!
+//! **Versions.** `?uri=…` only; 16 MiB.
+//! Only these answers are parsed:
+//!
+//! - a `200` valid against the committed lexicon and about the URI asked:
+//!   at most one version (its `value` in ATProto JSON, kept exactly as sent
+//!   so `$bytes` and `$link` survive for the CID check the store makes), the
+//!   `live` state and `degraded`;
+//! - an XRPC error body `{"error": "RecordNotFound"}` with status **400**.
+//!
+//! Everything else is [`IndexAnswer::Failed`]: the same body at any other
+//! status (a `404` included), a `400` with another error, `501` before
+//! prism's E5 ships, `401`, `429`, `500`, a redirect, an endpoint problem, a
+//! body over the cap or not valid against the lexicon, an answer about
+//! another URI.
+//!
+//! **Listing.** Exactly one of `author`, `replyParent`, `quoteOf`
+//! ([`ListBy`]), `limit` 1 to 25, `cursor`; 1 MiB. Only a `200` valid against
+//! the lexicon is a page; anything else is [`ListAnswer::Failed`] (the page
+//! says it failed). Its items are display data: [`ListedPost`] has no path
+//! into the snapshot store, so a `verified: false` value is never stored,
+//! CID-checked or read for an edge. The listing never moves the E5
+//! failure clocks.
+//!
+//! The call class is the caller's: [`E5Client::with_class`] gives a view of
+//! the same client for interactive, background or exempt (the probe) calls.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+use super::{CallClass, PrismClient, SMALL_CAP, VERSIONS_CAP};
+use crate::clients::http::{Answer, Limits};
+use crate::clients::lexicon::Lexicons;
+use crate::clients::pds::xrpc_error_name;
+use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion};
+use crate::model::subject::POST_PRIVATE;
+use crate::telemetry::Redacted;
+
+/// The versions method, also its `lxm`.
+pub const VERSIONS_NSID: &str = "tools.cairn.appview.getRecordVersions";
+/// The listing method, also its `lxm`.
+pub const LIST_NSID: &str = "tools.cairn.appview.listPrivatePosts";
+/// A versions call's limits: 16 MiB, 30 s (the request budget cuts an
+/// interactive read sooner).
+pub const VERSIONS_LIMITS: Limits = Limits {
+    timeout: Duration::from_secs(30),
+    max_bytes: VERSIONS_CAP,
+};
+/// A listing call's limits: 1 MiB, 10 s (a page a moderator opened).
+pub const LIST_LIMITS: Limits = Limits {
+    timeout: Duration::from_secs(10),
+    max_bytes: SMALL_CAP,
+};
+/// The listing's largest page.
+pub const MAX_LIMIT: u8 = 25;
+
+/// The gated fields a listing value must not carry (: clear fields
+/// only). Dropped if present, so nothing gated reaches a listing page.
+const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
+
+#[derive(Deserialize)]
+struct VersionsBody {
+    uri: String,
+    versions: Vec<VersionItem>,
+    live: LiveItem,
+    degraded: bool,
+}
+
+#[derive(Deserialize)]
+struct VersionItem {
+    cid: String,
+    #[serde(rename = "indexedAt")]
+    indexed_at: String,
+    value: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct LiveItem {
+    cid: String,
+    at: String,
+    #[serde(default)]
+    tracking: Option<bool>,
+}
+
+fn time(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
+}
+
+fn failed(reason: impl Into<String>) -> IndexAnswer {
+    IndexAnswer::Failed(reason.into())
+}
+
+/// Parse one `getRecordVersions` answer for `uri`.
+pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
+    if answer.status == 400 && xrpc_error_name(answer).as_deref() == Some("RecordNotFound") {
+        let degraded = serde_json::from_slice::<serde_json::Value>(&answer.body)
+            .ok()
+            .and_then(|v| v.get("degraded").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
+        return IndexAnswer::NotFound { degraded };
+    }
+    if answer.status != 200 {
+        return match xrpc_error_name(answer) {
+            Some(e) => failed(format!("status {} {e}", answer.status)),
+            None => failed(format!("status {}", answer.status)),
+        };
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
+        return failed("the answer is not JSON");
+    };
+    if let Err(e) = Lexicons::appview().validate_output(VERSIONS_NSID, &json) {
+        return failed(e.to_string());
+    }
+    let Ok(body) = serde_json::from_value::<VersionsBody>(json) else {
+        return failed("the answer does not parse");
+    };
+    if body.uri != uri {
+        return failed("the answer is about another record");
+    }
+    let Some(live_at) = time(&body.live.at) else {
+        return failed("live.at does not parse");
+    };
+    let mut versions = Vec::with_capacity(body.versions.len());
+    for v in body.versions {
+        let Some(indexed_at) = time(&v.indexed_at) else {
+            return failed("indexedAt does not parse");
+        };
+        versions.push(IndexVersion {
+            cid: v.cid,
+            indexed_at,
+            value: Redacted(v.value),
+        });
+    }
+    IndexAnswer::Versions {
+        versions,
+        live: Some(IndexLive {
+            cid: body.live.cid,
+            at: live_at,
+            tracking: body.live.tracking,
+        }),
+        degraded: body.degraded,
+    }
+}
+
+/// What a listing selects: exactly one of the three.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListBy {
+    /// An author's private posts (`author`).
+    Author(String),
+    /// Replies to a post (`replyParent`).
+    ReplyParent(String),
+    /// Quotes of a post (`quoteOf`).
+    QuoteOf(String),
+}
+
+impl ListBy {
+    fn param(&self) -> (&'static str, &str) {
+        match self {
+            Self::Author(d) => ("author", d),
+            Self::ReplyParent(u) => ("replyParent", u),
+            Self::QuoteOf(u) => ("quoteOf", u),
+        }
+    }
+}
+
+/// One listing item: for display in the listing and context sections only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedPost {
+    /// The post's URI.
+    pub uri: String,
+    /// The CID prism holds now.
+    pub cid: String,
+    /// Its `createdAt` as prism indexed it.
+    pub created_at: DateTime<Utc>,
+    /// Clear fields only (never logged).
+    pub value: Redacted<serde_json::Value>,
+    /// `false`: assembled from indexed fields, not the lossless record.
+    pub verified: bool,
+}
+
+/// A listing answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListAnswer {
+    /// A page.
+    Page {
+        /// Newest `createdAt` first.
+        posts: Vec<ListedPost>,
+        /// The next page's cursor.
+        cursor: Option<String>,
+        /// prism's `degraded`.
+        degraded: bool,
+    },
+    /// The page failed.
+    Failed(String),
+}
+
+#[derive(Deserialize)]
+struct ListBody {
+    #[serde(default)]
+    cursor: Option<String>,
+    posts: Vec<ListItem>,
+    degraded: bool,
+}
+
+#[derive(Deserialize)]
+struct ListItem {
+    uri: String,
+    cid: String,
+    #[serde(rename = "createdAt")]
+    created_at: String,
+    value: serde_json::Value,
+    verified: bool,
+}
+
+/// Parse one listing answer for `by`. Every item must be a
+/// `tools.kryphocron.feed.postPrivate` URI (by the author, for an `author`
+/// listing); a page with any other item is failed whole.
+pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
+    let fail = |r: &str| ListAnswer::Failed(r.to_owned());
+    if answer.status != 200 {
+        return ListAnswer::Failed(format!("status {}", answer.status));
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
+        return fail("the answer is not JSON");
+    };
+    if let Err(e) = Lexicons::appview().validate_output(LIST_NSID, &json) {
+        return ListAnswer::Failed(e.to_string());
+    }
+    let Ok(body) = serde_json::from_value::<ListBody>(json) else {
+        return fail("the answer does not parse");
+    };
+    let mut posts = Vec::with_capacity(body.posts.len());
+    for item in body.posts {
+        let Ok(parsed) = proto_blue::syntax::AtUri::new(&item.uri) else {
+            return fail("an item URI does not parse");
+        };
+        if parsed.collection() != Some(POST_PRIVATE) || parsed.rkey().is_none() {
+            return fail("an item is not a private post");
+        }
+        if let ListBy::Author(did) = by
+            && parsed.authority() != did.as_str()
+        {
+            return fail("an item is by another author");
+        }
+        let Some(created_at) = time(&item.created_at) else {
+            return fail("createdAt does not parse");
+        };
+        let mut value = item.value;
+        if let Some(obj) = value.as_object_mut() {
+            for k in GATED {
+                obj.remove(k);
+            }
+        }
+        posts.push(ListedPost {
+            uri: item.uri,
+            cid: item.cid,
+            created_at,
+            value: Redacted(value),
+            verified: item.verified,
+        });
+    }
+    ListAnswer::Page {
+        posts,
+        cursor: body.cursor,
+        degraded: body.degraded,
+    }
+}
+
+/// The E5 client: one call class over the shared prism base.
+#[derive(Debug, Clone)]
+pub struct E5Client {
+    prism: Arc<PrismClient>,
+    class: CallClass,
+}
+
+impl E5Client {
+    /// An E5 client whose calls take `class` tokens.
+    pub fn new(prism: Arc<PrismClient>, class: CallClass) -> Self {
+        Self { prism, class }
+    }
+
+    /// The same client with another call class.
+    pub fn with_class(&self, class: CallClass) -> Self {
+        Self {
+            prism: self.prism.clone(),
+            class,
+        }
+    }
+
+    /// The call class.
+    pub fn class(&self) -> CallClass {
+        self.class
+    }
+
+    /// One listing page (`limit` clamped to 1..=25).
+    pub async fn list_private_posts(
+        &self,
+        by: &ListBy,
+        limit: u8,
+        cursor: Option<&str>,
+    ) -> ListAnswer {
+        let limit = limit.clamp(1, MAX_LIMIT).to_string();
+        let mut params = vec![by.param(), ("limit", limit.as_str())];
+        if let Some(c) = cursor {
+            params.push(("cursor", c));
+        }
+        match self
+            .prism
+            .query(LIST_NSID, &params, self.class, LIST_LIMITS)
+            .await
+        {
+            Ok(answer) => parse_listing(by, &answer),
+            Err(e) => ListAnswer::Failed(e.to_string()),
+        }
+    }
+}
+
+impl IndexSource for E5Client {
+    async fn get_record_versions(&self, uri: &str) -> IndexAnswer {
+        match self
+            .prism
+            .query(VERSIONS_NSID, &[("uri", uri)], self.class, VERSIONS_LIMITS)
+            .await
+        {
+            Ok(answer) => parse_versions(uri, &answer),
+            Err(e) => IndexAnswer::Failed(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
