@@ -14,10 +14,21 @@
 //!   200 about another record, or with another `$type`, is discarded whole
 //!   as a failed read.
 //!
-//! `com.atproto.repo.listRecords` (8 MiB) and `com.atproto.sync.getRepoStatus`
-//! are read the same way. Every read records its **send time** from the
-//! process clock before the request leaves ( "The rule covers the whole
-//! read"); a retried read is a new read with its own.
+//! `com.atproto.repo.listRecords` (8 MiB), `com.atproto.sync.getRepoStatus`
+//! and `com.atproto.sync.getLatestCommit` are read the same way. Every read
+//! records its **send time** from the process clock before the request
+//! leaves; a
+//! retried read is a new read with its own.
+//!
+//! **The account check.**
+//! [`PdsClient::account_state`] runs steps 1–2 of the read order:
+//! `getRepoStatus`, then `getLatestCommit`, and answers [`AccountStep`]:
+//! the account is [`AccountState::Active`], [`AccountState::Takendown`],
+//! [`AccountState::Deactivated`] or [`AccountState::Gone`] (`RepoNotFound`),
+//! or the read failed (a `suspended` or unknown status, any other error).
+//! Step 2 is sent only when step 1 says active, and the check never sends
+//! `getRecord`; it returns step 1's send time, which the own-takedown rule's
+//! timing test uses, beside step 2's.
 //!
 //! **Admin calls.** `com.atproto.admin.updateSubjectStatus` with a
 //! `repoRef`, `strongRef` or `repoBlobRef {did, cid, recordUri}` subject,
@@ -54,6 +65,8 @@ pub const GET_RECORD: &str = "com.atproto.repo.getRecord";
 pub const LIST_RECORDS: &str = "com.atproto.repo.listRecords";
 /// `com.atproto.sync.getRepoStatus`.
 pub const GET_REPO_STATUS: &str = "com.atproto.sync.getRepoStatus";
+/// `com.atproto.sync.getLatestCommit`.
+pub const GET_LATEST_COMMIT: &str = "com.atproto.sync.getLatestCommit";
 /// `com.atproto.admin.updateSubjectStatus`.
 pub const UPDATE_SUBJECT_STATUS: &str = "com.atproto.admin.updateSubjectStatus";
 /// `com.atproto.admin.getSubjectStatus`.
@@ -116,6 +129,10 @@ pub enum ReadFailure {
     /// A parsed answer about another record (`uri` or `$type` differ).
     #[error("the answer is about another record")]
     WrongRecord,
+    /// `getRepoStatus` said inactive with a status the read order does not
+    /// accept (`suspended`, an unknown status, or none).
+    #[error("account status {0:?}")]
+    AccountStatus(Option<String>),
 }
 
 impl From<FetchError> for ReadFailure {
@@ -168,6 +185,98 @@ pub struct RepoStatus {
     /// The repo's current revision.
     #[serde(default)]
     pub rev: Option<String>,
+}
+
+/// getLatestCommit's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LatestCommit {
+    /// The commit CID.
+    pub cid: String,
+    /// The repo revision.
+    pub rev: String,
+}
+
+/// An account's state at its PDS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountState {
+    /// The repo is active: step 3 may be sent.
+    Active,
+    /// An account takedown at that PDS.
+    Takendown,
+    /// A deactivated account.
+    Deactivated,
+    /// `RepoNotFound`: the host no longer has the repo.
+    Gone,
+}
+
+impl AccountState {
+    /// The state's name as logs and the subject screen give it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Takendown => "takendown",
+            Self::Deactivated => "deactivated",
+            Self::Gone => "gone",
+        }
+    }
+}
+
+/// One account-check step's answer, or the check's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountStep {
+    /// The account's state.
+    State(AccountState),
+    /// A failed read of that source.
+    Failed(ReadFailure),
+}
+
+fn is_xrpc_4xx(f: &ReadFailure, name: &str) -> bool {
+    matches!(f, ReadFailure::Xrpc { status, error } if (400..500).contains(status) && error == name)
+}
+
+impl AccountStep {
+    /// Step 1, from `getRepoStatus`' outcome: `active: true` is active;
+    /// `takendown` and `deactivated` end the read; `RepoNotFound` is gone;
+    /// any other answer (a `suspended` or unknown status, an error) is a
+    /// failed read.
+    pub fn of_repo_status(outcome: &Result<RepoStatus, ReadFailure>) -> Self {
+        match outcome {
+            Ok(s) if s.active => Self::State(AccountState::Active),
+            Ok(s) => match s.status.as_deref() {
+                Some("takendown") => Self::State(AccountState::Takendown),
+                Some("deactivated") => Self::State(AccountState::Deactivated),
+                other => Self::Failed(ReadFailure::AccountStatus(other.map(str::to_owned))),
+            },
+            Err(f) if is_xrpc_4xx(f, "RepoNotFound") => Self::State(AccountState::Gone),
+            Err(f) => Self::Failed(f.clone()),
+        }
+    }
+
+    /// Step 2, from `getLatestCommit`'s outcome: a `200` is active;
+    /// `RepoTakendown`, `RepoDeactivated` and `RepoNotFound` end the read;
+    /// anything else is a failed read.
+    pub fn of_latest_commit(outcome: &Result<LatestCommit, ReadFailure>) -> Self {
+        match outcome {
+            Ok(_) => Self::State(AccountState::Active),
+            Err(f) if is_xrpc_4xx(f, "RepoTakendown") => Self::State(AccountState::Takendown),
+            Err(f) if is_xrpc_4xx(f, "RepoDeactivated") => Self::State(AccountState::Deactivated),
+            Err(f) if is_xrpc_4xx(f, "RepoNotFound") => Self::State(AccountState::Gone),
+            Err(f) => Self::Failed(f.clone()),
+        }
+    }
+}
+
+/// The account check's result.
+#[derive(Debug, Clone)]
+pub struct AccountRead {
+    /// Step 1's send time (the own-takedown rule's timing test uses it).
+    pub sent_at: DateTime<Utc>,
+    /// Step 2's send time, when step 2 was sent.
+    pub latest_commit_sent_at: Option<DateTime<Utc>>,
+    /// The PDS.
+    pub host: Url,
+    /// The account's state, or the failed read.
+    pub outcome: AccountStep,
 }
 
 /// A record-level subject: a URI split into its parts.
@@ -539,6 +648,59 @@ impl PdsClient {
             sent_at: read.sent_at,
             host: read.host,
             outcome,
+        }
+    }
+
+    /// `com.atproto.sync.getLatestCommit` for `did`. An error answer keeps
+    /// its XRPC name (`RepoTakendown`, `RepoDeactivated`, `RepoNotFound`)
+    /// for [`AccountStep::of_latest_commit`].
+    pub async fn get_latest_commit(
+        &self,
+        host: &Url,
+        did: &str,
+    ) -> Read<Result<LatestCommit, ReadFailure>> {
+        let read = self
+            .read_get(
+                host,
+                GET_LATEST_COMMIT,
+                &[("did", did)],
+                HeaderMap::new(),
+                STATUS_LIMITS,
+            )
+            .await;
+        let outcome = read.outcome.and_then(|a| {
+            if a.status != 200 {
+                return Err(failure_of(&a));
+            }
+            serde_json::from_slice(&a.body).map_err(|_| ReadFailure::Parse)
+        });
+        Read {
+            sent_at: read.sent_at,
+            host: read.host,
+            outcome,
+        }
+    }
+
+    /// The account check:
+    /// `getRepoStatus`, then, only when it says active, `getLatestCommit`.
+    /// Never sends `getRecord`.
+    pub async fn account_state(&self, host: &Url, did: &str) -> AccountRead {
+        let status = self.get_repo_status(host, did).await;
+        let step1 = AccountStep::of_repo_status(&status.outcome);
+        if step1 != AccountStep::State(AccountState::Active) {
+            return AccountRead {
+                sent_at: status.sent_at,
+                latest_commit_sent_at: None,
+                host: status.host,
+                outcome: step1,
+            };
+        }
+        let commit = self.get_latest_commit(host, did).await;
+        AccountRead {
+            sent_at: status.sent_at,
+            latest_commit_sent_at: Some(commit.sent_at),
+            host: status.host,
+            outcome: AccountStep::of_latest_commit(&commit.outcome),
         }
     }
 }
@@ -988,6 +1150,173 @@ mod tests {
                 .unwrap_err(),
             ReadFailure::Xrpc { status: 400, .. }
         ));
+    }
+
+    const RS: &str = "/xrpc/com.atproto.sync.getRepoStatus";
+    const LC: &str = "/xrpc/com.atproto.sync.getLatestCommit";
+
+    fn status(active: bool, status: Option<&str>) -> Reply {
+        let mut v = serde_json::json!({"did": DID, "active": active});
+        if let Some(s) = status {
+            v["status"] = s.into();
+        }
+        Reply::json(200, &v)
+    }
+
+    fn commit() -> Reply {
+        Reply::json(
+            200,
+            &serde_json::json!({"cid": "bafyreicommit", "rev": "3l2"}),
+        )
+    }
+
+    /// Step 1's answer classes: every one but `active` ends the read with no
+    /// step 2; no class sends getRecord.
+    #[tokio::test]
+    async fn the_account_check_step_one_classes() {
+        use AccountState::*;
+        let cases: Vec<(Reply, AccountStep)> = vec![
+            (
+                status(false, Some("takendown")),
+                AccountStep::State(Takendown),
+            ),
+            (
+                status(false, Some("deactivated")),
+                AccountStep::State(Deactivated),
+            ),
+            (
+                Reply::xrpc_error(400, "RepoNotFound", "Could not find repo"),
+                AccountStep::State(Gone),
+            ),
+            (
+                status(false, Some("suspended")),
+                AccountStep::Failed(ReadFailure::AccountStatus(Some("suspended".into()))),
+            ),
+            (
+                status(false, Some("weird")),
+                AccountStep::Failed(ReadFailure::AccountStatus(Some("weird".into()))),
+            ),
+            (
+                status(false, None),
+                AccountStep::Failed(ReadFailure::AccountStatus(None)),
+            ),
+            (
+                Reply::xrpc_error(500, "InternalServerError", "x"),
+                AccountStep::Failed(ReadFailure::Xrpc {
+                    status: 500,
+                    error: "InternalServerError".into(),
+                }),
+            ),
+            (
+                Reply::xrpc_error(500, "RepoNotFound", "odd"),
+                AccountStep::Failed(ReadFailure::Xrpc {
+                    status: 500,
+                    error: "RepoNotFound".into(),
+                }),
+            ),
+            (
+                Reply::status(502),
+                AccountStep::Failed(ReadFailure::Status(502)),
+            ),
+        ];
+        for (reply, want) in cases {
+            let (stub, client, _, host) = setup().await;
+            stub.script("GET", RS, [reply]);
+            stub.script("GET", LC, [commit()]);
+            let r = client.account_state(&host, DID).await;
+            assert_eq!(r.outcome, want);
+            assert_eq!(r.latest_commit_sent_at, None);
+            assert!(stub.requests_to(LC).is_empty(), "no step 2 after {want:?}");
+            assert!(stub.requests_to(GR).is_empty(), "never getRecord");
+            assert_eq!(stub.requests_to(RS).len(), 1);
+        }
+    }
+
+    /// Step 2's classes, with step 1 active.
+    #[tokio::test]
+    async fn the_account_check_step_two_classes() {
+        use AccountState::*;
+        let cases: Vec<(Reply, AccountStep)> = vec![
+            (commit(), AccountStep::State(Active)),
+            (
+                Reply::xrpc_error(400, "RepoTakendown", "Repo has been takendown"),
+                AccountStep::State(Takendown),
+            ),
+            (
+                Reply::xrpc_error(400, "RepoDeactivated", "Repo has been deactivated"),
+                AccountStep::State(Deactivated),
+            ),
+            (
+                Reply::xrpc_error(400, "RepoNotFound", "Could not find repo"),
+                AccountStep::State(Gone),
+            ),
+            (
+                Reply::xrpc_error(400, "RepoSuspended", "x"),
+                AccountStep::Failed(ReadFailure::Xrpc {
+                    status: 400,
+                    error: "RepoSuspended".into(),
+                }),
+            ),
+            (
+                Reply::xrpc_error(503, "Unavailable", "x"),
+                AccountStep::Failed(ReadFailure::Xrpc {
+                    status: 503,
+                    error: "Unavailable".into(),
+                }),
+            ),
+            (
+                Reply::status(200).body("not json"),
+                AccountStep::Failed(ReadFailure::Parse),
+            ),
+        ];
+        for (reply, want) in cases {
+            let (stub, client, _, host) = setup().await;
+            stub.script("GET", RS, [status(true, None)]);
+            stub.script("GET", LC, [reply]);
+            let r = client.account_state(&host, DID).await;
+            assert_eq!(r.outcome, want);
+            assert!(r.latest_commit_sent_at.is_some());
+            let lc = stub.requests_to(LC);
+            assert_eq!(lc.len(), 1);
+            assert_eq!(lc[0].query_param("did").as_deref(), Some(DID));
+            assert!(stub.requests_to(GR).is_empty(), "never getRecord");
+        }
+        // An active status with a status string is still active.
+        let (stub, client, _, host) = setup().await;
+        stub.script("GET", RS, [status(true, Some("whatever"))]);
+        stub.script("GET", LC, [commit()]);
+        assert_eq!(
+            client.account_state(&host, DID).await.outcome,
+            AccountStep::State(Active)
+        );
+        // getLatestCommit parses.
+        let c = client.get_latest_commit(&host, DID).await.outcome.unwrap();
+        assert_eq!(c.rev, "3l2");
+    }
+
+    /// Step 1's send time is taken before its (delayed) answer, and step 2
+    /// records its own.
+    #[tokio::test]
+    async fn the_account_check_returns_step_ones_send_time() {
+        let (stub, client, clock, host) = setup().await;
+        stub.script(
+            "GET",
+            RS,
+            [status(true, None).delay(Duration::from_millis(300))],
+        );
+        stub.script("GET", LC, [commit()]);
+        let t0 = clock.now();
+        let task = {
+            let client = client.clone();
+            let host = host.clone();
+            tokio::spawn(async move { client.account_state(&host, DID).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock.advance(TimeDelta::hours(1));
+        let r = task.await.unwrap();
+        assert_eq!(r.sent_at, t0, "step 1's send time, before the answer");
+        assert_eq!(r.latest_commit_sent_at, Some(t0 + TimeDelta::hours(1)));
+        assert_eq!(r.outcome, AccountStep::State(AccountState::Active));
     }
 
     const USS: &str = "/xrpc/com.atproto.admin.updateSubjectStatus";
