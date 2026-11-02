@@ -1,0 +1,652 @@
+//! `com.atproto.sync.subscribeRepos` frames: the header, and
+//! for a `#commit` its op list, decoded; nothing else.
+//!
+//! A frame is two DAG-CBOR values back to back: a header `{op, t}` and a
+//! body. `op = 1` is a message of type `t` (`#commit`, `#account`,
+//! `#identity`, `#sync`, `#info`); `op = -1` is an error frame. A commit's
+//! `blocks` is a CAR file; it is kept as bytes and only searched for the
+//! block an op names ([`find_block`]), which the consumer CID-checks and
+//! stores as published. Record content is never decoded here.
+//!
+//! A frame that cannot be decoded is [`FrameError::Undecodable`], carrying
+//! the DID when the body still names one (the gap rules of tell the
+//! two apart).
+//!
+//! The encoders ([`encode_frame`], [`CommitFrame`], [`car`]) build frames for
+//! the relay stubs.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use proto_blue::lex_cbor;
+use proto_blue::lex_data::{Cid, LexValue};
+
+/// The largest frame accepted.
+pub const MAX_FRAME_BYTES: usize = 5 * 1024 * 1024;
+
+/// A record op's action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// `create`.
+    Create,
+    /// `update`.
+    Update,
+    /// `delete`.
+    Delete,
+}
+
+impl Action {
+    /// The `hosting_event.op` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "create" => Some(Self::Create),
+            "update" => Some(Self::Update),
+            "delete" => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
+/// One op of a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Op {
+    /// The action.
+    pub action: Action,
+    /// The collection NSID.
+    pub collection: String,
+    /// The record key.
+    pub rkey: String,
+    /// The record CID (none for a delete).
+    pub cid: Option<Cid>,
+}
+
+impl Op {
+    /// The record's AT-URI in `did`'s repo.
+    pub fn uri(&self, did: &str) -> String {
+        format!("at://{did}/{}/{}", self.collection, self.rkey)
+    }
+}
+
+/// A `#commit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    /// The relay's sequence number.
+    pub seq: i64,
+    /// The repo's DID.
+    pub repo: String,
+    /// The commit's revision (a TID).
+    pub rev: String,
+    /// The previous commit's revision, when given.
+    pub since: Option<String>,
+    /// The frame's own time.
+    pub time: Option<DateTime<Utc>>,
+    /// The ops.
+    pub ops: Vec<Op>,
+    /// The CAR of blocks, as sent (never decoded beyond its framing).
+    pub blocks: Vec<u8>,
+}
+
+/// A decoded frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    /// `#commit`.
+    Commit(Commit),
+    /// `#account`.
+    Account {
+        /// Sequence number.
+        seq: i64,
+        /// The DID.
+        did: String,
+        /// The frame's time.
+        time: Option<DateTime<Utc>>,
+        /// Whether the account is active.
+        active: bool,
+        /// Why not, when not.
+        status: Option<String>,
+    },
+    /// `#identity`.
+    Identity {
+        /// Sequence number.
+        seq: i64,
+        /// The DID.
+        did: String,
+        /// The frame's time.
+        time: Option<DateTime<Utc>>,
+        /// The handle, when given.
+        handle: Option<String>,
+    },
+    /// `#sync` (a repo reset).
+    Sync {
+        /// Sequence number.
+        seq: i64,
+        /// The DID.
+        did: String,
+        /// The repo's revision after the reset.
+        rev: String,
+        /// The frame's time.
+        time: Option<DateTime<Utc>>,
+    },
+    /// `#info` (`OutdatedCursor`, …).
+    Info {
+        /// The info name.
+        name: String,
+    },
+    /// An error frame (`op = -1`).
+    Error {
+        /// The error name (`FutureCursor`, `ConsumerTooSlow`, …).
+        error: String,
+    },
+    /// Another message type, ignored.
+    Other {
+        /// Its sequence number, when it has one.
+        seq: Option<i64>,
+    },
+}
+
+impl Frame {
+    /// The frame's sequence number, if it has one.
+    pub fn seq(&self) -> Option<i64> {
+        match self {
+            Self::Commit(c) => Some(c.seq),
+            Self::Account { seq, .. } | Self::Identity { seq, .. } | Self::Sync { seq, .. } => {
+                Some(*seq)
+            }
+            Self::Other { seq } => *seq,
+            Self::Info { .. } | Self::Error { .. } => None,
+        }
+    }
+
+    /// The DID the frame is about, if any.
+    pub fn did(&self) -> Option<&str> {
+        match self {
+            Self::Commit(c) => Some(&c.repo),
+            Self::Account { did, .. } | Self::Identity { did, .. } | Self::Sync { did, .. } => {
+                Some(did)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A frame that could not be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameError {
+    /// Over [`MAX_FRAME_BYTES`].
+    #[error("frame over the cap")]
+    TooLarge,
+    /// Not decodable; the DID when one could still be read.
+    #[error("frame not decodable")]
+    Undecodable {
+        /// The DID the body names, if readable.
+        did: Option<String>,
+    },
+}
+
+/// The length of the first CBOR item in `b` (definite lengths only), or
+/// `None` if it is malformed or truncated.
+fn cbor_item_len(b: &[u8], depth: u32) -> Option<usize> {
+    if depth > 64 {
+        return None;
+    }
+    let first = *b.first()?;
+    let major = first >> 5;
+    let info = first & 0x1f;
+    let (arg, head) = match info {
+        0..=23 => (u64::from(info), 1usize),
+        24 => (u64::from(*b.get(1)?), 2),
+        25 => (
+            u64::from(u16::from_be_bytes(b.get(1..3)?.try_into().ok()?)),
+            3,
+        ),
+        26 => (
+            u64::from(u32::from_be_bytes(b.get(1..5)?.try_into().ok()?)),
+            5,
+        ),
+        27 => (u64::from_be_bytes(b.get(1..9)?.try_into().ok()?), 9),
+        _ => return None,
+    };
+    let arg = usize::try_from(arg).ok()?;
+    match major {
+        0 | 1 | 7 => Some(head),
+        2 | 3 => {
+            let end = head.checked_add(arg)?;
+            (end <= b.len()).then_some(end)
+        }
+        4 | 5 => {
+            let items = if major == 5 { arg.checked_mul(2)? } else { arg };
+            let mut pos = head;
+            for _ in 0..items {
+                pos = pos.checked_add(cbor_item_len(b.get(pos..)?, depth + 1)?)?;
+            }
+            Some(pos)
+        }
+        6 => head.checked_add(cbor_item_len(b.get(head..)?, depth + 1)?),
+        _ => None,
+    }
+}
+
+fn get<'a>(m: &'a BTreeMap<String, LexValue>, k: &str) -> Option<&'a LexValue> {
+    m.get(k).filter(|v| !v.is_null())
+}
+
+fn string(m: &BTreeMap<String, LexValue>, k: &str) -> Option<String> {
+    get(m, k).and_then(LexValue::as_str).map(str::to_owned)
+}
+
+fn time(m: &BTreeMap<String, LexValue>) -> Option<DateTime<Utc>> {
+    string(m, "time")
+        .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&Utc))
+}
+
+fn op_of(v: &LexValue) -> Option<Op> {
+    let m = v.as_map()?;
+    let action = Action::parse(get(m, "action")?.as_str()?)?;
+    let path = get(m, "path")?.as_str()?;
+    let (collection, rkey) = path.split_once('/')?;
+    if collection.is_empty() || rkey.is_empty() || rkey.contains('/') {
+        return None;
+    }
+    let cid = match get(m, "cid") {
+        Some(v) => Some(v.as_cid()?.clone()),
+        None => None,
+    };
+    if action != Action::Delete && cid.is_none() {
+        return None;
+    }
+    Some(Op {
+        action,
+        collection: collection.to_owned(),
+        rkey: rkey.to_owned(),
+        cid,
+    })
+}
+
+/// Decode one frame.
+///
+/// # Errors
+///
+/// [`FrameError`].
+pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge);
+    }
+    let bad = |did: Option<String>| FrameError::Undecodable { did };
+    let n = cbor_item_len(bytes, 0).ok_or(bad(None))?;
+    let header = lex_cbor::decode_lenient(&bytes[..n]).map_err(|_| bad(None))?;
+    let body = lex_cbor::decode_lenient(&bytes[n..]).map_err(|_| bad(None))?;
+    let header = header.as_map().ok_or(bad(None))?;
+    let body = body.as_map().ok_or(bad(None))?;
+    let did_hint = string(body, "repo").or_else(|| string(body, "did"));
+    let bad_here = || bad(did_hint.clone());
+    let op = get(header, "op")
+        .and_then(LexValue::as_integer)
+        .ok_or_else(bad_here)?;
+    if op == -1 {
+        return Ok(Frame::Error {
+            error: string(body, "error").unwrap_or_default(),
+        });
+    }
+    if op != 1 {
+        return Err(bad_here());
+    }
+    let t = string(header, "t").ok_or_else(bad_here)?;
+    let seq = get(body, "seq").and_then(LexValue::as_integer);
+    let did = || string(body, "did").ok_or_else(bad_here);
+    let seq_req = || seq.ok_or_else(bad_here);
+    Ok(match t.as_str() {
+        "#commit" => {
+            let repo = string(body, "repo").ok_or_else(bad_here)?;
+            let rev = string(body, "rev").ok_or_else(bad_here)?;
+            let ops = get(body, "ops")
+                .and_then(LexValue::as_array)
+                .ok_or_else(bad_here)?
+                .iter()
+                .map(op_of)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(bad_here)?;
+            let blocks = get(body, "blocks")
+                .and_then(LexValue::as_bytes)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default();
+            Frame::Commit(Commit {
+                seq: seq_req()?,
+                repo,
+                rev,
+                since: string(body, "since"),
+                time: time(body),
+                ops,
+                blocks,
+            })
+        }
+        "#account" => Frame::Account {
+            seq: seq_req()?,
+            did: did()?,
+            time: time(body),
+            active: get(body, "active")
+                .and_then(LexValue::as_bool)
+                .ok_or_else(bad_here)?,
+            status: string(body, "status"),
+        },
+        "#identity" => Frame::Identity {
+            seq: seq_req()?,
+            did: did()?,
+            time: time(body),
+            handle: string(body, "handle"),
+        },
+        "#sync" => Frame::Sync {
+            seq: seq_req()?,
+            did: did()?,
+            rev: string(body, "rev").ok_or_else(bad_here)?,
+            time: time(body),
+        },
+        "#info" => Frame::Info {
+            name: string(body, "name").unwrap_or_default(),
+        },
+        _ => Frame::Other { seq },
+    })
+}
+
+fn read_varint(b: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut out = 0u64;
+    for i in 0..10 {
+        let byte = *b.get(*pos)?;
+        *pos += 1;
+        out |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// The block for `cid` in a CARv1, or `None` when the CAR does not carry it
+/// (or is malformed). The block bytes are returned as sent.
+pub fn find_block<'a>(car: &'a [u8], cid: &Cid) -> Option<&'a [u8]> {
+    let mut pos = 0usize;
+    let header_len = usize::try_from(read_varint(car, &mut pos)?).ok()?;
+    pos = pos.checked_add(header_len)?;
+    while pos < car.len() {
+        let len = usize::try_from(read_varint(car, &mut pos)?).ok()?;
+        let end = pos.checked_add(len)?;
+        let section = car.get(pos..end)?;
+        // A CIDv1: version, codec, multihash (code, length, digest).
+        let mut p = 0usize;
+        for _ in 0..3 {
+            read_varint(section, &mut p)?;
+        }
+        let digest_len = usize::try_from(read_varint(section, &mut p)?).ok()?;
+        let cid_end = p.checked_add(digest_len)?;
+        let this = Cid::from_bytes(section.get(..cid_end)?).ok()?;
+        if &this == cid {
+            return section.get(cid_end..);
+        }
+        pos = end;
+    }
+    None
+}
+
+fn varint(mut n: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// A CARv1 with `blocks` (each under the CID given, which may be wrong on
+/// purpose in a stub).
+pub fn car(roots: &[Cid], blocks: &[(Cid, Vec<u8>)]) -> Vec<u8> {
+    let header = LexValue::Map(BTreeMap::from([
+        ("version".to_owned(), LexValue::Integer(1)),
+        (
+            "roots".to_owned(),
+            LexValue::Array(roots.iter().cloned().map(LexValue::Cid).collect()),
+        ),
+    ]));
+    let h = lex_cbor::encode(&header).expect("a CAR header encodes");
+    let mut out = Vec::new();
+    varint(h.len() as u64, &mut out);
+    out.extend_from_slice(&h);
+    for (cid, block) in blocks {
+        let c = cid.to_bytes();
+        varint((c.len() + block.len()) as u64, &mut out);
+        out.extend_from_slice(&c);
+        out.extend_from_slice(block);
+    }
+    out
+}
+
+/// A frame of message type `t` with `body`.
+pub fn encode_frame(t: &str, body: &LexValue) -> Vec<u8> {
+    let header = LexValue::Map(BTreeMap::from([
+        ("op".to_owned(), LexValue::Integer(1)),
+        ("t".to_owned(), LexValue::String(t.to_owned())),
+    ]));
+    let mut out = lex_cbor::encode(&header).expect("a header encodes");
+    out.extend(lex_cbor::encode(body).expect("a body encodes"));
+    out
+}
+
+/// An error frame.
+pub fn encode_error_frame(error: &str, message: &str) -> Vec<u8> {
+    let header = LexValue::Map(BTreeMap::from([("op".to_owned(), LexValue::Integer(-1))]));
+    let body = LexValue::Map(BTreeMap::from([
+        ("error".to_owned(), LexValue::String(error.to_owned())),
+        ("message".to_owned(), LexValue::String(message.to_owned())),
+    ]));
+    let mut out = lex_cbor::encode(&header).expect("a header encodes");
+    out.extend(lex_cbor::encode(&body).expect("a body encodes"));
+    out
+}
+
+/// A `#commit` to encode (for stubs).
+#[derive(Debug, Clone, Default)]
+pub struct CommitFrame {
+    /// Sequence number.
+    pub seq: i64,
+    /// The repo.
+    pub repo: String,
+    /// The revision.
+    pub rev: String,
+    /// The previous revision.
+    pub since: Option<String>,
+    /// `(action, "collection/rkey", cid)`.
+    pub ops: Vec<(Action, String, Option<Cid>)>,
+    /// Blocks for the CAR, under the CID given.
+    pub blocks: Vec<(Cid, Vec<u8>)>,
+    /// The frame time (RFC 3339).
+    pub time: String,
+}
+
+impl CommitFrame {
+    /// The frame bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let ops = self
+            .ops
+            .iter()
+            .map(|(a, path, cid)| {
+                LexValue::Map(BTreeMap::from([
+                    ("action".to_owned(), LexValue::String(a.as_str().to_owned())),
+                    ("path".to_owned(), LexValue::String(path.clone())),
+                    (
+                        "cid".to_owned(),
+                        cid.clone().map_or(LexValue::Null, LexValue::Cid),
+                    ),
+                ]))
+            })
+            .collect();
+        let commit_cid = Cid::for_cbor(self.rev.as_bytes());
+        let body = LexValue::Map(BTreeMap::from([
+            ("seq".to_owned(), LexValue::Integer(self.seq)),
+            ("repo".to_owned(), LexValue::String(self.repo.clone())),
+            ("rev".to_owned(), LexValue::String(self.rev.clone())),
+            (
+                "since".to_owned(),
+                self.since.clone().map_or(LexValue::Null, LexValue::String),
+            ),
+            ("commit".to_owned(), LexValue::Cid(commit_cid.clone())),
+            ("rebase".to_owned(), LexValue::Bool(false)),
+            ("tooBig".to_owned(), LexValue::Bool(false)),
+            ("ops".to_owned(), LexValue::Array(ops)),
+            ("blobs".to_owned(), LexValue::Array(Vec::new())),
+            (
+                "blocks".to_owned(),
+                LexValue::Bytes(car(&[commit_cid], &self.blocks)),
+            ),
+            ("time".to_owned(), LexValue::String(self.time.clone())),
+        ]));
+        encode_frame("#commit", &body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(text: &str) -> (Cid, Vec<u8>) {
+        let v = LexValue::Map(BTreeMap::from([
+            (
+                "$type".to_owned(),
+                LexValue::String("app.bsky.feed.post".into()),
+            ),
+            ("text".to_owned(), LexValue::String(text.into())),
+        ]));
+        let b = lex_cbor::encode(&v).unwrap();
+        (Cid::for_cbor(&b), b)
+    }
+
+    #[test]
+    fn a_commit_round_trips_header_and_ops_only() {
+        let (cid, bytes) = block("hello");
+        let frame = CommitFrame {
+            seq: 42,
+            repo: "did:plc:a".into(),
+            rev: "3kaaaaaaaaaa2".into(),
+            since: Some("3kaaaaaaaaaa1".into()),
+            ops: vec![
+                (
+                    Action::Create,
+                    "app.bsky.feed.post/3kp".into(),
+                    Some(cid.clone()),
+                ),
+                (Action::Delete, "app.bsky.feed.post/3kq".into(), None),
+            ],
+            blocks: vec![(cid.clone(), bytes.clone())],
+            time: "2026-11-02T00:00:00Z".into(),
+        }
+        .encode();
+        let Frame::Commit(c) = decode(&frame).unwrap() else {
+            panic!("a commit");
+        };
+        assert_eq!(c.seq, 42);
+        assert_eq!(c.repo, "did:plc:a");
+        assert_eq!(c.since.as_deref(), Some("3kaaaaaaaaaa1"));
+        assert_eq!(c.ops.len(), 2);
+        assert_eq!(
+            c.ops[0].uri("did:plc:a"),
+            "at://did:plc:a/app.bsky.feed.post/3kp"
+        );
+        assert_eq!(c.ops[1].action, Action::Delete);
+        assert_eq!(c.ops[1].cid, None);
+        assert_eq!(find_block(&c.blocks, &cid), Some(bytes.as_slice()));
+        let (other, _) = block("other");
+        assert_eq!(find_block(&c.blocks, &other), None);
+    }
+
+    #[test]
+    fn account_identity_sync_info_and_error_frames() {
+        let m = |pairs: Vec<(&str, LexValue)>| {
+            LexValue::Map(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let s = |v: &str| LexValue::String(v.to_owned());
+        let f = encode_frame(
+            "#account",
+            &m(vec![
+                ("seq", LexValue::Integer(1)),
+                ("did", s("did:plc:a")),
+                ("active", LexValue::Bool(false)),
+                ("status", s("deleted")),
+                ("time", s("2026-11-02T00:00:00Z")),
+            ]),
+        );
+        assert!(matches!(
+            decode(&f).unwrap(),
+            Frame::Account { active: false, status: Some(ref st), .. } if st == "deleted"
+        ));
+        let f = encode_frame(
+            "#identity",
+            &m(vec![
+                ("seq", LexValue::Integer(2)),
+                ("did", s("did:plc:a")),
+                ("handle", s("a.example")),
+            ]),
+        );
+        assert!(
+            matches!(decode(&f).unwrap(), Frame::Identity { handle: Some(ref h), .. } if h == "a.example")
+        );
+        let f = encode_frame(
+            "#sync",
+            &m(vec![
+                ("seq", LexValue::Integer(3)),
+                ("did", s("did:plc:a")),
+                ("rev", s("3kzz")),
+                ("blocks", LexValue::Bytes(vec![])),
+            ]),
+        );
+        assert_eq!(decode(&f).unwrap().seq(), Some(3));
+        let f = encode_frame("#info", &m(vec![("name", s("OutdatedCursor"))]));
+        assert_eq!(
+            decode(&f).unwrap(),
+            Frame::Info {
+                name: "OutdatedCursor".into()
+            }
+        );
+        assert_eq!(
+            decode(&encode_error_frame("FutureCursor", "x")).unwrap(),
+            Frame::Error {
+                error: "FutureCursor".into()
+            }
+        );
+        let f = encode_frame("#handle", &m(vec![("seq", LexValue::Integer(9))]));
+        assert_eq!(decode(&f).unwrap(), Frame::Other { seq: Some(9) });
+    }
+
+    #[test]
+    fn undecodable_frames_say_whether_a_did_was_readable() {
+        assert_eq!(
+            decode(b"\xff\x00garbage"),
+            Err(FrameError::Undecodable { did: None })
+        );
+        // A commit body naming its repo but missing its rev.
+        let body = LexValue::Map(BTreeMap::from([
+            ("seq".to_owned(), LexValue::Integer(1)),
+            ("repo".to_owned(), LexValue::String("did:plc:a".into())),
+            ("ops".to_owned(), LexValue::Array(vec![])),
+        ]));
+        assert_eq!(
+            decode(&encode_frame("#commit", &body)),
+            Err(FrameError::Undecodable {
+                did: Some("did:plc:a".into())
+            })
+        );
+        let big = vec![0u8; MAX_FRAME_BYTES + 1];
+        assert_eq!(decode(&big), Err(FrameError::TooLarge));
+        // Deeply nested input does not overflow the stack.
+        let mut nested = vec![0x81u8; 10_000];
+        nested.push(0x00);
+        assert!(decode(&nested).is_err());
+    }
+}

@@ -1,0 +1,566 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use proto_blue::lex_cbor;
+use proto_blue::lex_data::{Cid, LexValue};
+use sqlx::PgPool;
+use url::Url;
+
+use super::frame::{Action, CommitFrame, encode_frame};
+use super::*;
+use crate::testing::relay_stub::RelayStub;
+use crate::testing::{EventFixture, TestSubject};
+
+const DID: &str = "did:plc:trackedauthor";
+const R1: &str = "wss://relay-one.example";
+const R2: &str = "wss://relay-two.example";
+const MARKER: &str = "RELAYMARKER7f3a";
+const STUB: FetchPolicy = FetchPolicy {
+    allow_http: true,
+    allow_private: true,
+};
+
+fn uri(rkey: &str) -> String {
+    format!("at://{DID}/app.bsky.feed.post/{rkey}")
+}
+
+async fn track(pool: &PgPool, rkey: &str) {
+    EventFixture::new("modEventReport", &TestSubject::public_post(DID, rkey))
+        .insert(pool)
+        .await;
+    sqlx::query("INSERT INTO tracked_account (did) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(DID)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn post(text: &str) -> (Cid, Vec<u8>) {
+    let v = LexValue::Map(BTreeMap::from([
+        (
+            "$type".to_owned(),
+            LexValue::String("app.bsky.feed.post".into()),
+        ),
+        ("text".to_owned(), LexValue::String(text.into())),
+        (
+            "createdAt".to_owned(),
+            LexValue::String("2026-11-02T00:00:00Z".into()),
+        ),
+    ]));
+    let b = lex_cbor::encode(&v).unwrap();
+    (Cid::for_cbor(&b), b)
+}
+
+struct C {
+    seq: i64,
+    did: &'static str,
+    rev: &'static str,
+    ops: Vec<(Action, String, Option<Cid>)>,
+    blocks: Vec<(Cid, Vec<u8>)>,
+}
+
+fn commit(c: C) -> Vec<u8> {
+    CommitFrame {
+        seq: c.seq,
+        repo: c.did.into(),
+        rev: c.rev.into(),
+        since: None,
+        ops: c.ops,
+        blocks: c.blocks,
+        time: "2026-11-02T00:00:00Z".into(),
+    }
+    .encode()
+}
+
+fn path(rkey: &str) -> String {
+    format!("app.bsky.feed.post/{rkey}")
+}
+
+fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) -> Consumer {
+    Consumer::new(
+        pool.clone(),
+        relay,
+        Url::parse("ws://127.0.0.1:9").unwrap(),
+        STUB,
+        tracked.clone(),
+        Arc::new(RelayStatus::new(false)),
+    )
+}
+
+async fn tracked_set(pool: &PgPool) -> Arc<TrackedSet> {
+    let t = TrackedSet::new();
+    t.refresh(pool).await.unwrap();
+    t
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT last_rev FROM relay_chain WHERE relay = $1 AND did = $2")
+        .bind(relay)
+        .bind(did)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+        .flatten()
+}
+
+#[sqlx::test]
+async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chain(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let mut c1 = consumer(&pool, R1, &set);
+    let (cid, block) = post("a");
+    c1.handle(&commit(C {
+        seq: 1,
+        did: DID,
+        rev: "3kaaaaaaaaa21",
+        ops: vec![(Action::Create, path("a"), Some(cid.clone()))],
+        blocks: vec![(cid, block)],
+    }))
+    .await
+    .unwrap();
+    let (cid_b, block_b) = post("b");
+    c1.handle(&commit(C {
+        seq: 2,
+        did: DID,
+        rev: "3kaaaaaaaaa22",
+        ops: vec![(Action::Create, path("b"), Some(cid_b.clone()))],
+        blocks: vec![(cid_b, block_b)],
+    }))
+    .await
+    .unwrap();
+    let (cid_x, block_x) = post("x");
+    c1.handle(&commit(C {
+        seq: 3,
+        did: "did:plc:stranger",
+        rev: "3kaaaaaaaaa29",
+        ops: vec![(
+            Action::Create,
+            "app.bsky.feed.post/x".into(),
+            Some(cid_x.clone()),
+        )],
+        blocks: vec![(cid_x, block_x)],
+    }))
+    .await
+    .unwrap();
+
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 1);
+    let row_uri: String = sqlx::query_scalar("SELECT uri FROM hosting_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row_uri, uri("a"));
+    assert_eq!(
+        last_rev(&pool, R1, DID).await.as_deref(),
+        Some("3kaaaaaaaaa22"),
+        "the untracked record's commit advanced the chain"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM relay_chain WHERE did = 'did:plc:stranger'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        1,
+        "only the tracked record's block"
+    );
+    assert_eq!(c1.storable_cursor(), Some(3));
+}
+
+#[sqlx::test]
+async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_own(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let mut fast = consumer(&pool, R1, &set);
+    let mut slow = consumer(&pool, R2, &set);
+    let (cid1, b1) = post("v1");
+    let (cid2, b2) = post("v2");
+    let first = commit(C {
+        seq: 10,
+        did: DID,
+        rev: "3kaaaaaaaab01",
+        ops: vec![(Action::Create, path("a"), Some(cid1.clone()))],
+        blocks: vec![(cid1, b1)],
+    });
+    let second = commit(C {
+        seq: 11,
+        did: DID,
+        rev: "3kaaaaaaaab02",
+        ops: vec![(Action::Update, path("a"), Some(cid2.clone()))],
+        blocks: vec![(cid2, b2)],
+    });
+    fast.handle(&first).await.unwrap();
+    fast.handle(&second).await.unwrap();
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    // The follow-up queued by the fast relay's ops is served (cleared) ...
+    sqlx::query("UPDATE subject_record_state SET relay_followup_due = '-infinity'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // ... and the slow relay's copies write no row and queue no read.
+    slow.handle(&first).await.unwrap();
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    assert_eq!(
+        last_rev(&pool, R1, DID).await.as_deref(),
+        Some("3kaaaaaaaab02")
+    );
+    assert_eq!(
+        last_rev(&pool, R2, DID).await.as_deref(),
+        Some("3kaaaaaaaab01"),
+        "the slow relay's chain moves on its own stream"
+    );
+    slow.handle(&second).await.unwrap();
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_record_state WHERE relay_followup_due <> '-infinity'"
+        )
+        .await,
+        0,
+        "copies queue no follow-up read"
+    );
+    assert_eq!(
+        last_rev(&pool, R2, DID).await.as_deref(),
+        Some("3kaaaaaaaab02")
+    );
+    // A replay of an older commit never moves a chain back.
+    fast.handle(&first).await.unwrap();
+    assert_eq!(
+        last_rev(&pool, R1, DID).await.as_deref(),
+        Some("3kaaaaaaaab02")
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+}
+
+/// A test log capture for the current thread.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Capture;
+    fn make_writer(&'a self) -> Capture {
+        self.clone()
+    }
+}
+
+#[sqlx::test]
+async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(pool: PgPool) {
+    let cap = Capture::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(cap.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(sub);
+
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let mut c1 = consumer(&pool, R1, &set);
+    let (cid, block) = post(MARKER);
+    c1.handle(&commit(C {
+        seq: 5,
+        did: DID,
+        rev: "3kaaaaaaaac01",
+        ops: vec![(Action::Update, path("a"), Some(cid.clone()))],
+        blocks: vec![(cid.clone(), block)],
+    }))
+    .await
+    .unwrap();
+    let (source, provenance, relay): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT source, provenance, source_relay FROM subject_snapshot WHERE uri = $1 AND cid = $2",
+    )
+    .bind(uri("a"))
+    .bind(cid.to_string_base32())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (source.as_str(), provenance.as_str(), relay.as_deref()),
+        ("relay", "source_asserted", Some)
+    );
+    let (current, state_at, due): (
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "SELECT current_cid, state_at, relay_followup_due FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri("a"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(current, None, "no live state from a relay");
+    assert_eq!(state_at, None);
+    assert!(
+        due > chrono::DateTime::<chrono::Utc>::MIN_UTC,
+        "a follow-up read is queued"
+    );
+
+    // A block whose content does not hash to the op's CID: dropped and
+    // logged; the op is still written.
+    let (claimed, _) = post("the genuine edit");
+    let (_, forged) = post("a forged body");
+    c1.handle(&commit(C {
+        seq: 6,
+        did: DID,
+        rev: "3kaaaaaaaac02",
+        ops: vec![(Action::Update, path("a"), Some(claimed.clone()))],
+        blocks: vec![(claimed.clone(), forged)],
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        count(
+            &pool,
+            &format!(
+                "SELECT count(*) FROM subject_snapshot WHERE cid = '{}'",
+                claimed.to_string_base32()
+            )
+        )
+        .await,
+        0
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("snapshot_cid_unverified"), "{log}");
+
+    // Nothing the consumer writes outside the snapshot, or logs, holds
+    // record content.
+    let rows: Vec<String> = sqlx::query_scalar("SELECT row_to_json(h)::text FROM hosting_event h")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|r| !r.contains(MARKER)));
+    assert!(!log.contains(MARKER));
+    let state: String =
+        sqlx::query_scalar("SELECT row_to_json(s)::text FROM subject_record_state s")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!state.contains(MARKER));
+}
+
+#[sqlx::test]
+async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let mut c1 = consumer(&pool, R1, &set);
+    let m = |pairs: Vec<(&str, LexValue)>| {
+        LexValue::Map(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let s = |v: &str| LexValue::String(v.to_owned());
+    for (seq, did) in [(1, DID), (2, "did:plc:stranger")] {
+        c1.handle(&encode_frame(
+            "#account",
+            &m(vec![
+                ("seq", LexValue::Integer(seq)),
+                ("did", s(did)),
+                ("active", LexValue::Bool(false)),
+                ("status", s("deactivated")),
+            ]),
+        ))
+        .await
+        .unwrap();
+        c1.handle(&encode_frame(
+            "#identity",
+            &m(vec![
+                ("seq", LexValue::Integer(seq + 10)),
+                ("did", s(did)),
+                ("handle", s("new.example")),
+            ]),
+        ))
+        .await
+        .unwrap();
+    }
+    type Row = (String, String, Option<String>, Option<bool>, Option<String>);
+    let rows: Vec<Row> =
+        sqlx::query_as("SELECT did, kind, status, active, handle FROM hosting_event ORDER BY seq")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                DID.to_owned(),
+                "account".to_owned(),
+                Some("deactivated".to_owned()),
+                Some(false),
+                None
+            ),
+            (
+                DID.to_owned(),
+                "identity".to_owned(),
+                None,
+                None,
+                Some("new.example".to_owned())
+            ),
+        ]
+    );
+}
+
+#[sqlx::test]
+async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
+    let set = tracked_set(&pool).await;
+    let mut c1 = consumer(&pool, R1, &set);
+    let target = uri("new");
+    let guard = set.pre_add(Some(&target), DID);
+    let (cid, block) = post("edited during intake");
+    c1.handle(&commit(C {
+        seq: 40,
+        did: DID,
+        rev: "3kaaaaaaaad01",
+        ops: vec![(Action::Update, path("new"), Some(cid.clone()))],
+        blocks: vec![(cid, block)],
+    }))
+    .await
+    .unwrap();
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 0);
+    assert_eq!(
+        c1.storable_cursor(),
+        Some(39),
+        "the cursor never passes a held frame"
+    );
+    // The event commits (its rows exist), then the held frame applies.
+    track(&pool, "new").await;
+    guard.committed();
+    assert_eq!(c1.apply_released().await, 1);
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 1);
+    assert_eq!(c1.storable_cursor(), Some(40));
+
+    // A failed event's held frames are dropped.
+    let other = uri("failed");
+    let guard = set.pre_add(Some(&other), "did:plc:failing");
+    c1.handle(&commit(C {
+        seq: 41,
+        did: "did:plc:failing",
+        rev: "3kaaaaaaaad02",
+        ops: vec![(Action::Delete, "app.bsky.feed.post/failed".into(), None)],
+        blocks: vec![],
+    }))
+    .await
+    .unwrap();
+    drop(guard);
+    assert_eq!(c1.apply_released().await, 0);
+    assert_eq!(c1.storable_cursor(), Some(41));
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 1);
+}
+
+#[sqlx::test]
+async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let (cid1, b1) = post("one");
+    let (cid2, b2) = post("two");
+    let frames = vec![
+        (
+            1,
+            commit(C {
+                seq: 1,
+                did: DID,
+                rev: "3kaaaaaaaae01",
+                ops: vec![(Action::Create, path("a"), Some(cid1.clone()))],
+                blocks: vec![(cid1, b1)],
+            }),
+        ),
+        (
+            2,
+            commit(C {
+                seq: 2,
+                did: DID,
+                rev: "3kaaaaaaaae02",
+                ops: vec![(Action::Update, path("a"), Some(cid2.clone()))],
+                blocks: vec![(cid2, b2)],
+            }),
+        ),
+    ];
+    let stub = RelayStub::start(frames).await;
+    let relay = "wss://stub.example";
+    let status = Arc::new(RelayStatus::new(false));
+    let run = |status: Arc<RelayStatus>| {
+        let c = Consumer::new(
+            pool.clone(),
+            relay,
+            Url::parse(&stub.url()).unwrap(),
+            STUB,
+            set.clone(),
+            status,
+        );
+        tokio::spawn(c.run())
+    };
+    let task = run(status.clone());
+    let mut cursor = None;
+    for _ in 0..100 {
+        cursor = apply::load_cursor(&pool, relay).await.unwrap();
+        if cursor == Some(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(cursor, Some(2), "the cursor follows the processed frames");
+    assert!(status.connected(relay));
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    task.abort();
+
+    // Restarted: resumes from the stored cursor; nothing is written twice.
+    let task = run(Arc::new(RelayStatus::new(false)));
+    for _ in 0..100 {
+        if stub.cursors().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(stub.cursors(), vec![None, Some(2)]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn plain_ws_and_private_addresses_are_refused_in_production() {
+    let Err(err) = stream::connect(
+        &Url::parse("ws://relay.example/xrpc/x").unwrap(),
+        FetchPolicy::STRICT,
+    )
+    .await
+    else {
+        panic!("plain ws refused");
+    };
+    assert!(matches!(err, stream::ConnectError::NotWss), "{err}");
+    for u in ["wss://127.0.0.1:9/x", "wss://[::1]:9/x", "wss://10.0.0.1/x"] {
+        let Err(err) = stream::connect(&Url::parse(u).unwrap(), FetchPolicy::STRICT).await else {
+            panic!("{u} refused");
+        };
+        assert!(matches!(err, stream::ConnectError::Blocked), "{u}: {err}");
+    }
+}
+
+#[sqlx::test]
+async fn an_empty_relay_list_turns_the_log_off(pool: PgPool) {
+    let set = TrackedSet::new();
+    let (status, tasks) = start(&pool, &[], STUB, &set).await;
+    assert!(status.disabled);
+    assert!(tasks.is_empty());
+    assert!(
+        !status.silent_for(Duration::ZERO, tokio::time::Instant::now()),
+        "no silence warning while the log is off"
+    );
+}

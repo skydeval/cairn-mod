@@ -1,0 +1,514 @@
+//! One relay's stream (, "Cursors", "Unreachable
+//! relays").
+//!
+//! - **Connect:** `wss` only, to an address the SSRF rules allow (cairn
+//!   resolves the host and connects the socket itself, then runs TLS over
+//!   it), unauthenticated, frames capped at 5 MiB, resuming from the stored
+//!   cursor.
+//! - **Reconnect:** a relay that refuses, drops or stalls (no frame for
+//!   60 s) is reconnected with backoff, 1 s doubling to 5 minutes (reset
+//!   once a connection delivers a frame). It never stops cairn.
+//! - **Cursor:** written to `service_state` after the frame's rows commit,
+//!   at most once a second, and never past the lowest `seq` still held for a
+//!   pending subject ([`super::tracked`]).
+//! - **Metrics:** `cairn_relay_connected{relay}` and
+//!   `cairn_relay_lag_seconds{relay}` (now minus the last frame's time).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use sqlx::PgPool;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use url::Url;
+
+use super::apply::{AccountRow, apply_account, apply_commit, load_cursor, save_cursor};
+use super::frame::{self, Frame, MAX_FRAME_BYTES};
+use super::tracked::{Class, TrackedSet};
+use crate::clients::http::{FetchPolicy, is_blocked_ip};
+
+/// No frame for this long is a stall.
+pub const STALL: Duration = Duration::from_secs(60);
+/// The first reconnect delay.
+pub const BACKOFF_START: Duration = Duration::from_secs(1);
+/// The longest reconnect delay.
+pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
+/// The most often a cursor is written.
+pub const CURSOR_EVERY: Duration = Duration::from_secs(1);
+/// The connect budget (DNS, TCP, TLS and the upgrade).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The UI's view of the relays.
+#[derive(Debug, Default)]
+pub struct RelayStatus {
+    /// `[relays] urls = []`: the relay log is off.
+    pub disabled: bool,
+    health: Mutex<HashMap<String, Health>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Health {
+    connected: bool,
+    last_frame: Option<Instant>,
+}
+
+impl RelayStatus {
+    /// A status for an enabled or disabled log.
+    pub fn new(disabled: bool) -> Self {
+        Self {
+            disabled,
+            health: Mutex::default(),
+        }
+    }
+
+    fn update(&self, relay: &str, f: impl FnOnce(&mut Health)) {
+        let mut h = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        f(h.entry(relay.to_owned()).or_default());
+    }
+
+    /// Whether `relay` is connected.
+    pub fn connected(&self, relay: &str) -> bool {
+        self.health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(relay)
+            .is_some_and(|h| h.connected)
+    }
+
+    /// Whether no relay has delivered a frame within `within` (the header
+    /// warns at 5 minutes). Never true while the log is off.
+    pub fn silent_for(&self, within: Duration, since_start: Instant) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let h = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = h.values().filter_map(|h| h.last_frame).max();
+        last.unwrap_or(since_start).elapsed() >= within
+    }
+}
+
+/// Why a connection could not be made.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    /// Not a `wss` URL (or `ws` where the policy allows it).
+    #[error("only wss relay URLs are allowed")]
+    NotWss,
+    /// No usable host.
+    #[error("the relay URL has no usable host")]
+    BadUrl,
+    /// Every address is a blocked address.
+    #[error("the relay host is a blocked address")]
+    Blocked,
+    /// DNS, TCP or TLS failed.
+    #[error("connect failed: {0}")]
+    Io(std::io::ErrorKind),
+    /// The upgrade failed.
+    #[error("the WebSocket upgrade failed")]
+    Upgrade,
+}
+
+/// A byte stream the WebSocket runs over (TCP, or TLS over TCP).
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// A connected relay stream.
+pub type RelaySocket = WebSocketStream<Box<dyn Io>>;
+
+fn tls_config() -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+/// Connect to `url` under `policy` (production: [`FetchPolicy::STRICT`],
+/// `wss` and public addresses only).
+///
+/// # Errors
+///
+/// [`ConnectError`].
+pub async fn connect(url: &Url, policy: FetchPolicy) -> Result<RelaySocket, ConnectError> {
+    let tls = match url.scheme() {
+        "wss" => true,
+        "ws" if policy.allow_http => false,
+        _ => return Err(ConnectError::NotWss),
+    };
+    let port = url.port_or_known_default().ok_or(ConnectError::BadUrl)?;
+    let (name, addrs): (String, Vec<SocketAddr>) = match url.host() {
+        Some(url::Host::Domain(d)) => (
+            d.to_owned(),
+            tokio::net::lookup_host((d, port))
+                .await
+                .map_err(|e| ConnectError::Io(e.kind()))?
+                .collect(),
+        ),
+        Some(url::Host::Ipv4(v4)) => (v4.to_string(), vec![SocketAddr::new(IpAddr::V4(v4), port)]),
+        Some(url::Host::Ipv6(v6)) => (v6.to_string(), vec![SocketAddr::new(IpAddr::V6(v6), port)]),
+        None => return Err(ConnectError::BadUrl),
+    };
+    let allowed: Vec<SocketAddr> = addrs
+        .into_iter()
+        .filter(|a| policy.allow_private || !is_blocked_ip(a.ip()))
+        .collect();
+    if allowed.is_empty() {
+        return Err(ConnectError::Blocked);
+    }
+    let mut last = std::io::ErrorKind::NotFound;
+    let mut tcp = None;
+    for a in allowed {
+        match tokio::net::TcpStream::connect(a).await {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last = e.kind(),
+        }
+    }
+    let tcp = tcp.ok_or(ConnectError::Io(last))?;
+    let io: Box<dyn Io> = if tls {
+        let server =
+            rustls::pki_types::ServerName::try_from(name).map_err(|_| ConnectError::BadUrl)?;
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_config()));
+        Box::new(
+            connector
+                .connect(server, tcp)
+                .await
+                .map_err(|e| ConnectError::Io(e.kind()))?,
+        )
+    } else {
+        Box::new(tcp)
+    };
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES));
+    let (ws, _) = tokio_tungstenite::client_async_with_config(url.as_str(), io, Some(config))
+        .await
+        .map_err(|_| ConnectError::Upgrade)?;
+    Ok(ws)
+}
+
+/// One relay's consumer.
+pub struct Consumer {
+    pool: PgPool,
+    /// The relay's normalized URL (the `relay` column and the cursor key).
+    relay: String,
+    url: Url,
+    policy: FetchPolicy,
+    tracked: Arc<TrackedSet>,
+    status: Arc<RelayStatus>,
+    replay: mpsc::UnboundedReceiver<Arc<Frame>>,
+    processed: Option<i64>,
+    written: Option<i64>,
+    last_write: Option<Instant>,
+}
+
+impl std::fmt::Debug for Consumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Consumer")
+            .field("relay", &self.relay)
+            .finish()
+    }
+}
+
+/// How a read loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// No frame for [`STALL`].
+    Stalled,
+    /// The relay closed or the socket failed.
+    Closed,
+    /// The relay sent an error frame.
+    ErrorFrame,
+}
+
+impl Consumer {
+    /// A consumer for `relay` (normalized) at `url`.
+    pub fn new(
+        pool: PgPool,
+        relay: &str,
+        url: Url,
+        policy: FetchPolicy,
+        tracked: Arc<TrackedSet>,
+        status: Arc<RelayStatus>,
+    ) -> Self {
+        let replay = tracked.register(relay);
+        Self {
+            pool,
+            relay: relay.to_owned(),
+            url,
+            policy,
+            tracked,
+            status,
+            replay,
+            processed: None,
+            written: None,
+            last_write: None,
+        }
+    }
+
+    fn gauge(&self, v: f64) {
+        metrics::gauge!("cairn_relay_connected", "relay" => self.relay.clone()).set(v);
+    }
+
+    /// Decode and apply one frame. A database error leaves the frame
+    /// unprocessed (the cursor does not pass it).
+    ///
+    /// # Errors
+    ///
+    /// The relay sent an error frame (the connection is dropped).
+    pub async fn handle(&mut self, bytes: &[u8]) -> Result<(), Ended> {
+        let frame = match frame::decode(bytes) {
+            Ok(f) => f,
+            Err(e) => {
+                // The gap rules for an undecodable or oversized frame are
+                // (relay consumer II).
+                tracing::warn!(event = "relay_frame_undecodable", relay = %self.relay, error = %e);
+                return Ok(());
+            }
+        };
+        if let Frame::Error { error } = &frame {
+            tracing::warn!(event = "relay_error_frame", relay = %self.relay, error = %error);
+            return Err(Ended::ErrorFrame);
+        }
+        let frame = Arc::new(frame);
+        if self.apply(&frame).await {
+            if let Some(seq) = frame.seq() {
+                self.processed = Some(self.processed.map_or(seq, |p| p.max(seq)));
+            }
+            self.save_cursor(false).await;
+        }
+        Ok(())
+    }
+
+    /// Apply a frame; false on a database error.
+    async fn apply(&mut self, frame: &Arc<Frame>) -> bool {
+        if let Some(t) = match &**frame {
+            Frame::Commit(c) => c.time,
+            Frame::Account { time, .. } | Frame::Identity { time, .. } => *time,
+            _ => None,
+        } {
+            let lag = (chrono::Utc::now() - t).num_milliseconds() as f64 / 1000.0;
+            metrics::gauge!("cairn_relay_lag_seconds", "relay" => self.relay.clone())
+                .set(lag.max(0.0));
+        }
+        let result = match &**frame {
+            Frame::Commit(c) => match apply_commit(&self.pool, &self.relay, c, &self.tracked).await
+            {
+                Ok(applied) => {
+                    if applied.hold {
+                        self.tracked.hold(&self.relay, frame.clone());
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
+            Frame::Account {
+                seq,
+                did,
+                time,
+                active,
+                status,
+            } => {
+                let row = AccountRow {
+                    kind: "account",
+                    did,
+                    active: Some(*active),
+                    status: status.as_deref(),
+                    handle: None,
+                    seq: *seq,
+                    time: *time,
+                };
+                self.account(frame, did, &row).await
+            }
+            Frame::Identity {
+                seq,
+                did,
+                time,
+                handle,
+            } => {
+                let row = AccountRow {
+                    kind: "identity",
+                    did,
+                    active: None,
+                    status: None,
+                    handle: handle.as_deref(),
+                    seq: *seq,
+                    time: *time,
+                };
+                self.account(frame, did, &row).await
+            }
+            // `#sync`, `#info` and the gap rules are "Order and
+            // duplicates" and "Gaps" (relay consumer II).
+            Frame::Sync { .. } | Frame::Info { .. } | Frame::Error { .. } | Frame::Other { .. } => {
+                Ok(())
+            }
+        };
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(event = "relay_apply_failed", relay = %self.relay, error = %e);
+                false
+            }
+        }
+    }
+
+    async fn account(
+        &self,
+        frame: &Arc<Frame>,
+        did: &str,
+        row: &AccountRow<'_>,
+    ) -> Result<(), crate::db::TxError> {
+        match self.tracked.did_class(did) {
+            Class::Tracked => apply_account(&self.pool, &self.relay, row)
+                .await
+                .map(|_| ()),
+            Class::Pending => {
+                self.tracked.hold(&self.relay, frame.clone());
+                Ok(())
+            }
+            Class::Untracked => Ok(()),
+        }
+    }
+
+    /// The cursor that may be stored: the last processed `seq`, but never
+    /// past a frame still held.
+    pub fn storable_cursor(&self) -> Option<i64> {
+        let p = self.processed?;
+        Some(match self.tracked.lowest_held(&self.relay) {
+            Some(h) => p.min(h - 1),
+            None => p,
+        })
+    }
+
+    async fn save_cursor(&mut self, force: bool) {
+        let Some(c) = self.storable_cursor() else {
+            return;
+        };
+        if self.written == Some(c) {
+            return;
+        }
+        if !force && self.last_write.is_some_and(|t| t.elapsed() < CURSOR_EVERY) {
+            return;
+        }
+        match save_cursor(&self.pool, &self.relay, c).await {
+            Ok(()) => {
+                self.written = Some(c);
+                self.last_write = Some(Instant::now());
+            }
+            Err(e) => {
+                tracing::warn!(event = "relay_cursor_write_failed", relay = %self.relay, error = %crate::error::Error::from(e));
+            }
+        }
+    }
+
+    /// Apply every held frame already released to this relay (their
+    /// subjects committed). Returns how many were applied.
+    pub async fn apply_released(&mut self) -> usize {
+        let mut n = 0;
+        while let Ok(frame) = self.replay.try_recv() {
+            if self.apply(&frame).await {
+                n += 1;
+            } else {
+                self.tracked.hold(&self.relay, frame);
+            }
+        }
+        self.save_cursor(false).await;
+        n
+    }
+
+    /// Read one connection until it closes, stalls or sends an error.
+    /// Returns how it ended and whether it delivered a frame.
+    pub async fn read(&mut self, ws: &mut RelaySocket) -> (Ended, bool) {
+        let mut got = false;
+        // The stall deadline moves only when the relay sends something; the
+        // cursor tick and released frames do not move it.
+        let mut stall_at = Instant::now() + STALL;
+        let mut tick = tokio::time::interval(CURSOR_EVERY);
+        let ended = loop {
+            tokio::select! {
+                msg = tokio::time::timeout_at(stall_at, ws.next()) => match msg {
+                    Err(_) => break Ended::Stalled,
+                    Ok(None | Some(Err(_))) => break Ended::Closed,
+                    Ok(Some(Ok(Message::Binary(b)))) => {
+                        got = true;
+                        stall_at = Instant::now() + STALL;
+                        self.status.update(&self.relay, |h| h.last_frame = Some(Instant::now()));
+                        if let Err(e) = self.handle(&b).await {
+                            break e;
+                        }
+                    }
+                    Ok(Some(Ok(Message::Ping(_)))) => {
+                        stall_at = Instant::now() + STALL;
+                        // The pong is queued by the read; send it.
+                        let _ = ws.flush().await;
+                    }
+                    Ok(Some(Ok(Message::Close(_)))) => break Ended::Closed,
+                    Ok(Some(Ok(_))) => stall_at = Instant::now() + STALL,
+                },
+                _ = tick.tick() => {
+                    // The last processed frame is written within a second.
+                    self.save_cursor(false).await;
+                }
+                Some(frame) = self.replay.recv() => {
+                    // A held frame whose subject committed.
+                    if !self.apply(&frame).await {
+                        self.tracked.hold(&self.relay, frame);
+                    }
+                    self.save_cursor(false).await;
+                }
+            }
+        };
+        self.save_cursor(true).await;
+        (ended, got)
+    }
+
+    /// The URL to connect to, with the stored cursor.
+    async fn resume_url(&self) -> Url {
+        let mut url = self.url.clone();
+        if let Ok(Some(c)) = load_cursor(&self.pool, &self.relay).await {
+            url.query_pairs_mut().append_pair("cursor", &c.to_string());
+        }
+        url
+    }
+
+    /// Run for the life of the process.
+    pub async fn run(mut self) {
+        self.gauge(0.0);
+        let mut backoff = BACKOFF_START;
+        loop {
+            let url = self.resume_url().await;
+            match tokio::time::timeout(CONNECT_TIMEOUT, connect(&url, self.policy)).await {
+                Ok(Ok(mut ws)) => {
+                    tracing::info!(event = "relay_connected", relay = %self.relay);
+                    self.gauge(1.0);
+                    self.status.update(&self.relay, |h| h.connected = true);
+                    let (ended, got) = self.read(&mut ws).await;
+                    self.gauge(0.0);
+                    self.status.update(&self.relay, |h| h.connected = false);
+                    tracing::warn!(event = "relay_disconnected", relay = %self.relay, ended = ?ended);
+                    if got {
+                        backoff = BACKOFF_START;
+                    }
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(event = "relay_connect_failed", relay = %self.relay, error = %e);
+                }
+                Err(_) => {
+                    tracing::warn!(event = "relay_connect_failed", relay = %self.relay, error = "timed out");
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+}

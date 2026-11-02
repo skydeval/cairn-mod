@@ -15,6 +15,7 @@
 //!   ).
 
 pub mod fixtures;
+pub mod relay_stub;
 pub mod skew;
 pub mod stub;
 

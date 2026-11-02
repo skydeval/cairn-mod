@@ -17,7 +17,8 @@
 //!
 //! While serving, the scope watcher reads E1 every 60 s (10 s after a
 //! failure), the E5 probe runs every 60 s while the instance clock is set,
-//! and the lock connection is checked every 5 s; a failed check exits 70.
+//! the relay log reads each `[relays] urls` relay, and the lock
+//! connection is checked every 5 s; a failed check exits 70.
 //! SIGTERM or SIGINT shuts down gracefully (exit 0).
 
 use std::future::{Future, IntoFuture};
@@ -29,7 +30,7 @@ use std::sync::Arc;
 use crate::auth::key::SigningKey;
 use crate::auth::outbound::ServiceSigner;
 use crate::clients::did::DidResolver;
-use crate::clients::http::HttpClient;
+use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clients::prism::e1::E1Client;
 use crate::clients::prism::e5::E5Client;
 use crate::clients::prism::{CallClass, PrismClient};
@@ -40,8 +41,9 @@ use crate::error::exit;
 use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
+use crate::relay::TrackedSet;
 use crate::telemetry::Metrics;
-use crate::{db, process};
+use crate::{db, process, relay};
 
 /// The upstreams `cairn serve` starts its background readers with.
 #[derive(Debug)]
@@ -200,7 +202,17 @@ where
         loaded.config.service.did.as_str().to_owned(),
         loaded.config.snapshot.e5_absent,
     ));
-    let background = [watcher_task, probe_task];
+    // The relay log: one consumer per `[relays] urls` entry.
+    let tracked = TrackedSet::new();
+    let (_relay_status, relay_tasks) = relay::start(
+        &pool,
+        &loaded.config.relays.urls,
+        FetchPolicy::STRICT,
+        &tracked,
+    )
+    .await;
+    let mut background = vec![watcher_task, probe_task];
+    background.extend(relay_tasks);
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
 
     let listener = match tokio::net::TcpListener::bind(listen).await {
@@ -254,6 +266,9 @@ mod tests {
     use crate::model::scope::{E1Caller, E1Failed, Memberships};
     use crate::model::snapshot::chain::IndexAnswer;
 
+    /// Tests never connect to the public relays.
+    const NO_RELAYS: &str = "[relays]\nurls = []";
+
     fn test_key() -> Arc<SigningKey> {
         Arc::new(SigningKey::from_bytes([0x42; 32]))
     }
@@ -295,7 +310,7 @@ mod tests {
     #[sqlx::test]
     async fn the_scope_is_read_and_persisted_before_the_listener_binds(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", "");
+        let loaded = config_with(&url, "/k", NO_RELAYS);
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let upstreams = Upstreams {
@@ -384,7 +399,7 @@ mod tests {
     #[sqlx::test]
     async fn waits_for_the_lock_before_binding_then_serves_and_stops(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", "");
+        let loaded = config_with(&url, "/k", NO_RELAYS);
         let other = InstanceLock::acquire(&url, Duration::from_millis(100)).await;
 
         let addr = free_addr();
@@ -439,7 +454,7 @@ mod tests {
     #[sqlx::test]
     async fn a_killed_lock_backend_exits_70_within_10_s(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", "");
+        let loaded = config_with(&url, "/k", NO_RELAYS);
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
