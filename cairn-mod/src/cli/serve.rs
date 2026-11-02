@@ -366,11 +366,15 @@ where
     ));
     // The relay log: one consumer per `[relays] urls` entry.
     let tracked = TrackedSet::new();
+    // One resolver for the relay log: the consumers read its cache only
+    // (never fetching), the worker fetches through it.
+    let relay_resolver = upstream_resolver(loaded, upstream_http(loaded));
     let (relay_status, relay_tasks) = relay::start(
         &pool,
         &loaded.config.relays.urls,
         relay_policy(loaded),
         &tracked,
+        &relay_resolver,
     )
     .await;
     let mut background = vec![watcher_task, probe_task];
@@ -384,7 +388,7 @@ where
         let signer = outbound_signer(loaded, key.clone(), clock.clone());
         background.push(relay::start_worker(
             pool.clone(),
-            upstream_resolver(loaded, http.clone()),
+            relay_resolver,
             PdsClient::new(http, signer, clock),
             AnyOutboxRow,
         ));

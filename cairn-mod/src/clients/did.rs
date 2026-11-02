@@ -6,11 +6,20 @@
 //!   Every fetch goes through the hardened client (https only, public
 //!   addresses, no redirects) with [`DOC_LIMITS`]. A document whose `id` is
 //!   not the DID asked for is a failed resolution.
-//! - **Cache.** A resolved document is cached for [`CACHE_TTL`] (5 min).
-//!   [`Freshness::Cached`] answers from a live entry; [`Freshness::Fresh`]
-//!   always fetches, and refreshes
-//!   the entry on success. Expired entries are kept, so a caller that needs
-//!   *any* answer can fall back to one.
+//! - **Cache.** A resolved document is cached for [`CACHE_TTL`] (5 min)
+//!   from its fetch's start. [`Freshness::Cached`] answers from a live
+//!   entry; [`Freshness::Fresh`] always fetches (the purge's confirmation
+//!   needs it,), and refreshes the entry on success. A write never
+//!   replaces an entry whose fetch started later (newest-fetch-start-wins).
+//!   Expired entries are kept, so a caller that needs *any* answer can fall
+//!   back to one.
+//! - **Relay verification.**
+//!   [`DidResolver::current`] and [`DidResolver::current_for_relay`] read
+//!   the cache without ever fetching (the relay consumer's view; the latter
+//!   also honours that relay's last `#identity`,
+//!   [`DidResolver::note_identity`]); [`DidResolver::worker_fetch`] is the
+//!   relay worker's fetch, with its start on the database clock and the
+//!   per-DID `last_fresh_at`.
 //! - **Fallback.** [`DidResolver::resolve_with_fallback`]
 //!   tries a fresh resolution, then a cached one however old, then the
 //!   document stored with the subject's snapshot (`stored_did_document`),
@@ -215,7 +224,44 @@ pub enum Source {
 #[derive(Debug, Clone)]
 struct Entry {
     doc: Arc<DidDocument>,
-    fetched_at: DateTime<Utc>,
+    /// When the fetch that produced it started (the process clock). The
+    /// entry's age, newest-fetch-start-wins writes and the per-relay
+    /// `#identity` rule all use it.
+    started_at: DateTime<Utc>,
+}
+
+/// A current document (no older than [`CACHE_TTL`]) and when its fetch
+/// started.
+#[derive(Debug, Clone)]
+pub struct Current {
+    /// The document.
+    pub doc: Arc<DidDocument>,
+    /// Its fetch's start, process clock.
+    pub started_at: DateTime<Utc>,
+}
+
+/// A relay worker's fetch: the document, and its
+/// start on both clocks.
+#[derive(Debug, Clone)]
+pub struct WorkerFetch {
+    /// The document.
+    pub doc: Arc<DidDocument>,
+    /// The database clock (`clock_timestamp()`) read just before the fetch
+    /// was sent: a parked bundle settles against it only if parked earlier.
+    pub db_started_at: DateTime<Utc>,
+    /// The process clock at the same point (the cache entry's start).
+    pub started_at: DateTime<Utc>,
+}
+
+/// Why a worker fetch failed.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerFetchError {
+    /// Reading the database clock failed (nothing was fetched).
+    #[error("database: {0}")]
+    Db(#[from] sqlx::Error),
+    /// The resolution failed.
+    #[error("{0}")]
+    Resolve(#[from] ResolveError),
 }
 
 /// The resolver: fetches, the cache, the fallback order.
@@ -224,8 +270,17 @@ pub struct DidResolver {
     http: HttpClient,
     plc: Url,
     cache: Arc<Mutex<HashMap<String, Entry>>>,
+    /// Per DID: when the relay worker last fetched it (process clock).
+    /// Set only by [`DidResolver::worker_fetch`].
+    last_fresh: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    /// Per (relay, DID): when that relay last delivered `#identity` for the
+    /// DID (process clock; in memory only).
+    identity_seen: Arc<Mutex<IdentitySeen>>,
     clock: Arc<dyn Clock>,
 }
+
+/// `(relay, DID)` → when that relay last delivered `#identity` for the DID.
+type IdentitySeen = HashMap<(String, String), DateTime<Utc>>;
 
 impl DidResolver {
     /// A resolver against [`PLC_DIRECTORY`] on the process clock.
@@ -243,12 +298,29 @@ impl DidResolver {
             http,
             plc,
             cache: Arc::default(),
+            last_fresh: Arc::default(),
+            identity_seen: Arc::default(),
             clock,
         }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self, started_at: DateTime<Utc>) -> bool {
+        self.clock.now() - started_at < TimeDelta::from_std(CACHE_TTL).expect("ttl")
+    }
+
+    /// Cache `doc`, fetched from `started_at`, unless the entry already
+    /// holds a fetch that started later (newest-fetch-start-wins: an older
+    /// fetch finishing last never overwrites a newer one).
+    fn store(&self, did: &str, doc: Arc<DidDocument>, started_at: DateTime<Utc>) {
+        let mut cache = self.cache();
+        if cache.get(did).is_some_and(|e| e.started_at > started_at) {
+            return;
+        }
+        cache.insert(did.to_owned(), Entry { doc, started_at });
     }
 
     fn document_url(&self, did: &str) -> Result<Url, ResolveError> {
@@ -291,25 +363,101 @@ impl DidResolver {
         freshness: Freshness,
     ) -> Result<Arc<DidDocument>, ResolveError> {
         if freshness == Freshness::Cached
-            && let Some(e) = self.cache().get(did)
-            && self.clock.now() - e.fetched_at < TimeDelta::from_std(CACHE_TTL).expect("ttl")
+            && let Some(doc) = self.current(did).map(|c| c.doc)
         {
-            return Ok(e.doc.clone());
+            return Ok(doc);
         }
+        let started_at = self.clock.now();
         let doc = Arc::new(self.fetch(did).await?);
-        self.cache().insert(
-            did.to_owned(),
-            Entry {
-                doc: doc.clone(),
-                fetched_at: self.clock.now(),
-            },
-        );
+        self.store(did, doc.clone(), started_at);
         Ok(doc)
     }
 
     /// The cached document for `did`, however old.
     pub fn cached_any_age(&self, did: &str) -> Option<Arc<DidDocument>> {
         self.cache().get(did).map(|e| e.doc.clone())
+    }
+
+    /// The current document for `did`: the cached one when its fetch started
+    /// less than [`CACHE_TTL`] ago. Never fetches (relay-verification:
+    /// the consumer never waits on the network).
+    pub fn current(&self, did: &str) -> Option<Current> {
+        self.cache()
+            .get(did)
+            .filter(|e| self.live(e.started_at))
+            .map(|e| Current {
+                doc: e.doc.clone(),
+                started_at: e.started_at,
+            })
+    }
+
+    /// The current document for `did` as relay `relay` may use it: current,
+    /// and fetched from a start after that relay's last `#identity` for the
+    /// DID, if any. Never fetches.
+    pub fn current_for_relay(&self, relay: &str, did: &str) -> Option<Current> {
+        let current = self.current(did)?;
+        let seen = self
+            .identity_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(relay.to_owned(), did.to_owned()))
+            .copied();
+        match seen {
+            Some(t) if current.started_at <= t => None,
+            _ => Some(current),
+        }
+    }
+
+    /// Record that `relay` delivered `#identity` for `did` now (a tracked
+    /// DID): until a fetch that starts later, that relay's frames for the
+    /// DID have no current document. Other relays are unaffected.
+    pub fn note_identity(&self, relay: &str, did: &str) {
+        self.identity_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((relay.to_owned(), did.to_owned()), self.clock.now());
+    }
+
+    /// When the relay worker last fetched `did` (process clock), if it has.
+    pub fn last_fresh_at(&self, did: &str) -> Option<DateTime<Utc>> {
+        self.last_fresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(did)
+            .copied()
+    }
+
+    /// The relay worker's fetch: reads the
+    /// database clock just before sending, fetches fresh, caches the
+    /// document (newest-fetch-start-wins) and sets the DID's
+    /// `last_fresh_at` to this fetch's start, whether or not it succeeded,
+    /// so the worker's once-per-60-s bound counts every attempt. Only these
+    /// fetches set `last_fresh_at` or carry a database-clock start; a
+    /// [`Freshness::Fresh`] resolution elsewhere refreshes the cache only.
+    ///
+    /// # Errors
+    ///
+    /// The database clock could not be read, or the resolution failed.
+    pub async fn worker_fetch(
+        &self,
+        pool: &sqlx::PgPool,
+        did: &str,
+    ) -> Result<WorkerFetch, WorkerFetchError> {
+        let db_started_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(pool)
+            .await?;
+        let started_at = self.clock.now();
+        self.last_fresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(did.to_owned(), started_at);
+        let doc = Arc::new(self.fetch(did).await?);
+        self.store(did, doc.clone(), started_at);
+        Ok(WorkerFetch {
+            doc,
+            db_started_at,
+            started_at,
+        })
     }
 
     ///: a fresh resolution, else the cached document however
@@ -473,6 +621,199 @@ mod tests {
             .unwrap();
         assert_eq!(c.pds_endpoint().unwrap().host_str(), Some("two.example"));
         assert_eq!(stub.requests().len(), 2, "refetched after 5 minutes");
+    }
+
+    /// the non-fetching accessor serves only a live entry, and
+    /// never fetches.
+    #[tokio::test]
+    async fn the_current_document_never_fetches_and_ends_at_the_ttl() {
+        let (stub, resolver, clock) = setup().await;
+        stub.script(
+            "GET",
+            "/did:plc:abc",
+            [Reply::json(
+                200,
+                &doc_json("did:plc:abc", "https://one.example"),
+            )],
+        );
+        assert!(resolver.current("did:plc:abc").is_none());
+        assert!(stub.requests().is_empty(), "no fetch on a miss");
+        resolver
+            .resolve("did:plc:abc", Freshness::Cached)
+            .await
+            .unwrap();
+        let t0 = clock.now();
+        let c = resolver.current("did:plc:abc").unwrap();
+        assert_eq!(c.started_at, t0);
+        clock.advance(TimeDelta::seconds(299));
+        assert!(resolver.current("did:plc:abc").is_some());
+        clock.advance(TimeDelta::seconds(1));
+        assert!(resolver.current("did:plc:abc").is_none(), "past CACHE_TTL");
+        assert!(
+            resolver
+                .current_for_relay("wss://r1", "did:plc:abc")
+                .is_none()
+        );
+        assert!(
+            resolver.cached_any_age("did:plc:abc").is_some(),
+            "still there for callers that take any age"
+        );
+        assert_eq!(stub.requests().len(), 1, "the accessor never fetched");
+    }
+
+    /// an older fetch finishing last does not overwrite a newer
+    /// one.
+    #[tokio::test]
+    async fn an_older_fetch_finishing_last_never_overwrites_a_newer_one() {
+        let (stub, resolver, clock) = setup().await;
+        stub.script(
+            "GET",
+            "/did:plc:abc",
+            [
+                Reply::json(200, &doc_json("did:plc:abc", "https://old.example"))
+                    .delay(Duration::from_millis(400)),
+                Reply::json(200, &doc_json("did:plc:abc", "https://new.example")),
+            ],
+        );
+        let older = {
+            let r = resolver.clone();
+            tokio::spawn(async move { r.resolve("did:plc:abc", Freshness::Fresh).await })
+        };
+        while stub.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        clock.advance(TimeDelta::seconds(1));
+        let newer = resolver
+            .resolve("did:plc:abc", Freshness::Fresh)
+            .await
+            .unwrap();
+        assert_eq!(
+            newer.pds_endpoint().unwrap().host_str(),
+            Some("new.example")
+        );
+        let old = older.await.unwrap().unwrap();
+        assert_eq!(
+            old.pds_endpoint().unwrap().host_str(),
+            Some("old.example"),
+            "it finished last"
+        );
+        let c = resolver.current("did:plc:abc").unwrap();
+        assert_eq!(
+            c.doc.pds_endpoint().unwrap().host_str(),
+            Some("new.example"),
+            "the newer fetch's start wins"
+        );
+        assert_eq!(c.started_at, clock.now());
+    }
+
+    /// only the worker's fetch sets `last_fresh_at` and carries a
+    /// database-clock start; a `Fresh` fetch on the takedown path refreshes
+    /// the cache and sets neither.
+    #[sqlx::test]
+    async fn only_a_worker_fetch_sets_last_fresh_at_and_a_database_start(pool: sqlx::PgPool) {
+        let (stub, resolver, clock) = setup().await;
+        stub.script(
+            "GET",
+            "/did:plc:abc",
+            [
+                Reply::json(200, &doc_json("did:plc:abc", "https://one.example")),
+                Reply::json(200, &doc_json("did:plc:abc", "https://two.example")),
+            ],
+        );
+        resolver
+            .resolve("did:plc:abc", Freshness::Fresh)
+            .await
+            .unwrap();
+        assert!(
+            resolver.current("did:plc:abc").is_some(),
+            "the cache is refreshed"
+        );
+        assert_eq!(resolver.last_fresh_at("did:plc:abc"), None);
+
+        clock.advance(TimeDelta::seconds(10));
+        let before: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let w = resolver.worker_fetch(&pool, "did:plc:abc").await.unwrap();
+        let after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(before <= w.db_started_at && w.db_started_at <= after);
+        assert_eq!(w.started_at, clock.now());
+        assert_eq!(resolver.last_fresh_at("did:plc:abc"), Some(clock.now()));
+        assert_eq!(
+            resolver
+                .current("did:plc:abc")
+                .unwrap()
+                .doc
+                .pds_endpoint()
+                .unwrap()
+                .host_str(),
+            Some("two.example")
+        );
+        // A failed worker fetch still counts toward its once-per-60-s bound.
+        stub.script("GET", "/did:plc:abc", [Reply::status(500)]);
+        clock.advance(TimeDelta::seconds(61));
+        assert!(resolver.worker_fetch(&pool, "did:plc:abc").await.is_err());
+        assert_eq!(resolver.last_fresh_at("did:plc:abc"), Some(clock.now()));
+    }
+
+    /// relay A's `#identity` makes no document current for A
+    /// until a fetch that starts later; relay B is unaffected.
+    #[tokio::test]
+    async fn an_identity_frame_holds_back_only_its_own_relay() {
+        let (stub, resolver, clock) = setup().await;
+        stub.script(
+            "GET",
+            "/did:plc:abc",
+            [Reply::json(
+                200,
+                &doc_json("did:plc:abc", "https://one.example"),
+            )],
+        );
+        resolver
+            .resolve("did:plc:abc", Freshness::Fresh)
+            .await
+            .unwrap();
+        assert!(
+            resolver
+                .current_for_relay("wss://a", "did:plc:abc")
+                .is_some()
+        );
+        clock.advance(TimeDelta::seconds(1));
+        resolver.note_identity("wss://a", "did:plc:abc");
+        assert!(
+            resolver
+                .current_for_relay("wss://a", "did:plc:abc")
+                .is_none()
+        );
+        assert!(
+            resolver
+                .current_for_relay("wss://b", "did:plc:abc")
+                .is_some()
+        );
+        // A fetch that starts at the same instant is not later.
+        resolver
+            .resolve("did:plc:abc", Freshness::Fresh)
+            .await
+            .unwrap();
+        assert!(
+            resolver
+                .current_for_relay("wss://a", "did:plc:abc")
+                .is_none()
+        );
+        clock.advance(TimeDelta::seconds(1));
+        resolver
+            .resolve("did:plc:abc", Freshness::Fresh)
+            .await
+            .unwrap();
+        assert!(
+            resolver
+                .current_for_relay("wss://a", "did:plc:abc")
+                .is_some()
+        );
     }
 
     #[tokio::test]

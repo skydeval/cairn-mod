@@ -77,7 +77,26 @@ pub(super) fn path(rkey: &str) -> String {
     format!("app.bsky.feed.post/{rkey}")
 }
 
+/// A resolver nothing in the consumer tests may fetch through (its PLC
+/// directory is a closed port).
+pub(super) fn idle_resolver() -> DidResolver {
+    DidResolver::with(
+        crate::clients::http::HttpClient::with_policy(STUB),
+        Url::parse("http://127.0.0.1:9").unwrap(),
+        Arc::new(crate::clock::SystemClock),
+    )
+}
+
 pub(super) fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) -> Consumer {
+    consumer_with(pool, relay, tracked, idle_resolver())
+}
+
+pub(super) fn consumer_with(
+    pool: &PgPool,
+    relay: &str,
+    tracked: &Arc<TrackedSet>,
+    resolver: DidResolver,
+) -> Consumer {
     Consumer::new(
         pool.clone(),
         relay,
@@ -85,6 +104,7 @@ pub(super) fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) ->
         STUB,
         tracked.clone(),
         Arc::new(RelayStatus::new(false)),
+        resolver,
     )
 }
 
@@ -433,6 +453,72 @@ async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
     );
 }
 
+/// the consumer holds the resolver and
+/// never fetches through it; `#identity` of a tracked DID from relay A makes
+/// no document current for A until a later-started fetch, relay B and an
+/// untracked DID unaffected.
+#[sqlx::test]
+async fn an_identity_frame_defers_only_its_relay_and_the_consumer_never_fetches(pool: PgPool) {
+    use crate::clients::did::Freshness;
+    use crate::testing::{Reply, StubServer};
+
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let plc = StubServer::start().await;
+    let doc = |did: &str| {
+        serde_json::json!({"id": did, "service": [{"id": "#atproto_pds",
+            "type": "AtprotoPersonalDataServer", "serviceEndpoint": "https://pds.example"}]})
+    };
+    plc.script("GET", &format!("/{DID}"), [Reply::json(200, &doc(DID))]);
+    plc.script(
+        "GET",
+        "/did:plc:stranger",
+        [Reply::json(200, &doc("did:plc:stranger"))],
+    );
+    let resolver = DidResolver::with(
+        crate::clients::http::HttpClient::with_policy(STUB),
+        Url::parse(&plc.url()).unwrap(),
+        Arc::new(crate::clock::SystemClock),
+    );
+    for did in [DID, "did:plc:stranger"] {
+        resolver.resolve(did, Freshness::Fresh).await.unwrap();
+    }
+    let fetches = plc.requests().len();
+    let mut c1 = consumer_with(&pool, R1, &set, resolver.clone());
+    for (seq, did) in [(1, DID), (2, "did:plc:stranger")] {
+        c1.handle(&encode_frame(
+            "#identity",
+            &LexValue::Map(BTreeMap::from([
+                ("seq".to_owned(), LexValue::Integer(seq)),
+                ("did".to_owned(), LexValue::String(did.to_owned())),
+            ])),
+        ))
+        .await
+        .unwrap();
+    }
+    assert!(
+        resolver.current_for_relay(R1, DID).is_none(),
+        "deferred for R1"
+    );
+    assert!(
+        resolver.current_for_relay(R2, DID).is_some(),
+        "R2 unaffected"
+    );
+    assert!(
+        resolver.current_for_relay(R1, "did:plc:stranger").is_some(),
+        "an untracked DID's #identity records nothing"
+    );
+    assert_eq!(
+        plc.requests().len(),
+        fetches,
+        "the consumer fetched nothing"
+    );
+    // A fetch that starts later makes it current for R1 again.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    resolver.resolve(DID, Freshness::Fresh).await.unwrap();
+    assert!(resolver.current_for_relay(R1, DID).is_some());
+}
+
 #[sqlx::test]
 async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     let set = tracked_set(&pool).await;
@@ -522,6 +608,7 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
             STUB,
             set.clone(),
             status,
+            idle_resolver(),
         );
         tokio::spawn(c.run())
     };
@@ -632,7 +719,7 @@ async fn plain_ws_and_private_addresses_are_refused_in_production() {
 #[sqlx::test]
 async fn an_empty_relay_list_turns_the_log_off(pool: PgPool) {
     let set = TrackedSet::new();
-    let (status, tasks) = start(&pool, &[], |_| STUB, &set).await;
+    let (status, tasks) = start(&pool, &[], |_| STUB, &set, &idle_resolver()).await;
     assert!(status.disabled);
     assert!(tasks.is_empty());
     assert!(

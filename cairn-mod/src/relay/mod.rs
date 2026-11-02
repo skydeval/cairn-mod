@@ -77,12 +77,14 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// Start the relay log: load the tracked set, then one consumer per relay
 /// and the periodic refresh. Returns the status the UI reads and the tasks.
 /// `policy` gives each relay's connect policy (production: always
-/// [`FetchPolicy::STRICT`]).
+/// [`FetchPolicy::STRICT`]). Each consumer holds `resolver` (shared with the
+/// worker) and reads it only through its non-fetching accessors.
 pub async fn start(
     pool: &PgPool,
     relays: &[NormalizedUrl],
     policy: impl Fn(&NormalizedUrl) -> FetchPolicy,
     tracked: &Arc<TrackedSet>,
+    resolver: &DidResolver,
 ) -> (Arc<RelayStatus>, Vec<JoinHandle<()>>) {
     let status = Arc::new(RelayStatus::new(relays.is_empty()));
     if relays.is_empty() {
@@ -109,6 +111,7 @@ pub async fn start(
             policy(r),
             tracked.clone(),
             status.clone(),
+            resolver.clone(),
         );
         tasks.push(tokio::spawn(consumer.run()));
     }

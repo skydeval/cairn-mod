@@ -36,6 +36,7 @@ use super::apply::{
 use super::chain::{self, GapKind};
 use super::frame::{self, Frame, FrameError, MAX_FRAME_BYTES};
 use super::tracked::{Class, TrackedSet};
+use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchPolicy, is_blocked_ip};
 
 /// No frame for this long is a stall.
@@ -227,6 +228,10 @@ pub struct Consumer {
     policy: FetchPolicy,
     tracked: Arc<TrackedSet>,
     status: Arc<RelayStatus>,
+    /// The shared resolver: the consumer reads it only through its
+    /// non-fetching accessors and records `#identity` in it
+    ///; it never fetches.
+    resolver: DidResolver,
     replay: mpsc::UnboundedReceiver<Arc<Frame>>,
     processed: Option<i64>,
     written: Option<i64>,
@@ -262,6 +267,7 @@ impl Consumer {
         policy: FetchPolicy,
         tracked: Arc<TrackedSet>,
         status: Arc<RelayStatus>,
+        resolver: DidResolver,
     ) -> Self {
         let replay = tracked.register(relay);
         Self {
@@ -271,6 +277,7 @@ impl Consumer {
             policy,
             tracked,
             status,
+            resolver,
             replay,
             processed: None,
             written: None,
@@ -406,6 +413,7 @@ impl Consumer {
                 did,
                 rev,
                 time,
+                ..
             } => match self.tracked.did_class(did) {
                 Class::Tracked => chain::sync_reset(&self.pool, &self.relay, did, rev, *seq, *time)
                     .await
@@ -434,9 +442,16 @@ impl Consumer {
         row: &AccountRow<'_>,
     ) -> Result<(), crate::db::TxError> {
         match self.tracked.did_class(did) {
-            Class::Tracked => apply_account(&self.pool, &self.relay, row)
-                .await
-                .map(|_| ()),
+            Class::Tracked => {
+                // Relay-verification: until a fetch that starts later,
+                // this relay's frames for the DID have no current document.
+                if row.kind == "identity" {
+                    self.resolver.note_identity(&self.relay, did);
+                }
+                apply_account(&self.pool, &self.relay, row)
+                    .await
+                    .map(|_| ())
+            }
             Class::Pending => {
                 self.tracked.hold(&self.relay, frame.clone());
                 Ok(())
