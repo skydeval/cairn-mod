@@ -1,34 +1,47 @@
 //! The PDS client: record reads, repo status and
 //! the admin subject-status calls, all through the hardened client.
 //!
-//! **Reads.** `com.atproto.repo.getRecord`
-//! (2 MiB, 30 s) answers one of:
+//! **The read order.** A record is
+//! read from the author's PDS in three steps, prism's order:
+//!
+//! 1. `com.atproto.sync.getRepoStatus`, then
+//! 2. `com.atproto.sync.getLatestCommit`, together the **account check**
+//!    ([`PdsClient::account_state`]), which answers [`AccountStep`]: the
+//!    account is [`AccountState::Active`], [`AccountState::Takendown`],
+//!    [`AccountState::Deactivated`] or [`AccountState::Gone`]
+//!    (`RepoNotFound`), or the read failed (a `suspended` or unknown status,
+//!    any other error). Step 2 is sent only when step 1 says active;
+//! 3. `com.atproto.repo.getRecord` (or `listRecords` for a listing), only
+//!    for an active repo (the caller's side:
+//!    `model::snapshot::chain::read_after_check`).
+//!
+//! The account's state comes from steps 1–2 and **never from getRecord**:
+//! the reference PDS passes `getRecord` and `listRecords` for a taken-down,
+//! deactivated or deleted account through to its appview, so an answer to
+//! step 3 says nothing about the account. The sync endpoints are read for
+//! the account's state only: they still serve a record taken down on its
+//! own, so they **never judge a record's takedown or deletion**. The check
+//! returns step 1's send time, which the own-takedown rule's timing test
+//! uses, beside step 2's.
+//!
+//! **Answers.** `getRecord` (2 MiB, 30 s) answers one of:
 //!
 //! - [`RecordAnswer::Version`]: a 200 whose `uri` is the one asked and whose
 //!   value's `$type` is the URI's collection;
 //! - [`RecordAnswer::NotFound`]: an XRPC error body `{"error":
-//!   "RecordNotFound"}` (a 4xx);
-//! - [`RecordAnswer::Failed`]: anything else, each with its reason, so a
-//!   takedown error (`AccountTakedown`, `RepoTakendown`, …), a bare 404, a
-//!   5xx, a timeout, a parse error or a refused redirect is a failed read. A
-//!   200 about another record, or with another `$type`, is discarded whole
-//!   as a failed read.
+//!   "RecordNotFound"}` (a 4xx): with the account active, the record itself
+//!   is gone at that PDS (a record takedown or the author's deletion, which
+//!   the own-takedown rule tells apart);
+//! - [`RecordAnswer::Failed`]: anything else, each with its reason (a bare
+//!   404, a 5xx, a timeout, a parse error, a refused redirect). A 200 about
+//!   another record, or with another `$type`, is discarded whole as a failed
+//!   read.
 //!
-//! `com.atproto.repo.listRecords` (8 MiB), `com.atproto.sync.getRepoStatus`
-//! and `com.atproto.sync.getLatestCommit` are read the same way. Every read
-//! records its **send time** from the process clock before the request
-//! leaves; a
-//! retried read is a new read with its own.
-//!
-//! **The account check.**
-//! [`PdsClient::account_state`] runs steps 1–2 of the read order:
-//! `getRepoStatus`, then `getLatestCommit`, and answers [`AccountStep`]:
-//! the account is [`AccountState::Active`], [`AccountState::Takendown`],
-//! [`AccountState::Deactivated`] or [`AccountState::Gone`] (`RepoNotFound`),
-//! or the read failed (a `suspended` or unknown status, any other error).
-//! Step 2 is sent only when step 1 says active, and the check never sends
-//! `getRecord`; it returns step 1's send time, which the own-takedown rule's
-//! timing test uses, beside step 2's.
+//! `com.atproto.repo.listRecords` (8 MiB), `getRepoStatus` and
+//! `getLatestCommit` are read the same way. Every read records its **send
+//! time** from the process clock before the request leaves ( "The rule
+//! covers the whole read"); a retried read is a new read
+//! with its own.
 //!
 //! **Admin calls.** `com.atproto.admin.updateSubjectStatus` with a
 //! `repoRef`, `strongRef` or `repoBlobRef {did, cid, recordUri}` subject,

@@ -5,9 +5,10 @@
 //! `viewer.role` as the `tools.ozone.team.defs#role…` token, `appview.url`
 //! (the stock UI builds an unauthenticated appview agent from it) and
 //! `pds.url` (the stock UI shows takedown actions only when it is set).
-//! cairn takes down in every mode (labels, and PDS pushes in `full`), so
-//! `pds.url` is the first `[[enforcement.pds]]` target, else cairn's own
-//! public URL. `chat`, `blobDivert` and `verifierDid` are left out: cairn
+//! cairn takes down in every mode (labels, and PDS pushes to a configured
+//! `[[enforcement.pds]]` target in every mode, L67), so `pds.url` is the
+//! first `[[enforcement.pds]]` target, else cairn's own public URL; it does
+//! not depend on the mode. `chat`, `blobDivert` and `verifierDid` are left out: cairn
 //! has no chat, blob divert or verifier.
 //!
 //! **listOptions** answers `{options: []}` in .
