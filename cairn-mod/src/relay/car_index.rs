@@ -14,6 +14,18 @@
 //!
 //! Only CIDv1 dag-cbor sha2-256 blocks can be found: a section is good when
 //! `Cid::for_cbor` of its bytes equals the CID asked for.
+//!
+//! The verifier reads hostile CARs through this index, so it is held to the
+//! verifier's panic-free rules.
+
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,10 +34,10 @@ use proto_blue::lex_data::{Cid, LexValue};
 
 fn read_varint(b: &[u8], pos: &mut usize) -> Option<u64> {
     let mut out = 0u64;
-    for i in 0..10 {
+    for shift in [0u32, 7, 14, 21, 28, 35, 42, 49, 56, 63] {
         let byte = *b.get(*pos)?;
-        *pos += 1;
-        out |= u64::from(byte & 0x7f) << (7 * i);
+        *pos = pos.checked_add(1)?;
+        out |= u64::from(byte & 0x7f).checked_shl(shift)?;
         if byte & 0x80 == 0 {
             return Some(out);
         }
@@ -83,7 +95,8 @@ impl<'a> CarIndex<'a> {
         let Some(header_end) = pos.checked_add(header_len).filter(|e| *e <= car.len()) else {
             return index;
         };
-        if let Ok(LexValue::Map(m)) = lex_cbor::decode_lenient(&car[pos..header_end])
+        if let Some(header) = car.get(pos..header_end)
+            && let Ok(LexValue::Map(m)) = lex_cbor::decode_lenient(header)
             && let Some(LexValue::Array(roots)) = m.get("roots")
         {
             index.roots = roots.iter().filter_map(|r| r.as_cid().cloned()).collect();
@@ -96,11 +109,15 @@ impl<'a> CarIndex<'a> {
             let Some(end) = pos.checked_add(len).filter(|e| *e <= car.len()) else {
                 break;
             };
-            let section = &car[pos..end];
+            let Some(section) = car.get(pos..end) else {
+                break;
+            };
             if let Some(n) = cid_len(section)
-                && let Ok(cid) = Cid::from_bytes(&section[..n])
+                && let Some(cid_bytes) = section.get(..n)
+                && let Ok(cid) = Cid::from_bytes(cid_bytes)
+                && let Some(start) = pos.checked_add(n)
             {
-                index.sections.entry(cid).or_default().push((pos + n, end));
+                index.sections.entry(cid).or_default().push((start, end));
             }
             pos = end;
         }
@@ -125,12 +142,14 @@ impl<'a> CarIndex<'a> {
         }
         let candidates = self.sections.get(cid).cloned().unwrap_or_default();
         for (start, end) in candidates {
-            let bytes = &self.car[start..end];
+            let Some(bytes) = self.car.get(start..end) else {
+                continue;
+            };
             let good = match self.hashed.get(&start) {
                 Some(g) => *g,
                 None => {
-                    self.hash_count += 1;
-                    self.hashed_bytes += bytes.len();
+                    self.hash_count = self.hash_count.saturating_add(1);
+                    self.hashed_bytes = self.hashed_bytes.saturating_add(bytes.len());
                     let g = Cid::for_cbor(bytes) == *cid;
                     self.hashed.insert(start, g);
                     g
@@ -161,6 +180,13 @@ impl<'a> CarIndex<'a> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
 mod tests {
     use std::collections::BTreeMap;
 

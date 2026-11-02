@@ -9,7 +9,9 @@
 //!   queue, the bounds, the cursor);
 //! - [`chain`]: the per-relay chains, gaps and missing-rev deadlines;
 //! - [`followup`]: follow-up reads at the author's PDS and gap serving;
-//! - [`stream`]: one relay's connection, reconnects and cursor.
+//! - [`stream`]: one relay's connection, reconnects and cursor;
+//! - [`verify`]: commit verification's pure, panic-free core (the commit,
+//!   signature and MST checks, and the classes).
 //!
 //! [`start`] runs one consumer per `[relays] urls` entry, and
 //! [`start_worker`] the passes that read the stored rows (missing-rev
@@ -25,6 +27,7 @@ pub mod followup;
 pub mod frame;
 pub mod stream;
 pub mod tracked;
+pub mod verify;
 
 use std::sync::Arc;
 use std::time::Duration;
