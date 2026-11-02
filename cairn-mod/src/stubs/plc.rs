@@ -1,5 +1,10 @@
 //! The PLC stub: DID documents from the state `{"docs": {"did:plc:a":
-//! {…}}}` at `GET /<did>` (a missing DID is `404`).
+//! {…}}}` at `GET /<did>` (a missing DID is `404`), and audit logs from
+//! `{"audit": {"did:plc:a": [<entry>, …]}}` at `GET /<did>/log/audit` (a
+//! missing DID is `404`), each answered after `auditDelayMs` (default 0; set
+//! it above 5000 to exercise the timeline's 5 s bound).
+
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -12,7 +17,7 @@ use super::{Ctl, control};
 
 /// A starting state.
 pub fn initial() -> Value {
-    json!({"docs": {}})
+    json!({"docs": {}, "audit": {}, "auditDelayMs": 0})
 }
 
 /// A DID document naming `pds` as the `#atproto_pds` endpoint (and, when
@@ -27,6 +32,14 @@ pub fn doc(did: &str, pds: &str, appview: Option<&str>) -> Value {
     json!({"id": did, "alsoKnownAs": [], "service": services})
 }
 
+/// One audit-log entry, as the PLC directory writes it.
+pub fn audit_entry(did: &str, kind: &str, created_at: &str) -> Value {
+    json!({
+        "did": did, "cid": "bafyreistub", "nullified": false, "createdAt": created_at,
+        "operation": {"type": kind}
+    })
+}
+
 async fn resolve(State(c): State<Ctl>, Path(did): Path<String>, headers: HeaderMap) -> Response {
     c.record("GET", &format!("/{did}"), None, &headers);
     match c.state()["docs"].get(&did) {
@@ -35,10 +48,24 @@ async fn resolve(State(c): State<Ctl>, Path(did): Path<String>, headers: HeaderM
     }
 }
 
+async fn audit_log(State(c): State<Ctl>, Path(did): Path<String>, headers: HeaderMap) -> Response {
+    c.record("GET", &format!("/{did}/log/audit"), None, &headers);
+    let state = c.state();
+    let delay = state["auditDelayMs"].as_u64().unwrap_or(0);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    match state["audit"].get(&did) {
+        Some(log) => axum::Json(log.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// The PLC stub's routes.
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route("/{did}", get(resolve))
+        .route("/{did}/log/audit", get(audit_log))
         .merge(control())
         .with_state(ctl)
 }

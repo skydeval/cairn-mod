@@ -226,6 +226,51 @@ async fn the_plc_and_media_stubs_serve_their_state() {
 }
 
 #[tokio::test]
+async fn the_plc_stub_serves_audit_logs_to_cairns_reader() {
+    use crate::clients::did::DidResolver;
+    use crate::clients::http::{FetchPolicy, HttpClient};
+
+    let ctl = Ctl::new(plc::initial());
+    ctl.update(|s| {
+        s["audit"]["did:plc:a"] = json!([
+            plc::audit_entry("did:plc:a", "create", "2024-01-02T03:04:05.000Z"),
+            plc::audit_entry("did:plc:a", "plc_operation", "2025-01-02T03:04:05.000Z"),
+        ]);
+    });
+    let base = up(plc::router(ctl.clone())).await;
+    let resolver = DidResolver::with(
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }),
+        url::Url::parse(&base).unwrap(),
+        std::sync::Arc::new(crate::clock::SystemClock),
+    );
+    let log = resolver.plc_audit_log("did:plc:a").await.unwrap();
+    let kinds: Vec<&str> = log.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds, ["create", "plc_operation"]);
+    assert!(resolver.plc_audit_log("did:plc:b").await.is_err(), "404");
+
+    ctl.update(|s| s["auditDelayMs"] = json!(6000));
+    let started = std::time::Instant::now();
+    assert!(
+        resolver.plc_audit_log("did:plc:a").await.is_err(),
+        "5 s bound"
+    );
+    assert!(started.elapsed() < Duration::from_millis(5900));
+
+    let paths: Vec<Value> = ctl.log().iter().map(|r| r["path"].clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            json!("/did:plc:a/log/audit"),
+            json!("/did:plc:b/log/audit"),
+            json!("/did:plc:a/log/audit")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     let ctl = Ctl::new(relay::initial());
     let value =

@@ -19,6 +19,10 @@
 //!   `#bsky_appview`), in both the bare `#id` and the `<did>#id` form;
 //!   verification methods by id the same way; the handle from
 //!   `alsoKnownAs`.
+//! - **PLC audit log**: [`DidResolver::plc_audit_log`], in
+//!   [`plc_audit`].
+
+pub mod plc_audit;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
