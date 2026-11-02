@@ -2,14 +2,19 @@
 //! "Bounds against a hostile relay", "Gaps").
 //!
 //! - **Follow-up read** ([`followup_once`]): a queued URI is read at the
-//!   **author's PDS directly** (`getRecord` at the `#atproto_pds` of its DID
-//!   document), never E5, so neither the E5 clocks nor L58 apply. It is a
-//!   completed read: a version is stored `author_pds` and sets the live
-//!   state (a private post's with `live_from_fallback`, as every PDS write
-//!   does), a `RecordNotFound` marks the record deleted, and the URI's
-//!   report rows are re-evaluated. A `RecordNotFound` while cairn's own
-//!   takedown may be applied at that PDS is a failed read
-//!   ([`OwnTakedownCheck`]). A failed read is retried on 5/5/15/60/240
+//!   **author's PDS directly** (the `#atproto_pds` of its DID document),
+//!   never E5, so neither the E5 clocks nor L58 apply. The read runs
+//!   order ("Reading the author's PDS"): `getRepoStatus`, then
+//!   `getLatestCommit`, once per DID per pass (a gap's re-reads of one DID
+//!   share them, [`AccountChecks`]), then `getRecord` only for an active
+//!   repo. A version is stored `author_pds` and sets the live state (a
+//!   private post's with `live_from_fallback`, as every PDS write does); a
+//!   `RecordNotFound`, or a repo the host no longer has, marks the record
+//!   deleted; the URI's report rows are re-evaluated. A taken-down or
+//!   deactivated account is a failed read (logged `pds_account_inactive`
+//!   outside the own-takedown rule). A not-found while cairn's own takedown
+//!   may be applied at that PDS is a failed read ([`OwnTakedownCheck`],
+//!   judged with step 1's send time). A failed read is retried on 5/5/15/60/240
 //!   minutes (the 1-minute step is 5: no read of a URI within 5 minutes of
 //!   the last), then dropped; a success or the drop resets the attempts.
 //! - **Gap serving** ([`serve_gaps_once`]): each `relay_gap` row queues a
@@ -19,6 +24,7 @@
 //!   gap merged meanwhile is served again; `relay_gap` is logged with its
 //!   kind.
 
+use std::collections::HashMap;
 use std::future::Future;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -27,9 +33,11 @@ use url::Url;
 
 use super::apply::queue_followup;
 use crate::clients::did::{DidResolver, Freshness};
-use crate::clients::pds::{Read, ReadFailure, RecordAnswer, RecordRef, RecordSource};
+use crate::clients::pds::{AccountRead, Read, ReadFailure, RecordAnswer, RecordRef, RecordSource};
 use crate::db::{OrderedTx, TxError};
-use crate::model::snapshot::chain::{Answer, ChainInput, PdsReason, ReadOutcome, apply_read};
+use crate::model::snapshot::chain::{
+    Answer, ChainInput, PdsReason, ReadOutcome, account_check, apply_read, read_after_check,
+};
 use crate::model::subject::Subject;
 
 /// The retry steps after a failed follow-up read (the first, 1 minute,
@@ -105,23 +113,33 @@ fn failed_read(host: Option<Url>, why: &str) -> Read<RecordAnswer> {
     }
 }
 
-/// One follow-up read of `uri`, selected with `due` and `attempts`.
+/// Steps 1–2 of "Reading the author's PDS" already made in one pass, by
+/// DID: a gap's re-reads of one DID (and any other due URIs of it in the
+/// same pass) share them.
+pub type AccountChecks = HashMap<String, AccountRead>;
+
+/// One follow-up read of `uri`, selected with `due` and `attempts`. The
+/// read runs order: the account check (taken from `accounts` when
+/// this pass already made it for the DID at that host), then `getRecord`
+/// only for an active repo.
 ///
 /// # Errors
 ///
 /// A database error.
+#[allow(clippy::too_many_arguments)]
 pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     pool: &PgPool,
     resolver: &DidResolver,
     pds: &R,
     own: &O,
+    accounts: &mut AccountChecks,
     uri: &str,
     due: DateTime<Utc>,
     attempts: i32,
 ) -> Result<FollowupOutcome, TxError> {
     let subject = Subject::record(uri).ok();
-    let (host, read) = match &subject {
-        None => (None, failed_read(None, "not a moderable record URI")),
+    let (host, read, account) = match &subject {
+        None => (None, failed_read(None, "not a moderable record URI"), None),
         Some(s) => {
             let rp = s.record_path().expect("a record subject");
             let host = resolver
@@ -129,22 +147,24 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
                 .await
                 .ok()
                 .and_then(|d| d.pds_endpoint());
-            let read = match &host {
+            match &host {
                 Some(h) => {
-                    pds.get_record(
-                        h,
-                        &RecordRef {
-                            did: s.did(),
-                            collection: rp.collection(),
-                            rkey: rp.rkey(),
-                        },
-                        None,
-                    )
-                    .await
+                    let account = account_check(pds, h, s.did(), accounts.get(s.did()), None).await;
+                    accounts.insert(s.did().to_owned(), account.clone());
+                    let record = RecordRef {
+                        did: s.did(),
+                        collection: rp.collection(),
+                        rkey: rp.rkey(),
+                    };
+                    let read = read_after_check(pds, h, &record, &account, None).await;
+                    (host, read, Some(account))
                 }
-                None => failed_read(None, "the author's PDS is not known"),
-            };
-            (host, read)
+                None => (
+                    None,
+                    failed_read(None, "the author's PDS is not known"),
+                    None,
+                ),
+            }
         }
     };
 
@@ -152,14 +172,25 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     tx.lock_uri(uri).await?;
     let now = tx.db_now().await?;
     let mut read = read;
-    if let (Some(s), RecordAnswer::NotFound) = (&subject, &read.outcome)
-        && own
-            .may_be_applied(tx.conn(), &read.host, uri, s.did(), read.sent_at)
-            .await?
-    {
-        read.outcome = RecordAnswer::Failed(ReadFailure::Fetch(
-            "cairn's own takedown may be applied at this PDS".to_owned(),
-        ));
+    // The own-takedown rule, over the whole read: step 1's send time.
+    let under_rule = match (&subject, &read.outcome) {
+        (Some(s), RecordAnswer::NotFound)
+        | (Some(s), RecordAnswer::Failed(ReadFailure::AccountInactive(_))) => {
+            own.may_be_applied(tx.conn(), &read.host, uri, s.did(), read.sent_at)
+                .await?
+        }
+        _ => false,
+    };
+    match &read.outcome {
+        RecordAnswer::NotFound if under_rule => {
+            read.outcome = RecordAnswer::Failed(ReadFailure::Fetch(
+                "cairn's own takedown may be applied at this PDS".to_owned(),
+            ));
+        }
+        RecordAnswer::Failed(ReadFailure::AccountInactive(state)) if !under_rule => {
+            tracing::warn!(event = "pds_account_inactive", uri, status = state.as_str());
+        }
+        _ => {}
     }
     let completed = !matches!(read.outcome, RecordAnswer::Failed(_));
     if completed && let Some(s) = &subject {
@@ -174,6 +205,7 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
             completed: true,
             degraded: false,
             pds_host: host.clone(),
+            account,
         };
         apply_read(tx.conn(), &input, &outcome, false).await?;
     }
@@ -243,8 +275,9 @@ pub async fn followup_once<R: RecordSource, O: OwnTakedownCheck>(
     .fetch_all(pool)
     .await?;
     let n = due.len();
+    let mut accounts = AccountChecks::new();
     for (uri, at, attempts) in due {
-        followup(pool, resolver, pds, own, &uri, at, attempts).await?;
+        followup(pool, resolver, pds, own, &mut accounts, &uri, at, attempts).await?;
     }
     Ok(n)
 }

@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use url::Url;
 
 use super::*;
-use crate::clients::pds::{Read, RecordAnswer, RecordRef, RecordSource, Version};
+use crate::clients::pds::{
+    AccountRead, AccountState, AccountStep, Read, RecordAnswer, RecordRef, RecordSource, Version,
+};
 use crate::model::snapshot::chain::{
     AppviewAnswer, AppviewSource, ChainInput, IndexLive, IndexVersion, PdsReason, apply_read,
     read_sources, read_sources_resolving,
@@ -78,6 +80,16 @@ impl RecordSource for SlowPds {
             outcome: self.answer.clone(),
         }
     }
+
+    /// An active repo, at once (the delay is the record read's).
+    async fn account_state(&self, host: &Url, _did: &str) -> AccountRead {
+        AccountRead {
+            sent_at: Utc::now(),
+            latest_commit_sent_at: None,
+            host: host.clone(),
+            outcome: AccountStep::State(AccountState::Active),
+        }
+    }
 }
 
 struct NoAppview;
@@ -141,6 +153,7 @@ async fn only_e5_answers_move_the_instance_clock(pool: PgPool) {
         completed: false,
         degraded: false,
         pds_host: None,
+        account: None,
     };
     clock.note(&pool, &outcome).await.unwrap();
     assert_eq!(clock.since(), None);

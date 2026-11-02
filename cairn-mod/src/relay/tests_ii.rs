@@ -11,7 +11,7 @@ use url::Url;
 
 use super::apply::{CommitApplied, apply_commit};
 use super::chain::{self, GapKind, tid_at};
-use super::followup::{self, AnyOutboxRow, FollowupOutcome};
+use super::followup::{self, AccountChecks, AnyOutboxRow, FollowupOutcome, OwnTakedownCheck};
 use super::frame::{Action, Commit, Op, car, encode_frame};
 use super::tests::{
     Capture, DID, R1, R2, consumer, count, last_rev, post, track, tracked_set, uri,
@@ -377,6 +377,20 @@ async fn pds() -> Pds {
                                              "serviceEndpoint": stub.url()}]}),
         )],
     );
+    // Steps 1–2 of: active by default.
+    stub.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getRepoStatus",
+        [Reply::json(200, &json!({"did": DID, "active": true}))],
+    );
+    stub.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getLatestCommit",
+        [Reply::json(
+            200,
+            &json!({"cid": "bafyreicommit", "rev": rev(0)}),
+        )],
+    );
     let http = HttpClient::with_policy(FetchPolicy {
         allow_http: true,
         allow_private: true,
@@ -659,6 +673,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
         completed: true,
         degraded: false,
         pds_host: None,
+        account: None,
     };
     let mut conn = pool.acquire().await.unwrap();
     apply_read(&mut conn, &input, &outcome, false)
@@ -699,6 +714,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &p.resolver,
         &p.client,
         &AnyOutboxRow,
+        &mut AccountChecks::new(),
         &priv_uri("p"),
         due,
         att,
@@ -724,6 +740,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &p.resolver,
         &p.client,
         &AnyOutboxRow,
+        &mut AccountChecks::new(),
         &priv_uri("p"),
         due2,
         5,
@@ -743,6 +760,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &p.resolver,
         &p.client,
         &AnyOutboxRow,
+        &mut AccountChecks::new(),
         &priv_uri("p"),
         due2,
         5,
@@ -964,6 +982,244 @@ async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool
     assert!(apply(&pool, R2, &set, &e(&rev(9), None)).await.gap);
     assert!(!apply(&pool, R2, &set, &e(&rev(7), Some(&rev(1)))).await.gap);
     assert!(!apply(&pool, R2, &set, &e(&rev(7), None)).await.gap);
+}
+
+/// #281: the follow-up path runs order. With the account taken down
+/// or deactivated (at step 1, or at step 2 while step 1 says active), no
+/// getRecord is sent (so the appview pass-through version is never stored),
+/// the read fails and is retried, no deleted_at is set, and with no cairn
+/// row for the DID `pds_account_inactive` is logged.
+#[sqlx::test]
+async fn an_inactive_account_on_the_followup_path_sends_no_get_record(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    let status = "/xrpc/com.atproto.sync.getRepoStatus";
+    let commit = "/xrpc/com.atproto.sync.getLatestCommit";
+    let cases: Vec<(&str, Reply, Option<Reply>, &str)> = vec![
+        (
+            "step 1 takendown",
+            Reply::json(
+                200,
+                &json!({"did": DID, "active": false, "status": "takendown"}),
+            ),
+            None,
+            "takendown",
+        ),
+        (
+            "step 1 deactivated",
+            Reply::json(
+                200,
+                &json!({"did": DID, "active": false, "status": "deactivated"}),
+            ),
+            None,
+            "deactivated",
+        ),
+        (
+            "step 2 RepoTakendown while step 1 says active",
+            Reply::json(200, &json!({"did": DID, "active": true})),
+            Some(Reply::xrpc_error(400, "RepoTakendown", "x")),
+            "takendown",
+        ),
+    ];
+    for (i, (name, s1, s2, state)) in cases.into_iter().enumerate() {
+        let rkey = format!("in{i}");
+        track_priv(&pool, &rkey).await;
+        let p = pds().await;
+        p.stub.script("GET", status, [s1]);
+        if let Some(r) = s2 {
+            p.stub.script("GET", commit, [r]);
+        }
+        // What getRecord would answer: the appview's version.
+        let v = priv_value(50 + u32::try_from(i).unwrap());
+        p.stub.script(
+            "GET",
+            "/xrpc/com.atproto.repo.getRecord",
+            [Reply::json(
+                200,
+                &json!({"uri": priv_uri(&rkey), "cid": cid_of(&v), "value": v}),
+            )],
+        );
+        queue_now(&pool, &priv_uri(&rkey)).await;
+        assert_eq!(run_followups(&pool, &p).await, 1, "{name}");
+        assert!(
+            p.stub
+                .requests_to("/xrpc/com.atproto.repo.getRecord")
+                .is_empty(),
+            "{name}: no getRecord"
+        );
+        let (current, deleted, _) = live(&pool, &priv_uri(&rkey)).await;
+        assert!(
+            current.is_none() && deleted.is_none(),
+            "{name}: nothing set"
+        );
+        let stored: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
+                .bind(priv_uri(&rkey))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0, "{name}: no pass-through version stored");
+        let attempts: i32 = sqlx::query_scalar(
+            "SELECT relay_followup_attempts FROM subject_record_state WHERE uri = $1",
+        )
+        .bind(priv_uri(&rkey))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, 1, "{name}: a failed read, retried");
+        assert!(cap.text().contains("pds_account_inactive"), "{name}");
+        assert!(cap.text().contains(state), "{name}");
+    }
+}
+
+/// #281: a repo the host no longer has is that PDS's RecordNotFound on the
+/// follow-up path (outside the own-takedown rule): marked deleted, with no
+/// getRecord.
+#[sqlx::test]
+async fn a_gone_repo_on_the_followup_path_marks_the_record_deleted(pool: PgPool) {
+    track_priv(&pool, "g").await;
+    let p = pds().await;
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getRepoStatus",
+        [Reply::xrpc_error(400, "RepoNotFound", "x")],
+    );
+    queue_now(&pool, &priv_uri("g")).await;
+    run_followups(&pool, &p).await;
+    let (_, deleted, _) = live(&pool, &priv_uri("g")).await;
+    assert!(deleted.is_some());
+    assert!(
+        p.stub
+            .requests_to("/xrpc/com.atproto.repo.getRecord")
+            .is_empty()
+    );
+}
+
+/// #281: a gap re-reading 5 URIs of one DID makes one getRepoStatus and one
+/// getLatestCommit, and five getRecord, in that order.
+#[sqlx::test]
+async fn a_gaps_rereads_of_one_did_share_the_account_check(pool: PgPool) {
+    let p = pds().await;
+    let mut values = Vec::new();
+    for i in 0..5u32 {
+        let rkey = format!("g{i}");
+        track_priv(&pool, &rkey).await;
+        queue_now(&pool, &priv_uri(&rkey)).await;
+        values.push((rkey, priv_value(60 + i)));
+    }
+    // getRecord answers whatever URI it is asked for with a version of it.
+    let replies: Vec<Reply> = values
+        .iter()
+        .map(|(rkey, v)| {
+            Reply::json(
+                200,
+                &json!({"uri": priv_uri(rkey), "cid": cid_of(v), "value": v}),
+            )
+        })
+        .collect();
+    p.stub
+        .script("GET", "/xrpc/com.atproto.repo.getRecord", replies);
+    assert_eq!(run_followups(&pool, &p).await, 5);
+    let paths: Vec<String> = p
+        .stub
+        .requests()
+        .into_iter()
+        .map(|r| r.path)
+        .filter(|path| path.starts_with("/xrpc/"))
+        .collect();
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|x| x.ends_with("getRepoStatus"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|x| x.ends_with("getLatestCommit"))
+            .count(),
+        1
+    );
+    assert_eq!(paths.iter().filter(|x| x.ends_with("getRecord")).count(), 5);
+    assert!(paths[0].ends_with("getRepoStatus") && paths[1].ends_with("getLatestCommit"));
+}
+
+/// Records the send time the own-takedown rule is asked about.
+#[derive(Default)]
+struct RecordingOwn(std::sync::Mutex<Vec<DateTime<Utc>>>);
+
+impl OwnTakedownCheck for RecordingOwn {
+    async fn may_be_applied(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        _host: &Url,
+        _uri: &str,
+        _did: &str,
+        sent_at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        self.0.lock().unwrap().push(sent_at);
+        Ok(false)
+    }
+}
+
+/// #281: the own-takedown rule on the follow-up path is judged with step
+/// 1's send time; a check the pass already made for the DID is reused.
+#[sqlx::test]
+async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
+    track_priv(&pool, "t").await;
+    let p = pds().await;
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::xrpc_error(400, "RecordNotFound", "x")],
+    );
+    let t0 = Utc::now() - TimeDelta::hours(1);
+    let host = Url::parse(&p.stub.url()).unwrap();
+    let mut accounts = AccountChecks::new();
+    accounts.insert(
+        DID.to_owned(),
+        crate::clients::pds::AccountRead {
+            sent_at: t0,
+            latest_commit_sent_at: Some(t0),
+            host,
+            outcome: crate::clients::pds::AccountStep::State(
+                crate::clients::pds::AccountState::Active,
+            ),
+        },
+    );
+    queue_now(&pool, &priv_uri("t")).await;
+    let (due, att): (DateTime<Utc>, i32) = sqlx::query_as(
+        "SELECT relay_followup_due, relay_followup_attempts FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(priv_uri("t"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let own = RecordingOwn::default();
+    followup::followup(
+        &pool,
+        &p.resolver,
+        &p.client,
+        &own,
+        &mut accounts,
+        &priv_uri("t"),
+        due,
+        att,
+    )
+    .await
+    .unwrap();
+    assert_eq!(*own.0.lock().unwrap(), [t0], "step 1's send time");
+    assert!(
+        p.stub
+            .requests_to("/xrpc/com.atproto.sync.getRepoStatus")
+            .is_empty(),
+        "the pass's check was reused"
+    );
+    assert_eq!(
+        p.stub.requests_to("/xrpc/com.atproto.repo.getRecord").len(),
+        1
+    );
 }
 
 /// #279: a rev with the TID's top bit set (first character `c`–`z`) sorts

@@ -10,7 +10,9 @@ use url::Url;
 
 use super::chain::*;
 use super::*;
-use crate::clients::pds::{Read, ReadFailure, RecordAnswer, RecordRef, Version};
+use crate::clients::pds::{
+    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordRef, Version,
+};
 use crate::config::{NormalizedUrl, PublicSource};
 use crate::model::record::check_version;
 use crate::telemetry::Redacted;
@@ -649,11 +651,16 @@ impl IndexSource for FakeIndex {
     }
 }
 
-/// Answers per host; records the hosts asked.
+/// Answers per host; records the hosts asked. The account check answers
+/// `account` (active when unset), stamped `account_sent_at` (now when
+/// unset), and is counted.
 #[derive(Default)]
 struct FakeRecords {
     answers: Mutex<HashMap<String, RecordAnswer>>,
     calls: Mutex<Vec<String>>,
+    account: Mutex<Option<AccountStep>>,
+    account_sent_at: Mutex<Option<DateTime<Utc>>>,
+    account_calls: Mutex<usize>,
 }
 
 impl RecordSource for FakeRecords {
@@ -676,6 +683,25 @@ impl RecordSource for FakeRecords {
             sent_at: Utc::now(),
             host: host.clone(),
             outcome,
+        }
+    }
+
+    async fn account_state(&self, host: &Url, _did: &str) -> AccountRead {
+        *self.account_calls.lock().unwrap() += 1;
+        AccountRead {
+            sent_at: self
+                .account_sent_at
+                .lock()
+                .unwrap()
+                .unwrap_or_else(Utc::now),
+            latest_commit_sent_at: None,
+            host: host.clone(),
+            outcome: self
+                .account
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(AccountStep::State(AccountState::Active)),
         }
     }
 }
@@ -838,6 +864,162 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
         state(&pool, &uri).await.live_from_fallback,
         "a PDS live state of a private post"
     );
+}
+
+/// #281,: with the account taken down or
+/// deactivated at its PDS, `getRecord` is never sent (so the version the
+/// PDS would pass through from its appview is never stored), the read is
+/// failed, no `deleted_at` is set, `pds_account_inactive` is logged with
+/// the status, and the caller gets the account state.
+#[sqlx::test]
+async fn an_inactive_account_sends_no_get_record_and_deletes_nothing(pool: PgPool) {
+    for state_ in [AccountState::Takendown, AccountState::Deactivated] {
+        let cap = Capture::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(cap.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+        let f = Fixture::new();
+        let uri = priv_uri();
+        let v = value(PP, 40);
+        f.index
+            .answers
+            .lock()
+            .unwrap()
+            .push_back(IndexAnswer::NotFound { degraded: false });
+        // What a getRecord would answer: the appview's pass-through version.
+        f.records
+            .answers
+            .lock()
+            .unwrap()
+            .insert(PDS.into(), version(&uri, &v));
+        *f.records.account.lock().unwrap() = Some(AccountStep::State(state_));
+        let (o, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
+        assert!(f.records.calls.lock().unwrap().is_empty(), "no getRecord");
+        assert_eq!(*f.records.account_calls.lock().unwrap(), 1);
+        assert!(matches!(
+            &o.answers[1],
+            Answer::Pds(r, _)
+                if r.outcome == RecordAnswer::Failed(ReadFailure::AccountInactive(state_))
+        ));
+        assert_eq!(
+            o.account.as_ref().map(|a| a.outcome.clone()),
+            Some(AccountStep::State(state_)),
+            "the caller gets the account state"
+        );
+        assert!(a.stored.is_empty(), "no pass-through version is stored");
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+            0
+        );
+        let deleted: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT deleted_at FROM subject_record_state WHERE uri = $1")
+                .bind(&uri)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(deleted.flatten(), None, "not a deletion");
+        let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("pds_account_inactive"), "{log}");
+        assert!(log.contains(state_.as_str()), "{log}");
+    }
+}
+
+/// #281: a repo the host no longer has (`RepoNotFound`) is that PDS's
+/// `RecordNotFound`: the record is marked deleted, with no `getRecord`.
+#[sqlx::test]
+async fn a_gone_repo_marks_the_record_deleted_as_record_not_found_would(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound { degraded: false });
+    *f.records.account.lock().unwrap() = Some(AccountStep::State(AccountState::Gone));
+    let (o, _) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert!(o.completed);
+    assert!(f.records.calls.lock().unwrap().is_empty(), "no getRecord");
+    assert!(state(&pool, &uri).await.deleted_at.is_some());
+}
+
+/// #281: the answer carries step 1's send time (the own-takedown rule's
+/// timing test uses it), and a check the request already made at that host
+/// is used instead of a new one.
+#[sqlx::test]
+async fn the_answer_carries_step_ones_send_time_and_a_shared_check_is_reused(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 41);
+    let t0 = Utc::now() - TimeDelta::minutes(3);
+    *f.records.account_sent_at.lock().unwrap() = Some(t0);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), version(&uri, &v));
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound { degraded: false });
+    let (o, _) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    let Answer::Pds(r, _) = &o.answers[1] else {
+        panic!("a PDS answer")
+    };
+    assert_eq!(r.sent_at, t0, "step 1's send time, not getRecord's");
+    assert!(matches!(r.outcome, RecordAnswer::Version(_)));
+    assert_eq!(*f.records.account_calls.lock().unwrap(), 1);
+
+    // The same request's second read of the DID shares steps 1–2.
+    let shared = o.account.clone().unwrap();
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound { degraded: false });
+    let input = ChainInput {
+        account: Some(&shared),
+        ..f.input(&uri, PP, true)
+    };
+    f.run(&pool, &input).await;
+    assert_eq!(
+        *f.records.account_calls.lock().unwrap(),
+        1,
+        "no second account check"
+    );
+    assert_eq!(f.records.calls.lock().unwrap().len(), 2);
+}
+
+/// #281: a record cache is not the author's PDS: no account check before
+/// it, and an inactive author account does not stop it.
+#[sqlx::test]
+async fn a_record_cache_read_has_no_account_check(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = pub_uri("app.bsky.feed.post");
+    let v = value("app.bsky.feed.post", 42);
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound { degraded: false });
+    *f.records.account.lock().unwrap() = Some(AccountStep::State(AccountState::Takendown));
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(CACHE.into(), version(&uri, &v));
+    let (_, a) = f
+        .run(&pool, &f.input(&uri, "app.bsky.feed.post", false))
+        .await;
+    assert_eq!(a.stored, [cid_of(&v)]);
+    assert_eq!(
+        *f.records.account_calls.lock().unwrap(),
+        1,
+        "the PDS's only"
+    );
+    assert_eq!(*f.records.calls.lock().unwrap(), [CACHE.to_owned()]);
 }
 
 #[sqlx::test]

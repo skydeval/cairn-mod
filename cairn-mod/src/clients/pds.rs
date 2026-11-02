@@ -133,6 +133,11 @@ pub enum ReadFailure {
     /// accept (`suspended`, an unknown status, or none).
     #[error("account status {0:?}")]
     AccountStatus(Option<String>),
+    /// Steps 1–2 showed the account taken down or deactivated at that PDS,
+    /// so `getRecord` was not sent ( "What an inactive account means
+    /// for the record").
+    #[error("the account is {} at its PDS", .0.as_str())]
+    AccountInactive(AccountState),
 }
 
 impl From<FetchError> for ReadFailure {
@@ -411,6 +416,11 @@ pub trait RecordSource: Send + Sync {
         record: &RecordRef<'_>,
         cid: Option<&str>,
     ) -> impl Future<Output = Read<RecordAnswer>> + Send;
+
+    /// The account check at `host` for `did` ( "Reading the author's
+    /// PDS" steps 1–2; [`PdsClient::account_state`]). Never sends
+    /// `getRecord`.
+    fn account_state(&self, host: &Url, did: &str) -> impl Future<Output = AccountRead> + Send;
 }
 
 /// The PDS admin calls the pusher and reconcile use.
@@ -750,6 +760,10 @@ impl RecordSource for PdsClient {
             host: read.host,
             outcome,
         }
+    }
+
+    async fn account_state(&self, host: &Url, did: &str) -> AccountRead {
+        PdsClient::account_state(self, host, did).await
     }
 }
 

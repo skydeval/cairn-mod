@@ -24,6 +24,16 @@
 //! - **Budget:** with a deadline, every source read is cut at it (a cut read
 //!   is a failed read), E5 at most `e5_cap`; the author's DID is resolved
 //!   concurrently with the first E5 read, and only a PDS read waits for it.
+//! - **The author's PDS:** every read
+//!   of it runs steps 1–2 first ([`account_check`]: `getRepoStatus`, then
+//!   `getLatestCommit`), once per DID per request (on a capture read they
+//!   start beside E5 once the DID is resolved; a request's earlier check is
+//!   passed in [`ChainInput::account`]), and sends `getRecord` only for an
+//!   active repo ([`read_after_check`]). A repo the host no longer has is
+//!   that PDS's `RecordNotFound`; a taken-down or deactivated account is a
+//!   failed read, logged `pds_account_inactive` when applied; the account
+//!   state goes back to the caller in [`ReadOutcome::account`]; the answer
+//!   carries step 1's send time. A record cache gets no account check.
 //!
 //! A source "has the record" on success; it "does not have it" only on a
 //! parsed not-found; anything else is a failed read. A read is
@@ -42,7 +52,10 @@ use super::{
     LiveFact, LiveSource, NewVersion, Provenance, SourceKind, Stored, apply_live, reevaluate,
     store_version,
 };
-use crate::clients::pds::{Read, ReadFailure, RecordAnswer, RecordRef, RecordSource};
+use crate::clients::pds::{
+    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordRef,
+    RecordSource,
+};
 use crate::config::PublicSource;
 use crate::telemetry::Redacted;
 
@@ -169,6 +182,10 @@ pub struct ChainInput<'a> {
     /// E5's own cap within the budget (5 s while the fallback is open, 3 s
     /// on intake's capture read; [`super::e5::e5_cap`]).
     pub e5_cap: Option<Duration>,
+    /// Steps 1–2 of "Reading the author's PDS" already made for this DID in
+    /// this request (an account takedown's capture, the re-index check's
+    /// probe URIs): used instead of a new check when made at the same host.
+    pub account: Option<&'a AccountRead>,
 }
 
 impl<'a> ChainInput<'a> {
@@ -195,6 +212,7 @@ impl<'a> ChainInput<'a> {
             deletion_stands: false,
             deadline: None,
             e5_cap: None,
+            account: None,
         }
     }
 }
@@ -244,6 +262,11 @@ pub struct ReadOutcome {
     pub degraded: bool,
     /// The author's PDS as resolved for this read.
     pub pds_host: Option<Url>,
+    /// The account state steps 1–2 found at the author's PDS (active,
+    /// `takendown`, `deactivated`, gone, or a failed read), when they ran
+    /// or were given: the caller's to read ( "The reader hands each
+    /// path the account state it found").
+    pub account: Option<AccountRead>,
 }
 
 /// Whether an appview serves this collection's raw records.
@@ -259,6 +282,69 @@ fn unread_pds(why: &str) -> Read<RecordAnswer> {
         sent_at: Utc::now(),
         host: Url::parse("https://unresolved.invalid").expect("static url"),
         outcome: RecordAnswer::Failed(ReadFailure::Fetch(why.to_owned())),
+    }
+}
+
+/// An account check that did not finish (the request's budget).
+pub fn unfinished_account(host: &Url, why: &str) -> AccountRead {
+    AccountRead {
+        sent_at: Utc::now(),
+        latest_commit_sent_at: None,
+        host: host.clone(),
+        outcome: AccountStep::Failed(ReadFailure::Fetch(why.to_owned())),
+    }
+}
+
+/// Steps 1–2 of "Reading the author's PDS" for `did` at `host`, cut at
+/// `deadline`: `known` when it was made at that host, else a new check.
+pub async fn account_check<R: RecordSource>(
+    pds: &R,
+    host: &Url,
+    did: &str,
+    known: Option<&AccountRead>,
+    deadline: Option<Instant>,
+) -> AccountRead {
+    match known {
+        Some(a) if a.host == *host => a.clone(),
+        _ => {
+            within(deadline, None, pds.account_state(host, did), || {
+                unfinished_account(host, "over the request budget")
+            })
+            .await
+        }
+    }
+}
+
+/// A read of `record` from the author's PDS at `host` after the account
+/// check `account`: step 3, `getRecord`,
+/// only when steps 1–2 showed the repo active; a repo the host no longer
+/// has (`RepoNotFound`) is that PDS's `RecordNotFound`; a taken-down or
+/// deactivated account is a failed read
+/// ([`ReadFailure::AccountInactive`]), as is a failed check. The answer's
+/// send time is step 1's, which the own-takedown rule's timing test uses.
+pub async fn read_after_check<R: RecordSource>(
+    pds: &R,
+    host: &Url,
+    record: &RecordRef<'_>,
+    account: &AccountRead,
+    deadline: Option<Instant>,
+) -> Read<RecordAnswer> {
+    let outcome = match &account.outcome {
+        AccountStep::State(AccountState::Active) => {
+            within(deadline, None, pds.get_record(host, record, None), || {
+                unread_pds("over the request budget")
+            })
+            .await
+            .outcome
+        }
+        AccountStep::State(AccountState::Gone) => RecordAnswer::NotFound,
+        AccountStep::State(s) => RecordAnswer::Failed(ReadFailure::AccountInactive(*s)),
+        AccountStep::Failed(f) => RecordAnswer::Failed(f.clone()),
+    };
+    Read {
+        sent_at: account.sent_at,
+        host: host.clone(),
+        outcome,
     }
 }
 
@@ -325,7 +411,39 @@ where
         )
     };
     let resolve = within(deadline, None, resolve, || None);
-    let read_record = |host: Option<Url>| {
+    // Steps 1–2 of "Reading the author's PDS" need only the DID: on a
+    // capture read (intake, the capture before a takedown) they start
+    // beside the E5 read once the DID is resolved; otherwise just before
+    // step 3.
+    let resolve = async {
+        let host = resolve.await;
+        let account = match &host {
+            Some(h) if input.capture => {
+                Some(account_check(pds, h, input.did, input.account, deadline).await)
+            }
+            _ => None,
+        };
+        (host, account)
+    };
+    // A read of the author's PDS: the account check (once per request),
+    // then `getRecord` only for an active repo.
+    let author_read = |host: Option<Url>, known: Option<AccountRead>| {
+        let record = &record;
+        async move {
+            match host {
+                Some(h) => {
+                    let known = known.as_ref().or(input.account);
+                    let account = account_check(pds, &h, input.did, known, deadline).await;
+                    let r = read_after_check(pds, &h, record, &account, deadline).await;
+                    (r, Some(account))
+                }
+                None => (unread_pds("the author's PDS is not known"), known),
+            }
+        }
+    };
+    // A record cache serves `getRecord` too; it is not the author's PDS, so
+    // it has no account check.
+    let cache_read = |host: Option<Url>| {
         let record = &record;
         async move {
             match host {
@@ -335,7 +453,7 @@ where
                     })
                     .await
                 }
-                None => unread_pds("the author's PDS is not known"),
+                None => unread_pds("the record cache URL is not usable"),
             }
         }
     };
@@ -345,7 +463,7 @@ where
     let mut degraded = false;
 
     if input.private {
-        let (host, next) = if input.e5_absent {
+        let ((host, account), next) = if input.e5_absent {
             (resolve.await, Some(PdsReason::Fallback))
         } else {
             let (host, e5) = tokio::join!(resolve, e5_read());
@@ -366,8 +484,10 @@ where
             answers.push(Answer::Index(e5));
             (host, next)
         };
+        let mut account = account;
         if let Some(reason) = next {
-            let r = read_record(host.clone()).await;
+            let (r, a) = author_read(host.clone(), account.take()).await;
+            account = a;
             completed |= !matches!(r.outcome, RecordAnswer::Failed(_));
             answers.push(Answer::Pds(r, Some(reason)));
         }
@@ -376,6 +496,7 @@ where
             completed,
             degraded,
             pds_host: host,
+            account,
         };
     }
 
@@ -391,12 +512,13 @@ where
         })
         .collect();
     // DID resolution beside the first E5 read, when E5 comes first.
-    let (host, mut first_e5) = if matches!(applicable.first(), Some(PublicSource::Prism)) {
-        let (h, a) = tokio::join!(resolve, e5_read());
-        (h, Some(a))
-    } else {
-        (resolve.await, None)
-    };
+    let ((host, mut account), mut first_e5) =
+        if matches!(applicable.first(), Some(PublicSource::Prism)) {
+            let (h, a) = tokio::join!(resolve, e5_read());
+            (h, Some(a))
+        } else {
+            (resolve.await, None)
+        };
 
     for source in applicable {
         let (has, parsed, answer) = match source {
@@ -415,6 +537,7 @@ where
                         completed: true,
                         degraded,
                         pds_host: host,
+                        account,
                     };
                 }
                 // `versions: []` with `live` is parsed and not a "no
@@ -423,14 +546,15 @@ where
                 (has || ends, a.is_parsed(), Answer::Index(a))
             }
             PublicSource::Pds => {
-                let r = read_record(host.clone()).await;
+                let (r, a) = author_read(host.clone(), account.take()).await;
+                account = a;
                 let has = matches!(r.outcome, RecordAnswer::Version(_));
                 let parsed = !matches!(r.outcome, RecordAnswer::Failed(_));
                 (has, parsed, Answer::Pds(r, None))
             }
             PublicSource::RecordCache(url) => {
                 let host = Url::parse(url.as_str()).ok();
-                let r = read_record(host).await;
+                let r = cache_read(host).await;
                 let has = matches!(r.outcome, RecordAnswer::Version(_));
                 let parsed = !matches!(r.outcome, RecordAnswer::Failed(_));
                 (has, parsed, Answer::Cache(r))
@@ -461,6 +585,7 @@ where
         completed,
         degraded,
         pds_host: host,
+        account,
     }
 }
 
@@ -650,6 +775,18 @@ pub async fn apply_read(
                         if *reason == Some(PdsReason::Fallback) {
                             set_state_flags(conn, input, true, None).await?;
                         }
+                    }
+                    // A taken-down or deactivated account: the record was not
+                    // deleted (no `deleted_at`), and the takedown is another
+                    // party's or a lost one of cairn's ( "What an
+                    // inactive account means for the record").
+                    RecordAnswer::Failed(ReadFailure::AccountInactive(state)) => {
+                        tracing::warn!(
+                            event = "pds_account_inactive",
+                            did = input.did,
+                            uri = input.uri,
+                            status = state.as_str()
+                        );
                     }
                     RecordAnswer::Failed(_) => {}
                 }

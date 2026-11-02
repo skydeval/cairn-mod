@@ -408,12 +408,39 @@ async fn public_order_e5_not_found_reads_the_pds(pool: PgPool) {
         E5_PATH,
         [Reply::xrpc_error(400, "RecordNotFound", "x")],
     );
+    // Steps 1–2 show the repo active, so step 3 is sent.
+    let did = crate::model::subject::Subject::record(&uri)
+        .unwrap()
+        .did()
+        .to_owned();
+    s.pds.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getRepoStatus",
+        [Reply::json(200, &json!({"did": did, "active": true}))],
+    );
+    s.pds.script(
+        "GET",
+        "/xrpc/com.atproto.sync.getLatestCommit",
+        [Reply::json(
+            200,
+            &json!({"cid": "bafyreicommit", "rev": "3kaaaaaaaaa43"}),
+        )],
+    );
     s.pds.script("GET", GET_RECORD, [Reply::json(200, &f)]);
     assert_eq!(
         read(&pool, &s, &uri, &order(&s)).await.as_deref(),
         Some("pds")
     );
     assert!(s.cache.requests().is_empty());
+    let paths: Vec<String> = s.pds.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/xrpc/com.atproto.sync.getRepoStatus",
+            "/xrpc/com.atproto.sync.getLatestCommit",
+            GET_RECORD
+        ]
+    );
 }
 
 #[sqlx::test]
