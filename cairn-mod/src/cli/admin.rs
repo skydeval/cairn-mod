@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+use crate::auth::roles::{self, Role};
 use crate::db::audit;
 use crate::error::exit;
 
@@ -21,7 +22,29 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: AuditCommand,
     },
+    /// Team members.
+    Member {
+        /// The member command to run.
+        #[command(subcommand)]
+        command: MemberCommand,
+    },
 }
+
+/// `cairn admin member …`.
+#[derive(Debug, Subcommand)]
+pub enum MemberCommand {
+    /// Add a member with a role, or set an existing member's role (and
+    /// re-enable it).
+    Add {
+        /// The member's DID.
+        did: String,
+        /// `admin`, `moderator` or `triage`.
+        role: String,
+    },
+}
+
+/// The exit code for a refused argument (an invalid DID or role).
+pub const BAD_ARGUMENT: u8 = 64;
 
 /// `cairn admin audit …`.
 #[derive(Debug, Subcommand)]
@@ -43,6 +66,44 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 Err(code) => return code,
             };
             super::runtime().block_on(audit_verify(&loaded))
+        }
+        AdminCommand::Member {
+            command: MemberCommand::Add { did, role },
+        } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(member_add(&loaded, &did, &role))
+        }
+    }
+}
+
+async fn member_add(loaded: &crate::config::Loaded, did: &str, role: &str) -> ExitCode {
+    if crate::config::Did::parse(did).is_none() {
+        eprintln!("cairn admin member add: {did:?} is not a DID");
+        return ExitCode::from(BAD_ARGUMENT);
+    }
+    let Some(role) = Role::parse(role) else {
+        eprintln!("cairn admin member add: role must be admin, moderator or triage");
+        return ExitCode::from(BAD_ARGUMENT);
+    };
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match roles::add_member(&pool, did, role).await {
+        Ok(()) => {
+            tracing::info!(event = "member_added", did, role = role.as_str());
+            println!("{did} is now {role}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!(
+                "cairn admin member add: {}",
+                crate::db::describe_connect_error(&e)
+            );
+            ExitCode::from(exit::DATABASE)
         }
     }
 }
@@ -128,6 +189,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(audit_verify(&loaded).await, ExitCode::from(AUDIT_BROKEN));
+    }
+
+    #[sqlx::test]
+    async fn member_add_writes_the_role_and_refuses_bad_arguments(pool: sqlx::PgPool) {
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        assert_eq!(
+            member_add(&loaded, "did:plc:alice", "moderator").await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            roles::lookup(&pool, "did:plc:alice").await.unwrap(),
+            Some(Role::Moderator)
+        );
+        assert_eq!(
+            member_add(&loaded, "not-a-did", "admin").await,
+            ExitCode::from(BAD_ARGUMENT)
+        );
+        assert_eq!(
+            member_add(&loaded, "did:plc:bob", "owner").await,
+            ExitCode::from(BAD_ARGUMENT)
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1, "refusals write nothing");
+    }
+
+    #[test]
+    fn member_add_parses() {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from([
+            "cairn",
+            "admin",
+            "member",
+            "add",
+            "did:plc:a",
+            "admin",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::cli::Command::Admin {
+                command: AdminCommand::Member {
+                    command: MemberCommand::Add { .. }
+                }
+            }
+        ));
     }
 
     #[test]
