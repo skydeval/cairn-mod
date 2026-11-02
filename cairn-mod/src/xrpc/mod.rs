@@ -33,6 +33,7 @@ pub mod inbox;
 pub mod input;
 pub mod label;
 pub mod moderation;
+pub mod report;
 pub mod server;
 pub mod team;
 

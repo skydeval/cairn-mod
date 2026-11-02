@@ -261,6 +261,22 @@ fn role_of(token: &str) -> Result<Role, XrpcError> {
     parse_role_token(token).ok_or_else(|| XrpcError::invalid_request("unsupported role"))
 }
 
+/// `tools.ozone.team.defs#member` of `did`, when it is a member (the
+/// `moderator` of report-layer views).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn member_view_of(pool: &sqlx::PgPool, did: &str) -> Result<Option<Value>, sqlx::Error> {
+    let row: Option<MemberRow> = sqlx::query_as(&format!(
+        "SELECT {MEMBER_COLUMNS} FROM member WHERE did = $1"
+    ))
+    .bind(did)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(view))
+}
+
 async fn member_view(st: &AppState, did: &str) -> Response {
     let row: Result<MemberRow, _> = sqlx::query_as(&format!(
         "SELECT {MEMBER_COLUMNS} FROM member WHERE did = $1"

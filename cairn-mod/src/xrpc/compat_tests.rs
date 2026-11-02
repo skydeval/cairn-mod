@@ -14,7 +14,7 @@ use crate::model::record::{encode_block, value_from_json};
 use crate::testing::skew;
 use crate::testing::{EventFixture, Reply, TestSubject, VersionFixture};
 
-const AUTHOR: &str = "did:plc:author";
+pub(crate) const AUTHOR: &str = "did:plc:author";
 const PLAINTEXT: &str = "PLAINTEXT-MARKER-7f3a";
 const PAYLOAD: &[u8] = b"\x01ENCODED-PAYLOAD-MARKER-91c2 with more bytes";
 const NOTE: &str = "MODERATOR-NOTE-MARKER-55d0";
@@ -89,7 +89,7 @@ fn encoded_post() -> Value {
 }
 
 /// Every form the secret bytes could take in a JSON answer.
-fn needles() -> Vec<String> {
+pub(crate) fn needles() -> Vec<String> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     let mut n = vec![PLAINTEXT.to_owned(), "ENCODED-PAYLOAD-MARKER".to_owned()];
     for bytes in [PAYLOAD, PLAINTEXT.as_bytes()] {
@@ -138,16 +138,16 @@ async fn fingerprint(pool: &PgPool) -> Vec<(String, Option<String>)> {
     out
 }
 
-struct Seeded {
-    text: TestSubject,
-    encoded: TestSubject,
-    public: TestSubject,
-    events: Vec<i64>,
+pub(crate) struct Seeded {
+    pub(crate) text: TestSubject,
+    pub(crate) encoded: TestSubject,
+    pub(crate) public: TestSubject,
+    pub(crate) events: Vec<i64>,
 }
 
 /// Two private posts (text form and encoded) and a public one, each
 /// reported; the encoded one taken down with a moderator note.
-async fn seed(pool: &PgPool) -> Seeded {
+pub(crate) async fn seed(pool: &PgPool) -> Seeded {
     identity(pool, AUTHOR, "author.example").await;
     let text = TestSubject::private_post(AUTHOR, "t1");
     let encoded = TestSubject::private_post(AUTHOR, "e1");
@@ -939,7 +939,13 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
 
 /// Write a label event's labels through the store, routed by subject with
 /// the env's two labelers.
-async fn label_event(e: &Env, subject: &str, cid: Option<&str>, create: &[&str], negate: &[&str]) {
+pub(crate) async fn label_event(
+    e: &Env,
+    subject: &str,
+    cid: Option<&str>,
+    create: &[&str],
+    negate: &[&str],
+) {
     use crate::model::events::{Event, EventType, write_event};
     let subject = if subject.starts_with("did:") {
         crate::model::subject::Subject::account(subject).unwrap()

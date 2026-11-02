@@ -244,7 +244,7 @@ pub async fn get_record(
 }
 
 /// `recordViewDetail` with its `labels`.
-async fn record_detail(
+pub(crate) async fn record_detail(
     st: &AppState,
     uri: &str,
     cid: Option<&str>,
@@ -289,7 +289,7 @@ pub async fn get_records(
 /// `repoViewDetail` for `did`: from the stored identity, else from a DID
 /// resolution (no repo records fetched, no rows written). `None` when
 /// neither knows the DID.
-async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value>, Error> {
+pub(crate) async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value>, Error> {
     if !did.starts_with("did:") {
         return Ok(None);
     }
@@ -791,6 +791,27 @@ pub fn event_view(r: &EventRow) -> Value {
         v["modTool"] = t;
     }
     v
+}
+
+/// The event rows `ids`, in the order of `ids` (missing ids left out).
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn event_rows_by_ids(
+    pool: &sqlx::PgPool,
+    ids: &[i64],
+) -> Result<Vec<EventRow>, sqlx::Error> {
+    let rows: Vec<EventRow> = sqlx::query_as(&format!(
+        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = ANY($1)"
+    ))
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids
+        .iter()
+        .filter_map(|id| rows.iter().find(|r| r.id == *id).cloned())
+        .collect())
 }
 
 /// The `queryEvents` answer for `p`.
