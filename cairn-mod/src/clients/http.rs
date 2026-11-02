@@ -244,6 +244,25 @@ impl HttpClient {
         self.policy
     }
 
+    /// Whether this client would reach `url` by its scheme: https, plain
+    /// http under a policy that allows it, or (a `stubs` build) a configured
+    /// stub origin. Addresses are still checked at fetch time.
+    pub fn admits_scheme(&self, url: &Url) -> bool {
+        #[cfg(feature = "stubs")]
+        if self
+            .stub_origins
+            .as_ref()
+            .is_some_and(|o| o.admits(url, "http"))
+        {
+            return true;
+        }
+        match url.scheme() {
+            "https" => true,
+            "http" => self.policy.allow_http,
+            _ => false,
+        }
+    }
+
     fn check_url(&self, url: &Url) -> Result<(), FetchError> {
         // A `stubs` build: plain http to a configured loopback stub origin
         // (an IP literal, so no DNS answer is involved).

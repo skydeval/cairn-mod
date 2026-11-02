@@ -105,6 +105,13 @@ pub enum SendEmailOutcome {
 
 /// The two PDS calls of the email send path, as a seam for fakes.
 pub trait EmailSender: Send + Sync {
+    /// Whether the send path may call `endpoint` at all:
+    /// https only. [`PdsClient`] answers as its client's fetch policy does,
+    /// so a `stubs` build also admits a configured stub origin.
+    fn admits_endpoint(&self, endpoint: &Url) -> bool {
+        endpoint.scheme() == "https"
+    }
+
     /// `describeServer` at `endpoint`.
     fn describe_server(&self, endpoint: &Url) -> impl Future<Output = DescribeOutcome> + Send;
 
@@ -152,6 +159,10 @@ struct SendBody {
 }
 
 impl EmailSender for PdsClient {
+    fn admits_endpoint(&self, endpoint: &Url) -> bool {
+        self.http.admits_scheme(endpoint)
+    }
+
     async fn describe_server(&self, endpoint: &Url) -> DescribeOutcome {
         let url = match Self::xrpc_url(endpoint, DESCRIBE_SERVER, &[]) {
             Ok(u) => u,

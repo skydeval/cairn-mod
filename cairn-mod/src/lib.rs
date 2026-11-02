@@ -23,6 +23,7 @@ pub mod auth;
 pub mod cli;
 pub mod clients;
 pub mod clock;
+pub mod communication;
 pub mod config;
 pub mod db;
 pub mod decode;
