@@ -209,6 +209,31 @@ fn get_config_names_the_first_enforcement_target_as_the_pds() {
     assert_eq!(b["appview"]["url"], "https://prism.example");
 }
 
+#[test]
+fn get_config_pds_url_is_never_empty() {
+    // Decisions log : the stock UI hides takedown and email
+    // controls when pds.url is empty. With no enforcement target it falls
+    // back to [service] public_url, in every role.
+    let plain = config_with("postgres://u@h/d", "/k", "");
+    let targeted = config_with(
+        "postgres://u@h/d",
+        "/k",
+        "[[enforcement.pds]]\nurl = \"https://pds.example\"\ndid = \"did:web:pds.example\"",
+    );
+    for (loaded, want) in [
+        (&plain, "https://mod.example"),
+        (&targeted, "https://pds.example"),
+    ] {
+        for role in [Role::Admin, Role::Moderator, Role::Triage] {
+            let url = server::config_body(&loaded.config, role)["pds"]["url"]
+                .as_str()
+                .map(str::to_owned);
+            assert_eq!(url.as_deref(), Some(want));
+            assert!(!url.unwrap().is_empty());
+        }
+    }
+}
+
 #[sqlx::test]
 async fn unlisted_methods_answer_501(pool: PgPool) {
     let e = env(&pool).await;

@@ -103,8 +103,10 @@ impl Session {
 pub async fn create(pool: &PgPool, did: &str) -> Result<String, sqlx::Error> {
     let token = URL_SAFE_NO_PAD.encode(proto_blue::crypto::random_bytes(32));
     sqlx::query(
+        // One read of the database clock for both times.
         "INSERT INTO ui_session (token_hash, did, csrf_token_hash, created_at, expires_at)
-         VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4))",
+         SELECT $1, $2, $3, t.now, t.now + make_interval(secs => $4)
+         FROM (SELECT clock_timestamp() AS now) t",
     )
     .bind(hash(&token))
     .bind(did)
