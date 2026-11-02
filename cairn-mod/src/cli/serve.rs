@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use crate::auth::key::SigningKey;
 use crate::auth::outbound::ServiceSigner;
+use crate::auth::service::ServiceAuth;
 use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clients::pds::PdsClient;
@@ -39,13 +40,15 @@ use crate::clock::SystemClock;
 use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
+use crate::model::labels::sequencer::Sequencer;
 use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
 use crate::relay::TrackedSet;
 use crate::relay::followup::AnyOutboxRow;
 use crate::telemetry::Metrics;
-use crate::{db, process, relay};
+use crate::xrpc::AppState;
+use crate::{db, process, relay, xrpc};
 
 /// The upstreams `cairn serve` starts its background readers with.
 #[derive(Debug)]
@@ -235,6 +238,27 @@ where
     }
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
 
+    // The XRPC surface: label fan-out and inbound service auth.
+    let sequencer = match Sequencer::start(pool.clone()).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            stop_background();
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(loaded.config.clone()),
+        key: key.clone(),
+        auth: Arc::new(ServiceAuth::new(
+            loaded.config.service.did.as_str(),
+            DidResolver::new(HttpClient::new()),
+            Arc::new(SystemClock),
+        )),
+        sequencer,
+    };
+
     let listener = match tokio::net::TcpListener::bind(listen).await {
         Ok(l) => l,
         Err(e) => {
@@ -245,7 +269,7 @@ where
     };
     tracing::info!(event = "serving", addr = %listen, label_key = %key.did_key());
 
-    let app = metrics.router();
+    let app = metrics.router().merge(xrpc::router(state));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .into_future();

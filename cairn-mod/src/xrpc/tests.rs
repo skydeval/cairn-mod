@@ -1,0 +1,466 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::*;
+use crate::auth::service::tests::{Issuer, doc, verifier};
+use crate::clock::ManualClock;
+use crate::testing::{EventFixture, StubServer, TestSubject, config_with};
+
+/// A running router with a PLC stub for the issuers' DID documents.
+pub(crate) struct Env {
+    pub(crate) addr: SocketAddr,
+    pub(crate) plc: StubServer,
+    pub(crate) state: AppState,
+}
+
+pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
+    let (plc, auth) = verifier(ManualClock::at(Utc::now())).await;
+    let loaded = config_with("postgres://u@h/d", "/k", extra);
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(loaded.config),
+        key: Arc::new(SigningKey::from_bytes([0x42; 32])),
+        auth: Arc::new(auth),
+        sequencer: Sequencer::start(pool.clone()).await.unwrap(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Env { addr, plc, state }
+}
+
+pub(crate) async fn env(pool: &PgPool) -> Env {
+    env_with(pool, "").await
+}
+
+impl Env {
+    /// An issuer whose DID document the PLC stub serves.
+    pub(crate) fn issuer(&self, did: &str) -> Issuer {
+        let (issuer, mb) = Issuer::k256(did);
+        self.plc.script(
+            "GET",
+            &format!("/{did}"),
+            [crate::testing::Reply::json(200, &doc(did, &mb))],
+        );
+        issuer
+    }
+
+    /// An issuer added to the team with `role`.
+    pub(crate) async fn member(&self, did: &str, role: Role) -> Issuer {
+        let i = self.issuer(did);
+        roles::add_member(&self.state.pool, did, role)
+            .await
+            .unwrap();
+        i
+    }
+
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    pub(crate) async fn get(&self, nsid: &str, query: &str, who: Option<&Issuer>) -> (u16, Value) {
+        let mut req = reqwest::Client::new().get(self.url(&format!("/xrpc/{nsid}?{query}")));
+        if let Some(i) = who {
+            req = req.bearer_auth(i.token(|_, c| c.lxm = nsid.into()));
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
+    pub(crate) async fn post(
+        &self,
+        nsid: &str,
+        body: &Value,
+        who: Option<&Issuer>,
+    ) -> (u16, Value) {
+        let mut req = reqwest::Client::new()
+            .post(self.url(&format!("/xrpc/{nsid}")))
+            .json(body);
+        if let Some(i) = who {
+            req = req.bearer_auth(i.token(|_, c| c.lxm = nsid.into()));
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[sqlx::test]
+async fn the_well_known_documents_bootstrap_the_stock_ui(pool: PgPool) {
+    let e = env(&pool).await;
+    let key = SigningKey::from_bytes([0x42; 32]);
+    let d: Value = reqwest::get(e.url("/.well-known/did.json"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["id"], "did:web:mod.example");
+    assert_eq!(
+        d["verificationMethod"][0]["id"],
+        "did:web:mod.example#atproto_label"
+    );
+    assert_eq!(
+        d["verificationMethod"][0]["publicKeyMultibase"],
+        key.public_multibase()
+    );
+    assert_eq!(d["service"][0]["id"], "#atproto_labeler");
+    assert_eq!(d["service"][0]["type"], "AtprotoLabeler");
+    assert_eq!(d["service"][0]["serviceEndpoint"], "https://mod.example");
+    // The document parses as cairn reads DID documents, both ids found.
+    let parsed: crate::clients::did::DidDocument = serde_json::from_value(d).unwrap();
+    assert!(parsed.verification_key("atproto_label").is_some());
+    assert!(parsed.service_endpoint("atproto_labeler").is_some());
+
+    let m: Value = reqwest::get(e.url("/.well-known/ozone-metadata.json"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        m,
+        json!({"did": "did:web:mod.example", "url": "https://mod.example", "publicKey": key.did_key()})
+    );
+}
+
+#[sqlx::test]
+async fn did_json_is_served_only_for_a_did_web(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut state = e.state.clone();
+    let mut cfg = (*state.config).clone();
+    cfg.service.did = crate::config::Did::parse("did:plc:abcdefghijklmnop").unwrap();
+    state.config = Arc::new(cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router(state)).await;
+    });
+    let resp = reqwest::get(format!("http://{addr}/.well-known/did.json"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+}
+
+#[sqlx::test]
+async fn get_config_reports_the_role_and_refuses_everyone_else(pool: PgPool) {
+    let e = env(&pool).await;
+    for (did, role, token) in [
+        (
+            "did:plc:admin",
+            Role::Admin,
+            "tools.ozone.team.defs#roleAdmin",
+        ),
+        (
+            "did:plc:mod",
+            Role::Moderator,
+            "tools.ozone.team.defs#roleModerator",
+        ),
+        (
+            "did:plc:triage",
+            Role::Triage,
+            "tools.ozone.team.defs#roleTriage",
+        ),
+    ] {
+        let i = e.member(did, role).await;
+        let (status, body) = e.get(server::GET_CONFIG, "", Some(&i)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["viewer"]["role"], token);
+        assert_eq!(body["pds"]["url"], "https://mod.example");
+        assert_eq!(body["appview"]["url"], "https://api.bsky.app");
+    }
+    // A non-member, no token, a token for another method, a disabled member.
+    let outsider = e.issuer("did:plc:outsider");
+    assert_eq!(e.get(server::GET_CONFIG, "", Some(&outsider)).await.0, 401);
+    assert_eq!(e.get(server::GET_CONFIG, "", None).await.0, 401);
+    let admin = e.member("did:plc:admin2", Role::Admin).await;
+    let other_lxm = admin.token(|_, c| c.lxm = "tools.ozone.team.listMembers".into());
+    let resp = reqwest::Client::new()
+        .get(e.url(&format!("/xrpc/{}", server::GET_CONFIG)))
+        .bearer_auth(other_lxm)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:admin2'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(e.get(server::GET_CONFIG, "", Some(&admin)).await.0, 401);
+}
+
+#[test]
+fn get_config_names_the_first_enforcement_target_as_the_pds() {
+    let loaded = config_with(
+        "postgres://u@h/d",
+        "/k",
+        "[hydration]\nappview_url = \"https://prism.example\"\n[[enforcement.pds]]\nurl = \"https://pds.example\"\ndid = \"did:web:pds.example\"",
+    );
+    let b = server::config_body(&loaded.config, Role::Moderator);
+    assert_eq!(b["pds"]["url"], "https://pds.example");
+    assert_eq!(b["appview"]["url"], "https://prism.example");
+}
+
+#[sqlx::test]
+async fn unlisted_methods_answer_501(pool: PgPool) {
+    let e = env(&pool).await;
+    for nsid in [
+        "tools.ozone.moderation.queryStatuses",
+        "tools.ozone.set.querySets",
+        "com.example.anything",
+    ] {
+        let (status, body) = e.get(nsid, "", None).await;
+        assert_eq!(status, 501, "{nsid}");
+        assert_eq!(body["error"], "MethodNotImplemented");
+    }
+    let (status, _) = e
+        .post("tools.ozone.team.deleteMember", &json!({}), None)
+        .await;
+    assert_eq!(status, 501);
+}
+
+#[sqlx::test]
+async fn list_options_is_empty_for_triage(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e.member("did:plc:triage", Role::Triage).await;
+    assert_eq!(
+        e.get(server::LIST_OPTIONS, "", Some(&t)).await,
+        (200, json!({"options": []}))
+    );
+    let o = e.issuer("did:plc:outsider");
+    assert_eq!(e.get(server::LIST_OPTIONS, "", Some(&o)).await.0, 401);
+}
+
+#[sqlx::test]
+async fn list_members_filters_and_pages(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e.member("did:plc:aaa", Role::Triage).await;
+    e.member("did:plc:bbb", Role::Moderator).await;
+    e.member("did:plc:ccc", Role::Admin).await;
+    sqlx::query("UPDATE member SET handle = 'carol.example', display_name = 'Carol' WHERE did = 'did:plc:ccc'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:bbb'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let dids = |b: &Value| -> Vec<String> {
+        b["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["did"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (s, all) = e.get(team::LIST_MEMBERS, "", Some(&t)).await;
+    assert_eq!(s, 200);
+    assert_eq!(dids(&all), ["did:plc:aaa", "did:plc:bbb", "did:plc:ccc"]);
+    let carol = &all["members"][2];
+    assert_eq!(carol["role"], "tools.ozone.team.defs#roleAdmin");
+    assert_eq!(carol["profile"]["handle"], "carol.example");
+    assert_eq!(carol["lastUpdatedBy"], "operator");
+    assert!(carol["createdAt"].as_str().unwrap().ends_with('Z'));
+    let (_, q) = e.get(team::LIST_MEMBERS, "q=CAROL", Some(&t)).await;
+    assert_eq!(dids(&q), ["did:plc:ccc"]);
+    let (_, r) = e
+        .get(
+            team::LIST_MEMBERS,
+            "roles=tools.ozone.team.defs%23roleModerator&roles=tools.ozone.team.defs%23roleAdmin",
+            Some(&t),
+        )
+        .await;
+    assert_eq!(dids(&r), ["did:plc:bbb", "did:plc:ccc"]);
+    let (_, d) = e.get(team::LIST_MEMBERS, "disabled=true", Some(&t)).await;
+    assert_eq!(dids(&d), ["did:plc:bbb"]);
+    let (_, p1) = e.get(team::LIST_MEMBERS, "limit=2", Some(&t)).await;
+    assert_eq!(dids(&p1), ["did:plc:aaa", "did:plc:bbb"]);
+    let cursor = p1["cursor"].as_str().unwrap().to_owned();
+    let (_, p2) = e
+        .get(
+            team::LIST_MEMBERS,
+            &format!("limit=2&cursor={cursor}"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(dids(&p2), ["did:plc:ccc"]);
+    assert!(p2.get("cursor").is_none());
+    assert_eq!(
+        e.get(team::LIST_MEMBERS, "limit=101", Some(&t)).await.0,
+        400
+    );
+}
+
+#[sqlx::test]
+async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e.member("did:plc:recent", Role::Triage).await;
+    e.member("did:plc:stale", Role::Moderator).await;
+    e.member("did:plc:off", Role::Moderator).await;
+    e.member("did:web:mod.example", Role::Admin).await;
+    let subject = TestSubject::account("did:plc:subject");
+    for by in [
+        "did:plc:recent",
+        "did:plc:stale",
+        "did:plc:off",
+        "did:web:mod.example",
+    ] {
+        EventFixture::new("modEventComment", &subject)
+            .by(by)
+            .insert(&pool)
+            .await;
+    }
+    sqlx::query(
+        "UPDATE moderation_event SET created_at = clock_timestamp() - interval '10 minutes'
+         WHERE created_by = 'did:plc:stale'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:off'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (s, b) = e.get(team::LIST_ONLINE_MEMBERS, "", Some(&t)).await;
+    assert_eq!(s, 200);
+    let members = b["members"].as_array().unwrap();
+    assert_eq!(members.len(), 1, "{b}");
+    assert_eq!(members[0]["did"], "did:plc:recent");
+    assert!(members[0]["lastActive"].as_str().is_some());
+}
+
+async fn member_row(pool: &PgPool, did: &str) -> Option<(String, bool, Option<String>)> {
+    sqlx::query_as("SELECT role, disabled, last_updated_by FROM member WHERE did = $1")
+        .bind(did)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn only_an_admin_adds_members(pool: PgPool) {
+    let e = env(&pool).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let moderator = e.member("did:plc:mod", Role::Moderator).await;
+    let add = |did: &str, role: &str| json!({"did": did, "role": role});
+    let (s, b) = e
+        .post(
+            team::ADD_MEMBER,
+            &add("did:plc:new", "tools.ozone.team.defs#roleTriage"),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["did"], "did:plc:new");
+    assert_eq!(b["role"], "tools.ozone.team.defs#roleTriage");
+    assert_eq!(b["lastUpdatedBy"], "did:plc:admin");
+    assert_eq!(
+        member_row(&pool, "did:plc:new").await,
+        Some(("triage".into(), false, Some("did:plc:admin".into())))
+    );
+    let (s, b) = e
+        .post(
+            team::ADD_MEMBER,
+            &add("did:plc:new", "tools.ozone.team.defs#roleAdmin"),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("MemberAlreadyExists")));
+    assert_eq!(member_row(&pool, "did:plc:new").await.unwrap().0, "triage");
+
+    let (s, _) = e
+        .post(
+            team::ADD_MEMBER,
+            &add("did:plc:sneaky", "tools.ozone.team.defs#roleAdmin"),
+            Some(&moderator),
+        )
+        .await;
+    assert_eq!(s, 401);
+    assert_eq!(member_row(&pool, "did:plc:sneaky").await, None, "no row");
+    for body in [
+        add("did:plc:v", "tools.ozone.team.defs#roleVerifier"),
+        add("not-a-did", "tools.ozone.team.defs#roleTriage"),
+        json!({"did": "did:plc:x"}),
+    ] {
+        assert_eq!(e.post(team::ADD_MEMBER, &body, Some(&admin)).await.0, 400);
+    }
+    assert_eq!(member_row(&pool, "did:plc:v").await, None);
+}
+
+#[sqlx::test]
+async fn only_an_admin_updates_members(pool: PgPool) {
+    let e = env(&pool).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let moderator = e.member("did:plc:mod", Role::Moderator).await;
+    e.member("did:plc:target", Role::Triage).await;
+    let (s, b) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleModerator", "disabled": true}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["role"], "tools.ozone.team.defs#roleModerator");
+    assert_eq!(b["disabled"], true);
+    assert_eq!(
+        member_row(&pool, "did:plc:target").await,
+        Some(("moderator".into(), true, Some("did:plc:admin".into())))
+    );
+    let (s, b) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": "did:plc:ghost"}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("MemberNotFound")));
+    e.member("did:web:mod.example", Role::Admin).await;
+    let (s, _) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": "did:web:mod.example", "disabled": true}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 400);
+    assert!(!member_row(&pool, "did:web:mod.example").await.unwrap().1);
+    let (s, _) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleAdmin"}),
+            Some(&moderator),
+        )
+        .await;
+    assert_eq!(s, 401);
+    assert_eq!(
+        member_row(&pool, "did:plc:target").await.unwrap().0,
+        "moderator"
+    );
+}
+
+#[sqlx::test]
+async fn the_label_methods_are_routed(pool: PgPool) {
+    let e = env(&pool).await;
+    let (s, b) = e
+        .get("com.atproto.label.queryLabels", "uriPatterns=*", None)
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["labels"], json!([]));
+    let (ws, resp) = tokio_tungstenite::connect_async(format!(
+        "ws://{}/xrpc/com.atproto.label.subscribeLabels",
+        e.addr
+    ))
+    .await
+    .unwrap();
+    assert_eq!(resp.status().as_u16(), 101);
+    drop(ws);
+}
