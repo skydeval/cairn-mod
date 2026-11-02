@@ -8,4 +8,44 @@ description = "ATProto moderation service for kryphocron and public communities,
 publish = false
 repository = "https://github.com/skydeval/cairn-mod"
 
+[lib]
+name = "cairn_mod"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cairn"
+path = "src/main.rs"
+
+# Every version is pinned exactly. kryphocron-lexicons must be: it adds
+# struct fields in patch releases and rejects unknown NSIDs. The rest are
+# pinned so a build is the build that was reviewed. Its build needs
+# `proto-blue-codegen` on PATH; kryphocron's zstd-sys needs a C toolchain.
 [dependencies]
+axum = "=0.8.9"
+clap = { version = "=4.6.7", features = ["derive"] }
+kryphocron = "=0.4.5"
+kryphocron-lexicons = "=0.3.4"
+proto-blue = "=0.3.3"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "json"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.53.1", features = ["full"] }
+tracing = "=0.1.44"
+
+#: a panic aborts, raising SIGABRT, which the
+# crash handlers turn into `_exit(134)` with no core dump.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

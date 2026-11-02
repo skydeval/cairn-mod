@@ -1,0 +1,8 @@
+//! The core model: what cairn moderates and what it records about
+//! it. Nothing here makes a network call; upstream reads come in through the
+//! traits the [`crate::clients`] implement.
+
+pub mod events;
+pub mod labels;
+pub mod snapshot;
+pub mod subject;

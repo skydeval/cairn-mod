@@ -1,0 +1,35 @@
+//! cairn-mod: an ATProto moderation service for kryphocron and public
+//! communities, with Ozone-compatible APIs.
+//!
+//! One binary, `cairn`, with the subcommands `serve`, `migrate`, `admin …`
+//! and `publish-service-record`, over one Postgres database.
+//!
+//! Module map, by layer:
+//!
+//! - process and plumbing: [`cli`], [`config`], [`db`], [`error`],
+//!   [`telemetry`];
+//! - inbound surfaces: [`xrpc`] (atproto, `tools.ozone.*` compat and
+//!   `tools.cairn.*`), [`ui`] (the server-rendered web UI), [`auth`];
+//! - the core model: [`model`] (subjects, the event log and status fold,
+//!   labels, snapshots);
+//! - outbound: [`clients`] (prism, PDS and other upstreams), [`outbox`] (the
+//!   enforcement outbox), [`relay`] (cairn's own relay log), [`media`];
+//! - the decode boundary: [`decode`], the only module allowed to decode
+//!   private content;
+//! - background work: [`workers`].
+
+pub mod auth;
+pub mod cli;
+pub mod clients;
+pub mod config;
+pub mod db;
+pub mod decode;
+pub mod error;
+pub mod media;
+pub mod model;
+pub mod outbox;
+pub mod relay;
+pub mod telemetry;
+pub mod ui;
+pub mod workers;
+pub mod xrpc;
