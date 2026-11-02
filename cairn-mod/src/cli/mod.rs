@@ -209,6 +209,10 @@ mod tests {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/etc/cairn/private-label.key"
 [prism]
 did = "did:web:prism.example"
 [ui]
@@ -249,6 +253,10 @@ oauth_key_path = "/etc/cairn/oauth.key"
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"
 [ui]

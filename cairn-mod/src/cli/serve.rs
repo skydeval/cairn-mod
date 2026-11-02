@@ -5,10 +5,12 @@
 //!
 //! 1. [`crate::process::harden`]: no core dumps, crash handlers on alternate
 //!    stacks;
-//! 2. the config and the signing key file (exit 78
-//!    unless mode 0600 and owned by the effective UID,);
+//! 2. the config and the two labelers' signing key
+//!    files (exit 78 unless each is mode 0600 and owned by the effective UID,
+//!   , or if both hold the same key,);
 //! 3. the instance lock, waited for without exiting;
-//! 4. the database pool;
+//! 4. the database pool, then the labeler DIDs recorded at the first start
+//!   ;
 //! 5. the scope watcher's startup read (E1 within 10 s, else the persisted
 //!    scope, else unscoped,) and the E5 instance clock from
 //!    `service_state`;
@@ -40,6 +42,8 @@ use crate::clock::SystemClock;
 use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
+use crate::model::labels::Labelers;
+use crate::model::labels::identity::{RecordedDids, check_recorded_dids};
 use crate::model::labels::sequencer::Sequencer;
 use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
@@ -125,16 +129,24 @@ fn warn_if_relaxed(loaded: &Loaded) {
     }
 }
 
+/// The outbound service-JWT signer: always the public labeler, cairn's
+/// service identity, with `public_key`, the `[service]` key.
+/// The private labeler makes no outbound call, so its DID and key are never
+/// used here.
+pub fn outbound_signer(
+    loaded: &Loaded,
+    public_key: Arc<SigningKey>,
+    clock: Arc<dyn crate::clock::Clock>,
+) -> ServiceSigner {
+    ServiceSigner::new(loaded.config.service.did.as_str(), public_key, clock)
+}
+
 /// The production upstreams: the prism clients over the hardened client,
-/// signing as the service with the label key.
+/// signing as the service with the public labeler's key.
 pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Client, E5Client> {
     let http = upstream_http(loaded);
     let resolver = upstream_resolver(loaded, http.clone());
-    let signer = ServiceSigner::new(
-        loaded.config.service.did.as_str(),
-        key,
-        Arc::new(SystemClock),
-    );
+    let signer = outbound_signer(loaded, key, Arc::new(SystemClock));
     let prism = Arc::new(PrismClient::new(
         http,
         resolver,
@@ -167,8 +179,8 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
         Ok(l) => l,
         Err(code) => return code,
     };
-    let key = match load_signing_key(&loaded) {
-        Ok(k) => Arc::new(k),
+    let labelers = match load_labelers(&loaded) {
+        Ok(l) => l,
         Err(code) => return code,
     };
     process::runtime().block_on(async move {
@@ -179,19 +191,60 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
                 return ExitCode::from(STARTUP_FAILED);
             }
         };
-        serve_until(&loaded, key, listen, metrics, shutdown_signal()).await
+        serve_until(&loaded, labelers, listen, metrics, shutdown_signal()).await
     })
 }
 
-/// Load `[service] signing_key_path`, or the exit-78 answer: a key
-/// file with the wrong mode or owner, or unusable contents, refuses the
-/// start.
+/// Load `[service] signing_key_path`, the public labeler's key, or
+/// the exit-78 answer: a key file with the wrong mode or owner, or unusable
+/// contents, refuses the start.
 pub fn load_signing_key(loaded: &Loaded) -> Result<SigningKey, ExitCode> {
-    SigningKey::load(&loaded.config.service.signing_key_path).map_err(|e| {
-        tracing::error!(event = "signing_key_refused", error = %e);
+    load_key_file(&loaded.config.service.signing_key_path, "service")
+}
+
+fn load_key_file(path: &Path, labeler: &'static str) -> Result<SigningKey, ExitCode> {
+    SigningKey::load(path).map_err(|e| {
+        tracing::error!(event = "signing_key_refused", labeler, error = %e);
         eprintln!("cairn serve: {e}");
         ExitCode::from(exit::CONFIG)
     })
+}
+
+/// Load both labelers' keys, or the exit-78 answer:
+/// either file refused, or the two files holding the same key.
+pub fn load_labelers(loaded: &Loaded) -> Result<Labelers, ExitCode> {
+    let public = load_signing_key(loaded)?;
+    let private = load_key_file(
+        &loaded.config.private_labeler.signing_key_path,
+        "private_labeler",
+    )?;
+    labelers_from(loaded, public, private)
+}
+
+/// The two labelers from their loaded keys, refusing one key for both
+/// (exit 78).
+pub fn labelers_from(
+    loaded: &Loaded,
+    public: SigningKey,
+    private: SigningKey,
+) -> Result<Labelers, ExitCode> {
+    if public.same_key(&private) {
+        tracing::error!(
+            event = "signing_key_refused",
+            labeler = "private_labeler",
+            error = "the same key as [service] signing_key_path"
+        );
+        eprintln!(
+            "cairn serve: [private_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
+        );
+        return Err(ExitCode::from(exit::CONFIG));
+    }
+    Ok(Labelers::new(
+        loaded.config.service.did.as_str(),
+        Arc::new(public),
+        loaded.config.private_labeler.did.as_str(),
+        Arc::new(private),
+    ))
 }
 
 /// SIGTERM or SIGINT.
@@ -215,13 +268,13 @@ async fn shutdown_signal() {
 /// production upstreams ([`prism_upstreams`]).
 pub async fn serve_until(
     loaded: &Loaded,
-    key: Arc<SigningKey>,
+    labelers: Labelers,
     listen: SocketAddr,
     metrics: Metrics,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> ExitCode {
-    let upstreams = prism_upstreams(loaded, key.clone());
-    serve_with(loaded, key, listen, metrics, upstreams, shutdown).await
+    let upstreams = prism_upstreams(loaded, labelers.public.key.clone());
+    serve_with(loaded, labelers, listen, metrics, upstreams, shutdown).await
 }
 
 /// Wait for the instance lock, connect, start the scope watcher and the E5
@@ -229,7 +282,7 @@ pub async fn serve_until(
 /// the lock connection fails its check (exit 70).
 pub async fn serve_with<M, I>(
     loaded: &Loaded,
-    key: Arc<SigningKey>,
+    labelers: Labelers,
     listen: SocketAddr,
     metrics: Metrics,
     upstreams: Upstreams<M, I>,
@@ -263,6 +316,30 @@ where
             return ExitCode::from(exit::DATABASE);
         }
     };
+
+    // The labeler DIDs are fixed once used: recorded on the first
+    // start, compared on every later one.
+    match check_recorded_dids(&pool, &labelers.public.did, &labelers.private.did).await {
+        Ok(RecordedDids::Recorded | RecordedDids::Match) => {}
+        Ok(RecordedDids::Changed { public, private }) => {
+            tracing::error!(
+                event = "labeler_dids_changed",
+                recorded_public = %public,
+                recorded_private = %private,
+                configured_public = %labelers.public.did,
+                configured_private = %labelers.private.did,
+            );
+            eprintln!(
+                "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, private {private}); a labeler's DID cannot change once cairn has run"
+            );
+            return ExitCode::from(exit::CONFIG);
+        }
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
+    let key = labelers.public.key.clone();
 
     // The mode before anything is served; only the watcher changes it.
     let (mut watcher, scope) =
@@ -303,11 +380,7 @@ where
         // the shared predicate lands.
         let http = upstream_http(loaded);
         let clock = Arc::new(SystemClock);
-        let signer = ServiceSigner::new(
-            loaded.config.service.did.as_str(),
-            key.clone(),
-            clock.clone(),
-        );
+        let signer = outbound_signer(loaded, key.clone(), clock.clone());
         background.push(relay::start_worker(
             pool.clone(),
             upstream_resolver(loaded, http.clone()),
@@ -346,7 +419,12 @@ where
             return ExitCode::from(STARTUP_FAILED);
         }
     };
-    tracing::info!(event = "serving", addr = %listen, label_key = %key.did_key());
+    tracing::info!(
+        event = "serving",
+        addr = %listen,
+        label_key = %key.did_key(),
+        private_label_key = %labelers.private.key.did_key()
+    );
 
     let ui_http = upstream_http(loaded);
     let ui_state = UiState {
@@ -424,6 +502,15 @@ mod tests {
         Arc::new(SigningKey::from_bytes([0x42; 32]))
     }
 
+    fn test_labelers() -> Labelers {
+        Labelers::new(
+            "did:web:mod.example",
+            test_key(),
+            "did:web:labels-private.mod.example",
+            Arc::new(SigningKey::from_bytes([0x43; 32])),
+        )
+    }
+
     /// E1 answering one scope, after a delay.
     #[derive(Debug)]
     struct FakeE1(Mode, Duration);
@@ -474,7 +561,7 @@ mod tests {
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            serve_with(&loaded, test_key(), addr, metrics, upstreams, async {
+            serve_with(&loaded, test_labelers(), addr, metrics, upstreams, async {
                 let _ = stop_rx.await;
             })
             .await
@@ -510,7 +597,7 @@ mod tests {
         let (_rec, metrics) = Metrics::unregistered();
         let code = serve_with(
             &loaded,
-            test_key(),
+            test_labelers(),
             free_addr(),
             metrics,
             fakes(),
@@ -525,6 +612,116 @@ mod tests {
         let loaded = config_with("postgres://u@h/d", "/k", "");
         let up = prism_upstreams(&loaded, test_key());
         assert_eq!(up.e5_probe.class(), CallClass::Exempt);
+    }
+
+    /// The outbound signer is the public labeler only: its `iss`
+    /// is the public DID and its tokens verify with the public key, never
+    /// the private one.
+    #[test]
+    fn the_outbound_signer_is_the_public_labeler() {
+        use proto_blue::crypto::{K256Keypair, Verifier as _};
+        let loaded = config_with("postgres://u@h/d", "/k", "");
+        let labelers = test_labelers();
+        let signer = outbound_signer(&loaded, labelers.public.key.clone(), Arc::new(SystemClock));
+        assert_eq!(signer.iss(), "did:web:mod.example#atproto_labeler");
+        let token = signer.token("did:web:prism.example", "x.y.z");
+        let parsed = crate::auth::jwt::parse(&token).unwrap();
+        let verifies = |key: &SigningKey| {
+            K256Keypair::verifier_from_compressed(&key.public_key_compressed())
+                .unwrap()
+                .verify(&parsed.signing_input, &parsed.signature)
+                .unwrap_or(false)
+        };
+        assert!(verifies(&labelers.public.key));
+        assert!(!verifies(&labelers.private.key));
+        assert!(!signer.iss().contains(&labelers.private.did));
+    }
+
+    fn two_key_config(url: &str, public: &str, private: &str, oauth: &str) -> Loaded {
+        let text = format!(
+            "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n\
+             signing_key_path = \"{public}\"\n[private_labeler]\n\
+             did = \"did:web:labels-private.mod.example\"\n\
+             public_url = \"https://labels-private.mod.example\"\n\
+             signing_key_path = \"{private}\"\n[prism]\ndid = \"did:web:prism.example\"\n\
+             [ui]\noauth_key_path = \"{oauth}\"\n{NO_RELAYS}\n"
+        );
+        let url = url.to_owned();
+        crate::config::load(&text, &|n| (n == "CAIRN_DATABASE_URL").then(|| url.clone())).unwrap()
+    }
+
+    #[test]
+    fn both_keys_load_and_one_key_for_both_labelers_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let public = crate::testing::key_file();
+        let private = crate::testing::private_key_file();
+        let loaded = two_key_config(
+            "postgres://u@h/d",
+            public.to_str().unwrap(),
+            private.to_str().unwrap(),
+            "/o",
+        );
+        let l = load_labelers(&loaded).expect("two different 0600 key files load");
+        assert_eq!(l.public.did, "did:web:mod.example");
+        assert_eq!(l.private.did, "did:web:labels-private.mod.example");
+        assert_ne!(l.public.key.did_key(), l.private.key.did_key());
+
+        // A second file holding the same key bytes.
+        let copy = crate::testing::key_file();
+        let same = two_key_config(
+            "postgres://u@h/d",
+            public.to_str().unwrap(),
+            copy.to_str().unwrap(),
+            "/o",
+        );
+        assert_eq!(load_labelers(&same).unwrap_err(), ExitCode::from(78));
+
+        // The private file under the same rules as the public one.
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(load_labelers(&loaded).unwrap_err(), ExitCode::from(78));
+    }
+
+    #[sqlx::test]
+    async fn changed_labeler_dids_exit_78_and_change_nothing(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let oauth = crate::testing::key_file();
+        let loaded =
+            crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
+        // Recorded by an earlier start under other DIDs.
+        sqlx::query(
+            "INSERT INTO service_state (key, value, updated_at)
+             VALUES ('labeler_dids', $1, clock_timestamp())",
+        )
+        .bind(serde_json::json!({
+            "public": "did:web:labels-private.mod.example",
+            "private": "did:web:mod.example"
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (_rec, metrics) = Metrics::unregistered();
+        let addr = free_addr();
+        let code = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with(
+                &loaded,
+                test_labelers(),
+                addr,
+                metrics,
+                fakes(),
+                std::future::pending(),
+            ),
+        )
+        .await
+        .expect("exits, does not serve");
+        assert_eq!(code, ExitCode::from(78));
+        assert!(!listening(addr).await, "nothing was bound");
+        let scope: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'observed_scope'")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scope, None, "the scope watcher never started");
     }
 
     #[test]
@@ -580,7 +777,7 @@ mod tests {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_with(&loaded, test_key(), addr, metrics, fakes(), async {
+            serve_with(&loaded, test_labelers(), addr, metrics, fakes(), async {
                 let _ = stop_rx.await;
             })
             .await
@@ -636,7 +833,7 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_with(
                 &loaded,
-                test_key(),
+                test_labelers(),
                 addr,
                 metrics,
                 fakes(),

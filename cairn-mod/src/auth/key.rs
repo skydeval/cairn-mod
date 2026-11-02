@@ -9,8 +9,11 @@
 //! - The bytes are never printed (`Debug` is redacted), never serialized, and
 //!   are zeroed on drop; intermediate buffers are zeroed before return.
 //!
-//! The same key signs labels (, it is the DID document's
-//! `#atproto_label` key) and cairn's outbound service JWTs.
+//! There are two label keys, one per labeler, each in
+//! its own file under these rules: `[service] signing_key_path` signs the
+//! public labeler's labels (its DID document's `#atproto_label` key) and
+//! cairn's outbound service JWTs; `[private_labeler]
+//! signing_key_path` signs the private labeler's labels and nothing else.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -136,6 +139,16 @@ impl SigningKey {
             });
         }
         Ok(key)
+    }
+
+    /// Whether `other` holds the same key bytes (the two labelers' keys must
+    /// differ,). Compared in constant time.
+    pub fn same_key(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
     }
 
     fn keypair(&self) -> K256Keypair {

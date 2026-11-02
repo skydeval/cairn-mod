@@ -7,11 +7,23 @@ did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
 
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/etc/cairn/private-label.key"
+
 [prism]
 did = "did:web:prism.example"
 
 [ui]
 oauth_key_path = "/etc/cairn/oauth.key"
+"#;
+
+/// The `[private_labeler]` section of `MINIMAL`.
+const PRIVATE: &str = r#"[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/etc/cairn/private-label.key"
 "#;
 
 fn env_with_db(name: &str) -> Option<String> {
@@ -55,6 +67,20 @@ fn defaults_round_trip() {
     assert_eq!(c.service.mode, None);
     assert_eq!(c.service.did.as_str(), "did:web:mod.example");
     assert_eq!(c.service.public_url.as_str(), "https://mod.example");
+    assert_eq!(
+        c.private_labeler.did.as_str(),
+        "did:web:labels-private.mod.example"
+    );
+    assert_eq!(
+        c.private_labeler.public_url.as_str(),
+        "https://labels-private.mod.example"
+    );
+    assert_eq!(
+        c.private_labeler.signing_key_path,
+        std::path::PathBuf::from("/etc/cairn/private-label.key")
+    );
+    assert_eq!(c.private_labeler.pds_url, None);
+    assert_eq!(c.private_labeler.repo_key, None);
     assert_eq!(c.database.url_env, "CAIRN_DATABASE_URL");
     assert_eq!(c.database.url.0, "postgres://u:secretpw@db/cairn");
     assert_eq!(c.prism.url, None);
@@ -104,6 +130,15 @@ mode = "community"
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/etc/cairn/label.key"
+pds_url = "https://pds.example"
+repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
+
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/etc/cairn/private-label.key"
+pds_url = "https://pds.example"
+repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
 
 [database]
 url_env = "CAIRN_DATABASE_URL"
@@ -290,6 +325,103 @@ fn exit_78_cases() {
             "bad database.url_env",
             set("database", "url_env = \"lower-case\""),
             |e| matches!(e, ConfigError::Invalid { key, .. } if key == "database.url_env"),
+        ),
+        // The two labelers.
+        (
+            "missing [private_labeler]",
+            MINIMAL.replace(PRIVATE, ""),
+            |e| *e == ConfigError::Missing("private_labeler.did".into()),
+        ),
+        (
+            "missing private_labeler.did",
+            MINIMAL.replace("did = \"did:web:labels-private.mod.example\"\n", ""),
+            |e| *e == ConfigError::Missing("private_labeler.did".into()),
+        ),
+        (
+            "missing private_labeler.public_url",
+            MINIMAL.replace("public_url = \"https://labels-private.mod.example\"\n", ""),
+            |e| *e == ConfigError::Missing("private_labeler.public_url".into()),
+        ),
+        (
+            "missing private_labeler.signing_key_path",
+            MINIMAL.replace("signing_key_path = \"/etc/cairn/private-label.key\"\n", ""),
+            |e| *e == ConfigError::Missing("private_labeler.signing_key_path".into()),
+        ),
+        (
+            "private_labeler.did not a DID",
+            MINIMAL.replace(
+                "did = \"did:web:labels-private.mod.example\"",
+                "did = \"labels-private.mod.example\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.did"),
+        ),
+        (
+            "private_labeler.public_url not https",
+            MINIMAL.replace(
+                "https://labels-private.mod.example",
+                "http://labels-private.mod.example",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+        ),
+        (
+            "private_labeler.public_url with a path",
+            MINIMAL.replace(
+                "https://labels-private.mod.example\"",
+                "https://labels-private.mod.example/labels\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+        ),
+        (
+            "private_labeler.public_url with a query",
+            MINIMAL.replace(
+                "https://labels-private.mod.example\"",
+                "https://labels-private.mod.example?x=1\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+        ),
+        (
+            "service.public_url with a path",
+            MINIMAL.replace("\"https://mod.example\"", "\"https://mod.example/cairn\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.public_url"),
+        ),
+        (
+            "bad private_labeler.pds_url",
+            set("private_labeler", "pds_url = \"http://pds.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.pds_url"),
+        ),
+        (
+            "bad private_labeler.repo_key",
+            set("private_labeler", "repo_key = \"not-a-key\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.repo_key"),
+        ),
+        (
+            "the labelers share a DID",
+            MINIMAL.replace(
+                "did = \"did:web:labels-private.mod.example\"",
+                "did = \"did:web:mod.example\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.did"),
+        ),
+        (
+            "the labelers share a host (case and default port aside)",
+            MINIMAL.replace(
+                "https://labels-private.mod.example\"",
+                "HTTPS://MOD.example:443\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+        ),
+        (
+            "the labelers share a host on another port",
+            MINIMAL.replace(
+                "https://labels-private.mod.example\"",
+                "https://mod.example:8443\"",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.public_url"),
+        ),
+        (
+            "the labelers share a key path",
+            MINIMAL.replace("/etc/cairn/private-label.key", "/etc/cairn/label.key"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "private_labeler.signing_key_path"),
         ),
     ];
     for (name, text, check) in cases {
@@ -571,4 +703,34 @@ fn normalization() {
     }
     assert!(NormalizedUrl::https("http://a.example").is_err());
     assert!(NormalizedUrl::with_scheme("https://a.example", "wss").is_err());
+}
+
+#[test]
+fn origins_hosts_and_authorities() {
+    for (input, authority, host, origin) in [
+        ("https://A.example", "a.example", "a.example", true),
+        ("https://a.example:443/", "a.example", "a.example", true),
+        (
+            "https://a.example:8443",
+            "a.example:8443",
+            "a.example",
+            true,
+        ),
+        ("https://a.example/x", "a.example", "a.example", false),
+        ("https://a.example?q=1", "a.example", "a.example", false),
+        ("https://[::1]:8443", "[::1]:8443", "[::1]", true),
+    ] {
+        let u = NormalizedUrl::https(input).unwrap();
+        assert_eq!(
+            (u.authority(), u.host(), u.is_origin()),
+            (authority, host, origin),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_private_labeler_key_is_set_aside() {
+    let l = ok(&set("private_labeler", "colour = \"blue\""));
+    assert_eq!(set_aside_keys(&l), ["private_labeler.colour"]);
 }

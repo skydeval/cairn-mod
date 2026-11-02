@@ -88,9 +88,14 @@ async fn insert(
     label.ver = 1;
     let sig = sign_label(labeler.key, &label)?;
     label.sig = Some(sig);
+    // `seq`: one more than the labeler's highest (1 for its first label).
+    // The chain-tip lock serializes every insert, so no two take the same
+    // number and a rolled-back insert leaves no gap.
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO label (src, uri, cid, val, neg, cts, exp, sig, event_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO label (src, seq, uri, cid, val, neg, cts, exp, sig, event_id)
+         VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM label WHERE src = $1),
+                 $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id",
     )
     .bind(&label.src)
     .bind(&label.uri)

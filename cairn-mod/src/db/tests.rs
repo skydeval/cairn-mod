@@ -289,3 +289,78 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
         )
     );
 }
+
+/// The v85 label migration: it refuses a non-empty
+/// `label` table, and adds `seq` with UNIQUE `(src, seq)`.
+#[sqlx::test(migrations = false)]
+async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool) {
+    let migration = |v: i64| {
+        MIGRATOR
+            .iter()
+            .find(|m| m.version == v)
+            .expect("migration")
+            .sql
+            .to_string()
+    };
+    for v in [1, 2] {
+        sqlx::raw_sql(&migration(v)).execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO label (src, uri, val, cts, sig)
+         VALUES ('did:web:mod.example', 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = sqlx::raw_sql(&migration(3))
+        .execute(&pool)
+        .await
+        .expect_err("a non-empty label table is refused");
+    assert!(
+        err.to_string().contains("only on an empty label table"),
+        "{err}"
+    );
+    let has_seq: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'label' AND column_name = 'seq')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!has_seq, "nothing was changed");
+
+    // Empty: it applies.
+    sqlx::query("DELETE FROM label")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration(3)).execute(&pool).await.unwrap();
+    let insert = |src: &'static str, seq: i64| {
+        sqlx::query(
+            "INSERT INTO label (src, seq, uri, val, cts, sig)
+             VALUES ($1, $2, 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+        )
+        .bind(src)
+        .bind(seq)
+        .execute(&pool)
+    };
+    insert("did:web:mod.example", 1).await.unwrap();
+    insert("did:web:labels-private.mod.example", 1)
+        .await
+        .expect("the same seq on the other labeler");
+    let e = insert("did:web:mod.example", 1)
+        .await
+        .expect_err("a repeated (src, seq)");
+    assert_eq!(
+        violation(e),
+        (UNIQUE_VIOLATION.into(), "label_src_seq_key".into())
+    );
+    let e = sqlx::query(
+        "INSERT INTO label (src, uri, val, cts, sig)
+         VALUES ('did:web:mod.example', 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("seq is required");
+    assert_eq!(violation(e).0, "23502");
+}

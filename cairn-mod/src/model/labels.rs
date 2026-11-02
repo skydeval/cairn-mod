@@ -12,6 +12,7 @@
 //! the chain-tip lock; see [`emit_for_event`], [`negate_active`],
 //! [`active_rows`] and [`query_labels`].
 
+pub mod identity;
 pub mod sequencer;
 #[cfg(test)]
 mod sequencer_tests;
@@ -19,6 +20,7 @@ mod store;
 #[cfg(test)]
 mod store_tests;
 
+pub use self::identity::{LabelerIdentity, LabelerKind, Labelers};
 pub use self::store::{
     LabelError, Labeler, QUERY_DEFAULT, QUERY_MAX, QueryLabels, QueryLabelsPage, StoredLabel,
     active_rows, emit_for_event, is_active, label_json, label_time, negate_active, query_labels,

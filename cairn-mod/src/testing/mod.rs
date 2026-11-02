@@ -43,6 +43,29 @@ pub fn key_file() -> std::path::PathBuf {
     path
 }
 
+/// The test private labeler's key, as 64 hex characters (a different key
+/// from [`key_file`]'s).
+pub const PRIVATE_KEY_HEX: &str =
+    "5c1a9e3d7f20486b91ce0a2d4f6b8e1037a5c9d2e4f60718293a4b5c6d7e8f90";
+
+/// Write the test private labeler's key file (mode 0600) and return its
+/// path.
+pub fn private_key_file() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_path("private-label.key");
+    std::fs::write(&path, format!("{PRIVATE_KEY_HEX}\n")).expect("write key file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    path
+}
+
+/// The test configs' `[private_labeler]` section.
+pub const PRIVATE_LABELER_TOML: &str = r#"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/etc/cairn/private-label.key"
+"#;
+
 /// The URL of the test's own database (the one `pool` connects to), for code
 /// that opens its own connections.
 pub async fn db_url(pool: &sqlx::PgPool) -> String {
@@ -75,6 +98,7 @@ pub fn config_with_oauth(
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "{key_path}"
+{PRIVATE_LABELER_TOML}
 [prism]
 did = "did:web:prism.example"
 [ui]

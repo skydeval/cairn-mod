@@ -49,6 +49,32 @@ impl NormalizedUrl {
     pub fn scheme(&self) -> &str {
         self.0.split_once("://").map_or("", |(s, _)| s)
     }
+
+    /// The authority: the lowercase host and, when not the scheme's
+    /// default, `:port`.
+    pub fn authority(&self) -> &str {
+        let rest = self.0.split_once("://").map_or("", |(_, r)| r);
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    /// The lowercase host, without a port.
+    pub fn host(&self) -> &str {
+        let authority = self.authority();
+        if authority.starts_with('[') {
+            // An IPv6 literal: `[..]` then an optional `:port`.
+            return authority.find(']').map_or(authority, |i| &authority[..=i]);
+        }
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host)
+    }
+
+    /// Whether this is an origin: scheme and authority only, no path or
+    /// query.
+    pub fn is_origin(&self) -> bool {
+        self.0.len() == self.scheme().len() + "://".len() + self.authority().len()
+    }
 }
 
 /// The scheme rules for configured upstream URLs: https (wss for relays).

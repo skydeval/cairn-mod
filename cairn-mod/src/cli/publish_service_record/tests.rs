@@ -400,6 +400,10 @@ public_url = "https://mod.example"
 signing_key_path = "/k"
 pds_url = "https://pds.example"
 repo_key = "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"
 [ui]

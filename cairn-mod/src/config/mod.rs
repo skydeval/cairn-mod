@@ -9,8 +9,12 @@
 //!
 //! - a file that cannot be read or parsed;
 //! - a missing or unusable required key (`[service] did`, `public_url`,
-//!   `signing_key_path`; `[prism] did`; `[ui] oauth_key_path`; the database
-//!   URL in the environment);
+//!   `signing_key_path`; the same three of `[private_labeler]`; `[prism]
+//!   did`; `[ui] oauth_key_path`; the database URL in the environment);
+//! - a labeler identity key (`did`, `public_url`, `signing_key_path`,
+//!   `pds_url`, `repo_key` of `[service]` or `[private_labeler]`) with a bad
+//!   value, a `public_url` that is not an https origin (no path), or the two
+//!   labelers sharing a DID, a host or a key path;
 //! - a `[service] mode` that is not one of the three modes;
 //! - a `[prism] did` that is not a DID, or a `[prism] url` that is not https;
 //! - an `[[enforcement.pds]]` target or `previous` entry whose `url` is not
@@ -118,8 +122,11 @@ impl std::fmt::Display for Did {
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// `[service]`.
+    /// `[service]`: the public labeler and cairn's service identity.
     pub service: ServiceConfig,
+    /// `[private_labeler]`: the labeler of `tools.kryphocron.*` records
+    ///.
+    pub private_labeler: PrivateLabelerConfig,
     /// `[database]`.
     pub database: DatabaseConfig,
     /// `[prism]`.
@@ -180,6 +187,24 @@ pub struct ServiceConfig {
     /// Optional: the service account's repo signing key (multibase), as
     /// its PDS reports it; published in a `did:web` `did.json` as
     /// `#atproto`.
+    pub repo_key: Option<String>,
+}
+
+/// `[private_labeler]`: it signs and serves the labels on
+/// `tools.kryphocron.*` records, to prism only. Every key but the optional
+/// two is required, and a bad value in any of them exits 78.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrivateLabelerConfig {
+    /// Its DID, different from `[service] did`.
+    pub did: Did,
+    /// Its https origin, on a different host from `[service] public_url`.
+    pub public_url: NormalizedUrl,
+    /// Its label signing key file: a different file and key.
+    pub signing_key_path: PathBuf,
+    /// Optional: the PDS hosting its repo (its service record).
+    pub pds_url: Option<NormalizedUrl>,
+    /// Optional: its repo's `#atproto` key (multibase), for a `did:web`
+    /// document.
     pub repo_key: Option<String>,
 }
 

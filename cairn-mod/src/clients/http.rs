@@ -620,6 +620,10 @@ mod tests {
 did = "did:web:mod.example"
 public_url = "https://mod.example"
 signing_key_path = "/k"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/pk"
 [prism]
 did = "did:web:prism.example"
 url = "http://127.0.0.1:7100"

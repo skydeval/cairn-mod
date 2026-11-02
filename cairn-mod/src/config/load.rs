@@ -54,6 +54,9 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     };
 
     let service = load_service(Section::take(&mut root, "service", out), out, rules)?;
+    let private_labeler =
+        load_private_labeler(Section::take(&mut root, "private_labeler", out), out, rules)?;
+    check_labelers(&service, &private_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
     let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
@@ -80,6 +83,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     Ok(Loaded {
         config: Config {
             service,
+            private_labeler,
             database,
             prism,
             relays,
@@ -141,8 +145,44 @@ fn load_service(
     let mode = s.strict_opt("mode", |v| {
         Mode::parse(v).ok_or_else(|| "must be one of kryphocron_only, community, full".to_owned())
     })?;
+    let id = load_labeler_identity(&mut s, rules)?;
+    s.finish(out);
+    Ok(ServiceConfig {
+        mode,
+        did: id.did,
+        public_url: id.public_url,
+        signing_key_path: id.signing_key_path,
+        pds_url: id.pds_url,
+        repo_key: id.repo_key,
+    })
+}
+
+/// `[private_labeler]`: required, never set aside.
+fn load_private_labeler(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<PrivateLabelerConfig, ConfigError> {
+    let id = load_labeler_identity(&mut s, rules)?;
+    s.finish(out);
+    Ok(id)
+}
+
+/// The identity keys every labeler has: `did`, `public_url` (an https
+/// origin), `signing_key_path`, and the optional `pds_url` and `repo_key`.
+/// A bad value in any of them fails the load.
+fn load_labeler_identity(
+    s: &mut Section,
+    rules: UrlRules<'_>,
+) -> Result<PrivateLabelerConfig, ConfigError> {
     let did = s.req_did("did")?;
     let public_url = s.req_https("public_url")?;
+    if !public_url.is_origin() {
+        return Err(ConfigError::invalid(
+            s.path("public_url"),
+            "must be an https origin (scheme, host, optional port), with no path",
+        ));
+    }
     let signing_key_path = s.req_str("signing_key_path")?.into();
     let pds_url = s.strict_opt("pds_url", |v| rules.https(v))?;
     let repo_key = s.strict_opt("repo_key", |v| {
@@ -158,15 +198,42 @@ fn load_service(
             Err("must be a base58btc multikey (z…) or its did:key".to_owned())
         }
     })?;
-    s.finish(out);
-    Ok(ServiceConfig {
-        mode,
+    Ok(PrivateLabelerConfig {
         did,
         public_url,
         signing_key_path,
         pds_url,
         repo_key,
     })
+}
+
+/// The two labelers may not share a DID, a host or a key file path
+///. Hosts are compared without the port: the labelers are told
+/// apart by `Host`, and "the two hosts differ". The key bytes are compared
+/// when the keys are loaded (`cairn serve`).
+fn check_labelers(
+    public: &ServiceConfig,
+    private: &PrivateLabelerConfig,
+) -> Result<(), ConfigError> {
+    if public.did == private.did {
+        return Err(ConfigError::invalid(
+            "private_labeler.did",
+            "the same DID as [service] did; the two labelers need their own",
+        ));
+    }
+    if public.public_url.host() == private.public_url.host() {
+        return Err(ConfigError::invalid(
+            "private_labeler.public_url",
+            "the same host as [service] public_url; the private labeler needs its own host",
+        ));
+    }
+    if public.signing_key_path == private.signing_key_path {
+        return Err(ConfigError::invalid(
+            "private_labeler.signing_key_path",
+            "the same file as [service] signing_key_path; the private labeler needs its own key",
+        ));
+    }
+    Ok(())
 }
 
 fn is_env_name(v: &str) -> bool {

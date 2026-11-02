@@ -142,10 +142,10 @@ async fn a_reversal_negates_every_active_row_and_only_those(pool: PgPool) {
     // Two !takedown rows on the DID-level subject at different times, a
     // !suspend, and an unrelated value.
     sqlx::query(
-        "INSERT INTO label (src, uri, cid, val, neg, cts, exp, sig) VALUES
-         ($1, $2, '', '!suspend', false, '2026-01-01T00:00:00.000Z', NULL, '\\x00'),
-         ($1, $2, '', 'spam', false, '2026-01-01T00:00:00.000Z', NULL, '\\x00'),
-         ($1, $2, '', 'old', false, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '\\x00')",
+        "INSERT INTO label (src, seq, uri, cid, val, neg, cts, exp, sig) VALUES
+         ($1, 1, $2, '', '!suspend', false, '2026-01-01T00:00:00.000Z', NULL, '\\x00'),
+         ($1, 2, $2, '', 'spam', false, '2026-01-01T00:00:00.000Z', NULL, '\\x00'),
+         ($1, 3, $2, '', 'old', false, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '\\x00')",
     )
     .bind(SRC)
     .bind(DID)
@@ -181,6 +181,50 @@ async fn label_event_negations(pool: PgPool) {
     assert_eq!(labels.len(), 1);
     assert!(labels[0].label.neg);
     assert_eq!(labels[0].label.cid.as_deref(), Some("bafyv2"));
+}
+
+/// Each labeler's `seq` is its own gap-free sequence from 1,
+/// and a rolled-back insert leaves no gap.
+#[sqlx::test]
+async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
+    const OTHER: &str = "did:web:labels-private.mod.example";
+    let write = |src: &'static str, commit: bool| {
+        let pool = pool.clone();
+        let k = SigningKey::from_bytes([7; 32]);
+        async move {
+            let labeler = Labeler { src, key: &k };
+            let mut ev = on(EventType::Label, account(), None);
+            ev.create_label_vals = vec!["spam".into()];
+            let mut tx = OrderedTx::begin(&pool).await.unwrap();
+            let w = write_event(&mut tx, &ev).await.unwrap();
+            emit_for_event(&mut tx, labeler, &ev, &w).await.unwrap();
+            if commit {
+                tx.commit().await.unwrap();
+            }
+        }
+    };
+    for (src, commit) in [
+        (SRC, true),
+        (OTHER, true),
+        (SRC, false), // rolled back
+        (SRC, true),
+        (OTHER, true),
+        (OTHER, true),
+    ] {
+        write(src, commit).await;
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT src, seq FROM label ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let of = |s: &str| -> Vec<i64> {
+        rows.iter()
+            .filter(|(src, _)| src == s)
+            .map(|(_, q)| *q)
+            .collect()
+    };
+    assert_eq!(of(SRC), [1, 2]);
+    assert_eq!(of(OTHER), [1, 2, 3]);
 }
 
 #[sqlx::test]
@@ -263,12 +307,22 @@ fn no_label_insert_outside_the_store() {
     }
     found.sort();
     found.dedup();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let names: Vec<String> = found
         .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|p| p.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
         .collect();
-    // The store, and this test's own fixture insert.
-    assert_eq!(names, ["store.rs", "store_tests.rs"], "{found:?}");
+    // The store, this test's own fixture insert, and the schema test of the
+    // two-labeler migration (raw rows, no store).
+    assert_eq!(
+        names,
+        [
+            "db/tests.rs",
+            "model/labels/store.rs",
+            "model/labels/store_tests.rs"
+        ],
+        "{found:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
