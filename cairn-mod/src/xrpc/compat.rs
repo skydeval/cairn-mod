@@ -264,6 +264,53 @@ pub async fn stored_identity(
         .await
 }
 
+/// The `labels` of a moderation view:
+/// cairn's current labels on the subject `uri` from its own `label` rows, of
+/// either labeler (the latest row per `(src, cid, val)` that is not negated
+/// and not expired, on the database clock), each presented with `src` =
+/// `service_did` (the stock UI's `config.did`) and without `sig`; `uri`,
+/// `cid`, `val`, `cts` and `exp` as stored. Callers pass the team role
+/// check first.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn subject_labels(
+    pool: &PgPool,
+    service_did: &str,
+    uri: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT cid, val, cts, exp FROM (
+             SELECT DISTINCT ON (src, cid, val) cid, val, neg, cts, exp, id
+             FROM label
+             WHERE uri = $1
+             ORDER BY src, cid, val, id DESC
+         ) latest
+         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+         ORDER BY id",
+    )
+    .bind(uri)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(cid, val, cts, exp)| {
+            crate::model::labels::label_json(&crate::model::labels::Label {
+                ver: 1,
+                src: service_did.to_owned(),
+                uri: uri.to_owned(),
+                cid: (!cid.is_empty()).then_some(cid),
+                val,
+                neg: false,
+                cts,
+                exp,
+                sig: None,
+            })
+        })
+        .collect())
+}
+
 /// `repoView` for `did` with `handle` and `indexed_at`, from stored rows.
 ///
 /// # Errors

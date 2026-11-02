@@ -236,11 +236,25 @@ pub async fn get_record(
     let Some(uri) = p.one("uri") else {
         return XrpcError::invalid_request("uri is required").into_response();
     };
-    match compat::record_view(&st.pool, uri, p.one("cid"), RecordForm::Detail).await {
+    match record_detail(&st, uri, p.one("cid")).await {
         Ok(Some(v)) => axum::Json(v).into_response(),
         Ok(None) => record_not_found(uri),
         Err(e) => internal(e),
     }
+}
+
+/// `recordViewDetail` with its `labels`.
+async fn record_detail(
+    st: &AppState,
+    uri: &str,
+    cid: Option<&str>,
+) -> Result<Option<Value>, Error> {
+    let Some(mut v) = compat::record_view(&st.pool, uri, cid, RecordForm::Detail).await? else {
+        return Ok(None);
+    };
+    v["labels"] =
+        json!(compat::subject_labels(&st.pool, st.config.service.did.as_str(), uri).await?);
+    Ok(Some(v))
 }
 
 /// `GET /xrpc/tools.ozone.moderation.getRecords`.
@@ -258,7 +272,7 @@ pub async fn get_records(
     }
     let mut records = Vec::new();
     for uri in &uris {
-        match compat::record_view(&st.pool, uri, None, RecordForm::Detail).await {
+        match record_detail(&st, uri, None).await {
             Ok(Some(mut v)) => {
                 v["$type"] = format!("{DEFS}#recordViewDetail").into();
                 records.push(v);
@@ -289,9 +303,10 @@ async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value>, Error> {
             Err(_) => return Ok(None),
         },
     };
-    Ok(Some(
-        compat::repo_view(&st.pool, did, handle.as_deref(), indexed_at).await?,
-    ))
+    let mut v = compat::repo_view(&st.pool, did, handle.as_deref(), indexed_at).await?;
+    v["labels"] =
+        json!(compat::subject_labels(&st.pool, st.config.service.did.as_str(), did).await?);
+    Ok(Some(v))
 }
 
 /// `GET /xrpc/tools.ozone.moderation.getRepo`.

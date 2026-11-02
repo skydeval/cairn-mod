@@ -454,6 +454,7 @@ where
             prism: upstreams.prism,
             relays: relay_status,
             started: tokio::time::Instant::now(),
+            doc_check: Some(doc_check.clone()),
         },
         reasons: Arc::new(
             crate::model::reasons::ReasonList::load(loaded.config.reports.reasons_file.as_deref())

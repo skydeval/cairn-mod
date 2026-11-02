@@ -17,18 +17,21 @@
 {% when None %}
 {% endmatch %}
 {% if status.labels_held %}
-  <p class="banner hold">Labels are held after a restore: no label is written until cairn admin release-labels.</p>
+  <p class="banner hold">Labels are held after a restore, on both labelers: no label is written until cairn admin release-labels.</p>
   <div class="connections">
-    <p>subscribeLabels connections since the restore:</p>
+    <p>subscribeLabels connections since the restore, per labeler:</p>
     {% if status.connections.is_empty() %}<p>none</p>{% else %}
     <ul>
     {% for c in status.connections %}
-      <li>{{ c.at }}: cursor {{ c.cursor }}{% if c.future_cursor %} (answered FutureCursor){% endif %}</li>
+      <li>{{ c.labeler }} labeler, {{ c.at }}: cursor {{ c.cursor }}{% if c.future_cursor %} (answered FutureCursor){% endif %}</li>
     {% endfor %}
     </ul>
     {% endif %}
   </div>
 {% endif %}
+{% for (labeler, why) in status.doc_mismatch %}
+  <p class="banner doc-mismatch">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
+{% endfor %}
 {% if status.timed_held %}
   <p class="banner hold">Timed reversals are held after a restore.</p>
 {% endif %}

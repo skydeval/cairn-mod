@@ -71,6 +71,7 @@ async fn env(pool: &PgPool) -> Env {
             prism: None,
             relays: Arc::new(crate::relay::RelayStatus::new(false)),
             started: tokio::time::Instant::now(),
+            doc_check: None,
         },
         reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
         service_did: loaded.config.service.did.as_str().to_owned(),

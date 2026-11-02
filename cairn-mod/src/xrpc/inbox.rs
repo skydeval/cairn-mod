@@ -52,7 +52,27 @@ use super::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, tim
 use super::moderation::{Params, cursor, parse_cursor};
 use super::{AppState, caller};
 use crate::error::{Error, XrpcError};
-use crate::model::labels::active_rows;
+use crate::model::labels::identity::kind_for_uri;
+use crate::model::labels::{LabelerKind, active_rows};
+
+/// Both labelers' DIDs: the public one is also the service DID every view
+/// names as `src`.
+#[derive(Debug, Clone, Copy)]
+pub struct Dids<'a> {
+    /// The public labeler (the service DID).
+    pub public: &'a str,
+    /// The private labeler.
+    pub private: &'a str,
+}
+
+impl<'a> Dids<'a> {
+    fn of(st: &'a AppState) -> Self {
+        Self {
+            public: st.config.service.did.as_str(),
+            private: st.config.private_labeler.did.as_str(),
+        }
+    }
+}
 
 /// `tools.ozone.inbox.listActionedSubjects`.
 pub const LIST_ACTIONED_SUBJECTS: &str = "tools.ozone.inbox.listActionedSubjects";
@@ -227,7 +247,7 @@ impl Subject {
 /// Load and compute one subject; `None` when it has no listed action.
 async fn load_subject(
     pool: &PgPool,
-    service_did: &str,
+    labelers: Dids<'_>,
     status: StatusRow,
     now: DateTime<Utc>,
 ) -> Result<Option<Subject>, sqlx::Error> {
@@ -269,8 +289,14 @@ async fn load_subject(
     } else {
         format!("at://{}/{}", status.did, status.record_path)
     };
+    // The subject's labeler's rows: a private post's labels are
+    // the private labeler's. Values only, never label objects.
+    let src = match kind_for_uri(&label_uri) {
+        LabelerKind::Public => labelers.public,
+        LabelerKind::Private => labelers.private,
+    };
     let mut conn = pool.acquire().await?;
-    let mut labels: Vec<String> = active_rows(&mut conn, service_did, &label_uri, &[], Some(now))
+    let mut labels: Vec<String> = active_rows(&mut conn, src, &label_uri, &[], Some(now))
         .await?
         .into_iter()
         .map(|(_, v)| v)
@@ -344,7 +370,7 @@ fn internal(e: impl Into<Error>) -> Response {
 /// A bad parameter (`400`) or a database error.
 pub async fn list_page(
     pool: &PgPool,
-    service_did: &str,
+    labelers: Dids<'_>,
     viewer: &str,
     p: &Params,
     now: DateTime<Utc>,
@@ -373,7 +399,7 @@ pub async fn list_page(
     .await?;
     let mut subjects = Vec::new();
     for row in rows {
-        if let Some(s) = load_subject(pool, service_did, row, now).await? {
+        if let Some(s) = load_subject(pool, labelers, row, now).await? {
             subjects.push(s);
         }
     }
@@ -404,7 +430,7 @@ pub async fn list_page(
     let more = subjects.len() > limit as usize;
     subjects.truncate(limit as usize);
     let mut body = json!({
-        "subjects": subjects.iter().map(|s| s.list_view(service_did)).collect::<Vec<_>>()
+        "subjects": subjects.iter().map(|s| s.list_view(labelers.public)).collect::<Vec<_>>()
     });
     if more && let Some(last) = subjects.last() {
         let (t, id) = key(last);
@@ -428,7 +454,7 @@ pub async fn list_actioned_subjects(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match list_page(&st.pool, st.config.service.did.as_str(), &viewer, &p, now).await {
+    match list_page(&st.pool, Dids::of(&st), &viewer, &p, now).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -442,7 +468,7 @@ pub async fn list_actioned_subjects(
 /// a bad parameter; a database error.
 pub async fn detail(
     pool: &PgPool,
-    service_did: &str,
+    labelers: Dids<'_>,
     viewer: &str,
     p: &Params,
     now: DateTime<Utc>,
@@ -469,7 +495,7 @@ pub async fn detail(
     let status = compat::status_row(pool, &did, &path)
         .await?
         .ok_or_else(not_found)?;
-    let s = load_subject(pool, service_did, status, now)
+    let s = load_subject(pool, labelers, status, now)
         .await?
         .ok_or_else(not_found)?;
     // Newest first; the cursor is `<createdAt>::<id>` of the last one sent.
@@ -481,7 +507,7 @@ pub async fn detail(
     }
     let more = page.len() > limit;
     page.truncate(limit);
-    let mut v = s.base_view(service_did);
+    let mut v = s.base_view(labelers.public);
     v["actions"] = json!(
         page.iter()
             .map(|a| action_view(a, s.takedown_scope))
@@ -508,7 +534,7 @@ pub async fn get_actioned_subject(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match detail(&st.pool, st.config.service.did.as_str(), &viewer, &p, now).await {
+    match detail(&st.pool, Dids::of(&st), &viewer, &p, now).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }

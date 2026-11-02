@@ -4,9 +4,11 @@
 //! - the effective mode, prism's observed scope and when it was last
 //!   confirmed, the configured ceiling;
 //! - banners: unscoped, clamped, `prism_endpoint_mismatch`
-//!  , service-record drift, the label hold and the
-//!   subscribeLabels connections recorded during it, the timed-reversal
-//!   hold, relays silent for 5 minutes, relay log off.
+//!  , service-record drift, the label hold (one hold over
+//!   both labelers) and the subscribeLabels connections recorded during it,
+//!   each with its labeler, the timed-reversal hold, relays silent
+//!   for 5 minutes, relay log off, and a labeler whose DID document
+//!   did not match at the last check.
 //!
 //! [`StatusView::gather`] reads the live sources; the view itself is plain
 //! data, so each banner renders from a fixture. Also served alone at
@@ -25,6 +27,7 @@ use crate::clients::prism::PrismClient;
 use crate::model::labels::sequencer::{CONNECTIONS_KEY, HOLD_KEY};
 use crate::model::scope::{ModeView, ScopeHandle};
 use crate::relay::RelayStatus;
+use crate::xrpc::discovery::DocCheck;
 
 /// The `service_state` key of the timed-reversal hold.
 pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
@@ -47,6 +50,8 @@ pub struct ModeLine {
 /// One subscribeLabels connection recorded during a hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnLine {
+    /// Its labeler: `public` or `private`.
+    pub labeler: String,
     /// When it connected.
     pub at: String,
     /// Its cursor, or `none`.
@@ -70,8 +75,11 @@ pub struct StatusView {
     pub labels_held: bool,
     /// Timed reversals are held after a restore.
     pub timed_held: bool,
-    /// subscribeLabels connections since the restore.
+    /// subscribeLabels connections since the restore, both labelers'.
     pub connections: Vec<ConnLine>,
+    /// Labelers whose DID document did not match at the last check
+    ///: `(labeler, why)`.
+    pub doc_mismatch: Vec<(String, String)>,
     /// `[relays] urls = []`.
     pub relays_off: bool,
     /// No relay frame for 5 minutes.
@@ -89,6 +97,8 @@ pub struct StatusSources {
     pub relays: Arc<RelayStatus>,
     /// When the process started (the relay silence clock before any frame).
     pub started: Instant,
+    /// The labeler DID-document check, when one runs.
+    pub doc_check: Option<Arc<DocCheck>>,
 }
 
 fn time(t: DateTime<Utc>) -> String {
@@ -111,6 +121,12 @@ impl StatusView {
             endpoint_mismatch: src.prism.as_ref().is_some_and(|p| p.endpoint_mismatch()),
             relays_off: src.relays.disabled,
             relays_silent: src.relays.silent_for(RELAY_SILENCE, src.started),
+            doc_mismatch: src.doc_check.as_ref().map_or_else(Vec::new, |d| {
+                d.mismatches()
+                    .into_iter()
+                    .map(|(k, why)| (k.as_str().to_owned(), why))
+                    .collect()
+            }),
             ..Self::default()
         };
         if let ModeView::Scoped {
@@ -142,6 +158,7 @@ impl StatusView {
                         .map(|a| {
                             a.iter()
                                 .map(|c| ConnLine {
+                                    labeler: c["labeler"].as_str().unwrap_or("public").to_owned(),
                                     at: c["at"].as_str().unwrap_or_default().to_owned(),
                                     cursor: c["cursor"].as_str().unwrap_or("none").to_owned(),
                                     future_cursor: c["futureCursor"].as_bool().unwrap_or(false),

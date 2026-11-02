@@ -135,11 +135,13 @@ fn each_banner_renders_from_its_state() {
         labels_held: true,
         connections: vec![
             ConnLine {
+                labeler: "public".into(),
                 at: "t1".into(),
                 cursor: "none".into(),
                 future_cursor: false,
             },
             ConnLine {
+                labeler: "private".into(),
                 at: "t2".into(),
                 cursor: "42".into(),
                 future_cursor: true,
@@ -147,9 +149,21 @@ fn each_banner_renders_from_its_state() {
         ],
         ..scoped.clone()
     });
-    assert!(held.contains("Labels are held"));
-    assert!(held.contains("t1: cursor none"));
-    assert!(held.contains("t2: cursor 42 (answered FutureCursor)"));
+    assert!(held.contains("Labels are held after a restore, on both labelers"));
+    assert!(held.contains("public labeler, t1: cursor none"));
+    assert!(held.contains("private labeler, t2: cursor 42 (answered FutureCursor)"));
+    // The labeler DID-document banner, one per labeler that mismatched.
+    let doc = header_of(&StatusView {
+        doc_mismatch: vec![(
+            "private".into(),
+            "#atproto_label is not the loaded label key".into(),
+        )],
+        ..scoped.clone()
+    });
+    assert!(doc.contains("doc-mismatch"), "{doc}");
+    assert!(doc.contains("the private labeler's DID document does not match"));
+    assert!(doc.contains("#atproto_label is not the loaded label key"));
+    assert!(!header_of(&scoped).contains("doc-mismatch"));
     let held_none = header_of(&StatusView {
         labels_held: true,
         ..scoped
@@ -164,28 +178,47 @@ async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgP
            ('labels_held_after_restore', 'true', clock_timestamp()),
            ('timed_reversals_held_after_restore', 'true', clock_timestamp()),
            ('subscribe_connections_since_restore',
-            '[{\"cursor\": \"7\", \"futureCursor\": true, \"at\": \"2026-11-02T00:00:00Z\"}]', clock_timestamp())",
+            '[{\"labeler\": \"private\", \"cursor\": \"7\", \"futureCursor\": true, \"at\": \"2026-11-02T00:00:00Z\"}]', clock_timestamp())",
     )
     .execute(&pool)
     .await
     .unwrap();
     let (_w, scope) = crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
+    let doc_check = Arc::new(crate::xrpc::discovery::DocCheck::default());
+    doc_check.set(
+        crate::model::labels::LabelerKind::Public,
+        Some("the document cannot be resolved".into()),
+    );
     let src = StatusSources {
         scope,
         prism: None,
         relays: Arc::new(crate::relay::RelayStatus::new(false)),
         started: tokio::time::Instant::now(),
+        doc_check: Some(doc_check.clone()),
     };
     let v = status::StatusView::gather(&pool, &src).await.unwrap();
     assert!(v.labels_held && v.timed_held);
     assert_eq!(v.connections.len(), 1);
+    assert_eq!(v.connections[0].labeler, "private");
     assert_eq!(v.connections[0].cursor, "7");
     assert!(v.connections[0].future_cursor);
+    assert_eq!(
+        v.doc_mismatch,
+        [(
+            "public".to_owned(),
+            "the document cannot be resolved".to_owned()
+        )]
+    );
+    // A later matching check clears it.
+    doc_check.set(crate::model::labels::LabelerKind::Public, None);
+    let v2 = status::StatusView::gather(&pool, &src).await.unwrap();
+    assert!(v2.doc_mismatch.is_empty());
     assert_eq!(v.mode, None, "unscoped before the watcher reads");
     assert!(!v.relays_off && !v.relays_silent);
     // Markup in a stored value is escaped.
     let h = header_of(&status::StatusView {
         connections: vec![status::ConnLine {
+            labeler: "public".into(),
             at: "<script>".into(),
             cursor: "x".into(),
             future_cursor: false,
@@ -280,6 +313,7 @@ async fn env(pool: &PgPool) -> Env {
             prism: None,
             relays: Arc::new(crate::relay::RelayStatus::new(true)),
             started: tokio::time::Instant::now(),
+            doc_check: None,
         },
         reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
         service_did: loaded.config.service.did.as_str().to_owned(),

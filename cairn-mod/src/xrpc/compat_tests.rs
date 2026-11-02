@@ -842,6 +842,122 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
     );
 }
 
+/// Write a label event's labels through the store, routed by subject with
+/// the env's two labelers.
+async fn label_event(e: &Env, subject: &str, cid: Option<&str>, create: &[&str], negate: &[&str]) {
+    use crate::model::events::{Event, EventType, write_event};
+    let subject = if subject.starts_with("did:") {
+        crate::model::subject::Subject::account(subject).unwrap()
+    } else {
+        crate::model::subject::Subject::record(subject).unwrap()
+    };
+    let mut ev = Event::new(EventType::Label, subject, "did:plc:moderator");
+    ev.subject_cid = cid.map(str::to_owned);
+    ev.create_label_vals = create.iter().map(|s| (*s).to_owned()).collect();
+    ev.negate_label_vals = negate.iter().map(|s| (*s).to_owned()).collect();
+    let mut tx = crate::db::OrderedTx::begin(&e.state.pool).await.unwrap();
+    if let Some(uri) = ev.subject.uri() {
+        tx.lock_uri(&uri).await.unwrap();
+    }
+    let w = write_event(&mut tx, &ev).await.unwrap();
+    crate::model::labels::emit_for_event(&mut tx, &e.state.labelers, &ev, &w)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+///: the moderation views list cairn's
+/// labels from both labelers, each as the service's own (`src` the service
+/// DID) and unsigned; the inbox carries the private post's label value to
+/// its author.
+#[sqlx::test]
+async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool) {
+    let e = env(&pool).await;
+    let s = seed(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let private_uri = s.text.uri().unwrap();
+    let cid: String = sqlx::query_scalar("SELECT cid FROM subject_snapshot WHERE uri = $1")
+        .bind(&private_uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    label_event(&e, &private_uri, Some(&cid), &["!hide", "spam"], &[]).await;
+    label_event(&e, &private_uri, Some(&cid), &[], &["spam"]).await;
+    label_event(&e, AUTHOR, None, &["rude"], &[]).await;
+    // The stored rows: the post's on the private labeler, signed.
+    let srcs: Vec<(String, String)> =
+        sqlx::query_as("SELECT DISTINCT uri, src FROM label ORDER BY uri")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        srcs,
+        [
+            (private_uri.clone(), super::tests::PRIVATE_DID.to_owned()),
+            (AUTHOR.to_owned(), "did:web:mod.example".to_owned())
+        ]
+    );
+
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={}", enc(&private_uri)),
+            Some(&t),
+        )
+        .await;
+    let labels = v["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 1, "the negated value is not shown: {v}");
+    let l = &labels[0];
+    assert_eq!(l["val"], "!hide");
+    assert_eq!(l["src"], "did:web:mod.example");
+    assert_eq!(l["uri"], private_uri.as_str());
+    assert_eq!(l["cid"], cid.as_str());
+    assert!(l.get("sig").is_none(), "unsigned: {l}");
+    assert!(l["cts"].is_string());
+    // getRecords carries them too.
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORDS,
+            &format!("uris={}", enc(&private_uri)),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(v["records"][0]["labels"][0]["val"], "!hide");
+    // A public post with no labels: an empty list.
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={}", enc(&s.public.uri().unwrap())),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(v["labels"], json!([]));
+    // getRepo: the account's (public) labels.
+    let (_, v) = e
+        .get(moderation::GET_REPO, &format!("did={AUTHOR}"), Some(&t))
+        .await;
+    assert_eq!(v["labels"][0]["val"], "rude");
+    assert_eq!(v["labels"][0]["src"], "did:web:mod.example");
+    assert!(v["labels"][0].get("sig").is_none());
+
+    // The author's inbox reads the private post's labels from the private
+    // labeler: the value, never a label object.
+    let author = e.issuer(AUTHOR);
+    let (status, v) = e
+        .get(
+            inbox::GET_ACTIONED_SUBJECT,
+            &format!("subject={}", enc(&private_uri)),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["enforcement"]["labels"], json!(["!hide"]), "{v}");
+    assert_eq!(v["enforcement"]["state"], "labeled");
+    assert!(!v.to_string().contains("\"cts\""), "values only: {v}");
+}
+
 /// Read-time "now" is the database clock: a mute ending 2 minutes from the
 /// database's now hides the subject, one that ended 2 minutes ago does not;
 /// a suspension the same way. On a host skewed 5 minutes either way an
