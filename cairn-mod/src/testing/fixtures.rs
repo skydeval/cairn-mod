@@ -1,0 +1,412 @@
+//! Row builders for tests: subjects, events, stored versions and outbox
+//! rows, inserted straight into the schema.
+//!
+//! These write **raw rows**. An event inserted here is not a valid audit
+//! chain link (its hashes are zero) and runs no fold; tests of the event
+//! pipeline itself go through the pipeline, not these builders.
+
+use sqlx::PgPool;
+
+/// A test subject: an account `(did, '')` or a record
+/// `(did, collection/rkey)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestSubject {
+    /// The DID.
+    pub did: String,
+    /// `''` for an account, else `collection/rkey`.
+    pub record_path: String,
+}
+
+impl TestSubject {
+    /// An account subject.
+    pub fn account(did: &str) -> Self {
+        Self {
+            did: did.to_owned(),
+            record_path: String::new(),
+        }
+    }
+
+    /// A record subject.
+    pub fn record(did: &str, collection: &str, rkey: &str) -> Self {
+        Self {
+            did: did.to_owned(),
+            record_path: format!("{collection}/{rkey}"),
+        }
+    }
+
+    /// A `tools.kryphocron.feed.postPrivate` record.
+    pub fn private_post(did: &str, rkey: &str) -> Self {
+        Self::record(did, "tools.kryphocron.feed.postPrivate", rkey)
+    }
+
+    /// An `app.bsky.feed.post` record.
+    pub fn public_post(did: &str, rkey: &str) -> Self {
+        Self::record(did, "app.bsky.feed.post", rkey)
+    }
+
+    /// Whether this is a record subject.
+    pub fn is_record(&self) -> bool {
+        !self.record_path.is_empty()
+    }
+
+    /// The record's AT-URI, if a record.
+    pub fn uri(&self) -> Option<String> {
+        self.is_record()
+            .then(|| format!("at://{}/{}", self.did, self.record_path))
+    }
+
+    /// The label/subject string: the URI for a record, else the DID.
+    pub fn uri_or_did(&self) -> String {
+        self.uri().unwrap_or_else(|| self.did.clone())
+    }
+}
+
+/// A raw `moderation_event` row.
+#[derive(Debug, Clone)]
+pub struct EventFixture {
+    action: String,
+    subject: TestSubject,
+    subject_cid: Option<String>,
+    created_by: String,
+    comment: Option<String>,
+    report_type: Option<String>,
+}
+
+impl EventFixture {
+    /// An event of `action` (e.g. `modEventReport`) on `subject`.
+    pub fn new(action: &str, subject: &TestSubject) -> Self {
+        Self {
+            action: action.to_owned(),
+            subject: subject.clone(),
+            subject_cid: None,
+            created_by: "did:plc:testmoderator".to_owned(),
+            comment: None,
+            report_type: None,
+        }
+    }
+
+    /// Set the subject CID.
+    pub fn cid(mut self, cid: &str) -> Self {
+        self.subject_cid = Some(cid.to_owned());
+        self
+    }
+
+    /// Set the creator.
+    pub fn by(mut self, did: &str) -> Self {
+        self.created_by = did.to_owned();
+        self
+    }
+
+    /// Set the comment.
+    pub fn comment(mut self, comment: &str) -> Self {
+        self.comment = Some(comment.to_owned());
+        self
+    }
+
+    /// Set the report reason.
+    pub fn report_type(mut self, reason: &str) -> Self {
+        self.report_type = Some(reason.to_owned());
+        self
+    }
+
+    /// Insert the row and return its id.
+    pub async fn insert(self, pool: &PgPool) -> i64 {
+        let subject_type = if self.subject.is_record() {
+            "record"
+        } else {
+            "account"
+        };
+        sqlx::query_scalar(
+            "INSERT INTO moderation_event
+                 (action, subject_type, subject_did, subject_record_path, subject_uri,
+                  subject_cid, comment, report_type, created_by, created_at,
+                  chain_seq, prev_hash, hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(),
+                     (SELECT 1 + greatest(
+                          (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
+                          (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
+                     decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))
+             RETURNING id",
+        )
+        .bind(&self.action)
+        .bind(subject_type)
+        .bind(&self.subject.did)
+        .bind(&self.subject.record_path)
+        .bind(self.subject.uri())
+        .bind(&self.subject_cid)
+        .bind(&self.comment)
+        .bind(&self.report_type)
+        .bind(&self.created_by)
+        .fetch_one(pool)
+        .await
+        .expect("insert event fixture")
+    }
+}
+
+/// A raw `subject_snapshot` row (one stored version).
+#[derive(Debug, Clone)]
+pub struct VersionFixture {
+    subject: TestSubject,
+    cid: String,
+    value_cbor: Vec<u8>,
+    source: String,
+    provenance: String,
+    e5_fallback: bool,
+}
+
+impl VersionFixture {
+    /// A version of `subject` with `cid`, from E5 (`prism_index`, `index`).
+    pub fn new(subject: &TestSubject, cid: &str) -> Self {
+        assert!(subject.is_record(), "versions belong to record subjects");
+        Self {
+            subject: subject.clone(),
+            cid: cid.to_owned(),
+            value_cbor: vec![0xa0], // the empty DAG-CBOR map
+            source: "prism_index".to_owned(),
+            provenance: "index".to_owned(),
+            e5_fallback: false,
+        }
+    }
+
+    /// Set the stored value bytes.
+    pub fn value(mut self, cbor: Vec<u8>) -> Self {
+        self.value_cbor = cbor;
+        self
+    }
+
+    /// Served by the author's PDS (`pds`, `author_pds`).
+    pub fn from_pds(mut self) -> Self {
+        self.source = "pds".to_owned();
+        self.provenance = "author_pds".to_owned();
+        self
+    }
+
+    /// A flagged PDS fallback version.
+    pub fn fallback(mut self) -> Self {
+        self = self.from_pds();
+        self.e5_fallback = true;
+        self
+    }
+
+    /// Insert the row and return its id.
+    pub async fn insert(self, pool: &PgPool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO subject_snapshot
+                 (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
+                  fetched_at, observed_at)
+             VALUES ($1, $2, $3, $4, $5, 'given', $6, $7, clock_timestamp(), clock_timestamp())
+             RETURNING id",
+        )
+        .bind(self.subject.uri())
+        .bind(&self.subject.did)
+        .bind(&self.cid)
+        .bind(&self.value_cbor)
+        .bind(&self.source)
+        .bind(&self.provenance)
+        .bind(self.e5_fallback)
+        .fetch_one(pool)
+        .await
+        .expect("insert version fixture")
+    }
+}
+
+/// A raw `enforcement_outbox` row.
+#[derive(Debug, Clone)]
+pub struct OutboxFixture {
+    kind: &'static str,
+    did: String,
+    uri: Option<String>,
+    blob_cid: Option<String>,
+    record_cid: Option<String>,
+    parent_uris: Vec<String>,
+    target_did: String,
+    target_url: String,
+    applied: bool,
+    generation: i64,
+    pushed_generation: i64,
+    pushed_applied: bool,
+}
+
+impl OutboxFixture {
+    fn base(kind: &'static str, did: &str) -> Self {
+        Self {
+            kind,
+            did: did.to_owned(),
+            uri: None,
+            blob_cid: None,
+            record_cid: None,
+            parent_uris: Vec::new(),
+            target_did: "did:web:pds.example".to_owned(),
+            target_url: "https://pds.example".to_owned(),
+            applied: true,
+            generation: 1,
+            pushed_generation: 0,
+            pushed_applied: false,
+        }
+    }
+
+    /// An account row.
+    pub fn account(did: &str) -> Self {
+        Self::base("account", did)
+    }
+
+    /// A record row for `subject` at `cid`.
+    pub fn record(subject: &TestSubject, cid: &str) -> Self {
+        let mut row = Self::base("record", &subject.did);
+        row.uri = subject.uri();
+        row.record_cid = Some(cid.to_owned());
+        row
+    }
+
+    /// A blob row covered by `parent`'s takedown.
+    pub fn blob(parent: &TestSubject, blob_cid: &str) -> Self {
+        let mut row = Self::base("blob", &parent.did);
+        row.blob_cid = Some(blob_cid.to_owned());
+        row.parent_uris = parent.uri().into_iter().collect();
+        row
+    }
+
+    /// Set the target.
+    pub fn target(mut self, did: &str, url: &str) -> Self {
+        self.target_did = did.to_owned();
+        self.target_url = url.to_owned();
+        self
+    }
+
+    /// Set the desired state.
+    pub fn applied(mut self, applied: bool) -> Self {
+        self.applied = applied;
+        self
+    }
+
+    /// Mark generation `generation` as confirmed by the PDS with `applied`.
+    pub fn confirmed(mut self, generation: i64, applied: bool) -> Self {
+        self.generation = generation;
+        self.pushed_generation = generation;
+        self.pushed_applied = applied;
+        self
+    }
+
+    /// Insert the row and return its id.
+    pub async fn insert(self, pool: &PgPool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO enforcement_outbox
+                 (kind, target_did, target_url, did, uri, blob_cid, record_cid, parent_uris,
+                  ref, applied, generation, pushed_generation, pushed_applied,
+                  created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CAIRN-TAKEDOWN-0-0', $9, $10, $11, $12,
+                     clock_timestamp(), clock_timestamp())
+             RETURNING id",
+        )
+        .bind(self.kind)
+        .bind(&self.target_did)
+        .bind(&self.target_url)
+        .bind(&self.did)
+        .bind(&self.uri)
+        .bind(&self.blob_cid)
+        .bind(&self.record_cid)
+        .bind(&self.parent_uris)
+        .bind(self.applied)
+        .bind(self.generation)
+        .bind(self.pushed_generation)
+        .bind(self.pushed_applied)
+        .fetch_one(pool)
+        .await
+        .expect("insert outbox fixture")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subjects() {
+        let a = TestSubject::account("did:plc:a");
+        assert!(!a.is_record());
+        assert_eq!(a.uri(), None);
+        assert_eq!(a.uri_or_did(), "did:plc:a");
+        let r = TestSubject::private_post("did:plc:a", "3k");
+        assert_eq!(r.record_path, "tools.kryphocron.feed.postPrivate/3k");
+        assert_eq!(
+            r.uri().as_deref(),
+            Some("at://did:plc:a/tools.kryphocron.feed.postPrivate/3k")
+        );
+    }
+
+    #[sqlx::test]
+    async fn builders_insert_rows(pool: PgPool) {
+        let post = TestSubject::public_post("did:plc:a", "1");
+        let e1 = EventFixture::new("modEventReport", &post)
+            .cid("bafyv1")
+            .report_type("tools.ozone.report.defs#reasonSpam")
+            .insert(&pool)
+            .await;
+        let e2 = EventFixture::new("modEventComment", &TestSubject::account("did:plc:a"))
+            .comment("note")
+            .insert(&pool)
+            .await;
+        let rows: Vec<(i64, String, String, Option<String>, i64)> = sqlx::query_as(
+            "SELECT id, action, subject_record_path, subject_uri, chain_seq
+             FROM moderation_event ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, e1);
+        assert_eq!(rows[0].2, "app.bsky.feed.post/1");
+        assert_eq!(
+            rows[0].3.as_deref(),
+            Some("at://did:plc:a/app.bsky.feed.post/1")
+        );
+        assert_eq!(rows[1].0, e2);
+        assert_eq!(rows[1].2, "");
+        assert_eq!(rows[1].3, None);
+        assert_eq!((rows[0].4, rows[1].4), (1, 2));
+
+        VersionFixture::new(&post, "bafyv1").insert(&pool).await;
+        VersionFixture::new(&post, "bafyv2")
+            .fallback()
+            .insert(&pool)
+            .await;
+        let versions: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT cid, provenance, e5_fallback FROM subject_snapshot ORDER BY cid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            versions,
+            [
+                ("bafyv1".to_owned(), "index".to_owned(), false),
+                ("bafyv2".to_owned(), "author_pds".to_owned(), true)
+            ]
+        );
+
+        OutboxFixture::account("did:plc:a").insert(&pool).await;
+        OutboxFixture::record(&post, "bafyv1")
+            .confirmed(1, true)
+            .insert(&pool)
+            .await;
+        OutboxFixture::blob(&post, "bafkreiblob")
+            .insert(&pool)
+            .await;
+        let kinds: Vec<(String, Vec<String>, i64)> = sqlx::query_as(
+            "SELECT kind, parent_uris, pushed_generation FROM enforcement_outbox ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kinds[0], ("account".to_owned(), vec![], 0));
+        assert_eq!(kinds[1], ("record".to_owned(), vec![], 1));
+        assert_eq!(
+            kinds[2],
+            (
+                "blob".to_owned(),
+                vec!["at://did:plc:a/app.bsky.feed.post/1".to_owned()],
+                0
+            )
+        );
+    }
+}

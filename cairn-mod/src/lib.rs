@@ -7,7 +7,7 @@
 //! Module map, by layer:
 //!
 //! - process and plumbing: [`cli`], [`config`], [`db`], [`error`],
-//!   [`telemetry`];
+//!   [`telemetry`], [`clock`] (the process clock);
 //! - inbound surfaces: [`xrpc`] (atproto, `tools.ozone.*` compat and
 //!   `tools.cairn.*`), [`ui`] (the server-rendered web UI), [`auth`];
 //! - the core model: [`model`] (subjects, the event log and status fold,
@@ -21,6 +21,7 @@
 pub mod auth;
 pub mod cli;
 pub mod clients;
+pub mod clock;
 pub mod config;
 pub mod db;
 pub mod decode;
@@ -30,6 +31,8 @@ pub mod model;
 pub mod outbox;
 pub mod relay;
 pub mod telemetry;
+#[cfg(test)]
+pub mod testing;
 pub mod ui;
 pub mod workers;
 pub mod xrpc;
