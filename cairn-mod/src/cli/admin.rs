@@ -10,6 +10,9 @@ use clap::Subcommand;
 use crate::auth::roles::{self, Role};
 use crate::db::audit;
 use crate::error::exit;
+use crate::model::labels::current_labels;
+use crate::model::labels::identity::{kind_for_subject, labeler_did};
+use crate::model::subject::Subject;
 
 /// The admin subcommands.
 #[derive(Debug, Subcommand)]
@@ -28,6 +31,12 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: MemberCommand,
     },
+    /// A subject's current labels and their labeler, from the database
+    ///: the latest row per (cid, val), active or not, with exp.
+    Labels {
+        /// An account DID or a record AT-URI.
+        subject: String,
+    },
 }
 
 /// `cairn admin member …`.
@@ -43,7 +52,7 @@ pub enum MemberCommand {
     },
 }
 
-/// The exit code for a refused argument (an invalid DID or role).
+/// The exit code for a refused argument (an invalid DID, role or subject).
 pub const BAD_ARGUMENT: u8 = 64;
 
 /// `cairn admin audit …`.
@@ -76,7 +85,94 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(member_add(&loaded, &did, &role))
         }
+        AdminCommand::Labels { subject } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(labels(&loaded, &subject))
+        }
     }
+}
+
+/// `cairn admin labels <uri|did>`: print the report, or the exit code.
+async fn labels(loaded: &crate::config::Loaded, subject: &str) -> ExitCode {
+    let Some(subject) = parse_subject(subject) else {
+        eprintln!(
+            "cairn admin labels: {subject:?} is not an account DID or a moderable record AT-URI"
+        );
+        return ExitCode::from(BAD_ARGUMENT);
+    };
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match labels_report(&pool, &loaded.config, &subject).await {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!(
+                "cairn admin labels: {}",
+                crate::db::describe_connect_error(&e)
+            );
+            ExitCode::from(exit::DATABASE)
+        }
+    }
+}
+
+fn parse_subject(s: &str) -> Option<Subject> {
+    if s.starts_with("did:") {
+        Subject::account(s).ok()
+    } else {
+        Subject::record(s).ok()
+    }
+}
+
+/// The text `cairn admin labels` prints for `subject`: its
+/// labeler, then one line per `(cid, val)` with its state (`active`,
+/// `negated` or `expired`, the expiry judged on the database clock), `cts`
+/// and `exp`. Read from the database; never `queryLabels`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn labels_report(
+    pool: &sqlx::PgPool,
+    config: &crate::config::Config,
+    subject: &Subject,
+) -> Result<String, sqlx::Error> {
+    use std::fmt::Write as _;
+    let kind = kind_for_subject(subject);
+    let src = labeler_did(config, kind);
+    let uri = subject.label_uri();
+    let mut conn = pool.acquire().await?;
+    let rows = current_labels(&mut conn, src, &uri).await?;
+    let mut out = String::new();
+    let _ = writeln!(out, "subject {uri}");
+    let _ = writeln!(out, "labeler {} {src}", kind.as_str());
+    if rows.is_empty() {
+        out.push_str("no labels\n");
+    }
+    for r in rows {
+        let state = if r.active {
+            "active"
+        } else if r.neg {
+            "negated"
+        } else {
+            "expired"
+        };
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{state}\tcts {}\texp {}",
+            r.val,
+            r.cid.as_deref().unwrap_or("-"),
+            r.cts,
+            r.exp.as_deref().unwrap_or("-"),
+        );
+    }
+    Ok(out)
 }
 
 async fn member_add(loaded: &crate::config::Loaded, did: &str, role: &str) -> ExitCode {
@@ -239,6 +335,121 @@ mod tests {
                 command: AdminCommand::Member {
                     command: MemberCommand::Add { .. }
                 }
+            }
+        ));
+    }
+
+    /// Write `ev`'s labels through the store, routed by subject, with the
+    /// test config's two labelers.
+    async fn act(pool: &sqlx::PgPool, ev: &crate::model::events::Event) {
+        use std::sync::Arc;
+        let labelers = crate::model::labels::Labelers::new(
+            "did:web:mod.example",
+            Arc::new(crate::auth::key::SigningKey::from_bytes([7; 32])),
+            "did:web:labels-private.mod.example",
+            Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
+        );
+        let mut tx = OrderedTx::begin(pool).await.unwrap();
+        if let Some(uri) = ev.subject.uri() {
+            tx.lock_uri(&uri).await.unwrap();
+        }
+        let w = crate::model::events::write_event(&mut tx, ev)
+            .await
+            .unwrap();
+        crate::model::labels::emit_for_event(&mut tx, &labelers, ev, &w)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn labels_prints_the_state_and_the_labeler_from_the_database(pool: sqlx::PgPool) {
+        use crate::model::events::{Event, EventType};
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        let private =
+            Subject::record("at://did:plc:author/tools.kryphocron.feed.postPrivate/3k").unwrap();
+        let account = Subject::account("did:plc:author").unwrap();
+        let mut takedown = Event::new(EventType::Takedown, private.clone(), "did:plc:mod");
+        takedown.subject_cid = Some("bafypriv".into());
+        act(&pool, &takedown).await;
+        let label = |create: &[&str], negate: &[&str], hours: Option<i32>| {
+            let mut e = Event::new(EventType::Label, account.clone(), "did:plc:mod");
+            e.create_label_vals = create.iter().map(|s| (*s).to_owned()).collect();
+            e.negate_label_vals = negate.iter().map(|s| (*s).to_owned()).collect();
+            e.duration_in_hours = hours;
+            e
+        };
+        act(&pool, &label(&["spam"], &[], None)).await;
+        act(&pool, &label(&[], &["spam"], None)).await;
+        act(&pool, &label(&["rude"], &[], Some(1))).await;
+        // `rude` expired a second ago on the database clock.
+        sqlx::query(
+            "UPDATE label SET exp = to_char((clock_timestamp() - interval '1 second') AT TIME ZONE 'UTC',
+                 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') WHERE val = 'rude'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let text = labels_report(&pool, &loaded.config, &private)
+            .await
+            .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "subject at://did:plc:author/tools.kryphocron.feed.postPrivate/3k"
+        );
+        assert_eq!(
+            lines[1],
+            "labeler private did:web:labels-private.mod.example"
+        );
+        assert!(
+            lines[2].starts_with("!takedown\tbafypriv\tactive\tcts "),
+            "{text}"
+        );
+        assert!(lines[2].ends_with("\texp -"), "{text}");
+        assert_eq!(lines.len(), 3);
+
+        let text = labels_report(&pool, &loaded.config, &account)
+            .await
+            .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "labeler public did:web:mod.example");
+        assert!(lines[2].starts_with("rude\t-\texpired\t"), "{text}");
+        assert!(!lines[2].ends_with("\texp -"), "{text}");
+        assert!(lines[3].starts_with("spam\t-\tnegated\t"), "{text}");
+        assert_eq!(lines.len(), 4);
+
+        let none = Subject::record("at://did:plc:author/app.bsky.feed.post/3k").unwrap();
+        let text = labels_report(&pool, &loaded.config, &none).await.unwrap();
+        assert!(
+            text.contains("labeler public did:web:mod.example\nno labels\n"),
+            "{text}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn labels_refuses_a_bad_subject(pool: sqlx::PgPool) {
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        for bad in [
+            "bogus",
+            "did:",
+            "at://did:plc:a/com.example.other/3k",
+            "at://did:plc:a",
+        ] {
+            assert_eq!(
+                labels(&loaded, bad).await,
+                ExitCode::from(BAD_ARGUMENT),
+                "{bad}"
+            );
+        }
+        use clap::Parser;
+        let cli =
+            crate::cli::Cli::try_parse_from(["cairn", "admin", "labels", "did:plc:a"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::cli::Command::Admin {
+                command: AdminCommand::Labels { .. }
             }
         ));
     }

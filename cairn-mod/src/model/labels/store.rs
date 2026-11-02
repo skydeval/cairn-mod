@@ -169,6 +169,63 @@ pub async fn active_rows(
         .collect())
 }
 
+/// One `(cid, val)` of a subject's current label state: its latest row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentLabel {
+    /// The CID it pins, if any.
+    pub cid: Option<String>,
+    /// The value.
+    pub val: String,
+    /// The latest row is a negation.
+    pub neg: bool,
+    /// The latest row's `cts`, as signed.
+    pub cts: String,
+    /// The latest row's `exp`, as signed.
+    pub exp: Option<String>,
+    /// Not negated and not expired, on the database clock now.
+    pub active: bool,
+}
+
+/// `uri`'s current label state on the labeler `src` ( "Who reads
+/// private labels"): the latest row per `(cid, val)`, active or not, with
+/// `exp`, by value then CID. `src` is `uri`'s labeler's DID.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn current_labels(
+    conn: &mut PgConnection,
+    src: &str,
+    uri: &str,
+) -> Result<Vec<CurrentLabel>, sqlx::Error> {
+    let rows: Vec<(String, String, bool, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT cid, val, neg, cts, exp,
+                NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+         FROM (
+             SELECT DISTINCT ON (cid, val) cid, val, neg, cts, exp
+             FROM label
+             WHERE src = $1 AND uri = $2
+             ORDER BY cid, val, id DESC
+         ) latest
+         ORDER BY val, cid",
+    )
+    .bind(src)
+    .bind(uri)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(cid, val, neg, cts, exp, active)| CurrentLabel {
+            cid: (!cid.is_empty()).then_some(cid),
+            val,
+            neg,
+            cts,
+            exp,
+            active,
+        })
+        .collect())
+}
+
 /// Whether `val` is active on `uri` at any CID, on the database clock now.
 ///
 /// # Errors

@@ -22,9 +22,9 @@ mod store_tests;
 
 pub use self::identity::{LabelerIdentity, LabelerKind, Labelers};
 pub use self::store::{
-    LabelError, Labeler, QUERY_DEFAULT, QUERY_MAX, QueryLabels, QueryLabelsPage, StoredLabel,
-    active_rows, emit_for_event, is_active, label_json, label_time, negate_active, query_labels,
-    query_labels_json,
+    CurrentLabel, LabelError, Labeler, QUERY_DEFAULT, QUERY_MAX, QueryLabels, QueryLabelsPage,
+    StoredLabel, active_rows, current_labels, emit_for_event, is_active, label_json, label_time,
+    negate_active, query_labels, query_labels_json,
 };
 
 use std::collections::BTreeMap;
