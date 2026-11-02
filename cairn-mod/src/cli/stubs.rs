@@ -12,12 +12,13 @@ pub fn run(base: SocketAddr) -> ExitCode {
     super::runtime().block_on(async move {
         let at = |i: u16| SocketAddr::new(base.ip(), base.port() + i);
         let labels = Ctl::new(stubs::labels::initial());
+        let prism = Ctl::new(stubs::prism::initial());
         let all = [
+            ("prism (E1, E5)", stubs::prism::router(prism.clone())),
             (
-                "prism (E1, E5)",
-                stubs::prism::router(Ctl::new(stubs::prism::initial())),
+                "pds",
+                stubs::pds::router_with_prism(Ctl::new(stubs::pds::initial()), Some(prism)),
             ),
-            ("pds", stubs::pds::router(Ctl::new(stubs::pds::initial()))),
             ("plc", stubs::plc::router(Ctl::new(stubs::plc::initial()))),
             (
                 "relay one",

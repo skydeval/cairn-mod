@@ -9,8 +9,11 @@
 //!  "takedownAnswer": {"record": "RecordNotFound", "account": "RepoTakendown"},
 //!  "push": {"delayMs": 0, "fail": [429, 502]},
 //!  "blobs": {"<cid>": "<base64>"},
-//!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0}}
+//!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0},
+//!  "email": {…}}
 //! ```
+//!
+//! `email` scripts `describeServer` and `sendEmail` ([`email`]).
 //!
 //! Subject keys: a DID (`repoRef`), a record URI (`strongRef`), and
 //! `blob:<did>:<cid>` (`repoBlobRef`). While a takedown is applied, reads
@@ -34,10 +37,13 @@ use serde_json::{Value, json};
 
 use super::{Ctl, control, param, params, xrpc_error};
 
+pub mod email;
+
 /// A starting state.
 pub fn initial() -> Value {
     json!({"records": {}, "repos": {}, "takedowns": {}, "takedownAnswer": {},
-           "push": {"delayMs": 0, "fail": []}, "blobs": {}, "blobPacing": {}})
+           "push": {"delayMs": 0, "fail": []}, "blobs": {}, "blobPacing": {},
+           "email": email::initial()})
 }
 
 fn applied(st: &Value, key: &str) -> bool {
@@ -289,6 +295,13 @@ pub fn paced(bytes: Vec<u8>, chunk: u64, delay_ms: u64) -> Response {
 
 /// The PDS stub's routes.
 pub fn router(ctl: Ctl) -> Router {
+    router_with_prism(ctl, None)
+}
+
+/// The PDS stub's routes, with the prism stub's control block for the email
+/// hold's `holdNotMember` flip.
+pub fn router_with_prism(ctl: Ctl, prism: Option<Ctl>) -> Router {
+    let email = email::router(ctl.clone(), prism);
     Router::new()
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
         .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
@@ -304,4 +317,5 @@ pub fn router(ctl: Ctl) -> Router {
         )
         .merge(control())
         .with_state(ctl)
+        .merge(email)
 }

@@ -77,6 +77,29 @@ impl Ctl {
             .push(json!({"method": method, "path": path, "query": query, "lxm": lxm_of(headers)}));
     }
 
+    /// Record a request with its bearer token's claims (`claims`, unverified)
+    /// and the keys of `extra`.
+    pub fn record_with(
+        &self,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        extra: Value,
+    ) {
+        let mut entry = json!({"method": method, "path": path, "query": query,
+                               "lxm": lxm_of(headers), "claims": claims_of(headers)});
+        if let (Some(e), Some(x)) = (entry.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                e.insert(k.clone(), v.clone());
+            }
+        }
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
+    }
+
     /// The log.
     pub fn log(&self) -> Vec<Value> {
         self.log
@@ -86,17 +109,21 @@ impl Ctl {
     }
 }
 
-/// The `lxm` claim of the request's bearer token (unverified: the stubs
-/// check the method binding, not signatures).
-pub fn lxm_of(headers: &HeaderMap) -> Option<String> {
+/// The claims of the request's bearer token (unverified: the stubs check
+/// the method binding, not signatures).
+pub fn claims_of(headers: &HeaderMap) -> Option<Value> {
     let token = headers
         .get(axum::http::header::AUTHORIZATION)?
         .to_str()
         .ok()?
         .strip_prefix("Bearer ")?;
     let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
-    let v: Value = serde_json::from_slice(&payload).ok()?;
-    v.get("lxm")?.as_str().map(str::to_owned)
+    serde_json::from_slice(&payload).ok()
+}
+
+/// The `lxm` claim of the request's bearer token (unverified).
+pub fn lxm_of(headers: &HeaderMap) -> Option<String> {
+    claims_of(headers)?.get("lxm")?.as_str().map(str::to_owned)
 }
 
 /// An XRPC error answer.
