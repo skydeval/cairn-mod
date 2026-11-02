@@ -887,7 +887,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
 async fn one_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, author_notification, tracked_account")
+        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, author_notification, tracked_account CASCADE")
             .execute(&pool)
             .await
             .unwrap();

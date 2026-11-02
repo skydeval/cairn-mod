@@ -715,7 +715,7 @@ async fn exp_is_judged_on_the_database_clock(pool: PgPool) {
 async fn exp_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE label, moderation_event, moderation_subject_status, author_notification, tracked_account")
+        sqlx::query("TRUNCATE label, moderation_event, moderation_subject_status, author_notification, tracked_account CASCADE")
             .execute(&pool)
             .await
             .unwrap();

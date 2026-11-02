@@ -57,11 +57,15 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "member",
         "moderation_event",
         "moderation_subject_status",
+        "moderator_assignment",
         "prism_reindex_check",
         "prism_reindex_note",
         "private_view",
         "relay_chain",
         "relay_gap",
+        "report",
+        "report_activity",
+        "report_queue",
         "report_snapshot",
         "service_state",
         "stored_did_document",
@@ -79,6 +83,308 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         .await
         .unwrap();
     assert_eq!(seq, 1);
+
+    // The report router's cursor row exists once, after two runs ().
+    let cursors: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'report_router_cursor'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cursors, vec![serde_json::json!({"event_id": 0})]);
+}
+
+/// The SQL of one embedded migration.
+fn migration_sql(version: i64) -> String {
+    MIGRATOR
+        .iter()
+        .find(|m| m.version == version)
+        .expect("migration")
+        .sql
+        .to_string()
+}
+
+/// A report event row, as  writes one, at chain position `seq`.
+async fn insert_report_event(pool: &PgPool, seq: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO moderation_event
+             (action, subject_type, subject_did, subject_record_path, subject_uri,
+              report_type, created_by, created_at, chain_seq, prev_hash, hash)
+         VALUES ('modEventReport', 'record', 'did:plc:a', 'app.bsky.feed.post/1',
+                 'at://did:plc:a/app.bsky.feed.post/1',
+                 'com.atproto.moderation.defs#reasonSpam', 'did:plc:reporter',
+                 clock_timestamp(), $1, decode(repeat('00', 32), 'hex'),
+                 decode(repeat('00', 32), 'hex'))
+         RETURNING id",
+    )
+    .bind(seq)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The report-layer migration on a database at 0003 that holds
+///  rows: the rows are kept unchanged with a null `mod_tool`, the
+/// cursor row is created, and a cursor row already present is not replaced.
+#[sqlx::test(migrations = false)]
+async fn the_report_layer_migration_applies_over_slice_one_rows(pool: PgPool) {
+    for v in [1, 2, 3] {
+        sqlx::raw_sql(&migration_sql(v))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let event = insert_report_event(&pool, 1).await;
+    let hash_before: Vec<u8> = sqlx::query_scalar("SELECT hash FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    sqlx::raw_sql(&migration_sql(4))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (mod_tool, hash_after): (Option<Vec<u8>>, Vec<u8>) =
+        sqlx::query_as("SELECT mod_tool, hash FROM moderation_event WHERE id = $1")
+            .bind(event)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(mod_tool, None, "an event written before 2b has no modTool");
+    assert_eq!(hash_after, hash_before);
+
+    let (value, stamped): (serde_json::Value, bool) = sqlx::query_as(
+        "SELECT value, updated_at > '-infinity' FROM service_state
+         WHERE key = 'report_router_cursor'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(value, serde_json::json!({"event_id": 0}));
+    assert!(stamped);
+
+    // No report row was written by the SQL step: the router materializes.
+    let reports: i64 = sqlx::query_scalar("SELECT count(*) FROM report")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reports, 0);
+
+    // A new event can carry mod_tool bytes.
+    sqlx::query("UPDATE moderation_event SET mod_tool = '\\xa0' WHERE id = $1")
+        .bind(event)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// A report row for `event`, in `queue_id`, with `status`.
+async fn insert_report(
+    pool: &PgPool,
+    event: i64,
+    queue_id: i32,
+    status: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO report
+             (event_id, queue_id, is_muted, status, report_type, did, record_path,
+              reporter_did, created_at, updated_at)
+         VALUES ($1, $2, false, $3, 'com.atproto.moderation.defs#reasonSpam', 'did:plc:a',
+                 'app.bsky.feed.post/1', 'did:plc:reporter', clock_timestamp(),
+                 clock_timestamp())
+         RETURNING id",
+    )
+    .bind(event)
+    .bind(queue_id)
+    .bind(status)
+    .fetch_one(pool)
+    .await
+}
+
+#[sqlx::test]
+async fn a_report_event_has_at_most_one_report_row(pool: PgPool) {
+    let event = insert_report_event(&pool, 1).await;
+    let id = insert_report(&pool, event, -1, "open")
+        .await
+        .expect("-1 is a queue_id value with no queue row");
+    let e = insert_report(&pool, event, -1, "open")
+        .await
+        .expect_err("a second row for the event");
+    assert_eq!(
+        violation(e),
+        (UNIQUE_VIOLATION.into(), "report_event_id_key".into())
+    );
+
+    let e = insert_report(&pool, event + 100, -1, "open")
+        .await
+        .expect_err("an event that does not exist");
+    assert_eq!(violation(e).0, "23503");
+
+    let other = insert_report_event(&pool, 2).await;
+    let e = insert_report(&pool, other, -1, "pending")
+        .await
+        .expect_err("a status outside the five");
+    assert_eq!(violation(e).0, "23514");
+    for status in ["open", "queued", "assigned", "escalated", "closed"] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE report SET status = $1 WHERE id = $2")
+            .bind(status)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("{status}: {e}"));
+        tx.rollback().await.unwrap();
+    }
+
+    let (is_automated, priority): (bool, Option<String>) =
+        sqlx::query_as("SELECT is_automated, priority_level FROM report WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!is_automated);
+    assert_eq!(priority, None);
+}
+
+#[sqlx::test]
+async fn activity_types_are_the_seven_and_rows_reference_a_report(pool: PgPool) {
+    let event = insert_report_event(&pool, 1).await;
+    let report = insert_report(&pool, event, -1, "open").await.unwrap();
+    let insert = |report: i64, kind: &'static str| {
+        sqlx::query(
+            "INSERT INTO report_activity
+                 (report_id, activity_type, is_automated, created_by, created_at)
+             VALUES ($1, $2, false, 'did:plc:mod', clock_timestamp())",
+        )
+        .bind(report)
+        .bind(kind)
+        .execute(&pool)
+    };
+    for kind in [
+        "queueActivity",
+        "assignmentActivity",
+        "escalationActivity",
+        "closeActivity",
+        "reopenActivity",
+        "noteActivity",
+        "unassignmentActivity",
+    ] {
+        insert(report, kind)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+    let e = insert(report, "tools.ozone.report.defs#noteActivity")
+        .await
+        .expect_err("stored without the prefix");
+    assert_eq!(violation(e).0, "23514");
+    let e = insert(report + 1, "noteActivity")
+        .await
+        .expect_err("a report that does not exist");
+    assert_eq!(violation(e).0, "23503");
+
+    let claim = |report: Option<i64>| {
+        sqlx::query(
+            "INSERT INTO moderator_assignment (did, report_id, queue_id, start_at)
+             VALUES ('did:plc:mod', $1, NULL, clock_timestamp())",
+        )
+        .bind(report)
+        .execute(&pool)
+    };
+    claim(Some(report)).await.expect("a claim");
+    claim(None).await.expect("a membership row needs no report");
+    let e = claim(Some(report + 1))
+        .await
+        .expect_err("a claim on a report that does not exist");
+    assert_eq!(violation(e).0, "23503");
+}
+
+#[sqlx::test]
+async fn a_queue_name_is_unique_among_live_queues(pool: PgPool) {
+    let create = |name: &'static str| {
+        sqlx::query_scalar::<_, i32>(
+            "INSERT INTO report_queue
+                 (name, subject_types, report_types, recommended_policies,
+                  recommended_labels, created_by, created_at, updated_at, enabled)
+             VALUES ($1, '{record}', '{com.atproto.moderation.defs#reasonSpam}', '{}', '{}',
+                     'did:plc:mod', clock_timestamp(), clock_timestamp(), true)
+             RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+    };
+    let first = create("Spam").await.unwrap();
+    let e = create("Spam").await.expect_err("a live duplicate");
+    assert_eq!(
+        violation(e),
+        (UNIQUE_VIOLATION.into(), "report_queue_live_name_idx".into())
+    );
+    create("Other").await.expect("another name");
+
+    sqlx::query("UPDATE report_queue SET deleted_at = clock_timestamp() WHERE id = $1")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let second = create("Spam")
+        .await
+        .expect("a deleted queue's name can be reused");
+    assert!(second > first);
+    let e = create("Spam")
+        .await
+        .expect_err("the new live queue holds it");
+    assert_eq!(violation(e).0, UNIQUE_VIOLATION);
+
+    let (tags, strict): (Vec<String>, bool) = sqlx::query_as(
+        "SELECT reporter_tags || account_tags, strict_access FROM report_queue WHERE id = $1",
+    )
+    .bind(second)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(tags.is_empty());
+    assert!(!strict);
+}
+
+#[sqlx::test]
+async fn the_report_layer_indexes_exist(pool: PgPool) {
+    let mut names: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname::text FROM pg_indexes
+         WHERE tablename IN ('report', 'report_activity', 'report_queue',
+                             'moderator_assignment', 'moderation_event')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    names.sort();
+    for want in [
+        "moderation_event_report_id_idx",
+        "moderator_assignment_did_idx",
+        "moderator_assignment_queue_idx",
+        "moderator_assignment_report_idx",
+        "report_activity_created_idx",
+        "report_activity_member_idx",
+        "report_activity_report_idx",
+        "report_assigned_to_idx",
+        "report_by_queue_idx",
+        "report_queue_live_name_idx",
+        "report_record_path_prefix_idx",
+        "report_reporter_idx",
+        "report_status_created_idx",
+        "report_status_updated_idx",
+        "report_subject_idx",
+    ] {
+        assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+    }
+    let def: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'moderation_event_report_id_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        def.contains("WHERE (action = 'modEventReport'::text)"),
+        "{def}"
+    );
 }
 
 async fn insert_outbox(

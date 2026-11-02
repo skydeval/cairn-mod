@@ -1004,7 +1004,7 @@ async fn read_time_is_the_database_clock(pool: PgPool) {
 async fn read_time_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, member")
+        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, member CASCADE")
             .execute(&pool)
             .await
             .unwrap();
