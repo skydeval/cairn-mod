@@ -238,7 +238,8 @@ fn get_config_pds_url_is_never_empty() {
 async fn unlisted_methods_answer_501(pool: PgPool) {
     let e = env(&pool).await;
     for nsid in [
-        "tools.ozone.moderation.queryStatuses",
+        "tools.ozone.moderation.getSubjects",
+        "tools.ozone.inbox.appealActionedSubject",
         "tools.ozone.set.querySets",
         "com.example.anything",
     ] {

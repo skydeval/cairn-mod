@@ -1,0 +1,454 @@
+//! The compat read surface's shared parts: the one redaction
+//! step every `tools.ozone.*` answer that carries a record value goes
+//! through, and the Ozone views built from stored rows.
+//!
+//! **Redaction (the privacy invariant).** [`compat_value`] is the only way
+//! a stored record value reaches a compat answer. For a private-tier
+//! collection (`Tier::from_nsid` says `Private`), and for any value that
+//! carries `encodedContent` whatever its collection, it removes the gated
+//! fields (`text`, `facets`, `embed`, `encodedContent`) and puts one
+//! `tools.cairn.moderation.defs#redacted` object, naming the removed
+//! fields, under the key [`REDACTED_KEY`]. Clear fields stay.
+//!
+//! **No media.** `blobs`, `blobCids` (record views) and `subjectBlobs` are
+//! always `[]`: the stock UI loads listed blobs from a CDN, outside cairn's
+//! media gate.
+//!
+//! **Read only.** Nothing here writes a row or calls a record source; a
+//! record view is built from stored versions alone.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use kryphocron_lexicons::Tier;
+use proto_blue::syntax::Nsid;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::model::record::{ENCODED_CONTENT, decode_block, value_to_json};
+use crate::model::snapshot::{StoredVersion, current_version};
+
+/// The fields removed from a private-tier value.
+pub const GATED_FIELDS: [&str; 4] = ["text", "facets", "embed", ENCODED_CONTENT];
+
+/// The marker's lexicon type.
+pub const REDACTED_TYPE: &str = "tools.cairn.moderation.defs#redacted";
+
+/// The key the marker sits under in a redacted value.
+pub const REDACTED_KEY: &str = "cairnRedacted";
+
+/// The `$type` prefix of Ozone's moderation defs.
+pub const DEFS: &str = "tools.ozone.moderation.defs";
+
+/// The handle Ozone answers when none is known.
+pub const INVALID_HANDLE: &str = "handle.invalid";
+
+/// Whether `collection` is a private-tier collection.
+pub fn is_private_collection(collection: &str) -> bool {
+    Nsid::new(collection)
+        .ok()
+        .is_some_and(|n| matches!(Tier::from_nsid(&n), Ok(Tier::Private)))
+}
+
+/// The one serializer step: `value` (a record of `collection`) as a compat
+/// answer may carry it.
+pub fn compat_value(collection: &str, mut value: Value) -> Value {
+    let private = is_private_collection(collection) || value.get(ENCODED_CONTENT).is_some();
+    if !private {
+        return value;
+    }
+    let Some(map) = value.as_object_mut() else {
+        return Value::Object(serde_json::Map::new());
+    };
+    let removed: Vec<&str> = GATED_FIELDS
+        .iter()
+        .copied()
+        .filter(|f| map.remove(*f).is_some())
+        .collect();
+    map.insert(
+        REDACTED_KEY.to_owned(),
+        json!({"$type": REDACTED_TYPE, "fields": removed}),
+    );
+    value
+}
+
+/// A time as Ozone writes it (RFC 3339, milliseconds, `Z`).
+pub fn time(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// One read of the database clock: a request's "now" (one-clock rule).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn db_now(pool: &PgPool) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+}
+
+/// `at://<did>/<collection>/<rkey>` split into its parts.
+pub fn split_uri(uri: &str) -> Option<(&str, &str, &str)> {
+    let rest = uri.strip_prefix("at://")?;
+    let mut parts = rest.splitn(3, '/');
+    let did = parts.next().filter(|d| d.starts_with("did:"))?;
+    let collection = parts.next().filter(|c| !c.is_empty())?;
+    let rkey = parts.next().filter(|r| !r.is_empty() && !r.contains('/'))?;
+    Some((did, collection, rkey))
+}
+
+/// A subject reference: `repoRef` for an account, `strongRef` for a record.
+pub fn subject_ref(did: &str, record_path: &str, cid: Option<&str>) -> Value {
+    if record_path.is_empty() {
+        json!({"$type": "com.atproto.admin.defs#repoRef", "did": did})
+    } else {
+        json!({
+            "$type": "com.atproto.repo.strongRef",
+            "uri": format!("at://{did}/{record_path}"),
+            "cid": cid.unwrap_or_default(),
+        })
+    }
+}
+
+/// The review-state token for a stored state.
+pub fn review_token(state: &str) -> String {
+    let name = match state {
+        "open" => "reviewOpen",
+        "escalated" => "reviewEscalated",
+        "closed" => "reviewClosed",
+        _ => "reviewNone",
+    };
+    format!("{DEFS}#{name}")
+}
+
+/// The stored state for a review-state token.
+pub fn review_state_of(token: &str) -> Option<&'static str> {
+    match token.strip_prefix(DEFS)?.strip_prefix('#')? {
+        "reviewOpen" => Some("open"),
+        "reviewEscalated" => Some("escalated"),
+        "reviewClosed" => Some("closed"),
+        "reviewNone" => Some("none"),
+        _ => None,
+    }
+}
+
+/// A status row with the subject's stored handle.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct StatusRow {
+    /// The row id.
+    pub id: i64,
+    /// The subject DID.
+    pub did: String,
+    /// `''` or `collection/rkey`.
+    pub record_path: String,
+    /// The first event's CID.
+    pub record_cid: Option<String>,
+    /// The subject's blob CIDs.
+    pub blob_cids: Vec<String>,
+    /// `none`, `open`, `escalated` or `closed`.
+    pub review_state: String,
+    /// The sticky comment.
+    pub comment: Option<String>,
+    /// The mute's end.
+    pub mute_until: Option<DateTime<Utc>>,
+    /// The suspension's end.
+    pub suspend_until: Option<DateTime<Utc>>,
+    /// The last reviewer.
+    pub last_reviewed_by: Option<String>,
+    /// The last review.
+    pub last_reviewed_at: Option<DateTime<Utc>>,
+    /// The last report.
+    pub last_reported_at: Option<DateTime<Utc>>,
+    /// The last appeal.
+    pub last_appealed_at: Option<DateTime<Utc>>,
+    /// Taken down.
+    pub takendown: bool,
+    /// Null never, true pending, false answered.
+    pub appealed: Option<bool>,
+    /// Tags.
+    pub tags: Vec<String>,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// Updated.
+    pub updated_at: DateTime<Utc>,
+    /// The handle kept with the subject's snapshots.
+    pub handle: Option<String>,
+}
+
+/// The [`StatusRow`] columns, over [`STATUS_FROM`].
+pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.blob_cids, \
+     s.review_state, s.comment, s.mute_until, s.suspend_until, s.last_reviewed_by, \
+     s.last_reviewed_at, s.last_reported_at, s.last_appealed_at, s.takendown, s.appealed, \
+     s.tags, s.created_at, s.updated_at, d.handle";
+
+/// The status table with the stored handle.
+pub const STATUS_FROM: &str =
+    "moderation_subject_status s LEFT JOIN stored_did_document d ON d.did = s.did";
+
+/// `subjectStatusView`.
+pub fn status_view(r: &StatusRow) -> Value {
+    let hosting = if r.record_path.is_empty() {
+        json!({"$type": format!("{DEFS}#accountHosting"), "status": "unknown"})
+    } else {
+        json!({"$type": format!("{DEFS}#recordHosting"), "status": "unknown"})
+    };
+    let mut v = json!({
+        "id": r.id,
+        "subject": subject_ref(&r.did, &r.record_path, r.record_cid.as_deref()),
+        "hosting": hosting,
+        "subjectBlobCids": r.blob_cids,
+        "subjectRepoHandle": r.handle.as_deref().unwrap_or(INVALID_HANDLE),
+        "createdAt": time(r.created_at),
+        "updatedAt": time(r.updated_at),
+        "reviewState": review_token(&r.review_state),
+        "takendown": r.takendown,
+        "tags": r.tags,
+    });
+    let mut opt = |k: &str, val: Option<Value>| {
+        if let Some(val) = val {
+            v[k] = val;
+        }
+    };
+    opt("comment", r.comment.clone().map(Value::String));
+    opt("muteUntil", r.mute_until.map(|t| time(t).into()));
+    opt("suspendUntil", r.suspend_until.map(|t| time(t).into()));
+    opt(
+        "lastReviewedBy",
+        r.last_reviewed_by.clone().map(Value::String),
+    );
+    opt("lastReviewedAt", r.last_reviewed_at.map(|t| time(t).into()));
+    opt("lastReportedAt", r.last_reported_at.map(|t| time(t).into()));
+    opt("lastAppealedAt", r.last_appealed_at.map(|t| time(t).into()));
+    opt("appealed", r.appealed.map(Value::Bool));
+    v
+}
+
+/// The status row of `(did, record_path)`, if any.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn status_row(
+    pool: &PgPool,
+    did: &str,
+    record_path: &str,
+) -> Result<Option<StatusRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.did = $1 AND s.record_path = $2"
+    ))
+    .bind(did)
+    .bind(record_path)
+    .fetch_optional(pool)
+    .await
+}
+
+fn moderation(status: Option<&StatusRow>) -> Value {
+    match status {
+        Some(s) => json!({"subjectStatus": status_view(s)}),
+        None => json!({}),
+    }
+}
+
+/// The identity cairn keeps for `did`: its stored handle and when it was
+/// resolved. `None` when cairn keeps no DID document for it.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn stored_identity(
+    pool: &PgPool,
+    did: &str,
+) -> Result<Option<(Option<String>, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as("SELECT handle, resolved_at FROM stored_did_document WHERE did = $1")
+        .bind(did)
+        .fetch_optional(pool)
+        .await
+}
+
+/// `repoView` for `did` with `handle` and `indexed_at`, from stored rows.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn repo_view(
+    pool: &PgPool,
+    did: &str,
+    handle: Option<&str>,
+    indexed_at: DateTime<Utc>,
+) -> Result<Value, sqlx::Error> {
+    let status = status_row(pool, did, "").await?;
+    Ok(json!({
+        "did": did,
+        "handle": handle.unwrap_or(INVALID_HANDLE),
+        "relatedRecords": [],
+        "indexedAt": time(indexed_at),
+        "moderation": moderation(status.as_ref()),
+    }))
+}
+
+/// The stored version of `uri` a read answers with: `cid` if given (and
+/// held), else the URI's current version.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn stored_version(
+    pool: &PgPool,
+    uri: &str,
+    cid: Option<&str>,
+) -> Result<Option<StoredVersion>, sqlx::Error> {
+    match cid {
+        Some(cid) => {
+            type Row = (String, String, String, bool, DateTime<Utc>, Vec<u8>);
+            let row: Option<Row> = sqlx::query_as(
+                "SELECT cid, source, provenance, e5_fallback, observed_at, value_cbor
+                 FROM subject_snapshot WHERE uri = $1 AND cid = $2",
+            )
+            .bind(uri)
+            .bind(cid)
+            .fetch_optional(pool)
+            .await?;
+            Ok(row.map(|r| StoredVersion {
+                cid: r.0,
+                source: r.1,
+                provenance: r.2,
+                e5_fallback: r.3,
+                observed_at: r.4,
+                value_cbor: r.5,
+            }))
+        }
+        None => {
+            let mut conn = pool.acquire().await?;
+            current_version(&mut conn, uri).await
+        }
+    }
+}
+
+/// Whether a record view is the detail form (`recordViewDetail`, with
+/// `blobs`) or the plain one (`recordView`, with `blobCids`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordForm {
+    /// `recordViewDetail`.
+    Detail,
+    /// `recordView`.
+    Plain,
+}
+
+/// The record view of `uri` (at `cid`, else its current version) from
+/// stored rows, value redacted. `None` when no such version is stored.
+///
+/// # Errors
+///
+/// A database error; a stored block that no longer decodes is an error too.
+pub async fn record_view(
+    pool: &PgPool,
+    uri: &str,
+    cid: Option<&str>,
+    form: RecordForm,
+) -> Result<Option<Value>, crate::error::Error> {
+    let Some((did, collection, rkey)) = split_uri(uri) else {
+        return Ok(None);
+    };
+    let Some(version) = stored_version(pool, uri, cid).await? else {
+        return Ok(None);
+    };
+    let value = decode_block(&version.value_cbor)
+        .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))?;
+    let value = compat_value(collection, value_to_json(&value));
+    let status = status_row(pool, did, &format!("{collection}/{rkey}")).await?;
+    let identity = stored_identity(pool, did).await?;
+    let repo = repo_view(
+        pool,
+        did,
+        identity.as_ref().and_then(|i| i.0.as_deref()),
+        identity.as_ref().map_or(version.observed_at, |i| i.1),
+    )
+    .await?;
+    let mut v = json!({
+        "uri": uri,
+        "cid": version.cid,
+        "value": value,
+        "indexedAt": time(version.observed_at),
+        "moderation": moderation(status.as_ref()),
+        "repo": repo,
+    });
+    match form {
+        RecordForm::Detail => v["blobs"] = json!([]),
+        RecordForm::Plain => v["blobCids"] = json!([]),
+    }
+    Ok(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_value_loses_every_gated_field_and_gets_the_marker() {
+        let v = json!({
+            "$type": "tools.kryphocron.feed.postPrivate",
+            "text": "secret words",
+            "facets": [{"x": 1}],
+            "embed": {"$type": "app.bsky.embed.images"},
+            "encodedContent": {"$bytes": "c2VjcmV0"},
+            "encodedContentCodec": "laquna/0.2",
+            "embedBlobs": ["bafkreia"],
+            "createdAt": "2026-01-01T00:00:00Z"
+        });
+        let out = compat_value("tools.kryphocron.feed.postPrivate", v);
+        for f in GATED_FIELDS {
+            assert!(out.get(f).is_none(), "{f} kept");
+        }
+        assert_eq!(out[REDACTED_KEY]["$type"], REDACTED_TYPE);
+        assert_eq!(
+            out[REDACTED_KEY]["fields"],
+            json!(["text", "facets", "embed", "encodedContent"])
+        );
+        assert_eq!(out["embedBlobs"], json!(["bafkreia"]), "clear fields stay");
+        assert_eq!(out["encodedContentCodec"], "laquna/0.2");
+        assert_eq!(out["createdAt"], "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_text_form_private_value_names_only_what_it_carried() {
+        let out = compat_value(
+            "tools.kryphocron.feed.postPrivate",
+            json!({"text": "plain but private", "createdAt": "x"}),
+        );
+        assert!(out.get("text").is_none());
+        assert_eq!(out[REDACTED_KEY]["fields"], json!(["text"]));
+    }
+
+    #[test]
+    fn a_public_value_is_untouched_unless_it_carries_encoded_content() {
+        let post = json!({"text": "hello", "embed": {"a": 1}});
+        assert_eq!(compat_value("app.bsky.feed.post", post.clone()), post);
+        let odd = compat_value(
+            "app.bsky.feed.post",
+            json!({"text": "t", "encodedContent": {"$bytes": "AA"}}),
+        );
+        assert!(odd.get("text").is_none() && odd.get(ENCODED_CONTENT).is_none());
+        assert!(is_private_collection("tools.kryphocron.feed.postPrivate"));
+        assert!(!is_private_collection("app.bsky.feed.post"));
+        assert!(!is_private_collection("not an nsid"));
+    }
+
+    #[test]
+    fn uris_and_review_tokens() {
+        assert_eq!(
+            split_uri("at://did:plc:a/app.bsky.feed.post/3k"),
+            Some(("did:plc:a", "app.bsky.feed.post", "3k"))
+        );
+        for bad in [
+            "at://alice.example/app.bsky.feed.post/3k",
+            "at://did:plc:a/app.bsky.feed.post",
+            "at://did:plc:a/app.bsky.feed.post/3k/x",
+            "https://did:plc:a/c/r",
+        ] {
+            assert_eq!(split_uri(bad), None, "{bad}");
+        }
+        for s in ["none", "open", "escalated", "closed"] {
+            assert_eq!(review_state_of(&review_token(s)), Some(s));
+        }
+        assert_eq!(review_state_of("reviewOpen"), None);
+    }
+}

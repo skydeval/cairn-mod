@@ -1,0 +1,910 @@
+//! The compat reads and the author inbox: redaction on every
+//! endpoint, read endpoints admit nothing,, the filters, and the
+//! one-clock rule on a skewed host.
+
+use base64::Engine;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::tests::{Env, env};
+use super::*;
+use crate::auth::service::tests::Issuer;
+use crate::model::cid::RecordCid;
+use crate::model::record::{encode_block, value_from_json};
+use crate::testing::skew;
+use crate::testing::{EventFixture, Reply, TestSubject, VersionFixture};
+
+const AUTHOR: &str = "did:plc:author";
+const PLAINTEXT: &str = "PLAINTEXT-MARKER-7f3a";
+const PAYLOAD: &[u8] = b"\x01ENCODED-PAYLOAD-MARKER-91c2 with more bytes";
+const NOTE: &str = "MODERATOR-NOTE-MARKER-55d0";
+
+fn block(json: &Value) -> (Vec<u8>, String) {
+    let b = encode_block(&value_from_json(json).unwrap()).unwrap();
+    let cid = RecordCid::of_block(&b).canonical();
+    (b, cid)
+}
+
+/// Store a version of `s` and return its CID.
+async fn version(pool: &PgPool, s: &TestSubject, value: &Value) -> String {
+    let (b, cid) = block(value);
+    VersionFixture::new(s, &cid)
+        .value(b)
+        .from_pds()
+        .insert(pool)
+        .await;
+    cid
+}
+
+/// A status row for `s`.
+async fn add_status(pool: &PgPool, s: &TestSubject, cid: Option<&str>) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, record_cid, review_state, last_reported_at, created_at, updated_at)
+         VALUES ($1, $2, $3, 'open', clock_timestamp(), clock_timestamp(), clock_timestamp())
+         RETURNING id",
+    )
+    .bind(&s.did)
+    .bind(&s.record_path)
+    .bind(cid)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn set(pool: &PgPool, sql: &str, id: i64) {
+    sqlx::query(sql).bind(id).execute(pool).await.unwrap();
+}
+
+async fn identity(pool: &PgPool, did: &str, handle: &str) {
+    sqlx::query(
+        "INSERT INTO stored_did_document (did, document, handle, resolved_at)
+         VALUES ($1, $2, $3, clock_timestamp())",
+    )
+    .bind(did)
+    .bind(json!({"id": did}))
+    .bind(handle)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn text_post() -> Value {
+    json!({
+        "$type": "tools.kryphocron.feed.postPrivate",
+        "text": PLAINTEXT,
+        "facets": [{"index": {"byteStart": 0, "byteEnd": 4}, "features": []}],
+        "createdAt": "2026-11-01T00:00:00.000Z"
+    })
+}
+
+fn encoded_post() -> Value {
+    let b64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(PAYLOAD);
+    json!({
+        "$type": "tools.kryphocron.feed.postPrivate",
+        "encodedContent": {"$bytes": b64},
+        "encodedContentCodec": "laquna/0.2",
+        "createdAt": "2026-11-01T00:00:00.000Z"
+    })
+}
+
+/// Every form the secret bytes could take in a JSON answer.
+fn needles() -> Vec<String> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let mut n = vec![PLAINTEXT.to_owned(), "ENCODED-PAYLOAD-MARKER".to_owned()];
+    for bytes in [PAYLOAD, PLAINTEXT.as_bytes()] {
+        for e in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+            n.push(e.encode(bytes));
+        }
+    }
+    n
+}
+
+async fn raw(e: &Env, nsid: &str, query: &str, who: &Issuer) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .get(e.url(&format!("/xrpc/{nsid}?{query}")))
+        .bearer_auth(who.token(|_, c| c.lxm = nsid.into()))
+        .send()
+        .await
+        .unwrap();
+    (resp.status().as_u16(), resp.text().await.unwrap())
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// A fingerprint of every table's content: equal before and after means
+/// nothing was written.
+async fn fingerprint(pool: &PgPool) -> Vec<(String, Option<String>)> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    for t in tables {
+        let h: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT md5(string_agg(x::text, ',' ORDER BY x::text)) FROM \"{t}\" x"
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        out.push((t, h));
+    }
+    out
+}
+
+struct Seeded {
+    text: TestSubject,
+    encoded: TestSubject,
+    public: TestSubject,
+    events: Vec<i64>,
+}
+
+/// Two private posts (text form and encoded) and a public one, each
+/// reported; the encoded one taken down with a moderator note.
+async fn seed(pool: &PgPool) -> Seeded {
+    identity(pool, AUTHOR, "author.example").await;
+    let text = TestSubject::private_post(AUTHOR, "t1");
+    let encoded = TestSubject::private_post(AUTHOR, "e1");
+    let public = TestSubject::public_post(AUTHOR, "p1");
+    let mut events = Vec::new();
+    for (s, v) in [
+        (&text, text_post()),
+        (&encoded, encoded_post()),
+        (
+            &public,
+            json!({"$type": "app.bsky.feed.post", "text": "PUBLIC-TEXT-OK", "createdAt": "2026-11-01T00:00:00.000Z"}),
+        ),
+    ] {
+        let cid = version(pool, s, &v).await;
+        add_status(pool, s, Some(&cid)).await;
+        events.push(
+            EventFixture::new("modEventReport", s)
+                .cid(&cid)
+                .by("did:plc:reporter")
+                .report_type("com.atproto.moderation.defs#reasonSpam")
+                .insert(pool)
+                .await,
+        );
+    }
+    let cid: String = sqlx::query_scalar("SELECT cid FROM subject_snapshot WHERE uri = $1")
+        .bind(encoded.uri())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    events.push(
+        EventFixture::new("modEventTakedown", &encoded)
+            .cid(&cid)
+            .comment(NOTE)
+            .insert(pool)
+            .await,
+    );
+    sqlx::query("UPDATE moderation_subject_status SET takendown = true WHERE record_path = $1")
+        .bind(&encoded.record_path)
+        .execute(pool)
+        .await
+        .unwrap();
+    Seeded {
+        text,
+        encoded,
+        public,
+        events,
+    }
+}
+
+#[sqlx::test]
+async fn no_compat_answer_carries_private_content(pool: PgPool) {
+    let e = env(&pool).await;
+    let s = seed(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let author = e.issuer(AUTHOR);
+    let private_uris = [s.text.uri().unwrap(), s.encoded.uri().unwrap()];
+    let mut calls: Vec<(&str, String)> = Vec::new();
+    for uri in &private_uris {
+        calls.push((moderation::GET_RECORD, format!("uri={}", enc(uri))));
+        calls.push((moderation::QUERY_STATUSES, format!("subject={}", enc(uri))));
+        calls.push((moderation::QUERY_EVENTS, format!("subject={}", enc(uri))));
+    }
+    calls.push((
+        moderation::GET_RECORDS,
+        private_uris
+            .iter()
+            .map(|u| format!("uris={}", enc(u)))
+            .collect::<Vec<_>>()
+            .join("&"),
+    ));
+    calls.push((moderation::QUERY_STATUSES, "includeMuted=true".into()));
+    calls.push((moderation::QUERY_EVENTS, String::new()));
+    for id in &s.events {
+        calls.push((moderation::GET_EVENT, format!("id={id}")));
+    }
+    let needles = needles();
+    for (nsid, q) in &calls {
+        let (status, body) = raw(&e, nsid, q, &t).await;
+        assert_eq!(status, 200, "{nsid}?{q}: {body}");
+        for n in &needles {
+            assert!(!body.contains(n.as_str()), "{nsid}?{q} carries {n}: {body}");
+        }
+    }
+    // The author's inbox carries neither the content nor the moderator's note.
+    for (nsid, q) in [
+        (inbox::LIST_ACTIONED_SUBJECTS, String::new()),
+        (
+            inbox::GET_ACTIONED_SUBJECT,
+            format!("subject={}", enc(&private_uris[1])),
+        ),
+    ] {
+        let (status, body) = raw(&e, nsid, &q, &author).await;
+        assert_eq!(status, 200, "{nsid}: {body}");
+        for n in needles.iter().map(String::as_str).chain([NOTE]) {
+            assert!(!body.contains(n), "{nsid} carries {n}: {body}");
+        }
+        assert!(!body.contains("\"record\""), "no record field: {body}");
+    }
+    // The redaction marker stands in; clear fields stay.
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={}", enc(&private_uris[1])),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(
+        v["value"]["cairnRedacted"],
+        json!({"$type": "tools.cairn.moderation.defs#redacted", "fields": ["encodedContent"]})
+    );
+    assert_eq!(v["value"]["encodedContentCodec"], "laquna/0.2");
+    assert_eq!(v["blobs"], json!([]));
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={}", enc(&private_uris[0])),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(
+        v["value"]["cairnRedacted"]["fields"],
+        json!(["text", "facets"])
+    );
+    // Positive control: the grep sees a public post's text.
+    let (_, body) = raw(
+        &e,
+        moderation::GET_RECORD,
+        &format!("uri={}", enc(&s.public.uri().unwrap())),
+        &t,
+    )
+    .await;
+    assert!(body.contains("PUBLIC-TEXT-OK"), "{body}");
+    // The moderator sees the note on the moderator endpoint.
+    let (_, body) = raw(
+        &e,
+        moderation::GET_EVENT,
+        &format!("id={}", s.events[3]),
+        &t,
+    )
+    .await;
+    assert!(body.contains(NOTE));
+}
+
+#[sqlx::test]
+async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
+    let e = env(&pool).await;
+    let s = seed(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let author = e.issuer(AUTHOR);
+    let before = fingerprint(&pool).await;
+    let never = "at://did:plc:author/app.bsky.feed.post/never";
+    for (nsid, q) in [
+        (moderation::GET_RECORD, format!("uri={}", enc(never))),
+        (moderation::GET_RECORDS, format!("uris={}", enc(never))),
+        (
+            moderation::GET_RECORD,
+            format!("uri={}", enc(&s.text.uri().unwrap())),
+        ),
+        (moderation::GET_REPO, format!("did={AUTHOR}")),
+        (moderation::GET_REPOS, format!("dids={AUTHOR}")),
+        (moderation::QUERY_STATUSES, String::new()),
+        (moderation::QUERY_EVENTS, String::new()),
+        (moderation::GET_EVENT, format!("id={}", s.events[0])),
+        (moderation::GET_PROFILE, format!("actor={AUTHOR}")),
+    ] {
+        let (status, _) = raw(&e, nsid, &q, &t).await;
+        assert!(status == 200 || status == 400, "{nsid}: {status}");
+    }
+    for nsid in [inbox::LIST_ACTIONED_SUBJECTS, inbox::GET_UNREAD_COUNT] {
+        assert_eq!(raw(&e, nsid, "", &author).await.0, 200);
+    }
+    assert_eq!(
+        fingerprint(&pool).await,
+        before,
+        "no row written or changed"
+    );
+    // A known DID is answered from its stored identity: no resolution.
+    assert!(
+        e.plc.requests_to(&format!("/{AUTHOR}")).len() <= 1,
+        "only the issuer doc"
+    );
+    let (status, body) = raw(
+        &e,
+        moderation::GET_RECORD,
+        &format!("uri={}", enc(never)),
+        &t,
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(body.contains("RecordNotFound"), "{body}");
+}
+
+#[sqlx::test]
+async fn which_version_and_batch_shapes(pool: PgPool) {
+    let e = env(&pool).await;
+    identity(&pool, AUTHOR, "author.example").await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let p = TestSubject::public_post(AUTHOR, "v");
+    let old = version(&pool, &p, &json!({"text": "old", "createdAt": "x"})).await;
+    let new = version(&pool, &p, &json!({"text": "new", "createdAt": "y"})).await;
+    sqlx::query("INSERT INTO subject_record_state (uri, did, current_cid) VALUES ($1, $2, $3)")
+        .bind(p.uri())
+        .bind(AUTHOR)
+        .bind(&new)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let uri = enc(&p.uri().unwrap());
+    let (_, v) = e
+        .get(moderation::GET_RECORD, &format!("uri={uri}"), Some(&t))
+        .await;
+    assert_eq!(
+        (v["cid"].clone(), v["value"]["text"].clone()),
+        (json!(new), json!("new"))
+    );
+    assert_eq!(v["repo"]["handle"], "author.example");
+    assert_eq!(v["repo"]["relatedRecords"], json!([]));
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={uri}&cid={old}"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(v["value"]["text"], "old");
+    let (status, v) = e
+        .get(
+            moderation::GET_RECORD,
+            &format!("uri={uri}&cid=bafyreinotheld"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!((status, v["error"].clone()), (400, json!("RecordNotFound")));
+    let missing = enc("at://did:plc:author/app.bsky.feed.post/none");
+    let (_, v) = e
+        .get(
+            moderation::GET_RECORDS,
+            &format!("uris={missing}&uris={uri}"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(
+        v["records"][0]["$type"],
+        "tools.ozone.moderation.defs#recordViewNotFound"
+    );
+    assert_eq!(
+        v["records"][1]["$type"],
+        "tools.ozone.moderation.defs#recordViewDetail"
+    );
+    assert_eq!(v["records"][1]["cid"], json!(new));
+}
+
+#[sqlx::test]
+async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
+    let e = env(&pool).await;
+    identity(&pool, AUTHOR, "author.example").await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let stranger = "did:plc:stranger";
+    e.plc.script(
+        "GET",
+        &format!("/{stranger}"),
+        [Reply::json(
+            200,
+            &json!({"id": stranger, "alsoKnownAs": ["at://stranger.example"]}),
+        )],
+    );
+    let (_, v) = e
+        .get(moderation::GET_REPO, &format!("did={AUTHOR}"), Some(&t))
+        .await;
+    assert_eq!(v["handle"], "author.example");
+    assert_eq!(v["moderation"], json!({}));
+    let before = fingerprint(&pool).await;
+    let (_, v) = e
+        .get(moderation::GET_REPO, &format!("did={stranger}"), Some(&t))
+        .await;
+    assert_eq!(v["handle"], "stranger.example");
+    assert_eq!(
+        fingerprint(&pool).await,
+        before,
+        "identity only, nothing stored"
+    );
+    let (status, v) = e
+        .get(moderation::GET_REPO, "did=did:plc:nobodyatall", Some(&t))
+        .await;
+    assert_eq!((status, v["error"].clone()), (400, json!("RepoNotFound")));
+    let (_, v) = e
+        .get(
+            moderation::GET_REPOS,
+            &format!("dids={AUTHOR}&dids=did:plc:nobodyatall"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(
+        v["repos"][0]["$type"],
+        "tools.ozone.moderation.defs#repoViewDetail"
+    );
+    assert_eq!(
+        v["repos"][1]["$type"],
+        "tools.ozone.moderation.defs#repoViewNotFound"
+    );
+    // getProfile: by DID or handle; never AccountTakedown.
+    let acct = TestSubject::account(AUTHOR);
+    let id = add_status(&pool, &acct, None).await;
+    set(
+        &pool,
+        "UPDATE moderation_subject_status SET takendown = true WHERE id = $1",
+        id,
+    )
+    .await;
+    for actor in [AUTHOR, "Author.Example"] {
+        let (status, v) = e
+            .get(moderation::GET_PROFILE, &format!("actor={actor}"), Some(&t))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(v, json!({"did": AUTHOR, "handle": "author.example"}));
+    }
+    let (status, v) = e
+        .get(
+            moderation::GET_PROFILE,
+            "actor=did:plc:nobodyatall",
+            Some(&t),
+        )
+        .await;
+    assert_eq!((status, v["error"].clone()), (400, json!("InvalidRequest")));
+}
+
+#[sqlx::test]
+async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let a = TestSubject::account("did:plc:a");
+    let r1 = TestSubject::public_post("did:plc:a", "1");
+    let r2 = TestSubject::public_post("did:plc:a", "2");
+    let r3 = TestSubject::public_post("did:plc:b", "3");
+    let ids = [
+        add_status(&pool, &a, None).await,
+        add_status(&pool, &r1, Some("bafyr1")).await,
+        add_status(&pool, &r2, Some("bafyr2")).await,
+        add_status(&pool, &r3, Some("bafyr3")).await,
+    ];
+    set(
+        &pool,
+        "UPDATE moderation_subject_status SET appealed = true, tags = '{lang:en,x}' WHERE id = $1",
+        ids[1],
+    )
+    .await;
+    set(&pool, "UPDATE moderation_subject_status SET appealed = false, review_state = 'escalated' WHERE id = $1", ids[2]).await;
+    set(&pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '1 hour' WHERE id = $1", ids[3]).await;
+    let q = |query: &'static str| {
+        let e = &e;
+        let t = &t;
+        async move {
+            let (status, v) = e.get(moderation::QUERY_STATUSES, query, Some(t)).await;
+            assert_eq!(status, 200, "{query}: {v}");
+            v["subjectStatuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let mut all = q("").await;
+    all.sort();
+    assert_eq!(all, [ids[0], ids[1], ids[2]], "the muted subject is hidden");
+    assert_eq!(q("appealed=true").await, [ids[1]]);
+    let mut never = q("appealed=false").await;
+    never.sort();
+    assert_eq!(never, [ids[0]], "false matches never appealed only");
+    assert_eq!(q("onlyMuted=true&includeMuted=true").await, [ids[3]]);
+    assert_eq!(q("includeMuted=true").await.len(), 4);
+    assert_eq!(
+        q("reviewState=tools.ozone.moderation.defs%23reviewEscalated").await,
+        [ids[2]]
+    );
+    assert_eq!(q("subject=did:plc:a").await, [ids[0]]);
+    let mut user = q("subject=did:plc:a&includeAllUserRecords=true").await;
+    user.sort();
+    assert_eq!(user, [ids[0], ids[1], ids[2]]);
+    assert_eq!(q("tags=lang:en%26%26x").await, [ids[1]]);
+    assert!(q("tags=lang:en%26%26y").await.is_empty());
+    assert_eq!(q("subjectType=account").await, [ids[0]]);
+    // Paging: one at a time, every row once.
+    let mut seen = Vec::new();
+    let mut cur: Option<String> = None;
+    for _ in 0..5 {
+        let query = match &cur {
+            Some(c) => format!("limit=1&cursor={}", enc(c)),
+            None => "limit=1".into(),
+        };
+        let (_, v) = e.get(moderation::QUERY_STATUSES, &query, Some(&t)).await;
+        seen.extend(
+            v["subjectStatuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_i64().unwrap()),
+        );
+        cur = v["cursor"].as_str().map(str::to_owned);
+        if cur.is_none() {
+            break;
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, [ids[0], ids[1], ids[2]]);
+    // Shape and refusals.
+    let (_, v) = e
+        .get(
+            moderation::QUERY_STATUSES,
+            "subject=at://did:plc:a/app.bsky.feed.post/1",
+            Some(&t),
+        )
+        .await;
+    let s = &v["subjectStatuses"][0];
+    assert_eq!(
+        s["subject"],
+        json!({"$type": "com.atproto.repo.strongRef", "uri": "at://did:plc:a/app.bsky.feed.post/1", "cid": "bafyr1"})
+    );
+    assert_eq!(s["reviewState"], "tools.ozone.moderation.defs#reviewOpen");
+    assert_eq!(s["appealed"], true);
+    assert_eq!(
+        e.get(moderation::QUERY_STATUSES, "reviewState=open", Some(&t))
+            .await
+            .0,
+        400
+    );
+    let outsider = e.issuer("did:plc:outsider");
+    assert_eq!(
+        e.get(moderation::QUERY_STATUSES, "", Some(&outsider))
+            .await
+            .0,
+        401
+    );
+}
+
+#[sqlx::test]
+async fn query_events_filters_shape_and_paging(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let a = TestSubject::account("did:plc:a");
+    let r = TestSubject::public_post("did:plc:a", "1");
+    let report = EventFixture::new("modEventReport", &r)
+        .cid("bafyr")
+        .report_type("com.atproto.moderation.defs#reasonSpam")
+        .comment("looks like spam")
+        .insert(&pool)
+        .await;
+    let label = EventFixture::new("modEventLabel", &a).insert(&pool).await;
+    set(
+        &pool,
+        "UPDATE moderation_event SET create_label_vals = '{spam}' WHERE id = $1",
+        label,
+    )
+    .await;
+    let mute = EventFixture::new("modEventMute", &a).insert(&pool).await;
+    set(
+        &pool,
+        "UPDATE moderation_event SET duration_in_hours = 24 WHERE id = $1",
+        mute,
+    )
+    .await;
+    let ids = |v: &Value| {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (_, v) = e.get(moderation::QUERY_EVENTS, "", Some(&t)).await;
+    assert_eq!(ids(&v), [mute, label, report], "newest first");
+    let (_, v) = e
+        .get(moderation::QUERY_EVENTS, "sortDirection=asc", Some(&t))
+        .await;
+    assert_eq!(ids(&v), [report, label, mute]);
+    let (_, v) = e
+        .get(
+            moderation::QUERY_EVENTS,
+            "types=tools.ozone.moderation.defs%23modEventLabel",
+            Some(&t),
+        )
+        .await;
+    assert_eq!(ids(&v), [label]);
+    assert_eq!(v["events"][0]["event"]["createLabelVals"], json!(["spam"]));
+    assert_eq!(
+        v["events"][0]["subject"]["$type"],
+        "com.atproto.admin.defs#repoRef"
+    );
+    let (_, v) = e
+        .get(moderation::QUERY_EVENTS, "subject=did:plc:a", Some(&t))
+        .await;
+    assert_eq!(ids(&v), [mute, label]);
+    let (_, v) = e
+        .get(
+            moderation::QUERY_EVENTS,
+            "subject=did:plc:a&includeAllUserRecords=true",
+            Some(&t),
+        )
+        .await;
+    assert_eq!(ids(&v).len(), 3);
+    let (_, v) = e
+        .get(
+            moderation::QUERY_EVENTS,
+            "hasComment=true&comment=nothing||SPAM",
+            Some(&t),
+        )
+        .await;
+    assert_eq!(ids(&v), [report]);
+    let ev = &v["events"][0];
+    assert_eq!(
+        ev["event"]["$type"],
+        "tools.ozone.moderation.defs#modEventReport"
+    );
+    assert_eq!(
+        ev["event"]["reportType"],
+        "com.atproto.moderation.defs#reasonSpam"
+    );
+    assert_eq!(ev["subject"]["cid"], "bafyr");
+    assert_eq!(ev["subjectBlobCids"], json!([]));
+    let (_, v) = e
+        .get(moderation::QUERY_EVENTS, "addedLabels=spam", Some(&t))
+        .await;
+    assert_eq!(ids(&v), [label]);
+    let (_, v) = e
+        .get(moderation::QUERY_EVENTS, "withStrike=true", Some(&t))
+        .await;
+    assert!(ids(&v).is_empty());
+    // Paging.
+    let (_, v) = e.get(moderation::QUERY_EVENTS, "limit=2", Some(&t)).await;
+    assert_eq!(ids(&v), [mute, label]);
+    let c = enc(v["cursor"].as_str().unwrap());
+    let (_, v) = e
+        .get(
+            moderation::QUERY_EVENTS,
+            &format!("limit=2&cursor={c}"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(ids(&v), [report]);
+    assert!(v.get("cursor").is_none());
+    assert_eq!(
+        e.get(moderation::QUERY_EVENTS, "types=modEventEmail", Some(&t))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        e.get(moderation::QUERY_EVENTS, "cursor=junk", Some(&t))
+            .await
+            .0,
+        400
+    );
+    // getEvent: a $type'd subject and no blobs.
+    let (_, v) = e
+        .get(moderation::GET_EVENT, &format!("id={report}"), Some(&t))
+        .await;
+    assert_eq!(
+        v["subject"]["$type"],
+        "tools.ozone.moderation.defs#recordViewNotFound"
+    );
+    assert_eq!(v["subjectBlobs"], json!([]));
+    let (_, v) = e
+        .get(moderation::GET_EVENT, &format!("id={mute}"), Some(&t))
+        .await;
+    assert_eq!(
+        v["subject"]["$type"],
+        "tools.ozone.moderation.defs#repoViewNotFound"
+    );
+    assert_eq!(v["event"]["durationInHours"], 24);
+}
+
+#[sqlx::test]
+async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool) {
+    let e = env(&pool).await;
+    let s = seed(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let other = e.issuer("did:plc:other");
+    let (_, v) = e
+        .get(inbox::LIST_ACTIONED_SUBJECTS, "", Some(&author))
+        .await;
+    let subjects = v["subjects"].as_array().unwrap();
+    assert_eq!(
+        subjects.len(),
+        1,
+        "only reported subjects are not listed: {v}"
+    );
+    let sv = &subjects[0];
+    assert_eq!(sv["subject"]["uri"], json!(s.encoded.uri()));
+    assert_eq!(sv["src"], "did:web:mod.example");
+    assert_eq!(
+        sv["enforcement"],
+        json!({"state": "removed", "scope": "app"})
+    );
+    assert_eq!(sv["latestAction"]["type"], "contentRemoved");
+    assert_eq!(sv["latestAction"]["scope"], "app");
+    assert_eq!(sv["actionCount"], 1);
+    assert_eq!(sv["isRead"], false);
+    let (_, v) = e.get(inbox::LIST_ACTIONED_SUBJECTS, "", Some(&other)).await;
+    assert_eq!(v["subjects"], json!([]));
+    for filter in ["pending", "resolved"] {
+        let (_, v) = e
+            .get(
+                inbox::LIST_ACTIONED_SUBJECTS,
+                &format!("filter={filter}"),
+                Some(&author),
+            )
+            .await;
+        assert_eq!(v["subjects"], json!([]), "{filter}");
+    }
+    let (status, _) = e
+        .get(
+            inbox::LIST_ACTIONED_SUBJECTS,
+            "did=did:plc:other",
+            Some(&author),
+        )
+        .await;
+    assert_eq!(status, 403);
+    // Detail: the owner only, actioned subjects only.
+    let q = format!("subject={}", enc(&s.encoded.uri().unwrap()));
+    let (status, v) = e.get(inbox::GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+    assert_eq!(status, 200);
+    assert_eq!(v["actions"][0]["type"], "contentRemoved");
+    assert_eq!(v["actions"][0]["id"], s.events[3]);
+    assert!(v.get("record").is_none());
+    let (status, v) = e.get(inbox::GET_ACTIONED_SUBJECT, &q, Some(&other)).await;
+    assert_eq!((status, v["error"].clone()), (400, json!("NotFound")));
+    let reported_only = format!("subject={}", enc(&s.text.uri().unwrap()));
+    let (status, _) = e
+        .get(inbox::GET_ACTIONED_SUBJECT, &reported_only, Some(&author))
+        .await;
+    assert_eq!(status, 400);
+    // A PDS push was written: the takedown's scope is network.
+    sqlx::query(
+        "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied,
+             created_at, updated_at)
+         VALUES ('record', 'did:web:pds.example', 'https://pds.example', $1, $2, 'r', true,
+             clock_timestamp(), clock_timestamp())",
+    )
+    .bind(AUTHOR)
+    .bind(s.encoded.uri())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, v) = e.get(inbox::GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+    assert_eq!(v["actions"][0]["scope"], "network");
+    assert_eq!(v["enforcement"]["scope"], "network");
+    // Unread count: the caller's notification rows.
+    sqlx::query(
+        "INSERT INTO author_notification (author_did, subject_did, subject_uri, event_id, event_type, created_at)
+         VALUES ($1, $1, $2, $3, 'modEventTakedown', clock_timestamp())",
+    )
+    .bind(AUTHOR)
+    .bind(s.encoded.uri())
+    .bind(s.events[3])
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, v) = e.get(inbox::GET_UNREAD_COUNT, "", Some(&author)).await;
+    assert_eq!(v["unreadCounts"]["total"], 1);
+    assert_eq!(v["unreadCounts"]["subjects"], 1);
+    let (_, v) = e.get(inbox::GET_UNREAD_COUNT, "", Some(&other)).await;
+    assert_eq!(v["unreadCounts"]["total"], 0);
+    assert_eq!(
+        e.get(inbox::GET_UNREAD_COUNT, "section=x", Some(&author))
+            .await
+            .0,
+        400
+    );
+    // Non-members may call the inbox but not the moderator reads.
+    assert_eq!(
+        e.get(
+            moderation::GET_RECORD,
+            &q.replace("subject", "uri"),
+            Some(&author)
+        )
+        .await
+        .0,
+        401
+    );
+}
+
+/// Read-time "now" is the database clock: a mute ending 2 minutes from the
+/// database's now hides the subject, one that ended 2 minutes ago does not;
+/// a suspension the same way. On a host skewed 5 minutes either way an
+/// application-clock reading would flip one of them.
+async fn check_read_time_on_db_clock(e: &Env, pool: &PgPool) {
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let running = TestSubject::account("did:plc:running");
+    let ended = TestSubject::account("did:plc:ended");
+    let ids = [
+        add_status(pool, &running, None).await,
+        add_status(pool, &ended, None).await,
+    ];
+    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes', suspend_until = clock_timestamp() + interval '2 minutes', takendown = true WHERE id = $1", ids[0]).await;
+    set(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes', suspend_until = clock_timestamp() - interval '2 minutes', takendown = true WHERE id = $1", ids[1]).await;
+    let (_, v) = e.get(moderation::QUERY_STATUSES, "", Some(&t)).await;
+    let listed: Vec<i64> = v["subjectStatuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        [ids[1]],
+        "the running mute hides; the ended one does not"
+    );
+    for (s, want) in [(&running, "suspended"), (&ended, "takendown")] {
+        EventFixture::new("modEventTakedown", s).insert(pool).await;
+        let who = e.issuer(&s.did);
+        let (_, v) = e.get(inbox::LIST_ACTIONED_SUBJECTS, "", Some(&who)).await;
+        assert_eq!(v["subjects"][0]["enforcement"]["state"], want, "{}", s.did);
+    }
+}
+
+#[sqlx::test]
+async fn read_time_is_the_database_clock(pool: PgPool) {
+    let e = env(&pool).await;
+    check_read_time_on_db_clock(&e, &pool).await;
+}
+
+#[sqlx::test]
+async fn read_time_on_a_skewed_host(pool: PgPool) {
+    let url = crate::testing::db_url(&pool).await;
+    for offset in skew::SKEWS {
+        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, member")
+            .execute(&pool)
+            .await
+            .unwrap();
+        skew::run_skewed("xrpc::compat_tests::skewed_child", offset, &url);
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by read_time_on_a_skewed_host in a child process"]
+async fn skewed_child() {
+    let Some((url, offset)) = skew::child_env() else {
+        return;
+    };
+    let pool = crate::db::connect(&url).await.unwrap();
+    skew::assert_skewed(&pool, offset).await;
+    let e = env(&pool).await;
+    check_read_time_on_db_clock(&e, &pool).await;
+    skew::ok();
+}

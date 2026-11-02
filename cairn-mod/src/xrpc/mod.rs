@@ -11,6 +11,10 @@
 //! - `com.atproto.label.queryLabels` and `subscribeLabels` (public);
 //! - `tools.ozone.server.getConfig`, `tools.ozone.setting.listOptions` and
 //!   `tools.ozone.team.*` ([`server`], [`team`]);
+//! - the compat reads `tools.ozone.moderation.{getRecord, getRecords,
+//!   getRepo, getRepos, queryStatuses, queryEvents, getEvent}` and the
+//!   `app.bsky.actor.getProfile` stub ([`moderation`], redaction in
+//!   [`compat`]), and the author inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! **Auth.** A `tools.ozone.*` call carries a PDS-proxied service JWT
@@ -18,7 +22,10 @@
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
+pub mod compat;
+pub mod inbox;
 pub mod label;
+pub mod moderation;
 pub mod server;
 pub mod team;
 
@@ -179,10 +186,56 @@ pub fn router(state: AppState) -> Router {
             &format!("/xrpc/{}", team::UPDATE_MEMBER),
             post(team::update_member),
         )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_RECORD),
+            get(moderation::get_record),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_RECORDS),
+            get(moderation::get_records),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_REPO),
+            get(moderation::get_repo),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_REPOS),
+            get(moderation::get_repos),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::QUERY_STATUSES),
+            get(moderation::query_statuses),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::QUERY_EVENTS),
+            get(moderation::query_events),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_EVENT),
+            get(moderation::get_event),
+        )
+        .route(
+            &format!("/xrpc/{}", moderation::GET_PROFILE),
+            get(moderation::get_profile),
+        )
+        .route(
+            &format!("/xrpc/{}", inbox::LIST_ACTIONED_SUBJECTS),
+            get(inbox::list_actioned_subjects),
+        )
+        .route(
+            &format!("/xrpc/{}", inbox::GET_ACTIONED_SUBJECT),
+            get(inbox::get_actioned_subject),
+        )
+        .route(
+            &format!("/xrpc/{}", inbox::GET_UNREAD_COUNT),
+            get(inbox::get_unread_count),
+        )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)
         .merge(labels)
 }
 
+#[cfg(test)]
+mod compat_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -1,0 +1,937 @@
+//! The Ozone-compatible moderation reads, all triage+:
+//! `getRecord`, `getRecords`, `getRepo`, `getRepos`, `queryStatuses`,
+//! `queryEvents`, `getEvent`, and the `app.bsky.actor.getProfile` stub.
+//!
+//! **Read endpoints admit nothing.** Every answer comes from stored rows: no
+//! status, snapshot or event row is written, and no record source (E5, PDS,
+//! record cache, appview) is called. A URI cairn has never stored a version
+//! of is `RecordNotFound` (left out of `getRecords`). The one network read
+//! is identity: `getRepo` / `getRepos` on a DID cairn keeps no DID document
+//! for resolve it (the 5-minute cache first), fetching no repo records.
+//!
+//! **Redaction.** Record values pass through [`compat::compat_value`];
+//! `blobs`, `blobCids` and `subjectBlobs` are always `[]`.
+//!
+//! **Filters (gap choice, recorded on ).** `queryStatuses` supports what
+//! the stock UI sends: `subject` (+ `includeAllUserRecords`),
+//! `subjectType`, `collections`, `reviewState`, `takendown` (true only),
+//! `appealed` (true = pending, false = never appealed, Ozone's mapping),
+//! `includeMuted`, `onlyMuted`, `tags` (`&&` = and), `excludeTags`,
+//! `lastReviewedBy`, `reportedAfter`/`Before`, `reviewedAfter`/`Before`,
+//! `comment`, `ignoreSubjects`, `queueCount`/`queueIndex`/`queueSeed`,
+//! `sortField` (`lastReportedAt`, `lastReviewedAt`; the count and priority
+//! sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
+//! `cursor`. The stats minimums, hosting and age-assurance filters are
+//! accepted and ignored ( keeps none of those facts). `queryEvents`
+//! supports `subject` (+ `includeAllUserRecords`), `subjectType`,
+//! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
+//! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
+//! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
+//! `cursor`; `withStrike` matches nothing ( has no strikes);
+//! `policies`, `modTool`, `batchId` and `ageAssuranceState` are ignored.
+//!
+//! **Read-time "now"** (mute hiding) is one read of the database clock per
+//! request ( S13).
+
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::{Postgres, QueryBuilder};
+
+use super::compat::{
+    self, DEFS, INVALID_HANDLE, RecordForm, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time,
+};
+use super::{AppState, caller};
+use crate::auth::roles::{Capability, require};
+use crate::clients::did::Freshness;
+use crate::error::{Error, XrpcError};
+
+/// `tools.ozone.moderation.getRecord`.
+pub const GET_RECORD: &str = "tools.ozone.moderation.getRecord";
+/// `tools.ozone.moderation.getRecords`.
+pub const GET_RECORDS: &str = "tools.ozone.moderation.getRecords";
+/// `tools.ozone.moderation.getRepo`.
+pub const GET_REPO: &str = "tools.ozone.moderation.getRepo";
+/// `tools.ozone.moderation.getRepos`.
+pub const GET_REPOS: &str = "tools.ozone.moderation.getRepos";
+/// `tools.ozone.moderation.queryStatuses`.
+pub const QUERY_STATUSES: &str = "tools.ozone.moderation.queryStatuses";
+/// `tools.ozone.moderation.queryEvents`.
+pub const QUERY_EVENTS: &str = "tools.ozone.moderation.queryEvents";
+/// `tools.ozone.moderation.getEvent`.
+pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
+/// `app.bsky.actor.getProfile` (the stub).
+pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
+
+/// The event types  writes.
+pub const EVENT_TYPES: [&str; 11] = [
+    "modEventReport",
+    "modEventAcknowledge",
+    "modEventEscalate",
+    "modEventTakedown",
+    "modEventReverseTakedown",
+    "modEventResolveAppeal",
+    "modEventMute",
+    "modEventUnmute",
+    "modEventComment",
+    "modEventTag",
+    "modEventLabel",
+];
+
+/// A query string's parameters, repeated keys kept.
+#[derive(Debug, Clone, Default)]
+pub struct Params(Vec<(String, String)>);
+
+impl Params {
+    /// Parse a raw query.
+    pub fn parse(q: Option<&str>) -> Self {
+        Self(
+            url::form_urlencoded::parse(q.unwrap_or("").as_bytes())
+                .into_owned()
+                .collect(),
+        )
+    }
+
+    /// The first value of `k`, if non-empty.
+    pub fn one(&self, k: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(n, v)| n == k && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every non-empty value of `k` (also `k[]`).
+    pub fn all(&self, k: &str) -> Vec<String> {
+        let alt = format!("{k}[]");
+        self.0
+            .iter()
+            .filter(|(n, v)| (n == k || *n == alt) && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    /// A boolean.
+    ///
+    /// # Errors
+    ///
+    /// Not `true` or `false`.
+    pub fn bool(&self, k: &str) -> Result<Option<bool>, XrpcError> {
+        match self.one(k) {
+            None => Ok(None),
+            Some("true") => Ok(Some(true)),
+            Some("false") => Ok(Some(false)),
+            Some(_) => Err(XrpcError::invalid_request(format!("{k} must be a boolean"))),
+        }
+    }
+
+    /// An integer.
+    ///
+    /// # Errors
+    ///
+    /// Not an integer.
+    pub fn int(&self, k: &str) -> Result<Option<i64>, XrpcError> {
+        self.one(k)
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| XrpcError::invalid_request(format!("{k} must be an integer")))
+            })
+            .transpose()
+    }
+
+    /// A datetime.
+    ///
+    /// # Errors
+    ///
+    /// Not an RFC 3339 datetime.
+    pub fn time(&self, k: &str) -> Result<Option<DateTime<Utc>>, XrpcError> {
+        self.one(k)
+            .map(|v| {
+                DateTime::parse_from_rfc3339(v)
+                    .map(|t| t.with_timezone(&Utc))
+                    .map_err(|_| XrpcError::invalid_request(format!("{k} must be a datetime")))
+            })
+            .transpose()
+    }
+
+    /// `limit`, 1..=`max`, default `default`.
+    ///
+    /// # Errors
+    ///
+    /// Out of range.
+    pub fn limit(&self, default: i64, max: i64) -> Result<i64, XrpcError> {
+        match self.int("limit")? {
+            None => Ok(default),
+            Some(n) if (1..=max).contains(&n) => Ok(n),
+            Some(_) => Err(XrpcError::invalid_request(format!(
+                "limit must be 1 to {max}"
+            ))),
+        }
+    }
+}
+
+/// A keyset cursor `<microseconds>::<id>`; an empty first part is a null
+/// sort value.
+///
+/// # Errors
+///
+/// A malformed cursor.
+pub fn parse_cursor(c: &str) -> Result<(Option<DateTime<Utc>>, i64), XrpcError> {
+    let bad = || XrpcError::invalid_request("Malformed cursor");
+    let (t, id) = c.split_once("::").ok_or_else(bad)?;
+    let id: i64 = id.parse().map_err(|_| bad())?;
+    if t.is_empty() {
+        return Ok((None, id));
+    }
+    let micros: i64 = t.parse().map_err(|_| bad())?;
+    Ok((
+        Some(DateTime::from_timestamp_micros(micros).ok_or_else(bad)?),
+        id,
+    ))
+}
+
+/// The cursor for a row whose sort value is `t` and id `id`.
+pub fn cursor(t: Option<DateTime<Utc>>, id: i64) -> String {
+    format!(
+        "{}::{id}",
+        t.map(|t| t.timestamp_micros().to_string())
+            .unwrap_or_default()
+    )
+}
+
+fn internal(e: impl Into<Error>) -> Response {
+    let e: Error = e.into();
+    e.into_response()
+}
+
+async fn viewer(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<(), Response> {
+    let c = caller(st, headers, nsid)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    require(c.role, Capability::View).map_err(IntoResponse::into_response)?;
+    Ok(())
+}
+
+fn record_not_found(uri: &str) -> Response {
+    XrpcError::bad_request("RecordNotFound", format!("Could not locate record: {uri}"))
+        .into_response()
+}
+
+/// `GET /xrpc/tools.ozone.moderation.getRecord`.
+pub async fn get_record(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_RECORD).await {
+        return r;
+    }
+    let p = Params::parse(q.as_deref());
+    let Some(uri) = p.one("uri") else {
+        return XrpcError::invalid_request("uri is required").into_response();
+    };
+    match compat::record_view(&st.pool, uri, p.one("cid"), RecordForm::Detail).await {
+        Ok(Some(v)) => axum::Json(v).into_response(),
+        Ok(None) => record_not_found(uri),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /xrpc/tools.ozone.moderation.getRecords`.
+pub async fn get_records(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_RECORDS).await {
+        return r;
+    }
+    let uris = Params::parse(q.as_deref()).all("uris");
+    if uris.len() > 100 {
+        return XrpcError::invalid_request("at most 100 uris").into_response();
+    }
+    let mut records = Vec::new();
+    for uri in &uris {
+        match compat::record_view(&st.pool, uri, None, RecordForm::Detail).await {
+            Ok(Some(mut v)) => {
+                v["$type"] = format!("{DEFS}#recordViewDetail").into();
+                records.push(v);
+            }
+            Ok(None) => {
+                records.push(json!({"$type": format!("{DEFS}#recordViewNotFound"), "uri": uri}))
+            }
+            Err(e) => return internal(e),
+        }
+    }
+    axum::Json(json!({"records": records})).into_response()
+}
+
+/// `repoViewDetail` for `did`: from the stored identity, else from a DID
+/// resolution (no repo records fetched, no rows written). `None` when
+/// neither knows the DID.
+async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value>, Error> {
+    if !did.starts_with("did:") {
+        return Ok(None);
+    }
+    let (handle, indexed_at) = match compat::stored_identity(&st.pool, did).await? {
+        Some((handle, at)) => (handle, at),
+        None => match st.auth.resolver().resolve(did, Freshness::Cached).await {
+            Ok(doc) => (
+                doc.handle().map(str::to_owned),
+                compat::db_now(&st.pool).await?,
+            ),
+            Err(_) => return Ok(None),
+        },
+    };
+    Ok(Some(
+        compat::repo_view(&st.pool, did, handle.as_deref(), indexed_at).await?,
+    ))
+}
+
+/// `GET /xrpc/tools.ozone.moderation.getRepo`.
+pub async fn get_repo(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_REPO).await {
+        return r;
+    }
+    let p = Params::parse(q.as_deref());
+    let Some(did) = p.one("did") else {
+        return XrpcError::invalid_request("did is required").into_response();
+    };
+    match repo_detail(&st, did).await {
+        Ok(Some(v)) => axum::Json(v).into_response(),
+        Ok(None) => XrpcError::bad_request("RepoNotFound", "Repo not found").into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /xrpc/tools.ozone.moderation.getRepos`.
+pub async fn get_repos(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_REPOS).await {
+        return r;
+    }
+    let dids = Params::parse(q.as_deref()).all("dids");
+    if dids.len() > 100 {
+        return XrpcError::invalid_request("at most 100 dids").into_response();
+    }
+    let mut repos = Vec::new();
+    for did in &dids {
+        match repo_detail(&st, did).await {
+            Ok(Some(mut v)) => {
+                v["$type"] = format!("{DEFS}#repoViewDetail").into();
+                repos.push(v);
+            }
+            Ok(None) => {
+                repos.push(json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}))
+            }
+            Err(e) => return internal(e),
+        }
+    }
+    axum::Json(json!({"repos": repos})).into_response()
+}
+
+/// `GET /xrpc/app.bsky.actor.getProfile`: `{did, handle}` from the identity
+/// kept with the account's snapshots, or `400 InvalidRequest`. Never
+/// `AccountTakedown`.
+pub async fn get_profile(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_PROFILE).await {
+        return r;
+    }
+    let p = Params::parse(q.as_deref());
+    let Some(actor) = p.one("actor") else {
+        return XrpcError::invalid_request("actor is required").into_response();
+    };
+    let row: Result<Option<(String, Option<String>)>, _> = sqlx::query_as(
+        "SELECT did, handle FROM stored_did_document
+         WHERE did = $1 OR lower(handle) = lower($1)
+         ORDER BY (did = $1) DESC LIMIT 1",
+    )
+    .bind(actor)
+    .fetch_optional(&st.pool)
+    .await;
+    match row {
+        Ok(Some((did, handle))) => axum::Json(json!({
+            "did": did,
+            "handle": handle.as_deref().unwrap_or(INVALID_HANDLE),
+        }))
+        .into_response(),
+        Ok(None) => XrpcError::invalid_request("Profile not found").into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// A `subject` parameter: a DID, or an at-URI as `(did, record_path)`.
+enum SubjectParam {
+    Did(String),
+    Record(String, String),
+}
+
+fn subject_param(s: &str) -> Result<SubjectParam, XrpcError> {
+    if s.starts_with("did:") {
+        return Ok(SubjectParam::Did(s.to_owned()));
+    }
+    match split_uri(s) {
+        Some((did, c, r)) => Ok(SubjectParam::Record(did.to_owned(), format!("{c}/{r}"))),
+        None => Err(XrpcError::invalid_request(
+            "subject must be a DID or an at-uri",
+        )),
+    }
+}
+
+/// The `queryStatuses` answer for `p`, judged at `now` (the request's one
+/// database clock read).
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn query_statuses_page(
+    pool: &sqlx::PgPool,
+    p: &Params,
+    now: DateTime<Utc>,
+) -> Result<Value, Error> {
+    let limit = p.limit(50, 100)?;
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE true"
+    ));
+    let subject = p.one("subject").map(subject_param).transpose()?;
+    let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
+    match &subject {
+        Some(SubjectParam::Did(did)) => {
+            qb.push(" AND s.did = ").push_bind(did.clone());
+            if !all_records {
+                qb.push(" AND s.record_path = ''");
+            }
+        }
+        Some(SubjectParam::Record(did, path)) => {
+            qb.push(" AND s.did = ").push_bind(did.clone());
+            if !all_records {
+                qb.push(" AND s.record_path = ").push_bind(path.clone());
+            }
+        }
+        None => {
+            let subject_type = p.one("subjectType");
+            match subject_type {
+                Some("account") => {
+                    qb.push(" AND s.record_path = ''");
+                }
+                Some("record") => {
+                    qb.push(" AND s.record_path <> ''");
+                }
+                // No conversation subjects exist in cairn.
+                Some("conversation") => {
+                    qb.push(" AND false");
+                }
+                _ => {}
+            }
+            if let (Some(count), Some(index)) = (p.int("queueCount")?, p.int("queueIndex")?)
+                && count > 0
+            {
+                qb.push(" AND abs(hashtext(")
+                    .push_bind(p.one("queueSeed").unwrap_or("").to_owned())
+                    .push(" || s.did)) % ")
+                    .push_bind(count)
+                    .push(" = ")
+                    .push_bind(index);
+            }
+        }
+    }
+    if p.one("subjectType") != Some("account") {
+        let collections = p.all("collections");
+        if !collections.is_empty() {
+            let patterns: Vec<String> = collections.iter().map(|c| format!("{c}/%")).collect();
+            qb.push(" AND s.record_path LIKE ANY(")
+                .push_bind(patterns)
+                .push(")");
+        }
+    }
+    for ignored in p.all("ignoreSubjects") {
+        match subject_param(&ignored) {
+            Ok(SubjectParam::Did(did)) => {
+                qb.push(" AND s.did <> ").push_bind(did);
+            }
+            Ok(SubjectParam::Record(did, path)) => {
+                qb.push(" AND NOT (s.did = ")
+                    .push_bind(did)
+                    .push(" AND s.record_path = ")
+                    .push_bind(path)
+                    .push(")");
+            }
+            Err(_) => {}
+        }
+    }
+    if let Some(token) = p.one("reviewState") {
+        let state = compat::review_state_of(token)
+            .ok_or_else(|| XrpcError::invalid_request("Invalid review state"))?;
+        qb.push(" AND s.review_state = ").push_bind(state);
+    }
+    for (key, op, col) in [
+        ("reportedAfter", ">", "s.last_reported_at"),
+        ("reportedBefore", "<", "s.last_reported_at"),
+        ("reviewedAfter", ">", "s.last_reviewed_at"),
+        ("reviewedBefore", "<", "s.last_reviewed_at"),
+    ] {
+        if let Some(t) = p.time(key)? {
+            qb.push(format!(" AND {col} {op} ")).push_bind(t);
+        }
+    }
+    if p.bool("takendown")? == Some(true) {
+        qb.push(" AND s.takendown");
+    }
+    match p.bool("appealed")? {
+        Some(true) => {
+            qb.push(" AND s.appealed = true");
+        }
+        Some(false) => {
+            qb.push(" AND s.appealed IS NULL");
+        }
+        None => {}
+    }
+    if !p.bool("includeMuted")?.unwrap_or(false) {
+        qb.push(" AND (s.mute_until IS NULL OR s.mute_until <= ")
+            .push_bind(now)
+            .push(")");
+    }
+    if p.bool("onlyMuted")?.unwrap_or(false) {
+        qb.push(" AND s.mute_until > ").push_bind(now);
+    }
+    if let Some(by) = p.one("lastReviewedBy") {
+        qb.push(" AND s.last_reviewed_by = ")
+            .push_bind(by.to_owned());
+    }
+    if let Some(c) = p.one("comment") {
+        qb.push(" AND s.comment ILIKE ")
+            .push_bind(format!("%{}%", like_escape(c)));
+    }
+    let tags = p.all("tags");
+    if !tags.is_empty() {
+        qb.push(" AND (false");
+        for t in tags {
+            let all: Vec<String> = t.split("&&").map(|x| x.trim().to_owned()).collect();
+            qb.push(" OR s.tags @> ").push_bind(all);
+        }
+        qb.push(")");
+    }
+    let exclude = p.all("excludeTags");
+    if !exclude.is_empty() {
+        qb.push(" AND NOT (s.tags && ").push_bind(exclude).push(")");
+    }
+    let col = match p.one("sortField") {
+        Some("lastReviewedAt") => "s.last_reviewed_at",
+        _ => "s.last_reported_at",
+    };
+    let asc = p.one("sortDirection") == Some("asc");
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    if let Some(c) = p.one("cursor") {
+        match parse_cursor(c)? {
+            (Some(t), id) => {
+                qb.push(format!(" AND (({col}, s.id) {cmp} ("))
+                    .push_bind(t)
+                    .push(", ")
+                    .push_bind(id)
+                    .push(format!(") OR {col} IS NULL)"));
+            }
+            (None, id) => {
+                qb.push(format!(" AND {col} IS NULL AND s.id {cmp} "))
+                    .push_bind(id);
+            }
+        }
+    }
+    qb.push(format!(
+        " ORDER BY {col} {dir} NULLS LAST, s.id {dir} LIMIT "
+    ))
+    .push_bind(limit);
+    let rows: Vec<StatusRow> = qb.build_query_as().fetch_all(pool).await?;
+    let next = (rows.len() as i64 == limit).then(|| {
+        rows.last().map(|r| {
+            let t = if col == "s.last_reviewed_at" {
+                r.last_reviewed_at
+            } else {
+                r.last_reported_at
+            };
+            cursor(t, r.id)
+        })
+    });
+    let statuses: Vec<Value> = rows.iter().map(compat::status_view).collect();
+    let mut body = json!({"subjectStatuses": statuses});
+    if let Some(Some(c)) = next {
+        body["cursor"] = c.into();
+    }
+    Ok(body)
+}
+
+fn like_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// `GET /xrpc/tools.ozone.moderation.queryStatuses`.
+pub async fn query_statuses(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, QUERY_STATUSES).await {
+        return r;
+    }
+    let p = Params::parse(q.as_deref());
+    let now = match compat::db_now(&st.pool).await {
+        Ok(n) => n,
+        Err(e) => return internal(e),
+    };
+    match query_statuses_page(&st.pool, &p, now).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// One `moderation_event` row with the handles cairn keeps.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct EventRow {
+    /// The event id.
+    pub id: i64,
+    /// The short action name (`modEventReport`, …).
+    pub action: String,
+    /// The subject DID.
+    pub subject_did: String,
+    /// `''` or `collection/rkey`.
+    pub subject_record_path: String,
+    /// The subject CID (or the status row's first CID).
+    pub subject_cid: Option<String>,
+    /// The blob CIDs the event named.
+    pub subject_blob_cids: Vec<String>,
+    /// Created labels.
+    pub create_label_vals: Vec<String>,
+    /// Negated labels.
+    pub negate_label_vals: Vec<String>,
+    /// Added tags.
+    pub added_tags: Vec<String>,
+    /// Removed tags.
+    pub removed_tags: Vec<String>,
+    /// The comment.
+    pub comment: Option<String>,
+    /// The report reason.
+    pub report_type: Option<String>,
+    /// The duration.
+    pub duration_in_hours: Option<i32>,
+    /// Type-specific fields.
+    pub meta: Value,
+    /// The creator.
+    pub created_by: String,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// The creator's member handle.
+    pub creator_handle: Option<String>,
+    /// The subject's stored handle.
+    pub subject_handle: Option<String>,
+}
+
+const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
+     coalesce(e.subject_cid, s.record_cid) AS subject_cid, e.subject_blob_cids, \
+     e.create_label_vals, e.negate_label_vals, e.added_tags, e.removed_tags, e.comment, \
+     e.report_type, e.duration_in_hours, e.meta, e.created_by, e.created_at, \
+     m.handle AS creator_handle, d.handle AS subject_handle";
+
+const EVENT_FROM: &str = "moderation_event e \
+     LEFT JOIN moderation_subject_status s \
+       ON s.did = e.subject_did AND s.record_path = e.subject_record_path \
+     LEFT JOIN member m ON m.did = e.created_by \
+     LEFT JOIN stored_did_document d ON d.did = e.subject_did";
+
+/// The `event` object of a `modEventView`.
+pub fn event_object(r: &EventRow) -> Value {
+    let mut ev = json!({"$type": format!("{DEFS}#{}", r.action)});
+    if let Some(c) = &r.comment {
+        ev["comment"] = c.clone().into();
+    }
+    let meta_true = |k: &str| r.meta.get(k).and_then(Value::as_bool) == Some(true);
+    match r.action.as_str() {
+        "modEventReport" => {
+            ev["reportType"] = r.report_type.clone().unwrap_or_default().into();
+            ev["isReporterMuted"] = false.into();
+        }
+        "modEventTakedown" => {
+            if let Some(d) = r.duration_in_hours {
+                ev["durationInHours"] = d.into();
+            }
+            if meta_true("acknowledgeAccountSubjects") {
+                ev["acknowledgeAccountSubjects"] = true.into();
+            }
+            if let Some(p) = r.meta.get("policies").filter(|p| p.is_array()) {
+                ev["policies"] = p.clone();
+            }
+        }
+        "modEventAcknowledge" => {
+            if meta_true("acknowledgeAccountSubjects") {
+                ev["acknowledgeAccountSubjects"] = true.into();
+            }
+        }
+        "modEventLabel" => {
+            ev["createLabelVals"] = json!(r.create_label_vals);
+            ev["negateLabelVals"] = json!(r.negate_label_vals);
+            if let Some(d) = r.duration_in_hours {
+                ev["durationInHours"] = d.into();
+            }
+        }
+        "modEventComment" => {
+            if meta_true("sticky") {
+                ev["sticky"] = true.into();
+            }
+        }
+        "modEventTag" => {
+            ev["add"] = json!(r.added_tags);
+            ev["remove"] = json!(r.removed_tags);
+        }
+        "modEventMute" => {
+            ev["durationInHours"] = r.duration_in_hours.unwrap_or(0).into();
+        }
+        _ => {}
+    }
+    ev
+}
+
+/// `modEventView`.
+pub fn event_view(r: &EventRow) -> Value {
+    let mut v = json!({
+        "id": r.id,
+        "event": event_object(r),
+        "subject": compat::subject_ref(&r.subject_did, &r.subject_record_path, r.subject_cid.as_deref()),
+        "subjectBlobCids": r.subject_blob_cids,
+        "createdBy": r.created_by,
+        "createdAt": time(r.created_at),
+    });
+    if let Some(h) = &r.creator_handle {
+        v["creatorHandle"] = h.clone().into();
+    }
+    if let Some(h) = &r.subject_handle {
+        v["subjectHandle"] = h.clone().into();
+    }
+    v
+}
+
+/// The `queryEvents` answer for `p`.
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value, Error> {
+    let limit = p.limit(50, 100)?;
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE true"
+    ));
+    let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
+    match p.one("subject").map(subject_param) {
+        Some(Ok(SubjectParam::Did(did))) => {
+            qb.push(" AND e.subject_did = ").push_bind(did);
+            if !all_records {
+                qb.push(" AND e.subject_record_path = ''");
+            }
+        }
+        Some(Ok(SubjectParam::Record(did, path))) => {
+            qb.push(" AND e.subject_did = ").push_bind(did);
+            if !all_records {
+                qb.push(" AND e.subject_record_path = ").push_bind(path);
+            }
+        }
+        // As Ozone: a subject that is neither answers no events.
+        Some(Err(_)) => return Ok(json!({"events": []})),
+        None => match p.one("subjectType") {
+            Some("account") => {
+                qb.push(" AND e.subject_record_path = ''");
+            }
+            Some("record") => {
+                qb.push(" AND e.subject_record_path <> ''");
+            }
+            Some("conversation") => {
+                qb.push(" AND false");
+            }
+            _ => {}
+        },
+    }
+    if p.one("subjectType") != Some("account") {
+        let collections = p.all("collections");
+        if !collections.is_empty() {
+            let patterns: Vec<String> = collections.iter().map(|c| format!("{c}/%")).collect();
+            qb.push(" AND e.subject_record_path LIKE ANY(")
+                .push_bind(patterns)
+                .push(")");
+        }
+    }
+    let types = p.all("types");
+    if !types.is_empty() {
+        let mut short = Vec::new();
+        for t in &types {
+            let name = t
+                .strip_prefix(DEFS)
+                .and_then(|n| n.strip_prefix('#'))
+                .unwrap_or(t);
+            if !EVENT_TYPES.contains(&name) {
+                return Err(XrpcError::invalid_request("Invalid event type").into());
+            }
+            short.push(name.to_owned());
+        }
+        qb.push(" AND e.action = ANY(").push_bind(short).push(")");
+    }
+    if let Some(by) = p.one("createdBy") {
+        qb.push(" AND e.created_by = ").push_bind(by.to_owned());
+    }
+    if let Some(t) = p.time("createdAfter")? {
+        qb.push(" AND e.created_at >= ").push_bind(t);
+    }
+    if let Some(t) = p.time("createdBefore")? {
+        qb.push(" AND e.created_at <= ").push_bind(t);
+    }
+    if p.bool("hasComment")? == Some(true) {
+        qb.push(" AND e.comment IS NOT NULL");
+    }
+    if let Some(c) = p.one("comment") {
+        let patterns: Vec<String> = c
+            .split("||")
+            .map(|k| format!("%{}%", like_escape(k.trim())))
+            .collect();
+        qb.push(" AND e.comment ILIKE ANY(")
+            .push_bind(patterns)
+            .push(")");
+    }
+    for (key, col) in [
+        ("addedLabels", "e.create_label_vals"),
+        ("removedLabels", "e.negate_label_vals"),
+        ("addedTags", "e.added_tags"),
+        ("removedTags", "e.removed_tags"),
+    ] {
+        let vals = p.all(key);
+        if !vals.is_empty() {
+            qb.push(format!(" AND {col} @> ")).push_bind(vals);
+        }
+    }
+    let reasons = p.all("reportTypes");
+    if !reasons.is_empty() {
+        qb.push(" AND e.report_type = ANY(")
+            .push_bind(reasons)
+            .push(")");
+    }
+    //  has no strikes: an event with one never exists.
+    if p.one("withStrike").is_some() {
+        qb.push(" AND false");
+    }
+    let asc = p.one("sortDirection") == Some("asc");
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    if let Some(c) = p.one("cursor") {
+        let (t, id) = parse_cursor(c)?;
+        let t = t.ok_or_else(|| XrpcError::invalid_request("Malformed cursor"))?;
+        qb.push(format!(" AND (e.created_at, e.id) {cmp} ("))
+            .push_bind(t)
+            .push(", ")
+            .push_bind(id)
+            .push(")");
+    }
+    qb.push(format!(" ORDER BY e.created_at {dir}, e.id {dir} LIMIT "))
+        .push_bind(limit);
+    let rows: Vec<EventRow> = qb.build_query_as().fetch_all(pool).await?;
+    let next = (rows.len() as i64 == limit)
+        .then(|| rows.last().map(|r| cursor(Some(r.created_at), r.id)))
+        .flatten();
+    let events: Vec<Value> = rows.iter().map(event_view).collect();
+    let mut body = json!({"events": events});
+    if let Some(c) = next {
+        body["cursor"] = c.into();
+    }
+    Ok(body)
+}
+
+/// `GET /xrpc/tools.ozone.moderation.queryEvents`.
+pub async fn query_events(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, QUERY_EVENTS).await {
+        return r;
+    }
+    match query_events_page(&st.pool, &Params::parse(q.as_deref())).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /xrpc/tools.ozone.moderation.getEvent`: `modEventViewDetail`, its
+/// subject from stored rows (value redacted), `subjectBlobs: []`.
+pub async fn get_event(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Err(r) = viewer(&st, &headers, GET_EVENT).await {
+        return r;
+    }
+    let id = match Params::parse(q.as_deref()).int("id") {
+        Ok(Some(id)) => id,
+        Ok(None) => return XrpcError::invalid_request("id is required").into_response(),
+        Err(e) => return e.into_response(),
+    };
+    let row: Result<Option<EventRow>, _> = sqlx::query_as(&format!(
+        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(&st.pool)
+    .await;
+    let row = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => return XrpcError::invalid_request("Could not find event").into_response(),
+        Err(e) => return internal(e),
+    };
+    let subject = match event_subject(&st, &row).await {
+        Ok(s) => s,
+        Err(e) => return internal(e),
+    };
+    let mut v = event_view(&row);
+    v["subject"] = subject;
+    v["subjectBlobs"] = json!([]);
+    axum::Json(v).into_response()
+}
+
+async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
+    let did = &r.subject_did;
+    if r.subject_record_path.is_empty() {
+        return Ok(match compat::stored_identity(&st.pool, did).await? {
+            Some((handle, at)) => {
+                let mut v = compat::repo_view(&st.pool, did, handle.as_deref(), at).await?;
+                v["$type"] = format!("{DEFS}#repoView").into();
+                v
+            }
+            None => json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}),
+        });
+    }
+    let uri = format!("at://{did}/{}", r.subject_record_path);
+    Ok(
+        match compat::record_view(&st.pool, &uri, r.subject_cid.as_deref(), RecordForm::Plain)
+            .await?
+        {
+            Some(mut v) => {
+                v["$type"] = format!("{DEFS}#recordView").into();
+                v
+            }
+            // The event's own version is not held: the current one, else
+            // not found.
+            None => match compat::record_view(&st.pool, &uri, None, RecordForm::Plain).await? {
+                Some(mut v) => {
+                    v["$type"] = format!("{DEFS}#recordView").into();
+                    v
+                }
+                None => json!({"$type": format!("{DEFS}#recordViewNotFound"), "uri": uri}),
+            },
+        },
+    )
+}

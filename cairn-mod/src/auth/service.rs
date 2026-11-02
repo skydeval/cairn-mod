@@ -194,6 +194,12 @@ impl ServiceAuth {
         }
     }
 
+    /// The DID resolver (and its cache) the verifier reads issuers with;
+    /// the compat reads resolve identities through it too.
+    pub fn resolver(&self) -> &DidResolver {
+        &self.resolver
+    }
+
     /// Verify an `Authorization` header value for method `nsid`.
     ///
     /// # Errors
