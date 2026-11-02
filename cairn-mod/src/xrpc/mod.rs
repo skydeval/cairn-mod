@@ -30,6 +30,7 @@
 pub mod compat;
 pub mod discovery;
 pub mod inbox;
+pub mod input;
 pub mod label;
 pub mod moderation;
 pub mod server;

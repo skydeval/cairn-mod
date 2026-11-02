@@ -248,7 +248,7 @@ struct UpdateInput {
 }
 
 fn input<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, XrpcError> {
-    serde_json::from_slice(body).map_err(|_| XrpcError::invalid_request("invalid input"))
+    super::input::parse_json(body)
 }
 
 fn did_ok(did: &str) -> Result<(), XrpcError> {
