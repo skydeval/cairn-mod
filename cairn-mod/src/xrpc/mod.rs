@@ -178,26 +178,21 @@ async fn not_implemented(Path(_nsid): Path<String>) -> Response {
 
 /// The XRPC and discovery routes.
 pub fn router(state: AppState) -> Router {
-    let labels = Router::new()
-        .route(
-            "/xrpc/com.atproto.label.queryLabels",
-            get(label::query_labels),
-        )
-        .with_state(label::LabelQuery {
+    let public_src = state.config.service.did.as_str().to_owned();
+    let labels = label::routes(
+        label::LabelStream {
             pool: state.pool.clone(),
-            src: state.config.service.did.as_str().to_owned(),
-        })
-        .merge(
-            Router::new()
-                .route(
-                    "/xrpc/com.atproto.label.subscribeLabels",
-                    get(label::subscribe_labels),
-                )
-                .with_state(label::LabelStream {
-                    pool: state.pool.clone(),
-                    sequencer: state.sequencer.clone(),
-                }),
-        );
+            sequencer: state.sequencer.clone(),
+            src: public_src.clone(),
+            kind: crate::model::labels::LabelerKind::Public,
+            auth: None,
+        },
+        label::LabelQuery {
+            pool: state.pool.clone(),
+            src: public_src,
+            auth: None,
+        },
+    );
     Router::new()
         .route("/.well-known/did.json", get(did_json))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))

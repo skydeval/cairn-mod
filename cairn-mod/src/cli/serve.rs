@@ -391,7 +391,12 @@ where
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
 
     // The XRPC surface: label fan-out and inbound service auth.
-    let sequencer = match Sequencer::start(pool.clone()).await {
+    let sequencer = match Sequencer::start(
+        pool.clone(),
+        &[&labelers.public.did, &labelers.private.did],
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));

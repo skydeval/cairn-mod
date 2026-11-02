@@ -8,52 +8,109 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::sequencer::{
-    self, CONNECTIONS_KEY, ClientEvent, Conn, Ended, HOLD_KEY, Sequencer, close,
+    self, CONNECTIONS_KEY, ClientEvent, Conn, Ended, HOLD_KEY, Sequencer, StreamOf, close,
 };
-use super::{Labelers, emit_for_event};
+use super::{LabelerKind, Labelers, emit_for_event};
 use crate::auth::key::SigningKey;
+use crate::auth::service::ServiceAuth;
+use crate::auth::service::tests::{Issuer, doc};
 use crate::db::OrderedTx;
 use crate::model::events::{Event, EventType, write_event};
 use crate::model::subject::Subject;
-use crate::xrpc::label::{LabelStream, subscribe_labels};
+use crate::xrpc::label::{LabelQuery, LabelStream, routes};
 
 const SRC: &str = "did:web:mod.example";
+const PRIV: &str = "did:web:labels-private.mod.example";
+const PRISM: &str = "did:plc:prismstub";
 
-/// Take an account down (one `!takedown` label); the transaction is held
-/// open `hold` after its label insert before it commits.
-async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
-    let labelers = Labelers::new(
+const PUBLIC_OF: StreamOf<'static> = StreamOf {
+    src: SRC,
+    kind: LabelerKind::Public,
+};
+
+fn labelers() -> Labelers {
+    Labelers::new(
         SRC,
         Arc::new(SigningKey::from_bytes([7; 32])),
-        "did:web:labels-private.mod.example",
+        PRIV,
         Arc::new(SigningKey::from_bytes([9; 32])),
-    );
-    let ev = Event::new(
-        EventType::Takedown,
-        Subject::account(&format!("did:plc:acct{n}")).unwrap(),
-        "did:plc:moderator",
-    );
-    let mut tx = OrderedTx::begin(pool).await.unwrap();
-    let w = write_event(&mut tx, &ev).await.unwrap();
-    let labels = emit_for_event(&mut tx, &labelers, &ev, &w).await.unwrap();
-    tokio::time::sleep(hold).await;
-    tx.commit().await.unwrap();
-    labels[0].id
+    )
 }
 
-async fn serve(pool: &PgPool, sequencer: Sequencer) -> String {
-    let app = axum::Router::new()
-        .route(
-            "/xrpc/com.atproto.label.subscribeLabels",
-            axum::routing::get(subscribe_labels),
-        )
-        .with_state(LabelStream {
+async fn start(pool: &PgPool) -> Sequencer {
+    Sequencer::start(pool.clone(), &[SRC, PRIV]).await.unwrap()
+}
+
+/// Take `subject` down (one `!takedown` label); the transaction is held
+/// open `hold` after its label insert before it commits. Returns the
+/// label's `seq`.
+async fn takedown_of(pool: &PgPool, subject: Subject, hold: Duration) -> i64 {
+    let mut ev = Event::new(EventType::Takedown, subject, "did:plc:moderator");
+    let mut tx = OrderedTx::begin(pool).await.unwrap();
+    if let Some(uri) = ev.subject.uri() {
+        ev.subject_cid = Some("bafyv1".into());
+        tx.lock_uri(&uri).await.unwrap();
+    }
+    let w = write_event(&mut tx, &ev).await.unwrap();
+    let labels = emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
+    tokio::time::sleep(hold).await;
+    tx.commit().await.unwrap();
+    labels[0].seq
+}
+
+/// Take an account down: a public label.
+async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
+    takedown_of(
+        pool,
+        Subject::account(&format!("did:plc:acct{n}")).unwrap(),
+        hold,
+    )
+    .await
+}
+
+/// Take a private post down: a private label.
+async fn private_takedown(pool: &PgPool, n: usize) -> i64 {
+    takedown_of(
+        pool,
+        Subject::record(&format!(
+            "at://did:plc:author/tools.kryphocron.feed.postPrivate/p{n}"
+        ))
+        .unwrap(),
+        Duration::ZERO,
+    )
+    .await
+}
+
+/// Serve one labeler's label routes; returns the base URL (`host:port`).
+async fn serve_labeler(
+    pool: &PgPool,
+    sequencer: Sequencer,
+    src: &str,
+    kind: LabelerKind,
+    auth: Option<Arc<ServiceAuth>>,
+) -> String {
+    let app = routes(
+        LabelStream {
             pool: pool.clone(),
             sequencer,
-        });
+            src: src.into(),
+            kind,
+            auth: auth.clone(),
+        },
+        LabelQuery {
+            pool: pool.clone(),
+            src: src.into(),
+            auth,
+        },
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr.to_string()
+}
+
+async fn serve(pool: &PgPool, sequencer: Sequencer) -> String {
+    let addr = serve_labeler(pool, sequencer, SRC, LabelerKind::Public, None).await;
     format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels")
 }
 
@@ -109,7 +166,7 @@ fn error_of(frame: &[u8]) -> String {
 /// with strictly increasing ids and none missing.
 #[sqlx::test]
 async fn concurrent_emitters_arrive_in_order_with_no_gap(pool: PgPool) {
-    let seq = Sequencer::start(pool.clone()).await.unwrap();
+    let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
     takedown(&pool, 0, Duration::ZERO).await; // something to replay
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}?cursor=0"))
@@ -132,10 +189,12 @@ async fn concurrent_emitters_arrive_in_order_with_no_gap(pool: PgPool) {
     for t in tasks {
         t.await.unwrap();
     }
-    let all: Vec<i64> = sqlx::query_scalar("SELECT id FROM label ORDER BY id")
+    let all: Vec<i64> = sqlx::query_scalar("SELECT seq FROM label WHERE src = $1 ORDER BY seq")
+        .bind(SRC)
         .fetch_all(&pool)
         .await
         .unwrap();
+    assert_eq!(all, (1..=13).collect::<Vec<i64>>(), "gap-free from 1");
     assert_eq!(all.len(), 13);
 
     let mut got = Vec::new();
@@ -155,7 +214,7 @@ async fn concurrent_emitters_arrive_in_order_with_no_gap(pool: PgPool) {
 
 #[sqlx::test]
 async fn replay_then_live_and_no_cursor_is_live_only(pool: PgPool) {
-    let seq = Sequencer::start(pool.clone()).await.unwrap();
+    let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
     let a = takedown(&pool, 1, Duration::ZERO).await;
     let b = takedown(&pool, 2, Duration::ZERO).await;
@@ -194,7 +253,7 @@ async fn replay_then_live_and_no_cursor_is_live_only(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_cursor_ahead_of_the_head_is_answered_future_cursor(pool: PgPool) {
-    let seq = Sequencer::start(pool.clone()).await.unwrap();
+    let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
     let head = takedown(&pool, 1, Duration::ZERO).await;
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}?cursor={}", head + 5))
@@ -276,16 +335,21 @@ impl Conn for TestConn {
 
 #[sqlx::test]
 async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
-    let seq = Sequencer::start_with_buffer(pool.clone(), 4).await.unwrap();
-    let rx = seq.subscribe();
+    let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)
+        .await
+        .unwrap();
+    let rx = seq.subscribe(SRC).unwrap();
     // One frame goes out, then the client stops reading.
     let mut conn = TestConn::new(1);
     let gate = conn.gate.clone();
     let frames = conn.frames.clone();
     let closed = conn.closed.clone();
     let p = pool.clone();
-    let head = sequencer::head(&pool).await.unwrap();
-    let task = tokio::spawn(async move { sequencer::stream(&mut conn, &p, rx, head, None).await });
+    let head = sequencer::head(&pool, SRC).await.unwrap();
+    let task =
+        tokio::spawn(
+            async move { sequencer::stream(&mut conn, &p, PUBLIC_OF, rx, head, None).await },
+        );
     for n in 0..10 {
         takedown(&pool, n, Duration::ZERO).await;
     }
@@ -304,16 +368,18 @@ async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_bad_cursor_or_client_data_closes_the_connection(pool: PgPool) {
-    let seq = Sequencer::start(pool.clone()).await.unwrap();
+    let seq = start(&pool).await;
     let mut conn = TestConn::new(100);
-    let ended = sequencer::stream(&mut conn, &pool, seq.subscribe(), 0, Some("abc")).await;
+    let rx = seq.subscribe(SRC).unwrap();
+    let ended = sequencer::stream(&mut conn, &pool, PUBLIC_OF, rx, 0, Some("abc")).await;
     assert_eq!(ended, Ended::MalformedCursor);
     assert_eq!(*conn.closed.lock().await, Some(close::POLICY));
     assert!(conn.frames.lock().await.is_empty());
 
     let mut conn = TestConn::new(100);
     conn.script = vec![ClientEvent::Data, ClientEvent::Control];
-    let ended = sequencer::stream(&mut conn, &pool, seq.subscribe(), 0, None).await;
+    let rx = seq.subscribe(SRC).unwrap();
+    let ended = sequencer::stream(&mut conn, &pool, PUBLIC_OF, rx, 0, None).await;
     assert_eq!(ended, Ended::ClientData);
     assert_eq!(*conn.closed.lock().await, Some(close::POLICY));
 }
@@ -328,16 +394,16 @@ async fn recorded(pool: &PgPool) -> Option<serde_json::Value> {
 
 #[sqlx::test]
 async fn connections_are_recorded_only_during_a_restore_hold(pool: PgPool) {
-    let seq = Sequencer::start(pool.clone()).await.unwrap();
+    let seq = start(&pool).await;
     let head = takedown(&pool, 1, Duration::ZERO).await;
     let run = |cursor: Option<String>| {
         let pool = pool.clone();
-        let rx = seq.subscribe();
+        let rx = seq.subscribe(SRC).unwrap();
         async move {
             let mut conn = TestConn::new(100);
             conn.script = vec![ClientEvent::Gone];
-            let head = sequencer::head(&pool).await.unwrap();
-            sequencer::stream(&mut conn, &pool, rx, head, cursor.as_deref()).await
+            let head = sequencer::head(&pool, SRC).await.unwrap();
+            sequencer::stream(&mut conn, &pool, PUBLIC_OF, rx, head, cursor.as_deref()).await
         }
     };
     run(Some("0".into())).await;
@@ -366,4 +432,312 @@ async fn connections_are_recorded_only_during_a_restore_hold(pool: PgPool) {
     assert_eq!(list[1]["futureCursor"], true);
     assert!(list[2]["cursor"].is_null());
     assert!(list.iter().all(|e| e["at"].is_string()));
+    assert!(list.iter().all(|e| e["labeler"] == "public"));
+}
+
+// ---------------------------------------------------------------------------
+// Two labelers
+// ---------------------------------------------------------------------------
+
+/// Read binary frames' seqs until `n` arrive.
+async fn seqs(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    n: usize,
+) -> Vec<i64> {
+    let mut got = Vec::new();
+    while got.len() < n {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("a frame within 10 s")
+            .unwrap()
+            .unwrap();
+        if let WsMessage::Binary(b) = m {
+            got.push(seq_of(&b));
+        }
+    }
+    got
+}
+
+/// The `src` of a `#labels` frame's one label.
+fn src_of(frame: &[u8]) -> String {
+    let (_, body) = parse(frame);
+    match field(&body, "labels") {
+        LexValue::Array(a) => match field(&a[0], "src") {
+            LexValue::String(s) => s.clone(),
+            _ => panic!("src"),
+        },
+        _ => panic!("labels"),
+    }
+}
+
+/// Each stream carries its own labeler's rows only, replay and live, with
+/// its own seq.
+#[sqlx::test]
+async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
+    let seq = start(&pool).await;
+    // Before: public 1, private 1, 2.
+    takedown(&pool, 1, Duration::ZERO).await;
+    private_takedown(&pool, 1).await;
+    private_takedown(&pool, 2).await;
+
+    let public = serve_labeler(&pool, seq.clone(), SRC, LabelerKind::Public, None).await;
+    // The private stream with no verifier: the routing alone is tested here.
+    let private = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, None).await;
+    let url = |addr: &str| format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels?cursor=0");
+    let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
+        .await
+        .unwrap();
+    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&private))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Live: private 3, public 2.
+    private_takedown(&pool, 3).await;
+    takedown(&pool, 2, Duration::ZERO).await;
+
+    assert_eq!(seqs(&mut pub_ws, 2).await, [1, 2]);
+    assert_eq!(seqs(&mut priv_ws, 3).await, [1, 2, 3]);
+    // Nothing else arrives on the public stream (the private label went
+    // to the private one only).
+    let more = tokio::time::timeout(Duration::from_millis(800), pub_ws.next()).await;
+    assert!(
+        more.is_err(),
+        "no further frame on the public stream: {more:?}"
+    );
+
+    // And the frames carry each labeler's src.
+    let (mut pub_ws, _) = tokio_tungstenite::connect_async(url(&public))
+        .await
+        .unwrap();
+    let (mut priv_ws, _) = tokio_tungstenite::connect_async(url(&private))
+        .await
+        .unwrap();
+    for (ws, want, n) in [(&mut pub_ws, SRC, 2), (&mut priv_ws, PRIV, 3)] {
+        let mut k = 0;
+        while k < n {
+            let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let WsMessage::Binary(b) = m {
+                assert_eq!(src_of(&b), want);
+                k += 1;
+            }
+        }
+    }
+}
+
+/// `FutureCursor` is judged against the connection's labeler's head.
+#[sqlx::test]
+async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
+    let seq = start(&pool).await;
+    takedown(&pool, 1, Duration::ZERO).await; // public head 1
+    for n in 1..=3 {
+        private_takedown(&pool, n).await; // private head 3
+    }
+    let run = |src: &'static str, kind: LabelerKind, cursor: &'static str| {
+        let pool = pool.clone();
+        let rx = seq.subscribe(src).unwrap();
+        async move {
+            let mut conn = TestConn::new(100);
+            conn.script = vec![ClientEvent::Gone];
+            let head = sequencer::head(&pool, src).await.unwrap();
+            let of = StreamOf { src, kind };
+            sequencer::stream(&mut conn, &pool, of, rx, head, Some(cursor)).await
+        }
+    };
+    assert_eq!(sequencer::head(&pool, SRC).await.unwrap(), 1);
+    assert_eq!(sequencer::head(&pool, PRIV).await.unwrap(), 3);
+    assert_eq!(
+        run(SRC, LabelerKind::Public, "2").await,
+        Ended::FutureCursor,
+        "above the public head though below the private one"
+    );
+    assert_eq!(
+        run(PRIV, LabelerKind::Private, "2").await,
+        Ended::ClientGone
+    );
+    assert!(seq.subscribe("did:web:other.example").is_none());
+}
+
+/// The private verifier over a PLC stub serving prism's document.
+async fn private_auth() -> (crate::testing::StubServer, Arc<ServiceAuth>, Issuer) {
+    use crate::clients::did::DidResolver;
+    use crate::clients::http::{FetchPolicy, HttpClient};
+    let stub = crate::testing::StubServer::start().await;
+    let resolver = DidResolver::with(
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }),
+        url::Url::parse(&stub.url()).unwrap(),
+        Arc::new(crate::clock::SystemClock),
+    );
+    let auth =
+        ServiceAuth::private_labels(PRIV, PRISM, resolver, Arc::new(crate::clock::SystemClock));
+    let (prism, mb) = Issuer::k256(PRISM);
+    stub.script(
+        "GET",
+        &format!("/{PRISM}"),
+        [crate::testing::Reply::json(200, &doc(PRISM, &mb))],
+    );
+    (stub, Arc::new(auth), prism)
+}
+
+fn prism_token(prism: &Issuer, lxm: &str) -> String {
+    prism.token(|_, c| {
+        c.aud = PRIV.into();
+        c.lxm = lxm.into();
+    })
+}
+
+/// A refused private upgrade is the one 401, sent before any upgrade, and is
+/// never listed as a connection; a token in the query string is not read;
+/// prism's Bearer token passes and streams private rows.
+#[sqlx::test]
+async fn the_private_stream_answers_prism_only(pool: PgPool) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let seq = start(&pool).await;
+    private_takedown(&pool, 1).await;
+    takedown(&pool, 1, Duration::ZERO).await;
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         VALUES ($1, 'true'::jsonb, clock_timestamp())",
+    )
+    .bind(HOLD_KEY)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_stub, auth, prism) = private_auth().await;
+    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, Some(auth)).await;
+    let base = format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels");
+
+    let good = prism_token(&prism, "com.atproto.label.subscribeLabels");
+    let wrong_lxm = prism_token(&prism, "com.atproto.label.queryLabels");
+    let refused: Vec<(&str, String, Option<String>)> = vec![
+        ("no header", format!("{base}?cursor=0"), None),
+        (
+            "token in the query string",
+            format!("{base}?cursor=0&token={good}&authorization=Bearer%20{good}"),
+            None,
+        ),
+        (
+            "wrong lxm",
+            format!("{base}?cursor=0"),
+            Some(format!("Bearer {wrong_lxm}")),
+        ),
+        (
+            "not a bearer",
+            format!("{base}?cursor=0"),
+            Some("Basic abc".into()),
+        ),
+    ];
+    for (name, url, header) in refused {
+        let mut req = url.into_client_request().unwrap();
+        if let Some(h) = header {
+            req.headers_mut()
+                .insert(axum::http::header::AUTHORIZATION, h.parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                assert_eq!(resp.status().as_u16(), 401, "{name}");
+                let body: serde_json::Value =
+                    serde_json::from_slice(resp.body().as_deref().unwrap_or_default()).unwrap();
+                assert_eq!(
+                    body,
+                    serde_json::json!({
+                        "error": "AuthenticationRequired",
+                        "message": "service auth required"
+                    }),
+                    "{name}"
+                );
+            }
+            other => panic!("{name}: not refused: {:?}", other.map(|_| ())),
+        }
+    }
+    // A plain GET (no upgrade at all) without a token: the same 401, not an
+    // upgrade error.
+    let plain = reqwest::get(format!(
+        "http://{addr}/xrpc/com.atproto.label.subscribeLabels"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(plain.status().as_u16(), 401);
+    assert_eq!(recorded(&pool).await, None, "no refused connection listed");
+
+    // prism's token passes.
+    let mut req = format!("{base}?cursor=0").into_client_request().unwrap();
+    req.headers_mut().insert(
+        axum::http::header::AUTHORIZATION,
+        format!("Bearer {good}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let m = loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let WsMessage::Binary(b) = m {
+            break b;
+        }
+    };
+    assert_eq!((seq_of(&m), src_of(&m)), (1, PRIV.to_owned()));
+    let list = recorded(&pool).await.unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 1, "the passed connection only");
+    assert_eq!(list[0]["labeler"], "private");
+    assert_eq!(list[0]["cursor"], "0");
+}
+
+/// The private `queryLabels` checks the token on every request.
+#[sqlx::test]
+async fn the_private_query_labels_answers_prism_only(pool: PgPool) {
+    let seq = start(&pool).await;
+    private_takedown(&pool, 1).await;
+    takedown(&pool, 1, Duration::ZERO).await;
+    let (_stub, auth, prism) = private_auth().await;
+    let addr = serve_labeler(&pool, seq, PRIV, LabelerKind::Private, Some(auth)).await;
+    let url = format!("http://{addr}/xrpc/com.atproto.label.queryLabels?uriPatterns=*");
+    let client = reqwest::Client::new();
+    for header in [
+        None,
+        Some(format!(
+            "Bearer {}",
+            prism_token(&prism, "com.atproto.label.subscribeLabels")
+        )),
+    ] {
+        let mut r = client.get(&url);
+        if let Some(h) = header {
+            r = r.header("authorization", h);
+        }
+        let resp = r.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["message"], "service auth required");
+    }
+    let token = prism_token(&prism, "com.atproto.label.queryLabels");
+    let body: serde_json::Value = client
+        .get(&url)
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let labels = body["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0]["src"], PRIV);
+    // The same token again is a replay.
+    let again = client
+        .get(&url)
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status().as_u16(), 401);
 }

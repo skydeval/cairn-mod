@@ -1,22 +1,76 @@
-//! `com.atproto.label.*`: public, no authentication.
+//! `com.atproto.label.*`: one pair of endpoints per
+//! labeler, each serving that labeler's rows only.
+//!
+//! - **Public labeler:** no authentication.
+//! - **Private labeler:** prism's service JWT on every request
+//!   (`Authorization: Bearer`; a token in the query string is never read),
+//!   checked by [`crate::auth::service::ServiceAuth::private_labels`]
+//!   **before** the websocket upgrade and before any read of label rows or
+//!   of the head. Every refusal, a missing header or a request that is not
+//!   an upgrade included, is the one `401` of
+//!   [`crate::error::XrpcError::service_auth_required`]; a refused caller
+//!   learns nothing about the private sequence and is never listed as a
+//!   connection.
+
+use std::sync::Arc;
 
 use axum::Json;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use sqlx::PgPool;
 
+use crate::auth::service::ServiceAuth;
 use crate::error::XrpcError;
-use crate::model::labels::sequencer::{self, ClientEvent, Conn, Sequencer};
+use crate::model::labels::LabelerKind;
+use crate::model::labels::sequencer::{self, ClientEvent, Conn, Sequencer, StreamOf};
 use crate::model::labels::{QueryLabels, query_labels as query, query_labels_json};
 
-/// The state `subscribeLabels` needs.
+/// `com.atproto.label.subscribeLabels`.
+pub const SUBSCRIBE_LABELS: &str = "com.atproto.label.subscribeLabels";
+/// `com.atproto.label.queryLabels`.
+pub const QUERY_LABELS: &str = "com.atproto.label.queryLabels";
+
+/// The state `subscribeLabels` needs: one labeler's stream.
 #[derive(Debug, Clone)]
 pub struct LabelStream {
     /// The database.
     pub pool: PgPool,
     /// The process's sequencer.
     pub sequencer: Sequencer,
+    /// The labeler's DID.
+    pub src: String,
+    /// Which labeler.
+    pub kind: LabelerKind,
+    /// The private labeler's verifier; `None` for the public labeler.
+    pub auth: Option<Arc<ServiceAuth>>,
+}
+
+/// The state `queryLabels` needs: the database and the labeler it answers
+/// for.
+#[derive(Debug, Clone)]
+pub struct LabelQuery {
+    /// The database.
+    pub pool: PgPool,
+    /// The labeler's DID: only its rows are served.
+    pub src: String,
+    /// The private labeler's verifier; `None` for the public labeler.
+    pub auth: Option<Arc<ServiceAuth>>,
+}
+
+/// Check the private labeler's token for `nsid`; `None` when it passed (or
+/// there is nothing to check), else the refusal to send.
+async fn refused(auth: Option<&ServiceAuth>, headers: &HeaderMap, nsid: &str) -> Option<Response> {
+    let auth = auth?;
+    let authorization = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    match auth.verify_header(authorization, nsid).await {
+        Ok(_) => None,
+        Err(_) => Some(auth.refusal().into_response()),
+    }
 }
 
 struct Ws(WebSocket);
@@ -45,41 +99,55 @@ impl Conn for Ws {
     }
 }
 
-/// `GET /xrpc/com.atproto.label.subscribeLabels` (WebSocket).
+/// `GET /xrpc/com.atproto.label.subscribeLabels` (WebSocket), for one
+/// labeler.
 ///
-/// The live receiver is taken before the upgrade answer, so a label
-/// committed after the client sees the upgrade is never missed.
+/// On the private labeler the token is checked first, before the upgrade
+/// request is even judged. The live receiver is taken before the upgrade
+/// answer, so a label committed after the client sees the upgrade is never
+/// missed.
 pub async fn subscribe_labels(
-    ws: WebSocketUpgrade,
     State(st): State<LabelStream>,
+    headers: HeaderMap,
     RawQuery(q): RawQuery,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    if let Some(refusal) = refused(st.auth.as_deref(), &headers, SUBSCRIBE_LABELS).await {
+        return refusal;
+    }
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(rejection) => return rejection.into_response(),
+    };
     let cursor = url::form_urlencoded::parse(q.as_deref().unwrap_or("").as_bytes())
         .find(|(k, _)| k == "cursor")
         .map(|(_, v)| v.into_owned());
-    let rx = st.sequencer.subscribe();
-    let Ok(head) = sequencer::head(&st.pool).await else {
+    let Some(rx) = st.sequencer.subscribe(&st.src) else {
+        return XrpcError::internal().into_response();
+    };
+    let Ok(head) = sequencer::head(&st.pool, &st.src).await else {
         return XrpcError::internal().into_response();
     };
     ws.on_upgrade(move |socket| async move {
         let mut conn = Ws(socket);
-        let ended = sequencer::stream(&mut conn, &st.pool, rx, head, cursor.as_deref()).await;
-        tracing::debug!(event = "subscribe_labels_ended", ended = ?ended);
+        let of = StreamOf {
+            src: &st.src,
+            kind: st.kind,
+        };
+        let ended = sequencer::stream(&mut conn, &st.pool, of, rx, head, cursor.as_deref()).await;
+        tracing::debug!(event = "subscribe_labels_ended", labeler = st.kind.as_str(), ended = ?ended);
     })
 }
 
-/// The state `queryLabels` needs: the database and the labeler it answers
-/// for.
-#[derive(Debug, Clone)]
-pub struct LabelQuery {
-    /// The database.
-    pub pool: PgPool,
-    /// The labeler's DID: only its rows are served.
-    pub src: String,
-}
-
 /// `GET /xrpc/com.atproto.label.queryLabels`: one labeler's labels.
-pub async fn query_labels(State(st): State<LabelQuery>, RawQuery(q): RawQuery) -> Response {
+pub async fn query_labels(
+    State(st): State<LabelQuery>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    if let Some(refusal) = refused(st.auth.as_deref(), &headers, QUERY_LABELS).await {
+        return refusal;
+    }
     let params = match QueryLabels::from_query(q.as_deref().unwrap_or("")) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
@@ -92,4 +160,17 @@ pub async fn query_labels(State(st): State<LabelQuery>, RawQuery(q): RawQuery) -
         Ok(page) => Json(query_labels_json(&page)).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// The two label routes of one labeler.
+pub fn routes(stream: LabelStream, query: LabelQuery) -> axum::Router {
+    use axum::routing::get;
+    axum::Router::new()
+        .route(&format!("/xrpc/{QUERY_LABELS}"), get(query_labels))
+        .with_state(query)
+        .merge(
+            axum::Router::new()
+                .route(&format!("/xrpc/{SUBSCRIBE_LABELS}"), get(subscribe_labels))
+                .with_state(stream),
+        )
 }

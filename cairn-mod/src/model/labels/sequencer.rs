@@ -1,25 +1,32 @@
 //! The label sequencer and the `subscribeLabels` stream (,,
 //!).
 //!
+//! **One sequence per labeler.** Each labeler (`src`)
+//! has its own gap-free `seq`; every head, page, cursor and frame here is
+//! one labeler's, and a consumer is a consumer of one labeler.
+//!
 //! - **Sequencer.** Every label insert also sends `NOTIFY cairn_label`,
-//!   delivered on commit. One [`Sequencer`] per process listens, reads the
-//!   rows above the last id it saw in id order, and fans each out to the
-//!   connections. Because label rows are written only under the chain-tip
-//!   lock, ids become visible in id order, so reading `id > last` never
+//!   delivered on commit. One [`Sequencer`] per process listens, reads each
+//!   labeler's rows above the last `seq` it saw of that labeler, in `seq`
+//!   order, and fans each out to that labeler's connections only. Because
+//!   label rows are written only under the chain-tip lock, each labeler's
+//!   `seq` values become visible in order, so reading `seq > last` never
 //!   skips a row that commits later. A 5 s poll covers a lost notification.
 //! - **A connection** ([`stream`]): no cursor streams live labels only; a
-//!   cursor at or below the head replays `cursor < id <= head` in pages of
-//!   500 and then streams live, skipping ids already sent; a cursor above
-//!   the head is answered `FutureCursor` and closed; a cursor that is not an
-//!   integer closes the connection (1008). The whole history is replayed:
-//!   the table is append-only, negations are rows of their own.
+//!   cursor at or below the labeler's head replays `cursor < seq <= head` in
+//!   pages of 500 and then streams live, skipping numbers already sent; a
+//!   cursor above that head is answered `FutureCursor` and closed; a cursor
+//!   that is not an integer closes the connection (1008). The whole history
+//!   is replayed: the table is append-only, negations are rows of their own.
 //! - **A slow consumer** whose live buffer passes 500 labels is sent
 //!   `ConsumerTooSlow` and closed.
 //! - **Restore hold.** While `labels_held_after_restore` is set in
 //!   `service_state`, each connection is recorded under
-//!   `subscribe_connections_since_restore` with the cursor it presented and
-//!   whether it was answered `FutureCursor`, for the operator (`cairn admin
-//!   status`, the UI header).
+//!   `subscribe_connections_since_restore` with its labeler, the cursor it
+//!   presented and whether it was answered `FutureCursor`, for the operator
+//!   (`cairn admin status`, the UI header). A private connection reaches
+//!   [`stream`] only once its token passed, so a refused one is never
+//!   listed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,6 +37,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::sync::broadcast;
 
+use super::identity::LabelerKind;
 use super::store::{LabelRow, from_row};
 use super::{StoredLabel, wire_value};
 
@@ -48,18 +56,25 @@ pub const MAX_RECORDED: i32 = 1000;
 
 const POLL: Duration = Duration::from_secs(5);
 
-/// The process's label fan-out.
+/// The process's label fan-out: one channel per labeler.
 #[derive(Debug, Clone)]
 pub struct Sequencer {
-    tx: broadcast::Sender<Arc<StoredLabel>>,
+    channels: Arc<Vec<(String, broadcast::Sender<Arc<StoredLabel>>)>>,
 }
 
-/// Rows with `after < id <= upto`, in id order, at most [`PAGE`].
-async fn page(pool: &PgPool, after: i64, upto: i64) -> Result<Vec<StoredLabel>, sqlx::Error> {
+/// `src`'s rows with `after < seq <= upto`, in `seq` order, at most
+/// [`PAGE`].
+async fn page(
+    pool: &PgPool,
+    src: &str,
+    after: i64,
+    upto: i64,
+) -> Result<Vec<StoredLabel>, sqlx::Error> {
     let rows: Vec<LabelRow> = sqlx::query_as(
         "SELECT id, seq, src, uri, cid, val, neg, cts, exp, sig, event_id FROM label
-         WHERE id > $1 AND id <= $2 ORDER BY id LIMIT $3",
+         WHERE src = $1 AND seq > $2 AND seq <= $3 ORDER BY seq LIMIT $4",
     )
+    .bind(src)
     .bind(after)
     .bind(upto)
     .bind(PAGE)
@@ -68,26 +83,28 @@ async fn page(pool: &PgPool, after: i64, upto: i64) -> Result<Vec<StoredLabel>, 
     Ok(rows.into_iter().map(from_row).collect())
 }
 
-/// The highest label id (0 when there is none).
+/// The labeler `src`'s head: its highest `seq` (0 when it has none).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn head(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    let h: Option<i64> = sqlx::query_scalar("SELECT max(id) FROM label")
+pub async fn head(pool: &PgPool, src: &str) -> Result<i64, sqlx::Error> {
+    let h: Option<i64> = sqlx::query_scalar("SELECT max(seq) FROM label WHERE src = $1")
+        .bind(src)
         .fetch_one(pool)
         .await?;
     Ok(h.unwrap_or(0))
 }
 
 impl Sequencer {
-    /// Start the sequencer task with the default buffer.
+    /// Start the sequencer task for the labelers `srcs` (their DIDs), with
+    /// the default buffer.
     ///
     /// # Errors
     ///
     /// The listener cannot connect.
-    pub async fn start(pool: PgPool) -> Result<Self, sqlx::Error> {
-        Self::start_with_buffer(pool, BUFFER).await
+    pub async fn start(pool: PgPool, srcs: &[&str]) -> Result<Self, sqlx::Error> {
+        Self::start_with_buffer(pool, srcs, BUFFER).await
     }
 
     /// Start with a given per-connection buffer (tests use a small one).
@@ -95,12 +112,22 @@ impl Sequencer {
     /// # Errors
     ///
     /// The listener cannot connect.
-    pub async fn start_with_buffer(pool: PgPool, buffer: usize) -> Result<Self, sqlx::Error> {
+    pub async fn start_with_buffer(
+        pool: PgPool,
+        srcs: &[&str],
+        buffer: usize,
+    ) -> Result<Self, sqlx::Error> {
         let mut listener = PgListener::connect_with(&pool).await?;
         listener.listen(CHANNEL).await?;
-        let (tx, _) = broadcast::channel(buffer);
-        let mut last = head(&pool).await?;
-        let out = tx.clone();
+        let mut channels = Vec::with_capacity(srcs.len());
+        let mut lasts = Vec::with_capacity(srcs.len());
+        for src in srcs {
+            let (tx, _) = broadcast::channel(buffer);
+            channels.push(((*src).to_owned(), tx));
+            lasts.push(head(&pool, src).await?);
+        }
+        let channels = Arc::new(channels);
+        let out = channels.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -111,34 +138,42 @@ impl Sequencer {
                     }
                     () = tokio::time::sleep(POLL) => {}
                 }
-                // Drain everything committed above `last`.
-                loop {
-                    let rows = match page(&pool, last, i64::MAX).await {
-                        Ok(r) => r,
-                        Err(e) => {
-                            tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
+                // Drain everything committed above each labeler's `last`.
+                // (The notification names the labeler; draining both is as
+                // cheap and also covers a lost one.)
+                for ((src, tx), last) in out.iter().zip(lasts.iter_mut()) {
+                    loop {
+                        let rows = match page(&pool, src, *last, i64::MAX).await {
+                            Ok(r) => r,
+                            Err(e) => {
+                                tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
+                                break;
+                            }
+                        };
+                        let n = rows.len();
+                        for row in rows {
+                            *last = row.seq;
+                            // No receivers is fine.
+                            let _ = tx.send(Arc::new(row));
+                        }
+                        if i64::try_from(n).unwrap_or(i64::MAX) < PAGE {
                             break;
                         }
-                    };
-                    let n = rows.len();
-                    for row in rows {
-                        last = row.id;
-                        // No receivers is fine.
-                        let _ = out.send(Arc::new(row));
-                    }
-                    if i64::try_from(n).unwrap_or(i64::MAX) < PAGE {
-                        break;
                     }
                 }
             }
         });
-        Ok(Self { tx })
+        Ok(Self { channels })
     }
 
-    /// A receiver for live labels. Take it **before** reading the head, so
+    /// A receiver for the labeler `src`'s live labels (`None` for a DID that
+    /// is not one of the labelers). Take it **before** reading the head, so
     /// nothing committed between the two is missed.
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<StoredLabel>> {
-        self.tx.subscribe()
+    pub fn subscribe(&self, src: &str) -> Option<broadcast::Receiver<Arc<StoredLabel>>> {
+        self.channels
+            .iter()
+            .find(|(s, _)| s == src)
+            .map(|(_, tx)| tx.subscribe())
     }
 }
 
@@ -161,7 +196,7 @@ fn frame(h: LexValue, body: LexValue) -> Vec<u8> {
 /// [label]}`.
 pub fn labels_frame(l: &StoredLabel) -> Option<Vec<u8>> {
     let mut body = BTreeMap::new();
-    body.insert("seq".to_owned(), LexValue::Integer(l.id));
+    body.insert("seq".to_owned(), LexValue::Integer(l.seq));
     body.insert(
         "labels".to_owned(),
         LexValue::Array(vec![wire_value(&l.label).ok()?]),
@@ -228,17 +263,23 @@ pub enum Ended {
     ServerSide,
 }
 
-/// Record a connection during a restore hold (no-op when no hold is set).
+/// Record a connection to `labeler`'s stream during a restore hold (no-op
+/// when no hold is set).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn record_connection(
     pool: &PgPool,
+    labeler: LabelerKind,
     cursor: Option<&str>,
     future_cursor: bool,
 ) -> Result<(), sqlx::Error> {
-    let entry = serde_json::json!([{ "cursor": cursor, "futureCursor": future_cursor }]);
+    let entry = serde_json::json!([{
+        "labeler": labeler.as_str(),
+        "cursor": cursor,
+        "futureCursor": future_cursor
+    }]);
     sqlx::query(
         "INSERT INTO service_state (key, value, updated_at)
          SELECT $1, jsonb_set($2::jsonb, '{0,at}', to_jsonb(clock_timestamp())), clock_timestamp()
@@ -256,13 +297,23 @@ pub async fn record_connection(
     Ok(())
 }
 
-/// Serve one connection. `rx` was taken from the [`Sequencer`] and then
-/// `head` read with [`head`], both before the upgrade answer, so a label
-/// committed after the client sees the upgrade has an id above `head` and
-/// arrives on `rx`.
+/// The labeler a connection consumes: its DID and which one it is.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamOf<'a> {
+    /// The labeler's DID.
+    pub src: &'a str,
+    /// Which labeler.
+    pub kind: LabelerKind,
+}
+
+/// Serve one connection to `of`'s stream. `rx` was taken from the
+/// [`Sequencer`] for that labeler and then `head` read with [`head`] for it,
+/// both before the upgrade answer, so a label committed after the client
+/// sees the upgrade has a `seq` above `head` and arrives on `rx`.
 pub async fn stream<C: Conn>(
     conn: &mut C,
     pool: &PgPool,
+    of: StreamOf<'_>,
     mut rx: broadcast::Receiver<Arc<StoredLabel>>,
     head: i64,
     cursor: Option<&str>,
@@ -276,7 +327,7 @@ pub async fn stream<C: Conn>(
         }
     };
     let future = parsed.is_some_and(|c| c > head);
-    if let Err(e) = record_connection(pool, cursor, future).await {
+    if let Err(e) = record_connection(pool, of.kind, cursor, future).await {
         tracing::warn!(event = "subscribe_connection_record_failed", error = %crate::error::Error::from(e));
     }
     if future {
@@ -295,7 +346,7 @@ pub async fn stream<C: Conn>(
         // Replay (c, head] in pages.
         last = c.max(0);
         while last < head {
-            let Ok(rows) = page(pool, last, head).await else {
+            let Ok(rows) = page(pool, of.src, last, head).await else {
                 conn.close(close::GOING_AWAY, "unavailable").await;
                 return Ended::ServerSide;
             };
@@ -303,7 +354,7 @@ pub async fn stream<C: Conn>(
                 break;
             }
             for r in rows {
-                last = r.id;
+                last = r.seq;
                 let Some(f) = labels_frame(&r) else { continue };
                 if !conn.send(f).await {
                     return Ended::ClientGone;
@@ -318,10 +369,11 @@ pub async fn stream<C: Conn>(
             biased;
             r = rx.recv() => match r {
                 Ok(l) => {
-                    if l.id <= last {
+                    // The channel is this labeler's; the check is a guard.
+                    if l.label.src != of.src || l.seq <= last {
                         continue;
                     }
-                    last = l.id;
+                    last = l.seq;
                     let Some(f) = labels_frame(&l) else { continue };
                     if !conn.send(f).await {
                         return Ended::ClientGone;

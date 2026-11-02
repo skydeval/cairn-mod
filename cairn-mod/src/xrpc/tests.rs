@@ -25,7 +25,12 @@ pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
         config: Arc::new(loaded.config),
         key: Arc::new(SigningKey::from_bytes([0x42; 32])),
         auth: Arc::new(auth),
-        sequencer: Sequencer::start(pool.clone()).await.unwrap(),
+        sequencer: Sequencer::start(
+            pool.clone(),
+            &["did:web:mod.example", "did:web:labels-private.mod.example"],
+        )
+        .await
+        .unwrap(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
