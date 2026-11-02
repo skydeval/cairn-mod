@@ -275,16 +275,21 @@ pub async fn serve_until(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> ExitCode {
     let upstreams = prism_upstreams(loaded, labelers.public.key.clone());
-    serve_with(loaded, labelers, listen, metrics, upstreams, shutdown).await
+    serve_with(loaded, labelers, listen, None, metrics, upstreams, shutdown).await
 }
 
 /// Wait for the instance lock, connect, start the scope watcher and the E5
 /// probe, bind `listen`, and serve until `shutdown` completes (exit 0) or
 /// the lock connection fails its check (exit 70).
+///
+/// `bound`, when given, receives the address actually bound, the moment
+/// the listener exists (so `listen` may name port 0). It is dropped
+/// unsent when the start fails before binding.
 pub async fn serve_with<M, I>(
     loaded: &Loaded,
     labelers: Labelers,
     listen: SocketAddr,
+    bound: Option<tokio::sync::oneshot::Sender<SocketAddr>>,
     metrics: Metrics,
     upstreams: Upstreams<M, I>,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -438,9 +443,13 @@ where
             return ExitCode::from(STARTUP_FAILED);
         }
     };
+    let addr = listener.local_addr().unwrap_or(listen);
+    if let Some(bound) = bound {
+        let _ = bound.send(addr);
+    }
     tracing::info!(
         event = "serving",
-        addr = %listen,
+        addr = %addr,
         label_key = %key.did_key(),
         private_label_key = %labelers.private.key.did_key()
     );
@@ -592,7 +601,6 @@ mod tests {
         let oauth = crate::testing::key_file();
         let loaded =
             crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
-        let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let upstreams = Upstreams {
             e1: Arc::new(FakeE1(Mode::Community, Duration::from_millis(800))),
@@ -600,22 +608,27 @@ mod tests {
             prism: None,
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
-            serve_with(&loaded, test_labelers(), addr, metrics, upstreams, async {
-                let _ = stop_rx.await;
-            })
+            serve_with(
+                &loaded,
+                test_labelers(),
+                any_port(),
+                Some(bound_tx),
+                metrics,
+                upstreams,
+                async {
+                    let _ = stop_rx.await;
+                },
+            )
             .await
         });
-        let mut up = false;
-        for _ in 0..100 {
-            if listening(addr).await {
-                up = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(up, "serves");
-        // The moment the listener answers, the startup read has completed.
+        let addr = tokio::time::timeout(Duration::from_secs(5), bound_rx)
+            .await
+            .expect("binds")
+            .expect("binds");
+        assert!(listening(addr).await, "serves");
+        // The moment the listener exists, the startup read has completed.
         let scope: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'observed_scope'")
                 .fetch_optional(&pool)
@@ -638,7 +651,8 @@ mod tests {
         let code = serve_with(
             &loaded,
             test_labelers(),
-            free_addr(),
+            any_port(),
+            None,
             metrics,
             fakes(),
             std::future::pending(),
@@ -740,13 +754,14 @@ mod tests {
         .await
         .unwrap();
         let (_rec, metrics) = Metrics::unregistered();
-        let addr = free_addr();
+        let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
         let code = tokio::time::timeout(
             Duration::from_secs(10),
             serve_with(
                 &loaded,
                 test_labelers(),
-                addr,
+                any_port(),
+                Some(bound_tx),
                 metrics,
                 fakes(),
                 std::future::pending(),
@@ -755,7 +770,7 @@ mod tests {
         .await
         .expect("exits, does not serve");
         assert_eq!(code, ExitCode::from(78));
-        assert!(!listening(addr).await, "nothing was bound");
+        assert!(bound_rx.await.is_err(), "nothing was bound");
         let scope: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'observed_scope'")
                 .fetch_optional(&pool)
@@ -782,9 +797,10 @@ mod tests {
         assert_eq!(load_signing_key(&missing).unwrap_err(), ExitCode::from(78));
     }
 
-    fn free_addr() -> SocketAddr {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
+    /// Port 0: the kernel picks a free port at bind time, and `serve_with`
+    /// reports it, so no other test can take the port in between.
+    fn any_port() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
     }
 
     async fn listening(addr: SocketAddr) -> bool {
@@ -813,33 +829,40 @@ mod tests {
             crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
         let other = InstanceLock::acquire(&url, Duration::from_millis(100)).await;
 
-        let addr = free_addr();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (bound_tx, mut bound_rx) = tokio::sync::oneshot::channel();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_with(&loaded, test_labelers(), addr, metrics, fakes(), async {
-                let _ = stop_rx.await;
-            })
+            serve_with(
+                &loaded,
+                test_labelers(),
+                any_port(),
+                Some(bound_tx),
+                metrics,
+                fakes(),
+                async {
+                    let _ = stop_rx.await;
+                },
+            )
             .await
         });
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert!(
-            !listening(addr).await,
+        // The address is reported the moment the listener exists, so no
+        // report means no listener; nothing else can answer for it.
+        assert_eq!(
+            bound_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty),
             "nothing is bound while another holds the lock"
         );
         assert!(!task.is_finished(), "it waits, it does not exit");
 
         other.release().await;
-        let mut up = false;
-        for _ in 0..80 {
-            if listening(addr).await {
-                up = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(up, "serves once the lock is free");
+        let addr = tokio::time::timeout(Duration::from_secs(8), bound_rx)
+            .await
+            .expect("serves once the lock is free")
+            .expect("serves once the lock is free");
+        assert!(listening(addr).await, "serves once the lock is free");
         let resp = reqwest::get(format!("http://{addr}/metrics"))
             .await
             .unwrap();
@@ -868,27 +891,26 @@ mod tests {
         let oauth = crate::testing::key_file();
         let loaded =
             crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
-        let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
+        let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             serve_with(
                 &loaded,
                 test_labelers(),
-                addr,
+                any_port(),
+                Some(bound_tx),
                 metrics,
                 fakes(),
                 std::future::pending(),
             )
             .await
         });
-        let mut pid = None;
-        for _ in 0..50 {
-            pid = holder_pid(&pool).await;
-            if pid.is_some() && listening(addr).await {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let addr = tokio::time::timeout(Duration::from_secs(5), bound_rx)
+            .await
+            .expect("binds")
+            .expect("binds");
+        assert!(listening(addr).await, "serves");
+        let pid = holder_pid(&pool).await;
         let pid = pid.expect("serve took the lock");
         let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
             .bind(pid)
