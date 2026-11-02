@@ -62,10 +62,14 @@ pub struct NewEvent {
     pub expires_at: Option<DateTime<Utc>>,
     /// The external id.
     pub external_id: Option<String>,
-    /// Type-specific fields.
+    /// Type-specific fields. Never holds `modTool`.
     pub meta: serde_json::Value,
     /// The creator.
     pub created_by: String,
+    /// `modTool` as canonical DAG-CBOR bytes, from
+    /// [`crate::model::events::mod_tool::parse`]; `None` when the caller sent
+    /// none.
+    pub mod_tool: Option<Vec<u8>>,
 }
 
 /// A new `private_view` row.
@@ -145,6 +149,9 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
     );
     m.insert("created_by".into(), s(&e.created_by));
     m.insert("created_at".into(), micros(created_at));
+    // : the stored bytes as a byte string, only when set, so
+    // every row written before it hashes as it did.
+    put_opt(&mut m, "modTool", e.mod_tool.clone().map(LexValue::Bytes));
     LexValue::Map(m)
 }
 
@@ -216,9 +223,9 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
              (action, subject_type, subject_did, subject_record_path, subject_uri, subject_cid,
               subject_blob_cids, create_label_vals, negate_label_vals, added_tags, removed_tags,
               comment, report_type, duration_in_hours, expires_at, external_id, meta,
-              created_by, created_at, chain_seq, prev_hash, hash)
+              created_by, created_at, chain_seq, prev_hash, hash, mod_tool)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21, $22)
+                 $18, $19, $20, $21, $22, $23)
          RETURNING id",
     )
     .bind(&e.action)
@@ -243,6 +250,7 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(chain_seq)
     .bind(&prev[..])
     .bind(&hash[..])
+    .bind(&e.mod_tool)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -373,13 +381,14 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     expires_at, external_id, meta, created_by, created_at,
                     NULL::text AS moderator_did, NULL::text AS v_subject_uri, NULL::text AS cid,
                     NULL::text AS basis, NULL::text AS anchor_uri, NULL::text AS relation,
-                    NULL::text AS rationale
+                    NULL::text AS rationale, mod_tool
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                     NULL, NULL, NULL, NULL, NULL, NULL, created_at,
-                    moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale
+                    moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
+                    NULL::bytea
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -417,6 +426,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     external_id: row.try_get("external_id")?,
                     meta: row.try_get("meta")?,
                     created_by: row.try_get("created_by")?,
+                    mod_tool: row.try_get("mod_tool")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {
@@ -454,4 +464,88 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row with every optional field set, at a fixed time.
+    fn full_event() -> (NewEvent, DateTime<Utc>) {
+        let t = DateTime::from_timestamp_micros(1_790_000_000_123_456).unwrap();
+        (
+            NewEvent {
+                action: "modEventTakedown".into(),
+                subject_type: "record".into(),
+                subject_did: "did:plc:a".into(),
+                subject_record_path: "app.bsky.feed.post/1".into(),
+                subject_uri: Some("at://did:plc:a/app.bsky.feed.post/1".into()),
+                subject_cid: Some("bafyreicid".into()),
+                subject_blob_cids: vec!["bafkblob".into()],
+                create_label_vals: vec!["spam".into()],
+                negate_label_vals: vec!["nsfw".into()],
+                added_tags: vec!["t1".into()],
+                removed_tags: vec!["t2".into()],
+                comment: Some("why".into()),
+                report_type: Some("com.atproto.moderation.defs#reasonSpam".into()),
+                duration_in_hours: Some(24),
+                expires_at: Some(t + chrono::TimeDelta::hours(24)),
+                external_id: Some("ext".into()),
+                meta: serde_json::json!({"sticky": true, "n": 3}),
+                created_by: "did:plc:mod".into(),
+                mod_tool: None,
+            },
+            t,
+        )
+    }
+
+    #[test]
+    fn mod_tool_is_in_the_content_only_when_set() {
+        let (mut e, t) = full_event();
+        let LexValue::Map(m) = event_content(&e, t) else {
+            panic!("a map")
+        };
+        assert!(!m.contains_key("modTool"));
+        let without = link_hash(&GENESIS, &event_content(&e, t));
+        e.mod_tool = Some(vec![0xa1, 0x61, 0x61, 0x01]);
+        let LexValue::Map(m) = event_content(&e, t) else {
+            panic!("a map")
+        };
+        assert_eq!(
+            m.get("modTool"),
+            Some(&LexValue::Bytes(vec![0xa1, 0x61, 0x61, 0x01]))
+        );
+        let with = link_hash(&GENESIS, &event_content(&e, t));
+        assert_ne!(with, without);
+        e.mod_tool = Some(vec![0xa1, 0x61, 0x61, 0x02]);
+        assert_ne!(link_hash(&GENESIS, &event_content(&e, t)), with);
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// A row without `mod_tool` hashes exactly as before . The
+    /// expected values were computed by this code before `mod_tool` existed.
+    #[test]
+    fn pre_2b_hashes_are_unchanged() {
+        let (e, t) = full_event();
+        let full = link_hash(&GENESIS, &event_content(&e, t));
+        let bare = NewEvent {
+            action: "modEventComment".into(),
+            subject_type: "account".into(),
+            subject_did: "did:plc:a".into(),
+            created_by: "did:plc:mod".into(),
+            ..NewEvent::default()
+        };
+        let bare = link_hash(&full, &event_content(&bare, t));
+        assert_eq!(
+            hex(&full),
+            "21a51b05c8d031144feabddac4391ddabca056cefb3992c8e562a369d206a3e9"
+        );
+        assert_eq!(
+            hex(&bare),
+            "76135f540e6abffbdc2db41bb0c4ff198bb11ae9ef5481e775792fdac43e1512"
+        );
+    }
 }

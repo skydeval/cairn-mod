@@ -732,6 +732,101 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
     assert_eq!(v["event"]["durationInHours"], 24);
 }
 
+/// : `modTool` is stored as DAG-CBOR, chained only when set,
+/// never in `meta`, and shown by `queryEvents` and `getEvent`.
+#[sqlx::test]
+async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
+    use crate::db::{OrderedTx, audit};
+    use crate::model::events::mod_tool;
+
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let append = |tool: Option<Vec<u8>>, n: i32| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = OrderedTx::begin(&pool).await.unwrap();
+            tx.lock_chain_tip().await.unwrap();
+            let a = audit::append_event(
+                &mut tx,
+                &audit::NewEvent {
+                    action: "modEventComment".into(),
+                    subject_type: "account".into(),
+                    subject_did: format!("did:plc:s{n}"),
+                    comment: Some("c".into()),
+                    created_by: "did:plc:mod".into(),
+                    mod_tool: tool,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            a.id
+        }
+    };
+    // A row as  wrote it, then rows with and without modTool.
+    let before = append(None, 1).await;
+    let input: Value =
+        serde_json::from_str(r#"{"name": "automod", "meta": {"x": 100, "queueId": 2}}"#).unwrap();
+    let tool = mod_tool::parse(&input).unwrap();
+    let with = append(Some(tool.bytes().to_vec()), 2).await;
+    let after = append(None, 3).await;
+    assert!(audit::verify(&pool).await.unwrap().is_clean());
+
+    let (bytes, meta): (Option<Vec<u8>>, Value) =
+        sqlx::query_as("SELECT mod_tool, meta FROM moderation_event WHERE id = $1")
+            .bind(with)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bytes.as_deref(), Some(tool.bytes()));
+    assert!(meta.get("modTool").is_none(), "never in meta: {meta}");
+    // Bytes -> JSON -> bytes.
+    let json = mod_tool::decode(&bytes.unwrap()).unwrap();
+    assert_eq!(json, input);
+    assert_eq!(mod_tool::parse(&json).unwrap().bytes(), tool.bytes());
+
+    // queryEvents and getEvent show it; rows without it have no key.
+    let (_, v) = e.get(moderation::QUERY_EVENTS, "", Some(&t)).await;
+    for ev in v["events"].as_array().unwrap() {
+        let id = ev["id"].as_i64().unwrap();
+        if id == with {
+            assert_eq!(ev["modTool"], input);
+        } else {
+            assert!([before, after].contains(&id));
+            assert!(ev.get("modTool").is_none());
+        }
+    }
+    let (_, v) = e
+        .get(moderation::GET_EVENT, &format!("id={with}"), Some(&t))
+        .await;
+    assert_eq!(v["modTool"], input);
+
+    // Editing the stored bytes breaks that row's link alone.
+    let other =
+        mod_tool::parse(&serde_json::json!({"name": "automod", "meta": {"x": 101}})).unwrap();
+    sqlx::query("UPDATE moderation_event SET mod_tool = $2 WHERE id = $1")
+        .bind(with)
+        .bind(other.bytes())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let report = audit::verify(&pool).await.unwrap();
+    assert_eq!(report.rows, 3);
+    assert_eq!(report.broken.len(), 1, "{:?}", report.broken);
+    assert_eq!(report.broken[0].id, with);
+    assert_eq!(report.broken[0].fault, audit::LinkFault::HashMismatch);
+    // Clearing it is reported too.
+    sqlx::query("UPDATE moderation_event SET mod_tool = NULL WHERE id = $1")
+        .bind(with)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audit::verify(&pool).await.unwrap().broken.len(), 1);
+}
+
 #[sqlx::test]
 async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool) {
     let e = env(&pool).await;

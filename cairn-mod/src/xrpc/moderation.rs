@@ -699,13 +699,15 @@ pub struct EventRow {
     pub creator_handle: Option<String>,
     /// The subject's stored handle.
     pub subject_handle: Option<String>,
+    /// `modTool`, canonical DAG-CBOR.
+    pub mod_tool: Option<Vec<u8>>,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
      coalesce(e.subject_cid, s.record_cid) AS subject_cid, e.subject_blob_cids, \
      e.create_label_vals, e.negate_label_vals, e.added_tags, e.removed_tags, e.comment, \
      e.report_type, e.duration_in_hours, e.meta, e.created_by, e.created_at, \
-     m.handle AS creator_handle, d.handle AS subject_handle";
+     m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool";
 
 const EVENT_FROM: &str = "moderation_event e \
      LEFT JOIN moderation_subject_status s \
@@ -780,6 +782,13 @@ pub fn event_view(r: &EventRow) -> Value {
     }
     if let Some(h) = &r.subject_handle {
         v["subjectHandle"] = h.clone().into();
+    }
+    if let Some(t) = r
+        .mod_tool
+        .as_deref()
+        .and_then(crate::model::events::mod_tool::decode)
+    {
+        v["modTool"] = t;
     }
     v
 }

@@ -11,6 +11,7 @@
 //! - [`write_event`]: the event-write step inside an [`crate::db::OrderedTx`]
 //!   (event row and audit link, fold, `tracked_account`, the author
 //!   notification of).
+//! - [`mod_tool`]: the `modTool` check and its stored form.
 //!
 //! **One clock.** An event's `created_at` is the
 //! transaction's one read of the database clock, taken after the chain-tip
@@ -19,6 +20,7 @@
 //! ([`muted_now`]) compare with the database clock too.
 
 mod fold;
+pub mod mod_tool;
 mod write;
 
 #[cfg(test)]

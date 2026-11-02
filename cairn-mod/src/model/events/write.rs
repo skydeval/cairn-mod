@@ -199,6 +199,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         external_id: ev.external_id.clone(),
         meta: serde_json::Value::Object(meta),
         created_by: ev.created_by.clone(),
+        mod_tool: None,
     }
 }
 
