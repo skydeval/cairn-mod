@@ -53,7 +53,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
         UrlRules::default()
     };
 
-    let service = load_service(Section::take(&mut root, "service", out), out)?;
+    let service = load_service(Section::take(&mut root, "service", out), out, rules)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
     let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
@@ -133,19 +133,39 @@ fn load_dev(mut s: Section, out: &mut Vec<SetAside>) -> Result<DevConfig, Config
     })
 }
 
-fn load_service(mut s: Section, out: &mut Vec<SetAside>) -> Result<ServiceConfig, ConfigError> {
+fn load_service(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<ServiceConfig, ConfigError> {
     let mode = s.strict_opt("mode", |v| {
         Mode::parse(v).ok_or_else(|| "must be one of kryphocron_only, community, full".to_owned())
     })?;
     let did = s.req_did("did")?;
     let public_url = s.req_https("public_url")?;
     let signing_key_path = s.req_str("signing_key_path")?.into();
+    let pds_url = s.strict_opt("pds_url", |v| rules.https(v))?;
+    let repo_key = s.strict_opt("repo_key", |v| {
+        let mb = v.strip_prefix("did:key:").unwrap_or(v);
+        let ok = mb.len() > 1
+            && mb.starts_with('z')
+            && mb[1..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'O' | b'I' | b'l'));
+        if ok {
+            Ok(mb.to_owned())
+        } else {
+            Err("must be a base58btc multikey (z…) or its did:key".to_owned())
+        }
+    })?;
     s.finish(out);
     Ok(ServiceConfig {
         mode,
         did,
         public_url,
         signing_key_path,
+        pds_url,
+        repo_key,
     })
 }
 

@@ -98,7 +98,43 @@ pub async fn caller(
 }
 
 /// The service's DID document (`did:web` only).
+///
+/// It always carries `#atproto_label` and `#atproto_labeler`. A
+/// `did:web` service account whose repo lives on a PDS also needs that
+/// repo's entries, so clients and relays can find and verify its records
+/// (the service record above all): `#atproto_pds` from `[service]
+/// pds_url` and `#atproto` from `[service] repo_key`, each when set.
 pub fn did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
+    let did = config.service.did.as_str();
+    let mut doc = did_document_base(config, key);
+    if let Some(repo_key) = &config.service.repo_key {
+        doc["verificationMethod"]
+            .as_array_mut()
+            .expect("an array")
+            .insert(
+                0,
+                json!({
+                    "id": format!("{did}#atproto"),
+                    "type": "Multikey",
+                    "controller": did,
+                    "publicKeyMultibase": repo_key
+                }),
+            );
+    }
+    if let Some(pds) = &config.service.pds_url {
+        doc["service"].as_array_mut().expect("an array").insert(
+            0,
+            json!({
+                "id": "#atproto_pds",
+                "type": "AtprotoPersonalDataServer",
+                "serviceEndpoint": pds.as_str()
+            }),
+        );
+    }
+    doc
+}
+
+fn did_document_base(config: &Config, key: &SigningKey) -> serde_json::Value {
     let did = config.service.did.as_str();
     json!({
         "@context": [

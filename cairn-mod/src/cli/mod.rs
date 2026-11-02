@@ -7,6 +7,7 @@
 pub mod admin;
 #[cfg(feature = "probe")]
 pub mod probe;
+pub mod publish_service_record;
 pub mod serve;
 #[cfg(feature = "stubs")]
 pub mod stubs;
@@ -51,7 +52,11 @@ pub enum Command {
         command: admin::AdminCommand,
     },
     /// Publish the labeler service record for the current mode.
-    PublishServiceRecord,
+    PublishServiceRecord {
+        /// The service account's app password, in a file with mode 0600.
+        #[arg(long, default_value = publish_service_record::DEFAULT_PASSWORD_FILE)]
+        password_file: std::path::PathBuf,
+    },
     /// verification probes (built with the `probe` feature only).
     #[cfg(feature = "probe")]
     Probe {
@@ -74,7 +79,9 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Serve { listen } => serve::run(&cli.config, listen),
         Command::Migrate => migrate(&cli.config),
         Command::Admin { command } => admin::run(command, &cli.config),
-        Command::PublishServiceRecord => not_built("publish-service-record"),
+        Command::PublishServiceRecord { password_file } => {
+            publish_service_record::run(&cli.config, &password_file)
+        }
         #[cfg(feature = "probe")]
         Command::Probe { command } => probe::run(*command),
         #[cfg(feature = "stubs")]

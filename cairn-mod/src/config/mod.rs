@@ -172,6 +172,15 @@ pub struct ServiceConfig {
     pub public_url: NormalizedUrl,
     /// The label signing key file. Required.
     pub signing_key_path: PathBuf,
+    /// Optional: the PDS hosting the service account's repo, where
+    /// `publish-service-record` writes (else the service DID document's
+    /// `#atproto_pds`). For a `did:web` service DID it is also published
+    /// in cairn's `did.json` as `#atproto_pds`.
+    pub pds_url: Option<NormalizedUrl>,
+    /// Optional: the service account's repo signing key (multibase), as
+    /// its PDS reports it; published in a `did:web` `did.json` as
+    /// `#atproto`.
+    pub repo_key: Option<String>,
 }
 
 /// `[database]`.

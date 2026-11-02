@@ -102,8 +102,9 @@ fn check_mode_and_owner(path: &Path, mode: u32, owner: u32, euid: u32) -> Result
     Ok(())
 }
 
+/// The effective UID.
 #[allow(unsafe_code)]
-fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
