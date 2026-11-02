@@ -144,10 +144,78 @@ pub enum ProbeCommand {
         /// cairn's identity.
         #[command(flatten)]
         service: Signing,
-        /// prism's DID.
+        /// prism's DID: the aud subject of every read.
         #[arg(long, default_value = PRISM_DID)]
         prism_did: String,
+        /// Call this URL instead of the #bsky_appview endpoint in prism's
+        /// DID document: an https URL, or http to a loopback IP literal
+        /// with an explicit port (a local prism, e.g.
+        /// http://127.0.0.1:3030). Probe builds only.
+        #[arg(long, value_parser = parse_prism_url)]
+        prism_url: Option<Url>,
     },
+}
+
+/// `--prism-url`: an https URL, or plain http to a loopback IP literal
+/// (`127.0.0.0/8` or `[::1]`) with an explicit port. Either way only a base:
+/// no credentials, path, query or fragment. A host name is refused for http
+/// (`localhost` included), so no DNS answer decides whether the loopback
+/// rule applies.
+///
+/// # Errors
+///
+/// A URL outside those forms, with the reason.
+pub fn parse_prism_url(s: &str) -> Result<Url, String> {
+    let url = Url::parse(s).map_err(|e| e.to_string())?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("no credentials".into());
+    }
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err("a base URL only: no path, query or fragment".into());
+    }
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" => {
+            let loopback = match url.host() {
+                Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+                Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+                _ => false,
+            };
+            if !loopback {
+                return Err("http only to a loopback IP literal (127.0.0.0/8 or [::1])".into());
+            }
+            if url.port().is_none() {
+                return Err("http needs an explicit port other than 80".into());
+            }
+            Ok(url)
+        }
+        _ => Err("https, or http to a loopback IP literal".into()),
+    }
+}
+
+/// The client for a `--prism-url` that [`parse_prism_url`] admitted: strict
+/// for https; for a loopback http URL, http and private addresses allowed
+/// (the host is an IP literal, so the DNS filter has nothing to do). Still
+/// no redirects and the per-call caps. This is the only fetch relaxation of
+/// `prism-aud`, and it exists only in a `probe` build.
+fn prism_url_client(url: &Url) -> HttpClient {
+    if url.scheme() == "http" {
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        })
+    } else {
+        HttpClient::new()
+    }
+}
+
+impl HttpClient {
+    /// Present only in a `probe` build: the `prism-aud --prism-url` loopback
+    /// relaxation is compiled in. A default build's test
+    /// (`a_build_without_the_probe_feature_has_no_prism_url_relaxation`)
+    /// fails if this resolves there.
+    #[cfg(test)]
+    pub(crate) const PROBE_PRISM_URL_BUILT: bool = true;
 }
 
 /// cairn's identity and public URL.
@@ -288,9 +356,11 @@ pub fn run(command: ProbeCommand) -> ExitCode {
                 )
                 .await
             }
-            ProbeCommand::PrismAud { service, prism_did } => {
-                prism_aud_cmd(&service, &prism_did).await
-            }
+            ProbeCommand::PrismAud {
+                service,
+                prism_did,
+                prism_url,
+            } => prism_aud_cmd(&service, &prism_did, prism_url.as_ref()).await,
         }
     })
 }
@@ -905,31 +975,54 @@ async fn pds_reverse_timed_cmd(
     }
 }
 
-async fn prism_aud_cmd(service: &Signing, prism_did: &str) -> ExitCode {
+async fn prism_aud_cmd(service: &Signing, prism_did: &str, prism_url: Option<&Url>) -> ExitCode {
     let key = match load_key(&service.key) {
         Ok(k) => k,
         Err(c) => return c,
     };
-    let http = HttpClient::new();
-    let resolver = DidResolver::new(http.clone());
-    let endpoint = match resolver.resolve(prism_did, Freshness::Fresh).await {
-        Ok(doc) => match doc.appview_endpoint() {
-            Some(e) => e,
-            None => {
-                eprintln!("cairn probe prism-aud: prism's DID document has no #bsky_appview");
-                return ExitCode::FAILURE;
+    let (http, endpoint) = match prism_url {
+        // `--prism-url`: the DID document is not read.
+        Some(url) => (prism_url_client(url), url.clone()),
+        None => {
+            let http = HttpClient::new();
+            let resolver = DidResolver::new(http.clone());
+            match resolver.resolve(prism_did, Freshness::Fresh).await {
+                Ok(doc) => match doc.appview_endpoint() {
+                    Some(e) => (http, e),
+                    None => {
+                        eprintln!(
+                            "cairn probe prism-aud: prism's DID document has no #bsky_appview"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("cairn probe prism-aud: cannot resolve {prism_did}: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
-        },
-        Err(e) => {
-            eprintln!("cairn probe prism-aud: cannot resolve {prism_did}: {e}");
-            return ExitCode::FAILURE;
         }
     };
     let signer = ServiceSigner::new(&service.service_did, key, Arc::new(SystemClock));
-    let url = match endpoint.join(&format!("/xrpc/{GET_MEMBERSHIPS}")) {
-        Ok(u) => u,
-        Err(_) => return ExitCode::FAILURE,
-    };
+    match prism_aud_json(&http, &endpoint, &signer, prism_did, prism_url.is_some()).await {
+        Some(out) => {
+            println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::FAILURE,
+    }
+}
+
+/// One `getMemberships` read of `endpoint` per `aud` form, `prism_did` the
+/// subject of each; `None` when the endpoint cannot take the method path.
+async fn prism_aud_json(
+    http: &HttpClient,
+    endpoint: &Url,
+    signer: &ServiceSigner,
+    prism_did: &str,
+    endpoint_from_flag: bool,
+) -> Option<serde_json::Value> {
+    let url = endpoint.join(&format!("/xrpc/{GET_MEMBERSHIPS}")).ok()?;
     let mut results = Vec::new();
     for (form, aud) in [
         ("bare", prism_did.to_owned()),
@@ -960,14 +1053,13 @@ async fn prism_aud_cmd(service: &Signing, prism_did: &str) -> ExitCode {
         results.push(r);
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    let out = serde_json::json!({
+    Some(serde_json::json!({
         "probe": "prism_aud",
         "endpoint": endpoint.as_str(),
+        "endpoint_source": if endpoint_from_flag { "--prism-url" } else { "did_document" },
         "iss": signer.iss(),
         "results": results,
-    });
-    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
-    ExitCode::SUCCESS
+    }))
 }
 
 #[cfg(test)]
@@ -1304,5 +1396,146 @@ mod tests {
         }
         let all = format!("{v}{table}");
         assert!(!all.contains("SECRET-VALUE"), "no record value printed");
+    }
+
+    #[test]
+    fn prism_url_admits_https_and_loopback_http_only() {
+        for ok in [
+            "https://prism.example",
+            "https://prism.example:8443/",
+            "http://127.0.0.1:3030",
+            "http://127.9.9.9:3030/",
+            "http://[::1]:3030",
+        ] {
+            parse_prism_url(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            // A name, even one that resolves to loopback: no DNS answer
+            // decides the rule.
+            "http://localhost:3030",
+            "http://prism.example:3030",
+            // Private but not loopback.
+            "http://10.0.0.1:3030",
+            "http://192.168.1.10:3030",
+            "http://[fd00::1]:3030",
+            // No explicit port (80 is the default and dropped).
+            "http://127.0.0.1",
+            "http://127.0.0.1:80",
+            // Other schemes, credentials, non-base URLs.
+            "ws://127.0.0.1:3030",
+            "ftp://127.0.0.1:3030",
+            "http://u:p@127.0.0.1:3030",
+            "https://u@prism.example",
+            "http://127.0.0.1:3030/xrpc",
+            "http://127.0.0.1:3030/?x=1",
+            "https://prism.example/#f",
+        ] {
+            assert!(parse_prism_url(bad).is_err(), "{bad} must be refused");
+        }
+        // Only the loopback http form relaxes the client.
+        assert_eq!(
+            prism_url_client(&parse_prism_url("https://prism.example").unwrap()).policy(),
+            FetchPolicy::STRICT
+        );
+        // The flag parses on the command line; a refused URL fails parsing.
+        use clap::Parser as _;
+        let base = [
+            "cairn",
+            "probe",
+            "prism-aud",
+            "--service-did",
+            "did:web:mod.example",
+            "--key",
+            "/k",
+            "--prism-did",
+            "did:web:prism.example",
+        ];
+        let ok = super::super::Cli::try_parse_from(
+            base.iter()
+                .copied()
+                .chain(["--prism-url", "http://127.0.0.1:3030"]),
+        )
+        .unwrap();
+        let super::super::Command::Probe { command } = ok.command else {
+            panic!("not probe")
+        };
+        let ProbeCommand::PrismAud { prism_url, .. } = *command else {
+            panic!("not prism-aud")
+        };
+        assert_eq!(prism_url.unwrap().as_str(), "http://127.0.0.1:3030/");
+        assert!(
+            super::super::Cli::try_parse_from(
+                base.iter()
+                    .copied()
+                    .chain(["--prism-url", "http://10.0.0.1:3030"])
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn prism_url_skips_the_did_document_and_keeps_the_aud_subject() {
+        let stub = StubServer::start().await;
+        stub.script(
+            "GET",
+            &format!("/xrpc/{GET_MEMBERSHIPS}"),
+            [
+                Reply::json(200, &serde_json::json!({"publicScope": []})),
+                Reply::xrpc_error(401, "BadAud", "x"),
+                Reply::xrpc_error(401, "BadAud", "x"),
+            ],
+        );
+        // The stub speaks http on 127.0.0.1, as a local prism does.
+        let endpoint = parse_prism_url(&stub.url()).unwrap();
+        let http = prism_url_client(&endpoint);
+        let signer = ServiceSigner::new(
+            "did:web:mod.example",
+            Arc::new(SigningKey::from_bytes([0x42; 32])),
+            Arc::new(SystemClock),
+        );
+        let v = prism_aud_json(&http, &endpoint, &signer, "did:web:prism.example", true)
+            .await
+            .unwrap();
+        assert_eq!(v["endpoint_source"], "--prism-url");
+        assert_eq!(v["results"][0]["status"], 200);
+        assert_eq!(v["results"][1]["error"], "BadAud");
+        // Every request went to the given URL, and nothing else was asked
+        // (no DID document fetch).
+        let all = stub.requests();
+        let sent = stub.requests_to(&format!("/xrpc/{GET_MEMBERSHIPS}"));
+        assert_eq!(all.len(), 3);
+        assert_eq!(sent.len(), 3);
+        let auds: Vec<String> = sent
+            .iter()
+            .map(|r| {
+                let bearer = r.headers["authorization"].to_str().unwrap();
+                let token = bearer.strip_prefix("Bearer ").unwrap();
+                let claims = jwt::parse(token).unwrap().claims;
+                assert_eq!(claims.iss, signer.iss());
+                assert_eq!(claims.lxm, GET_MEMBERSHIPS);
+                claims.aud
+            })
+            .collect();
+        assert_eq!(
+            auds,
+            [
+                "did:web:prism.example",
+                "did:web:prism.example#bsky_appview",
+                "did:web:prism.example#atproto_labeler"
+            ]
+        );
+    }
+
+    /// The default-build test's detection works: in a `probe` build the
+    /// constant resolves.
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn the_prism_url_relaxation_detection_sees_a_probe_build() {
+        #[allow(dead_code)]
+        trait Absent {
+            const PROBE_PRISM_URL_BUILT: bool = false;
+        }
+        impl Absent for HttpClient {}
+        assert!(HttpClient::PROBE_PRISM_URL_BUILT);
     }
 }

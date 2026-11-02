@@ -213,6 +213,43 @@ mod tests {
         assert!(Cli::try_parse_from(["cairn", "admin"]).is_err());
     }
 
+    /// A default or release build has no `prism-aud --prism-url` loopback
+    /// relaxation. `HttpClient::PROBE_PRISM_URL_BUILT` is an inherent
+    /// constant of the probe module, which the `probe` feature alone
+    /// compiles; an inherent constant wins over a trait's, so if that module
+    /// were ever built without the feature this sees `true` and fails (the
+    /// #69 pattern). The command line has no `probe` subcommand either.
+    #[cfg(not(feature = "probe"))]
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn a_build_without_the_probe_feature_has_no_prism_url_relaxation() {
+        use crate::clients::http::{FetchPolicy, HttpClient};
+        trait Absent {
+            const PROBE_PRISM_URL_BUILT: bool = false;
+        }
+        impl Absent for HttpClient {}
+        assert!(
+            !HttpClient::PROBE_PRISM_URL_BUILT,
+            "the --prism-url relaxation is compiled into a build without the probe feature"
+        );
+        assert!(!cfg!(feature = "probe"));
+        assert!(
+            Cli::try_parse_from([
+                "cairn",
+                "probe",
+                "prism-aud",
+                "--service-did",
+                "did:web:mod.example",
+                "--key",
+                "/k",
+                "--prism-url",
+                "http://127.0.0.1:3030",
+            ])
+            .is_err()
+        );
+        assert_eq!(HttpClient::new().policy(), FetchPolicy::STRICT);
+    }
+
     /// A config whose database URL points at the test's own database.
     pub(crate) async fn config_for(pool: &sqlx::PgPool) -> config::Loaded {
         let db: String = sqlx::query_scalar("SELECT current_database()::text")
