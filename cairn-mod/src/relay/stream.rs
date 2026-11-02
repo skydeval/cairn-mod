@@ -25,12 +25,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
-use super::apply::{AccountRow, apply_account, apply_commit, load_cursor, save_cursor};
-use super::frame::{self, Frame, MAX_FRAME_BYTES};
+use super::apply::{
+    AccountRow, apply_account, apply_commit, clear_cursor, load_cursor, save_cursor,
+};
+use super::chain::{self, GapKind};
+use super::frame::{self, Frame, FrameError, MAX_FRAME_BYTES};
 use super::tracked::{Class, TrackedSet};
 use crate::clients::http::{FetchPolicy, is_blocked_ip};
 
@@ -270,15 +273,47 @@ impl Consumer {
         let frame = match frame::decode(bytes) {
             Ok(f) => f,
             Err(e) => {
-                // The gap rules for an undecodable or oversized frame are
-                // (relay consumer II).
+                //: an unusable frame whose DID can be read is a
+                // DID gap (when tracked); one whose DID cannot is a relay
+                // gap.
                 tracing::warn!(event = "relay_frame_undecodable", relay = %self.relay, error = %e);
+                let written = match e {
+                    FrameError::Undecodable { did: Some(did) } => {
+                        if self.tracked.did_class(&did) == Class::Untracked {
+                            Ok(())
+                        } else {
+                            chain::gap_alone(&self.pool, &did, GapKind::Did)
+                                .await
+                                .map(|_| ())
+                        }
+                    }
+                    _ => chain::relay_gap(&self.pool, &self.relay).await.map(|_| ()),
+                };
+                if let Err(e) = written {
+                    tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+                }
                 return Ok(());
             }
         };
         if let Frame::Error { error } = &frame {
             tracing::warn!(event = "relay_error_frame", relay = %self.relay, error = %error);
+            if error == "FutureCursor" || error == "OutdatedCursor" {
+                // A cursor the relay rejects: a relay gap, and the next
+                // connection starts from the relay's live stream.
+                self.cursor_rejected().await;
+            }
             return Err(Ended::ErrorFrame);
+        }
+        if let Frame::Info { name } = &frame {
+            tracing::warn!(event = "relay_info", relay = %self.relay, name = %name);
+            if name == "OutdatedCursor" {
+                // The relay no longer holds our cursor: whatever it dropped
+                // is a relay gap.
+                if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
+                    tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+                }
+            }
+            return Ok(());
         }
         let frame = Arc::new(frame);
         if self.apply(&frame).await {
@@ -347,11 +382,22 @@ impl Consumer {
                 };
                 self.account(frame, did, &row).await
             }
-            // `#sync`, `#info` and the gap rules are "Order and
-            // duplicates" and "Gaps" (relay consumer II).
-            Frame::Sync { .. } | Frame::Info { .. } | Frame::Error { .. } | Frame::Other { .. } => {
-                Ok(())
-            }
+            Frame::Sync {
+                seq,
+                did,
+                rev,
+                time,
+            } => match self.tracked.did_class(did) {
+                Class::Tracked => chain::sync_reset(&self.pool, &self.relay, did, rev, *seq, *time)
+                    .await
+                    .map(|_| ()),
+                Class::Pending => {
+                    self.tracked.hold(&self.relay, frame.clone());
+                    Ok(())
+                }
+                Class::Untracked => Ok(()),
+            },
+            Frame::Info { .. } | Frame::Error { .. } | Frame::Other { .. } => Ok(()),
         };
         match result {
             Ok(()) => true,
@@ -377,6 +423,37 @@ impl Consumer {
                 Ok(())
             }
             Class::Untracked => Ok(()),
+        }
+    }
+
+    /// The relay rejected the cursor: a relay gap, and the stored cursor is
+    /// cleared so the next connection takes the live stream.
+    async fn cursor_rejected(&mut self) {
+        if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
+            tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+        }
+        if let Err(e) = clear_cursor(&self.pool, &self.relay).await {
+            tracing::warn!(event = "relay_cursor_write_failed", relay = %self.relay, error = %crate::error::Error::from(e));
+        }
+        self.processed = None;
+        self.written = None;
+    }
+
+    /// A frame over the 5 MiB cap ended the connection before cairn could
+    /// read its DID: a relay gap, and the cursor moves one past the last
+    /// processed frame so the next connection does not ask for it again.
+    async fn over_cap(&mut self) {
+        tracing::warn!(event = "relay_frame_over_cap", relay = %self.relay);
+        if let Err(e) = chain::relay_gap(&self.pool, &self.relay).await {
+            tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+        }
+        let base = match self.storable_cursor() {
+            Some(c) => Some(c),
+            None => load_cursor(&self.pool, &self.relay).await.ok().flatten(),
+        };
+        if let Some(c) = base {
+            self.processed = Some(c + 1);
+            self.save_cursor(true).await;
         }
     }
 
@@ -438,6 +515,10 @@ impl Consumer {
             tokio::select! {
                 msg = tokio::time::timeout_at(stall_at, ws.next()) => match msg {
                     Err(_) => break Ended::Stalled,
+                    Ok(Some(Err(WsError::Capacity(_)))) => {
+                        self.over_cap().await;
+                        break Ended::Closed;
+                    }
                     Ok(None | Some(Err(_))) => break Ended::Closed,
                     Ok(Some(Ok(Message::Binary(b)))) => {
                         got = true;

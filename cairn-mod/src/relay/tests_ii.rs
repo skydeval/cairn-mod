@@ -1,0 +1,986 @@
+//! remaining relay cases: per-relay chains, gaps, bounds, block
+//! stripping, forged revs and follow-up reads.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use proto_blue::lex_data::Cid;
+use serde_json::json;
+use sqlx::PgPool;
+use url::Url;
+
+use super::apply::{CommitApplied, apply_commit};
+use super::chain::{self, GapKind, tid_at};
+use super::followup::{self, AnyOutboxRow, FollowupOutcome};
+use super::frame::{Action, Commit, Op, car, encode_frame};
+use super::tests::{
+    Capture, DID, R1, R2, consumer, count, last_rev, post, track, tracked_set, uri,
+};
+use super::tracked::TrackedSet;
+use crate::auth::key::SigningKey;
+use crate::auth::outbound::ServiceSigner;
+use crate::clients::did::DidResolver;
+use crate::clients::http::{FetchPolicy, HttpClient};
+use crate::clients::pds::PdsClient;
+use crate::clock::ManualClock;
+use crate::model::record::check_version;
+use crate::model::snapshot::chain::{
+    ChainInput, IndexAnswer, IndexLive, IndexVersion, ReadOutcome, apply_read,
+};
+use crate::telemetry::Redacted;
+use crate::testing::{EventFixture, Reply, StubServer, TestSubject};
+
+/// A rev `secs` after a fixed point an hour ago.
+fn rev(secs: i64) -> String {
+    static BASE: std::sync::OnceLock<DateTime<Utc>> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(|| Utc::now() - TimeDelta::hours(1));
+    tid_at(base + TimeDelta::seconds(secs))
+}
+
+fn op(action: Action, rkey: &str, cid: Option<&Cid>) -> Op {
+    Op {
+        action,
+        collection: "app.bsky.feed.post".into(),
+        rkey: rkey.into(),
+        cid: cid.cloned(),
+    }
+}
+
+fn mk(seq: i64, rev: &str, since: Option<&str>, ops: Vec<Op>, blocks: &[(Cid, Vec<u8>)]) -> Commit {
+    Commit {
+        seq,
+        repo: DID.into(),
+        rev: rev.into(),
+        since: since.map(str::to_owned),
+        time: None,
+        ops,
+        blocks: car(&[], blocks),
+    }
+}
+
+async fn apply(pool: &PgPool, relay: &str, set: &TrackedSet, c: &Commit) -> CommitApplied {
+    apply_commit(pool, relay, c, set).await.unwrap()
+}
+
+async fn missing(pool: &PgPool, relay: &str) -> Vec<String> {
+    let v: serde_json::Value =
+        sqlx::query_scalar("SELECT missing_revs FROM relay_chain WHERE relay = $1 AND did = $2")
+            .bind(relay)
+            .bind(DID)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["rev"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn gap_version(pool: &PgPool) -> Option<i64> {
+    sqlx::query_scalar("SELECT version FROM relay_gap WHERE did = $1")
+        .bind(DID)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn per_relay_chains_remember_a_skipped_rev_and_raise_it_once(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let (r1, r2, r3) = (rev(1), rev(2), rev(3));
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    // The fast relay delivers all three; the slow one skips r2.
+    for c in [e(&r1, None), e(&r2, Some(&r1)), e(&r3, Some(&r2))] {
+        assert!(!apply(&pool, R1, &set, &c).await.gap);
+    }
+    assert!(!apply(&pool, R2, &set, &e(&r1, None)).await.gap);
+    assert!(!apply(&pool, R2, &set, &e(&r3, Some(&r2))).await.gap);
+    assert_eq!(missing(&pool, R2).await, vec![r2.clone()]);
+    assert!(
+        missing(&pool, R1).await.is_empty(),
+        "the other chain is unaffected"
+    );
+    assert_eq!(last_rev(&pool, R2, DID).await.as_deref(), Some(r3.as_str()));
+    assert_eq!(gap_version(&pool).await, None);
+
+    // The fast relay's copy of r2 never fills the slow relay's entry.
+    apply(&pool, R1, &set, &e(&r2, Some(&r1))).await;
+    assert_eq!(missing(&pool, R2).await, vec![r2.clone()]);
+
+    // Not yet 60 s: nothing raised. Past it: one gap, the entry removed,
+    // and never raised again.
+    assert_eq!(chain::expire_missing_once(&pool).await.unwrap(), 0);
+    sqlx::query(
+        "UPDATE relay_chain SET missing_revs = jsonb_set(missing_revs, '{0,first_seen_at}',
+             to_jsonb(clock_timestamp() - interval '61 seconds'))
+         WHERE relay = $1",
+    )
+    .bind
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(chain::expire_missing_once(&pool).await.unwrap(), 1);
+    assert!(gap_version(&pool).await.is_some());
+    assert!(missing(&pool, R2).await.is_empty());
+    assert_eq!(chain::expire_missing_once(&pool).await.unwrap(), 0);
+}
+
+#[sqlx::test]
+async fn a_late_commit_fills_its_own_relays_missing_rev(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let (r1, r2, r3) = (rev(1), rev(2), rev(3));
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    apply(&pool, R2, &set, &e(&r1, None)).await;
+    apply(&pool, R2, &set, &e(&r3, Some(&r2))).await;
+    assert_eq!(missing(&pool, R2).await, vec![r2.clone()]);
+    let late = apply(&pool, R2, &set, &e(&r2, Some(&r1))).await;
+    assert!(!late.gap, "a replay below last_rev never makes a gap");
+    assert!(missing(&pool, R2).await.is_empty(), "filled");
+    assert_eq!(last_rev(&pool, R2, DID).await.as_deref(), Some(r3.as_str()));
+}
+
+#[sqlx::test]
+async fn a_stripped_block_is_filled_by_the_honest_copy_and_a_forged_cid_is_written_beside(
+    pool: PgPool,
+) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let (cid, block) = post("genuine");
+    let r1 = rev(10);
+    // The fast relay strips the block.
+    let stripped = mk(1, &r1, None, vec![op(Action::Update, "a", Some(&cid))], &[]);
+    let a = apply(&pool, R1, &set, &stripped).await;
+    assert_eq!((a.written, a.stored), (1, 0));
+    // The slow relay's honest copy: no new row, but the block is stored.
+    let honest = mk(
+        1,
+        &r1,
+        None,
+        vec![op(Action::Update, "a", Some(&cid))],
+        &[(cid.clone(), block)],
+    );
+    let b = apply(&pool, R2, &set, &honest).await;
+    assert_eq!((b.written, b.copies, b.stored), (0, 1, 1));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        1
+    );
+    // A forged op at the same rev with another CID is a different op:
+    // written beside, and logged.
+    let (fcid, fblock) = post("forged");
+    let forged = mk(
+        2,
+        &r1,
+        None,
+        vec![op(Action::Update, "a", Some(&fcid))],
+        &[(fcid.clone(), fblock)],
+    );
+    assert_eq!(apply(&pool, R1, &set, &forged).await.written, 1);
+    assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    assert!(cap.text().contains("relay_conflicting_op"));
+}
+
+#[sqlx::test]
+async fn bounds_on_versions_ops_and_blocks_hold_per_relay(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    // 21 forged versions from one relay: 20 kept.
+    let mut prev: Option<String> = None;
+    for i in 0..21 {
+        let (cid, block) = post(&format!("forged {i}"));
+        let r = rev(100 + i);
+        apply(
+            &pool,
+            R1,
+            &set,
+            &mk(
+                i,
+                &r,
+                prev.as_deref(),
+                vec![op(Action::Update, "a", Some(&cid))],
+                &[(cid.clone(), block)],
+            ),
+        )
+        .await;
+        prev = Some(r);
+    }
+    let forged = count(
+        &pool,
+        &format!("SELECT count(*) FROM subject_snapshot WHERE source_relay = '{R1}'"),
+    )
+    .await;
+    assert_eq!(forged, 20);
+    assert!(cap.text().contains("relay_version_cap"));
+    // The honest relay's version is still stored.
+    let (cid, block) = post("honest edit");
+    let honest = apply(
+        &pool,
+        R2,
+        &set,
+        &mk(
+            1,
+            &rev(200),
+            None,
+            vec![op(Action::Update, "a", Some(&cid))],
+            &[(cid, block)],
+        ),
+    )
+    .await;
+    assert_eq!(honest.stored, 1);
+
+    // Past 10,000 ops a day the forging relay's ops are counted, not
+    // written, and a DID gap is written; the honest relay's still are.
+    sqlx::query(
+        "UPDATE relay_chain SET ops_day = (clock_timestamp() AT TIME ZONE 'UTC')::date,
+             ops_count = 9999 WHERE relay = $1",
+    )
+    .bind
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = count(&pool, "SELECT count(*) FROM hosting_event").await;
+    let over = mk(
+        50,
+        &rev(300),
+        prev.as_deref(),
+        vec![op(Action::Delete, "a", None), op(Action::Delete, "a", None)],
+        &[],
+    );
+    let o = apply(&pool, R1, &set, &over).await;
+    assert!(o.capped && o.gap);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event").await,
+        before
+    );
+    assert!(cap.text().contains("relay_op_cap"));
+    let ok = apply(
+        &pool,
+        R2,
+        &set,
+        &mk(
+            2,
+            &rev(301),
+            Some(&rev(200)),
+            vec![op(Action::Delete, "a", None)],
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(ok.written, 1);
+
+    // A block over 2 MiB is refused.
+    let (big_cid, big) = post(&"x".repeat(2 * 1024 * 1024 + 1));
+    let b = apply(
+        &pool,
+        R2,
+        &set,
+        &mk(
+            3,
+            &rev(302),
+            Some(&rev(301)),
+            vec![op(Action::Update, "a", Some(&big_cid))],
+            &[(big_cid.clone(), big)],
+        ),
+    )
+    .await;
+    assert_eq!(b.dropped, 1);
+    assert!(cap.text().contains("relay_block_too_large"));
+}
+
+#[sqlx::test]
+async fn a_followup_is_queued_at_most_once_per_5_minutes_per_uri(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    // A read was just made.
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, relay_followup_last_at)
+         VALUES ($1, $2, clock_timestamp())",
+    )
+    .bind(uri("a"))
+    .bind(DID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    apply(
+        &pool,
+        R1,
+        &set,
+        &mk(1, &rev(1), None, vec![op(Action::Delete, "a", None)], &[]),
+    )
+    .await;
+    let (due, last): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT relay_followup_due, relay_followup_last_at FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri("a"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        due,
+        last + TimeDelta::minutes(5),
+        "not before the 5-minute bound"
+    );
+    // A merge never moves a due time later.
+    sqlx::query("UPDATE subject_record_state SET relay_followup_due = $2 WHERE uri = $1")
+        .bind(uri("a"))
+        .bind(last + TimeDelta::minutes(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+    apply(
+        &pool,
+        R2,
+        &set,
+        &mk(
+            1,
+            &rev(2),
+            None,
+            vec![op(Action::Update, "a", Some(&post("e").0))],
+            &[],
+        ),
+    )
+    .await;
+    let due2: DateTime<Utc> =
+        sqlx::query_scalar("SELECT relay_followup_due FROM subject_record_state WHERE uri = $1")
+            .bind(uri("a"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(due2, last + TimeDelta::minutes(1));
+}
+
+// Follow-up reads against a PDS stub.
+
+const PRIV: &str = "tools.kryphocron.feed.postPrivate";
+
+struct Pds {
+    stub: StubServer,
+    resolver: DidResolver,
+    client: PdsClient,
+}
+
+async fn pds() -> Pds {
+    let stub = StubServer::start().await;
+    stub.script(
+        "GET",
+        &format!("/{DID}"),
+        [Reply::json(
+            200,
+            &json!({"id": DID, "service": [{"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
+                                             "serviceEndpoint": stub.url()}]}),
+        )],
+    );
+    let http = HttpClient::with_policy(FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    });
+    let clock = Arc::new(ManualClock::at(Utc::now()));
+    let resolver = DidResolver::with(
+        http.clone(),
+        Url::parse(&stub.url()).unwrap(),
+        clock.clone(),
+    );
+    let signer = ServiceSigner::new(
+        "did:web:mod.example",
+        Arc::new(SigningKey::from_bytes([0x42; 32])),
+        clock.clone(),
+    );
+    Pds {
+        resolver,
+        client: PdsClient::new(http, signer, clock),
+        stub,
+    }
+}
+
+fn priv_uri(rkey: &str) -> String {
+    format!("at://{DID}/{PRIV}/{rkey}")
+}
+
+fn priv_value(n: u32) -> serde_json::Value {
+    json!({"$type": PRIV, "encodedContent": {"$bytes": "AAEC"}, "encodedContentCodec": "laquna/0.2",
+           "createdAt": "2026-11-02T00:00:00Z", "n": n})
+}
+
+fn cid_of(v: &serde_json::Value) -> String {
+    check_version(v, None).unwrap().cid.canonical()
+}
+
+async fn track_priv(pool: &PgPool, rkey: &str) -> i64 {
+    let id = EventFixture::new("modEventReport", &TestSubject::private_post(DID, rkey))
+        .insert(pool)
+        .await;
+    sqlx::query("INSERT INTO tracked_account (did) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(DID)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+async fn queue_now(pool: &PgPool, uri: &str) {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, relay_followup_due) VALUES ($1, $2, clock_timestamp())
+         ON CONFLICT (uri) DO UPDATE SET relay_followup_due = clock_timestamp()",
+    )
+    .bind(uri)
+    .bind(DID)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+type Live = (Option<String>, Option<DateTime<Utc>>, bool);
+
+async fn live(pool: &PgPool, uri: &str) -> Live {
+    sqlx::query_as(
+        "SELECT current_cid, deleted_at, live_from_fallback FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn run_followups(pool: &PgPool, p: &Pds) -> usize {
+    followup::followup_once(pool, &p.resolver, &p.client, &AnyOutboxRow, 10)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version(pool: PgPool) {
+    let set = TrackedSet::new();
+    track_priv(&pool, "p").await;
+    set.refresh(&pool).await.unwrap();
+    let p = pds().await;
+    // An invented block hashing to its own CID, from one relay.
+    let forged = priv_value(666);
+    let fblock = crate::model::record::encode_block(
+        &crate::model::record::value_from_json(&forged).unwrap(),
+    )
+    .unwrap();
+    let fcid = Cid::for_cbor(&fblock);
+    let c = Commit {
+        seq: 1,
+        repo: DID.into(),
+        rev: rev(1),
+        since: None,
+        time: None,
+        ops: vec![Op {
+            action: Action::Update,
+            collection: PRIV.into(),
+            rkey: "p".into(),
+            cid: Some(fcid.clone()),
+        }],
+        blocks: car(&[], &[(fcid.clone(), fblock)]),
+    };
+    assert_eq!(apply(&pool, R1, &set, &c).await.stored, 1);
+    assert_eq!(live(&pool, &priv_uri("p")).await.0, None, "never current");
+
+    // The follow-up reads the PDS (no E5 client is involved at all) and
+    // sets the real current version.
+    let real = priv_value(1);
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::json(
+            200,
+            &json!({"uri": priv_uri("p"), "cid": cid_of(&real), "value": real}),
+        )],
+    );
+    assert_eq!(run_followups(&pool, &p).await, 1);
+    let (current, deleted, marker) = live(&pool, &priv_uri("p")).await;
+    assert_eq!(current.as_deref(), Some(cid_of(&real).as_str()));
+    assert!(deleted.is_none());
+    assert!(marker, "a private post's PDS live state carries the marker");
+    let (src, prov): (String, String) =
+        sqlx::query_as("SELECT source, provenance FROM subject_snapshot WHERE cid = $1")
+            .bind(cid_of(&real))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((src.as_str(), prov.as_str()), ("pds", "author_pds"));
+    let forged_prov: String =
+        sqlx::query_scalar("SELECT provenance FROM subject_snapshot WHERE cid = $1")
+            .bind(fcid.to_string_base32())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(forged_prov, "source_asserted");
+    // The queue entry is served.
+    assert_eq!(run_followups(&pool, &p).await, 0);
+}
+
+#[sqlx::test]
+async fn the_followup_raises_a_relay_version_to_author_pds(pool: PgPool) {
+    let set = TrackedSet::new();
+    track_priv(&pool, "p").await;
+    set.refresh(&pool).await.unwrap();
+    let p = pds().await;
+    let v = priv_value(7);
+    let block =
+        crate::model::record::encode_block(&crate::model::record::value_from_json(&v).unwrap())
+            .unwrap();
+    let cid = Cid::for_cbor(&block);
+    let c = Commit {
+        seq: 1,
+        repo: DID.into(),
+        rev: rev(1),
+        since: None,
+        time: None,
+        ops: vec![Op {
+            action: Action::Update,
+            collection: PRIV.into(),
+            rkey: "p".into(),
+            cid: Some(cid.clone()),
+        }],
+        blocks: car(&[], &[(cid.clone(), block)]),
+    };
+    apply(&pool, R1, &set, &c).await;
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::json(
+            200,
+            &json!({"uri": priv_uri("p"), "cid": cid_of(&v), "value": v}),
+        )],
+    );
+    run_followups(&pool, &p).await;
+    let (src, prov): (String, String) =
+        sqlx::query_as("SELECT source, provenance FROM subject_snapshot WHERE cid = $1")
+            .bind(cid.to_string_base32())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (src.as_str(), prov.as_str()),
+        ("relay", "author_pds"),
+        "first writer kept, provenance raised"
+    );
+    assert_eq!(
+        p.stub.requests_to("/xrpc/com.atproto.repo.getRecord").len(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn a_false_relay_delete_is_corrected_and_no_report_moves_to_gone(pool: PgPool) {
+    let set = TrackedSet::new();
+    let event = track_priv(&pool, "p").await;
+    set.refresh(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO report_snapshot (event_id, uri, reported_cid, status) VALUES ($1, $2, 'bafyreinone', 'unavailable')",
+    )
+    .bind(event)
+    .bind(priv_uri("p"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let p = pds().await;
+    let c = Commit {
+        seq: 1,
+        repo: DID.into(),
+        rev: rev(1),
+        since: None,
+        time: None,
+        ops: vec![Op {
+            action: Action::Delete,
+            collection: PRIV.into(),
+            rkey: "p".into(),
+            cid: None,
+        }],
+        blocks: vec![],
+    };
+    apply(&pool, R1, &set, &c).await;
+    assert_eq!(
+        live(&pool, &priv_uri("p")).await.1,
+        None,
+        "a relay delete sets no deleted_at"
+    );
+    let real = priv_value(1);
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::json(
+            200,
+            &json!({"uri": priv_uri("p"), "cid": cid_of(&real), "value": real}),
+        )],
+    );
+    run_followups(&pool, &p).await;
+    let (current, deleted, _) = live(&pool, &priv_uri("p")).await;
+    assert!(current.is_some() && deleted.is_none(), "kept live");
+    let status: String = sqlx::query_scalar("SELECT status FROM report_snapshot")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(status, "gone");
+}
+
+#[sqlx::test]
+async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
+    track_priv(&pool, "p").await;
+    let p = pds().await;
+    queue_now(&pool, &priv_uri("p")).await;
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::xrpc_error(400, "RecordNotFound", "gone")],
+    );
+    run_followups(&pool, &p).await;
+    let (_, deleted, marker) = live(&pool, &priv_uri("p")).await;
+    assert!(deleted.is_some() && marker, "deleted, from the PDS");
+    // A lagging E5 serving the edit with a newer live.at leaves it deleted.
+    let edit = priv_value(2);
+    let the_uri = priv_uri("p");
+    let input = ChainInput::new(&the_uri, DID, PRIV, "p", true, &[]);
+    let outcome = ReadOutcome {
+        answers: vec![crate::model::snapshot::chain::Answer::Index(
+            IndexAnswer::Versions {
+                versions: vec![IndexVersion {
+                    cid: cid_of(&edit),
+                    indexed_at: Utc::now(),
+                    value: Redacted(edit.clone()),
+                }],
+                live: Some(IndexLive {
+                    cid: cid_of(&edit),
+                    at: Utc::now() + TimeDelta::minutes(1),
+                    tracking: None,
+                }),
+                degraded: false,
+            },
+        )],
+        completed: true,
+        degraded: false,
+        pds_host: None,
+    };
+    let mut conn = pool.acquire().await.unwrap();
+    apply_read(&mut conn, &input, &outcome, false)
+        .await
+        .unwrap();
+    let (current, deleted, _) = live(&pool, &priv_uri("p")).await;
+    assert!(deleted.is_some() && current.is_none(), "still deleted");
+}
+
+#[sqlx::test]
+async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool: PgPool) {
+    track_priv(&pool, "p").await;
+    sqlx::query(
+        "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied, created_at, updated_at)
+         VALUES ('record', 'did:web:pds.example', 'https://pds.example', $1, $2, 'r', true, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(DID)
+    .bind(priv_uri("p"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let p = pds().await;
+    queue_now(&pool, &priv_uri("p")).await;
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::xrpc_error(400, "RecordNotFound", "taken down")],
+    );
+    let (due, att): (DateTime<Utc>, i32) = sqlx::query_as(
+        "SELECT relay_followup_due, relay_followup_attempts FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(priv_uri("p"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let r = followup::followup(
+        &pool,
+        &p.resolver,
+        &p.client,
+        &AnyOutboxRow,
+        &priv_uri("p"),
+        due,
+        att,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r, FollowupOutcome::Retry);
+    let (_, deleted, _) = live(&pool, &priv_uri("p")).await;
+    assert!(deleted.is_none(), "not a deletion");
+    let (due2, att2, last): (DateTime<Utc>, i32, DateTime<Utc>) = sqlx::query_as(
+        "SELECT relay_followup_due, relay_followup_attempts, relay_followup_last_at
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(priv_uri("p"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(att2, 1);
+    assert_eq!(due2, last + TimeDelta::minutes(5), "the 1-minute step is 5");
+    // After the last retry it is dropped and the count reset.
+    let r = followup::followup(
+        &pool,
+        &p.resolver,
+        &p.client,
+        &AnyOutboxRow,
+        &priv_uri("p"),
+        due2,
+        5,
+    )
+    .await
+    .unwrap();
+    // (The selected attempts do not match the row's 1, so bookkeeping keeps
+    // the row's entry; a matching selection drops it.)
+    assert_eq!(r, FollowupOutcome::Dropped);
+    sqlx::query("UPDATE subject_record_state SET relay_followup_attempts = 5 WHERE uri = $1")
+        .bind(priv_uri("p"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    followup::followup(
+        &pool,
+        &p.resolver,
+        &p.client,
+        &AnyOutboxRow,
+        &priv_uri("p"),
+        due2,
+        5,
+    )
+    .await
+    .unwrap();
+    let (cleared, att3): (bool, i32) = sqlx::query_as(
+        "SELECT relay_followup_due = '-infinity', relay_followup_attempts
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(priv_uri("p"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(cleared, "dropped");
+    assert_eq!(att3, 0, "the drop resets the attempts");
+}
+
+#[sqlx::test]
+async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    track(&pool, "b").await;
+    let set = tracked_set(&pool).await;
+    let mut c1 = consumer(&pool, R1, &set);
+
+    // OutdatedCursor: a relay gap per tracked DID.
+    c1.handle(&encode_frame(
+        "#info",
+        &proto_blue::lex_data::LexValue::Map(
+            [(
+                "name".to_owned(),
+                proto_blue::lex_data::LexValue::String("OutdatedCursor".into()),
+            )]
+            .into(),
+        ),
+    ))
+    .await
+    .unwrap();
+    let kind: String = sqlx::query_scalar("SELECT kind FROM relay_gap WHERE did = $1")
+        .bind(DID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "relay");
+
+    // Served: a follow-up for each tracked record and the profile, then
+    // deleted at the version read.
+    assert_eq!(followup::serve_gaps_once(&pool).await.unwrap(), 1);
+    assert_eq!(gap_version(&pool).await, None);
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT uri FROM subject_record_state WHERE relay_followup_due <> '-infinity' ORDER BY uri",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        queued,
+        vec![
+            format!("at://{DID}/app.bsky.actor.profile/self"),
+            uri("a"),
+            uri("b")
+        ]
+    );
+    assert!(cap.text().contains("relay_gap"));
+
+    // A gap merged while the worker serves keeps its row.
+    let mut conn = pool.acquire().await.unwrap();
+    let v1 = chain::write_gap(&mut conn, DID, GapKind::Did)
+        .await
+        .unwrap();
+    let v2 = chain::write_gap(&mut conn, DID, GapKind::Did)
+        .await
+        .unwrap();
+    assert_ne!(v1, v2);
+    let deleted = sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
+        .bind(DID)
+        .bind(v1)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(deleted, 0, "the stale version deletes nothing");
+    assert_eq!(followup::serve_gaps_once(&pool).await.unwrap(), 1);
+    assert_eq!(gap_version(&pool).await, None);
+
+    // #sync resets the delivering relay's chain and writes a gap.
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    apply(&pool, R1, &set, &e(&rev(1), None)).await;
+    apply(&pool, R1, &set, &e(&rev(3), Some(&rev(2)))).await;
+    assert_eq!(missing(&pool, R1).await.len(), 1);
+    let sync = encode_frame(
+        "#sync",
+        &proto_blue::lex_data::LexValue::Map(
+            [
+                ("seq".to_owned(), proto_blue::lex_data::LexValue::Integer(9)),
+                (
+                    "did".to_owned(),
+                    proto_blue::lex_data::LexValue::String(DID.into()),
+                ),
+                (
+                    "rev".to_owned(),
+                    proto_blue::lex_data::LexValue::String(rev(50)),
+                ),
+            ]
+            .into(),
+        ),
+    );
+    c1.handle(&sync).await.unwrap();
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(50)));
+    assert!(missing(&pool, R1).await.is_empty());
+    assert!(gap_version(&pool).await.is_some());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM hosting_event WHERE kind = 'sync'"
+        )
+        .await,
+        1
+    );
+}
+
+#[sqlx::test]
+async fn a_forgers_gaps_never_delay_an_honest_gap_beyond_5_minutes(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    // The forger's gap is served and its read made at t.
+    let mut conn = pool.acquire().await.unwrap();
+    chain::write_gap(&mut conn, DID, GapKind::Did)
+        .await
+        .unwrap();
+    followup::serve_gaps_once(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE subject_record_state SET relay_followup_due = '-infinity',
+             relay_followup_last_at = clock_timestamp() WHERE uri = $1",
+    )
+    .bind(uri("a"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // More forged gaps, then the honest relay's gap: due within 5 minutes
+    // of the last read, whatever the forger does.
+    for _ in 0..5 {
+        chain::write_gap(&mut conn, DID, GapKind::Did)
+            .await
+            .unwrap();
+        followup::serve_gaps_once(&pool).await.unwrap();
+    }
+    let honest = apply(
+        &pool,
+        R2,
+        &set,
+        &mk(1, &rev(5), None, vec![op(Action::Delete, "a", None)], &[]),
+    )
+    .await;
+    assert_eq!(honest.written, 1);
+    let (due, last): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT relay_followup_due, relay_followup_last_at FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri("a"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(due <= last + TimeDelta::minutes(5));
+}
+
+#[sqlx::test]
+async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    let r1 = rev(1);
+    apply(&pool, R1, &set, &e(&r1, None)).await;
+    // A rev a year ahead, chained on last_rev: last_rev unchanged, a gap.
+    let year = tid_at(Utc::now() + TimeDelta::days(365));
+    let f = apply(&pool, R1, &set, &e(&year, Some(&r1))).await;
+    assert!(f.gap);
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(r1.clone()));
+    assert!(cap.text().contains("relay_future_rev"));
+    // The honest relay is applied as before.
+    apply(&pool, R2, &set, &e(&rev(2), None)).await;
+    assert_eq!(last_rev(&pool, R2, DID).await, Some(rev(2)));
+
+    // Forgeries 4 minutes ahead, chained on their own revs, move only the
+    // forging relay's chain; the honest relay's edit is applied, stored and
+    // followed up, and its own gaps still found.
+    let ahead = |m: i64| tid_at(Utc::now() + TimeDelta::minutes(4) + TimeDelta::seconds(m));
+    let mut prev = r1.clone();
+    for m in 0..3 {
+        let r = ahead(m);
+        assert!(!apply(&pool, R1, &set, &e(&r, Some(&prev))).await.gap);
+        prev = r;
+    }
+    let (cid, block) = post("honest edit");
+    let h = apply(
+        &pool,
+        R2,
+        &set,
+        &mk(
+            2,
+            &rev(3),
+            Some(&rev(2)),
+            vec![op(Action::Update, "a", Some(&cid))],
+            &[(cid, block)],
+        ),
+    )
+    .await;
+    assert_eq!((h.written, h.stored, h.gap), (1, 1, false));
+    let skip = apply(&pool, R2, &set, &e(&rev(6), Some(&rev(5)))).await;
+    assert!(!skip.gap);
+    assert_eq!(missing(&pool, R2).await, vec![rev(5)]);
+
+    // Above last_rev with an older since, or none: a gap. The same shapes
+    // at or below last_rev: none.
+    assert!(apply(&pool, R2, &set, &e(&rev(8), Some(&rev(1)))).await.gap);
+    assert!(apply(&pool, R2, &set, &e(&rev(9), None)).await.gap);
+    assert!(!apply(&pool, R2, &set, &e(&rev(7), Some(&rev(1)))).await.gap);
+    assert!(!apply(&pool, R2, &set, &e(&rev(7), None)).await.gap);
+}
+
+#[sqlx::test]
+async fn sixteen_missing_revs_are_remembered_and_the_rest_gap_at_once(pool: PgPool) {
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    apply(&pool, R1, &set, &e(&rev(0), None)).await;
+    let mut gaps = 0;
+    // Twenty commits, each skipping the rev before it.
+    for i in 1..=20 {
+        let r = rev(i * 2);
+        let skipped = rev(i * 2 - 1);
+        if apply(&pool, R1, &set, &e(&r, Some(&skipped))).await.gap {
+            gaps += 1;
+        }
+    }
+    assert_eq!(missing(&pool, R1).await.len(), 16);
+    assert_eq!(gaps, 4);
+}

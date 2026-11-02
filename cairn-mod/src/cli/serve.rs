@@ -31,6 +31,7 @@ use crate::auth::key::SigningKey;
 use crate::auth::outbound::ServiceSigner;
 use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchPolicy, HttpClient};
+use crate::clients::pds::PdsClient;
 use crate::clients::prism::e1::E1Client;
 use crate::clients::prism::e5::E5Client;
 use crate::clients::prism::{CallClass, PrismClient};
@@ -42,6 +43,7 @@ use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
 use crate::relay::TrackedSet;
+use crate::relay::followup::AnyOutboxRow;
 use crate::telemetry::Metrics;
 use crate::{db, process, relay};
 
@@ -213,6 +215,24 @@ where
     .await;
     let mut background = vec![watcher_task, probe_task];
     background.extend(relay_tasks);
+    if !loaded.config.relays.urls.is_empty() {
+        // Missing-rev deadlines, gap serving and follow-up reads at the
+        // author's PDS. The own-takedown check is the interim superset until
+        // the shared predicate lands.
+        let http = HttpClient::new();
+        let clock = Arc::new(SystemClock);
+        let signer = ServiceSigner::new(
+            loaded.config.service.did.as_str(),
+            key.clone(),
+            clock.clone(),
+        );
+        background.push(relay::start_worker(
+            pool.clone(),
+            DidResolver::new(http.clone()),
+            PdsClient::new(http, signer, clock),
+            AnyOutboxRow,
+        ));
+    }
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
 
     let listener = match tokio::net::TcpListener::bind(listen).await {

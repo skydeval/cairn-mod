@@ -5,15 +5,21 @@
 //!   lookup;
 //! - [`tracked`]: the in-memory tracked URIs and DIDs, with pre-adds;
 //! - [`apply`]: the writes (`hosting_event`, relay versions, follow-up
-//!   queue, the per-relay chain, the cursor);
+//!   queue, the bounds, the cursor);
+//! - [`chain`]: the per-relay chains, gaps and missing-rev deadlines;
+//! - [`followup`]: follow-up reads at the author's PDS and gap serving;
 //! - [`stream`]: one relay's connection, reconnects and cursor.
 //!
-//! [`start`] runs one consumer per `[relays] urls` entry. With `urls = []`
-//! the log is off: a warning (`relay_log_disabled`), the
+//! [`start`] runs one consumer per `[relays] urls` entry, and
+//! [`start_worker`] the passes that read the stored rows (missing-rev
+//! deadlines, gap serving, follow-up reads) every [`WORKER_EVERY`]. With
+//! `urls = []` the log is off: a warning (`relay_log_disabled`), the
 //! `cairn_relay_log_enabled` gauge at 0, and the status flag the UI banner
 //! reads.
 
 pub mod apply;
+pub mod chain;
+pub mod followup;
 pub mod frame;
 pub mod stream;
 pub mod tracked;
@@ -25,8 +31,41 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use url::Url;
 
+use self::followup::OwnTakedownCheck;
+use crate::clients::did::DidResolver;
 use crate::clients::http::FetchPolicy;
+use crate::clients::pds::RecordSource;
 use crate::config::NormalizedUrl;
+
+/// How often the relay passes run.
+pub const WORKER_EVERY: Duration = Duration::from_secs(15);
+/// The most follow-up reads one pass makes.
+pub const FOLLOWUPS_PER_PASS: i64 = 100;
+
+/// Run the relay passes for the life of the process: expired missing revs
+/// become gaps, gaps queue follow-up reads, due follow-up reads are made.
+pub fn start_worker<R, O>(pool: PgPool, resolver: DidResolver, pds: R, own: O) -> JoinHandle<()>
+where
+    R: RecordSource + 'static,
+    O: OwnTakedownCheck + 'static,
+{
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(WORKER_EVERY).await;
+            if let Err(e) = chain::expire_missing_once(&pool).await {
+                tracing::warn!(event = "relay_worker_failed", pass = "missing_revs", error = %e);
+            }
+            if let Err(e) = followup::serve_gaps_once(&pool).await {
+                tracing::warn!(event = "relay_worker_failed", pass = "gaps", error = %e);
+            }
+            if let Err(e) =
+                followup::followup_once(&pool, &resolver, &pds, &own, FOLLOWUPS_PER_PASS).await
+            {
+                tracing::warn!(event = "relay_worker_failed", pass = "followup", error = %e);
+            }
+        }
+    })
+}
 
 pub use self::stream::{Consumer, RelayStatus};
 pub use self::tracked::{PreAdd, TrackedSet};
@@ -85,3 +124,5 @@ pub async fn start(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ii;

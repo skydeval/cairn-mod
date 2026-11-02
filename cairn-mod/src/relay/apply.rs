@@ -7,11 +7,17 @@
 //!   copy, already applied); for a create or update whose block the CAR
 //!   carries, the block stored as a `relay` version (`source_asserted`,
 //!   `source_relay`), CID-checked, never as live state; and a follow-up read
-//!   queued when the op is new. The relay's `relay_chain` row for the DID is
-//!   advanced in the last of those transactions.
-//! - **A commit touching no tracked URI of a tracked DID:** the chain alone,
-//!   in a short transaction that takes the `tracked_account` row `FOR SHARE`
-//!   first.
+//!   queued when the op is new. The relay's chain step for the DID
+//!   ([`chain::step`], with any gap it finds) is in the last of those
+//!   transactions. New ops beside a same-rev op of another CID log
+//!   `relay_conflicting_op`, below an applied rev `relay_out_of_order`.
+//! - **Bounds:** a block over 2 MiB is refused (`relay_block_too_large`); at
+//!   most 20 unraised versions per URI and relay are kept
+//!   (`relay_version_cap`); past 10,000 ops a day per relay and DID the ops
+//!   are counted, not written, and a DID gap is written (`relay_op_cap`).
+//! - **A commit touching no tracked URI of a tracked DID:** the chain step
+//!   alone, in a short transaction that takes the `tracked_account` row
+//!   `FOR SHARE` first.
 //! - **`#account` / `#identity` of a tracked DID:** one row each, in a short
 //!   transaction after the `tracked_account` row `FOR SHARE`.
 //!
@@ -25,11 +31,17 @@ use chrono::{DateTime, Utc};
 use proto_blue::lex_data::Cid;
 use sqlx::{PgConnection, PgPool};
 
+use super::chain::{self, StepInput};
 use super::frame::{Action, Commit, Op, find_block};
 use super::tracked::{Class, TrackedSet};
 use crate::db::{OrderedTx, RowLock, TxError};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::snapshot::{NewVersion, Provenance, SourceKind, Stored, store_version};
+
+/// The largest record block stored.
+pub const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+/// The most unraised versions kept per URI and relay.
+pub const MAX_UNRAISED_VERSIONS: i64 = 20;
 
 /// What one commit wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +56,10 @@ pub struct CommitApplied {
     pub dropped: usize,
     /// Whether the relay's chain row was written.
     pub chain: bool,
+    /// A DID gap was written.
+    pub gap: bool,
+    /// Over the day's op cap: ops counted, not written.
+    pub capped: bool,
     /// Some op or the DID is pending: the frame must be held.
     pub hold: bool,
 }
@@ -72,9 +88,44 @@ pub async fn apply_commit(
     }
     let did_class = tracked.did_class(did);
     out.hold |= did_class == Class::Pending;
+    let counted = i32::try_from(by_uri.values().map(Vec::len).sum::<usize>()).unwrap_or(i32::MAX);
+    let input = StepInput {
+        relay,
+        did,
+        rev: &c.rev,
+        since: c.since.as_deref(),
+        counted,
+        force_gap: false,
+    };
     if by_uri.is_empty() {
-        if did_class == Class::Tracked {
-            out.chain = chain_only(pool, relay, did, &c.rev).await?;
+        if did_class == Class::Tracked
+            && let Some(step) = chain::step_alone(pool, input).await?
+        {
+            out.chain = true;
+            out.gap = step.gap;
+        }
+        return Ok(out);
+    }
+    // Past 10,000 ops a day from this relay for this DID, its ops are
+    // counted, not written, and a DID gap is written.
+    if chain::ops_today(pool, relay, did)
+        .await?
+        .saturating_add(counted)
+        > chain::OPS_PER_DAY
+    {
+        tracing::warn!(event = "relay_op_cap", relay, did);
+        out.capped = true;
+        if let Some(step) = chain::step_alone(
+            pool,
+            StepInput {
+                force_gap: true,
+                ..input
+            },
+        )
+        .await?
+        {
+            out.chain = true;
+            out.gap = step.gap;
         }
         return Ok(out);
     }
@@ -83,8 +134,9 @@ pub async fn apply_commit(
         let mut tx = OrderedTx::begin(pool).await?;
         tx.lock_uri(&uri).await?;
         if i == last {
-            ensure_chain_row(tx.conn(), relay, did).await?;
+            chain::ensure_row(tx.conn(), relay, did).await?;
             tx.lock_relay_chain(relay, did).await?;
+            tx.lock_relay_gap(did).await?;
         }
         let now = tx.db_now().await?;
         let mut new_op = false;
@@ -110,7 +162,8 @@ pub async fn apply_commit(
             queue_followup(tx.conn(), &uri, did, now).await?;
         }
         if i == last {
-            advance_chain(tx.conn(), relay, did, &c.rev).await?;
+            let step = chain::step(tx.conn(), input, now).await?;
+            out.gap = step.gap;
             out.chain = true;
         }
         tx.commit().await?;
@@ -146,9 +199,34 @@ async fn insert_record_op(
     .bind(c.seq)
     .bind(c.time)
     .bind(now)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    Ok(id.is_some())
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    // A new op beside another with the same rev and a different CID (one is
+    // forged, or the repo forked), or below an op already applied: written
+    // all the same, and logged.
+    let (newer, conflicting): (Option<bool>, Option<bool>) = sqlx::query_as(
+        "SELECT bool_or(rev > $3), bool_or(rev = $3 AND op = $4 AND cid <> $5)
+         FROM hosting_event
+         WHERE did = $1 AND uri = $2 AND kind = 'record' AND id <> $6",
+    )
+    .bind(&c.repo)
+    .bind(uri)
+    .bind(&c.rev)
+    .bind(op.action.as_str())
+    .bind(&cid)
+    .bind(id)
+    .fetch_one(conn)
+    .await?;
+    if conflicting == Some(true) {
+        tracing::warn!(event = "relay_conflicting_op", relay, uri);
+    }
+    if newer == Some(true) {
+        tracing::info!(event = "relay_out_of_order", relay, uri);
+    }
+    Ok(true)
 }
 
 /// Store the op's block, if the CAR carries it. `None` when there is no
@@ -164,6 +242,27 @@ async fn store_block(
     let Some(block) = find_block(&c.blocks, cid) else {
         return Ok(None);
     };
+    if block.len() > MAX_BLOCK_BYTES {
+        tracing::warn!(event = "relay_block_too_large", relay, uri);
+        return Ok(Some(Stored::Dropped));
+    }
+    // At most 20 versions no stronger source raised, per URI and relay; past
+    // that this relay's new blocks for the URI are not stored.
+    let cid_text = cid.to_string_base32();
+    let (held, unraised): (bool, i64) = sqlx::query_as(
+        "SELECT bool_or(cid = $3) IS TRUE,
+                count(*) FILTER (WHERE source_relay = $2 AND provenance = 'source_asserted')
+         FROM subject_snapshot WHERE uri = $1",
+    )
+    .bind(uri)
+    .bind(relay)
+    .bind(&cid_text)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !held && unraised >= MAX_UNRAISED_VERSIONS {
+        tracing::warn!(event = "relay_version_cap", relay, uri);
+        return Ok(None);
+    }
     // The block must be canonical DAG-CBOR of a record of the op's
     // collection; the store recomputes its CID against the op's.
     let value = match decode_block(block) {
@@ -180,7 +279,6 @@ async fn store_block(
         }
     };
     let json = value_to_json(&value);
-    let cid_text = cid.to_string_base32();
     store_version(
         conn,
         NewVersion {
@@ -203,7 +301,7 @@ async fn store_block(
 /// Queue a follow-up read of `uri`: one pending read per
 /// URI, due at the later of now and the last read plus 5 minutes; a merge
 /// never moves a due time later and resets the attempt count.
-async fn queue_followup(
+pub(crate) async fn queue_followup(
     conn: &mut PgConnection,
     uri: &str,
     did: &str,
@@ -232,56 +330,6 @@ async fn queue_followup(
     .execute(conn)
     .await?;
     Ok(())
-}
-
-async fn ensure_chain_row(
-    conn: &mut PgConnection,
-    relay: &str,
-    did: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO relay_chain (relay, did) VALUES ($1, $2) ON CONFLICT (relay, did) DO NOTHING",
-    )
-    .bind(relay)
-    .bind(did)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// Advance the relay's chain for the DID to `rev` when it is higher. A
-/// chain never moves back.
-async fn advance_chain(
-    conn: &mut PgConnection,
-    relay: &str,
-    did: &str,
-    rev: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE relay_chain SET last_rev = $3
-         WHERE relay = $1 AND did = $2 AND (last_rev IS NULL OR last_rev < $3)",
-    )
-    .bind(relay)
-    .bind(did)
-    .bind(rev)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// The chain alone, for a commit of a tracked DID touching no tracked URI.
-/// Returns whether it was written (the DID has a `tracked_account` row).
-async fn chain_only(pool: &PgPool, relay: &str, did: &str, rev: &str) -> Result<bool, TxError> {
-    let mut tx = OrderedTx::begin(pool).await?;
-    if !tx.lock_tracked_account(did, RowLock::Share, false).await? {
-        tx.rollback().await?;
-        return Ok(false);
-    }
-    ensure_chain_row(tx.conn(), relay, did).await?;
-    tx.lock_relay_chain(relay, did).await?;
-    advance_chain(tx.conn(), relay, did, rev).await?;
-    tx.commit().await?;
-    Ok(true)
 }
 
 /// An `#account` or `#identity` frame's row.
@@ -360,6 +408,19 @@ pub async fn load_cursor(pool: &PgPool, relay: &str) -> Result<Option<i64>, sqlx
             .fetch_optional(pool)
             .await?;
     Ok(v.and_then(|v| v.get("seq")?.as_i64()))
+}
+
+/// Forget `relay`'s cursor (the relay rejected it).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn clear_cursor(pool: &PgPool, relay: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM service_state WHERE key = $1")
+        .bind(cursor_key(relay))
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Store `relay`'s cursor.

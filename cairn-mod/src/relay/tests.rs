@@ -12,20 +12,20 @@ use super::*;
 use crate::testing::relay_stub::RelayStub;
 use crate::testing::{EventFixture, TestSubject};
 
-const DID: &str = "did:plc:trackedauthor";
-const R1: &str = "wss://relay-one.example";
-const R2: &str = "wss://relay-two.example";
+pub(super) const DID: &str = "did:plc:trackedauthor";
+pub(super) const R1: &str = "wss://relay-one.example";
+pub(super) const R2: &str = "wss://relay-two.example";
 const MARKER: &str = "RELAYMARKER7f3a";
-const STUB: FetchPolicy = FetchPolicy {
+pub(super) const STUB: FetchPolicy = FetchPolicy {
     allow_http: true,
     allow_private: true,
 };
 
-fn uri(rkey: &str) -> String {
+pub(super) fn uri(rkey: &str) -> String {
     format!("at://{DID}/app.bsky.feed.post/{rkey}")
 }
 
-async fn track(pool: &PgPool, rkey: &str) {
+pub(super) async fn track(pool: &PgPool, rkey: &str) {
     EventFixture::new("modEventReport", &TestSubject::public_post(DID, rkey))
         .insert(pool)
         .await;
@@ -36,7 +36,7 @@ async fn track(pool: &PgPool, rkey: &str) {
         .unwrap();
 }
 
-fn post(text: &str) -> (Cid, Vec<u8>) {
+pub(super) fn post(text: &str) -> (Cid, Vec<u8>) {
     let v = LexValue::Map(BTreeMap::from([
         (
             "$type".to_owned(),
@@ -73,11 +73,11 @@ fn commit(c: C) -> Vec<u8> {
     .encode()
 }
 
-fn path(rkey: &str) -> String {
+pub(super) fn path(rkey: &str) -> String {
     format!("app.bsky.feed.post/{rkey}")
 }
 
-fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) -> Consumer {
+pub(super) fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) -> Consumer {
     Consumer::new(
         pool.clone(),
         relay,
@@ -88,17 +88,17 @@ fn consumer(pool: &PgPool, relay: &str, tracked: &Arc<TrackedSet>) -> Consumer {
     )
 }
 
-async fn tracked_set(pool: &PgPool) -> Arc<TrackedSet> {
+pub(super) async fn tracked_set(pool: &PgPool) -> Arc<TrackedSet> {
     let t = TrackedSet::new();
     t.refresh(pool).await.unwrap();
     t
 }
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+pub(super) async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<String> {
+pub(super) async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<String> {
     sqlx::query_scalar("SELECT last_rev FROM relay_chain WHERE relay = $1 AND did = $2")
         .bind(relay)
         .bind(did)
@@ -243,7 +243,23 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
 
 /// A test log capture for the current thread.
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Capture(pub(super) Arc<Mutex<Vec<u8>>>);
+
+impl Capture {
+    /// Capture this thread's logs until the guard drops.
+    pub(super) fn install(&self) -> tracing::subscriber::DefaultGuard {
+        let sub = tracing_subscriber::fmt()
+            .with_writer(self.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_default(sub)
+    }
+
+    /// What was logged.
+    pub(super) fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
 
 impl std::io::Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
