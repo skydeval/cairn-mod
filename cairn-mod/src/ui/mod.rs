@@ -3,21 +3,28 @@
 //!
 //! - [`oauth`]: sign-in;
 //! - [`session`]: sessions and CSRF;
-//! - [`status`]: the status header every signed-in screen carries.
+//! - [`status`]: the status header every signed-in screen carries;
+//! - [`screens`]: the Queue, Events and Team screens.
 //!
 //! **Templates:** askama, compiled and type-checked with the crate, from
 //! `cairn-mod/templates/`, HTML-escaped by default. No client framework;
-//! partials (the status header at `/ui/partials/status`) are plain HTML
-//! fragments for htmx swaps.
+//! partials (the status header at `/ui/partials/status`, the screens'
+//! results sections) are plain HTML fragments for htmx swaps. htmx itself
+//! is vendored (`cairn-mod/static/`) and served by cairn, never a CDN.
 //!
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
-//! `POST /ui/logout`, `GET /ui` (signed in) and `GET /ui/partials/status`.
-//! Every `/ui` answer is `Cache-Control: no-store`.
+//! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
+//! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`
+//! and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
+//! except the versioned htmx script.
 
 pub mod oauth;
+pub mod screens;
 pub mod session;
 pub mod status;
+
+use std::sync::Arc;
 
 use askama::Template;
 use axum::Router;
@@ -33,6 +40,7 @@ use self::oauth::{CALLBACK_PATH, CLIENT_METADATA_PATH, JWKS_PATH};
 use self::session::Session;
 use self::status::{StatusSources, StatusTemplate, StatusView};
 use crate::auth::roles;
+use crate::model::reasons::ReasonList;
 
 /// What the UI handlers share.
 #[derive(Debug, Clone)]
@@ -43,6 +51,10 @@ pub struct UiState {
     pub flows: Flows,
     /// The status header's sources.
     pub status: StatusSources,
+    /// The report reasons (the reason filters' choices).
+    pub reasons: Arc<ReasonList>,
+    /// cairn's service DID (its member row is never changed).
+    pub service_did: String,
 }
 
 #[derive(Template)]
@@ -264,6 +276,11 @@ pub fn router(state: UiState) -> Router {
     Router::new()
         .route("/ui", get(home))
         .route("/ui/partials/status", get(status_partial))
+        .route("/ui/queue", get(screens::queue))
+        .route("/ui/events", get(screens::events))
+        .route("/ui/team", get(screens::team))
+        .route("/ui/team/role", axum::routing::post(screens::set_role))
+        .route(screens::HTMX_PATH, get(screens::htmx))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))
         .route(CALLBACK_PATH, get(callback))
@@ -355,5 +372,7 @@ mod proxy_template_tests {
     }
 }
 
+#[cfg(test)]
+mod screens_tests;
 #[cfg(test)]
 mod tests;

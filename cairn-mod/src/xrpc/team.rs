@@ -324,29 +324,105 @@ pub async fn update_member(
     if let Err(e) = did_ok(&inp.did) {
         return e.into_response();
     }
-    if inp.did == st.config.service.did.as_str() {
-        return XrpcError::invalid_request("Can not update service owner").into_response();
-    }
     let role = match inp.role.as_deref().map(role_of).transpose() {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let updated = sqlx::query(
+    let updated = update_member_row(
+        &st.pool,
+        st.config.service.did.as_str(),
+        &inp.did,
+        role,
+        inp.disabled,
+        &by,
+    )
+    .await;
+    match updated {
+        Ok(MemberUpdate::NotFound) => {
+            XrpcError::bad_request("MemberNotFound", "member not found").into_response()
+        }
+        Ok(MemberUpdate::ServiceOwner) => {
+            XrpcError::invalid_request("Can not update service owner").into_response()
+        }
+        Ok(MemberUpdate::Updated) => member_view(&st, &inp.did).await,
+        Err(e) => internal(e),
+    }
+}
+
+/// What [`update_member_row`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberUpdate {
+    /// The row changed.
+    Updated,
+    /// No such member.
+    NotFound,
+    /// The service DID itself, which is never updated.
+    ServiceOwner,
+}
+
+/// Change a member's role and/or disabled flag, `by` the caller (the
+/// caller's capability is checked by the surface: admin,). The
+/// service DID is never updated. Times are the database clock.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn update_member_row(
+    pool: &sqlx::PgPool,
+    service_did: &str,
+    did: &str,
+    role: Option<Role>,
+    disabled: Option<bool>,
+    by: &str,
+) -> Result<MemberUpdate, sqlx::Error> {
+    if did == service_did {
+        return Ok(MemberUpdate::ServiceOwner);
+    }
+    let r = sqlx::query(
         "UPDATE member SET role = coalesce($2, role), disabled = coalesce($3, disabled),
              last_updated_by = $4, updated_at = clock_timestamp()
          WHERE did = $1",
     )
-    .bind(&inp.did)
+    .bind(did)
     .bind(role.map(Role::as_str))
-    .bind(inp.disabled)
-    .bind(&by)
-    .execute(&st.pool)
-    .await;
-    match updated {
-        Ok(r) if r.rows_affected() == 0 => {
-            XrpcError::bad_request("MemberNotFound", "member not found").into_response()
-        }
-        Ok(_) => member_view(&st, &inp.did).await,
-        Err(e) => internal(e),
-    }
+    .bind(disabled)
+    .bind(by)
+    .execute(pool)
+    .await?;
+    Ok(if r.rows_affected() == 0 {
+        MemberUpdate::NotFound
+    } else {
+        MemberUpdate::Updated
+    })
+}
+
+/// A member row, for the web UI's Team screen.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Member {
+    /// The DID.
+    pub did: String,
+    /// The stored role (`admin`, `moderator`, `triage`).
+    pub role: String,
+    /// Disabled.
+    pub disabled: bool,
+    /// The handle cairn knows, if any.
+    pub handle: Option<String>,
+    /// Who last changed the row.
+    pub last_updated_by: Option<String>,
+    /// When.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Every member, by DID.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn all_members(pool: &sqlx::PgPool) -> Result<Vec<Member>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT did, role, disabled, handle, last_updated_by, updated_at
+         FROM member ORDER BY did",
+    )
+    .fetch_all(pool)
+    .await
 }

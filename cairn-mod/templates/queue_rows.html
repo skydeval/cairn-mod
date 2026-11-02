@@ -1,0 +1,12 @@
+<section id="queue-results">
+<p>Open and escalated subjects, last reported first. Muted subjects are hidden.</p>
+{% if rows.is_empty() %}<p class="empty">Nothing in the queue.</p>{% else %}
+<table>
+<thead><tr><th>Subject</th><th>Handle</th><th>Review</th><th>Last reported</th><th>Tags</th></tr></thead>
+<tbody>
+{% for r in rows %}<tr class="subject"><td>{{ r.subject }}</td><td>{{ r.handle }}</td><td>{{ r.state }}</td><td>{{ r.last_reported }}</td><td>{{ r.tags }}</td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">Next page</a>{% when None %}{% endmatch %}
+</section>

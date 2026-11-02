@@ -1,7 +1,5 @@
 {% extends "base.html" %}
 {% block title %}home{% endblock %}
 {% block header %}{% include "status.html" %}
-<nav>Signed in as {{ did }} ({{ role }})
-<form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>
-</nav>{% endblock %}
+{% include "nav.html" %}{% endblock %}
 {% block content %}<p>Signed in.</p>{% endblock %}

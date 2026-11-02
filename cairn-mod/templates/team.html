@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}team{% endblock %}
+{% block header %}{% include "status.html" %}
+{% include "nav.html" %}{% endblock %}
+{% block content %}
+<h1>Team</h1>
+<table>
+<thead><tr><th>DID</th><th>Handle</th><th>Role</th><th>State</th><th>Last changed</th>{% if admin %}<th>Change role</th>{% endif %}</tr></thead>
+<tbody>
+{% for m in members %}<tr class="member"><td>{{ m.did }}</td><td>{{ m.handle }}</td><td class="role">{{ m.role }}</td><td>{% if m.disabled %}disabled{% else %}active{% endif %}</td><td>{{ m.updated }}{% if !m.by.is_empty() %} by {{ m.by }}{% endif %}</td>
+{% if admin %}<td>{% if m.service %}service account{% else %}<form class="role-form" method="post" action="/ui/team/role"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ m.did }}"><select name="role">{% for o in m.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.value }}</option>{% endfor %}</select><button>Set role</button></form>{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody>
+</table>
+{% endblock %}

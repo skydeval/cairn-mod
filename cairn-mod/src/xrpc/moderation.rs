@@ -85,6 +85,11 @@ pub const EVENT_TYPES: [&str; 11] = [
 pub struct Params(Vec<(String, String)>);
 
 impl Params {
+    /// Parameters from `(name, value)` pairs (the UI builds its own).
+    pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        Self(pairs)
+    }
+
     /// Parse a raw query.
     pub fn parse(q: Option<&str>) -> Self {
         Self(
@@ -390,6 +395,18 @@ fn subject_param(s: &str) -> Result<SubjectParam, XrpcError> {
     }
 }
 
+/// Status filters the web UI's queue adds to the `queryStatuses`
+/// parameters; the XRPC method uses none (`Default`).
+#[derive(Debug, Clone, Default)]
+pub struct QueueFilter {
+    /// Only these review states (stored names, e.g. `open`); empty = any.
+    pub review_states: Vec<&'static str>,
+    /// Only subjects with a `modEventReport` of one of these reason tokens
+    /// (the status row carries no reason, so this joins the report events;
+    /// index `moderation_event_report_reason_idx`); empty = any.
+    pub reasons: Vec<String>,
+}
+
 /// The `queryStatuses` answer for `p`, judged at `now` (the request's one
 /// database clock read).
 ///
@@ -401,10 +418,44 @@ pub async fn query_statuses_page(
     p: &Params,
     now: DateTime<Utc>,
 ) -> Result<Value, Error> {
+    let (rows, next) = query_status_rows(pool, p, now, &QueueFilter::default()).await?;
+    let statuses: Vec<Value> = rows.iter().map(compat::status_view).collect();
+    let mut body = json!({"subjectStatuses": statuses});
+    if let Some(c) = next {
+        body["cursor"] = c.into();
+    }
+    Ok(body)
+}
+
+/// The status rows `queryStatuses` answers for `p` (plus `extra`), judged at
+/// `now`, and the next page's cursor when the page is full.
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn query_status_rows(
+    pool: &sqlx::PgPool,
+    p: &Params,
+    now: DateTime<Utc>,
+    extra: &QueueFilter,
+) -> Result<(Vec<StatusRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE true"
     ));
+    if !extra.review_states.is_empty() {
+        qb.push(" AND s.review_state = ANY(")
+            .push_bind(extra.review_states.clone())
+            .push(")");
+    }
+    if !extra.reasons.is_empty() {
+        qb.push(
+            " AND EXISTS (SELECT 1 FROM moderation_event r \
+             WHERE r.action = 'modEventReport' AND r.report_type = ANY(",
+        )
+        .push_bind(extra.reasons.clone())
+        .push(") AND r.subject_did = s.did AND r.subject_record_path = s.record_path)");
+    }
     let subject = p.one("subject").map(subject_param).transpose()?;
     let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
     match &subject {
@@ -553,22 +604,19 @@ pub async fn query_statuses_page(
     ))
     .push_bind(limit);
     let rows: Vec<StatusRow> = qb.build_query_as().fetch_all(pool).await?;
-    let next = (rows.len() as i64 == limit).then(|| {
-        rows.last().map(|r| {
-            let t = if col == "s.last_reviewed_at" {
-                r.last_reviewed_at
-            } else {
-                r.last_reported_at
-            };
-            cursor(t, r.id)
+    let next = (rows.len() as i64 == limit)
+        .then(|| {
+            rows.last().map(|r| {
+                let t = if col == "s.last_reviewed_at" {
+                    r.last_reviewed_at
+                } else {
+                    r.last_reported_at
+                };
+                cursor(t, r.id)
+            })
         })
-    });
-    let statuses: Vec<Value> = rows.iter().map(compat::status_view).collect();
-    let mut body = json!({"subjectStatuses": statuses});
-    if let Some(Some(c)) = next {
-        body["cursor"] = c.into();
-    }
-    Ok(body)
+        .flatten();
+    Ok((rows, next))
 }
 
 fn like_escape(s: &str) -> String {
@@ -727,6 +775,25 @@ pub fn event_view(r: &EventRow) -> Value {
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value, Error> {
+    let (rows, next) = query_event_rows(pool, p).await?;
+    let events: Vec<Value> = rows.iter().map(event_view).collect();
+    let mut body = json!({"events": events});
+    if let Some(c) = next {
+        body["cursor"] = c.into();
+    }
+    Ok(body)
+}
+
+/// The event rows `queryEvents` answers for `p`, and the next page's cursor
+/// when the page is full.
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn query_event_rows(
+    pool: &sqlx::PgPool,
+    p: &Params,
+) -> Result<(Vec<EventRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE true"
@@ -746,7 +813,7 @@ pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value,
             }
         }
         // As Ozone: a subject that is neither answers no events.
-        Some(Err(_)) => return Ok(json!({"events": []})),
+        Some(Err(_)) => return Ok((Vec::new(), None)),
         None => match p.one("subjectType") {
             Some("account") => {
                 qb.push(" AND e.subject_record_path = ''");
@@ -843,12 +910,7 @@ pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value,
     let next = (rows.len() as i64 == limit)
         .then(|| rows.last().map(|r| cursor(Some(r.created_at), r.id)))
         .flatten();
-    let events: Vec<Value> = rows.iter().map(event_view).collect();
-    let mut body = json!({"events": events});
-    if let Some(c) = next {
-        body["cursor"] = c.into();
-    }
-    Ok(body)
+    Ok((rows, next))
 }
 
 /// `GET /xrpc/tools.ozone.moderation.queryEvents`.

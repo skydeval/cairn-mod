@@ -362,6 +362,16 @@ where
             relays: relay_status,
             started: tokio::time::Instant::now(),
         },
+        reasons: Arc::new(
+            crate::model::reasons::ReasonList::load(loaded.config.reports.reasons_file.as_deref())
+                .unwrap_or_else(|e| {
+                    // The list only fills the UI's reason filters; reports are
+                    // checked where they are taken.
+                    tracing::warn!(event = "ui_reasons_unavailable", error = %e);
+                    crate::model::reasons::ReasonList::default_list()
+                }),
+        ),
+        service_did: loaded.config.service.did.as_str().to_owned(),
     };
     let app = metrics
         .router()

@@ -1,0 +1,628 @@
+//! The Queue, Events and Team screens, over the same service
+//! layer as the XRPC reads (`queryStatuses`, `queryEvents`, the team
+//! methods).
+//!
+//! - **Queue** (`GET /ui/queue`, every role): subjects whose review state is
+//!   `open` or `escalated`, last reported first; muted subjects hidden (mute
+//!   end judged at one database clock read per request,  S13).
+//!   Filters: `collection`, `reason` (a report reason token: the subject
+//!   has a `modEventReport` with it, joined from the report events since
+//!   the status row carries no reason), `tag` (`&&` = and, as
+//!   `queryStatuses`). 50 per page, keyset cursor.
+//! - **Events** (`GET /ui/events`, every role): the global event log, newest
+//!   first. Filters: `subject` (a DID also matches its records' events),
+//!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`.
+//! - **Team** (`GET /ui/team`, every role): the member list. Admins get a
+//!   role form per member, posted to `POST /ui/team/role` (CSRF; admin only,
+//!   anyone else `403` with nothing changed; the service DID is never
+//!   changed).
+//!
+//! The filter forms and paging links swap the results section with htmx
+//! (`HX-Request`: the section alone); without script they are plain GETs.
+//! htmx is vendored, served by cairn at [`HTMX_PATH`] and loaded with its
+//! integrity hash.
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
+
+use super::status::StatusView;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{Capability, Role, require};
+use crate::error::Error;
+use crate::xrpc::compat;
+use crate::xrpc::moderation::{self, EVENT_TYPES, EventRow, Params, QueueFilter};
+use crate::xrpc::team::{self, MemberUpdate};
+
+/// Where cairn serves the vendored htmx.
+pub const HTMX_PATH: &str = "/ui/static/htmx-2.0.4.min.js";
+/// Its subresource-integrity hash (`base.html` carries the same string).
+pub const HTMX_INTEGRITY: &str =
+    "sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+";
+/// htmx 2.0.4, `dist/htmx.min.js`, byte for byte.
+pub static HTMX: &[u8] = include_bytes!("../../static/htmx-2.0.4.min.js");
+/// Rows per page on the Queue and Events screens.
+pub const PAGE: i64 = 50;
+/// The review states the queue shows.
+pub const QUEUE_STATES: [&str; 2] = ["open", "escalated"];
+
+/// `GET /ui/static/htmx-2.0.4.min.js`: versioned, so cacheable.
+pub async fn htmx() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        HTMX,
+    )
+        .into_response()
+}
+
+fn when(t: Option<DateTime<Utc>>) -> String {
+    t.map_or_else(
+        || "never".to_owned(),
+        |t| t.to_rfc3339_opts(SecondsFormat::Secs, true),
+    )
+}
+
+fn subject_text(did: &str, record_path: &str) -> String {
+    if record_path.is_empty() {
+        did.to_owned()
+    } else {
+        format!("at://{did}/{record_path}")
+    }
+}
+
+/// A filter error is the member's to fix (`400` page); anything else is
+/// cairn's (`500`, logged).
+fn failed(e: Error) -> Response {
+    match &e {
+        Error::Xrpc(x) if x.status() == StatusCode::BAD_REQUEST => no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            x.body().message.as_deref().unwrap_or("bad filter"),
+        )),
+        _ => e.into_response(),
+    }
+}
+
+/// Whether the request is an htmx swap (answer the results section alone).
+/// A history restore wants the whole page.
+fn is_swap(headers: &HeaderMap) -> bool {
+    headers.contains_key("hx-request") && !headers.contains_key("hx-history-restore-request")
+}
+
+/// `path?k=v&…` with the non-empty pairs.
+fn href(path: &str, pairs: &[(&str, &str)]) -> String {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs.iter().filter(|(_, v)| !v.is_empty()) {
+        s.append_pair(k, v);
+    }
+    let q = s.finish();
+    if q.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{q}")
+    }
+}
+
+/// A reason in the queue's and log's reason select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasonOption {
+    /// The token.
+    pub token: String,
+    /// Its display name.
+    pub name: String,
+    /// The current filter.
+    pub selected: bool,
+}
+
+fn reason_options(st: &UiState, current: &str) -> Vec<ReasonOption> {
+    st.reasons
+        .reasons
+        .iter()
+        .map(|r| ReasonOption {
+            token: r.token.clone(),
+            name: r
+                .locales
+                .first()
+                .map_or_else(|| r.token.clone(), |l| l.name.clone()),
+            selected: r.token == current,
+        })
+        .collect()
+}
+
+// ---- Queue ----
+
+/// The queue's filters (the query string).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct QueueForm {
+    /// An NSID: only records of it.
+    pub collection: String,
+    /// A report reason token.
+    pub reason: String,
+    /// A tag (`a&&b` = both).
+    pub tag: String,
+    /// The page cursor.
+    pub cursor: String,
+}
+
+/// One queue row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueLine {
+    /// The DID or at-URI.
+    pub subject: String,
+    /// The stored handle, or empty.
+    pub handle: String,
+    /// `open` or `escalated`.
+    pub state: String,
+    /// When last reported.
+    pub last_reported: String,
+    /// Tags, comma-separated.
+    pub tags: String,
+}
+
+/// The queue's results section (the htmx swap target).
+#[derive(Template)]
+#[template(path = "queue_rows.html")]
+pub struct QueueRowsTemplate<'a> {
+    /// The rows.
+    pub rows: &'a [QueueLine],
+    /// The next page's link.
+    pub next: Option<String>,
+}
+
+/// The Queue screen.
+#[derive(Template)]
+#[template(path = "queue.html")]
+pub struct QueueTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token (sign-out form).
+    pub csrf: &'a str,
+    /// The current filters.
+    pub filter: &'a QueueForm,
+    /// The reason select.
+    pub reasons: Vec<ReasonOption>,
+    /// The rows.
+    pub rows: &'a [QueueLine],
+    /// The next page's link.
+    pub next: Option<String>,
+}
+
+/// `GET /ui/queue`.
+pub async fn queue(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(f): Query<QueueForm>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let now = match compat::db_now(&st.pool).await {
+        Ok(n) => n,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let mut p = vec![("limit".to_owned(), PAGE.to_string())];
+    for (k, v) in [
+        ("collections", &f.collection),
+        ("tags", &f.tag),
+        ("cursor", &f.cursor),
+    ] {
+        if !v.is_empty() {
+            p.push((k.to_owned(), v.clone()));
+        }
+    }
+    let extra = QueueFilter {
+        review_states: QUEUE_STATES.to_vec(),
+        reasons: if f.reason.is_empty() {
+            Vec::new()
+        } else {
+            vec![f.reason.clone()]
+        },
+    };
+    let (rows, next) =
+        match moderation::query_status_rows(&st.pool, &Params::from_pairs(p), now, &extra).await {
+            Ok(r) => r,
+            Err(e) => return failed(e),
+        };
+    let lines: Vec<QueueLine> = rows
+        .iter()
+        .map(|r| QueueLine {
+            subject: subject_text(&r.did, &r.record_path),
+            handle: r.handle.clone().unwrap_or_default(),
+            state: r.review_state.clone(),
+            last_reported: when(r.last_reported_at),
+            tags: r.tags.join(", "),
+        })
+        .collect();
+    let next = next.map(|c| {
+        href(
+            "/ui/queue",
+            &[
+                ("collection", &f.collection),
+                ("reason", &f.reason),
+                ("tag", &f.tag),
+                ("cursor", &c),
+            ],
+        )
+    });
+    if is_swap(&headers) {
+        return no_store(render(
+            StatusCode::OK,
+            &QueueRowsTemplate { rows: &lines, next },
+        ));
+    }
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &QueueTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            filter: &f,
+            reasons: reason_options(&st, &f.reason),
+            rows: &lines,
+            next,
+        },
+    ))
+}
+
+// ---- Events ----
+
+/// The event log's filters (the query string).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct EventsForm {
+    /// A DID (its account and records) or an at-URI.
+    pub subject: String,
+    /// A short event type (`modEventTakedown`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The creator's DID.
+    pub by: String,
+    /// A report reason token.
+    pub reason: String,
+    /// An added label.
+    pub label: String,
+    /// An added tag.
+    pub tag: String,
+    /// Comment text (`a||b` = either).
+    pub comment: String,
+    /// The page cursor.
+    pub cursor: String,
+}
+
+/// One event line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventLine {
+    /// The event id.
+    pub id: i64,
+    /// When.
+    pub at: String,
+    /// The short type, without `modEvent`.
+    pub kind: String,
+    /// The DID or at-URI.
+    pub subject: String,
+    /// The creator's handle, else its DID.
+    pub by: String,
+    /// The report reason, or empty.
+    pub reason: String,
+    /// Labels, tags and duration, or empty.
+    pub detail: String,
+    /// The comment, or empty.
+    pub comment: String,
+}
+
+fn event_line(r: &EventRow) -> EventLine {
+    let mut detail = Vec::new();
+    for (sign, vals) in [
+        ("+", &r.create_label_vals),
+        ("-", &r.negate_label_vals),
+        ("+#", &r.added_tags),
+        ("-#", &r.removed_tags),
+    ] {
+        detail.extend(vals.iter().map(|v| format!("{sign}{v}")));
+    }
+    if let Some(h) = r.duration_in_hours {
+        detail.push(format!("{h}h"));
+    }
+    EventLine {
+        id: r.id,
+        at: when(Some(r.created_at)),
+        kind: r
+            .action
+            .strip_prefix("modEvent")
+            .unwrap_or(&r.action)
+            .to_owned(),
+        subject: subject_text(&r.subject_did, &r.subject_record_path),
+        by: r
+            .creator_handle
+            .clone()
+            .unwrap_or_else(|| r.created_by.clone()),
+        reason: r.report_type.clone().unwrap_or_default(),
+        detail: detail.join(" "),
+        comment: r.comment.clone().unwrap_or_default(),
+    }
+}
+
+/// An event type in the type select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeOption {
+    /// The short type.
+    pub value: &'static str,
+    /// The current filter.
+    pub selected: bool,
+}
+
+/// The log's results section (the htmx swap target).
+#[derive(Template)]
+#[template(path = "events_rows.html")]
+pub struct EventsRowsTemplate<'a> {
+    /// The rows.
+    pub rows: &'a [EventLine],
+    /// The next page's link.
+    pub next: Option<String>,
+}
+
+/// The Events screen.
+#[derive(Template)]
+#[template(path = "events.html")]
+pub struct EventsTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token (sign-out form).
+    pub csrf: &'a str,
+    /// The current filters.
+    pub filter: &'a EventsForm,
+    /// The type select.
+    pub types: Vec<TypeOption>,
+    /// The reason select.
+    pub reasons: Vec<ReasonOption>,
+    /// The rows.
+    pub rows: &'a [EventLine],
+    /// The next page's link.
+    pub next: Option<String>,
+}
+
+/// `GET /ui/events`.
+pub async fn events(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(f): Query<EventsForm>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let mut p = vec![("limit".to_owned(), PAGE.to_string())];
+    for (k, v) in [
+        ("subject", &f.subject),
+        ("types", &f.kind),
+        ("createdBy", &f.by),
+        ("reportTypes", &f.reason),
+        ("addedLabels", &f.label),
+        ("addedTags", &f.tag),
+        ("comment", &f.comment),
+        ("cursor", &f.cursor),
+    ] {
+        if !v.is_empty() {
+            p.push((k.to_owned(), v.clone()));
+        }
+    }
+    if f.subject.starts_with("did:") {
+        p.push(("includeAllUserRecords".to_owned(), "true".to_owned()));
+    }
+    let (rows, next) = match moderation::query_event_rows(&st.pool, &Params::from_pairs(p)).await {
+        Ok(r) => r,
+        Err(e) => return failed(e),
+    };
+    let lines: Vec<EventLine> = rows.iter().map(event_line).collect();
+    let next = next.map(|c| {
+        href(
+            "/ui/events",
+            &[
+                ("subject", &f.subject),
+                ("type", &f.kind),
+                ("by", &f.by),
+                ("reason", &f.reason),
+                ("label", &f.label),
+                ("tag", &f.tag),
+                ("comment", &f.comment),
+                ("cursor", &c),
+            ],
+        )
+    });
+    if is_swap(&headers) {
+        return no_store(render(
+            StatusCode::OK,
+            &EventsRowsTemplate { rows: &lines, next },
+        ));
+    }
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let types = EVENT_TYPES
+        .iter()
+        .map(|t| TypeOption {
+            value: t,
+            selected: *t == f.kind,
+        })
+        .collect();
+    no_store(render(
+        StatusCode::OK,
+        &EventsTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            filter: &f,
+            types,
+            reasons: reason_options(&st, &f.reason),
+            rows: &lines,
+            next,
+        },
+    ))
+}
+
+// ---- Team ----
+
+/// A role in a member's role select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleOption {
+    /// The stored role name.
+    pub value: &'static str,
+    /// The member's current role.
+    pub selected: bool,
+}
+
+/// One member line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberLine {
+    /// The DID.
+    pub did: String,
+    /// The handle, or empty.
+    pub handle: String,
+    /// The role.
+    pub role: String,
+    /// Disabled.
+    pub disabled: bool,
+    /// Who last changed the row, or empty.
+    pub by: String,
+    /// When.
+    pub updated: String,
+    /// The service DID (never changed).
+    pub service: bool,
+    /// The role select.
+    pub options: Vec<RoleOption>,
+}
+
+/// The Team screen.
+#[derive(Template)]
+#[template(path = "team.html")]
+pub struct TeamTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token (sign-out and role forms).
+    pub csrf: &'a str,
+    /// Whether the viewer may change roles.
+    pub admin: bool,
+    /// The members.
+    pub members: Vec<MemberLine>,
+}
+
+const ROLES: [Role; 3] = [Role::Triage, Role::Moderator, Role::Admin];
+
+/// `GET /ui/team`.
+pub async fn team(State(st): State<UiState>, headers: HeaderMap) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let members = match team::all_members(&st.pool).await {
+        Ok(m) => m,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let members = members
+        .into_iter()
+        .map(|m| MemberLine {
+            options: ROLES
+                .iter()
+                .map(|r| RoleOption {
+                    value: r.as_str(),
+                    selected: r.as_str() == m.role,
+                })
+                .collect(),
+            service: m.did == st.service_did,
+            did: m.did,
+            handle: m.handle.unwrap_or_default(),
+            role: m.role,
+            disabled: m.disabled,
+            by: m.last_updated_by.unwrap_or_default(),
+            updated: when(Some(m.updated_at)),
+        })
+        .collect();
+    no_store(render(
+        StatusCode::OK,
+        &TeamTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            admin: require(Some(s.role), Capability::TeamManagement).is_ok(),
+            members,
+        },
+    ))
+}
+
+/// `POST /ui/team/role`: `csrf`, `did`, `role` (a stored role name). Admin
+/// only.
+pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    if require(Some(s.role), Capability::TeamManagement).is_err() {
+        tracing::warn!(event = "ui_role_change_refused", did = %s.did, role = s.role.as_str());
+        return no_store(page(
+            StatusCode::FORBIDDEN,
+            "refused",
+            "Only an admin can change roles.",
+        ));
+    }
+    let field = |name: &str| {
+        url::form_urlencoded::parse(&body)
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default()
+    };
+    let (did, role) = (field("did"), field("role"));
+    let Some(role) = Role::parse(&role) else {
+        return no_store(page(StatusCode::BAD_REQUEST, "refused", "Unknown role."));
+    };
+    match team::update_member_row(&st.pool, &st.service_did, &did, Some(role), None, &s.did).await {
+        Ok(MemberUpdate::Updated) => {
+            tracing::info!(event = "ui_member_role_changed", member = %did, role = role.as_str(), by = %s.did);
+            no_store(see_other("/ui/team"))
+        }
+        Ok(MemberUpdate::NotFound) => {
+            no_store(page(StatusCode::NOT_FOUND, "refused", "No such member."))
+        }
+        Ok(MemberUpdate::ServiceOwner) => no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "The service account's role is not changed.",
+        )),
+        Err(e) => Error::from(e).into_response(),
+    }
+}

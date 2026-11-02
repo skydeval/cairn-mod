@@ -281,6 +281,8 @@ async fn env(pool: &PgPool) -> Env {
             relays: Arc::new(crate::relay::RelayStatus::new(true)),
             started: tokio::time::Instant::now(),
         },
+        reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
+        service_did: loaded.config.service.did.as_str().to_owned(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
