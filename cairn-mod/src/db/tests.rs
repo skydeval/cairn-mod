@@ -67,6 +67,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "report_activity",
         "report_queue",
         "report_snapshot",
+        "safelink_event",
+        "safelink_rule",
         "service_state",
         "stored_did_document",
         "subject_blob",
@@ -385,6 +387,215 @@ async fn the_report_layer_indexes_exist(pool: PgPool) {
         def.contains("WHERE (action = 'modEventReport'::text)"),
         "{def}"
     );
+}
+
+/// Insert one safelink rule with the given enum values and source.
+async fn insert_safelink_rule(
+    pool: &PgPool,
+    url: &str,
+    pattern: &str,
+    action: &str,
+    reason: &str,
+    source: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO safelink_rule
+             (url, pattern, action, reason, source, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, COALESCE($5, 'ozone/default'), 'did:plc:mod',
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(url)
+    .bind(pattern)
+    .bind(action)
+    .bind(reason)
+    .bind(source)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// Insert one safelink event with the given enum values and source.
+async fn insert_safelink_event(
+    pool: &PgPool,
+    event_type: &str,
+    pattern: &str,
+    action: &str,
+    reason: &str,
+    source: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO safelink_event
+             (event_type, url, pattern, action, reason, source, created_by, created_at)
+         VALUES ($1, 'a.example', $2, $3, $4, $5, 'did:plc:mod', clock_timestamp())
+         RETURNING id",
+    )
+    .bind(event_type)
+    .bind(pattern)
+    .bind(action)
+    .bind(reason)
+    .bind(source)
+    .fetch_one(pool)
+    .await
+}
+
+const CHECK_VIOLATION: &str = "23514";
+
+#[sqlx::test]
+async fn safelink_rule_checks_refuse_bad_values(pool: PgPool) {
+    insert_safelink_rule(&pool, "a.example", "domain", "block", "spam", None)
+        .await
+        .expect("a valid rule");
+    let (source, comment): (String, Option<String>) =
+        sqlx::query_as("SELECT source, comment FROM safelink_rule")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(source, "ozone/default", "the default source");
+    assert_eq!(comment, None);
+
+    for (pattern, action, reason) in [
+        ("host", "block", "spam"),
+        ("url", "allow", "spam"),
+        ("url", "block", "malware"),
+    ] {
+        let e = insert_safelink_rule(&pool, "b.example", pattern, action, reason, None)
+            .await
+            .expect_err("a bad enum value");
+        assert_eq!(
+            violation(e).0,
+            CHECK_VIOLATION,
+            "{pattern} {action} {reason}"
+        );
+    }
+    let long = "s".repeat(129);
+    let e = insert_safelink_rule(&pool, "b.example", "url", "warn", "none", Some(&long))
+        .await
+        .expect_err("a source over 128 bytes");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+    // The bound is in bytes: 64 two-byte characters fit, 65 do not.
+    insert_safelink_rule(
+        &pool,
+        "c.example",
+        "url",
+        "warn",
+        "none",
+        Some(&"é".repeat(64)),
+    )
+    .await
+    .expect("128 bytes");
+    let e = insert_safelink_rule(
+        &pool,
+        "d.example",
+        "url",
+        "warn",
+        "none",
+        Some(&"é".repeat(65)),
+    )
+    .await
+    .expect_err("130 bytes");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+
+    // (url, pattern) is unique across sources; the other pattern is another key.
+    let e = insert_safelink_rule(&pool, "a.example", "domain", "warn", "none", Some("feedA"))
+        .await
+        .expect_err("same key, other source");
+    assert_eq!(
+        violation(e),
+        (
+            UNIQUE_VIOLATION.into(),
+            "safelink_rule_url_pattern_key".into()
+        )
+    );
+    insert_safelink_rule(&pool, "a.example", "url", "warn", "none", None)
+        .await
+        .expect("same url, other pattern");
+    // url is stored exactly as sent: another spelling is another key.
+    insert_safelink_rule(&pool, "A.example", "domain", "warn", "none", None)
+        .await
+        .expect("another spelling");
+
+    // created_by references nothing: a DID that is no member is accepted.
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(members, 0);
+}
+
+#[sqlx::test]
+async fn safelink_event_checks_and_sequence(pool: PgPool) {
+    let first = insert_safelink_event(&pool, "addRule", "url", "block", "csam", "ozone/default")
+        .await
+        .unwrap();
+    for t in ["updateRule", "removeRule"] {
+        insert_safelink_event(&pool, t, "domain", "whitelist", "phishing", "feedA")
+            .await
+            .unwrap_or_else(|e| panic!("{t}: {e}"));
+    }
+    let e = insert_safelink_event(&pool, "syncSource", "url", "block", "spam", "feedA")
+        .await
+        .expect_err("not an event type");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+    for (pattern, action, reason) in [
+        ("host", "block", "spam"),
+        ("url", "allow", "spam"),
+        ("url", "block", "malware"),
+    ] {
+        let e = insert_safelink_event(&pool, "addRule", pattern, action, reason, "feedA")
+            .await
+            .expect_err("a bad enum value");
+        assert_eq!(
+            violation(e).0,
+            CHECK_VIOLATION,
+            "{pattern} {action} {reason}"
+        );
+    }
+    let e = insert_safelink_event(&pool, "addRule", "url", "block", "spam", &"s".repeat(129))
+        .await
+        .expect_err("a source over 128 bytes");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+
+    let next = insert_safelink_event(&pool, "addRule", "url", "block", "spam", "feedA")
+        .await
+        .unwrap();
+    assert!(next > first);
+
+    let cache: i64 = sqlx::query_scalar(
+        "SELECT cache_size FROM pg_sequences WHERE sequencename = 'safelink_event_id_seq'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache, 1, "the event id sequence is not cached");
+
+    let fks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint
+         WHERE contype = 'f' AND conrelid IN ('safelink_rule'::regclass, 'safelink_event'::regclass)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fks, 0,
+        "no foreign key: a former member's DID stays"
+    );
+
+    let idx: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname::text FROM pg_indexes
+         WHERE tablename IN ('safelink_rule', 'safelink_event') ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for want in [
+        "safelink_event_url_pattern_idx",
+        "safelink_rule_action_idx",
+        "safelink_rule_reason_idx",
+        "safelink_rule_source_idx",
+        "safelink_rule_url_pattern_key",
+    ] {
+        assert!(idx.iter().any(|n| n == want), "missing {want}: {idx:?}");
+    }
 }
 
 async fn insert_outbox(
