@@ -5,9 +5,11 @@
 //! - [`jwt`]: service-auth token parsing;
 //! - [`service`]: inbound service-JWT verification and the replay cache
 //!  ;
-//! - [`roles`]: the role ladder, capabilities and the member table.
+//! - [`roles`]: the role ladder, capabilities and the member table;
+//! - [`outbound`]: the service JWTs cairn signs for prism and PDSes.
 
 pub mod jwt;
 pub mod key;
+pub mod outbound;
 pub mod roles;
 pub mod service;

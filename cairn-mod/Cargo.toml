@@ -49,6 +49,7 @@ zeroize = { version = "=1.9.1", features = ["derive"] }
 
 [dev-dependencies]
 multibase = "=0.9.3"
+tokio = { version = "=1.53.1", features = ["test-util"] }
 
 #: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
