@@ -51,11 +51,20 @@ pub enum Command {
         #[command(subcommand)]
         command: admin::AdminCommand,
     },
-    /// Publish the labeler service record for the current mode.
+    /// Publish the labelers' service records (the public one for the
+    /// current mode).
     PublishServiceRecord {
         /// The service account's app password, in a file with mode 0600.
         #[arg(long, default_value = publish_service_record::DEFAULT_PASSWORD_FILE)]
         password_file: std::path::PathBuf,
+        /// The private labeler account's app password, in a file with mode
+        /// 0600.
+        #[arg(long, default_value = publish_service_record::DEFAULT_PRIVATE_PASSWORD_FILE)]
+        private_password_file: std::path::PathBuf,
+        /// Which labelers' records to write; with both, the private one
+        /// first.
+        #[arg(long, value_enum, default_value = "both")]
+        labeler: publish_service_record::Which,
     },
     /// verification probes (built with the `probe` feature only).
     #[cfg(feature = "probe")]
@@ -79,9 +88,18 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Serve { listen } => serve::run(&cli.config, listen),
         Command::Migrate => migrate(&cli.config),
         Command::Admin { command } => admin::run(command, &cli.config),
-        Command::PublishServiceRecord { password_file } => {
-            publish_service_record::run(&cli.config, &password_file)
-        }
+        Command::PublishServiceRecord {
+            password_file,
+            private_password_file,
+            labeler,
+        } => publish_service_record::run(
+            &cli.config,
+            publish_service_record::PasswordFiles {
+                public: &password_file,
+                private: &private_password_file,
+            },
+            labeler,
+        ),
         #[cfg(feature = "probe")]
         Command::Probe { command } => probe::run(*command),
         #[cfg(feature = "stubs")]

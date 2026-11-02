@@ -373,21 +373,246 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     let l = loaded(&format!("[reports]\nreasons_file = \"{}\"", bad.display()));
     // A network call would fail on this client (no stubs, strict policy),
     // and E1 would answer; the list check stops first.
+    let both = PasswordFiles {
+        public: &pw,
+        private: &pw,
+    };
     let err = publish(
         &l,
         &pool,
         &FakeE1(Some(Mode::Community)),
         &HttpClient::new(),
-        &pw,
+        both,
+        Which::Both,
     )
     .await
     .unwrap_err();
     assert!(matches!(err, PublishError::Config(_)), "{err}");
-    // No scope at all: exit 69, nothing recorded.
-    let err = publish(&loaded(""), &pool, &FakeE1(None), &HttpClient::new(), &pw)
-        .await
-        .unwrap_err();
+    // No scope at all: exit 69, nothing recorded, and the private record
+    // was not written either (the mode is read before any write).
+    let err = publish(
+        &loaded(""),
+        &pool,
+        &FakeE1(None),
+        &HttpClient::new(),
+        both,
+        Which::Both,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, PublishError::NoScope), "{err}");
+    assert_eq!(published(&pool).await, None);
+    // The private password file is read only when the private record is
+    // written: a public-only run gets past it (to the scope), a run for
+    // both refuses it (exit 78) before any call.
+    let missing = Path::new("/nonexistent/private.password");
+    let err = publish(
+        &loaded(""),
+        &pool,
+        &FakeE1(None),
+        &HttpClient::new(),
+        PasswordFiles {
+            public: &pw,
+            private: missing,
+        },
+        Which::Public,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, PublishError::NoScope), "{err}");
+    let err = publish(
+        &loaded(""),
+        &pool,
+        &FakeE1(None),
+        &HttpClient::new(),
+        PasswordFiles {
+            public: &pw,
+            private: missing,
+        },
+        Which::Both,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), ExitCode::from(78), "{err}");
+}
+
+const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
+
+/// The private labeler's record: the one label value set, and the
+/// three lists present and empty.
+#[test]
+fn the_private_record_lists_label_values_only() {
+    let l = loaded("");
+    let (reasons, labels) = load_lists(&l).unwrap();
+    let r = private_service_record(&labels, "t");
+    assert_eq!(r["$type"], SERVICE_COLLECTION);
+    assert_eq!(r["subjectTypes"], json!([]));
+    assert_eq!(r["reasonTypes"], json!([]));
+    assert_eq!(r["subjectCollections"], json!([]));
+    assert_eq!(r["createdAt"], "t");
+    let public = service_record(Mode::Full, &reasons, &labels, "t");
+    assert_eq!(r["policies"], public["policies"], "the same value set");
+    let keys: Vec<&String> = r.as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 6, "{keys:?}");
+}
+
+/// `loaded("")` with both labelers' `pds_url` at `stub`.
+fn loaded_at(stub: &StubServer) -> Loaded {
+    let mut l = loaded("");
+    let url = crate::config::NormalizedUrl::parse(&stub.url()).unwrap();
+    l.config.service.pds_url = Some(url.clone());
+    l.config.private_labeler.pds_url = Some(url);
+    l
+}
+
+fn sessions(stub: &StubServer, dids: &[&str]) {
+    stub.script(
+        "POST",
+        "/xrpc/com.atproto.server.createSession",
+        dids.iter()
+            .map(|d| {
+                Reply::json(
+                    200,
+                    &json!({"accessJwt": format!("ACCESS-{d}"), "refreshJwt": "REFRESH", "did": d}),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    stub.script(
+        "POST",
+        "/xrpc/com.atproto.repo.putRecord",
+        (0..3)
+            .map(|i| Reply::json(200, &json!({"uri": "u", "cid": format!("bafy{i}")})))
+            .collect::<Vec<_>>(),
+    );
+    stub.script(
+        "POST",
+        "/xrpc/com.atproto.server.deleteSession",
+        [Reply::status(200), Reply::status(200)],
+    );
+}
+
+#[sqlx::test]
+async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
+    let stub = StubServer::start().await;
+    sessions(&stub, &[PRIVATE_DID, SERVICE_DID]);
+    let l = loaded_at(&stub);
+    let pw = file("pw", "public-pass", 0o600);
+    let ppw = file("ppw", "private-pass", 0o600);
+    let out = publish(
+        &l,
+        &pool,
+        &FakeE1(Some(Mode::Community)),
+        &stub_http(),
+        PasswordFiles {
+            public: &pw,
+            private: &ppw,
+        },
+        Which::Both,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.private_cid.as_deref(), Some("bafy0"));
+    assert_eq!(out.public.as_ref().unwrap().service_cid, "bafy1");
+    let logins = stub.requests_to("/xrpc/com.atproto.server.createSession");
+    assert_eq!(
+        body(&logins[0]),
+        json!({"identifier": PRIVATE_DID, "password": "private-pass"})
+    );
+    assert_eq!(
+        body(&logins[1]),
+        json!({"identifier": SERVICE_DID, "password": "public-pass"})
+    );
+    let puts = stub.requests_to("/xrpc/com.atproto.repo.putRecord");
+    assert_eq!(puts.len(), 3);
+    let private = body(&puts[0]);
+    assert_eq!(private["repo"], PRIVATE_DID);
+    assert_eq!(private["collection"], SERVICE_COLLECTION);
+    assert_eq!(private["rkey"], "self");
+    assert_eq!(private["record"]["subjectTypes"], json!([]));
+    assert_eq!(
+        puts[0].headers["authorization"],
+        format!("Bearer ACCESS-{PRIVATE_DID}").as_str()
+    );
+    assert_eq!(body(&puts[1])["repo"], SERVICE_DID);
+    assert_eq!(body(&puts[2])["collection"], REASON_SET_COLLECTION);
+    let v = published(&pool).await.unwrap();
+    assert_eq!(v["mode"], "community");
+    assert_eq!(v["service_cid"], "bafy1", "the public record's");
+}
+
+#[sqlx::test]
+async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPool) {
+    let stub = StubServer::start().await;
+    sessions(&stub, &[PRIVATE_DID]);
+    let l = loaded_at(&stub);
+    let ppw = file("ppw", "private-pass", 0o600);
+    let out = publish(
+        &l,
+        &pool,
+        &FakeE1(None),
+        &stub_http(),
+        PasswordFiles {
+            public: Path::new("/nonexistent/public.password"),
+            private: &ppw,
+        },
+        Which::Private,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out,
+        Outcome {
+            private_cid: Some("bafy0".into()),
+            public: None
+        }
+    );
+    assert_eq!(published(&pool).await, None, "published_mode untouched");
+    assert_eq!(
+        stub.requests_to("/xrpc/com.atproto.repo.putRecord").len(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
+    let stub = StubServer::start().await;
+    // The private password signs in as the service account.
+    sessions(&stub, &[SERVICE_DID, SERVICE_DID]);
+    let l = loaded_at(&stub);
+    let pw = file("pw", "p", 0o600);
+    let err = publish(
+        &l,
+        &pool,
+        &FakeE1(Some(Mode::Community)),
+        &stub_http(),
+        PasswordFiles {
+            public: &pw,
+            private: &pw,
+        },
+        Which::Both,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("not the private labeler's DID"),
+        "{err}"
+    );
+    assert!(
+        stub.requests_to("/xrpc/com.atproto.repo.putRecord")
+            .is_empty()
+    );
+    assert_eq!(
+        stub.requests_to("/xrpc/com.atproto.server.createSession")
+            .len(),
+        1,
+        "the public account was never signed in"
+    );
+    assert_eq!(
+        stub.requests_to("/xrpc/com.atproto.server.deleteSession")
+            .len(),
+        1
+    );
     assert_eq!(published(&pool).await, None);
 }
 
