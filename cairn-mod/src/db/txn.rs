@@ -122,6 +122,7 @@ pub struct OrderedTx {
     tx: Transaction<'static, Postgres>,
     step: Step,
     uri: Option<String>,
+    tracked_did: Option<String>,
     last_blob: Option<(String, String, String)>,
     now: Option<DateTime<Utc>>,
 }
@@ -137,9 +138,16 @@ impl OrderedTx {
             tx: pool.begin().await?,
             step: Step::Start,
             uri: None,
+            tracked_did: None,
             last_blob: None,
             now: None,
         })
+    }
+
+    /// The DID whose `tracked_account` row this transaction locked (step 2),
+    /// if any.
+    pub fn tracked_did(&self) -> Option<&str> {
+        self.tracked_did.as_deref()
     }
 
     /// The latest step taken.
@@ -217,6 +225,7 @@ impl OrderedTx {
             .bind(did)
             .fetch_optional(&mut *self.tx)
             .await?;
+        self.tracked_did = Some(did.to_owned());
         Ok(found.is_some())
     }
 

@@ -10,8 +10,12 @@
 //!   clock; it can be advanced, set and skewed.
 //! - **Upstreams.** [`stub::StubServer`] is an HTTP server on a loopback
 //!   port that answers from a script and logs every request.
+//! - **Skewed host clock.** [`skew::run_skewed`] runs a child test with the
+//!   process's wall clock offset from the database server's (
+//!   ).
 
 pub mod fixtures;
+pub mod skew;
 pub mod stub;
 
 pub use self::fixtures::{EventFixture, OutboxFixture, TestSubject, VersionFixture};

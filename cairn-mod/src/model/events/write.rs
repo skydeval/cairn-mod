@@ -1,0 +1,380 @@
+//! The event-write step, inside the caller's
+//! [`OrderedTx`].
+//!
+//! [`write_event`] takes, in the lock order of:
+//!
+//! 1. step 2, the DID's `tracked_account` row: created if absent (`INSERT …
+//!    ON CONFLICT DO NOTHING`), locked `FOR UPDATE`, and its `purging_at` /
+//!    `purged_at` marks cleared with one conditional update ( "The
+//!    deleted-account purge"; an event tracks the DID again);
+//! 2. step 5, the chain-tip lock;
+//!
+//! then reads the one clock (the event's `created_at`,  S13), reads the
+//! subject's status row, runs the checks that need it (takedown on a
+//! taken-down subject, reverse on one that is not, `externalId`), appends the
+//! event at the audit-chain tip, upserts the folded status row, and writes
+//! the author's notification row.
+//!
+//! A record event's caller takes the per-URI lock (step 1) and stores its
+//! versions before calling this. Labels and outbox rows are written by the
+//! caller after it returns, in the same transaction. On any error the
+//! caller rolls the transaction back (dropping it does), so a refused event
+//! writes no row.
+
+use chrono::{DateTime, Utc};
+use sqlx::PgConnection;
+
+use super::fold::{ReviewState, Status, fold};
+use super::{Event, EventType};
+use crate::db::audit::{self, NewEvent};
+use crate::db::txn::{LockOrderError, OrderedTx, RowLock, Step, TxError};
+use crate::error::XrpcError;
+use crate::model::subject::Subject;
+
+/// An event written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The `moderation_event` id.
+    pub event_id: i64,
+    /// Its `created_at`: the transaction's one clock read.
+    pub created_at: DateTime<Utc>,
+    /// The folded status row, as stored.
+    pub status: Status,
+    /// Whether an `author_notification` row was written.
+    pub notified: bool,
+}
+
+/// Why an event was not written. The caller rolls back.
+#[derive(Debug, thiserror::Error)]
+pub enum EventError {
+    /// Refused, with the XRPC answer for the caller.
+    #[error("{0}")]
+    Refused(XrpcError),
+    /// A lock-order or database failure.
+    #[error(transparent)]
+    Tx(#[from] TxError),
+}
+
+impl From<sqlx::Error> for EventError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Tx(TxError::Db(e))
+    }
+}
+
+impl From<LockOrderError> for EventError {
+    fn from(e: LockOrderError) -> Self {
+        Self::Tx(TxError::Order(e))
+    }
+}
+
+impl From<XrpcError> for EventError {
+    fn from(e: XrpcError) -> Self {
+        Self::Refused(e)
+    }
+}
+
+const STATUS_COLUMNS: &str = "did, record_path, record_cid, blob_cids, review_state, comment, \
+     mute_until, suspend_until, last_reviewed_by, last_reviewed_at, last_reported_at, \
+     last_appealed_at, takendown, appealed, tags, created_at, updated_at";
+
+#[derive(sqlx::FromRow)]
+struct StatusRow {
+    did: String,
+    record_path: String,
+    record_cid: Option<String>,
+    blob_cids: Vec<String>,
+    review_state: String,
+    comment: Option<String>,
+    mute_until: Option<DateTime<Utc>>,
+    suspend_until: Option<DateTime<Utc>>,
+    last_reviewed_by: Option<String>,
+    last_reviewed_at: Option<DateTime<Utc>>,
+    last_reported_at: Option<DateTime<Utc>>,
+    last_appealed_at: Option<DateTime<Utc>>,
+    takendown: bool,
+    appealed: Option<bool>,
+    tags: Vec<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
+    let review_state = ReviewState::parse(&r.review_state)
+        .ok_or_else(|| sqlx::Error::Decode("unknown review_state".into()))?;
+    Ok(Status {
+        did: r.did,
+        record_path: r.record_path,
+        record_cid: r.record_cid,
+        blob_cids: r.blob_cids,
+        review_state,
+        comment: r.comment,
+        mute_until: r.mute_until,
+        suspend_until: r.suspend_until,
+        last_reviewed_by: r.last_reviewed_by,
+        last_reviewed_at: r.last_reviewed_at,
+        last_reported_at: r.last_reported_at,
+        last_appealed_at: r.last_appealed_at,
+        takendown: r.takendown,
+        appealed: r.appealed,
+        tags: r.tags,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    })
+}
+
+/// Read a subject's status row.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn read_status(
+    conn: &mut PgConnection,
+    subject: &Subject,
+) -> Result<Option<Status>, sqlx::Error> {
+    let row: Option<StatusRow> = sqlx::query_as(&format!(
+        "SELECT {STATUS_COLUMNS} FROM moderation_subject_status
+         WHERE did = $1 AND record_path = $2"
+    ))
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_optional(conn)
+    .await?;
+    row.map(from_row).transpose()
+}
+
+/// Whether the subject is muted now: `mute_until > now` on the database
+/// clock, so an expired mute reads
+/// unmuted before the timed reverser's unmute.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn muted_now(conn: &mut PgConnection, subject: &Subject) -> Result<bool, sqlx::Error> {
+    let muted: Option<bool> = sqlx::query_scalar(
+        "SELECT mute_until IS NOT NULL AND mute_until > clock_timestamp()
+         FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+    )
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_optional(conn)
+    .await?;
+    Ok(muted.unwrap_or(false))
+}
+
+fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
+    let mut meta = serde_json::Map::new();
+    if ev.sticky {
+        meta.insert("sticky".into(), serde_json::Value::Bool(true));
+    }
+    if ev.acknowledge_account_subjects {
+        meta.insert(
+            "acknowledgeAccountSubjects".into(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    NewEvent {
+        action: ev.kind.action().to_owned(),
+        subject_type: if ev.subject.is_record() {
+            "record"
+        } else {
+            "account"
+        }
+        .to_owned(),
+        subject_did: ev.subject.did().to_owned(),
+        subject_record_path: ev.subject.status_path(),
+        subject_uri: ev.subject.uri(),
+        subject_cid: ev.subject_cid.clone(),
+        subject_blob_cids: ev.blob_cids.clone(),
+        create_label_vals: ev.create_label_vals.clone(),
+        negate_label_vals: ev.negate_label_vals.clone(),
+        added_tags: ev.add_tags.clone(),
+        removed_tags: ev.remove_tags.clone(),
+        comment: ev.comment.clone(),
+        report_type: ev.report_type.clone(),
+        duration_in_hours: ev.duration_in_hours,
+        // The end a duration sets, from the same clock read as the fold's.
+        expires_at: ev
+            .duration_in_hours
+            .map(|h| created_at + chrono::TimeDelta::hours(i64::from(h))),
+        external_id: ev.external_id.clone(),
+        meta: serde_json::Value::Object(meta),
+        created_by: ev.created_by.clone(),
+    }
+}
+
+/// The checks that read the status row and the log, under the chain-tip
+/// lock.
+async fn check_against_state(
+    conn: &mut PgConnection,
+    ev: &Event,
+    current: Option<&Status>,
+) -> Result<(), EventError> {
+    let taken_down = current.is_some_and(|s| s.takendown);
+    match ev.kind {
+        EventType::Takedown if taken_down => {
+            return Err(XrpcError::invalid_request("the subject is already taken down").into());
+        }
+        EventType::ReverseTakedown if !taken_down => {
+            return Err(XrpcError::invalid_request("the subject is not taken down").into());
+        }
+        _ => {}
+    }
+    if let Some(external_id) = &ev.external_id {
+        let seen: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM moderation_event
+             WHERE action = $1 AND external_id = $2 AND subject_did = $3
+               AND subject_record_path = $4",
+        )
+        .bind(ev.kind.action())
+        .bind(external_id)
+        .bind(ev.subject.did())
+        .bind(ev.subject.status_path())
+        .fetch_optional(conn)
+        .await?;
+        if seen.is_some() {
+            return Err(duplicate_external_id().into());
+        }
+    }
+    Ok(())
+}
+
+fn duplicate_external_id() -> XrpcError {
+    XrpcError::bad_request(
+        "DuplicateExternalId",
+        "an event of this type with this externalId exists for this subject",
+    )
+}
+
+/// Write `ev` in `tx` (see the module docs for the steps).
+///
+/// The transaction may already hold the per-URI lock (a record event) and,
+/// for a second event in one transaction (the `acknowledgeAccountSubjects`
+/// cascade), the same DID's `tracked_account` row and the chain-tip lock;
+/// such steps are not taken again. Every event in one transaction shares its
+/// one clock read.
+///
+/// # Errors
+///
+/// [`EventError::Refused`] (`400 InvalidRequest`, `400
+/// DuplicateExternalId`); a lock-order error (step 2 for another DID after
+/// it was taken); a database error. The caller rolls back.
+pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, EventError> {
+    ev.validate()?;
+    let did = ev.subject.did();
+
+    // Step 2: the DID's tracked_account row.
+    match tx.tracked_did() {
+        Some(t) if t == did => {}
+        Some(_) => {
+            return Err(LockOrderError::OutOfOrder {
+                attempted: Step::TrackedAccount,
+                held: tx.step(),
+            }
+            .into());
+        }
+        None => {
+            tx.lock_tracked_account(did, RowLock::Update, true).await?;
+            sqlx::query(
+                "UPDATE tracked_account SET purging_at = NULL, purged_at = NULL
+                 WHERE did = $1 AND (purging_at IS NOT NULL OR purged_at IS NOT NULL)",
+            )
+            .bind(did)
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+
+    // Step 5: the chain-tip lock, then the one clock.
+    if !tx.holds_chain_tip() {
+        tx.lock_chain_tip().await?;
+    }
+    let now = tx.db_now().await?;
+
+    let conn = tx.after_chain_tip()?;
+    let current = read_status(conn, &ev.subject).await?;
+    check_against_state(conn, ev, current.as_ref()).await?;
+
+    let appended = match audit::append_event(tx, &new_event(ev, now)).await {
+        Ok(a) => a,
+        Err(TxError::Db(e)) if is_external_id_conflict(&e) => {
+            return Err(duplicate_external_id().into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    debug_assert_eq!(appended.created_at, now);
+
+    let status = fold(current.as_ref(), ev, now);
+    let conn = tx.after_chain_tip()?;
+    upsert_status(conn, &status).await?;
+
+    let notified = ev.notifies_author();
+    if notified {
+        sqlx::query(
+            "INSERT INTO author_notification
+                 (author_did, subject_did, subject_uri, event_id, event_type, created_at)
+             VALUES ($1, $1, $2, $3, $4, $5)",
+        )
+        .bind(did)
+        .bind(ev.subject.uri())
+        .bind(appended.id)
+        .bind(ev.kind.action())
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    Ok(Written {
+        event_id: appended.id,
+        created_at: now,
+        status,
+        notified,
+    })
+}
+
+fn is_external_id_conflict(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.constraint())
+        .is_some_and(|c| c == "moderation_event_external_id_idx")
+}
+
+async fn upsert_status(conn: &mut PgConnection, s: &Status) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "INSERT INTO moderation_subject_status ({STATUS_COLUMNS})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         ON CONFLICT (did, record_path) DO UPDATE SET
+             record_cid = EXCLUDED.record_cid,
+             blob_cids = EXCLUDED.blob_cids,
+             review_state = EXCLUDED.review_state,
+             comment = EXCLUDED.comment,
+             mute_until = EXCLUDED.mute_until,
+             suspend_until = EXCLUDED.suspend_until,
+             last_reviewed_by = EXCLUDED.last_reviewed_by,
+             last_reviewed_at = EXCLUDED.last_reviewed_at,
+             last_reported_at = EXCLUDED.last_reported_at,
+             last_appealed_at = EXCLUDED.last_appealed_at,
+             takendown = EXCLUDED.takendown,
+             appealed = EXCLUDED.appealed,
+             tags = EXCLUDED.tags,
+             updated_at = EXCLUDED.updated_at"
+    ))
+    .bind(&s.did)
+    .bind(&s.record_path)
+    .bind(&s.record_cid)
+    .bind(&s.blob_cids)
+    .bind(s.review_state.as_str())
+    .bind(&s.comment)
+    .bind(s.mute_until)
+    .bind(s.suspend_until)
+    .bind(&s.last_reviewed_by)
+    .bind(s.last_reviewed_at)
+    .bind(s.last_reported_at)
+    .bind(s.last_appealed_at)
+    .bind(s.takendown)
+    .bind(s.appealed)
+    .bind(&s.tags)
+    .bind(s.created_at)
+    .bind(s.updated_at)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
