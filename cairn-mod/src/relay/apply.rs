@@ -31,8 +31,9 @@ use chrono::{DateTime, Utc};
 use proto_blue::lex_data::Cid;
 use sqlx::{PgConnection, PgPool};
 
+use super::car_index::CarIndex;
 use super::chain::{self, StepInput};
-use super::frame::{Action, Commit, Op, find_block};
+use super::frame::{Action, Commit, Op};
 use super::tracked::{Class, TrackedSet};
 use crate::db::{OrderedTx, RowLock, TxError};
 use crate::model::record::{decode_block, value_to_json};
@@ -130,6 +131,8 @@ pub async fn apply_commit(
         return Ok(out);
     }
     let last = by_uri.len() - 1;
+    // One hash-checked block index per frame.
+    let mut blocks = CarIndex::new(&c.blocks);
     for (i, (uri, ops)) in by_uri.into_iter().enumerate() {
         let mut tx = OrderedTx::begin(pool).await?;
         tx.lock_uri(&uri).await?;
@@ -151,7 +154,7 @@ pub async fn apply_commit(
             if let Some(cid) = &op.cid
                 && op.action != Action::Delete
             {
-                match store_block(tx.conn(), relay, c, op, &uri, cid).await? {
+                match store_block(tx.conn(), relay, c, &mut blocks, op, &uri, cid).await? {
                     Some(Stored::Version { .. }) => out.stored += 1,
                     Some(Stored::Dropped) => out.dropped += 1,
                     None => {}
@@ -229,17 +232,31 @@ async fn insert_record_op(
     Ok(true)
 }
 
-/// Store the op's block, if the CAR carries it. `None` when there is no
+/// Store the op's block, if the CAR carries a section under its CID that
+/// hashes to it (the frame's [`CarIndex`]). `None` when there is no such
 /// block.
 async fn store_block(
     conn: &mut PgConnection,
     relay: &str,
     c: &Commit,
+    blocks: &mut CarIndex<'_>,
     op: &Op,
     uri: &str,
     cid: &Cid,
 ) -> Result<Option<Stored>, sqlx::Error> {
-    let Some(block) = find_block(&c.blocks, cid) else {
+    let Some(block) = blocks.block(cid) else {
+        // Sections under the CID, none hashing to it: a forged or corrupt
+        // block, dropped and logged as  did.
+        if blocks.carries(cid) {
+            tracing::warn!(
+                event = "snapshot_cid_unverified",
+                uri,
+                source = "relay",
+                relay,
+                reason = "hash_mismatch"
+            );
+            return Ok(Some(Stored::Dropped));
+        }
         return Ok(None);
     };
     if block.len() > MAX_BLOCK_BYTES {

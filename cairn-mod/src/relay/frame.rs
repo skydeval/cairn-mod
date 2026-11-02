@@ -5,8 +5,16 @@
 //! body. `op = 1` is a message of type `t` (`#commit`, `#account`,
 //! `#identity`, `#sync`, `#info`); `op = -1` is an error frame. A commit's
 //! `blocks` is a CAR file; it is kept as bytes and only searched for the
-//! block an op names ([`find_block`]), which the consumer CID-checks and
-//! stores as published. Record content is never decoded here.
+//! block an op names (the hash-checked [`super::car_index::CarIndex`];
+//!  [`find_block`] stays for its own uses), which the consumer
+//! CID-checks and stores as published. Record content is never decoded
+//! here.
+//!
+//! For relay verification a `#commit` also keeps
+//! its `commit` CID, `prevData`, each op's `prev` and `tooBig`, and a
+//! `#sync` its `blocks`. These were not read by , so one that is
+//! absent or malformed is `None` (or false, or empty) rather than making
+//! the frame undecodable.
 //!
 //! A frame that cannot be decoded is [`FrameError::Undecodable`], carrying
 //! the DID when the body still names one (the gap rules of tell the
@@ -66,6 +74,9 @@ pub struct Op {
     pub rkey: String,
     /// The record CID (none for a delete).
     pub cid: Option<Cid>,
+    /// The record's previous CID (`prev`, Sync 1.1, for an update or
+    /// delete); `None` when absent or not a CID.
+    pub prev: Option<Cid>,
 }
 
 impl Op {
@@ -92,6 +103,14 @@ pub struct Commit {
     pub ops: Vec<Op>,
     /// The CAR of blocks, as sent (never decoded beyond its framing).
     pub blocks: Vec<u8>,
+    /// The frame's `commit` CID (the signed commit; relay-verification
+    ///); `None` when absent or not a CID.
+    pub commit: Option<Cid>,
+    /// `prevData`: the previous commit's `data` (Sync 1.1); `None` when
+    /// absent or not a CID.
+    pub prev_data: Option<Cid>,
+    /// `tooBig` (deprecated); false when absent or not a boolean.
+    pub too_big: bool,
 }
 
 /// A decoded frame.
@@ -133,6 +152,9 @@ pub enum Frame {
         rev: String,
         /// The frame's time.
         time: Option<DateTime<Utc>>,
+        /// The CAR holding the commit block (first root), as sent; empty
+        /// when absent or not bytes.
+        blocks: Vec<u8>,
     },
     /// `#info` (`OutdatedCursor`, …).
     Info {
@@ -267,7 +289,15 @@ fn op_of(v: &LexValue) -> Option<Op> {
         collection: collection.to_owned(),
         rkey: rkey.to_owned(),
         cid,
+        prev: cid_field(m, "prev"),
     })
+}
+
+/// An optional CID field: `None` when absent, null or not a CID (the
+/// verifier treats a missing commit CID as `commit_missing`;  never
+/// needed these, so a bad one does not make the frame undecodable).
+fn cid_field(m: &BTreeMap<String, LexValue>, k: &str) -> Option<Cid> {
+    get(m, k).and_then(LexValue::as_cid).cloned()
 }
 
 /// A frame's header and body as data-model values (for frames other than
@@ -335,6 +365,11 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
                 time: time(body),
                 ops,
                 blocks,
+                commit: cid_field(body, "commit"),
+                prev_data: cid_field(body, "prevData"),
+                too_big: get(body, "tooBig")
+                    .and_then(LexValue::as_bool)
+                    .unwrap_or(false),
             })
         }
         "#account" => Frame::Account {
@@ -357,6 +392,10 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
             did: did()?,
             rev: string(body, "rev").ok_or_else(bad_here)?,
             time: time(body),
+            blocks: get(body, "blocks")
+                .and_then(LexValue::as_bytes)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default(),
         },
         "#info" => Frame::Info {
             name: string(body, "name").unwrap_or_default(),
@@ -632,6 +671,96 @@ mod tests {
         );
         let f = encode_frame("#handle", &m(vec![("seq", LexValue::Integer(9))]));
         assert_eq!(decode(&f).unwrap(), Frame::Other { seq: Some(9) });
+    }
+
+    /// each new field present, absent and malformed.
+    #[test]
+    fn the_verification_fields_are_kept_absent_or_malformed_as_none() {
+        let (c1, _) = block("commit");
+        let (c2, _) = block("prevdata");
+        let (c3, _) = block("prev");
+        let op = |prev: Option<LexValue>| {
+            let mut m = BTreeMap::from([
+                ("action".to_owned(), LexValue::String("update".into())),
+                (
+                    "path".to_owned(),
+                    LexValue::String("app.bsky.feed.post/1".into()),
+                ),
+                ("cid".to_owned(), LexValue::Cid(c1.clone())),
+            ]);
+            if let Some(p) = prev {
+                m.insert("prev".to_owned(), p);
+            }
+            LexValue::Map(m)
+        };
+        let body = |extra: Vec<(&str, LexValue)>, prev: Option<LexValue>| {
+            let mut m = BTreeMap::from([
+                ("seq".to_owned(), LexValue::Integer(1)),
+                ("repo".to_owned(), LexValue::String("did:plc:a".into())),
+                ("rev".to_owned(), LexValue::String("3kaaaaaaaaaa2".into())),
+                ("ops".to_owned(), LexValue::Array(vec![op(prev)])),
+            ]);
+            for (k, v) in extra {
+                m.insert(k.to_owned(), v);
+            }
+            LexValue::Map(m)
+        };
+        let commit_of = |b: LexValue| match decode(&encode_frame("#commit", &b)).unwrap() {
+            Frame::Commit(c) => c,
+            other => panic!("{other:?}"),
+        };
+
+        // Present.
+        let c = commit_of(body(
+            vec![
+                ("commit", LexValue::Cid(c1.clone())),
+                ("prevData", LexValue::Cid(c2.clone())),
+                ("tooBig", LexValue::Bool(true)),
+            ],
+            Some(LexValue::Cid(c3.clone())),
+        ));
+        assert_eq!(c.commit.as_ref(), Some(&c1));
+        assert_eq!(c.prev_data.as_ref(), Some(&c2));
+        assert!(c.too_big);
+        assert_eq!(c.ops[0].prev.as_ref(), Some(&c3));
+
+        // Absent (and null).
+        let c = commit_of(body(vec![("prevData", LexValue::Null)], None));
+        assert_eq!((c.commit, c.prev_data, c.too_big), (None, None, false));
+        assert_eq!(c.ops[0].prev, None);
+
+        // Malformed: the frame still decodes, the field is None / false.
+        let c = commit_of(body(
+            vec![
+                ("commit", LexValue::String("bafynotacid".into())),
+                ("prevData", LexValue::Integer(7)),
+                ("tooBig", LexValue::String("yes".into())),
+            ],
+            Some(LexValue::Bytes(vec![1, 2, 3])),
+        ));
+        assert_eq!((c.commit, c.prev_data, c.too_big), (None, None, false));
+        assert_eq!(c.ops[0].prev, None);
+        assert_eq!(c.ops.len(), 1, "the op itself is kept");
+
+        // #sync blocks: present, absent, malformed.
+        let sync = |blocks: Option<LexValue>| {
+            let mut m = BTreeMap::from([
+                ("seq".to_owned(), LexValue::Integer(3)),
+                ("did".to_owned(), LexValue::String("did:plc:a".into())),
+                ("rev".to_owned(), LexValue::String("3kaaaaaaaaaa2".into())),
+            ]);
+            if let Some(b) = blocks {
+                m.insert("blocks".to_owned(), b);
+            }
+            match decode(&encode_frame("#sync", &LexValue::Map(m))).unwrap() {
+                Frame::Sync { blocks, .. } => blocks,
+                other => panic!("{other:?}"),
+            }
+        };
+        let car_bytes = car(std::slice::from_ref(&c1), &[]);
+        assert_eq!(sync(Some(LexValue::Bytes(car_bytes.clone()))), car_bytes);
+        assert!(sync(None).is_empty());
+        assert!(sync(Some(LexValue::String("x".into()))).is_empty());
     }
 
     #[test]

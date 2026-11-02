@@ -1,8 +1,9 @@
 //! cairn's own relay log: `subscribeRepos` consumers for
 //! tracked subjects.
 //!
-//! - [`frame`]: frame decoding (header and op list only) and the CAR block
-//!   lookup;
+//! - [`frame`]: frame decoding (header and op list, plus the fields relay
+//!   verification reads) and  CAR block lookup;
+//! - [`car_index`]: the per-frame hash-checked CAR block index;
 //! - [`tracked`]: the in-memory tracked URIs and DIDs, with pre-adds;
 //! - [`apply`]: the writes (`hosting_event`, relay versions, follow-up
 //!   queue, the bounds, the cursor);
@@ -18,6 +19,7 @@
 //! reads.
 
 pub mod apply;
+pub mod car_index;
 pub mod chain;
 pub mod followup;
 pub mod frame;

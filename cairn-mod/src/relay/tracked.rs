@@ -274,8 +274,12 @@ mod tests {
                 collection: "app.bsky.feed.post".into(),
                 rkey: rkey.into(),
                 cid: None,
+                prev: None,
             }],
             blocks: vec![],
+            commit: None,
+            prev_data: None,
+            too_big: false,
         }))
     }
 

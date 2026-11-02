@@ -43,6 +43,7 @@ fn op(action: Action, rkey: &str, cid: Option<&Cid>) -> Op {
         collection: "app.bsky.feed.post".into(),
         rkey: rkey.into(),
         cid: cid.cloned(),
+        prev: None,
     }
 }
 
@@ -55,6 +56,9 @@ fn mk(seq: i64, rev: &str, since: Option<&str>, ops: Vec<Op>, blocks: &[(Cid, Ve
         time: None,
         ops,
         blocks: car(&[], blocks),
+        commit: None,
+        prev_data: None,
+        too_big: false,
     }
 }
 
@@ -492,8 +496,12 @@ async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: Some(fcid.clone()),
+            prev: None,
         }],
         blocks: car(&[], &[(fcid.clone(), fblock)]),
+        commit: None,
+        prev_data: None,
+        too_big: false,
     };
     assert_eq!(apply(&pool, R1, &set, &c).await.stored, 1);
     assert_eq!(live(&pool, &priv_uri("p")).await.0, None, "never current");
@@ -554,8 +562,12 @@ async fn the_followup_raises_a_relay_version_to_author_pds(pool: PgPool) {
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: Some(cid.clone()),
+            prev: None,
         }],
         blocks: car(&[], &[(cid.clone(), block)]),
+        commit: None,
+        prev_data: None,
+        too_big: false,
     };
     apply(&pool, R1, &set, &c).await;
     p.stub.script(
@@ -609,8 +621,12 @@ async fn a_false_relay_delete_is_corrected_and_no_report_moves_to_gone(pool: PgP
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: None,
+            prev: None,
         }],
         blocks: vec![],
+        commit: None,
+        prev_data: None,
+        too_big: false,
     };
     apply(&pool, R1, &set, &c).await;
     assert_eq!(
@@ -1262,6 +1278,58 @@ async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(5)));
+}
+
+/// the record block is taken through
+/// the hash-checked index. A corrupt copy under the op's CID placed before
+/// the good one no longer wins ( took the first section and dropped
+/// the version); a CAR carrying only a corrupt copy is still dropped and
+/// logged.
+#[sqlx::test]
+async fn a_corrupt_copy_before_the_good_block_does_not_win(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let (cid, good) = post("the genuine edit");
+    let (_, corrupt) = post("a forged body");
+    let a = apply(
+        &pool,
+        R1,
+        &set,
+        &mk(
+            1,
+            &rev(1),
+            None,
+            vec![op(Action::Update, "a", Some(&cid))],
+            &[(cid.clone(), corrupt.clone()), (cid.clone(), good)],
+        ),
+    )
+    .await;
+    assert_eq!((a.stored, a.dropped), (1, 0));
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE cid = $1")
+        .bind(cid.to_string_base32())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(held, 1);
+
+    let (cid2, _) = post("another edit");
+    let b = apply(
+        &pool,
+        R1,
+        &set,
+        &mk(
+            2,
+            &rev(2),
+            Some(&rev(1)),
+            vec![op(Action::Update, "a", Some(&cid2))],
+            &[(cid2.clone(), corrupt)],
+        ),
+    )
+    .await;
+    assert_eq!((b.stored, b.dropped), (0, 1));
+    assert!(cap.text().contains("snapshot_cid_unverified"));
 }
 
 #[sqlx::test]
