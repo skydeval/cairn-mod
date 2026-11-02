@@ -966,6 +966,48 @@ async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool
     assert!(!apply(&pool, R2, &set, &e(&rev(7), None)).await.gap);
 }
 
+/// #279: a rev with the TID's top bit set (first character `c`–`z`) sorts
+/// above every genuine rev as a string. It is not a TID, so it never moves
+/// `last_rev` (a gap, `relay_invalid_rev`), and a later genuine rev still
+/// moves the chain; nor can a `#sync` carrying one reset the chain.
+#[sqlx::test]
+async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
+    let r1 = rev(1);
+    apply(&pool, R1, &set, &e(&r1, None)).await;
+    // `d` followed by a current TID's suffix: the masked decoder read a
+    // present-day time from it.
+    let hostile = format!("d{}", &tid_at(Utc::now())[1..]);
+    assert!(hostile.as_str() > rev(1_000_000).as_str(), "sorts above");
+    let f = apply(&pool, R1, &set, &e(&hostile, Some(&r1))).await;
+    assert!(f.gap);
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(r1.clone()));
+    assert!(cap.text().contains("relay_invalid_rev"));
+    // The genuine next rev still moves the chain.
+    let g = apply(&pool, R1, &set, &e(&rev(2), Some(&r1))).await;
+    assert!(!g.gap);
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(2)));
+    // A first commit on another relay with such a rev is no start either.
+    assert!(apply(&pool, R2, &set, &e(&hostile, None)).await.gap);
+    assert_eq!(last_rev(&pool, R2, DID).await, None);
+    // A #sync with it writes its row and gap but no reset.
+    assert!(
+        chain::sync_reset(&pool, R1, DID, &hostile, 9, None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(2)));
+    // A genuine #sync still resets.
+    chain::sync_reset(&pool, R1, DID, &rev(5), 10, None)
+        .await
+        .unwrap();
+    assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(5)));
+}
+
 #[sqlx::test]
 async fn sixteen_missing_revs_are_remembered_and_the_rest_gap_at_once(pool: PgPool) {
     track(&pool, "a").await;

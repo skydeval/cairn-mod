@@ -117,7 +117,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     c1.handle(&commit(C {
         seq: 1,
         did: DID,
-        rev: "3kaaaaaaaaa21",
+        rev: "3kaaaaaaaaa43",
         ops: vec![(Action::Create, path("a"), Some(cid.clone()))],
         blocks: vec![(cid, block)],
     }))
@@ -127,7 +127,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     c1.handle(&commit(C {
         seq: 2,
         did: DID,
-        rev: "3kaaaaaaaaa22",
+        rev: "3kaaaaaaaaa44",
         ops: vec![(Action::Create, path("b"), Some(cid_b.clone()))],
         blocks: vec![(cid_b, block_b)],
     }))
@@ -137,7 +137,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     c1.handle(&commit(C {
         seq: 3,
         did: "did:plc:stranger",
-        rev: "3kaaaaaaaaa29",
+        rev: "3kaaaaaaaaa4d",
         ops: vec![(
             Action::Create,
             "app.bsky.feed.post/x".into(),
@@ -156,7 +156,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     assert_eq!(row_uri, uri("a"));
     assert_eq!(
         last_rev(&pool, R1, DID).await.as_deref(),
-        Some("3kaaaaaaaaa22"),
+        Some("3kaaaaaaaaa44"),
         "the untracked record's commit advanced the chain"
     );
     assert_eq!(
@@ -186,14 +186,14 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
     let first = commit(C {
         seq: 10,
         did: DID,
-        rev: "3kaaaaaaaab01",
+        rev: "3kaaaaaaaab23",
         ops: vec![(Action::Create, path("a"), Some(cid1.clone()))],
         blocks: vec![(cid1, b1)],
     });
     let second = commit(C {
         seq: 11,
         did: DID,
-        rev: "3kaaaaaaaab02",
+        rev: "3kaaaaaaaab24",
         ops: vec![(Action::Update, path("a"), Some(cid2.clone()))],
         blocks: vec![(cid2, b2)],
     });
@@ -210,11 +210,11 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
     assert_eq!(
         last_rev(&pool, R1, DID).await.as_deref(),
-        Some("3kaaaaaaaab02")
+        Some("3kaaaaaaaab24")
     );
     assert_eq!(
         last_rev(&pool, R2, DID).await.as_deref(),
-        Some("3kaaaaaaaab01"),
+        Some("3kaaaaaaaab23"),
         "the slow relay's chain moves on its own stream"
     );
     slow.handle(&second).await.unwrap();
@@ -230,13 +230,13 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
     );
     assert_eq!(
         last_rev(&pool, R2, DID).await.as_deref(),
-        Some("3kaaaaaaaab02")
+        Some("3kaaaaaaaab24")
     );
     // A replay of an older commit never moves a chain back.
     fast.handle(&first).await.unwrap();
     assert_eq!(
         last_rev(&pool, R1, DID).await.as_deref(),
-        Some("3kaaaaaaaab02")
+        Some("3kaaaaaaaab24")
     );
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
 }
@@ -294,7 +294,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     c1.handle(&commit(C {
         seq: 5,
         did: DID,
-        rev: "3kaaaaaaaac01",
+        rev: "3kaaaaaaaac23",
         ops: vec![(Action::Update, path("a"), Some(cid.clone()))],
         blocks: vec![(cid.clone(), block)],
     }))
@@ -337,7 +337,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     c1.handle(&commit(C {
         seq: 6,
         did: DID,
-        rev: "3kaaaaaaaac02",
+        rev: "3kaaaaaaaac24",
         ops: vec![(Action::Update, path("a"), Some(claimed.clone()))],
         blocks: vec![(claimed.clone(), forged)],
     }))
@@ -443,7 +443,7 @@ async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     c1.handle(&commit(C {
         seq: 40,
         did: DID,
-        rev: "3kaaaaaaaad01",
+        rev: "3kaaaaaaaad23",
         ops: vec![(Action::Update, path("new"), Some(cid.clone()))],
         blocks: vec![(cid, block)],
     }))
@@ -468,7 +468,7 @@ async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     c1.handle(&commit(C {
         seq: 41,
         did: "did:plc:failing",
-        rev: "3kaaaaaaaad02",
+        rev: "3kaaaaaaaad24",
         ops: vec![(Action::Delete, "app.bsky.feed.post/failed".into(), None)],
         blocks: vec![],
     }))
@@ -492,7 +492,7 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
             commit(C {
                 seq: 1,
                 did: DID,
-                rev: "3kaaaaaaaae01",
+                rev: "3kaaaaaaaae23",
                 ops: vec![(Action::Create, path("a"), Some(cid1.clone()))],
                 blocks: vec![(cid1, b1)],
             }),
@@ -502,7 +502,7 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
             commit(C {
                 seq: 2,
                 did: DID,
-                rev: "3kaaaaaaaae02",
+                rev: "3kaaaaaaaae24",
                 ops: vec![(Action::Update, path("a"), Some(cid2.clone()))],
                 blocks: vec![(cid2, b2)],
             }),

@@ -7,6 +7,9 @@
 //!
 //! - a `rev` more than 5 minutes past cairn's clock (the database clock):
 //!   `relay_future_rev`, `last_rev` unchanged, a DID gap;
+//! - a `rev` that is not a TID ([`tid_time`]: 13 base32-sortable
+//!   characters, the first of `234567ab`): `relay_invalid_rev`, `last_rev`
+//!   unchanged, a DID gap;
 //! - the relay's first commit for the DID, or `since` equal to `last_rev`:
 //!   `last_rev` moves to `rev`;
 //! - `since` later than `last_rev`: `last_rev` moves, and `since` is
@@ -80,18 +83,26 @@ impl Missing {
 /// The TID alphabet (base32-sortable).
 const S32: &[u8] = b"234567abcdefghijklmnopqrstuvwxyz";
 
-/// The timestamp of a TID rev, if it is one.
+/// The first characters a TID may start with: its 64-bit value has the top
+/// bit 0, so the first of the 13 base32 digits (65 bits) is at most `b`.
+const TID_FIRST: &[u8] = b"234567ab";
+
+/// The timestamp of a TID rev, if it is one: exactly 13 characters of the
+/// base32-sortable alphabet, the first one of `234567ab`; the timestamp is
+/// the value shifted right by 10, unmasked, so string order and time order
+/// agree. Anything else, a
+/// top-bit rev (`c`–`z` first) included, is not a TID.
 pub fn tid_time(rev: &str) -> Option<DateTime<Utc>> {
-    if rev.len() != 13 {
+    let bytes = rev.as_bytes();
+    if bytes.len() != 13 || !TID_FIRST.contains(&bytes[0]) {
         return None;
     }
     let mut v: u64 = 0;
-    for b in rev.bytes() {
-        let d = S32.iter().position(|c| *c == b)? as u64;
+    for b in bytes {
+        let d = S32.iter().position(|c| c == b)? as u64;
         v = v.checked_mul(32)?.checked_add(d)?;
     }
-    let micros = (v >> 10) & ((1u64 << 53) - 1);
-    DateTime::from_timestamp_micros(i64::try_from(micros).ok()?)
+    DateTime::from_timestamp_micros(i64::try_from(v >> 10).ok()?)
 }
 
 /// The TID for `t` (clock id 0), for tests and stubs.
@@ -217,6 +228,18 @@ pub async fn step(
             missing.retain(|m| m.rev != rev);
             out.filled = missing.len() < before;
         }
+        // Above `last_rev` (or the first commit) but not a TID: it has no
+        // time, and as a string it can sort above every genuine rev (a
+        // top-bit rev), so it never moves `last_rev`; a DID gap, as for a
+        // future rev.
+        _ if tid_time(rev).is_none() => {
+            tracing::warn!(
+                event = "relay_invalid_rev",
+                relay = input.relay,
+                did = input.did
+            );
+            out.gap = true;
+        }
         _ if tid_time(rev).is_some_and(|t| t > now + FUTURE_SLACK) => {
             tracing::warn!(
                 event = "relay_future_rev",
@@ -314,8 +337,8 @@ pub async fn step_alone(
 }
 
 /// A `#sync` of a tracked DID: reset the relay's chain (`last_rev` = the
-/// frame's rev, missing revs cleared), write a `sync` hosting row and a
-/// gap. Returns false when the DID has no `tracked_account` row.
+/// frame's rev, missing revs cleared; not for a rev that is not a TID),
+/// write a `sync` hosting row and a gap. Returns false when the DID has no `tracked_account` row.
 ///
 /// # Errors
 ///
@@ -337,14 +360,21 @@ pub async fn sync_reset(
     tx.lock_relay_chain(relay, did).await?;
     tx.lock_relay_gap(did).await?;
     let now = tx.db_now().await?;
-    sqlx::query(
-        "UPDATE relay_chain SET last_rev = $3, missing_revs = '[]' WHERE relay = $1 AND did = $2",
-    )
-    .bind(relay)
-    .bind(did)
-    .bind(rev)
-    .execute(tx.conn())
-    .await?;
+    // A rev that is not a TID never resets the chain (it could sort above
+    // every genuine rev and pin `last_rev`); the row and the gap are
+    // still written.
+    if tid_time(rev).is_some() {
+        sqlx::query(
+            "UPDATE relay_chain SET last_rev = $3, missing_revs = '[]' WHERE relay = $1 AND did = $2",
+        )
+        .bind(relay)
+        .bind(did)
+        .bind(rev)
+        .execute(tx.conn())
+        .await?;
+    } else {
+        tracing::warn!(event = "relay_invalid_rev", relay, did);
+    }
     sqlx::query(
         "INSERT INTO hosting_event (did, kind, rev, relay, seq, event_time, received_at)
          VALUES ($1, 'sync', $2, $3, $4, $5, $6)",
@@ -454,4 +484,58 @@ pub async fn expire_missing_once(pool: &PgPool) -> Result<usize, TxError> {
         raised += 1;
     }
     Ok(raised)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_genuine_current_tid_decodes_to_its_time() {
+        let t = DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+        let tid = tid_at(t);
+        assert_eq!(tid.len(), 13);
+        assert!(TID_FIRST.contains(&tid.as_bytes()[0]));
+        assert_eq!(tid_time(&tid), Some(t));
+        // A real-world TID shape; `0`, `1`, `8` and `9` are not in the
+        // alphabet.
+        assert!(tid_time("3kaaaaaaaaa43").is_some());
+        assert_eq!(tid_time("3kaaaaaaaaa21"), None);
+    }
+
+    #[test]
+    fn first_characters_c_to_z_are_not_tids() {
+        let suffix = &tid_at(Utc::now())[1..];
+        for c in "cdefghijklmnopqrstuvwxyz".chars() {
+            let rev = format!("{c}{suffix}");
+            assert_eq!(tid_time(&rev), None, "{rev}");
+        }
+        for c in "234567ab".chars() {
+            assert!(tid_time(&format!("{c}{suffix}")).is_some(), "{c}");
+        }
+        // The largest TID: top bit 0, every other bit set.
+        assert!(tid_time("bzzzzzzzzzzzz").is_some());
+        // Wrong length or alphabet.
+        for bad in [
+            "3k",
+            "3kaaaaaaaaa2",
+            "3kaaaaaaaaa211",
+            "3KAAAAAAAAA21",
+            "3kaaaaaaaaa1!",
+        ] {
+            assert_eq!(tid_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_far_future_valid_tid_is_in_the_future() {
+        let now = Utc::now();
+        let far = tid_at(now + TimeDelta::days(3650));
+        let t = tid_time(&far).unwrap();
+        assert!(t > now + FUTURE_SLACK);
+        // String order and time order agree across valid TIDs.
+        let near = tid_at(now);
+        assert!(far > near);
+        assert!(tid_time("bzzzzzzzzzzzz").unwrap() > t);
+    }
 }
