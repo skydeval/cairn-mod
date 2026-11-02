@@ -4,7 +4,8 @@
 //! - [`oauth`]: sign-in;
 //! - [`session`]: sessions and CSRF;
 //! - [`status`]: the status header every signed-in screen carries;
-//! - [`screens`]: the Queue, Events and Team screens.
+//! - [`screens`]: the Queue, Events and Team screens;
+//! - [`email`]: the email composer's markdown rendering and placeholders.
 //!
 //! **Templates:** askama, compiled and type-checked with the crate, from
 //! `cairn-mod/templates/`, HTML-escaped by default. No client framework;
@@ -19,6 +20,7 @@
 //! and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
 //! except the versioned htmx script.
 
+pub mod email;
 pub mod oauth;
 pub mod screens;
 pub mod session;

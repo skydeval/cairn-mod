@@ -52,6 +52,10 @@ p256 = { version = "=0.13.2", features = ["ecdsa", "sha256"] }
 # WebSocket and OAuth clients, and with them a system TLS library. cairn's
 # clients are its own (rustls only).
 proto-blue = { version = "=0.3.3", default-features = false }
+# The email composer's markdown to HTML: CommonMark, as the
+# stock UI's remark. Only the HTML renderer; raw HTML is filtered out of the
+# event stream before rendering.
+pulldown-cmark = { version = "=0.13.0", default-features = false, features = ["html"] }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
 # TLS for the relay WebSockets: cairn connects the socket itself, to
 # the address its SSRF rules allow, then runs rustls (ring) over it with the
