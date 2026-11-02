@@ -1,0 +1,574 @@
+use super::load::{DEFAULT_FALLBACK_APPVIEW, default_public_sources, default_relays};
+use super::*;
+
+const MINIMAL: &str = r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/etc/cairn/label.key"
+
+[prism]
+did = "did:web:prism.example"
+
+[ui]
+oauth_key_path = "/etc/cairn/oauth.key"
+"#;
+
+fn env_with_db(name: &str) -> Option<String> {
+    (name == DEFAULT_DATABASE_URL_ENV).then(|| "postgres://u:secretpw@db/cairn".to_owned())
+}
+
+fn ok(text: &str) -> Loaded {
+    load(text, &env_with_db).unwrap_or_else(|e| panic!("load failed: {e}\n{text}"))
+}
+
+fn err(text: &str) -> ConfigError {
+    match load(text, &env_with_db) {
+        Ok(_) => panic!("load succeeded but should fail:\n{text}"),
+        Err(e) => e,
+    }
+}
+
+fn with(extra: &str) -> String {
+    format!("{MINIMAL}\n{extra}")
+}
+
+/// `MINIMAL` with `key = value` inserted at the top of `[section]`.
+fn set(section: &str, line: &str) -> String {
+    let header = format!("[{section}]");
+    if MINIMAL.contains(&header) {
+        MINIMAL.replacen(&header, &format!("{header}\n{line}"), 1)
+    } else {
+        format!("{MINIMAL}\n{header}\n{line}\n")
+    }
+}
+
+fn set_aside_keys(l: &Loaded) -> Vec<&str> {
+    l.set_aside.iter().map(|s| s.key.as_str()).collect()
+}
+
+#[test]
+fn defaults_round_trip() {
+    let l = ok(MINIMAL);
+    assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+    let c = l.config;
+    assert_eq!(c.service.mode, None);
+    assert_eq!(c.service.did.as_str(), "did:web:mod.example");
+    assert_eq!(c.service.public_url.as_str(), "https://mod.example");
+    assert_eq!(c.database.url_env, "CAIRN_DATABASE_URL");
+    assert_eq!(c.database.url.0, "postgres://u:secretpw@db/cairn");
+    assert_eq!(c.prism.url, None);
+    assert_eq!(c.prism.restore_grace_hours, 25);
+    assert_eq!(c.relays.urls, default_relays());
+    assert_eq!(
+        c.relays
+            .urls
+            .iter()
+            .map(NormalizedUrl::as_str)
+            .collect::<Vec<_>>(),
+        ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+    );
+    assert_eq!(c.retention.deleted_account_days, 90);
+    assert_eq!(c.hydration.appview_url, None);
+    assert_eq!(
+        c.hydration.fallback_appview_url.as_str(),
+        DEFAULT_FALLBACK_APPVIEW
+    );
+    assert!(!c.snapshot.e5_absent);
+    assert_eq!(c.snapshot.public_sources, default_public_sources());
+    assert_eq!(
+        c.snapshot.public_sources,
+        [
+            PublicSource::Prism,
+            PublicSource::Pds,
+            PublicSource::Appview(NormalizedUrl::https("https://api.bsky.app").unwrap()),
+        ]
+    );
+    assert_eq!(c.media.max_image_bytes, 10 * 1024 * 1024);
+    assert_eq!(c.media.max_video_bytes, 300_000_000);
+    assert_eq!(c.media.max_concurrent_streams, 32);
+    assert_eq!(c.media.max_concurrent_image_checks, 8);
+    assert!(c.media.sources.is_empty());
+    assert_eq!(c.enforcement.reversal_settle_secs, 120);
+    assert!(c.enforcement.pds.is_empty());
+    assert_eq!(c.reports.reasons_file, None);
+    assert_eq!(c.labels.definitions_file, None);
+    assert_eq!(c.ui.oauth_client_name, "cairn");
+}
+
+#[test]
+fn the_design_example_loads_with_nothing_set_aside() {
+    let text = r#"
+[service]
+mode = "community"
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/etc/cairn/label.key"
+
+[database]
+url_env = "CAIRN_DATABASE_URL"
+
+[prism]
+did = "did:web:prism.example"
+url = "https://prism.example"
+restore_grace_hours = 25
+
+[relays]
+urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+
+[retention]
+deleted_account_days = 90
+
+[hydration]
+appview_url = "https://prism.example"
+fallback_appview_url = "https://api.bsky.app"
+
+[snapshot]
+e5 = "absent"
+public_sources = ["prism", "pds", "record_cache:https://cache.example", "appview:https://api.bsky.app"]
+
+[media]
+max_image_bytes = 10485760
+max_video_bytes = 300000000
+max_concurrent_streams = 32
+max_concurrent_image_checks = 8
+sources = ["https://blobs.example/{did}/{cid}"]
+
+[enforcement]
+reversal_settle_secs = 120
+
+[[enforcement.pds]]
+url = "https://pds.example"
+did = "did:web:pds.example"
+previous = [{ url = "https://old.example", did = "did:web:old.example" }]
+
+[reports]
+reasons_file = "/etc/cairn/reasons.toml"
+
+[labels]
+definitions_file = "/etc/cairn/labels.toml"
+
+[ui]
+oauth_client_name = "cairn"
+oauth_key_path = "/etc/cairn/oauth.key"
+"#;
+    let l = ok(text);
+    assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+    let c = l.config;
+    assert_eq!(c.service.mode, Some(Mode::Community));
+    assert!(c.snapshot.e5_absent);
+    assert_eq!(c.snapshot.public_sources.len(), 4);
+    assert_eq!(c.enforcement.pds.len(), 1);
+    assert_eq!(c.enforcement.pds[0].previous.len(), 1);
+    assert_eq!(
+        c.enforcement.pds[0].previous[0].url.as_str(),
+        "https://old.example"
+    );
+    assert_eq!(c.media.sources, ["https://blobs.example/{did}/{cid}"]);
+}
+
+type Check = fn(&ConfigError) -> bool;
+
+#[test]
+fn exit_78_cases() {
+    let pds = |body: &str| with(&format!("[[enforcement.pds]]\n{body}\n"));
+    let cases: Vec<(&str, String, Check)> = vec![
+        ("unparseable file", "[service\n".to_owned(), |e| {
+            matches!(e, ConfigError::Parse(_))
+        }),
+        (
+            "missing service.did",
+            MINIMAL.replace("did = \"did:web:mod.example\"\n", ""),
+            |e| *e == ConfigError::Missing("service.did".into()),
+        ),
+        (
+            "missing service.public_url",
+            MINIMAL.replace("public_url = \"https://mod.example\"\n", ""),
+            |e| *e == ConfigError::Missing("service.public_url".into()),
+        ),
+        (
+            "missing service.signing_key_path",
+            MINIMAL.replace("signing_key_path = \"/etc/cairn/label.key\"\n", ""),
+            |e| *e == ConfigError::Missing("service.signing_key_path".into()),
+        ),
+        (
+            "missing [prism] section",
+            MINIMAL.replace("[prism]\ndid = \"did:web:prism.example\"\n", ""),
+            |e| *e == ConfigError::Missing("prism.did".into()),
+        ),
+        (
+            "missing ui.oauth_key_path",
+            MINIMAL.replace("oauth_key_path = \"/etc/cairn/oauth.key\"\n", ""),
+            |e| *e == ConfigError::Missing("ui.oauth_key_path".into()),
+        ),
+        (
+            "bad service.mode",
+            set("service", "mode = \"wide\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.mode"),
+        ),
+        (
+            "service.mode not a string",
+            set("service", "mode = 3"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.mode"),
+        ),
+        (
+            "service.did not a DID",
+            MINIMAL.replace("did:web:mod.example", "mod.example"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.did"),
+        ),
+        (
+            "service.public_url not https",
+            MINIMAL.replace("https://mod.example", "http://mod.example"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.public_url"),
+        ),
+        (
+            "prism.did not a DID",
+            MINIMAL.replace("did:web:prism.example", "prism.example"),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "prism.did"),
+        ),
+        (
+            "prism.url not https",
+            set("prism", "url = \"http://prism.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "prism.url"),
+        ),
+        (
+            "prism.url not a URL",
+            set("prism", "url = \"prism.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "prism.url"),
+        ),
+        (
+            "pds url not https",
+            pds("url = \"http://pds.example\"\ndid = \"did:web:pds.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].url"),
+        ),
+        (
+            "pds did not a DID",
+            pds("url = \"https://pds.example\"\ndid = \"pds.example\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].did"),
+        ),
+        (
+            "pds missing did",
+            pds("url = \"https://pds.example\""),
+            |e| *e == ConfigError::Missing("enforcement.pds[0].did".into()),
+        ),
+        (
+            "previous url not https",
+            pds(
+                "url = \"https://pds.example\"\ndid = \"did:web:pds.example\"\nprevious = [{ url = \"http://old.example\", did = \"did:web:old.example\" }]",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].previous[0].url"),
+        ),
+        (
+            "previous did not a DID",
+            pds(
+                "url = \"https://pds.example\"\ndid = \"did:web:pds.example\"\nprevious = [{ url = \"https://old.example\", did = \"old\" }]",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].previous[0].did"),
+        ),
+        (
+            "two targets share a url (after normalization)",
+            with(
+                "[[enforcement.pds]]\nurl = \"https://pds.example\"\ndid = \"did:web:a.example\"\n[[enforcement.pds]]\nurl = \"HTTPS://PDS.example:443/\"\ndid = \"did:web:b.example\"\n",
+            ),
+            |e| matches!(e, ConfigError::SharedIdentity { first: 0, second: 1, identity } if identity == "https://pds.example"),
+        ),
+        (
+            "two targets share a did",
+            with(
+                "[[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:pds.example\"\n[[enforcement.pds]]\nurl = \"https://b.example\"\ndid = \"did:web:pds.example\"\n",
+            ),
+            |e| matches!(e, ConfigError::SharedIdentity { .. }),
+        ),
+        (
+            "a previous entry shares another target's url",
+            with(
+                "[[enforcement.pds]]\nurl = \"https://a.example\"\ndid = \"did:web:a.example\"\n[[enforcement.pds]]\nurl = \"https://b.example\"\ndid = \"did:web:b.example\"\nprevious = [{ url = \"https://a.example\", did = \"did:web:old.example\" }]\n",
+            ),
+            |e| matches!(e, ConfigError::SharedIdentity { identity, .. } if identity == "https://a.example"),
+        ),
+        (
+            "bad database.url_env",
+            set("database", "url_env = \"lower-case\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "database.url_env"),
+        ),
+    ];
+    for (name, text, check) in cases {
+        let e = err(&text);
+        assert!(check(&e), "{name}: wrong error {e:?}");
+        assert_eq!(e.exit_code(), 78, "{name}");
+    }
+}
+
+#[test]
+fn missing_database_url_env_is_exit_78() {
+    let e = load(MINIMAL, &|_| None).expect_err("no database URL");
+    assert_eq!(
+        e,
+        ConfigError::Missing("environment variable CAIRN_DATABASE_URL".into())
+    );
+    let custom = set("database", "url_env = \"CAIRN_DB\"");
+    let l = load(&custom, &|n| {
+        (n == "CAIRN_DB").then(|| "postgres://x".to_owned())
+    })
+    .expect("custom url_env");
+    assert_eq!(l.config.database.url_env, "CAIRN_DB");
+}
+
+#[test]
+fn signing_key_in_environment_is_a_startup_error() {
+    let e = load(MINIMAL, &|n| match n {
+        SIGNING_KEY_ENV => Some("key material".to_owned()),
+        _ => env_with_db(n),
+    })
+    .expect_err("CAIRN_SIGNING_KEY set");
+    assert_eq!(e, ConfigError::SigningKeyInEnvironment);
+    assert_eq!(e.exit_code(), 78);
+    assert!(!e.to_string().contains("key material"));
+}
+
+#[test]
+fn set_aside_cases() {
+    struct Case {
+        name: &'static str,
+        text: String,
+        key: &'static str,
+        check: fn(&Config) -> bool,
+    }
+    let cases = vec![
+        Case {
+            name: "reversal_settle_secs below 30",
+            text: set("enforcement", "reversal_settle_secs = 29"),
+            key: "enforcement.reversal_settle_secs",
+            check: |c| c.enforcement.reversal_settle_secs == 120,
+        },
+        Case {
+            name: "reversal_settle_secs above 3600",
+            text: set("enforcement", "reversal_settle_secs = 3601"),
+            key: "enforcement.reversal_settle_secs",
+            check: |c| c.enforcement.reversal_settle_secs == 120,
+        },
+        Case {
+            name: "reversal_settle_secs wrong type",
+            text: set("enforcement", "reversal_settle_secs = \"2m\""),
+            key: "enforcement.reversal_settle_secs",
+            check: |c| c.enforcement.reversal_settle_secs == 120,
+        },
+        Case {
+            name: "restore_grace_hours zero",
+            text: set("prism", "restore_grace_hours = 0"),
+            key: "prism.restore_grace_hours",
+            check: |c| c.prism.restore_grace_hours == 25,
+        },
+        Case {
+            name: "deleted_account_days negative",
+            text: set("retention", "deleted_account_days = -1"),
+            key: "retention.deleted_account_days",
+            check: |c| c.retention.deleted_account_days == 90,
+        },
+        Case {
+            name: "max_concurrent_image_checks zero",
+            text: set("media", "max_concurrent_image_checks = 0"),
+            key: "media.max_concurrent_image_checks",
+            check: |c| c.media.max_concurrent_image_checks == 8,
+        },
+        Case {
+            name: "max_concurrent_image_checks above max_concurrent_streams",
+            text: set(
+                "media",
+                "max_concurrent_streams = 4\nmax_concurrent_image_checks = 5",
+            ),
+            key: "media.max_concurrent_image_checks",
+            check: |c| c.media.max_concurrent_image_checks == 4,
+        },
+        Case {
+            name: "max_concurrent_streams zero",
+            text: set("media", "max_concurrent_streams = 0"),
+            key: "media.max_concurrent_streams",
+            check: |c| c.media.max_concurrent_streams == 32,
+        },
+        Case {
+            name: "max_image_bytes zero",
+            text: set("media", "max_image_bytes = 0"),
+            key: "media.max_image_bytes",
+            check: |c| c.media.max_image_bytes == 10_485_760,
+        },
+        Case {
+            name: "media source not https",
+            text: set(
+                "media",
+                "sources = [\"http://blobs.example/{cid}\", \"https://ok.example/{cid}\"]",
+            ),
+            key: "media.sources[0]",
+            check: |c| c.media.sources == ["https://ok.example/{cid}"],
+        },
+        Case {
+            name: "relay not wss",
+            text: set(
+                "relays",
+                "urls = [\"https://bsky.network\", \"wss://relay.example\"]",
+            ),
+            key: "relays.urls[0]",
+            check: |c| {
+                c.relays
+                    .urls
+                    .iter()
+                    .map(NormalizedUrl::as_str)
+                    .collect::<Vec<_>>()
+                    == ["wss://relay.example"]
+            },
+        },
+        Case {
+            name: "relays not a list",
+            text: set("relays", "urls = \"wss://relay.example\""),
+            key: "relays.urls",
+            check: |c| c.relays.urls == default_relays(),
+        },
+        Case {
+            name: "unknown public source kind",
+            text: set("snapshot", "public_sources = [\"pds\", \"relay\"]"),
+            key: "snapshot.public_sources[1]",
+            check: |c| c.snapshot.public_sources == [PublicSource::Pds],
+        },
+        Case {
+            name: "record_cache not https",
+            text: set(
+                "snapshot",
+                "public_sources = [\"record_cache:http://cache.example\"]",
+            ),
+            key: "snapshot.public_sources[0]",
+            check: |c| c.snapshot.public_sources.is_empty(),
+        },
+        Case {
+            name: "e5 other than absent",
+            text: set("snapshot", "e5 = \"present\""),
+            key: "snapshot.e5",
+            check: |c| !c.snapshot.e5_absent,
+        },
+        Case {
+            name: "hydration url not https",
+            text: set("hydration", "appview_url = \"http://appview.example\""),
+            key: "hydration.appview_url",
+            check: |c| c.hydration.appview_url.is_none(),
+        },
+        Case {
+            name: "unknown key",
+            text: set("service", "colour = \"blue\""),
+            key: "service.colour",
+            check: |_| true,
+        },
+        Case {
+            name: "unknown section",
+            text: with("[extras]\nx = 1\n"),
+            key: "extras",
+            check: |_| true,
+        },
+        Case {
+            name: "section not a table",
+            text: format!("media = 3\n{MINIMAL}"),
+            key: "media",
+            check: |c| c.media.max_concurrent_streams == 32,
+        },
+        Case {
+            name: "unknown key in a pds target",
+            text: with(
+                "[[enforcement.pds]]\nurl = \"https://pds.example\"\ndid = \"did:web:pds.example\"\nweight = 2\n",
+            ),
+            key: "enforcement.pds[0].weight",
+            check: |c| c.enforcement.pds.len() == 1,
+        },
+        Case {
+            name: "empty oauth_client_name",
+            text: set("ui", "oauth_client_name = \"\""),
+            key: "ui.oauth_client_name",
+            check: |c| c.ui.oauth_client_name == "cairn",
+        },
+    ];
+    for case in cases {
+        let l = ok(&case.text);
+        assert_eq!(
+            set_aside_keys(&l),
+            [case.key],
+            "{}: {:?}",
+            case.name,
+            l.set_aside
+        );
+        assert!((case.check)(&l.config), "{}: {:?}", case.name, l.config);
+    }
+}
+
+#[test]
+fn image_checks_default_follows_a_small_stream_limit() {
+    let l = ok(&set("media", "max_concurrent_streams = 3"));
+    assert!(l.set_aside.is_empty());
+    assert_eq!(l.config.media.max_concurrent_image_checks, 3);
+    let l = ok(&set(
+        "media",
+        "max_concurrent_streams = 3\nmax_concurrent_image_checks = 3",
+    ));
+    assert!(l.set_aside.is_empty());
+    assert_eq!(l.config.media.max_concurrent_image_checks, 3);
+}
+
+#[test]
+fn empty_relay_list_disables_the_log() {
+    let l = ok(&set("relays", "urls = []"));
+    assert!(l.set_aside.is_empty());
+    assert!(l.config.relays.urls.is_empty());
+}
+
+#[test]
+fn the_database_url_never_prints() {
+    let l = ok(MINIMAL);
+    let dump = format!("{:?}", l.config);
+    assert!(!dump.contains("secretpw"), "{dump}");
+}
+
+#[test]
+fn modes_are_ordered_narrow_to_wide() {
+    assert!(Mode::KryphocronOnly < Mode::Community);
+    assert!(Mode::Community < Mode::Full);
+    for m in [Mode::KryphocronOnly, Mode::Community, Mode::Full] {
+        assert_eq!(Mode::parse(m.as_str()), Some(m));
+    }
+}
+
+#[test]
+fn normalization() {
+    for (input, want) in [
+        ("https://PDS.Example.com", "https://pds.example.com"),
+        ("HTTPS://pds.example.com/", "https://pds.example.com"),
+        ("https://pds.example.com:443", "https://pds.example.com"),
+        ("https://pds.example.com:443/", "https://pds.example.com"),
+        (
+            "https://pds.example.com:8443/",
+            "https://pds.example.com:8443",
+        ),
+        ("http://pds.example.com:80", "http://pds.example.com"),
+        ("wss://relay.example:443/", "wss://relay.example"),
+        (
+            "https://pds.example.com/base//",
+            "https://pds.example.com/base",
+        ),
+        (
+            "https://pds.example.com/Base",
+            "https://pds.example.com/Base",
+        ),
+        ("  https://pds.example.com  ", "https://pds.example.com"),
+    ] {
+        assert_eq!(normalize_url(input).unwrap().as_str(), want, "{input}");
+    }
+    assert_eq!(
+        normalize_url("https://a.example/").unwrap(),
+        normalize_url("HTTPS://A.EXAMPLE:443").unwrap()
+    );
+    for bad in [
+        "pds.example.com",
+        "https://",
+        "https://user:pw@pds.example.com",
+        "https://pds.example.com/#frag",
+    ] {
+        assert!(normalize_url(bad).is_err(), "{bad}");
+    }
+    assert!(NormalizedUrl::https("http://a.example").is_err());
+    assert!(NormalizedUrl::with_scheme("https://a.example", "wss").is_err());
+}

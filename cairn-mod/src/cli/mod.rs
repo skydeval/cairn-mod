@@ -14,6 +14,10 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "cairn", version, about)]
 pub struct Cli {
+    /// The configuration file.
+    #[arg(long, global = true, default_value = crate::config::DEFAULT_CONFIG_PATH)]
+    pub config: std::path::PathBuf,
+
     /// The subcommand to run.
     #[command(subcommand)]
     pub command: Command,

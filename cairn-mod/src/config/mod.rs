@@ -1,0 +1,386 @@
+//! Configuration: a TOML file, plus secrets from `CAIRN_*`
+//! environment variables.
+//!
+//! Loading is lenient, in prism's style: a bad or unknown optional key is
+//! **set aside** (logged as `event = "config_set_aside"`, returned in
+//! [`Loaded::set_aside`]) and its default applies. A load **fails**, which
+//! the commands turn into exit 78 ([`crate::error::exit::CONFIG`]), only for
+//! the errors of, none of which depend on prism's live state:
+//!
+//! - a file that cannot be read or parsed;
+//! - a missing or unusable required key (`[service] did`, `public_url`,
+//!   `signing_key_path`; `[prism] did`; `[ui] oauth_key_path`; the database
+//!   URL in the environment);
+//! - a `[service] mode` that is not one of the three modes;
+//! - a `[prism] did` that is not a DID, or a `[prism] url` that is not https;
+//! - an `[[enforcement.pds]]` target or `previous` entry whose `url` is not
+//!   https or whose `did` is not a DID (never set aside: dropping an
+//!   identity would make cairn read its own takedowns as deletions);
+//! - two `[[enforcement.pds]]` targets sharing an identity;
+//! - `CAIRN_SIGNING_KEY` set in the environment.
+//!
+//! **Environment.** The only secret read from the environment is the
+//! database URL, from the variable `[database] url_env` names (default
+//! `CAIRN_DATABASE_URL`). No other `CAIRN_*` variable is read.
+
+mod load;
+mod reader;
+mod url;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+
+pub use self::load::{load, load_file};
+pub use self::url::{NormalizedUrl, normalize_url};
+
+use crate::telemetry::Redacted;
+
+/// The environment variable that must never be set.
+pub const SIGNING_KEY_ENV: &str = "CAIRN_SIGNING_KEY";
+
+/// The default `[database] url_env`.
+pub const DEFAULT_DATABASE_URL_ENV: &str = "CAIRN_DATABASE_URL";
+
+/// The default config file path, used when `--config` is not given.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
+
+/// A deployment mode, named after prism's indexing scopes. Ordered
+/// from narrowest to widest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mode {
+    /// Members' `tools.kryphocron.feed.postPrivate` posts and accounts.
+    KryphocronOnly,
+    /// That, plus members' public `app.bsky.*` posts.
+    Community,
+    /// All subjects.
+    Full,
+}
+
+impl Mode {
+    /// The wire and config spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KryphocronOnly => "kryphocron_only",
+            Self::Community => "community",
+            Self::Full => "full",
+        }
+    }
+
+    /// Parse the wire and config spelling.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "kryphocron_only" => Some(Self::KryphocronOnly),
+            "community" => Some(Self::Community),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A syntactically valid DID, as configured.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Did(String);
+
+impl Did {
+    /// Parse a DID.
+    pub fn parse(s: &str) -> Option<Self> {
+        proto_blue::syntax::Did::new(s)
+            .ok()
+            .map(|d| Self(d.as_str().to_owned()))
+    }
+
+    /// The DID text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Did {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The whole configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// `[service]`.
+    pub service: ServiceConfig,
+    /// `[database]`.
+    pub database: DatabaseConfig,
+    /// `[prism]`.
+    pub prism: PrismConfig,
+    /// `[relays]`.
+    pub relays: RelaysConfig,
+    /// `[retention]`.
+    pub retention: RetentionConfig,
+    /// `[hydration]`.
+    pub hydration: HydrationConfig,
+    /// `[snapshot]`.
+    pub snapshot: SnapshotConfig,
+    /// `[media]`.
+    pub media: MediaConfig,
+    /// `[enforcement]` and `[[enforcement.pds]]`.
+    pub enforcement: EnforcementConfig,
+    /// `[reports]`.
+    pub reports: ReportsConfig,
+    /// `[labels]`.
+    pub labels: LabelsConfig,
+    /// `[ui]`.
+    pub ui: UiConfig,
+}
+
+/// `[service]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServiceConfig {
+    /// Optional mode ceiling.
+    pub mode: Option<Mode>,
+    /// cairn's service DID. Required.
+    pub did: Did,
+    /// cairn's public https URL. Required.
+    pub public_url: NormalizedUrl,
+    /// The label signing key file. Required.
+    pub signing_key_path: PathBuf,
+}
+
+/// `[database]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatabaseConfig {
+    /// The environment variable the URL was read from.
+    pub url_env: String,
+    /// The database URL (a secret: never printed).
+    pub url: Redacted<String>,
+}
+
+/// `[prism]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrismConfig {
+    /// prism's DID. Required.
+    pub did: Did,
+    /// Optional; must equal the DID document's `#bsky_appview` endpoint
+    ///.
+    pub url: Option<NormalizedUrl>,
+    /// Default 25.
+    pub restore_grace_hours: u32,
+}
+
+/// `[relays]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelaysConfig {
+    /// `wss` relay URLs; empty disables the relay log.
+    pub urls: Vec<NormalizedUrl>,
+}
+
+/// `[retention]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetentionConfig {
+    /// Default 90.
+    pub deleted_account_days: u32,
+}
+
+/// `[hydration]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HydrationConfig {
+    /// The primary appview, if configured.
+    pub appview_url: Option<NormalizedUrl>,
+    /// The fallback appview. Default `https://api.bsky.app`.
+    pub fallback_appview_url: NormalizedUrl,
+}
+
+/// One entry of `[snapshot] public_sources`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicSource {
+    /// `"prism"`: E5.
+    Prism,
+    /// `"pds"`: the author's PDS.
+    Pds,
+    /// `"record_cache:<https URL>"`.
+    RecordCache(NormalizedUrl),
+    /// `"appview:<https URL>"`.
+    Appview(NormalizedUrl),
+}
+
+impl PublicSource {
+    /// Parse a `public_sources` entry.
+    ///
+    /// # Errors
+    ///
+    /// An unknown kind, or a URL that is not https.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "prism" => return Ok(Self::Prism),
+            "pds" => return Ok(Self::Pds),
+            _ => {}
+        }
+        let (kind, rest) = s
+            .split_once(':')
+            .ok_or_else(|| format!("unknown source kind {s:?}"))?;
+        let url = || NormalizedUrl::https(rest).map_err(|e| format!("{kind}: {e}"));
+        match kind {
+            "record_cache" => Ok(Self::RecordCache(url()?)),
+            "appview" => Ok(Self::Appview(url()?)),
+            _ => Err(format!("unknown source kind {kind:?}")),
+        }
+    }
+}
+
+/// `[snapshot]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapshotConfig {
+    /// `e5 = "absent"`: E5 is not deployed.
+    pub e5_absent: bool,
+    /// Public record sources, in order.
+    pub public_sources: Vec<PublicSource>,
+}
+
+/// `[media]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaConfig {
+    /// Default 10 MiB.
+    pub max_image_bytes: u64,
+    /// Default 300,000,000.
+    pub max_video_bytes: u64,
+    /// Default 32.
+    pub max_concurrent_streams: u32,
+    /// `1..=max_concurrent_streams`, default `min(8, max_concurrent_streams)`.
+    pub max_concurrent_image_checks: u32,
+    /// Blob source URL templates (https).
+    pub sources: Vec<String>,
+}
+
+/// One identity of a PDS target: a URL and a DID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdsIdentity {
+    /// The https URL, normalized.
+    pub url: NormalizedUrl,
+    /// The DID.
+    pub did: Did,
+}
+
+/// One `[[enforcement.pds]]` target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdsTarget {
+    /// The current identity.
+    pub current: PdsIdentity,
+    /// Earlier identities after a rename.
+    pub previous: Vec<PdsIdentity>,
+}
+
+impl PdsTarget {
+    /// Every identity of this target, the current one first.
+    pub fn identities(&self) -> impl Iterator<Item = &PdsIdentity> {
+        std::iter::once(&self.current).chain(&self.previous)
+    }
+}
+
+/// `[enforcement]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnforcementConfig {
+    /// `30..=3600`, default 120.
+    pub reversal_settle_secs: u32,
+    /// The PDS targets.
+    pub pds: Vec<PdsTarget>,
+}
+
+/// `[reports]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportsConfig {
+    /// Optional reason list file.
+    pub reasons_file: Option<PathBuf>,
+}
+
+/// `[labels]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelsConfig {
+    /// Optional label definitions file.
+    pub definitions_file: Option<PathBuf>,
+}
+
+/// `[ui]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiConfig {
+    /// Default `cairn`.
+    pub oauth_client_name: String,
+    /// The OAuth confidential-client key file. Required.
+    pub oauth_key_path: PathBuf,
+}
+
+/// A key set aside at load, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    /// `section.key`, or `section.key[i]` for a list entry.
+    pub key: String,
+    /// What was wrong.
+    pub problem: String,
+}
+
+/// A loaded configuration and what was set aside.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    /// The configuration.
+    pub config: Config,
+    /// Keys set aside, each already logged.
+    pub set_aside: Vec<SetAside>,
+}
+
+/// A configuration error: the process exits 78.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    /// The file could not be read.
+    #[error("cannot read config file {path}: {problem}")]
+    Read {
+        /// The path.
+        path: String,
+        /// The I/O error kind.
+        problem: String,
+    },
+    /// The file is not TOML.
+    #[error("config file is not valid TOML: {0}")]
+    Parse(String),
+    /// A required key is missing.
+    #[error("missing required key {0}")]
+    Missing(String),
+    /// A key that may not be set aside has a bad value.
+    #[error("{key}: {problem}")]
+    Invalid {
+        /// The key.
+        key: String,
+        /// What is wrong.
+        problem: String,
+    },
+    /// Two PDS targets share an identity.
+    #[error("[[enforcement.pds]] targets {first} and {second} share the identity {identity}")]
+    SharedIdentity {
+        /// The first target's index.
+        first: usize,
+        /// The second target's index.
+        second: usize,
+        /// The shared URL or DID.
+        identity: String,
+    },
+    /// `CAIRN_SIGNING_KEY` is set.
+    #[error("{SIGNING_KEY_ENV} is set; the signing key must be a file (signing_key_path)")]
+    SigningKeyInEnvironment,
+}
+
+impl ConfigError {
+    pub(crate) fn invalid(key: impl Into<String>, problem: impl Into<String>) -> Self {
+        Self::Invalid {
+            key: key.into(),
+            problem: problem.into(),
+        }
+    }
+
+    /// The exit code for every configuration error.
+    pub fn exit_code(&self) -> u8 {
+        crate::error::exit::CONFIG
+    }
+}

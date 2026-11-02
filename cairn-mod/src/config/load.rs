@@ -1,0 +1,383 @@
+//! Loading: file → [`Loaded`], section by section.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use super::reader::{Section, aside};
+use super::*;
+
+/// Read and load the config file at `path`, with secrets from the process
+/// environment.
+///
+/// # Errors
+///
+/// Any [`ConfigError`]; each is an exit-78 condition.
+pub fn load_file(path: &Path) -> Result<Loaded, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Read {
+        path: path.display().to_string(),
+        problem: e.kind().to_string(),
+    })?;
+    load(&text, &|name| std::env::var(name).ok())
+}
+
+/// Load a configuration from TOML text and an environment lookup. Each key
+/// set aside is logged once and returned.
+///
+/// # Errors
+///
+/// Any [`ConfigError`]; each is an exit-78 condition.
+pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, ConfigError> {
+    if env(SIGNING_KEY_ENV).is_some() {
+        return Err(ConfigError::SigningKeyInEnvironment);
+    }
+    let mut root: toml::Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| ConfigError::Parse(e.message().to_owned()))?;
+    let out = &mut Vec::new();
+
+    let service = load_service(Section::take(&mut root, "service", out), out)?;
+    let database = load_database(Section::take(&mut root, "database", out), env, out)?;
+    let prism = load_prism(Section::take(&mut root, "prism", out), out)?;
+    let relays = load_relays(Section::take(&mut root, "relays", out), out);
+    let retention = load_retention(Section::take(&mut root, "retention", out), out);
+    let hydration = load_hydration(Section::take(&mut root, "hydration", out), out);
+    let snapshot = load_snapshot(Section::take(&mut root, "snapshot", out), out);
+    let media = load_media(Section::take(&mut root, "media", out), out);
+    let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out)?;
+    let reports = load_reports(Section::take(&mut root, "reports", out), out);
+    let labels = load_labels(Section::take(&mut root, "labels", out), out);
+    let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
+    for key in root.keys() {
+        aside(out, key.clone(), "unknown section");
+    }
+
+    for item in out.iter() {
+        tracing::warn!(
+            event = "config_set_aside",
+            key = %item.key,
+            problem = %item.problem,
+            "a configuration key could not be used and was set aside; its default applies"
+        );
+    }
+    Ok(Loaded {
+        config: Config {
+            service,
+            database,
+            prism,
+            relays,
+            retention,
+            hydration,
+            snapshot,
+            media,
+            enforcement,
+            reports,
+            labels,
+            ui,
+        },
+        set_aside: std::mem::take(out),
+    })
+}
+
+fn load_service(mut s: Section, out: &mut Vec<SetAside>) -> Result<ServiceConfig, ConfigError> {
+    let mode = s.strict_opt("mode", |v| {
+        Mode::parse(v).ok_or_else(|| "must be one of kryphocron_only, community, full".to_owned())
+    })?;
+    let did = s.req_did("did")?;
+    let public_url = s.req_https("public_url")?;
+    let signing_key_path = s.req_str("signing_key_path")?.into();
+    s.finish(out);
+    Ok(ServiceConfig {
+        mode,
+        did,
+        public_url,
+        signing_key_path,
+    })
+}
+
+fn is_env_name(v: &str) -> bool {
+    !v.is_empty()
+        && v.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn load_database(
+    mut s: Section,
+    env: &dyn Fn(&str) -> Option<String>,
+    out: &mut Vec<SetAside>,
+) -> Result<DatabaseConfig, ConfigError> {
+    // A bad `url_env` is not set aside: the default would silently read
+    // another variable.
+    let url_env = s
+        .strict_opt("url_env", |v| {
+            if is_env_name(v) {
+                Ok(v.to_owned())
+            } else {
+                Err("not an environment variable name".to_owned())
+            }
+        })?
+        .unwrap_or_else(|| DEFAULT_DATABASE_URL_ENV.to_owned());
+    s.finish(out);
+    let url = env(&url_env)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ConfigError::Missing(format!("environment variable {url_env}")))?;
+    Ok(DatabaseConfig {
+        url_env,
+        url: Redacted(url),
+    })
+}
+
+fn load_prism(mut s: Section, out: &mut Vec<SetAside>) -> Result<PrismConfig, ConfigError> {
+    let did = s.req_did("did")?;
+    let url = s.strict_opt("url", NormalizedUrl::https)?;
+    let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
+    s.finish(out);
+    Ok(PrismConfig {
+        did,
+        url,
+        restore_grace_hours: u32::try_from(restore_grace_hours).unwrap_or(25),
+    })
+}
+
+/// The default `[relays] urls`.
+pub(super) fn default_relays() -> Vec<NormalizedUrl> {
+    ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+        .into_iter()
+        .map(|u| NormalizedUrl::with_scheme(u, "wss").expect("default relay URL"))
+        .collect()
+}
+
+fn load_relays(mut s: Section, out: &mut Vec<SetAside>) -> RelaysConfig {
+    let urls = s
+        .opt_list("urls", out, |v| {
+            NormalizedUrl::with_scheme(v.as_str().ok_or("expected a string")?, "wss")
+        })
+        .unwrap_or_else(default_relays);
+    s.finish(out);
+    RelaysConfig { urls }
+}
+
+fn load_retention(mut s: Section, out: &mut Vec<SetAside>) -> RetentionConfig {
+    let days = s.opt_int("deleted_account_days", 1..=i64::from(u32::MAX), 90, out);
+    s.finish(out);
+    RetentionConfig {
+        deleted_account_days: u32::try_from(days).unwrap_or(90),
+    }
+}
+
+/// The default `[hydration] fallback_appview_url`.
+pub(super) const DEFAULT_FALLBACK_APPVIEW: &str = "https://api.bsky.app";
+
+fn load_hydration(mut s: Section, out: &mut Vec<SetAside>) -> HydrationConfig {
+    let appview_url = s.opt_string_with("appview_url", out, NormalizedUrl::https);
+    let fallback_appview_url = s
+        .opt_string_with("fallback_appview_url", out, NormalizedUrl::https)
+        .unwrap_or_else(|| NormalizedUrl::https(DEFAULT_FALLBACK_APPVIEW).expect("default"));
+    s.finish(out);
+    HydrationConfig {
+        appview_url,
+        fallback_appview_url,
+    }
+}
+
+/// The default `[snapshot] public_sources`.
+pub(super) fn default_public_sources() -> Vec<PublicSource> {
+    ["prism", "pds", "appview:https://api.bsky.app"]
+        .into_iter()
+        .map(|s| PublicSource::parse(s).expect("default public source"))
+        .collect()
+}
+
+fn load_snapshot(mut s: Section, out: &mut Vec<SetAside>) -> SnapshotConfig {
+    let e5_absent = s
+        .opt_string_with("e5", out, |v| {
+            if v == "absent" {
+                Ok(())
+            } else {
+                Err("the only value is \"absent\"".to_owned())
+            }
+        })
+        .is_some();
+    let public_sources = s
+        .opt_list("public_sources", out, |v| {
+            PublicSource::parse(v.as_str().ok_or("expected a string")?)
+        })
+        .unwrap_or_else(default_public_sources);
+    s.finish(out);
+    SnapshotConfig {
+        e5_absent,
+        public_sources,
+    }
+}
+
+fn to_u64(n: i64) -> u64 {
+    u64::try_from(n).unwrap_or(0)
+}
+
+fn to_u32(n: i64) -> u32 {
+    u32::try_from(n).unwrap_or(0)
+}
+
+fn load_media(mut s: Section, out: &mut Vec<SetAside>) -> MediaConfig {
+    let max_image_bytes = to_u64(s.opt_int("max_image_bytes", 1..=i64::MAX, 10_485_760, out));
+    let max_video_bytes = to_u64(s.opt_int("max_video_bytes", 1..=i64::MAX, 300_000_000, out));
+    let max_concurrent_streams =
+        to_u32(s.opt_int("max_concurrent_streams", 1..=i64::from(u32::MAX), 32, out));
+    let max_concurrent_image_checks = to_u32(s.opt_int(
+        "max_concurrent_image_checks",
+        1..=i64::from(max_concurrent_streams),
+        i64::from(max_concurrent_streams.min(8)),
+        out,
+    ));
+    let sources = s
+        .opt_list("sources", out, |v| {
+            let text = v.as_str().ok_or("expected a string")?;
+            // Check the template with its placeholders filled in.
+            let probe = text.replace("{did}", "did").replace("{cid}", "cid");
+            NormalizedUrl::https(&probe)?;
+            Ok(text.to_owned())
+        })
+        .unwrap_or_default();
+    s.finish(out);
+    MediaConfig {
+        max_image_bytes,
+        max_video_bytes,
+        max_concurrent_streams,
+        max_concurrent_image_checks,
+        sources,
+    }
+}
+
+fn identity_field(key: &str, t: &toml::Table, field: &str) -> Result<String, ConfigError> {
+    match t.get(field) {
+        None => Err(ConfigError::Missing(format!("{key}.{field}"))),
+        Some(toml::Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(ConfigError::invalid(
+            format!("{key}.{field}"),
+            "expected a string",
+        )),
+    }
+}
+
+fn pds_identity(key: &str, t: &toml::Table) -> Result<PdsIdentity, ConfigError> {
+    let url = NormalizedUrl::https(&identity_field(key, t, "url")?)
+        .map_err(|e| ConfigError::invalid(format!("{key}.url"), e))?;
+    let did = Did::parse(&identity_field(key, t, "did")?)
+        .ok_or_else(|| ConfigError::invalid(format!("{key}.did"), "not a DID"))?;
+    Ok(PdsIdentity { url, did })
+}
+
+fn load_pds_target(
+    key: &str,
+    entry: &toml::Value,
+    out: &mut Vec<SetAside>,
+) -> Result<PdsTarget, ConfigError> {
+    let t = entry
+        .as_table()
+        .ok_or_else(|| ConfigError::invalid(key, "expected a table"))?;
+    let current = pds_identity(key, t)?;
+    let mut previous = Vec::new();
+    if let Some(prev) = t.get("previous") {
+        let list = prev
+            .as_array()
+            .ok_or_else(|| ConfigError::invalid(format!("{key}.previous"), "expected a list"))?;
+        for (j, p) in list.iter().enumerate() {
+            let pkey = format!("{key}.previous[{j}]");
+            let pt = p
+                .as_table()
+                .ok_or_else(|| ConfigError::invalid(&pkey, "expected { url, did }"))?;
+            previous.push(pds_identity(&pkey, pt)?);
+            for k in pt.keys().filter(|k| !matches!(k.as_str(), "url" | "did")) {
+                aside(out, format!("{pkey}.{k}"), "unknown key");
+            }
+        }
+    }
+    for k in t
+        .keys()
+        .filter(|k| !matches!(k.as_str(), "url" | "did" | "previous"))
+    {
+        aside(out, format!("{key}.{k}"), "unknown key");
+    }
+    Ok(PdsTarget { current, previous })
+}
+
+fn load_enforcement(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+) -> Result<EnforcementConfig, ConfigError> {
+    let pds_value = s.raw("pds");
+    let reversal_settle_secs = to_u32(s.opt_int("reversal_settle_secs", 30..=3600, 120, out));
+    s.finish(out);
+
+    let mut pds = Vec::new();
+    if let Some(value) = pds_value {
+        let entries = value.as_array().ok_or_else(|| {
+            ConfigError::invalid("enforcement.pds", "expected [[enforcement.pds]] tables")
+        })?;
+        for (i, entry) in entries.iter().enumerate() {
+            pds.push(load_pds_target(
+                &format!("enforcement.pds[{i}]"),
+                entry,
+                out,
+            )?);
+        }
+    }
+    check_shared_identities(&pds)?;
+    Ok(EnforcementConfig {
+        reversal_settle_secs,
+        pds,
+    })
+}
+
+/// Two targets may not share a URL or DID, current or `previous`.
+fn check_shared_identities(targets: &[PdsTarget]) -> Result<(), ConfigError> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, target) in targets.iter().enumerate() {
+        let mut own: Vec<String> = target
+            .identities()
+            .flat_map(|id| [id.url.as_str().to_owned(), id.did.as_str().to_owned()])
+            .collect();
+        own.sort();
+        own.dedup();
+        for identity in own {
+            if let Some(&first) = seen.get(&identity) {
+                return Err(ConfigError::SharedIdentity {
+                    first,
+                    second: i,
+                    identity,
+                });
+            }
+            seen.insert(identity, i);
+        }
+    }
+    Ok(())
+}
+
+fn load_reports(mut s: Section, out: &mut Vec<SetAside>) -> ReportsConfig {
+    let reasons_file = s.opt_path("reasons_file", out);
+    s.finish(out);
+    ReportsConfig { reasons_file }
+}
+
+fn load_labels(mut s: Section, out: &mut Vec<SetAside>) -> LabelsConfig {
+    let definitions_file = s.opt_path("definitions_file", out);
+    s.finish(out);
+    LabelsConfig { definitions_file }
+}
+
+fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigError> {
+    let oauth_key_path = s.req_str("oauth_key_path")?.into();
+    let oauth_client_name = s
+        .opt_string_with("oauth_client_name", out, |v| {
+            if v.is_empty() {
+                Err("empty".to_owned())
+            } else {
+                Ok(v.to_owned())
+            }
+        })
+        .unwrap_or_else(|| "cairn".to_owned());
+    s.finish(out);
+    Ok(UiConfig {
+        oauth_client_name,
+        oauth_key_path,
+    })
+}
