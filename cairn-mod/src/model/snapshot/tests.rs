@@ -1,0 +1,1049 @@
+#![allow(clippy::type_complexity)]
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use sqlx::PgPool;
+use url::Url;
+
+use super::chain::*;
+use super::*;
+use crate::clients::pds::{Read, ReadFailure, RecordAnswer, RecordRef, Version};
+use crate::config::{NormalizedUrl, PublicSource};
+use crate::model::record::check_version;
+use crate::telemetry::Redacted;
+
+const DID: &str = "did:plc:author";
+
+fn priv_uri() -> String {
+    format!("at://{DID}/tools.kryphocron.feed.postPrivate/3kp")
+}
+fn pub_uri(collection: &str) -> String {
+    format!("at://{DID}/{collection}/3kq")
+}
+
+fn value(collection: &str, n: u32) -> serde_json::Value {
+    serde_json::json!({"$type": collection, "createdAt": "2026-01-01T00:00:00.000Z", "n": n})
+}
+
+fn cid_of(v: &serde_json::Value) -> String {
+    check_version(v, None).unwrap().cid.canonical()
+}
+
+fn nv<'a>(
+    uri: &'a str,
+    v: &'a serde_json::Value,
+    source: SourceKind,
+    prov: Provenance,
+) -> NewVersion<'a> {
+    NewVersion {
+        uri,
+        did: DID,
+        given_cid: None,
+        value: v,
+        source,
+        provenance: prov,
+        e5_fallback: false,
+        source_relay: None,
+        indexed_at: None,
+        intake: false,
+    }
+}
+
+async fn row(pool: &PgPool, uri: &str, cid: &str) -> (String, String, bool, String, Vec<u8>) {
+    sqlx::query_as(
+        "SELECT source, provenance, e5_fallback, cid_source, value_cbor FROM subject_snapshot
+         WHERE uri = $1 AND cid = $2",
+    )
+    .bind(uri)
+    .bind(cid)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// What is stored
+// ---------------------------------------------------------------------------
+
+#[sqlx::test]
+async fn one_row_per_uri_and_cid_and_the_first_writer_source(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    let v = value("tools.kryphocron.feed.postPrivate", 1);
+    let cid = cid_of(&v);
+    let first = store_version(
+        &mut c,
+        nv(&uri, &v, SourceKind::PrismIndex, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        first,
+        Stored::Version {
+            cid: cid.clone(),
+            new: true
+        }
+    );
+    let again = store_version(
+        &mut c,
+        NewVersion {
+            given_cid: Some(&cid),
+            ..nv(&uri, &v, SourceKind::Pds, Provenance::AuthorPds)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        again,
+        Stored::Version {
+            cid: cid.clone(),
+            new: false
+        }
+    );
+    let r = row(&pool, &uri, &cid).await;
+    assert_eq!((r.0.as_str(), r.1.as_str()), ("prism_index", "index"));
+    assert_eq!(r.3, "computed", "the first writer gave no CID");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        1
+    );
+}
+
+#[sqlx::test]
+async fn provenance_is_raised_never_lowered(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = pub_uri("app.bsky.feed.post");
+    let v = value("app.bsky.feed.post", 1);
+    let cid = cid_of(&v);
+    store_version(
+        &mut c,
+        nv(
+            &uri,
+            &v,
+            SourceKind::RecordCache,
+            Provenance::SourceAsserted,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row(&pool, &uri, &cid).await.1, "source_asserted");
+    store_version(&mut c, nv(&uri, &v, SourceKind::Pds, Provenance::AuthorPds))
+        .await
+        .unwrap();
+    let r = row(&pool, &uri, &cid).await;
+    assert_eq!((r.0.as_str(), r.1.as_str()), ("record_cache", "author_pds"));
+    store_version(
+        &mut c,
+        nv(&uri, &v, SourceKind::Appview, Provenance::SourceAsserted),
+    )
+    .await
+    .unwrap();
+    store_version(
+        &mut c,
+        nv(&uri, &v, SourceKind::PrismIndex, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        row(&pool, &uri, &cid).await.1,
+        "author_pds",
+        "never lowered or swapped"
+    );
+}
+
+#[sqlx::test]
+async fn e5_clears_the_fallback_flag_and_intake_relabels_a_reveal_fetch(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    let v = value("tools.kryphocron.feed.postPrivate", 2);
+    let cid = cid_of(&v);
+    store_version(
+        &mut c,
+        NewVersion {
+            e5_fallback: true,
+            ..nv(&uri, &v, SourceKind::Pds, Provenance::AuthorPds)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(row(&pool, &uri, &cid).await.2);
+    // A PDS read again keeps it; E5 serving it clears it.
+    store_version(&mut c, nv(&uri, &v, SourceKind::Pds, Provenance::AuthorPds))
+        .await
+        .unwrap();
+    assert!(row(&pool, &uri, &cid).await.2);
+    store_version(
+        &mut c,
+        nv(&uri, &v, SourceKind::PrismIndex, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    assert!(!row(&pool, &uri, &cid).await.2);
+
+    let v2 = value("tools.kryphocron.feed.postPrivate", 3);
+    let cid2 = cid_of(&v2);
+    store_version(
+        &mut c,
+        nv(&uri, &v2, SourceKind::RevealFetch, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    // A non-intake writer keeps the reveal_fetch label.
+    store_version(
+        &mut c,
+        nv(&uri, &v2, SourceKind::PrismIndex, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row(&pool, &uri, &cid2).await.0, "reveal_fetch");
+    store_version(
+        &mut c,
+        NewVersion {
+            intake: true,
+            ..nv(&uri, &v2, SourceKind::PrismIndex, Provenance::Index)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(row(&pool, &uri, &cid2).await.0, "prism_index");
+}
+
+/// A test log capture for the current thread.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Capture;
+    fn make_writer(&'a self) -> Capture {
+        self.clone()
+    }
+}
+
+#[sqlx::test]
+async fn a_cid_mismatch_is_dropped_and_logged(pool: PgPool) {
+    let cap = Capture::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(cap.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(sub);
+
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    let v = value("tools.kryphocron.feed.postPrivate", 4);
+    let other = cid_of(&value("tools.kryphocron.feed.postPrivate", 5));
+    let r = store_version(
+        &mut c,
+        NewVersion {
+            given_cid: Some(&other),
+            ..nv(&uri, &v, SourceKind::Pds, Provenance::AuthorPds)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r, Stored::Dropped);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        0
+    );
+    let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("snapshot_cid_unverified"), "{log}");
+    assert!(!log.contains("\"n\""), "no value in the log");
+    // A real record's given CID passes and is 'given'.
+    let fixture: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/records/bsky-post.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let furi = fixture["uri"].as_str().unwrap();
+    let fcid = fixture["cid"].as_str().unwrap();
+    let r = store_version(
+        &mut c,
+        NewVersion {
+            did: "did:plc:examplerecordsaaaaaaaaaa",
+            given_cid: Some(fcid),
+            ..nv(
+                furi,
+                &fixture["value"],
+                SourceKind::Pds,
+                Provenance::AuthorPds,
+            )
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        r,
+        Stored::Version {
+            cid: fcid.to_owned(),
+            new: true
+        }
+    );
+    assert_eq!(row(&pool, furi, fcid).await.3, "given");
+}
+
+// ---------------------------------------------------------------------------
+// Live state
+// ---------------------------------------------------------------------------
+
+async fn state(pool: &PgPool, uri: &str) -> LiveState {
+    let mut c = pool.acquire().await.unwrap();
+    live_state(&mut c, uri).await.unwrap().unwrap()
+}
+
+async fn db_now(pool: &PgPool) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn the_state_at_rule(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = pub_uri("app.bsky.feed.post");
+    let now = db_now(&pool).await;
+    let e5 = |at| LiveSource::PrismIndex { at };
+    assert_eq!(
+        apply_live(
+            &mut c,
+            &uri,
+            DID,
+            &LiveFact::Current("bafyb".into()),
+            e5(now),
+            false
+        )
+        .await
+        .unwrap(),
+        LiveOutcome::Written
+    );
+    // An older fact is ignored.
+    assert_eq!(
+        apply_live(
+            &mut c,
+            &uri,
+            DID,
+            &LiveFact::Current("bafya".into()),
+            e5(now - TimeDelta::minutes(5)),
+            false
+        )
+        .await
+        .unwrap(),
+        LiveOutcome::Older
+    );
+    assert_eq!(
+        state(&pool, &uri).await.current_cid.as_deref(),
+        Some("bafyb")
+    );
+    // A PDS deletion (cairn's time, later) sets deleted and clears current.
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Deleted,
+        LiveSource::Pds,
+        false,
+    )
+    .await
+    .unwrap();
+    let s = state(&pool, &uri).await;
+    assert_eq!(s.current_cid, None);
+    assert!(s.deleted_at.is_some());
+    assert_eq!(s.source.as_deref(), Some("pds"));
+    assert!(!s.live_from_fallback, "a public record sets no marker");
+    // A later current version clears the deletion.
+    let later = db_now(&pool).await + TimeDelta::seconds(1);
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Current("bafyc".into()),
+        e5(later),
+        false,
+    )
+    .await
+    .unwrap();
+    let s = state(&pool, &uri).await;
+    assert_eq!(
+        (s.current_cid.as_deref(), s.deleted_at),
+        (Some("bafyc"), None)
+    );
+    assert!(s.checked_at.is_some());
+}
+
+#[sqlx::test]
+async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    apply_live(&mut c, &uri, DID, &LiveFact::Deleted, LiveSource::Pds, true)
+        .await
+        .unwrap();
+    assert!(state(&pool, &uri).await.live_from_fallback);
+    // A newer E5 fact that disagrees (a catching-up index) is not applied.
+    let later = db_now(&pool).await + TimeDelta::minutes(1);
+    assert_eq!(
+        apply_live(
+            &mut c,
+            &uri,
+            DID,
+            &LiveFact::Current("bafyold".into()),
+            LiveSource::PrismIndex { at: later },
+            true
+        )
+        .await
+        .unwrap(),
+        LiveOutcome::HeldByFallback
+    );
+    let s = state(&pool, &uri).await;
+    assert!(s.deleted_at.is_some() && s.current_cid.is_none());
+    // PDS reports a version; E5 agreeing clears the marker.
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Current("bafynew".into()),
+        LiveSource::Pds,
+        true,
+    )
+    .await
+    .unwrap();
+    let later = db_now(&pool).await + TimeDelta::minutes(1);
+    assert_eq!(
+        apply_live(
+            &mut c,
+            &uri,
+            DID,
+            &LiveFact::Current("bafynew".into()),
+            LiveSource::PrismIndex { at: later },
+            true
+        )
+        .await
+        .unwrap(),
+        LiveOutcome::Agreed
+    );
+    assert!(!state(&pool, &uri).await.live_from_fallback);
+    // Now E5 applies normally.
+    let later2 = later + TimeDelta::minutes(1);
+    assert_eq!(
+        apply_live(
+            &mut c,
+            &uri,
+            DID,
+            &LiveFact::Current("bafyedit".into()),
+            LiveSource::PrismIndex { at: later2 },
+            true
+        )
+        .await
+        .unwrap(),
+        LiveOutcome::Written
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Current version and re-evaluation
+// ---------------------------------------------------------------------------
+
+#[sqlx::test]
+async fn the_current_version(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = pub_uri("app.bsky.feed.post");
+    let weak = value("app.bsky.feed.post", 1);
+    let strong_old = value("app.bsky.feed.post", 2);
+    let strong_new = value("app.bsky.feed.post", 3);
+    store_version(
+        &mut c,
+        nv(&uri, &strong_old, SourceKind::Pds, Provenance::AuthorPds),
+    )
+    .await
+    .unwrap();
+    store_version(
+        &mut c,
+        nv(&uri, &strong_new, SourceKind::Pds, Provenance::AuthorPds),
+    )
+    .await
+    .unwrap();
+    store_version(
+        &mut c,
+        nv(&uri, &weak, SourceKind::Appview, Provenance::SourceAsserted),
+    )
+    .await
+    .unwrap();
+    // Rule 2: strongest provenance, then latest observed_at (the weak one is
+    // newest but loses).
+    assert_eq!(
+        current_version(&mut c, &uri).await.unwrap().unwrap().cid,
+        cid_of(&strong_new)
+    );
+    // Rule 1: current_cid wins when held.
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Current(cid_of(&strong_old)),
+        LiveSource::Pds,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        current_version(&mut c, &uri).await.unwrap().unwrap().cid,
+        cid_of(&strong_old)
+    );
+    // A current_cid not held falls back to rule 2; so does a deletion.
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Current("bafynotheld".into()),
+        LiveSource::Pds,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        current_version(&mut c, &uri).await.unwrap().unwrap().cid,
+        cid_of(&strong_new)
+    );
+    apply_live(
+        &mut c,
+        &uri,
+        DID,
+        &LiveFact::Deleted,
+        LiveSource::Pds,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        current_version(&mut c, &uri).await.unwrap().unwrap().cid,
+        cid_of(&strong_new)
+    );
+    assert!(
+        current_version(&mut c, "at://did:plc:none/app.bsky.feed.post/x")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn report_row(pool: &PgPool, event_id: i64, uri: &str, cid: &str, status: &str) {
+    sqlx::query(
+        "INSERT INTO report_snapshot (event_id, uri, reported_cid, status) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(event_id)
+    .bind(uri)
+    .bind(cid)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn statuses(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT status FROM report_snapshot ORDER BY event_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn reevaluation(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    let a = value("tools.kryphocron.feed.postPrivate", 1);
+    let b = value("tools.kryphocron.feed.postPrivate", 2);
+    report_row(&pool, 1, &uri, &cid_of(&a), "unavailable").await;
+    report_row(&pool, 2, &uri, &cid_of(&b), "unavailable").await;
+    report_row(&pool, 3, &uri, "bafyother", "matched").await; // never moved
+    assert_eq!(reevaluate(&mut c, &uri).await.unwrap(), 0);
+    // A deletion learned: unavailable -> gone.
+    apply_live(&mut c, &uri, DID, &LiveFact::Deleted, LiveSource::Pds, true)
+        .await
+        .unwrap();
+    reevaluate(&mut c, &uri).await.unwrap();
+    assert_eq!(statuses(&pool).await, ["gone", "gone", "matched"]);
+    // A version stored: its row matched, the other not_found (gone moves too).
+    store_version(&mut c, nv(&uri, &a, SourceKind::Pds, Provenance::AuthorPds))
+        .await
+        .unwrap();
+    assert_eq!(reevaluate(&mut c, &uri).await.unwrap(), 2);
+    assert_eq!(statuses(&pool).await, ["matched", "not_found", "matched"]);
+    store_version(
+        &mut c,
+        nv(&uri, &b, SourceKind::Appview, Provenance::SourceAsserted),
+    )
+    .await
+    .unwrap();
+    reevaluate(&mut c, &uri).await.unwrap();
+    assert_eq!(statuses(&pool).await, ["matched", "matched", "matched"]);
+}
+
+#[sqlx::test]
+async fn a_gone_row_becomes_not_found_on_another_version(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    report_row(&pool, 1, &uri, "bafyreported", "gone").await;
+    apply_live(&mut c, &uri, DID, &LiveFact::Deleted, LiveSource::Pds, true)
+        .await
+        .unwrap();
+    let v = value("tools.kryphocron.feed.postPrivate", 9);
+    store_version(
+        &mut c,
+        nv(&uri, &v, SourceKind::PrismIndex, Provenance::Index),
+    )
+    .await
+    .unwrap();
+    reevaluate(&mut c, &uri).await.unwrap();
+    assert_eq!(statuses(&pool).await, ["not_found"]);
+}
+
+// ---------------------------------------------------------------------------
+// The source chain
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct FakeIndex {
+    answers: Mutex<VecDeque<IndexAnswer>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl IndexSource for FakeIndex {
+    async fn get_record_versions(&self, uri: &str) -> IndexAnswer {
+        self.calls.lock().unwrap().push(uri.to_owned());
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(IndexAnswer::Failed("unscripted".into()))
+    }
+}
+
+/// Answers per host; records the hosts asked.
+#[derive(Default)]
+struct FakeRecords {
+    answers: Mutex<HashMap<String, RecordAnswer>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl RecordSource for FakeRecords {
+    async fn get_record(
+        &self,
+        host: &Url,
+        _r: &RecordRef<'_>,
+        _cid: Option<&str>,
+    ) -> Read<RecordAnswer> {
+        let h = host.as_str().trim_end_matches('/').to_owned();
+        self.calls.lock().unwrap().push(h.clone());
+        let outcome = self
+            .answers
+            .lock()
+            .unwrap()
+            .get(&h)
+            .cloned()
+            .unwrap_or(RecordAnswer::Failed(ReadFailure::Status(502)));
+        Read {
+            sent_at: Utc::now(),
+            host: host.clone(),
+            outcome,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FakeAppview {
+    answer: Mutex<Option<AppviewAnswer>>,
+    calls: Mutex<usize>,
+}
+
+impl AppviewSource for FakeAppview {
+    async fn get_record(&self, _host: &Url, _uri: &str) -> AppviewAnswer {
+        *self.calls.lock().unwrap() += 1;
+        self.answer
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(AppviewAnswer::Failed("x".into()))
+    }
+}
+
+const PDS: &str = "https://pds.example";
+const CACHE: &str = "https://cache.example";
+const APPVIEW: &str = "https://appview.example";
+
+fn version(uri: &str, v: &serde_json::Value) -> RecordAnswer {
+    RecordAnswer::Version(Version {
+        uri: uri.to_owned(),
+        cid: Some(cid_of(v)),
+        value: Redacted(v.clone()),
+    })
+}
+
+fn index_version(v: &serde_json::Value, live: bool) -> IndexAnswer {
+    let at = Utc::now() - TimeDelta::hours(1);
+    IndexAnswer::Versions {
+        versions: vec![IndexVersion {
+            cid: cid_of(v),
+            indexed_at: at,
+            value: Redacted(v.clone()),
+        }],
+        live: live.then(|| IndexLive {
+            cid: cid_of(v),
+            at,
+            tracking: None,
+        }),
+        degraded: false,
+    }
+}
+
+struct Fixture {
+    index: FakeIndex,
+    records: FakeRecords,
+    appview: FakeAppview,
+    host: Url,
+    sources: Vec<PublicSource>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            index: FakeIndex::default(),
+            records: FakeRecords::default(),
+            appview: FakeAppview::default(),
+            host: Url::parse(PDS).unwrap(),
+            sources: vec![
+                PublicSource::Prism,
+                PublicSource::Pds,
+                PublicSource::RecordCache(NormalizedUrl::https(CACHE).unwrap()),
+                PublicSource::Appview(NormalizedUrl::https(APPVIEW).unwrap()),
+            ],
+        }
+    }
+
+    fn input<'a>(&'a self, uri: &'a str, collection: &'a str, private: bool) -> ChainInput<'a> {
+        ChainInput {
+            uri,
+            did: DID,
+            collection,
+            rkey: uri.rsplit('/').next().unwrap(),
+            private,
+            public_sources: &self.sources,
+            pds_host: Some(&self.host),
+            fallback_open: false,
+            deletion_stands: false,
+        }
+    }
+
+    async fn run(&self, pool: &PgPool, input: &ChainInput<'_>) -> (ReadOutcome, Applied) {
+        let outcome = read_sources(input, &self.index, &self.records, &self.appview).await;
+        let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
+        tx.lock_uri(input.uri).await.unwrap();
+        let applied = apply_read(tx.conn(), input, &outcome, true).await.unwrap();
+        tx.commit().await.unwrap();
+        (outcome, applied)
+    }
+}
+
+const PP: &str = "tools.kryphocron.feed.postPrivate";
+
+#[sqlx::test]
+async fn private_post_from_e5_reads_no_pds(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 1);
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(index_version(&v, true));
+    let (o, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert!(o.completed);
+    assert_eq!(a.stored, [cid_of(&v)]);
+    assert!(f.records.calls.lock().unwrap().is_empty());
+    let r = row(&pool, &uri, &cid_of(&v)).await;
+    assert_eq!(
+        (r.0.as_str(), r.1.as_str(), r.2),
+        ("prism_index", "index", false)
+    );
+    let s = state(&pool, &uri).await;
+    assert_eq!(
+        (s.current_cid, s.source.as_deref()),
+        (Some(cid_of(&v)), Some("prism_index"))
+    );
+}
+
+#[sqlx::test]
+async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 2);
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), version(&uri, &v));
+    report_row(&pool, 1, &uri, &cid_of(&v), "unavailable").await;
+    let (o, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert!(o.completed);
+    assert_eq!(a.reevaluated, 1);
+    assert_eq!(statuses(&pool).await, ["matched"]);
+    let r = row(&pool, &uri, &cid_of(&v)).await;
+    assert_eq!(
+        (r.0.as_str(), r.1.as_str(), r.2),
+        ("pds", "author_pds", false),
+        "not a fallback version"
+    );
+    assert!(
+        state(&pool, &uri).await.live_from_fallback,
+        "a PDS live state of a private post"
+    );
+}
+
+#[sqlx::test]
+async fn private_post_e5_failed(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 3);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), version(&uri, &v));
+    report_row(&pool, 1, &uri, &cid_of(&v), "unavailable").await;
+    // Fallback closed: no PDS read, not a completed read, nothing changes.
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::Failed("503".into()));
+    let (o, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert!(!o.completed);
+    assert!(f.records.calls.lock().unwrap().is_empty());
+    assert_eq!(a, Applied::default());
+    assert_eq!(statuses(&pool).await, ["unavailable"]);
+    // Fallback open: the flagged PDS version.
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::Failed("503".into()));
+    let input = ChainInput {
+        fallback_open: true,
+        ..f.input(&uri, PP, true)
+    };
+    let (o, _) = f.run(&pool, &input).await;
+    assert!(o.completed);
+    let r = row(&pool, &uri, &cid_of(&v)).await;
+    assert_eq!((r.0.as_str(), r.2), ("pds", true));
+    assert_eq!(statuses(&pool).await, ["matched"]);
+}
+
+#[sqlx::test]
+async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), RecordAnswer::NotFound);
+    report_row(&pool, 1, &uri, "bafyreported", "unavailable").await;
+    f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert_eq!(statuses(&pool).await, ["gone"]);
+    let mut c = pool.acquire().await.unwrap();
+    assert!(deletion_stands(&mut c, &uri).await.unwrap());
+    let before = state(&pool, &uri).await;
+    f.records.calls.lock().unwrap().clear();
+    // Now an E5 RecordNotFound ends the read: no PDS read, nothing stored,
+    // the live state unchanged, still a completed read.
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound);
+    let input = ChainInput {
+        deletion_stands: true,
+        ..f.input(&uri, PP, true)
+    };
+    let (o, _) = f.run(&pool, &input).await;
+    assert!(o.completed);
+    assert!(f.records.calls.lock().unwrap().is_empty());
+    assert_eq!(state(&pool, &uri).await, before);
+    // Public: the same, the later sources are not read.
+    let puri = pub_uri("app.bsky.feed.post");
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound);
+    let input = ChainInput {
+        deletion_stands: true,
+        ..f.input(&puri, "app.bsky.feed.post", false)
+    };
+    let (o, _) = f.run(&pool, &input).await;
+    assert!(o.completed);
+    assert!(f.records.calls.lock().unwrap().is_empty());
+    assert_eq!(*f.appview.calls.lock().unwrap(), 0);
+}
+
+#[sqlx::test]
+async fn public_sources_in_order(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = pub_uri("app.bsky.feed.post");
+    let v = value("app.bsky.feed.post", 1);
+    // prism fails, the PDS says deleted, the cache has it: stop there.
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::Failed("x".into()));
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), RecordAnswer::NotFound);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(CACHE.into(), version(&uri, &v));
+    let (o, a) = f
+        .run(&pool, &f.input(&uri, "app.bsky.feed.post", false))
+        .await;
+    assert!(o.completed);
+    assert_eq!(a.stored, [cid_of(&v)]);
+    assert_eq!(*f.records.calls.lock().unwrap(), [PDS, CACHE]);
+    assert_eq!(
+        *f.appview.calls.lock().unwrap(),
+        0,
+        "stopped at the first source that has it"
+    );
+    let r = row(&pool, &uri, &cid_of(&v)).await;
+    assert_eq!(
+        (r.0.as_str(), r.1.as_str()),
+        ("record_cache", "source_asserted")
+    );
+    // The cache sets no live state; the PDS deletion stands.
+    let s = state(&pool, &uri).await;
+    assert!(s.deleted_at.is_some() && s.current_cid.is_none());
+}
+
+#[sqlx::test]
+async fn prism_is_skipped_for_feed_generators_and_appviews_serve_two_collections(pool: PgPool) {
+    let f = Fixture::new();
+    // feed.generator: no E5 call, no appview call.
+    let uri = pub_uri("app.bsky.feed.generator");
+    f.run(&pool, &f.input(&uri, "app.bsky.feed.generator", false))
+        .await;
+    assert!(f.index.calls.lock().unwrap().is_empty());
+    assert_eq!(*f.appview.calls.lock().unwrap(), 0);
+    assert_eq!(*f.records.calls.lock().unwrap(), [PDS, CACHE]);
+    // starterpack: the appview is read and its version stored.
+    let uri = pub_uri("app.bsky.graph.starterpack");
+    let v = value("app.bsky.graph.starterpack", 1);
+    *f.appview.answer.lock().unwrap() = Some(AppviewAnswer::Version {
+        cid: cid_of(&v),
+        value: Redacted(v.clone()),
+    });
+    let (_, a) = f
+        .run(&pool, &f.input(&uri, "app.bsky.graph.starterpack", false))
+        .await;
+    assert_eq!(a.stored, [cid_of(&v)]);
+    assert_eq!(*f.appview.calls.lock().unwrap(), 1);
+    assert_eq!(row(&pool, &uri, &cid_of(&v)).await.0, "appview");
+    // profile: no appview.
+    let uri = pub_uri("app.bsky.actor.profile");
+    f.run(&pool, &f.input(&uri, "app.bsky.actor.profile", false))
+        .await;
+    assert_eq!(*f.appview.calls.lock().unwrap(), 1);
+    assert!(appview_serves("app.bsky.feed.post"));
+    assert!(!appview_serves("app.bsky.graph.list"));
+}
+
+#[sqlx::test]
+async fn a_dropped_pds_version_sets_no_live_state(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 7);
+    let mut bad = version(&uri, &v);
+    if let RecordAnswer::Version(x) = &mut bad {
+        x.cid = Some(cid_of(&value(PP, 8)));
+    }
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(IndexAnswer::NotFound);
+    f.records.answers.lock().unwrap().insert(PDS.into(), bad);
+    let (_, a) = f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert_eq!(a.dropped, 1);
+    let mut c = pool.acquire().await.unwrap();
+    assert_eq!(live_state(&mut c, &uri).await.unwrap(), None);
+}
+
+/// Nothing on the snapshot path decodes private content, and no path in
+/// the crate deletes a stored version.
+#[test]
+fn no_decode_and_no_version_delete() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("model/snapshot.rs")];
+    for e in std::fs::read_dir(root.join("model/snapshot")).unwrap() {
+        files.push(e.unwrap().path());
+    }
+    for f in &files {
+        if f.file_name().is_some_and(|n| n == "tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(f).unwrap();
+        assert!(!text.contains("decode::"), "{}", f.display());
+        assert!(!text.contains("kryphocron::"), "{}", f.display());
+    }
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    walk(&root, &mut all);
+    for f in all {
+        let text = std::fs::read_to_string(&f).unwrap().to_ascii_lowercase();
+        assert!(
+            !text.contains(&["delete from ", "subject_snapshot"].concat()),
+            "{}",
+            f.display()
+        );
+    }
+}
