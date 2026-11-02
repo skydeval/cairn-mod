@@ -284,6 +284,7 @@ dependencies = [
  "kryphocron-lexicons",
  "metrics",
  "metrics-exporter-prometheus",
+ "multibase",
  "proto-blue",
  "reqwest",
  "serde",

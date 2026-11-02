@@ -2,7 +2,9 @@
 //! it. Nothing here makes a network call; upstream reads come in through the
 //! traits the [`crate::clients`] implement.
 
+pub mod cid;
 pub mod events;
 pub mod labels;
+pub mod record;
 pub mod snapshot;
 pub mod subject;

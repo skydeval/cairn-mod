@@ -40,6 +40,9 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 url = "=2.5.8"
 
+[dev-dependencies]
+multibase = "=0.9.3"
+
 #: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
 [profile.dev]
