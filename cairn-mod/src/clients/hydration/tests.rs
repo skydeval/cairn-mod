@@ -22,6 +22,8 @@ const DID: &str = "did:plc:examplerecordsaaaaaaaaaa";
 const POST_FIXTURE: &str = include_str!("../../../tests/fixtures/records/bsky-post.json");
 const PROFILE_FIXTURE: &str = include_str!("../../../tests/fixtures/records/bsky-profile.json");
 const GET_RECORD: &str = "/xrpc/com.atproto.repo.getRecord";
+const REPO_STATUS: &str = "/xrpc/com.atproto.sync.getRepoStatus";
+const LATEST_COMMIT: &str = "/xrpc/com.atproto.sync.getLatestCommit";
 
 fn fixture(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
@@ -63,6 +65,20 @@ async fn chain(with_primary: bool) -> Chain {
             200,
             &json!({"id": DID, "service": [{"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
                                             "serviceEndpoint": pds.url()}]}),
+        )],
+    );
+    // The account is active at its PDS unless a test says otherwise.
+    pds.script(
+        "GET",
+        REPO_STATUS,
+        [Reply::json(200, &json!({"did": DID, "active": true}))],
+    );
+    pds.script(
+        "GET",
+        LATEST_COMMIT,
+        [Reply::json(
+            200,
+            &json!({"cid": "bafyreicommit", "rev": "3kaaaaaaaaa43"}),
         )],
     );
     let resolver = DidResolver::with(
@@ -221,6 +237,91 @@ async fn the_author_pds_answers_when_both_appviews_do_not(pool: PgPool) {
         HydrationSource::AuthorPds,
         "the PDS comes before the snapshot"
     );
+    // The account check ran first, and no read carried credentials.
+    let xrpc: Vec<_> = c
+        .pds
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/xrpc/"))
+        .collect();
+    let paths: Vec<&str> = xrpc.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, [REPO_STATUS, LATEST_COMMIT, GET_RECORD]);
+    assert!(
+        xrpc.iter()
+            .all(|r| !r.headers.contains_key("authorization")),
+        "unauthenticated"
+    );
+}
+
+/// The reference PDS passes `getRecord` through to its appview for an
+/// account it no longer serves, so the stub answers it with a record
+/// that must never be shown: an inactive account is no answer at that step,
+/// and the chain moves on.
+#[sqlx::test]
+async fn an_inactive_account_at_the_pds_falls_through_without_get_record(pool: PgPool) {
+    let f = fixture(PROFILE_FIXTURE);
+    let post = fixture(POST_FIXTURE);
+    // (step 1 answer, step 2 answer when step 1 says active)
+    let cases = [
+        (
+            Reply::json(
+                200,
+                &json!({"did": DID, "active": false, "status": "takendown"}),
+            ),
+            None,
+        ),
+        (
+            Reply::json(
+                200,
+                &json!({"did": DID, "active": false, "status": "deactivated"}),
+            ),
+            None,
+        ),
+        (Reply::xrpc_error(400, "RepoNotFound", "gone"), None),
+        (
+            Reply::json(200, &json!({"did": DID, "active": true})),
+            Some(Reply::xrpc_error(400, "RepoTakendown", "taken down")),
+        ),
+        (Reply::status(500), None),
+    ];
+    let cid = store_profile(&pool).await;
+    for (i, (status, commit)) in cases.into_iter().enumerate() {
+        let c = chain(true).await;
+        c.primary.script("GET", PROFILE_PATH, [Reply::status(502)]);
+        c.fallback.script("GET", PROFILE_PATH, [Reply::status(404)]);
+        c.pds.script("GET", REPO_STATUS, [status]);
+        if let Some(commit) = commit {
+            c.pds.script("GET", LATEST_COMMIT, [commit]);
+        }
+        c.pds.script("GET", GET_RECORD, [Reply::json(200, &f)]);
+        let Hydrated::Record {
+            source, cid: got, ..
+        } = c.hydrator.profile(&pool, DID).await
+        else {
+            panic!("case {i}: a record");
+        };
+        assert_eq!(source, HydrationSource::AccountSnapshot, "case {i}");
+        assert_eq!(got.as_deref(), Some(cid.as_str()), "case {i}");
+        assert!(c.pds.requests_to(GET_RECORD).is_empty(), "case {i}");
+        assert_eq!(c.pds.requests_to(REPO_STATUS).len(), 1, "case {i}");
+
+        // A record subject's chain ends there.
+        let posts = "/xrpc/app.bsky.feed.getPosts";
+        c.primary.script("GET", posts, [Reply::status(502)]);
+        c.fallback.script("GET", posts, [Reply::status(502)]);
+        c.pds.script("GET", GET_RECORD, [Reply::json(200, &post)]);
+        let record = RecordRef {
+            did: DID,
+            collection: "app.bsky.feed.post",
+            rkey: "3l6oveex3ii2l",
+        };
+        assert_eq!(
+            c.hydrator.record(&record).await,
+            Hydrated::Unavailable,
+            "case {i}"
+        );
+        assert!(c.pds.requests_to(GET_RECORD).is_empty(), "case {i}");
+    }
 }
 
 #[sqlx::test]

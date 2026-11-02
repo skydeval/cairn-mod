@@ -11,7 +11,9 @@
 //! 2. `[hydration] fallback_appview_url`;
 //! 3. the author's PDS (`com.atproto.repo.getRecord`; for an account, its
 //!    `app.bsky.actor.profile/self`), at the `#atproto_pds` of its DID
-//!    document (cached resolution);
+//!    document (cached resolution), after account check: an account
+//!    that is not active there is no answer, never a record its PDS passed
+//!    through from elsewhere;
 //! 4. for an account only, cairn's own account snapshot: the stored current
 //!    version of its `app.bsky.actor.profile/self`.
 //!
@@ -34,9 +36,10 @@ use url::Url;
 
 use super::appview::{AppviewClient, ViewAnswer};
 use super::did::{DidResolver, Freshness};
-use super::pds::{RecordAnswer, RecordRef, RecordSource};
+use super::pds::{ReadFailure, RecordAnswer, RecordRef, RecordSource};
 use crate::model::cid::BlobCid;
 use crate::model::record::{decode_block, value_to_json};
+use crate::model::snapshot::chain::{account_check, read_after_check};
 use crate::model::snapshot::current_version;
 use crate::telemetry::Redacted;
 
@@ -200,6 +203,10 @@ impl<R: RecordSource> Hydrator<R> {
         None
     }
 
+    /// The author's PDS step: the account check ( "Reading the author's
+    /// PDS" steps 1–2) and, only for an active repo, `getRecord`. A
+    /// taken-down, deactivated or gone account, or a failed check, is no
+    /// answer: the chain moves on. Unauthenticated.
     async fn author_pds(&self, record: &RecordRef<'_>) -> Option<Hydrated> {
         let doc = self
             .resolver
@@ -207,13 +214,29 @@ impl<R: RecordSource> Hydrator<R> {
             .await
             .ok()?;
         let host = doc.pds_endpoint()?;
-        match self.pds.get_record(&host, record, None).await.outcome {
+        let account = account_check(&self.pds, &host, record.did, None, None).await;
+        match read_after_check(&self.pds, &host, record, &account, None)
+            .await
+            .outcome
+        {
             RecordAnswer::Version(v) => Some(Hydrated::Record {
                 source: HydrationSource::AuthorPds,
                 cid: v.cid,
                 value: v.value,
             }),
-            _ => None,
+            other => {
+                let reason = match &other {
+                    RecordAnswer::Failed(ReadFailure::AccountInactive(s)) => s.as_str(),
+                    RecordAnswer::NotFound => "not found",
+                    _ => "failed read",
+                };
+                tracing::debug!(
+                    event = "hydration_step_skipped",
+                    step = ?HydrationSource::AuthorPds,
+                    reason,
+                );
+                None
+            }
         }
     }
 
