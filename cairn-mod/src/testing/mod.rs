@@ -17,6 +17,27 @@ pub mod stub;
 pub use self::fixtures::{EventFixture, OutboxFixture, TestSubject, VersionFixture};
 pub use self::stub::{Recorded, Reply, StubServer};
 
+/// A fresh path in the system temp directory, unique to this call, whose
+/// file name ends in `name`. Nothing is created.
+pub fn temp_path(name: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("cairn-test-{}-{n}-{name}", std::process::id()))
+}
+
+/// Write a valid signing key file with mode 0600 and return its path.
+pub fn key_file() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_path("label.key");
+    std::fs::write(
+        &path,
+        "b7e3f1c9a2d84ef50712436589bc1d8f023147b68cafed94a8b603c7159d4e2a\n",
+    )
+    .expect("write key file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    path
+}
+
 /// The URL of the test's own database (the one `pool` connects to), for code
 /// that opens its own connections.
 pub async fn db_url(pool: &sqlx::PgPool) -> String {

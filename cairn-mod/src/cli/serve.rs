@@ -5,7 +5,8 @@
 //!
 //! 1. [`crate::process::harden`]: no core dumps, crash handlers on alternate
 //!    stacks;
-//! 2. the config;
+//! 2. the config and the signing key file (exit 78
+//!    unless mode 0600 and owned by the effective UID,);
 //! 3. the instance lock, waited for without exiting;
 //! 4. the database pool, then the listener: nothing is bound before the
 //!    lock is held.
@@ -17,7 +18,9 @@ use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use crate::auth::key::SigningKey;
 use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
@@ -42,6 +45,10 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
         Ok(l) => l,
         Err(code) => return code,
     };
+    let key = match load_signing_key(&loaded) {
+        Ok(k) => Arc::new(k),
+        Err(code) => return code,
+    };
     process::runtime().block_on(async move {
         let metrics = match Metrics::install() {
             Ok(m) => m,
@@ -50,7 +57,18 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
                 return ExitCode::from(STARTUP_FAILED);
             }
         };
-        serve_until(&loaded, listen, metrics, shutdown_signal()).await
+        serve_until(&loaded, key, listen, metrics, shutdown_signal()).await
+    })
+}
+
+/// Load `[service] signing_key_path`, or the exit-78 answer: a key
+/// file with the wrong mode or owner, or unusable contents, refuses the
+/// start.
+pub fn load_signing_key(loaded: &Loaded) -> Result<SigningKey, ExitCode> {
+    SigningKey::load(&loaded.config.service.signing_key_path).map_err(|e| {
+        tracing::error!(event = "signing_key_refused", error = %e);
+        eprintln!("cairn serve: {e}");
+        ExitCode::from(exit::CONFIG)
     })
 }
 
@@ -76,6 +94,7 @@ async fn shutdown_signal() {
 /// completes (exit 0) or the lock connection fails its check (exit 70).
 pub async fn serve_until(
     loaded: &Loaded,
+    key: Arc<SigningKey>,
     listen: SocketAddr,
     metrics: Metrics,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -100,7 +119,7 @@ pub async fn serve_until(
             return ExitCode::from(STARTUP_FAILED);
         }
     };
-    tracing::info!(event = "serving", addr = %listen);
+    tracing::info!(event = "serving", addr = %listen, label_key = %key.did_key());
 
     let app = metrics.router();
     let server = axum::serve(listener, app)
@@ -136,6 +155,28 @@ mod tests {
     use crate::db::locks::INSTANCE_CLASS;
     use crate::testing::{config_with, db_url};
 
+    fn test_key() -> Arc<SigningKey> {
+        Arc::new(SigningKey::from_bytes([0x42; 32]))
+    }
+
+    #[test]
+    fn the_start_is_refused_unless_the_key_file_is_0600_and_ours() {
+        use std::os::unix::fs::PermissionsExt;
+        let good = crate::testing::key_file();
+        let loaded = config_with("postgres://u@h/d", good.to_str().unwrap(), "");
+        let key = load_signing_key(&loaded).expect("a 0600 key file loads");
+        assert_eq!(
+            key.did_key(),
+            "did:key:zQ3shwPCvpBTKrDwtwYtJfrBD1nCBHbwwp4PRtyhDGA98s3oN"
+        );
+
+        std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(load_signing_key(&loaded).unwrap_err(), ExitCode::from(78));
+
+        let missing = config_with("postgres://u@h/d", "/nonexistent/label.key", "");
+        assert_eq!(load_signing_key(&missing).unwrap_err(), ExitCode::from(78));
+    }
+
     fn free_addr() -> SocketAddr {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap()
@@ -169,7 +210,7 @@ mod tests {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_until(&loaded, addr, metrics, async {
+            serve_until(&loaded, test_key(), addr, metrics, async {
                 let _ = stop_rx.await;
             })
             .await
@@ -221,7 +262,7 @@ mod tests {
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {
-            serve_until(&loaded, addr, metrics, std::future::pending()).await
+            serve_until(&loaded, test_key(), addr, metrics, std::future::pending()).await
         });
         let mut pid = None;
         for _ in 0..50 {
