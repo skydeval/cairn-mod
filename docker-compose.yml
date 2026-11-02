@@ -1,0 +1,86 @@
+# cairn, its Postgres and a Caddy front.
+#
+# Before the first start: copy cairn.toml next to this file and the key files
+# below (each `chmod 600`, `chown 1000:1000`), set CAIRN_DOMAIN and
+# POSTGRES_PASSWORD in .env, then:
+#
+#   docker compose run --rm cairn migrate
+#   docker compose up -d
+#
+# One cairn per database: the service is not replicated, and an update
+# stops the old container before starting the new one.
+
+services:
+  cairn:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Read through [database] url_env. A direct connection: the
+      # instance lock is a session lock, which a transaction pooler would
+      # not keep.
+      CAIRN_DATABASE_URL: postgres://cairn:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cairn
+    volumes:
+      - ./cairn.toml:/etc/cairn/cairn.toml:ro
+      - ./label.key:/etc/cairn/label.key:ro
+      - ./oauth.key:/etc/cairn/oauth.key:ro
+    expose:
+      # Not published: Caddy is the only ingress.
+      - "8080"
+    # No swap for process memory: memswap_limit equals mem_limit.
+    mem_limit: 2g
+    memswap_limit: 2g
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+    networks:
+      - cairn
+
+  postgres:
+    # Postgres 14 or later.
+    image: postgres:16.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cairn
+      POSTGRES_DB: cairn
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cairn", "-d", "cairn"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - cairn
+
+  caddy:
+    # Pinned: 2.8 or later (log_skip), and a release on which proxy
+    # abort case passes. The release is confirmed in verification; until
+    # then this pin is provisional.
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    depends_on:
+      - cairn
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CAIRN_DOMAIN: ${CAIRN_DOMAIN:?set CAIRN_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - cairn
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  cairn:
