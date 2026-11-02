@@ -1,12 +1,15 @@
-//! The PDS stub.
+//! The PDS stub (,,; "Reading the author's
+//! PDS").
 //!
 //! State:
 //!
 //! ```json
 //! {"records": {"at://…": {"cid": "…", "value": {…}}},
-//!  "repos": {"did:plc:a": {"active": true, "status": null, "rev": "…"}},
+//!  "repos": {"did:plc:a": {"active": true, "status": null, "rev": "…",
+//!                          "commit": "<cid>", "deleted": false}},
 //!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
-//!  "takedownAnswer": {"record": "RecordNotFound", "account": "RepoTakendown"},
+//!  "takedownAnswer": {"record": "RecordNotFound", "account": null},
+//!  "appview": {"configured": true, "records": {"at://…": {"cid": "…", "value": {…}}}},
 //!  "push": {"delayMs": 0, "fail": [429, 502]},
 //!  "blobs": {"<cid>": "<base64>"},
 //!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0},
@@ -15,13 +18,31 @@
 //!
 //! `email` scripts `describeServer` and `sendEmail` ([`email`]).
 //!
+//! **The account's state** ([`account_state`]): `gone` when its repo is
+//! `deleted`; else `takendown` while an account takedown is applied or its
+//! status is `takendown` (a takedown wins over a deactivation); else
+//! `deactivated` for that status; else `active` (an unknown DID included).
+//! `getRepoStatus` answers it (`{active: false, status}`, or `RepoNotFound`
+//! for gone); `getLatestCommit` answers `200 {cid, rev}` for an active repo
+//! and `RepoTakendown`, `RepoDeactivated` or `RepoNotFound` otherwise, as
+//! expected-answers table says.
+//!
+//! **Record reads of an inactive account** (`getRecord`, `listRecords`) pass
+//! through to the PDS's appview by default, as the reference PDS does: the
+//! scripted `appview.records` answer (a version, or `RecordNotFound` when it
+//! has none), or `InvalidRequest` when `appview.configured` is false. For an
+//! account takedown, a set `takedownAnswer.account` overrides that with its
+//! error. While a record takedown is applied, `getRecord` answers
+//! `takedownAnswer.record` (default `RecordNotFound`).
+//!
 //! Subject keys: a DID (`repoRef`), a record URI (`strongRef`), and
-//! `blob:<did>:<cid>` (`repoBlobRef`). While a takedown is applied, reads
-//! answer as `takedownAnswer` says (what a real PDS answers is what verification
-//! measures first,). Each push takes the next status from
+//! `blob:<did>:<cid>` (`repoBlobRef`). Each push takes the next status from
 //! `push.fail` (`429` with `ratelimit-reset` one second ahead, `502`, …)
 //! until it is empty, after waiting `push.delayMs`; a successful push sets
 //! the takedown. `getBlob` streams in `chunkBytes` pieces, `delayMs` apart.
+//!
+//! Every route is in the request log (`GET /_stub/log`), so a test can read
+//! the order of the reads and that no `getRecord` was sent.
 
 use std::time::Duration;
 
@@ -42,6 +63,7 @@ pub mod email;
 /// A starting state.
 pub fn initial() -> Value {
     json!({"records": {}, "repos": {}, "takedowns": {}, "takedownAnswer": {},
+           "appview": {"configured": true, "records": {}},
            "push": {"delayMs": 0, "fail": []}, "blobs": {}, "blobPacing": {},
            "email": email::initial()})
 }
@@ -55,6 +77,35 @@ fn answer(st: &Value, kind: &str, default: &str) -> String {
         .as_str()
         .unwrap_or(default)
         .to_owned()
+}
+
+/// The account's state at this PDS: `active`, `takendown`, `deactivated`
+/// or `gone` (see the module doc).
+pub fn account_state(st: &Value, did: &str) -> &'static str {
+    let r = &st["repos"][did];
+    if r["deleted"].as_bool() == Some(true) {
+        return "gone";
+    }
+    if applied(st, did) || r["status"].as_str() == Some("takendown") {
+        return "takendown";
+    }
+    if r["status"].as_str() == Some("deactivated") {
+        return "deactivated";
+    }
+    "active"
+}
+
+/// For a record read of an inactive account: the scripted
+/// `takedownAnswer.account` error under an account takedown, if set.
+fn account_override(st: &Value, state: &str) -> Option<String> {
+    if state == "takendown" {
+        return st["takedownAnswer"]["account"].as_str().map(str::to_owned);
+    }
+    None
+}
+
+fn appview_configured(st: &Value) -> bool {
+    st["appview"]["configured"].as_bool().unwrap_or(true)
 }
 
 async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
@@ -74,8 +125,20 @@ async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQu
         return xrpc_error(400, "InvalidRequest");
     };
     let uri = format!("at://{repo}/{coll}/{rkey}");
-    if applied(&st, repo) {
-        return xrpc_error(400, &answer(&st, "account", "RepoTakendown"));
+    let state = account_state(&st, repo);
+    if state != "active" {
+        if let Some(e) = account_override(&st, state) {
+            return xrpc_error(400, &e);
+        }
+        // Passed through to the appview.
+        if !appview_configured(&st) {
+            return xrpc_error(400, "InvalidRequest");
+        }
+        return match st["appview"]["records"].get(&uri) {
+            Some(r) => axum::Json(json!({"uri": uri, "cid": r["cid"], "value": r["value"]}))
+                .into_response(),
+            None => xrpc_error(400, "RecordNotFound"),
+        };
     }
     if applied(&st, &uri) {
         return xrpc_error(400, &answer(&st, "record", "RecordNotFound"));
@@ -100,9 +163,19 @@ async fn list_records(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): Raw
     let (Some(repo), Some(coll)) = (param(&p, "repo"), param(&p, "collection")) else {
         return xrpc_error(400, "InvalidRequest");
     };
-    if applied(&st, repo) {
-        return xrpc_error(400, &answer(&st, "account", "RepoTakendown"));
-    }
+    let state = account_state(&st, repo);
+    // An inactive account's listing is passed through to the appview.
+    let source = if state == "active" {
+        &st["records"]
+    } else {
+        if let Some(e) = account_override(&st, state) {
+            return xrpc_error(400, &e);
+        }
+        if !appview_configured(&st) {
+            return xrpc_error(400, "InvalidRequest");
+        }
+        &st["appview"]["records"]
+    };
     let limit: usize = param(&p, "limit")
         .and_then(|l| l.parse().ok())
         .unwrap_or(50);
@@ -111,11 +184,11 @@ async fn list_records(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): Raw
         .unwrap_or(0);
     let prefix = format!("at://{repo}/{coll}/");
     let empty = serde_json::Map::new();
-    let all: Vec<Value> = st["records"]
+    let all: Vec<Value> = source
         .as_object()
         .unwrap_or(&empty)
         .iter()
-        .filter(|(u, _)| u.starts_with(&prefix) && !applied(&st, u))
+        .filter(|(u, _)| u.starts_with(&prefix) && (state != "active" || !applied(&st, u)))
         .map(|(u, r)| json!({"uri": u, "cid": r["cid"], "value": r["value"]}))
         .collect();
     let page: Vec<Value> = all.iter().skip(offset).take(limit).cloned().collect();
@@ -139,6 +212,10 @@ async fn repo_status(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQ
         return xrpc_error(400, "InvalidRequest");
     };
     let r = &st["repos"][did];
+    let state = account_state(&st, did);
+    if state == "gone" {
+        return xrpc_error(400, "RepoNotFound");
+    }
     let mut body = json!({"did": did, "active": r["active"].as_bool().unwrap_or(true)});
     if let Some(s) = r["status"].as_str() {
         body["status"] = json!(s);
@@ -146,11 +223,42 @@ async fn repo_status(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQ
     if let Some(rev) = r["rev"].as_str() {
         body["rev"] = json!(rev);
     }
-    if applied(&st, did) {
+    if state != "active" {
         body["active"] = json!(false);
-        body["status"] = json!("takendown");
+        body["status"] = json!(state);
     }
     axum::Json(body).into_response()
+}
+
+async fn latest_commit(
+    State(c): State<Ctl>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.sync.getLatestCommit",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let Some(did) = param(&p, "did") else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    match account_state(&st, did) {
+        "gone" => xrpc_error(400, "RepoNotFound"),
+        "takendown" => xrpc_error(400, "RepoTakendown"),
+        "deactivated" => xrpc_error(400, "RepoDeactivated"),
+        _ => {
+            let r = &st["repos"][did];
+            axum::Json(json!({
+                "cid": r["commit"].as_str().unwrap_or("bafyreistubcommit"),
+                "rev": r["rev"].as_str().unwrap_or("2222222222222"),
+            }))
+            .into_response()
+        }
+    }
 }
 
 fn subject_key(s: &Value) -> Option<String> {
@@ -306,6 +414,7 @@ pub fn router_with_prism(ctl: Ctl, prism: Option<Ctl>) -> Router {
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
         .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
         .route("/xrpc/com.atproto.sync.getRepoStatus", get(repo_status))
+        .route("/xrpc/com.atproto.sync.getLatestCommit", get(latest_commit))
         .route("/xrpc/com.atproto.sync.getBlob", get(get_blob))
         .route(
             "/xrpc/com.atproto.admin.updateSubjectStatus",

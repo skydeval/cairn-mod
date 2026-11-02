@@ -202,6 +202,188 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     assert!(started.elapsed() >= Duration::from_millis(40), "paced");
 }
 
+/// #282: getLatestCommit and getRepoStatus answer each account state as
+/// expected-answers table says.
+#[tokio::test]
+async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
+    let ctl = Ctl::new(pds::initial());
+    ctl.update(|s| {
+        s["repos"]["did:plc:on"] =
+            json!({"active": true, "rev": "3kaaaaaaaaa43", "commit": "bafyc"});
+        s["repos"]["did:plc:off"] = json!({"active": false, "status": "deactivated"});
+        s["repos"]["did:plc:gone"] = json!({"deleted": true});
+        s["takedowns"]["did:plc:td"] = json!({"applied": true});
+        // A takedown wins over a deactivation.
+        s["repos"]["did:plc:both"] = json!({"active": false, "status": "deactivated"});
+        s["takedowns"]["did:plc:both"] = json!({"applied": true});
+    });
+    let base = up(pds::router(ctl.clone())).await;
+    let commit = |d: &str| format!("{base}/xrpc/com.atproto.sync.getLatestCommit?did={d}");
+    let status = |d: &str| format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did={d}");
+
+    let (s, b) = get(&commit("did:plc:on"), None).await;
+    assert_eq!(
+        (s, b["cid"].as_str(), b["rev"].as_str()),
+        (200, Some("bafyc"), Some("3kaaaaaaaaa43"))
+    );
+    for (did, error) in [
+        ("did:plc:td", "RepoTakendown"),
+        ("did:plc:both", "RepoTakendown"),
+        ("did:plc:off", "RepoDeactivated"),
+        ("did:plc:gone", "RepoNotFound"),
+    ] {
+        let (s, b) = get(&commit(did), None).await;
+        assert_eq!((s, b["error"].as_str()), (400, Some(error)), "{did}");
+    }
+
+    let (_, b) = get(&status("did:plc:off"), None).await;
+    assert_eq!(
+        (b["active"].as_bool(), b["status"].as_str()),
+        (Some(false), Some("deactivated"))
+    );
+    let (_, b) = get(&status("did:plc:both"), None).await;
+    assert_eq!(b["status"], "takendown");
+    let (s, b) = get(&status("did:plc:gone"), None).await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("RepoNotFound")));
+    let (_, b) = get(&status("did:plc:on"), None).await;
+    assert_eq!(b["active"], true);
+    // Five getLatestCommit and four getRepoStatus reads.
+    assert_eq!(ctl.log().len(), 9, "every sync read is logged");
+}
+
+/// #282: under an account takedown (and a deactivation or deletion)
+/// getRecord and listRecords pass through to the scripted appview answer by
+/// default; takedownAnswer.account overrides it for a takedown; with no
+/// appview configured the answer is InvalidRequest.
+#[tokio::test]
+async fn the_pds_stub_passes_an_inactive_accounts_record_reads_through_to_its_appview() {
+    let ctl = Ctl::new(pds::initial());
+    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    ctl.update(|s| {
+        s["records"][uri] = json!({"cid": "bafyown", "value": {"$type": "app.bsky.feed.post", "text": "pds"}});
+        s["appview"]["records"][uri] =
+            json!({"cid": "bafyappview", "value": {"$type": "app.bsky.feed.post", "text": "appview"}});
+        s["takedowns"]["did:plc:a"] = json!({"applied": true});
+    });
+    let base = up(pds::router(ctl.clone())).await;
+    let rec = format!(
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+    );
+    let list = format!(
+        "{base}/xrpc/com.atproto.repo.listRecords?repo=did:plc:a&collection=app.bsky.feed.post"
+    );
+    let (s, b) = get(&rec, None).await;
+    assert_eq!(
+        (s, b["cid"].as_str()),
+        (200, Some("bafyappview")),
+        "the appview's version"
+    );
+    let (_, b) = get(&list, None).await;
+    assert_eq!(b["records"][0]["cid"], "bafyappview");
+
+    ctl.update(|s| s["takedownAnswer"]["account"] = json!("RepoTakendown"));
+    assert_eq!(get(&rec, None).await.1["error"], "RepoTakendown");
+    assert_eq!(get(&list, None).await.1["error"], "RepoTakendown");
+
+    // A deactivation and a deletion pass through too (the override is the
+    // takedown's).
+    ctl.update(|s| {
+        s["takedowns"]["did:plc:a"] = json!({"applied": false});
+        s["repos"]["did:plc:a"] = json!({"active": false, "status": "deactivated"});
+    });
+    assert_eq!(get(&rec, None).await.1["cid"], "bafyappview");
+    ctl.update(|s| s["repos"]["did:plc:a"] = json!({"deleted": true}));
+    assert_eq!(get(&rec, None).await.1["cid"], "bafyappview");
+    ctl.update(|s| s["appview"]["configured"] = json!(false));
+    assert_eq!(get(&rec, None).await.1["error"], "InvalidRequest");
+    assert_eq!(get(&list, None).await.1["error"], "InvalidRequest");
+
+    // Active again: the PDS's own record.
+    ctl.update(|s| s["repos"]["did:plc:a"] = json!({"active": true}));
+    assert_eq!(get(&rec, None).await.1["cid"], "bafyown");
+}
+
+/// #282,  "PDS read order": cairn's reader against the stub,
+/// read back through the request log: getRepoStatus, getLatestCommit, then
+/// getRecord for an active repo; no getRecord for a taken-down one.
+#[tokio::test]
+async fn the_pds_stub_log_shows_cairns_read_order() {
+    use std::sync::Arc;
+
+    use crate::auth::key::SigningKey;
+    use crate::auth::outbound::ServiceSigner;
+    use crate::clients::http::{FetchPolicy, HttpClient};
+    use crate::clients::pds::{PdsClient, RecordAnswer, RecordRef};
+    use crate::clock::SystemClock;
+    use crate::model::snapshot::chain::{account_check, read_after_check};
+
+    let ctl = Ctl::new(pds::initial());
+    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    ctl.update(|s| {
+        s["records"][uri] =
+            json!({"cid": "bafyown", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
+        s["appview"]["records"][uri] =
+            json!({"cid": "bafyappview", "value": {"$type": "app.bsky.feed.post", "text": "a"}});
+    });
+    let base = up(pds::router(ctl.clone())).await;
+    let host = url::Url::parse(&base).unwrap();
+    let client = PdsClient::new(
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }),
+        ServiceSigner::new(
+            "did:web:mod.example",
+            Arc::new(SigningKey::from_bytes([0x42; 32])),
+            Arc::new(SystemClock),
+        ),
+        Arc::new(SystemClock),
+    );
+    let record = RecordRef {
+        did: "did:plc:a",
+        collection: "app.bsky.feed.post",
+        rkey: "1",
+    };
+    let read = |c: &PdsClient| {
+        let (c, h, r) = (c.clone(), host.clone(), record.clone());
+        async move {
+            let a = account_check(&c, &h, r.did, None, None).await;
+            read_after_check(&c, &h, &r, &a, None).await
+        }
+    };
+    let r = read(&client).await;
+    assert!(
+        matches!(r.outcome, RecordAnswer::Version(ref v) if v.cid.as_deref() == Some("bafyown"))
+    );
+    let paths = |ctl: &Ctl| -> Vec<String> {
+        ctl.log()
+            .iter()
+            .map(|e| e["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        paths(&ctl),
+        [
+            "/xrpc/com.atproto.sync.getRepoStatus",
+            "/xrpc/com.atproto.sync.getLatestCommit",
+            "/xrpc/com.atproto.repo.getRecord"
+        ]
+    );
+
+    // Taken down: step 1 ends the read; the appview version is never asked
+    // for, so never seen.
+    ctl.update(|s| s["takedowns"]["did:plc:a"] = json!({"applied": true}));
+    let before = ctl.log().len();
+    let r = read(&client).await;
+    assert!(matches!(r.outcome, RecordAnswer::Failed(_)));
+    let after: Vec<String> = paths(&ctl)[before..].to_vec();
+    assert_eq!(after, ["/xrpc/com.atproto.sync.getRepoStatus"]);
+    assert!(
+        !after.iter().any(|p| p.ends_with("getRecord")),
+        "no getRecord"
+    );
+}
+
 #[tokio::test]
 async fn the_plc_and_media_stubs_serve_their_state() {
     let plc_ctl = Ctl::new(plc::initial());
