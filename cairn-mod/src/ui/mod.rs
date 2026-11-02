@@ -359,7 +359,7 @@ mod proxy_template_tests {
         }
         assert_eq!(n.matches(&t).count(), LONG_READ_ROUTES.len());
         // The other read timeouts are the ones that were there: media and
-        // the label stream.
+        // the label stream (on each labeler's host).
         let others: Vec<&str> = n
             .lines()
             .map(str::trim)
@@ -367,8 +367,97 @@ mod proxy_template_tests {
             .collect();
         assert_eq!(
             others,
-            ["proxy_read_timeout 1h;", "proxy_read_timeout 180s;"]
+            [
+                "proxy_read_timeout 1h;",
+                "proxy_read_timeout 180s;",
+                "proxy_read_timeout 1h;"
+            ]
         );
+    }
+
+    /// The private labeler's routes: its DID document and the
+    /// two `com.atproto.label.*` paths, nothing else.
+    const PRIVATE_PATHS: [&str; 3] = [
+        "/.well-known/did.json",
+        "/xrpc/com.atproto.label.queryLabels",
+        "/xrpc/com.atproto.label.subscribeLabels",
+    ];
+
+    /// The text of the block opened by `open` (which ends in `{`), to its
+    /// matching `}`.
+    fn block<'a>(text: &'a str, open: &str) -> &'a str {
+        let at = text.find(open).unwrap_or_else(|| panic!("no {open}"));
+        let body = at + open.len();
+        let mut depth = 1;
+        for (i, ch) in text[body..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &text[at..=body + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unclosed {open}")
+    }
+
+    #[test]
+    fn caddy_serves_both_labeler_hosts_and_restricts_the_private_one() {
+        let c = read("Caddyfile");
+        let private = block(&c, "{$CAIRN_PRIVATE_DOMAIN} {");
+        let public = block(&c, "{$CAIRN_DOMAIN} {");
+        let matcher = private
+            .lines()
+            .find(|l| l.trim_start().starts_with("@labels path"))
+            .expect("the private matcher");
+        let mut paths: Vec<&str> = matcher.split_whitespace().skip(2).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, PRIVATE_PATHS);
+        // Only the matched paths are proxied; everything else is 404.
+        assert_eq!(private.matches("reverse_proxy").count(), 1);
+        assert!(private.contains("respond 404"));
+        // Host passes through as is, and no access log or credential
+        // logging on either host.
+        for site in [private, public] {
+            assert!(!site.contains("header_up Host"), "{site}");
+            assert!(!site.contains("log_credentials"), "{site}");
+        }
+        assert!(!c.lines().any(|l| l.trim() == "log" || l.trim_start().starts_with("log {")));
+    }
+
+    #[test]
+    fn nginx_serves_both_labeler_hosts_and_restricts_the_private_one() {
+        let n = read("deploy/nginx/cairn.conf");
+        let at = n
+            .find("server_name labels-private.cairn.example;")
+            .expect("the private server");
+        let start = n[..at].rfind("server {").unwrap();
+        let private = block(&n[start..], "server {");
+        // Exactly the three proxied locations, then 404 for the rest.
+        let proxied: Vec<&str> = private
+            .lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_prefix("location = "))
+            .map(|l| l.trim_end_matches(" {"))
+            .collect();
+        assert_eq!(proxied, PRIVATE_PATHS);
+        assert_eq!(private.matches("proxy_pass http://cairn;").count(), 3);
+        let rest = block(private, "location / {");
+        assert!(rest.contains("return 404;") && !rest.contains("proxy_pass"));
+        // The upgrade on the stream; Host passed through; no access log.
+        let stream = block(private, "location = /xrpc/com.atproto.label.subscribeLabels {");
+        assert!(stream.contains("proxy_set_header Upgrade $http_upgrade;"));
+        assert!(stream.contains("proxy_set_header Connection \"upgrade\";"));
+        assert!(private.contains("proxy_set_header Host $host;"));
+        assert!(private.contains("access_log off;"));
+        // The public server passes Host too, and no log format names the
+        // Authorization header.
+        assert!(n.matches("proxy_set_header Host $host;").count() >= 2);
+        assert!(!n.contains("log_format"));
+        assert!(!n.to_ascii_lowercase().contains("$http_authorization"));
     }
 }
 

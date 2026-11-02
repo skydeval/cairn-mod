@@ -18,6 +18,28 @@
 #   older the days;  T3). Every other route keeps Caddy's defaults.
 #   PLACEHOLDER paths: /ui/email/* and /ui/analytics/refresh are reserved
 #   for those forms, which are not built yet; they must post there.
+# - Two labelers: {$CAIRN_DOMAIN} is the public labeler
+#   and cairn's service identity ([service] public_url); {$CAIRN_PRIVATE_DOMAIN}
+#   is the private labeler ([private_labeler] public_url), a different host.
+#   Both reach the one cairn serve, which tells them apart by Host; Caddy
+#   passes Host through as is (never set header_up Host). The private host
+#   proxies only its DID document and the two com.atproto.label.* routes
+#   (subscribeLabels' WebSocket upgrade passes as is) and answers 404 to
+#   anything else. Neither site has an access log, so prism's Authorization
+#   header is never logged; if one is added, never enable log_credentials.
+
+{$CAIRN_PRIVATE_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels
+	handle @labels {
+		reverse_proxy cairn:8080
+	}
+
+	handle {
+		respond 404
+	}
+}
 
 {$CAIRN_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
