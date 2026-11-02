@@ -10,7 +10,9 @@
 //! - [`CHAIN_TIP_CLASS`]: the transaction-scoped chain-tip lock of the audit
 //!   chain;
 //! - [`QUEUE_CONFIG_CLASS`]: the transaction-scoped queue-config lock that
-//!   `createQueue` and `updateQueue` take.
+//!   `createQueue` and `updateQueue` take;
+//! - [`SAFELINK_CLASS`]: the transaction-scoped safelink lock every safelink
+//!   write takes first.
 
 /// The instance lock's class.
 pub const INSTANCE_CLASS: i32 = 0x6361_0001;
@@ -20,6 +22,8 @@ pub const URI_CLASS: i32 = 0x6361_0002;
 pub const CHAIN_TIP_CLASS: i32 = 0x6361_0003;
 /// The queue-config lock's class.
 pub const QUEUE_CONFIG_CLASS: i32 = 0x6361_0004;
+/// The safelink lock's class: decimal `1667301381`.
+pub const SAFELINK_CLASS: i32 = 0x6361_0005;
 
 /// The instance lock's key within its class.
 pub const INSTANCE_KEY: i32 = 0;
@@ -27,6 +31,9 @@ pub const INSTANCE_KEY: i32 = 0;
 pub const CHAIN_TIP_KEY: i32 = 0;
 /// The queue-config lock's key within its class (one lock for every queue).
 pub const QUEUE_CONFIG_KEY: i32 = 0;
+/// The safelink lock's key within its class (one lock for every safelink
+/// write).
+pub const SAFELINK_KEY: i32 = 0;
 
 /// The per-URI lock key for `uri`: the first four bytes of its SHA-256. Two
 /// URIs that share a key only serialize each other; a transaction never
@@ -47,12 +54,16 @@ mod tests {
             URI_CLASS,
             CHAIN_TIP_CLASS,
             QUEUE_CONFIG_CLASS,
+            SAFELINK_CLASS,
         ];
         for (i, a) in classes.iter().enumerate() {
             for b in &classes[i + 1..] {
                 assert_ne!(a, b);
             }
         }
+        // The value the operator docs state.
+        assert_eq!(SAFELINK_CLASS, 1_667_301_381);
+        assert_eq!(SAFELINK_KEY, 0);
     }
 
     #[test]

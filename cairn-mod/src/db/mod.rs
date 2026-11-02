@@ -5,8 +5,10 @@
 pub mod audit;
 pub mod instance;
 pub mod locks;
+pub mod safelink;
 pub mod txn;
 
+pub use self::safelink::SafelinkTx;
 pub use self::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError, TxKind};
 
 use std::time::Duration;
