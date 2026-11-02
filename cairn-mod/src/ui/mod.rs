@@ -425,7 +425,10 @@ mod proxy_template_tests {
             assert!(!site.contains("header_up Host"), "{site}");
             assert!(!site.contains("log_credentials"), "{site}");
         }
-        assert!(!c.lines().any(|l| l.trim() == "log" || l.trim_start().starts_with("log {")));
+        assert!(
+            !c.lines()
+                .any(|l| l.trim() == "log" || l.trim_start().starts_with("log {"))
+        );
     }
 
     #[test]
@@ -448,7 +451,10 @@ mod proxy_template_tests {
         let rest = block(private, "location / {");
         assert!(rest.contains("return 404;") && !rest.contains("proxy_pass"));
         // The upgrade on the stream; Host passed through; no access log.
-        let stream = block(private, "location = /xrpc/com.atproto.label.subscribeLabels {");
+        let stream = block(
+            private,
+            "location = /xrpc/com.atproto.label.subscribeLabels {",
+        );
         assert!(stream.contains("proxy_set_header Upgrade $http_upgrade;"));
         assert!(stream.contains("proxy_set_header Connection \"upgrade\";"));
         assert!(private.contains("proxy_set_header Host $host;"));
