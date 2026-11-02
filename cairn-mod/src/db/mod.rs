@@ -3,6 +3,7 @@
 //!).
 
 pub mod audit;
+pub mod instance;
 pub mod locks;
 pub mod txn;
 

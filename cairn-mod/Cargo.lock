@@ -282,6 +282,7 @@ dependencies = [
  "clap",
  "kryphocron",
  "kryphocron-lexicons",
+ "libc",
  "metrics",
  "metrics-exporter-prometheus",
  "multibase",

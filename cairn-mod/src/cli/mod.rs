@@ -5,7 +5,9 @@
 //! builds what it drives.
 
 pub mod admin;
+pub mod serve;
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -31,7 +33,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the moderation service.
-    Serve,
+    Serve {
+        /// The address to listen on.
+        #[arg(long, default_value = serve::DEFAULT_LISTEN)]
+        listen: SocketAddr,
+    },
     /// Apply the database migrations.
     Migrate,
     /// Operator commands.
@@ -47,7 +53,7 @@ pub enum Command {
 /// Run a parsed command line and return the process exit code.
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
-        Command::Serve => not_built("serve"),
+        Command::Serve { listen } => serve::run(&cli.config, listen),
         Command::Migrate => migrate(&cli.config),
         Command::Admin { command } => admin::run(command, &cli.config),
         Command::PublishServiceRecord => not_built("publish-service-record"),
