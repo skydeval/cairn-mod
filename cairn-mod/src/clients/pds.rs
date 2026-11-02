@@ -29,6 +29,11 @@
 //!
 //! No answer body is ever logged; record values are held in
 //! [`Redacted`].
+//!
+//! **Email.** `describeServer` and `sendEmail` are in
+//! [`email`].
+
+pub mod email;
 
 use std::future::Future;
 use std::time::Duration;
