@@ -6,6 +6,21 @@
 //! when set (absent, never null). The bytes are SHA-256 hashed and signed
 //! with RFC 6979 and low-S normalization, matching `@atproto/crypto` byte for
 //! byte; the parity corpus in `tests/fixtures/signature-corpus/` pins it.
+//!
+//! **Storage.** The `label` table is append-only and written
+//! only through this module's store, inside an event transaction holding
+//! the chain-tip lock; see [`emit_for_event`], [`negate_active`],
+//! [`active_rows`] and [`query_labels`].
+
+mod store;
+#[cfg(test)]
+mod store_tests;
+
+pub use self::store::{
+    LabelError, Labeler, QUERY_DEFAULT, QUERY_MAX, QueryLabels, QueryLabelsPage, StoredLabel,
+    active_rows, emit_for_event, is_active, label_json, label_time, negate_active, query_labels,
+    query_labels_json,
+};
 
 use std::collections::BTreeMap;
 
