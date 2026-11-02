@@ -47,8 +47,10 @@ use crate::model::snapshot::e5::{InstanceClock, run_probe};
 use crate::relay::TrackedSet;
 use crate::relay::followup::AnyOutboxRow;
 use crate::telemetry::Metrics;
+use crate::ui::UiState;
+use crate::ui::oauth::{Client, EcKey, Flows};
 use crate::xrpc::AppState;
-use crate::{db, process, relay, xrpc};
+use crate::{db, process, relay, ui, xrpc};
 
 /// The upstreams `cairn serve` starts its background readers with.
 #[derive(Debug)]
@@ -172,6 +174,17 @@ where
     M: MembershipSource + 'static,
     I: IndexSource + 'static,
 {
+    // The UI's OAuth client key: the same file rules as the signing key
+    //; a refused file is a configuration error.
+    let oauth_key = match EcKey::load(&loaded.config.ui.oauth_key_path) {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::error!(event = "oauth_key_refused", error = %e);
+            eprintln!("cairn serve: [ui] oauth_key_path: {e}");
+            return ExitCode::from(exit::CONFIG);
+        }
+    };
+
     let url = &loaded.config.database.url.0;
     let mut lock = InstanceLock::acquire(url, instance::RETRY).await;
 
@@ -269,7 +282,19 @@ where
     };
     tracing::info!(event = "serving", addr = %listen, label_key = %key.did_key());
 
-    let app = metrics.router().merge(xrpc::router(state));
+    let ui_http = HttpClient::new();
+    let ui_state = UiState {
+        pool: pool.clone(),
+        flows: Flows::new(
+            Arc::new(Client::new(&loaded.config, oauth_key)),
+            ui_http.clone(),
+            DidResolver::new(ui_http),
+        ),
+    };
+    let app = metrics
+        .router()
+        .merge(xrpc::router(state))
+        .merge(ui::router(ui_state));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .into_future();
@@ -354,7 +379,9 @@ mod tests {
     #[sqlx::test]
     async fn the_scope_is_read_and_persisted_before_the_listener_binds(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", NO_RELAYS);
+        let oauth = crate::testing::key_file();
+        let loaded =
+            crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let upstreams = Upstreams {
@@ -390,6 +417,23 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[sqlx::test]
+    async fn a_refused_oauth_key_file_exits_78_before_the_lock(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let loaded = config_with(&url, "/k", NO_RELAYS); // no such OAuth key file
+        let (_rec, metrics) = Metrics::unregistered();
+        let code = serve_with(
+            &loaded,
+            test_key(),
+            free_addr(),
+            metrics,
+            fakes(),
+            std::future::pending(),
+        )
+        .await;
+        assert_eq!(code, ExitCode::from(78));
     }
 
     #[test]
@@ -443,7 +487,9 @@ mod tests {
     #[sqlx::test]
     async fn waits_for_the_lock_before_binding_then_serves_and_stops(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", NO_RELAYS);
+        let oauth = crate::testing::key_file();
+        let loaded =
+            crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
         let other = InstanceLock::acquire(&url, Duration::from_millis(100)).await;
 
         let addr = free_addr();
@@ -498,7 +544,9 @@ mod tests {
     #[sqlx::test]
     async fn a_killed_lock_backend_exits_70_within_10_s(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
-        let loaded = config_with(&url, "/k", NO_RELAYS);
+        let oauth = crate::testing::key_file();
+        let loaded =
+            crate::testing::config_with_oauth(&url, "/k", oauth.to_str().unwrap(), NO_RELAYS);
         let addr = free_addr();
         let (_rec, metrics) = Metrics::unregistered();
         let task = tokio::spawn(async move {

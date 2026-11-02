@@ -59,6 +59,16 @@ pub async fn db_url(pool: &sqlx::PgPool) -> String {
 /// A minimal valid config whose database is `url` and signing key file
 /// `key_path`, plus `extra` TOML appended (sections not in the base).
 pub fn config_with(url: &str, key_path: &str, extra: &str) -> crate::config::Loaded {
+    config_with_oauth(url, key_path, "/etc/cairn/oauth.key", extra)
+}
+
+/// [`config_with`], with the UI's OAuth key file at `oauth_path`.
+pub fn config_with_oauth(
+    url: &str,
+    key_path: &str,
+    oauth_path: &str,
+    extra: &str,
+) -> crate::config::Loaded {
     let text = format!(
         r#"
 [service]
@@ -68,7 +78,7 @@ signing_key_path = "{key_path}"
 [prism]
 did = "did:web:prism.example"
 [ui]
-oauth_key_path = "/etc/cairn/oauth.key"
+oauth_key_path = "{oauth_path}"
 {extra}
 "#
     );

@@ -301,6 +301,29 @@ impl HttpClient {
         self.exchange(req, limits).await
     }
 
+    /// `POST url` with a form body (`application/x-www-form-urlencoded`) and
+    /// `headers`, under `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`].
+    pub async fn post_form(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+        form: &[(&str, &str)],
+        limits: Limits,
+    ) -> Result<Answer, FetchError> {
+        self.check_url(url)?;
+        let req = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .form(form)
+            .timeout(limits.timeout);
+        self.exchange(req, limits).await
+    }
+
     async fn exchange(
         &self,
         req: reqwest::RequestBuilder,

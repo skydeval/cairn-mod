@@ -38,6 +38,10 @@ kryphocron-lexicons = "=0.3.4"
 libc = "=0.2.191"
 metrics = "=0.24.6"
 metrics-exporter-prometheus = { version = "=0.16.2", default-features = false }
+# The UI's OAuth client: its ES256 client key (private_key_jwt, the
+# published JWKS) and the per-sign-in DPoP keys. Already built by
+# proto-blue.
+p256 = { version = "=0.13.2", features = ["ecdsa", "sha256"] }
 # Default features off: the full feature set pulls in proto-blue's own HTTP,
 # WebSocket and OAuth clients, and with them a system TLS library. cairn's
 # clients are its own (rustls only).
@@ -49,6 +53,9 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+# PKCE challenges, DPoP `ath`, JWK thumbprints and the UI session token
+# hashes. Already built by proto-blue.
+sha2 = "=0.10.9"
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "json"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.53.1", features = ["full"] }

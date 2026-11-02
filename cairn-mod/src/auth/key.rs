@@ -125,45 +125,10 @@ impl SigningKey {
     }
 
     fn load_with_env(path: &Path, env_set: &dyn Fn(&str) -> bool) -> Result<Self, KeyFileError> {
-        use std::os::unix::fs::MetadataExt;
-
         if env_set(SIGNING_KEY_ENV) {
             return Err(KeyFileError::EnvironmentSet);
         }
-        let io = |e: std::io::Error| KeyFileError::Io {
-            path: path.to_owned(),
-            kind: e.kind(),
-        };
-        let meta = std::fs::metadata(path).map_err(io)?;
-        check_mode_and_owner(path, meta.mode(), meta.uid(), euid())?;
-
-        let mut raw = std::fs::read(path).map_err(io)?;
-        let start = raw
-            .iter()
-            .position(|b| !b.is_ascii_whitespace())
-            .unwrap_or(raw.len());
-        let end = raw
-            .iter()
-            .rposition(|b| !b.is_ascii_whitespace())
-            .map_or(0, |i| i + 1);
-        let decoded = hex::decode(&raw[start..end.max(start)]);
-        raw.zeroize();
-        let mut decoded = decoded.map_err(|_| KeyFileError::NotHex {
-            path: path.to_owned(),
-        })?;
-        if decoded.len() != 32 {
-            let got = decoded.len();
-            decoded.zeroize();
-            return Err(KeyFileError::WrongLength {
-                path: path.to_owned(),
-                got,
-            });
-        }
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(&decoded);
-        decoded.zeroize();
-        let key = Self(bytes);
-        bytes.zeroize();
+        let key = Self(read_secret_file(path)?);
         if K256Keypair::from_private_key(&key.0).is_err() {
             return Err(KeyFileError::InvalidKey {
                 path: path.to_owned(),
@@ -175,7 +140,54 @@ impl SigningKey {
     fn keypair(&self) -> K256Keypair {
         K256Keypair::from_private_key(&self.0).expect("checked at load")
     }
+}
 
+/// Read a 32-byte secret from a key file under the rules: mode exactly
+/// `0600`, owned by the effective UID, 64 hex characters with optional
+/// surrounding whitespace. Intermediate buffers are zeroed. (The label key
+/// and the UI's OAuth client key,, share these rules.)
+///
+/// # Errors
+///
+/// Any [`KeyFileError`] but `EnvironmentSet` and `InvalidKey`.
+pub fn read_secret_file(path: &Path) -> Result<[u8; 32], KeyFileError> {
+    use std::os::unix::fs::MetadataExt;
+    let io = |e: std::io::Error| KeyFileError::Io {
+        path: path.to_owned(),
+        kind: e.kind(),
+    };
+    let meta = std::fs::metadata(path).map_err(io)?;
+    check_mode_and_owner(path, meta.mode(), meta.uid(), euid())?;
+
+    let mut raw = std::fs::read(path).map_err(io)?;
+    let start = raw
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(raw.len());
+    let end = raw
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |i| i + 1);
+    let decoded = hex::decode(&raw[start..end.max(start)]);
+    raw.zeroize();
+    let mut decoded = decoded.map_err(|_| KeyFileError::NotHex {
+        path: path.to_owned(),
+    })?;
+    if decoded.len() != 32 {
+        let got = decoded.len();
+        decoded.zeroize();
+        return Err(KeyFileError::WrongLength {
+            path: path.to_owned(),
+            got,
+        });
+    }
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&decoded);
+    decoded.zeroize();
+    Ok(bytes)
+}
+
+impl SigningKey {
     /// Sign `msg`: SHA-256, RFC 6979, low-S, as the raw 64-byte `(r, s)`.
     pub fn sign(&self, msg: &[u8]) -> [u8; 64] {
         let sig = self.keypair().sign(msg).expect("k256 signing cannot fail");
