@@ -7,7 +7,7 @@ pub mod instance;
 pub mod locks;
 pub mod txn;
 
-pub use self::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError};
+pub use self::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError, TxKind};
 
 use std::time::Duration;
 
@@ -65,3 +65,6 @@ mod tests;
 
 #[cfg(test)]
 mod pipeline_tests;
+
+#[cfg(test)]
+mod report_lock_tests;

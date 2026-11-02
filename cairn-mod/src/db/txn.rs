@@ -17,38 +17,109 @@
 //! every writer names already writes them (note9, N837): use
 //! [`OrderedTx::after_chain_tip`] for them.
 //!
+//! An event transaction that carries a `reportAction`
+//! adds, between 5 and 6, **report rows in ascending id**
+//! ([`OrderedTx::lock_report_rows`]); its `moderator_assignment` reads take
+//! no lock.
+//!
+//! **Report-layer transactions** take no per-URI lock and
+//! no chain-tip lock. Their order is:
+//!
+//! 1. the router's `service_state` cursor row ([`OrderedTx::lock_router_cursor`]);
+//! 2. the DID's purge step, which
+//!    takes the `tracked_account` row when a purge is running;
+//! 3. the queue-config advisory lock ([`OrderedTx::lock_queue_config`]);
+//! 4. queue rows, ascending id ([`OrderedTx::lock_queue_rows`]);
+//! 5. report rows, ascending id ([`OrderedTx::lock_report_rows`]);
+//! 6. `moderator_assignment` rows, ascending id
+//!    ([`OrderedTx::lock_assignment_rows`]).
+//!
+//! Both kinds share one [`Step`] order and one checker. A transaction is of
+//! the kind of its first kind-specific step, and a step of the other kind is
+//! refused ([`LockOrderError::WrongKind`]); report rows are shared, and in an
+//! event transaction they need the chain-tip lock first.
+//!
 //! An out-of-order step is refused with [`LockOrderError`] and takes nothing.
 //!
 //! **One clock.** [`OrderedTx::db_now`] is one read of the database server's
 //! `clock_timestamp()`, taken once and reused for the rest of the
 //! transaction. It must come after the transaction's locks (for an event
 //! transaction, after the chain-tip lock), so once it is read no further lock
-//! step (1–5) is allowed. Postgres `now()` and the application clock are
-//! never used for a stored or compared time ( keeps
+//! step is allowed, with one exception: an event transaction may lock its
+//! report rows after the event's read. Postgres `now()` and the application
+//! clock are never used for a stored or compared time ( keeps
 //! `pushed_confirmed_at` and PDS read send times on the process clock).
+//!
+//! **The report clock**. [`OrderedTx::report_now`] is
+//! the time a transaction stamps on report rows and activities. In a
+//! report-layer transaction it is the transaction's one read
+//! ([`OrderedTx::db_now`]). In an event transaction it is a second read,
+//! taken after the event's own read and after the report rows are locked, so
+//! a report time is never earlier than the event's `created_at`, also when
+//! the transaction waited on a report row another session held. Once it is
+//! read, no lock step at all is allowed (report rows included).
 
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::locks;
 
-/// A lock step, in the required order.
+/// A lock step, in the required order. Event-transaction and report-layer
+/// steps share the order; a transaction takes steps of one kind only
+/// ([`LockOrderError::WrongKind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
     /// Nothing taken yet.
     Start,
-    /// 1: the per-URI lock.
+    /// Report layer: the router's `service_state` cursor row.
+    RouterCursor,
+    /// Event: the per-URI lock.
     UriLock,
-    /// 2: the DID's `tracked_account` row.
+    /// The DID's `tracked_account` row: an event transaction's row lock, or
+    /// a report-layer transaction's purge step.
     TrackedAccount,
-    /// 3: the DID's `relay_chain` rows.
+    /// Event: the DID's `relay_chain` rows.
     RelayChain,
-    /// 4: the DID's `relay_gap` row.
+    /// Event: the DID's `relay_gap` row.
     RelayGap,
-    /// 5: the chain-tip lock.
+    /// Report layer: the queue-config advisory lock.
+    QueueConfig,
+    /// Report layer: queue rows, ascending id.
+    QueueRows,
+    /// Event: the chain-tip lock.
     ChainTip,
-    /// 6: outbox rows (and the tables written with them).
+    /// Both: report rows, ascending id (after the chain-tip lock in an event
+    /// transaction).
+    ReportRows,
+    /// Report layer: `moderator_assignment` rows, ascending id.
+    AssignmentRows,
+    /// Event: outbox rows (and the tables written with them).
     Outbox,
+}
+
+/// The kind of a transaction, fixed by its first kind-specific step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxKind {
+    /// An event, snapshot or relay transaction.
+    Event,
+    /// A report-layer transaction: no per-URI or chain-tip
+    /// lock.
+    ReportLayer,
+}
+
+impl Step {
+    /// The kind this step belongs to, or `None` for a step both take.
+    fn kind(self) -> Option<TxKind> {
+        match self {
+            Self::Start | Self::TrackedAccount | Self::ReportRows => None,
+            Self::UriLock | Self::RelayChain | Self::RelayGap | Self::ChainTip | Self::Outbox => {
+                Some(TxKind::Event)
+            }
+            Self::RouterCursor | Self::QueueConfig | Self::QueueRows | Self::AssignmentRows => {
+                Some(TxKind::ReportLayer)
+            }
+        }
+    }
 }
 
 /// A refused lock step. Nothing was taken.
@@ -75,6 +146,19 @@ pub enum LockOrderError {
     /// A step that needs the chain-tip lock first.
     #[error("needs the chain-tip lock first")]
     NeedsChainTip,
+    /// A step of the other transaction kind (a queue lock in an event
+    /// transaction, a per-URI lock in a report-layer one).
+    #[error("lock order: {attempted:?} in a {kind:?} transaction")]
+    WrongKind {
+        /// The step asked for.
+        attempted: Step,
+        /// The transaction's kind.
+        kind: TxKind,
+    },
+    /// Rows of one table not in ascending id: a second call whose lowest id
+    /// is not above every id already locked.
+    #[error("lock order: {0:?} must be locked in ascending id")]
+    RowOrder(Step),
 }
 
 /// A row lock mode for the `tracked_account` step.
@@ -125,6 +209,30 @@ pub struct OrderedTx {
     tracked_did: Option<String>,
     last_blob: Option<(String, String, String)>,
     now: Option<DateTime<Utc>>,
+    kind: Option<TxKind>,
+    chain_tip: bool,
+    last_queue: Option<i32>,
+    last_report: Option<i64>,
+    last_assignment: Option<i64>,
+    report_now: Option<DateTime<Utc>>,
+}
+
+/// The ids of `ids`, sorted ascending without duplicates, and checked to lie
+/// above `last`.
+fn ascending<T: Ord + Copy>(
+    ids: &[T],
+    last: Option<T>,
+    step: Step,
+) -> Result<Vec<T>, LockOrderError> {
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if let (Some(first), Some(last)) = (sorted.first(), last)
+        && *first <= last
+    {
+        return Err(LockOrderError::RowOrder(step));
+    }
+    Ok(sorted)
 }
 
 impl OrderedTx {
@@ -141,7 +249,18 @@ impl OrderedTx {
             tracked_did: None,
             last_blob: None,
             now: None,
+            kind: None,
+            chain_tip: false,
+            last_queue: None,
+            last_report: None,
+            last_assignment: None,
+            report_now: None,
         })
+    }
+
+    /// The transaction's kind, once a kind-specific step fixed it.
+    pub fn kind(&self) -> Option<TxKind> {
+        self.kind
     }
 
     /// The DID whose `tracked_account` row this transaction locked (step 2),
@@ -160,18 +279,57 @@ impl OrderedTx {
         self.uri.as_deref()
     }
 
-    fn advance(&mut self, to: Step) -> Result<(), LockOrderError> {
-        if self.now.is_some() && to < Step::Outbox {
-            return Err(LockOrderError::AfterClock(to));
+    /// Check `to` against the order without taking it.
+    fn check(&self, to: Step, kind: Option<TxKind>) -> Result<(), LockOrderError> {
+        if let (Some(want), Some(have)) = (kind, self.kind)
+            && want != have
+        {
+            return Err(LockOrderError::WrongKind {
+                attempted: to,
+                kind: have,
+            });
         }
-        // Steps 3 (several relay rows) and 6 (several outbox rows) repeat;
-        // every other step is taken once.
-        let repeatable = matches!(to, Step::RelayChain | Step::Outbox);
+        if to < Step::Outbox {
+            // Once the report clock is read, nothing more is locked. After
+            // the event's own read, only an event transaction's report rows.
+            if self.report_now.is_some() {
+                return Err(LockOrderError::AfterClock(to));
+            }
+            if self.now.is_some() && !(to == Step::ReportRows && self.chain_tip) {
+                return Err(LockOrderError::AfterClock(to));
+            }
+        }
+        // An event transaction locks report rows only under the chain tip.
+        if to == Step::ReportRows && self.kind == Some(TxKind::Event) && !self.chain_tip {
+            return Err(LockOrderError::NeedsChainTip);
+        }
+        // Rows that come several per transaction repeat (each table checks
+        // its own ascending order); every other step is taken once.
+        let repeatable = matches!(
+            to,
+            Step::RelayChain
+                | Step::QueueRows
+                | Step::ReportRows
+                | Step::AssignmentRows
+                | Step::Outbox
+        );
         if to < self.step || (to == self.step && !repeatable) {
             return Err(LockOrderError::OutOfOrder {
                 attempted: to,
                 held: self.step,
             });
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, to: Step) -> Result<(), LockOrderError> {
+        self.advance_as(to, to.kind())
+    }
+
+    fn advance_as(&mut self, to: Step, kind: Option<TxKind>) -> Result<(), LockOrderError> {
+        self.check(to, kind)?;
+        if kind.is_some() {
+            self.kind = kind;
         }
         self.step = to;
         Ok(())
@@ -208,7 +366,7 @@ impl OrderedTx {
         mode: RowLock,
         create: bool,
     ) -> Result<bool, TxError> {
-        self.advance(Step::TrackedAccount)?;
+        self.advance_as(Step::TrackedAccount, Some(TxKind::Event))?;
         if create {
             sqlx::query(
                 "INSERT INTO tracked_account (did) VALUES ($1) ON CONFLICT (did) DO NOTHING",
@@ -274,12 +432,142 @@ impl OrderedTx {
             .bind(locks::CHAIN_TIP_KEY)
             .execute(&mut *self.tx)
             .await?;
+        self.chain_tip = true;
         Ok(())
     }
 
     /// Whether the chain-tip lock is held.
     pub fn holds_chain_tip(&self) -> bool {
-        self.step >= Step::ChainTip
+        self.chain_tip
+    }
+
+    /// Report layer, step 1: lock the router's cursor row
+    /// and return
+    /// the last materialized event id (`{"event_id": <id>}`).
+    ///
+    /// # Errors
+    ///
+    /// Out of order, the row is missing or malformed, or a database error.
+    pub async fn lock_router_cursor(&mut self) -> Result<i64, TxError> {
+        self.advance(Step::RouterCursor)?;
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT (value->>'event_id')::bigint FROM service_state
+             WHERE key = 'report_router_cursor' FOR UPDATE",
+        )
+        .fetch_one(&mut *self.tx)
+        .await?;
+        id.ok_or_else(|| sqlx::Error::Decode("report_router_cursor has no event_id".into()).into())
+    }
+
+    /// Report layer, step 2: the DID's purge step.
+    /// Clears a running purge's `purging_at` on the DID's `tracked_account`
+    /// row, so every purge transaction that has not yet committed stops.
+    /// Never touches `purged_at`, never creates the row, and takes no row
+    /// lock when no purge is running. Returns whether a purge was stopped.
+    ///
+    /// # Errors
+    ///
+    /// Out of order (it comes before every queue and report row lock), or a
+    /// database error.
+    pub async fn clear_purging(&mut self, did: &str) -> Result<bool, TxError> {
+        self.advance_as(Step::TrackedAccount, Some(TxKind::ReportLayer))?;
+        let done = sqlx::query(
+            "UPDATE tracked_account SET purging_at = NULL
+             WHERE did = $1 AND purging_at IS NOT NULL",
+        )
+        .bind(did)
+        .execute(&mut *self.tx)
+        .await?;
+        self.tracked_did = Some(did.to_owned());
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Report layer, step 3: the queue-config advisory lock
+    ///.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error.
+    pub async fn lock_queue_config(&mut self) -> Result<(), TxError> {
+        self.advance(Step::QueueConfig)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(locks::QUEUE_CONFIG_CLASS)
+            .bind(locks::QUEUE_CONFIG_KEY)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Report layer, step 4: lock `report_queue` rows in ascending id.
+    /// Returns the ids found. A later call must start above every id already
+    /// locked.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, not ascending, or a database error.
+    pub async fn lock_queue_rows(&mut self, ids: &[i32]) -> Result<Vec<i32>, TxError> {
+        let sorted = ascending(ids, self.last_queue, Step::QueueRows)?;
+        if sorted.is_empty() {
+            self.check(Step::QueueRows, Step::QueueRows.kind())?;
+            return Ok(Vec::new());
+        }
+        self.advance(Step::QueueRows)?;
+        self.last_queue = sorted.last().copied();
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM report_queue WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind(&sorted)
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
+    /// Report rows, ascending id: `SELECT … ORDER BY id FOR
+    /// UPDATE`. In an event transaction it needs the chain-tip lock and may
+    /// follow the event's [`db_now`](Self::db_now) read; it is refused once
+    /// [`report_now`](Self::report_now) was read. Returns the ids found. A
+    /// later call must start above every id already locked.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, not ascending, or a database error.
+    pub async fn lock_report_rows(&mut self, ids: &[i64]) -> Result<Vec<i64>, TxError> {
+        let sorted = ascending(ids, self.last_report, Step::ReportRows)?;
+        let kind = Some(self.kind.unwrap_or(TxKind::ReportLayer));
+        if sorted.is_empty() {
+            self.check(Step::ReportRows, kind)?;
+            return Ok(Vec::new());
+        }
+        self.advance_as(Step::ReportRows, kind)?;
+        self.last_report = sorted.last().copied();
+        Ok(
+            sqlx::query_scalar("SELECT id FROM report WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+                .bind(&sorted)
+                .fetch_all(&mut *self.tx)
+                .await?,
+        )
+    }
+
+    /// Report layer, step 6: lock `moderator_assignment` rows in ascending
+    /// id. Returns the ids found. A later call must start above every id
+    /// already locked. (An event transaction reads these rows unlocked.)
+    ///
+    /// # Errors
+    ///
+    /// Out of order, not ascending, or a database error.
+    pub async fn lock_assignment_rows(&mut self, ids: &[i64]) -> Result<Vec<i64>, TxError> {
+        let sorted = ascending(ids, self.last_assignment, Step::AssignmentRows)?;
+        if sorted.is_empty() {
+            self.check(Step::AssignmentRows, Step::AssignmentRows.kind())?;
+            return Ok(Vec::new());
+        }
+        self.advance(Step::AssignmentRows)?;
+        self.last_assignment = sorted.last().copied();
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM moderator_assignment WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind(&sorted)
+        .fetch_all(&mut *self.tx)
+        .await?)
     }
 
     /// Step 6: permission to write the outbox row `key`, checked against the
@@ -308,7 +596,9 @@ impl OrderedTx {
                 if self.last_blob.as_ref().is_some_and(|last| *last >= this) {
                     return Err(LockOrderError::OutboxOrder);
                 }
+                self.advance(Step::Outbox)?;
                 self.last_blob = Some(this);
+                return Ok(&mut self.tx);
             }
         }
         self.advance(Step::Outbox)?;
@@ -351,6 +641,36 @@ impl OrderedTx {
             .fetch_one(&mut *self.tx)
             .await?;
         self.now = Some(now);
+        Ok(now)
+    }
+
+    /// The report clock: the time this transaction
+    /// stamps on report rows (`updated_at`, `closed_at`, `queued_at`) and
+    /// activities, read once and reused.
+    ///
+    /// In a report-layer transaction it is the transaction's one read,
+    /// [`db_now`](Self::db_now). In an event transaction (one holding the
+    /// chain-tip lock) it is a second `clock_timestamp()` read, taken after
+    /// the event's own read (made here first if it was not yet), so it is
+    /// never earlier than the event's `created_at`. Call it after the report
+    /// rows are locked; no lock step is allowed afterwards.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn report_now(&mut self) -> Result<DateTime<Utc>, sqlx::Error> {
+        if let Some(now) = self.report_now {
+            return Ok(now);
+        }
+        let event_now = self.db_now().await?;
+        let now = if self.chain_tip {
+            sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(&mut *self.tx)
+                .await?
+        } else {
+            event_now
+        };
+        self.report_now = Some(now);
         Ok(now)
     }
 

@@ -8,7 +8,9 @@
 //!   life (one instance, L42);
 //! - [`URI_CLASS`]: the transaction-scoped per-URI snapshot lock;
 //! - [`CHAIN_TIP_CLASS`]: the transaction-scoped chain-tip lock of the audit
-//!   chain.
+//!   chain;
+//! - [`QUEUE_CONFIG_CLASS`]: the transaction-scoped queue-config lock that
+//!   `createQueue` and `updateQueue` take.
 
 /// The instance lock's class.
 pub const INSTANCE_CLASS: i32 = 0x6361_0001;
@@ -16,11 +18,15 @@ pub const INSTANCE_CLASS: i32 = 0x6361_0001;
 pub const URI_CLASS: i32 = 0x6361_0002;
 /// The chain-tip lock's class.
 pub const CHAIN_TIP_CLASS: i32 = 0x6361_0003;
+/// The queue-config lock's class.
+pub const QUEUE_CONFIG_CLASS: i32 = 0x6361_0004;
 
 /// The instance lock's key within its class.
 pub const INSTANCE_KEY: i32 = 0;
 /// The chain-tip lock's key within its class.
 pub const CHAIN_TIP_KEY: i32 = 0;
+/// The queue-config lock's key within its class (one lock for every queue).
+pub const QUEUE_CONFIG_KEY: i32 = 0;
 
 /// The per-URI lock key for `uri`: the first four bytes of its SHA-256. Two
 /// URIs that share a key only serialize each other; a transaction never
@@ -36,9 +42,17 @@ mod tests {
 
     #[test]
     fn classes_are_distinct() {
-        assert_ne!(INSTANCE_CLASS, URI_CLASS);
-        assert_ne!(URI_CLASS, CHAIN_TIP_CLASS);
-        assert_ne!(INSTANCE_CLASS, CHAIN_TIP_CLASS);
+        let classes = [
+            INSTANCE_CLASS,
+            URI_CLASS,
+            CHAIN_TIP_CLASS,
+            QUEUE_CONFIG_CLASS,
+        ];
+        for (i, a) in classes.iter().enumerate() {
+            for b in &classes[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 
     #[test]
