@@ -314,6 +314,215 @@ async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     assert!(find_block(&first.blocks, c).is_some());
 }
 
+const PUB_DID: &str = "did:web:mod.example";
+const PRIV_DID: &str = "did:web:labels-private.mod.example";
+
+/// E2's source binding, as the stub applies it.
+#[test]
+fn the_source_binding_drops_misrouted_labels() {
+    let post = "at://did:plc:a/app.bsky.feed.post/1";
+    let private = "at://did:plc:a/tools.kryphocron.feed.postPrivate/1";
+    let cases = [
+        (PUB_DID, post, false),
+        (PUB_DID, "did:plc:a", false),
+        (PUB_DID, private, true),
+        (PRIV_DID, private, false),
+        (PRIV_DID, post, true),
+        (PRIV_DID, "did:plc:a", true),
+        ("did:web:else.example", private, false),
+        ("", private, false),
+    ];
+    for (src, uri, want) in cases {
+        assert_eq!(
+            labels::misrouted(src, uri, PUB_DID, PRIV_DID),
+            want,
+            "{src} {uri}"
+        );
+    }
+    let c = Ctl::new(labels::initial());
+    c.update(|s| {
+        s["publicDid"] = json!(PUB_DID);
+        s["privateDid"] = json!(PRIV_DID);
+    });
+    let frame = encode_frame(
+        "#labels",
+        &LexValue::Map(BTreeMap::from([
+            ("seq".to_owned(), LexValue::Integer(1)),
+            (
+                "labels".to_owned(),
+                LexValue::Array(vec![LexValue::Map(BTreeMap::from([
+                    ("src".to_owned(), LexValue::String(PUB_DID.into())),
+                    ("uri".to_owned(), LexValue::String(private.into())),
+                    ("val".to_owned(), LexValue::String("!takedown".into())),
+                ]))]),
+            ),
+        ])),
+    );
+    labels::take_frame(&c, &frame);
+    let st = c.state();
+    assert_eq!(
+        (st["received"].clone(), st["dropped"].clone()),
+        (json!(1), json!(1))
+    );
+    assert!(st["subjects"].get(private).is_none(), "not applied");
+}
+
+/// The private subscribe token is shaped as prism sends it, and cairn's
+/// private verifier accepts it.
+#[tokio::test]
+async fn the_stubs_private_token_passes_cairns_private_verifier() {
+    let c = Ctl::new(labels::initial());
+    c.update(|s| s["privateDid"] = json!(PRIV_DID));
+    let token = labels::prism_token(&c.state()).unwrap();
+    let parsed = crate::auth::jwt::parse(&token).unwrap();
+    assert_eq!(parsed.header.alg, "ES256K");
+    assert_eq!(parsed.claims.iss, "did:plc:prismstub");
+    assert_eq!(parsed.claims.aud, PRIV_DID);
+    assert_eq!(parsed.claims.lxm, "com.atproto.label.subscribeLabels");
+    assert_eq!(parsed.claims.exp - parsed.claims.iat, 60);
+    assert!(!parsed.claims.jti.is_empty());
+    let again = labels::prism_token(&c.state()).unwrap();
+    assert_ne!(
+        crate::auth::jwt::parse(&again).unwrap().claims.jti,
+        parsed.claims.jti,
+        "a fresh jti per token"
+    );
+    // No private DID yet: no token, so no connect.
+    assert!(labels::prism_token(&labels::initial()).is_none());
+}
+
+/// Against cairn's two label endpoints (the private one behind prism's
+/// service auth), the stub receives each labeler's labels on its own
+/// stream; a refused token is counted and retried with a fresh one.
+#[sqlx::test]
+async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
+    use std::sync::Arc;
+
+    use crate::auth::service::ServiceAuth;
+    use crate::clients::did::DidResolver;
+    use crate::clients::http::{FetchPolicy, HttpClient};
+    use crate::model::labels::sequencer::Sequencer;
+    use crate::model::labels::{LabelerKind, Labelers, emit_for_event};
+    use crate::xrpc::label::{LabelQuery, LabelStream, routes};
+
+    let c = Ctl::new(labels::initial());
+    let st = c.state();
+    // prism's DID document at a PLC stub: first a wrong key, then the
+    // stub's own.
+    let plc = crate::testing::StubServer::start().await;
+    let other = crate::auth::key::SigningKey::from_bytes([5; 32]).public_multibase();
+    let doc = |mb: &str| {
+        json!({"id": "did:plc:prismstub", "verificationMethod": [{
+            "id": "did:plc:prismstub#atproto", "type": "Multikey",
+            "controller": "did:plc:prismstub", "publicKeyMultibase": mb}]})
+    };
+    plc.script(
+        "GET",
+        "/did:plc:prismstub",
+        [
+            crate::testing::Reply::json(200, &doc(&other)),
+            crate::testing::Reply::json(200, &doc(&other)),
+            crate::testing::Reply::json(200, &doc(st["prismKey"].as_str().unwrap())),
+        ],
+    );
+    let resolver = DidResolver::with(
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }),
+        url::Url::parse(&plc.url()).unwrap(),
+        Arc::new(crate::clock::SystemClock),
+    );
+    let auth = Arc::new(ServiceAuth::private_labels(
+        PRIV_DID,
+        "did:plc:prismstub",
+        resolver,
+        Arc::new(crate::clock::SystemClock),
+    ));
+    let seq = Sequencer::start(pool.clone(), &[PUB_DID, PRIV_DID])
+        .await
+        .unwrap();
+    let serve = |src: &str, kind, auth: Option<Arc<ServiceAuth>>| {
+        let app = routes(
+            LabelStream {
+                pool: pool.clone(),
+                sequencer: seq.clone(),
+                src: src.into(),
+                kind,
+                auth: auth.clone(),
+            },
+            LabelQuery {
+                pool: pool.clone(),
+                src: src.into(),
+                auth,
+            },
+        );
+        async move {
+            let (addr, _t) = spawn(app, "127.0.0.1:0".parse().unwrap()).await;
+            format!("ws://{addr}/xrpc/com.atproto.label.subscribeLabels")
+        }
+    };
+    let public_url = serve(PUB_DID, LabelerKind::Public, None).await;
+    let private_url = serve(PRIV_DID, LabelerKind::Private, Some(auth)).await;
+
+    // One label on each labeler.
+    let labelers = Labelers::new(
+        PUB_DID,
+        Arc::new(crate::auth::key::SigningKey::from_bytes([7; 32])),
+        PRIV_DID,
+        Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
+    );
+    let private_post = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k";
+    for subject in [
+        crate::model::subject::Subject::account("did:plc:a").unwrap(),
+        crate::model::subject::Subject::record(private_post).unwrap(),
+    ] {
+        let mut ev = crate::model::events::Event::new(
+            crate::model::events::EventType::Takedown,
+            subject,
+            "did:plc:mod",
+        );
+        let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
+        if let Some(uri) = ev.subject.uri() {
+            ev.subject_cid = Some("bafyv1".into());
+            tx.lock_uri(&uri).await.unwrap();
+        }
+        let w = crate::model::events::write_event(&mut tx, &ev)
+            .await
+            .unwrap();
+        emit_for_event(&mut tx, &labelers, &ev, &w).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    c.update(|s| {
+        s["cairn"] = json!(public_url);
+        s["cairnPrivate"] = json!(private_url);
+        s["publicDid"] = json!(PUB_DID);
+        s["privateDid"] = json!(PRIV_DID);
+    });
+    let task = tokio::spawn(labels::run(c.clone()));
+    let mut done = false;
+    for _ in 0..100 {
+        let st = c.state();
+        if st["subjects"].get(private_post).is_some() && st["subjects"].get("did:plc:a").is_some() {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    task.abort();
+    let st = c.state();
+    assert!(done, "both labels arrived: {st}");
+    assert_eq!(st["subjects"][private_post]["hidden"], true);
+    assert_eq!(st["subjects"]["did:plc:a"]["hidden"], true);
+    assert_eq!(st["received"], 2);
+    assert_eq!(st["dropped"], 0);
+    assert!(
+        st["authRefused"].as_u64().unwrap() >= 1,
+        "the first token was refused (wrong key at the PLC): {st}"
+    );
+}
+
 fn labels_frame(labels: &[(&str, &str, bool)]) -> Vec<u8> {
     let items = labels
         .iter()
@@ -358,7 +567,7 @@ async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
         ("did:plc:held", "!takedown", false),
         ("did:plc:s", "!suspend", false),
     ]);
-    for (uri, val, neg) in labels::labels_of(&frame) {
+    for (_src, uri, val, neg) in labels::labels_of(&frame) {
         labels::apply(&c, &uri, &val, neg);
     }
     let st = c.state();

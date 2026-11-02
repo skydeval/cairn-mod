@@ -18,6 +18,25 @@
 //! State: `{"cairn": "ws://…", "pds": "http://…", "removeOnTakedown":
 //! false, "restoreRetryMs": 1000, "restoreWaitMs": 86400000,
 //! "notFoundWaitMs": 3600000, "subjects": {}, "received": 0}`.
+//!
+//! **Two labelers.** It subscribes to both, as prism
+//! does, one cursor per labeler:
+//!
+//! - `cairn`: the public labeler's stream, no auth;
+//! - `cairnPrivate` (with `privateHost`, the `Host` to send, since the stub
+//!   reaches cairn's loopback address): the private labeler's stream, with
+//!   `Authorization: Bearer <token>` shaped as prism sends it: `iss` =
+//!   `prismDid` (bare), ES256K low-S with the stub's own `#atproto` key
+//!   (`prismKey`, the multikey to publish in prism's DID document at the
+//!   PLC stub), `aud` = `privateDid` (bare), `lxm` =
+//!   `com.atproto.label.subscribeLabels`, `exp = iat + 60 s`, a random
+//!   `jti`, fresh for every connect; never in the query string. A refused
+//!   connect (`401`) counts in `authRefused` and is retried after 1 s with
+//!   a new token.
+//! - **Source binding**, with `publicDid` and `privateDid`: a public-DID
+//!   label on a `tools.kryphocron.*` URI, a private-DID label on any other
+//!   URI and any private-DID account label are dropped and counted in
+//!   `dropped`.
 
 use std::time::Duration;
 
@@ -30,13 +49,62 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Ctl, control};
+use crate::auth::jwt::{Claims, Header, assemble};
+use crate::auth::key::SigningKey;
+use crate::model::labels::LabelerKind;
+use crate::model::labels::identity::kind_for_uri;
 use crate::relay::frame::decode_parts;
+use crate::xrpc::label::SUBSCRIBE_LABELS;
 
-/// A starting state.
+/// A starting state, with a fresh prism-stub key.
 pub fn initial() -> Value {
+    let key_hex = hex::encode(proto_blue::crypto::random_bytes(32));
+    let multikey = prism_key(&key_hex).map(|k| k.public_multibase());
     json!({"cairn": null, "pds": null, "removeOnTakedown": false, "restoreRetryMs": 1000,
            "restoreWaitMs": 86_400_000u64, "notFoundWaitMs": 3_600_000u64,
-           "subjects": {}, "received": 0})
+           "subjects": {}, "received": 0,
+           "cairnPrivate": null, "privateHost": null,
+           "publicDid": null, "privateDid": null,
+           "prismDid": "did:plc:prismstub", "prismKeyHex": key_hex, "prismKey": multikey,
+           "dropped": 0, "authRefused": 0})
+}
+
+/// The prism stub's signing key from its hex (`None` if unusable).
+fn prism_key(hex_key: &str) -> Option<SigningKey> {
+    let bytes: [u8; 32] = hex::decode(hex_key).ok()?.try_into().ok()?;
+    proto_blue::crypto::K256Keypair::from_private_key(&bytes).ok()?;
+    Some(SigningKey::from_bytes(bytes))
+}
+
+/// The private stream's subscribe token, shaped as prism sends it:
+/// `None` while `prismDid`, `privateDid` or the key is missing.
+pub fn prism_token(state: &Value) -> Option<String> {
+    let key = prism_key(state["prismKeyHex"].as_str()?)?;
+    let now = chrono::Utc::now().timestamp();
+    let claims = Claims {
+        iss: state["prismDid"].as_str()?.to_owned(),
+        aud: state["privateDid"].as_str()?.to_owned(),
+        exp: now + 60,
+        iat: now,
+        jti: hex::encode(proto_blue::crypto::random_bytes(16)),
+        lxm: SUBSCRIBE_LABELS.to_owned(),
+    };
+    let header = Header {
+        alg: "ES256K".into(),
+        typ: Some("JWT".into()),
+    };
+    Some(assemble(&header, &claims, |input| key.sign(input).to_vec()))
+}
+
+/// Whether a label breaks prism's source binding: a public-DID
+/// label on a `tools.kryphocron.*` URI, or a private-DID label on anything
+/// else (an account included). A label from neither DID is not judged.
+pub fn misrouted(src: &str, uri: &str, public_did: &str, private_did: &str) -> bool {
+    if src.is_empty() {
+        return false;
+    }
+    let private_uri = kind_for_uri(uri) == LabelerKind::Private;
+    (src == public_did && private_uri) || (src == private_did && !private_uri)
 }
 
 /// The stub's control routes (the consumer itself is [`run`]).
@@ -154,8 +222,9 @@ async fn restore(c: Ctl, uri: String) {
     }
 }
 
-/// The `(uri, val, neg)` of each label in a `#labels` frame.
-pub fn labels_of(bytes: &[u8]) -> Vec<(String, String, bool)> {
+/// The `(src, uri, val, neg)` of each label in a `#labels` frame (`src`
+/// empty when absent).
+pub fn labels_of(bytes: &[u8]) -> Vec<(String, String, String, bool)> {
     let Some((header, body)) = decode_parts(bytes) else {
         return Vec::new();
     };
@@ -174,6 +243,10 @@ pub fn labels_of(bytes: &[u8]) -> Vec<(String, String, bool)> {
         .filter_map(|l| {
             let m = l.as_map()?;
             Some((
+                m.get("src")
+                    .and_then(LexValue::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 m.get("uri")?.as_str()?.to_owned(),
                 m.get("val")?.as_str()?.to_owned(),
                 m.get("neg").and_then(LexValue::as_bool).unwrap_or(false),
@@ -182,36 +255,90 @@ pub fn labels_of(bytes: &[u8]) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// Consume cairn's labels for the life of the task: reconnects every
-/// second, resuming after the last `seq` received.
-pub async fn run(c: Ctl) {
+fn bump(c: &Ctl, key: &str) {
+    c.update(|s| s[key] = json!(s[key].as_u64().unwrap_or(0) + 1));
+}
+
+/// One `#labels` frame from either stream: binding check, then apply.
+pub fn take_frame(c: &Ctl, b: &[u8]) {
+    let st = c.state();
+    let public = st["publicDid"].as_str().unwrap_or_default().to_owned();
+    let private = st["privateDid"].as_str().unwrap_or_default().to_owned();
+    for (src, uri, val, neg) in labels_of(b) {
+        bump(c, "received");
+        if misrouted(&src, &uri, &public, &private) {
+            bump(c, "dropped");
+            continue;
+        }
+        apply(c, &uri, &val, neg);
+    }
+}
+
+/// The connect request of one stream: the public one as is; the private one
+/// with prism's Bearer token and, when set, `privateHost` as `Host`.
+fn request(
+    st: &Value,
+    private: bool,
+    cursor: i64,
+) -> Option<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let base = st[if private { "cairnPrivate" } else { "cairn" }].as_str()?;
+    let mut req = format!("{base}?cursor={cursor}")
+        .into_client_request()
+        .ok()?;
+    if private {
+        let token = prism_token(st)?;
+        let h = req.headers_mut();
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().ok()?,
+        );
+        if let Some(host) = st["privateHost"].as_str() {
+            h.insert(axum::http::header::HOST, host.parse().ok()?);
+        }
+    }
+    Some(req)
+}
+
+/// Consume one labeler's stream for the life of the task: reconnects every
+/// second (a fresh token each time on the private one), resuming after the
+/// last `seq` that labeler sent.
+async fn consume(c: Ctl, private: bool) {
     let mut cursor = 0i64;
     loop {
-        let Some(base) = c.state()["cairn"].as_str().map(str::to_owned) else {
+        let Some(req) = request(&c.state(), private, cursor) else {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
-        if let Ok((mut ws, _)) =
-            tokio_tungstenite::connect_async(format!("{base}?cursor={cursor}")).await
-        {
-            while let Some(Ok(msg)) = ws.next().await {
-                let Message::Binary(b) = msg else {
-                    continue;
-                };
-                if let Some((_, body)) = decode_parts(&b)
-                    && let Some(seq) = body
-                        .as_map()
-                        .and_then(|m| m.get("seq"))
-                        .and_then(LexValue::as_integer)
-                {
-                    cursor = cursor.max(seq);
-                }
-                for (uri, val, neg) in labels_of(&b) {
-                    c.update(|s| s["received"] = json!(s["received"].as_u64().unwrap_or(0) + 1));
-                    apply(&c, &uri, &val, neg);
+        match tokio_tungstenite::connect_async(req).await {
+            Ok((mut ws, _)) => {
+                while let Some(Ok(msg)) = ws.next().await {
+                    let Message::Binary(b) = msg else {
+                        continue;
+                    };
+                    if let Some((_, body)) = decode_parts(&b)
+                        && let Some(seq) = body
+                            .as_map()
+                            .and_then(|m| m.get("seq"))
+                            .and_then(LexValue::as_integer)
+                    {
+                        cursor = cursor.max(seq);
+                    }
+                    take_frame(&c, &b);
                 }
             }
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp))
+                if resp.status().as_u16() == 401 =>
+            {
+                bump(&c, "authRefused");
+            }
+            Err(_) => {}
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// Consume both labelers' labels for the life of the task.
+pub async fn run(c: Ctl) {
+    tokio::join!(consume(c.clone(), false), consume(c, true));
 }
