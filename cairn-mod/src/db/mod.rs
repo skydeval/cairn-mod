@@ -2,6 +2,12 @@
 //! transaction pipeline that enforces the lock order (,,,
 //!).
 
+pub mod audit;
+pub mod locks;
+pub mod txn;
+
+pub use self::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError};
+
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -55,3 +61,6 @@ pub fn describe_connect_error(e: &sqlx::Error) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pipeline_tests;
