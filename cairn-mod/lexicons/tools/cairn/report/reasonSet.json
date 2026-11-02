@@ -1,0 +1,45 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.report.reasonSet",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The report reasons a moderation service accepts, with their names and grouping, so a client can show them without a rebuild. Published in the service account's repo with rkey 'self', beside app.bsky.labeler.service, whose reasonTypes lists the same tokens.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["groups", "createdAt"],
+        "properties": {
+          "groups": { "type": "array", "items": { "type": "ref", "ref": "#group" } },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "locales", "reasons"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "A stable identifier for the group within this record." },
+        "locales": { "type": "array", "items": { "type": "ref", "ref": "#locale" } },
+        "reasons": { "type": "array", "items": { "type": "ref", "ref": "#reason" } }
+      }
+    },
+    "reason": {
+      "type": "object",
+      "required": ["token", "locales"],
+      "properties": {
+        "token": { "type": "string", "maxLength": 512, "description": "The reason token, as sent in createReport reasonType (an NSID followed by '#' and a def name)." },
+        "locales": { "type": "array", "items": { "type": "ref", "ref": "#locale" } }
+      }
+    },
+    "locale": {
+      "type": "object",
+      "required": ["lang", "name"],
+      "properties": {
+        "lang": { "type": "string", "format": "language" },
+        "name": { "type": "string", "maxLength": 640, "maxGraphemes": 64 },
+        "description": { "type": "string", "maxLength": 10000, "maxGraphemes": 1000 }
+      }
+    }
+  }
+}

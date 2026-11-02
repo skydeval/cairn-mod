@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.moderation.defs",
+  "defs": {
+    "redacted": {
+      "type": "object",
+      "description": "Stands in a compat API answer where a private-tier record's gated fields (text, facets, embed, encodedContent) were removed. The content is reachable only through the moderation service's own audited reveal.",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 64 },
+          "description": "The names of the gated fields the record carried and that were removed."
+        }
+      }
+    }
+  }
+}
