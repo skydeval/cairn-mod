@@ -55,6 +55,7 @@ use crate::ui::UiState;
 use crate::ui::oauth::{Client, EcKey, Flows};
 use crate::ui::status::StatusSources;
 use crate::xrpc::AppState;
+use crate::xrpc::discovery::{self, DocCheck};
 use crate::{db, process, relay, ui, xrpc};
 
 /// The upstreams `cairn serve` starts its background readers with.
@@ -404,16 +405,25 @@ where
             return ExitCode::from(exit::DATABASE);
         }
     };
+    let doc_check = Arc::new(DocCheck::default());
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(loaded.config.clone()),
-        key: key.clone(),
+        labelers: labelers.clone(),
         auth: Arc::new(ServiceAuth::new(
             loaded.config.service.did.as_str(),
             upstream_resolver(loaded, upstream_http(loaded)),
             Arc::new(SystemClock),
         )),
+        // The private label endpoints answer prism alone.
+        private_auth: Arc::new(ServiceAuth::private_labels(
+            loaded.config.private_labeler.did.as_str(),
+            loaded.config.prism.did.as_str(),
+            upstream_resolver(loaded, upstream_http(loaded)),
+            Arc::new(SystemClock),
+        )),
         sequencer,
+        doc_check: doc_check.clone(),
     };
 
     let listener = match tokio::net::TcpListener::bind(listen).await {
@@ -456,10 +466,29 @@ where
         ),
         service_did: loaded.config.service.did.as_str().to_owned(),
     };
-    let app = metrics
+    // Two origins, told apart by `Host`: the private one serves its
+    // DID document and two label routes only; every other host is public.
+    let public = metrics
         .router()
-        .merge(xrpc::router(state))
+        .merge(xrpc::router(state.clone()))
         .merge(ui::router(ui_state));
+    let app = discovery::by_host(
+        loaded.config.private_labeler.public_url.clone(),
+        public,
+        xrpc::private_router(state),
+    );
+    // The labeler DID-document check, once the listener is bound.
+    let doc_task = tokio::spawn(discovery::run_document_check(
+        upstream_resolver(loaded, upstream_http(loaded)),
+        discovery::expected(
+            &labelers,
+            &loaded.config.service.public_url,
+            &loaded.config.private_labeler.public_url,
+        ),
+        doc_check,
+        discovery::FIRST_CHECK,
+        discovery::CHECK_EVERY,
+    ));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .into_future();
@@ -469,6 +498,7 @@ where
         lost = lock.watch(instance::CHECK_INTERVAL, instance::CHECK_TIMEOUT) => Err(lost),
     };
     stop_background();
+    doc_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

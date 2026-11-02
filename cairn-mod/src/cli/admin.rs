@@ -88,6 +88,10 @@ async fn member_add(loaded: &crate::config::Loaded, did: &str, role: &str) -> Ex
         eprintln!("cairn admin member add: role must be admin, moderator or triage");
         return ExitCode::from(BAD_ARGUMENT);
     };
+    if did == loaded.config.private_labeler.did.as_str() {
+        eprintln!("cairn admin member add: the private labeler's DID cannot be a member");
+        return ExitCode::from(BAD_ARGUMENT);
+    }
     let pool = match super::connect(loaded).await {
         Ok(p) => p,
         Err(code) => return code,

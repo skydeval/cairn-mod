@@ -2,10 +2,15 @@
 //! `com.atproto.label`, the Ozone-compatible `tools.ozone.*` calls, and
 //! `tools.cairn.*`.
 //!
+//! **Two origins.** [`router`] is the public labeler's origin
+//! (cairn's service identity) and [`private_router`] the private labeler's;
+//! [`discovery::by_host`] picks one per request by `Host`.
+//!
 //! [`router`] serves:
 //!
-//! - `GET /.well-known/did.json` when the service DID is a `did:web`: the
-//!   `#atproto_label` key and the `#atproto_labeler` endpoint;
+//! - `GET /.well-known/did.json` when the service DID is
+//!   `did:web:<public_url host>`: the `#atproto_label` key and the
+//!   `#atproto_labeler` endpoint;
 //! - `GET /.well-known/ozone-metadata.json`: `{did, url, publicKey}`, the
 //!   label key as a `did:key`, for the stock Ozone UI's bootstrap;
 //! - `com.atproto.label.queryLabels` and `subscribeLabels` (public);
@@ -23,6 +28,7 @@
 //! writes nothing.
 
 pub mod compat;
+pub mod discovery;
 pub mod inbox;
 pub mod label;
 pub mod moderation;
@@ -45,6 +51,7 @@ use crate::auth::service::ServiceAuth;
 use crate::config::Config;
 use crate::error::XrpcError;
 use crate::model::labels::sequencer::Sequencer;
+use crate::model::labels::{LabelerKind, Labelers};
 
 /// What the handlers share.
 #[derive(Debug, Clone)]
@@ -53,12 +60,18 @@ pub struct AppState {
     pub pool: PgPool,
     /// The configuration.
     pub config: Arc<Config>,
-    /// The label signing key (its public half is published).
-    pub key: Arc<SigningKey>,
-    /// The inbound service-JWT verifier.
+    /// Both labelers: their DIDs and label keys (each public half is
+    /// published in its own DID document).
+    pub labelers: Labelers,
+    /// The inbound service-JWT verifier (the service identity, the public
+    /// labeler).
     pub auth: Arc<ServiceAuth>,
+    /// The private labeler's label endpoints' verifier (prism only).
+    pub private_auth: Arc<ServiceAuth>,
     /// The label fan-out.
     pub sequencer: Sequencer,
+    /// The labeler DID-document check's last verdicts.
+    pub doc_check: Arc<discovery::DocCheck>,
 }
 
 /// A verified caller of one method.
@@ -97,79 +110,97 @@ pub async fn caller(
     })
 }
 
-/// The service's DID document (`did:web` only).
-///
-/// It always carries `#atproto_label` and `#atproto_labeler`. A
-/// `did:web` service account whose repo lives on a PDS also needs that
-/// repo's entries, so clients and relays can find and verify its records
-/// (the service record above all): `#atproto_pds` from `[service]
-/// pds_url` and `#atproto` from `[service] repo_key`, each when set.
+/// The public labeler's (the service's) DID document, with `key` as its
+/// label key: `#atproto_label` and `#atproto_labeler`, and, for a
+/// `did:web` service account whose repo lives on a PDS, `#atproto_pds` from
+/// `[service] pds_url` and `#atproto` from `[service] repo_key`, each when
+/// set.
 pub fn did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
-    let did = config.service.did.as_str();
-    let mut doc = did_document_base(config, key);
-    if let Some(repo_key) = &config.service.repo_key {
-        doc["verificationMethod"]
-            .as_array_mut()
-            .expect("an array")
-            .insert(
-                0,
-                json!({
-                    "id": format!("{did}#atproto"),
-                    "type": "Multikey",
-                    "controller": did,
-                    "publicKeyMultibase": repo_key
-                }),
-            );
-    }
-    if let Some(pds) = &config.service.pds_url {
-        doc["service"].as_array_mut().expect("an array").insert(
-            0,
-            json!({
-                "id": "#atproto_pds",
-                "type": "AtprotoPersonalDataServer",
-                "serviceEndpoint": pds.as_str()
-            }),
-        );
-    }
-    doc
+    discovery::did_document(public_published(config, key))
 }
 
-fn did_document_base(config: &Config, key: &SigningKey) -> serde_json::Value {
-    let did = config.service.did.as_str();
-    json!({
-        "@context": [
-            "https://www.w3.org/ns/did/v1",
-            "https://w3id.org/security/multikey/v1"
-        ],
-        "id": did,
-        "verificationMethod": [{
-            "id": format!("{did}#atproto_label"),
-            "type": "Multikey",
-            "controller": did,
-            "publicKeyMultibase": key.public_multibase()
-        }],
-        "service": [{
-            "id": "#atproto_labeler",
-            "type": "AtprotoLabeler",
-            "serviceEndpoint": config.service.public_url.as_str()
-        }]
-    })
+fn public_published<'a>(config: &'a Config, key: &'a SigningKey) -> discovery::Published<'a> {
+    discovery::Published {
+        did: config.service.did.as_str(),
+        origin: &config.service.public_url,
+        key,
+        repo_key: config.service.repo_key.as_deref(),
+        pds_url: config.service.pds_url.as_ref(),
+    }
+}
+
+/// The private labeler's DID document, with `key` as its label key.
+pub fn private_did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
+    discovery::did_document(private_published(config, key))
+}
+
+fn private_published<'a>(config: &'a Config, key: &'a SigningKey) -> discovery::Published<'a> {
+    let p = &config.private_labeler;
+    discovery::Published {
+        did: p.did.as_str(),
+        origin: &p.public_url,
+        key,
+        repo_key: p.repo_key.as_deref(),
+        pds_url: p.pds_url.as_ref(),
+    }
+}
+
+fn served(doc: Option<serde_json::Value>) -> Response {
+    doc.map_or_else(
+        || StatusCode::NOT_FOUND.into_response(),
+        |d| axum::Json(d).into_response(),
+    )
 }
 
 async fn did_json(State(st): State<AppState>) -> Response {
-    if !st.config.service.did.as_str().starts_with("did:web:") {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    axum::Json(did_document(&st.config, &st.key)).into_response()
+    served(discovery::served_document(public_published(
+        &st.config,
+        &st.labelers.public.key,
+    )))
+}
+
+async fn private_did_json(State(st): State<AppState>) -> Response {
+    served(discovery::served_document(private_published(
+        &st.config,
+        &st.labelers.private.key,
+    )))
 }
 
 async fn ozone_metadata(State(st): State<AppState>) -> Response {
     axum::Json(json!({
         "did": st.config.service.did.as_str(),
         "url": st.config.service.public_url.as_str(),
-        "publicKey": st.key.did_key(),
+        "publicKey": st.labelers.public.key.did_key(),
     }))
     .into_response()
+}
+
+/// The private labeler's origin: `/.well-known/did.json` and its two
+/// label routes, prism's service JWT required on both; every other path is
+/// `404` with an empty body.
+pub fn private_router(state: AppState) -> Router {
+    let src = state.labelers.private.did.clone();
+    let auth = Some(state.private_auth.clone());
+    label::routes(
+        label::LabelStream {
+            pool: state.pool.clone(),
+            sequencer: state.sequencer.clone(),
+            src: src.clone(),
+            kind: LabelerKind::Private,
+            auth: auth.clone(),
+        },
+        label::LabelQuery {
+            pool: state.pool.clone(),
+            src,
+            auth,
+        },
+    )
+    .merge(
+        Router::new()
+            .route("/.well-known/did.json", get(private_did_json))
+            .with_state(state),
+    )
+    .fallback(|| async { StatusCode::NOT_FOUND })
 }
 
 async fn not_implemented(Path(_nsid): Path<String>) -> Response {
@@ -178,13 +209,13 @@ async fn not_implemented(Path(_nsid): Path<String>) -> Response {
 
 /// The XRPC and discovery routes.
 pub fn router(state: AppState) -> Router {
-    let public_src = state.config.service.did.as_str().to_owned();
+    let public_src = state.labelers.public.did.clone();
     let labels = label::routes(
         label::LabelStream {
             pool: state.pool.clone(),
             sequencer: state.sequencer.clone(),
             src: public_src.clone(),
-            kind: crate::model::labels::LabelerKind::Public,
+            kind: LabelerKind::Public,
             auth: None,
         },
         label::LabelQuery {

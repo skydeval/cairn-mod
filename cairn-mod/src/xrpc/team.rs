@@ -274,6 +274,18 @@ async fn member_view(st: &AppState, did: &str) -> Response {
     }
 }
 
+/// The private labeler's DID is never a member: it signs labels
+/// and nothing else.
+fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
+    if did == st.config.private_labeler.did.as_str() {
+        Err(XrpcError::invalid_request(
+            "the private labeler's DID cannot be a member",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// `POST /xrpc/tools.ozone.team.addMember` (admin).
 pub async fn add_member(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let by = match admitted(&st, &headers, ADD_MEMBER, Capability::TeamManagement).await {
@@ -284,7 +296,10 @@ pub async fn add_member(State(st): State<AppState>, headers: HeaderMap, body: By
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let role = match did_ok(&inp.did).and_then(|()| role_of(&inp.role)) {
+    let role = match did_ok(&inp.did)
+        .and_then(|()| not_private_labeler(&st, &inp.did))
+        .and_then(|()| role_of(&inp.role))
+    {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -321,7 +336,7 @@ pub async fn update_member(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = did_ok(&inp.did) {
+    if let Err(e) = did_ok(&inp.did).and_then(|()| not_private_labeler(&st, &inp.did)) {
         return e.into_response();
     }
     let role = match inp.role.as_deref().map(role_of).transpose() {

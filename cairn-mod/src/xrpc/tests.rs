@@ -10,6 +10,9 @@ use crate::auth::service::tests::{Issuer, doc, verifier};
 use crate::clock::ManualClock;
 use crate::testing::{EventFixture, StubServer, TestSubject, config_with};
 
+/// The test private labeler's DID (as in the test config).
+pub(crate) const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
+
 /// A running router with a PLC stub for the issuers' DID documents.
 pub(crate) struct Env {
     pub(crate) addr: SocketAddr,
@@ -18,23 +21,38 @@ pub(crate) struct Env {
 }
 
 pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
-    let (plc, auth) = verifier(ManualClock::at(Utc::now())).await;
+    let clock = ManualClock::at(Utc::now());
+    let (plc, auth) = verifier(clock.clone()).await;
     let loaded = config_with("postgres://u@h/d", "/k", extra);
+    let private_auth = ServiceAuth::private_labels(
+        PRIVATE_DID,
+        "did:web:prism.example",
+        auth.resolver().clone(),
+        Arc::new(clock),
+    );
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(loaded.config),
-        key: Arc::new(SigningKey::from_bytes([0x42; 32])),
+        labelers: Labelers::new(
+            "did:web:mod.example",
+            Arc::new(SigningKey::from_bytes([0x42; 32])),
+            PRIVATE_DID,
+            Arc::new(SigningKey::from_bytes([0x43; 32])),
+        ),
         auth: Arc::new(auth),
-        sequencer: Sequencer::start(
-            pool.clone(),
-            &["did:web:mod.example", "did:web:labels-private.mod.example"],
-        )
-        .await
-        .unwrap(),
+        private_auth: Arc::new(private_auth),
+        sequencer: Sequencer::start(pool.clone(), &["did:web:mod.example", PRIVATE_DID])
+            .await
+            .unwrap(),
+        doc_check: Arc::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router(state.clone());
+    let app = discovery::by_host(
+        state.config.private_labeler.public_url.clone(),
+        router(state.clone()),
+        private_router(state.clone()),
+    );
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -153,6 +171,174 @@ async fn did_json_is_served_only_for_a_did_web(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), 404);
+}
+
+async fn on_host(e: &Env, host: &str, path: &str) -> (u16, String) {
+    let resp = reqwest::Client::new()
+        .get(e.url(path))
+        .header("host", host)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.text().await.unwrap())
+}
+
+///: the private host selects the private origin, which answers only
+/// its DID document and its two label routes; every other host is public.
+#[sqlx::test]
+async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
+    let e = env(&pool).await;
+    let private_key = SigningKey::from_bytes([0x43; 32]);
+    for host in [
+        "labels-private.mod.example",
+        "LABELS-PRIVATE.MOD.EXAMPLE",
+        "labels-private.mod.example:443",
+    ] {
+        let (status, body) = on_host(&e, host, "/.well-known/did.json").await;
+        assert_eq!(status, 200, "{host}");
+        let d: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(d["id"], PRIVATE_DID);
+        assert_eq!(
+            d["verificationMethod"][0]["publicKeyMultibase"],
+            private_key.public_multibase()
+        );
+        assert_eq!(
+            d["service"][0]["serviceEndpoint"],
+            "https://labels-private.mod.example"
+        );
+        assert!(
+            !body.contains("did:web:mod.example\""),
+            "names no other labeler"
+        );
+    }
+    let host = "labels-private.mod.example";
+    for path in [
+        "/.well-known/ozone-metadata.json",
+        "/xrpc/tools.ozone.server.getConfig",
+        "/xrpc/tools.ozone.moderation.queryStatuses",
+        "/xrpc/tools.ozone.inbox.getUnreadCount",
+        "/xrpc/com.atproto.moderation.createReport",
+        "/xrpc/app.bsky.actor.getProfile",
+        "/ui",
+        "/metrics",
+        "/",
+    ] {
+        let (status, body) = on_host(&e, host, path).await;
+        assert_eq!((status, body.as_str()), (404, ""), "{path}");
+    }
+    let (status, body) = on_host(
+        &e,
+        host,
+        "/xrpc/com.atproto.label.queryLabels?uriPatterns=*",
+    )
+    .await;
+    assert_eq!(status, 401);
+    assert!(body.contains("service auth required"), "{body}");
+
+    // Any other host is the public origin.
+    for host in [
+        "mod.example",
+        "elsewhere.example",
+        "labels-private.mod.example.evil",
+    ] {
+        let (status, body) = on_host(&e, host, "/.well-known/did.json").await;
+        assert_eq!(status, 200, "{host}");
+        let d: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(d["id"], "did:web:mod.example", "{host}");
+        let (status, _) = on_host(
+            &e,
+            host,
+            "/xrpc/com.atproto.label.queryLabels?uriPatterns=*",
+        )
+        .await;
+        assert_eq!(status, 200, "the public queryLabels is open on {host}");
+    }
+}
+
+/// A labeler's DID document is served only for `did:web:<its host>` (;
+/// a change from v84, which served any `did:web`).
+#[sqlx::test]
+async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
+    let e = env(&pool).await;
+    for (public, private) in [
+        (
+            "did:web:other.example",
+            "did:web:labels-private.mod.example",
+        ),
+        ("did:web:mod.example", "did:plc:abcdefghijklmnopqrstuvwx"),
+    ] {
+        let mut state = e.state.clone();
+        let mut cfg = (*state.config).clone();
+        cfg.service.did = crate::config::Did::parse(public).unwrap();
+        cfg.private_labeler.did = crate::config::Did::parse(private).unwrap();
+        state.config = Arc::new(cfg);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = discovery::by_host(
+            state.config.private_labeler.public_url.clone(),
+            router(state.clone()),
+            private_router(state),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let get = |host: &'static str| async move {
+            reqwest::Client::new()
+                .get(format!("http://{addr}/.well-known/did.json"))
+                .header("host", host)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        let want_public = if public == "did:web:mod.example" {
+            200
+        } else {
+            404
+        };
+        let want_private = if private.starts_with("did:web:") {
+            200
+        } else {
+            404
+        };
+        assert_eq!(get("mod.example").await, want_public, "{public}");
+        assert_eq!(
+            get("labels-private.mod.example").await,
+            want_private,
+            "{private}"
+        );
+    }
+}
+
+/// The team roster refuses the private labeler's DID.
+#[sqlx::test]
+async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
+    let e = env(&pool).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let (status, body) = e
+        .post(
+            team::ADD_MEMBER,
+            &json!({"did": PRIVATE_DID, "role": "tools.ozone.team.defs#roleModerator"}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM member WHERE did = $1")
+        .bind(PRIVATE_DID)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let (status, _) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": PRIVATE_DID, "role": "tools.ozone.team.defs#roleAdmin"}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(status, 400);
 }
 
 #[sqlx::test]
