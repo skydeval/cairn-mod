@@ -1,0 +1,493 @@
+//! Deployment modes and scope.
+//!
+//! - [`MembershipSource`]: E1, `getMemberships` (the client is ).
+//! - [`ScopeWatcher`]: reads prism's `publicScope` at startup (10 s), every
+//!   60 s, and every 10 s after a failed read; persists the observed scope in
+//!   `service_state`; publishes the effective mode (the observed scope, or
+//!   the `[service] mode` ceiling if narrower) atomically through a
+//!   [`ScopeHandle`]. Only the watcher changes the mode: membership answers'
+//!   `publicScope` is ignored. Clamping logs
+//!   `mode_ceiling_above_prism` once per change into the clamped state and
+//!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also compares
+//!   the effective mode with the mode `publish-service-record` recorded and
+//!   logs `service_record_drift` once per change into drift.
+//! - [`enforce`]: the path table, with `400 SubjectOutOfScope`, `503
+//!   MembershipUnavailable` (a 5 s E1 budget) and `503 ScopeUnavailable`
+//!   (unscoped: first boot with E1 unreachable). A request reads the mode
+//!   once ([`ScopeHandle::current`]) and passes that value here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use tokio::sync::watch;
+
+use crate::config::Mode;
+use crate::error::XrpcError;
+use crate::model::events::{Event, EventType};
+use crate::model::subject::{CollectionTier, Subject};
+
+/// The `service_state` key of the observed scope: `{"scope", "at"}`.
+pub const OBSERVED_KEY: &str = "observed_scope";
+/// The `service_state` key `publish-service-record` writes: `{"mode"}`.
+pub const PUBLISHED_KEY: &str = "published_mode";
+
+/// The watcher's startup read budget.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// The watcher's interval.
+pub const INTERVAL: Duration = Duration::from_secs(60);
+/// The interval after a failed read.
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// A request's E1 budget.
+pub const MEMBERSHIP_BUDGET: Duration = Duration::from_secs(5);
+
+/// An E1 membership status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberStatus {
+    /// A ready member.
+    Member,
+    /// First indexing still running: not a member.
+    Indexing,
+    /// A member being re-indexed: counts as a member.
+    Reindexing,
+    /// Not a member.
+    NotMember,
+}
+
+impl MemberStatus {
+    /// Whether counts this as a member: `member` or `reindexing`.
+    pub fn is_member(self) -> bool {
+        matches!(self, Self::Member | Self::Reindexing)
+    }
+}
+
+/// An E1 answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Memberships {
+    /// prism's `publicScope` (a missing or unknown value is a failed read).
+    pub scope: Mode,
+    /// Status per DID asked.
+    pub statuses: HashMap<String, MemberStatus>,
+}
+
+/// Who is calling E1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum E1Caller {
+    /// The scope watcher (exempt from the background reserve).
+    Watcher,
+    /// A request's membership check (interactive).
+    Request,
+}
+
+/// A failed E1 read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("membership read failed")]
+pub struct E1Failed;
+
+/// E1, `tools.cairn.appview.getMemberships`. An empty `dids` reads only the
+/// scope.
+pub trait MembershipSource: Send + Sync {
+    /// Read the memberships of `dids` and prism's scope.
+    fn memberships(
+        &self,
+        dids: &[String],
+        caller: E1Caller,
+    ) -> impl Future<Output = Result<Memberships, E1Failed>> + Send;
+}
+
+/// The mode a request reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModeView {
+    /// No observed scope yet.
+    Unscoped,
+    /// A known scope.
+    Scoped {
+        /// The effective mode.
+        effective: Mode,
+        /// prism's observed scope.
+        observed: Mode,
+        /// The configured ceiling.
+        ceiling: Option<Mode>,
+        /// When the observed scope was last read (database clock).
+        confirmed_at: DateTime<Utc>,
+    },
+}
+
+impl ModeView {
+    /// The effective mode, if scoped.
+    pub fn effective(&self) -> Option<Mode> {
+        match self {
+            Self::Unscoped => None,
+            Self::Scoped { effective, .. } => Some(*effective),
+        }
+    }
+
+    /// Whether the observed scope is narrower than the ceiling.
+    pub fn clamped(&self) -> bool {
+        match self {
+            Self::Unscoped => false,
+            Self::Scoped {
+                observed, ceiling, ..
+            } => ceiling.is_some_and(|c| c > *observed),
+        }
+    }
+}
+
+/// What the watcher publishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeState {
+    /// The mode.
+    pub mode: ModeView,
+    /// The published service record's mode, when it differs from the
+    /// effective mode (`Some(None)`: no publish recorded). `None` when in
+    /// step or unscoped.
+    pub drift: Option<Option<Mode>>,
+}
+
+/// A read handle on the published mode.
+#[derive(Debug, Clone)]
+pub struct ScopeHandle {
+    rx: watch::Receiver<ScopeState>,
+}
+
+impl ScopeHandle {
+    /// The current state: read once per request.
+    pub fn current(&self) -> ScopeState {
+        self.rx.borrow().clone()
+    }
+}
+
+/// Effective mode: the observed scope, or the ceiling if narrower.
+pub fn effective_mode(observed: Mode, ceiling: Option<Mode>) -> Mode {
+    ceiling.map_or(observed, |c| c.min(observed))
+}
+
+/// The scope watcher.
+pub struct ScopeWatcher<S> {
+    pool: PgPool,
+    source: Arc<S>,
+    ceiling: Option<Mode>,
+    tx: watch::Sender<ScopeState>,
+    clamped: Option<(Mode, Mode)>,
+    drift_logged: Option<Option<Mode>>,
+}
+
+fn gauge(ceiling: Mode, observed: Mode, v: f64) {
+    metrics::gauge!(
+        "cairn_mode_clamped",
+        "ceiling" => ceiling.as_str(),
+        "observed" => observed.as_str()
+    )
+    .set(v);
+}
+
+impl<S: MembershipSource> ScopeWatcher<S> {
+    /// A watcher and its handle; the mode starts unscoped until
+    /// [`Self::startup`].
+    pub fn new(pool: PgPool, source: Arc<S>, ceiling: Option<Mode>) -> (Self, ScopeHandle) {
+        let (tx, rx) = watch::channel(ScopeState {
+            mode: ModeView::Unscoped,
+            drift: None,
+        });
+        (
+            Self {
+                pool,
+                source,
+                ceiling,
+                tx,
+                clamped: None,
+                drift_logged: None,
+            },
+            ScopeHandle { rx },
+        )
+    }
+
+    async fn read(&self, budget: Duration) -> Option<Mode> {
+        match tokio::time::timeout(budget, self.source.memberships(&[], E1Caller::Watcher)).await {
+            Ok(Ok(m)) => Some(m.scope),
+            _ => None,
+        }
+    }
+
+    async fn persist(&self, scope: Mode) -> Result<DateTime<Utc>, sqlx::Error> {
+        sqlx::query_scalar(
+            "INSERT INTO service_state (key, value, updated_at)
+             VALUES ($1, jsonb_build_object('scope', $2::text, 'at', clock_timestamp()), clock_timestamp())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
+             RETURNING updated_at",
+        )
+        .bind(OBSERVED_KEY)
+        .bind(scope.as_str())
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    async fn persisted(&self) -> Option<(Mode, DateTime<Utc>)> {
+        let row: Option<(serde_json::Value, DateTime<Utc>)> =
+            sqlx::query_as("SELECT value, updated_at FROM service_state WHERE key = $1")
+                .bind(OBSERVED_KEY)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()?;
+        let (v, at) = row?;
+        Some((Mode::parse(v.get("scope")?.as_str()?)?, at))
+    }
+
+    async fn published(&self) -> Option<Mode> {
+        let v: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(PUBLISHED_KEY)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        v.and_then(|v| Mode::parse(v.get("mode")?.as_str()?))
+    }
+
+    /// The clamp bookkeeping for a new observed scope.
+    fn note_clamp(&mut self, observed: Mode) {
+        let now = self
+            .ceiling
+            .filter(|c| *c > observed)
+            .map(|c| (c, observed));
+        if now == self.clamped {
+            return;
+        }
+        if let Some((c, o)) = self.clamped {
+            gauge(c, o, 0.0);
+        }
+        if let Some((c, o)) = now {
+            tracing::warn!(
+                event = "mode_ceiling_above_prism",
+                ceiling = c.as_str(),
+                observed = o.as_str(),
+                "the configured mode is wider than prism's scope; running at prism's scope"
+            );
+            gauge(c, o, 1.0);
+        }
+        self.clamped = now;
+    }
+
+    fn publish(&mut self, observed: Mode, confirmed_at: DateTime<Utc>) {
+        self.note_clamp(observed);
+        let mode = ModeView::Scoped {
+            effective: effective_mode(observed, self.ceiling),
+            observed,
+            ceiling: self.ceiling,
+            confirmed_at,
+        };
+        self.tx.send_modify(|s| s.mode = mode);
+    }
+
+    async fn check_drift(&mut self) {
+        let Some(effective) = self.tx.borrow().mode.effective() else {
+            // Unscoped: no effective mode to compare.
+            self.tx.send_modify(|s| s.drift = None);
+            return;
+        };
+        let published = self.published().await;
+        let drift = (published != Some(effective)).then_some(published);
+        if drift.is_some() && drift != self.drift_logged {
+            tracing::warn!(
+                event = "service_record_drift",
+                published = published.map_or("none", Mode::as_str),
+                effective = effective.as_str(),
+                "the published service record does not match the effective mode; run cairn publish-service-record"
+            );
+        }
+        self.drift_logged = drift;
+        self.tx.send_modify(|s| s.drift = drift);
+    }
+
+    /// The startup read (before the listener binds): a live read within
+    /// 10 s, else the persisted scope, else unscoped.
+    pub async fn startup(&mut self) {
+        if let Some(scope) = self.read(STARTUP_TIMEOUT).await {
+            match self.persist(scope).await {
+                Ok(at) => self.publish(scope, at),
+                Err(_) => {
+                    tracing::warn!(event = "observed_scope_persist_failed");
+                }
+            }
+        }
+        if self.tx.borrow().mode == ModeView::Unscoped {
+            if let Some((scope, at)) = self.persisted().await {
+                self.publish(scope, at);
+            } else {
+                tracing::warn!(
+                    event = "scope_unavailable",
+                    "prism's scope is unknown; admitting no new subjects until it is read"
+                );
+            }
+        }
+        self.check_drift().await;
+    }
+
+    /// One watcher read. On failure the last observed scope is kept.
+    /// Returns whether the read succeeded.
+    pub async fn tick(&mut self) -> bool {
+        let ok = match self.read(STARTUP_TIMEOUT).await {
+            Some(scope) => match self.persist(scope).await {
+                Ok(at) => {
+                    self.publish(scope, at);
+                    true
+                }
+                Err(_) => false,
+            },
+            None => {
+                tracing::warn!(event = "scope_read_failed");
+                false
+            }
+        };
+        self.check_drift().await;
+        ok
+    }
+
+    /// Run forever: every 60 s, every 10 s after a failure.
+    pub async fn run(mut self) {
+        let mut wait = INTERVAL;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = if self.tick().await {
+                INTERVAL
+            } else {
+                RETRY_INTERVAL
+            };
+        }
+    }
+}
+
+/// A subject-accepting path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    /// `createReport`; `appeal` when the reason is an appeal reason.
+    CreateReport {
+        /// An appeal report.
+        appeal: bool,
+    },
+    /// `emitEvent` `modEventReport` (with or without an appeal reason).
+    ModeratorReport,
+    /// `emitEvent` punitive: takedown, label with any created value, mute.
+    Punitive,
+    /// `emitEvent` restorative or bookkeeping: everything else.
+    Restorative,
+}
+
+/// The path an `emitEvent` event takes.
+pub fn emit_path(ev: &Event) -> Path {
+    match ev.kind {
+        EventType::Report => Path::ModeratorReport,
+        EventType::Takedown | EventType::Mute => Path::Punitive,
+        EventType::Label if !ev.create_label_vals.is_empty() => Path::Punitive,
+        _ => Path::Restorative,
+    }
+}
+
+/// What a path needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    /// In scope: a mode collection, and membership when the mode checks it.
+    InScope,
+    /// A moderable collection (always true of a [`Subject`]), and
+    /// membership when the mode checks it.
+    Membership,
+    /// A moderable collection only.
+    ModerableOnly,
+}
+
+/// The table: what `path` needs on a tracked or untracked subject.
+pub fn requirement(path: Path, tracked: bool) -> Requirement {
+    match (path, tracked) {
+        (Path::CreateReport { appeal: true }, true) => Requirement::ModerableOnly,
+        (Path::CreateReport { .. } | Path::ModeratorReport, _) => Requirement::InScope,
+        (Path::Punitive | Path::Restorative, false) => Requirement::InScope,
+        (Path::Punitive, true) => Requirement::Membership,
+        (Path::Restorative, true) => Requirement::ModerableOnly,
+    }
+}
+
+/// Whether `mode` checks membership (E1): every mode but `full`.
+pub fn checks_membership(mode: Mode) -> bool {
+    mode != Mode::Full
+}
+
+/// Whether `subject`'s collection is a mode collection of `mode` (accounts
+/// always are).
+pub fn in_mode_collections(mode: Mode, subject: &Subject) -> bool {
+    match subject.record_path() {
+        None => true,
+        Some(r) => mode != Mode::KryphocronOnly || r.tier() == CollectionTier::Private,
+    }
+}
+
+fn out_of_scope() -> XrpcError {
+    XrpcError::bad_request(
+        "SubjectOutOfScope",
+        "this labeler moderates community members only; report to another labeler",
+    )
+}
+
+fn membership_unavailable() -> XrpcError {
+    XrpcError::unavailable(
+        "MembershipUnavailable",
+        "membership could not be checked; try again",
+    )
+}
+
+/// Apply for one subject on one path, with the mode the request read.
+///
+/// # Errors
+///
+/// `400 SubjectOutOfScope`, `503 MembershipUnavailable` (E1 failed or took
+/// over 5 s), `503 ScopeUnavailable` (unscoped, a subject-admitting path).
+pub async fn enforce<S: MembershipSource>(
+    mode: &ModeView,
+    path: Path,
+    subject: &Subject,
+    tracked: bool,
+    source: &S,
+) -> Result<(), XrpcError> {
+    let need = requirement(path, tracked);
+    if need == Requirement::ModerableOnly {
+        return Ok(());
+    }
+    let Some(effective) = mode.effective() else {
+        // Unscoped: no new subject; on a tracked subject, as a
+        // membership-checking mode with E1 down.
+        return Err(match need {
+            Requirement::InScope => {
+                XrpcError::unavailable("ScopeUnavailable", "prism's scope is not known yet")
+            }
+            _ => membership_unavailable(),
+        });
+    };
+    if need == Requirement::InScope && !in_mode_collections(effective, subject) {
+        return Err(XrpcError::bad_request(
+            "SubjectOutOfScope",
+            "this collection is not moderated here in the current mode",
+        ));
+    }
+    if !checks_membership(effective) {
+        return Ok(());
+    }
+    let did = subject.did().to_owned();
+    let answer = tokio::time::timeout(
+        MEMBERSHIP_BUDGET,
+        source.memberships(std::slice::from_ref(&did), E1Caller::Request),
+    )
+    .await;
+    match answer {
+        Ok(Ok(m)) => match m.statuses.get(&did) {
+            Some(s) if s.is_member() => Ok(()),
+            Some(_) => Err(out_of_scope()),
+            // An answer without the DID asked is not an answer.
+            None => Err(membership_unavailable()),
+        },
+        _ => Err(membership_unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

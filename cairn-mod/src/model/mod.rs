@@ -8,5 +8,6 @@ pub mod label_values;
 pub mod labels;
 pub mod reasons;
 pub mod record;
+pub mod scope;
 pub mod snapshot;
 pub mod subject;

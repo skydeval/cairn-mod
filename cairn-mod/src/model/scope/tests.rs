@@ -1,0 +1,518 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::telemetry::metrics::Metrics;
+
+const MEMBER: &str = "did:plc:member";
+const REINDEXING: &str = "did:plc:reindexing";
+const INDEXING: &str = "did:plc:indexing";
+const OUTSIDER: &str = "did:plc:outsider";
+
+/// A scripted E1.
+struct FakeE1 {
+    /// `None`: every read fails.
+    scope: Mutex<Option<Mode>>,
+    delay: Mutex<Duration>,
+    calls: AtomicUsize,
+    request_calls: AtomicUsize,
+}
+
+impl FakeE1 {
+    fn new(scope: Option<Mode>) -> Arc<Self> {
+        Arc::new(Self {
+            scope: Mutex::new(scope),
+            delay: Mutex::new(Duration::ZERO),
+            calls: AtomicUsize::new(0),
+            request_calls: AtomicUsize::new(0),
+        })
+    }
+    fn set(&self, scope: Option<Mode>) {
+        *self.scope.lock().unwrap() = scope;
+    }
+}
+
+impl MembershipSource for FakeE1 {
+    async fn memberships(
+        &self,
+        dids: &[String],
+        caller: E1Caller,
+    ) -> Result<Memberships, E1Failed> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if caller == E1Caller::Request {
+            self.request_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        let delay = *self.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+        let scope = (*self.scope.lock().unwrap()).ok_or(E1Failed)?;
+        let statuses = dids
+            .iter()
+            .map(|d| {
+                let s = match d.as_str() {
+                    MEMBER => MemberStatus::Member,
+                    REINDEXING => MemberStatus::Reindexing,
+                    INDEXING => MemberStatus::Indexing,
+                    _ => MemberStatus::NotMember,
+                };
+                (d.clone(), s)
+            })
+            .collect();
+        Ok(Memberships { scope, statuses })
+    }
+}
+
+fn scoped(m: Mode) -> ModeView {
+    ModeView::Scoped {
+        effective: m,
+        observed: m,
+        ceiling: None,
+        confirmed_at: Utc::now(),
+    }
+}
+
+fn private(did: &str) -> Subject {
+    Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap()
+}
+
+fn public(did: &str) -> Subject {
+    Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap()
+}
+
+fn account(did: &str) -> Subject {
+    Subject::account(did).unwrap()
+}
+
+async fn err(
+    mode: &ModeView,
+    path: Path,
+    s: &Subject,
+    tracked: bool,
+    e1: &FakeE1,
+) -> Option<(u16, String)> {
+    enforce(mode, path, s, tracked, e1)
+        .await
+        .err()
+        .map(|e| (e.status().as_u16(), e.body().error.to_string()))
+}
+
+fn oos() -> Option<(u16, String)> {
+    Some((400, "SubjectOutOfScope".into()))
+}
+fn e1_down() -> Option<(u16, String)> {
+    Some((503, "MembershipUnavailable".into()))
+}
+
+#[test]
+fn the_table() {
+    use Requirement::*;
+    for (path, tracked, want) in [
+        (Path::CreateReport { appeal: false }, false, InScope),
+        (Path::CreateReport { appeal: false }, true, InScope),
+        (Path::CreateReport { appeal: true }, true, ModerableOnly),
+        (Path::CreateReport { appeal: true }, false, InScope),
+        (Path::ModeratorReport, false, InScope),
+        (Path::ModeratorReport, true, InScope),
+        (Path::Punitive, false, InScope),
+        (Path::Punitive, true, Membership),
+        (Path::Restorative, true, ModerableOnly),
+        (Path::Restorative, false, InScope),
+    ] {
+        assert_eq!(
+            requirement(path, tracked),
+            want,
+            "{path:?} tracked={tracked}"
+        );
+    }
+}
+
+#[test]
+fn event_paths() {
+    let s = account(MEMBER);
+    let path = |kind, f: fn(&mut Event)| {
+        let mut e = Event::new(kind, s.clone(), "did:plc:m");
+        f(&mut e);
+        emit_path(&e)
+    };
+    assert_eq!(path(EventType::Report, |_| {}), Path::ModeratorReport);
+    assert_eq!(path(EventType::Takedown, |_| {}), Path::Punitive);
+    assert_eq!(path(EventType::Mute, |_| {}), Path::Punitive);
+    assert_eq!(
+        path(EventType::Label, |e| e.create_label_vals = vec!["x".into()]),
+        Path::Punitive
+    );
+    assert_eq!(
+        path(EventType::Label, |e| e.negate_label_vals = vec!["x".into()]),
+        Path::Restorative,
+        "a negation-only label is restorative"
+    );
+    for k in [
+        EventType::ReverseTakedown,
+        EventType::Unmute,
+        EventType::Acknowledge,
+        EventType::Escalate,
+        EventType::Comment,
+        EventType::Tag,
+        EventType::ResolveAppeal,
+    ] {
+        assert_eq!(path(k, |_| {}), Path::Restorative, "{k:?}");
+    }
+}
+
+/// Rows 1 and 3, 4 and 5 (in scope): mode collections and membership.
+#[tokio::test]
+async fn in_scope_paths() {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let ko = scoped(Mode::KryphocronOnly);
+    let co = scoped(Mode::Community);
+    let full = scoped(Mode::Full);
+    for path in [
+        Path::CreateReport { appeal: false },
+        Path::CreateReport { appeal: true }, // untracked appeal: as a report
+        Path::ModeratorReport,
+        Path::Punitive,
+        Path::Restorative,
+    ] {
+        let tracked_too = matches!(
+            path,
+            Path::CreateReport { appeal: false } | Path::ModeratorReport
+        );
+        for tracked in [false, true] {
+            if tracked && !tracked_too {
+                continue;
+            }
+            // kryphocron_only: members' postPrivate and accounts only.
+            assert_eq!(err(&ko, path, &private(MEMBER), tracked, &e1).await, None);
+            assert_eq!(err(&ko, path, &account(MEMBER), tracked, &e1).await, None);
+            assert_eq!(err(&ko, path, &public(MEMBER), tracked, &e1).await, oos());
+            assert_eq!(
+                err(&ko, path, &private(OUTSIDER), tracked, &e1).await,
+                oos()
+            );
+            assert_eq!(
+                err(&ko, path, &account(OUTSIDER), tracked, &e1).await,
+                oos()
+            );
+            // community: members' records in every moderable collection.
+            assert_eq!(err(&co, path, &public(MEMBER), tracked, &e1).await, None);
+            assert_eq!(err(&co, path, &public(OUTSIDER), tracked, &e1).await, oos());
+            // reindexing is a member, indexing is not.
+            assert_eq!(
+                err(&co, path, &public(REINDEXING), tracked, &e1).await,
+                None
+            );
+            assert_eq!(err(&co, path, &public(INDEXING), tracked, &e1).await, oos());
+            // full: anyone, no E1 call.
+            let before = e1.calls.load(Ordering::SeqCst);
+            assert_eq!(
+                err(&full, path, &public(OUTSIDER), tracked, &e1).await,
+                None
+            );
+            assert_eq!(
+                err(&full, path, &account(OUTSIDER), tracked, &e1).await,
+                None
+            );
+            assert_eq!(e1.calls.load(Ordering::SeqCst), before);
+        }
+    }
+    e1.set(None);
+    assert_eq!(
+        err(&co, Path::Punitive, &public(MEMBER), false, &e1).await,
+        e1_down()
+    );
+}
+
+/// Row 2 and the restorative rows: tracked subjects need a moderable
+/// collection only, with no E1 call, in every mode and after a narrowing.
+#[tokio::test]
+async fn tracked_appeals_and_restorative_events_need_no_membership() {
+    let e1 = FakeE1::new(None); // E1 down
+    for mode in [Mode::KryphocronOnly, Mode::Community, Mode::Full] {
+        for path in [Path::CreateReport { appeal: true }, Path::Restorative] {
+            for s in [public(OUTSIDER), private(OUTSIDER), account(OUTSIDER)] {
+                assert_eq!(err(&scoped(mode), path, &s, true, &e1).await, None);
+            }
+        }
+    }
+    assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
+}
+
+/// Punitive on a tracked subject: moderable collection (not mode
+/// collection) and membership.
+#[tokio::test]
+async fn punitive_on_a_tracked_subject() {
+    let e1 = FakeE1::new(Some(Mode::KryphocronOnly));
+    let ko = scoped(Mode::KryphocronOnly);
+    // After a narrowing a member's tracked public post can still be actioned.
+    assert_eq!(
+        err(&ko, Path::Punitive, &public(MEMBER), true, &e1).await,
+        None
+    );
+    assert_eq!(
+        err(&ko, Path::Punitive, &public(OUTSIDER), true, &e1).await,
+        oos()
+    );
+    assert_eq!(
+        err(
+            &scoped(Mode::Full),
+            Path::Punitive,
+            &public(OUTSIDER),
+            true,
+            &e1
+        )
+        .await,
+        None
+    );
+    e1.set(None);
+    assert_eq!(
+        err(&ko, Path::Punitive, &private(MEMBER), true, &e1).await,
+        e1_down()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_e1_is_membership_unavailable_after_5_s() {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    *e1.delay.lock().unwrap() = Duration::from_secs(6);
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        err(
+            &scoped(Mode::Community),
+            Path::CreateReport { appeal: false },
+            &public(MEMBER),
+            false,
+            &e1
+        )
+        .await,
+        e1_down()
+    );
+    assert_eq!(start.elapsed(), MEMBERSHIP_BUDGET);
+}
+
+#[tokio::test]
+async fn unscoped_admits_no_new_subject() {
+    let e1 = FakeE1::new(Some(Mode::Full));
+    let u = ModeView::Unscoped;
+    let unavailable = Some((503, "ScopeUnavailable".to_owned()));
+    for path in [
+        Path::CreateReport { appeal: false },
+        Path::CreateReport { appeal: true },
+        Path::ModeratorReport,
+        Path::Punitive,
+        Path::Restorative,
+    ] {
+        assert_eq!(
+            err(&u, path, &private(MEMBER), false, &e1).await,
+            unavailable
+        );
+    }
+    // Tracked: restorative and appeals allowed; punitive 503.
+    assert_eq!(
+        err(&u, Path::Restorative, &private(MEMBER), true, &e1).await,
+        None
+    );
+    assert_eq!(
+        err(
+            &u,
+            Path::CreateReport { appeal: true },
+            &private(MEMBER),
+            true,
+            &e1
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        err(&u, Path::Punitive, &private(MEMBER), true, &e1).await,
+        e1_down()
+    );
+    assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------
+// The watcher
+// ---------------------------------------------------------------------------
+
+fn effective(h: &ScopeHandle) -> Option<Mode> {
+    h.current().mode.effective()
+}
+
+#[sqlx::test]
+async fn startup_reads_persists_and_publishes(pool: PgPool) {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    assert_eq!(h.current().mode, ModeView::Unscoped);
+    w.startup().await;
+    assert_eq!(effective(&h), Some(Mode::Community));
+    let v: serde_json::Value =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'observed_scope'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(v["scope"], "community");
+    assert!(v["at"].is_string());
+}
+
+#[sqlx::test]
+async fn the_ceiling_clamps_and_unclamps(pool: PgPool) {
+    let (recorder, metrics) = Metrics::unregistered();
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Full));
+    // Clamped: runs at prism's narrower scope, never exits.
+    let at = Utc::now();
+    metrics::with_local_recorder(&recorder, || w.publish(Mode::Community, at));
+    let s = h.current();
+    assert_eq!(s.mode.effective(), Some(Mode::Community));
+    assert!(s.mode.clamped());
+    assert!(
+        metrics
+            .render()
+            .contains("cairn_mode_clamped{ceiling=\"full\",observed=\"community\"} 1"),
+        "{}",
+        metrics.render()
+    );
+    // Same state again: no change.
+    metrics::with_local_recorder(&recorder, || w.publish(Mode::Community, at));
+    // prism widens to the ceiling: unclamped, gauge 0.
+    metrics::with_local_recorder(&recorder, || w.publish(Mode::Full, at));
+    let s = h.current();
+    assert_eq!(s.mode.effective(), Some(Mode::Full));
+    assert!(!s.mode.clamped());
+    assert!(
+        metrics
+            .render()
+            .contains("cairn_mode_clamped{ceiling=\"full\",observed=\"community\"} 0")
+    );
+    // A narrower ceiling is the effective mode, unclamped.
+    let (mut w2, h2) = ScopeWatcher::new(pool, e1, Some(Mode::KryphocronOnly));
+    w2.publish(Mode::Full, at);
+    assert_eq!(effective(&h2), Some(Mode::KryphocronOnly));
+    assert!(!h2.current().mode.clamped());
+}
+
+#[test]
+fn effective_mode_is_the_narrower() {
+    use Mode::*;
+    for (o, c, e) in [
+        (Full, None, Full),
+        (Community, Some(Full), Community),
+        (Full, Some(Community), Community),
+        (KryphocronOnly, Some(Community), KryphocronOnly),
+    ] {
+        assert_eq!(effective_mode(o, c), e);
+    }
+}
+
+#[sqlx::test]
+async fn first_boot_with_e1_down_is_unscoped_until_a_read(pool: PgPool) {
+    let e1 = FakeE1::new(None);
+    let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Community));
+    w.startup().await;
+    assert_eq!(h.current().mode, ModeView::Unscoped);
+    assert_eq!(h.current().drift, None, "no drift check while unscoped");
+    assert!(!w.tick().await);
+    assert_eq!(h.current().mode, ModeView::Unscoped);
+    e1.set(Some(Mode::Full));
+    assert!(w.tick().await);
+    let s = h.current();
+    assert_eq!(s.mode.effective(), Some(Mode::Community));
+    assert!(!s.mode.clamped());
+}
+
+#[sqlx::test]
+async fn a_restart_with_e1_down_uses_the_persisted_scope(pool: PgPool) {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let (mut w, _h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Full));
+    w.startup().await;
+    let first = match _h.current().mode {
+        ModeView::Scoped { confirmed_at, .. } => confirmed_at,
+        ModeView::Unscoped => panic!("scoped"),
+    };
+    // Restart: E1 is down.
+    e1.set(None);
+    let (mut w2, h2) = ScopeWatcher::new(pool, e1.clone(), Some(Mode::Full));
+    w2.startup().await;
+    match h2.current().mode {
+        ModeView::Scoped {
+            effective,
+            observed,
+            confirmed_at,
+            ..
+        } => {
+            assert_eq!((effective, observed), (Mode::Community, Mode::Community));
+            assert_eq!(confirmed_at, first, "shows when it was last confirmed");
+        }
+        ModeView::Unscoped => panic!("persisted scope used"),
+    }
+    assert!(
+        h2.current().mode.clamped(),
+        "clamped from the persisted value too"
+    );
+    // A failed tick while running keeps it.
+    assert!(!w2.tick().await);
+    assert_eq!(effective(&h2), Some(Mode::Community));
+}
+
+#[sqlx::test]
+async fn only_the_watcher_changes_the_mode(pool: PgPool) {
+    let e1 = FakeE1::new(Some(Mode::KryphocronOnly));
+    let (mut w, h) = ScopeWatcher::new(pool, e1.clone(), None);
+    w.startup().await;
+    // prism widens; a membership answer carries the new scope.
+    e1.set(Some(Mode::Full));
+    let view = h.current().mode;
+    assert_eq!(
+        err(&view, Path::Punitive, &public(MEMBER), false, &e1).await,
+        oos(),
+        "the request uses the mode it read"
+    );
+    assert_eq!(
+        effective(&h),
+        Some(Mode::KryphocronOnly),
+        "a membership answer changes nothing"
+    );
+    assert!(
+        e1.request_calls.load(Ordering::SeqCst) == 0,
+        "refused before E1 on the collection"
+    );
+    let _ = err(&view, Path::Punitive, &private(MEMBER), false, &e1).await;
+    assert_eq!(e1.request_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(effective(&h), Some(Mode::KryphocronOnly));
+    // The watcher's tick does.
+    w.tick().await;
+    assert_eq!(effective(&h), Some(Mode::Full));
+}
+
+#[sqlx::test]
+async fn drift_against_the_published_mode(pool: PgPool) {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    w.startup().await;
+    assert_eq!(h.current().drift, Some(None), "no publish recorded");
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         VALUES ('published_mode', '{\"mode\": \"community\"}', clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    w.tick().await;
+    assert_eq!(h.current().drift, None);
+    e1.set(Some(Mode::Full));
+    w.tick().await;
+    assert_eq!(h.current().drift, Some(Some(Mode::Community)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_startup_read_gives_up_after_10_s() {
+    // Only the read is exercised; the pool is never used.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(10))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+        .unwrap();
+    let e1 = FakeE1::new(Some(Mode::Full));
+    *e1.delay.lock().unwrap() = Duration::from_secs(11);
+    let (w, _h) = ScopeWatcher::new(pool, e1, None);
+    let start = tokio::time::Instant::now();
+    assert_eq!(w.read(STARTUP_TIMEOUT).await, None);
+    assert_eq!(start.elapsed(), STARTUP_TIMEOUT);
+}
