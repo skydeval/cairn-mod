@@ -2,6 +2,7 @@
 //! the database directly or through cairn's admin XRPC, and never take the
 //! instance lock.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -14,7 +15,7 @@ pub enum AdminCommand {
 }
 
 /// Run one admin command.
-pub fn run(command: AdminCommand) -> ExitCode {
+pub fn run(command: AdminCommand, _config_path: &Path) -> ExitCode {
     match command {
         AdminCommand::Status => super::not_built("admin status"),
     }

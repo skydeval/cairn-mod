@@ -6,9 +6,13 @@
 
 pub mod admin;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+use crate::error::exit;
+use crate::{config, db};
 
 /// cairn: ATProto moderation for kryphocron and public communities.
 #[derive(Debug, Parser)]
@@ -44,8 +48,8 @@ pub enum Command {
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Serve => not_built("serve"),
-        Command::Migrate => not_built("migrate"),
-        Command::Admin { command } => admin::run(command),
+        Command::Migrate => migrate(&cli.config),
+        Command::Admin { command } => admin::run(command, &cli.config),
         Command::PublishServiceRecord => not_built("publish-service-record"),
     }
 }
@@ -54,6 +58,63 @@ pub fn run(cli: Cli) -> ExitCode {
 pub(crate) fn not_built(name: &str) -> ExitCode {
     eprintln!("cairn {name}: not implemented in this build");
     ExitCode::FAILURE
+}
+
+/// Load the config file, or the exit-78 answer.
+pub(crate) fn load_config(path: &Path) -> Result<config::Loaded, ExitCode> {
+    config::load_file(path).map_err(|e| {
+        tracing::error!(event = "config_invalid", error = %e);
+        eprintln!("cairn: {e}");
+        ExitCode::from(e.exit_code())
+    })
+}
+
+/// A runtime for a one-shot command.
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+}
+
+/// Connect to the configured database, or the exit-70 answer.
+pub(crate) async fn connect(loaded: &config::Loaded) -> Result<sqlx::PgPool, ExitCode> {
+    db::connect(&loaded.config.database.url.0)
+        .await
+        .map_err(|e| {
+            let what = db::describe_connect_error(&e);
+            tracing::error!(event = "database_unreachable", error = %what);
+            eprintln!("cairn: cannot connect to the database: {what}");
+            ExitCode::from(exit::DATABASE)
+        })
+}
+
+/// `cairn migrate`: apply the migrations not yet applied.
+fn migrate(config_path: &Path) -> ExitCode {
+    let loaded = match load_config(config_path) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    runtime().block_on(migrate_loaded(&loaded))
+}
+
+async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
+    let pool = match connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match db::migrate(&pool).await {
+        Ok(()) => {
+            tracing::info!(event = "migrations_applied");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // A migration error names the migration, never a row value.
+            tracing::error!(event = "migration_failed", error = %e);
+            eprintln!("cairn migrate: {e}");
+            ExitCode::from(exit::DATABASE)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -96,5 +157,69 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["cairn"]).is_err());
         assert!(Cli::try_parse_from(["cairn", "admin"]).is_err());
+    }
+
+    /// A config whose database URL points at the test's own database.
+    pub(crate) async fn config_for(pool: &sqlx::PgPool) -> config::Loaded {
+        let db: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let mut url =
+            url::Url::parse(&std::env::var("DATABASE_URL").expect("DATABASE_URL")).unwrap();
+        url.set_path(&db);
+        let text = r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/etc/cairn/label.key"
+[prism]
+did = "did:web:prism.example"
+[ui]
+oauth_key_path = "/etc/cairn/oauth.key"
+"#;
+        let url = url.to_string();
+        config::load(text, &|n| (n == "CAIRN_DATABASE_URL").then(|| url.clone())).unwrap()
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migrate_command_applies_and_is_idempotent(pool: sqlx::PgPool) {
+        let loaded = config_for(&pool).await;
+        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+        let has_event_table: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables
+                            WHERE table_name = 'moderation_event')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(has_event_table);
+        let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(applied, db::MIGRATOR.iter().count() as i64);
+    }
+
+    #[tokio::test]
+    async fn migrate_against_an_unreachable_database_exits_70() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let url = format!("postgres://u:pw@127.0.0.1:{port}/x");
+        let text = r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/k"
+[prism]
+did = "did:web:prism.example"
+[ui]
+oauth_key_path = "/o"
+"#;
+        let loaded =
+            config::load(text, &|n| (n == "CAIRN_DATABASE_URL").then(|| url.clone())).unwrap();
+        assert_eq!(migrate_loaded(&loaded).await, ExitCode::from(70));
     }
 }
