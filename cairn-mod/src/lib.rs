@@ -33,6 +33,7 @@ pub mod model;
 pub mod outbox;
 pub mod process;
 pub mod relay;
+pub mod stats;
 #[cfg(any(test, feature = "stubs"))]
 pub mod stubs;
 pub mod telemetry;
