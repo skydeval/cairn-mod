@@ -63,6 +63,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "private_view",
         "relay_chain",
         "relay_gap",
+        "relay_pending_verification",
+        "relay_proof",
         "report",
         "report_activity",
         "report_queue",
@@ -880,4 +882,253 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
     .await
     .expect_err("seq is required");
     assert_eq!(violation(e).0, "23502");
+}
+
+/// the relay-verification migration
+/// over a database at 0005 holding  relay rows. Every pre-existing
+/// relay version reads unverified / not_checked, every record and sync
+/// hosting row not_checked with evidence_at = received_at (a 
+/// delete row stays evidence), account rows stay unclassed, and the
+/// constraints refuse out-of-domain values.
+#[sqlx::test(migrations = false)]
+async fn the_relay_verification_migration_applies_over_slice_one_relay_rows(pool: PgPool) {
+    for v in 1..=5 {
+        sqlx::raw_sql(&migration_sql(v))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let at = "2026-11-01T00:00:00Z";
+    for (op, cid, seq) in [("update", "bafyrelay", 1i64), ("delete", "", 2)] {
+        sqlx::query(
+            "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at)
+             VALUES ('did:plc:a', 'at://did:plc:a/app.bsky.feed.post/1', 'record', $1, $2,
+                     '3kaaaaaaaaa43', 'wss://relay.example', $3, $4::timestamptz)",
+        )
+        .bind(op)
+        .bind(cid)
+        .bind(seq)
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO hosting_event (did, kind, rev, relay, seq, received_at)
+         VALUES ('did:plc:a', 'sync', '3kaaaaaaaaa44', 'wss://relay.example', 3, $1::timestamptz)",
+    )
+    .bind(at)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO hosting_event (did, kind, status, active, relay, seq, received_at)
+         VALUES ('did:plc:a', 'account', 'deactivated', false, 'wss://relay.example', 4,
+                 $1::timestamptz)",
+    )
+    .bind(at)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (cid, source, relay) in [
+        ("bafyrelay", "relay", Some("wss://relay.example")),
+        ("bafypds", "pds", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO subject_snapshot (uri, did, cid, value_cbor, source, cid_source,
+                 provenance, source_relay, fetched_at, observed_at)
+             VALUES ('at://did:plc:a/app.bsky.feed.post/1', 'did:plc:a', $1, '\\xa0', $2,
+                     'given', 'source_asserted', $3, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(cid)
+        .bind(source)
+        .bind(relay)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::raw_sql(&migration_sql(6))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    type Hosting = (String, Option<String>, Option<String>, bool);
+    let rows: Vec<Hosting> = sqlx::query_as(
+        "SELECT kind, op, verification, evidence_at = received_at FROM hosting_event ORDER BY seq",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "record".into(),
+                Some("update".into()),
+                Some("not_checked".into()),
+                true
+            ),
+            (
+                "record".into(),
+                Some("delete".into()),
+                Some("not_checked".into()),
+                true
+            ),
+            ("sync".into(), None, Some("not_checked".into()), true),
+            ("account".into(), None, None, true),
+        ]
+    );
+    let proofs: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT source, commit_proof, commit_proof_reason FROM subject_snapshot ORDER BY source",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        proofs,
+        vec![
+            ("pds".into(), None, None),
+            (
+                "relay".into(),
+                Some("unverified".into()),
+                Some("not_checked".into())
+            ),
+        ]
+    );
+
+    // The constraints refuse out-of-domain values.
+    for sql in [
+        "UPDATE hosting_event SET verification = 'bogus' WHERE seq = 1",
+        "UPDATE hosting_event SET verification = 'verified' WHERE kind = 'account'",
+        "UPDATE hosting_event SET verification = 'verified', signed_rev = '3kaaaaaaaaa43',
+             signed_state = 'sideways' WHERE seq = 1",
+        "UPDATE hosting_event SET signed_rev = '3kaaaaaaaaa43' WHERE seq = 1",
+        "UPDATE hosting_event SET verification = 'verified', content_held = true WHERE seq = 2",
+        "UPDATE subject_snapshot SET commit_proof = 'proved' WHERE source = 'relay'",
+        "UPDATE subject_snapshot SET commit_proof = 'verified' WHERE source = 'relay'",
+        "UPDATE subject_snapshot SET commit_proof_reason = 'bad_signature' WHERE source = 'relay'",
+    ] {
+        let e = sqlx::query(sql).execute(&pool).await.expect_err(sql);
+        assert_eq!(violation(e).0, CHECK_VIOLATION, "{sql}");
+    }
+    sqlx::query(
+        "UPDATE hosting_event SET verification = 'verified', content_held = true,
+             signed_rev = rev, signed_state = 'newer' WHERE seq = 1",
+    )
+    .execute(&pool)
+    .await
+    .expect("a verified update row");
+    sqlx::query(
+        "UPDATE subject_snapshot SET commit_proof = 'verified', commit_proof_reason = NULL,
+             commit_proof_rev = '3kaaaaaaaaa43', commit_proof_cid = 'bafycommit',
+             commit_proof_at = clock_timestamp() WHERE source = 'relay'",
+    )
+    .execute(&pool)
+    .await
+    .expect("a verified proof");
+
+    // relay_proof: one presence row per (uri, cid), one absence row per
+    // (uri, rev), the source domain and the 64 KiB cap.
+    let proof = |cid: &'static str, rev: &'static str| {
+        sqlx::query(
+            "INSERT INTO relay_proof (uri, cid, did, commit_cid, rev, key, proof_source,
+                 proof_host, blocks, created_at)
+             VALUES ('at://did:plc:a/app.bsky.feed.post/1', $1, 'did:plc:a', 'bafycommit', $2,
+                     'zQ3s', 'relay', 'wss://relay.example', '\\x00', clock_timestamp())",
+        )
+        .bind(cid)
+        .bind(rev)
+        .execute(&pool)
+    };
+    proof("bafyrelay", "3kaaaaaaaaa43").await.unwrap();
+    let e = proof("bafyrelay", "3kaaaaaaaaa44")
+        .await
+        .expect_err("one presence row per (uri, cid)");
+    assert_eq!(
+        violation(e),
+        (UNIQUE_VIOLATION.into(), "relay_proof_presence_idx".into())
+    );
+    proof("", "3kaaaaaaaaa45").await.unwrap();
+    proof("", "3kaaaaaaaaa46")
+        .await
+        .expect("a later absence gets its own row");
+    let e = proof("", "3kaaaaaaaaa45")
+        .await
+        .expect_err("one absence row per (uri, rev)");
+    assert_eq!(
+        violation(e),
+        (UNIQUE_VIOLATION.into(), "relay_proof_absence_idx".into())
+    );
+    for sql in [
+        "INSERT INTO relay_proof (uri, cid, did, commit_cid, rev, key, proof_source, proof_host,
+             blocks, created_at)
+         VALUES ('u', 'c', 'd', 'x', 'r', 'k', 'gossip', 'h', '\\x00', clock_timestamp())",
+        "INSERT INTO relay_proof (uri, cid, did, commit_cid, rev, key, proof_source, proof_host,
+             blocks, created_at)
+         VALUES ('u', 'c2', 'd', 'x', 'r', 'k', 'relay', 'h', decode(repeat('00', 65537), 'hex'),
+                 clock_timestamp())",
+    ] {
+        let e = sqlx::query(sql).execute(&pool).await.expect_err(sql);
+        assert_eq!(violation(e).0, CHECK_VIOLATION, "{sql}");
+    }
+
+    // relay_pending_verification.
+    let hosting_id: i64 = sqlx::query_scalar("SELECT id FROM hosting_event WHERE seq = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let park = |lookup: &'static str, commit: &'static str| {
+        sqlx::query(
+            "INSERT INTO relay_pending_verification (relay, did, uri, op, cid, rev, seq,
+                 commit_cid, hosting_event_id, bundle, bundle_bytes, lookup, created_at)
+             VALUES ('wss://relay.example', 'did:plc:a', 'at://did:plc:a/app.bsky.feed.post/1',
+                     'update', 'bafyrelay', '3kaaaaaaaaa43', 1, $1, $2, '\\x00', 1, $3,
+                     clock_timestamp())",
+        )
+        .bind(commit)
+        .bind(hosting_id)
+        .bind(lookup)
+        .execute(&pool)
+    };
+    park("found:bafyrelay", "bafycommit").await.unwrap();
+    let e = park("absent", "bafycommit")
+        .await
+        .expect_err("one bundle per (row, relay, commit)");
+    assert_eq!(violation(e).0, UNIQUE_VIOLATION);
+    park("mst_invalid", "bafyother").await.unwrap();
+    let e = park("maybe", "bafythird").await.expect_err("lookup domain");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+    let e = park("found:", "bafyfourth")
+        .await
+        .expect_err("found needs a CID");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+    // Deleting the hosting row (the L55 purge) takes its bundles with it.
+    sqlx::query("DELETE FROM hosting_event WHERE id = $1")
+        .bind(hosting_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM relay_pending_verification")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // The new chain and state columns exist.
+    for (table, column) in [
+        ("relay_chain", "last_data"),
+        ("subject_record_state", "relay_signed_rev"),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_name = $1 AND column_name = $2)",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(exists, "{table}.{column}");
+    }
 }
