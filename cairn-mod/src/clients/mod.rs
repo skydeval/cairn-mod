@@ -11,7 +11,9 @@
 //! - [`did`]: DID resolution with its cache and fallback order;
 //! - [`lexicon`]: answers checked against the committed lexicons;
 //! - [`pds`]: author PDS reads and the admin calls;
-//! - [`prism`]: E1 and E5.
+//! - [`prism`]: E1 and E5;
+//! - `stub_origins` (a `stubs` build only): the dev relaxation that lets
+//!   `cairn serve` reach the loopback verification stubs.
 
 pub mod appview;
 pub mod did;
@@ -20,3 +22,7 @@ pub mod hydration;
 pub mod lexicon;
 pub mod pds;
 pub mod prism;
+// Never in a default or release build: see `http`'s test
+// `a_build_without_the_stubs_feature_has_no_fetch_relaxation`.
+#[cfg(feature = "stubs")]
+pub mod stub_origins;

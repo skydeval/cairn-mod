@@ -35,15 +35,33 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
         .map_err(|e: toml::de::Error| ConfigError::Parse(e.message().to_owned()))?;
     let out = &mut Vec::new();
 
+    // `[dev]` first: in a `stubs` build its origins widen the URL checks
+    // below. Any other build sets it aside.
+    #[cfg(feature = "stubs")]
+    let dev = load_dev(Section::take(&mut root, "dev", out), out)?;
+    #[cfg(feature = "stubs")]
+    let rules = UrlRules::with_stub_origins(&dev.stub_origins);
+    #[cfg(not(feature = "stubs"))]
+    let rules = {
+        if root.remove("dev").is_some() {
+            aside(
+                out,
+                "dev",
+                "read only by a build with the stubs feature; the strict fetch rules apply",
+            );
+        }
+        UrlRules::default()
+    };
+
     let service = load_service(Section::take(&mut root, "service", out), out)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
-    let prism = load_prism(Section::take(&mut root, "prism", out), out)?;
-    let relays = load_relays(Section::take(&mut root, "relays", out), out);
+    let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
+    let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
     let retention = load_retention(Section::take(&mut root, "retention", out), out);
-    let hydration = load_hydration(Section::take(&mut root, "hydration", out), out);
-    let snapshot = load_snapshot(Section::take(&mut root, "snapshot", out), out);
-    let media = load_media(Section::take(&mut root, "media", out), out);
-    let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out)?;
+    let hydration = load_hydration(Section::take(&mut root, "hydration", out), out, rules);
+    let snapshot = load_snapshot(Section::take(&mut root, "snapshot", out), out, rules);
+    let media = load_media(Section::take(&mut root, "media", out), out, rules);
+    let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out, rules)?;
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
@@ -73,8 +91,45 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             reports,
             labels,
             ui,
+            #[cfg(feature = "stubs")]
+            dev,
         },
         set_aside: std::mem::take(out),
+    })
+}
+
+/// `[dev]` (a `stubs` build only). Never set aside: a bad entry fails the
+/// load, so a stub run never silently falls back to other rules.
+#[cfg(feature = "stubs")]
+fn load_dev(mut s: Section, out: &mut Vec<SetAside>) -> Result<DevConfig, ConfigError> {
+    use crate::clients::stub_origins::{StubOrigin, StubOrigins};
+    let mut origins = Vec::new();
+    match s.raw("stub_origins") {
+        None => {}
+        Some(toml::Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                let key = format!("{}[{i}]", s.path("stub_origins"));
+                let text = item
+                    .as_str()
+                    .ok_or_else(|| ConfigError::invalid(&key, "expected a string"))?;
+                origins.push(StubOrigin::parse(text).map_err(|e| ConfigError::invalid(&key, e))?);
+            }
+        }
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("stub_origins"),
+                "expected a list",
+            ));
+        }
+    }
+    let stub_origins = StubOrigins::new(origins);
+    let plc_url = s.strict_opt("plc_url", |v| {
+        UrlRules::with_stub_origins(&stub_origins).https(v)
+    })?;
+    s.finish(out);
+    Ok(DevConfig {
+        stub_origins,
+        plc_url,
     })
 }
 
@@ -126,9 +181,13 @@ fn load_database(
     })
 }
 
-fn load_prism(mut s: Section, out: &mut Vec<SetAside>) -> Result<PrismConfig, ConfigError> {
+fn load_prism(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<PrismConfig, ConfigError> {
     let did = s.req_did("did")?;
-    let url = s.strict_opt("url", NormalizedUrl::https)?;
+    let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
     s.finish(out);
     Ok(PrismConfig {
@@ -146,10 +205,10 @@ pub(super) fn default_relays() -> Vec<NormalizedUrl> {
         .collect()
 }
 
-fn load_relays(mut s: Section, out: &mut Vec<SetAside>) -> RelaysConfig {
+fn load_relays(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> RelaysConfig {
     let urls = s
         .opt_list("urls", out, |v| {
-            NormalizedUrl::with_scheme(v.as_str().ok_or("expected a string")?, "wss")
+            rules.wss(v.as_str().ok_or("expected a string")?)
         })
         .unwrap_or_else(default_relays);
     s.finish(out);
@@ -167,10 +226,10 @@ fn load_retention(mut s: Section, out: &mut Vec<SetAside>) -> RetentionConfig {
 /// The default `[hydration] fallback_appview_url`.
 pub(super) const DEFAULT_FALLBACK_APPVIEW: &str = "https://api.bsky.app";
 
-fn load_hydration(mut s: Section, out: &mut Vec<SetAside>) -> HydrationConfig {
-    let appview_url = s.opt_string_with("appview_url", out, NormalizedUrl::https);
+fn load_hydration(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> HydrationConfig {
+    let appview_url = s.opt_string_with("appview_url", out, |v| rules.https(v));
     let fallback_appview_url = s
-        .opt_string_with("fallback_appview_url", out, NormalizedUrl::https)
+        .opt_string_with("fallback_appview_url", out, |v| rules.https(v))
         .unwrap_or_else(|| NormalizedUrl::https(DEFAULT_FALLBACK_APPVIEW).expect("default"));
     s.finish(out);
     HydrationConfig {
@@ -187,7 +246,7 @@ pub(super) fn default_public_sources() -> Vec<PublicSource> {
         .collect()
 }
 
-fn load_snapshot(mut s: Section, out: &mut Vec<SetAside>) -> SnapshotConfig {
+fn load_snapshot(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> SnapshotConfig {
     let e5_absent = s
         .opt_string_with("e5", out, |v| {
             if v == "absent" {
@@ -199,7 +258,7 @@ fn load_snapshot(mut s: Section, out: &mut Vec<SetAside>) -> SnapshotConfig {
         .is_some();
     let public_sources = s
         .opt_list("public_sources", out, |v| {
-            PublicSource::parse(v.as_str().ok_or("expected a string")?)
+            PublicSource::parse_with(v.as_str().ok_or("expected a string")?, rules)
         })
         .unwrap_or_else(default_public_sources);
     s.finish(out);
@@ -217,7 +276,7 @@ fn to_u32(n: i64) -> u32 {
     u32::try_from(n).unwrap_or(0)
 }
 
-fn load_media(mut s: Section, out: &mut Vec<SetAside>) -> MediaConfig {
+fn load_media(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> MediaConfig {
     let max_image_bytes = to_u64(s.opt_int("max_image_bytes", 1..=i64::MAX, 10_485_760, out));
     let max_video_bytes = to_u64(s.opt_int("max_video_bytes", 1..=i64::MAX, 300_000_000, out));
     let max_concurrent_streams =
@@ -233,7 +292,7 @@ fn load_media(mut s: Section, out: &mut Vec<SetAside>) -> MediaConfig {
             let text = v.as_str().ok_or("expected a string")?;
             // Check the template with its placeholders filled in.
             let probe = text.replace("{did}", "did").replace("{cid}", "cid");
-            NormalizedUrl::https(&probe)?;
+            rules.https(&probe)?;
             Ok(text.to_owned())
         })
         .unwrap_or_default();
@@ -258,8 +317,13 @@ fn identity_field(key: &str, t: &toml::Table, field: &str) -> Result<String, Con
     }
 }
 
-fn pds_identity(key: &str, t: &toml::Table) -> Result<PdsIdentity, ConfigError> {
-    let url = NormalizedUrl::https(&identity_field(key, t, "url")?)
+fn pds_identity(
+    key: &str,
+    t: &toml::Table,
+    rules: UrlRules<'_>,
+) -> Result<PdsIdentity, ConfigError> {
+    let url = rules
+        .https(&identity_field(key, t, "url")?)
         .map_err(|e| ConfigError::invalid(format!("{key}.url"), e))?;
     let did = Did::parse(&identity_field(key, t, "did")?)
         .ok_or_else(|| ConfigError::invalid(format!("{key}.did"), "not a DID"))?;
@@ -270,11 +334,12 @@ fn load_pds_target(
     key: &str,
     entry: &toml::Value,
     out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
 ) -> Result<PdsTarget, ConfigError> {
     let t = entry
         .as_table()
         .ok_or_else(|| ConfigError::invalid(key, "expected a table"))?;
-    let current = pds_identity(key, t)?;
+    let current = pds_identity(key, t, rules)?;
     let mut previous = Vec::new();
     if let Some(prev) = t.get("previous") {
         let list = prev
@@ -285,7 +350,7 @@ fn load_pds_target(
             let pt = p
                 .as_table()
                 .ok_or_else(|| ConfigError::invalid(&pkey, "expected { url, did }"))?;
-            previous.push(pds_identity(&pkey, pt)?);
+            previous.push(pds_identity(&pkey, pt, rules)?);
             for k in pt.keys().filter(|k| !matches!(k.as_str(), "url" | "did")) {
                 aside(out, format!("{pkey}.{k}"), "unknown key");
             }
@@ -303,6 +368,7 @@ fn load_pds_target(
 fn load_enforcement(
     mut s: Section,
     out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
 ) -> Result<EnforcementConfig, ConfigError> {
     let pds_value = s.raw("pds");
     let reversal_settle_secs = to_u32(s.opt_int("reversal_settle_secs", 30..=3600, 120, out));
@@ -318,6 +384,7 @@ fn load_enforcement(
                 &format!("enforcement.pds[{i}]"),
                 entry,
                 out,
+                rules,
             )?);
         }
     }

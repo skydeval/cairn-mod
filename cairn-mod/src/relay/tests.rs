@@ -572,7 +572,7 @@ async fn plain_ws_and_private_addresses_are_refused_in_production() {
 #[sqlx::test]
 async fn an_empty_relay_list_turns_the_log_off(pool: PgPool) {
     let set = TrackedSet::new();
-    let (status, tasks) = start(&pool, &[], STUB, &set).await;
+    let (status, tasks) = start(&pool, &[], |_| STUB, &set).await;
     assert!(status.disabled);
     assert!(tasks.is_empty());
     assert!(

@@ -19,6 +19,11 @@
 //! - two `[[enforcement.pds]]` targets sharing an identity;
 //! - `CAIRN_SIGNING_KEY` set in the environment.
 //!
+//! **`[dev]`** is read only by a build with the `stubs` feature: its
+//! `stub_origins` widen the https/wss checks of the upstream URLs to those
+//! loopback origins, and a bad entry fails the load.
+//! Any other build sets the section aside, so it relaxes nothing.
+//!
 //! **Environment.** The only secret read from the environment is the
 //! database URL, from the variable `[database] url_env` names (default
 //! `CAIRN_DATABASE_URL`). No other `CAIRN_*` variable is read.
@@ -33,6 +38,7 @@ mod tests;
 use std::path::PathBuf;
 
 pub use self::load::{load, load_file};
+pub(crate) use self::url::UrlRules;
 pub use self::url::{NormalizedUrl, normalize_url};
 
 use crate::telemetry::Redacted;
@@ -136,6 +142,23 @@ pub struct Config {
     pub labels: LabelsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
+    /// `[dev]`: read only by a build with the `stubs` feature (decisions
+    /// log ); any other build sets the section aside.
+    #[cfg(feature = "stubs")]
+    pub dev: DevConfig,
+}
+
+/// `[dev]` (a `stubs` build only): what lets `cairn serve` reach the
+/// loopback verification stubs.
+#[cfg(feature = "stubs")]
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DevConfig {
+    /// `stub_origins`: `http://` or `ws://` loopback origins with a port.
+    /// Empty (the default) relaxes nothing.
+    pub stub_origins: crate::clients::stub_origins::StubOrigins,
+    /// `plc_url`: the PLC directory to resolve `did:plc` against, an https
+    /// URL or a configured stub origin. Default the public directory.
+    pub plc_url: Option<NormalizedUrl>,
 }
 
 /// `[service]`.
@@ -215,6 +238,10 @@ impl PublicSource {
     ///
     /// An unknown kind, or a URL that is not https.
     pub fn parse(s: &str) -> Result<Self, String> {
+        Self::parse_with(s, UrlRules::default())
+    }
+
+    pub(crate) fn parse_with(s: &str, rules: UrlRules<'_>) -> Result<Self, String> {
         match s {
             "prism" => return Ok(Self::Prism),
             "pds" => return Ok(Self::Pds),
@@ -223,7 +250,7 @@ impl PublicSource {
         let (kind, rest) = s
             .split_once(':')
             .ok_or_else(|| format!("unknown source kind {s:?}"))?;
-        let url = || NormalizedUrl::https(rest).map_err(|e| format!("{kind}: {e}"));
+        let url = || rules.https(rest).map_err(|e| format!("{kind}: {e}"));
         match kind {
             "record_cache" => Ok(Self::RecordCache(url()?)),
             "appview" => Ok(Self::Appview(url()?)),

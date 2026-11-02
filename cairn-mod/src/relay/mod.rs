@@ -76,10 +76,12 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
 
 /// Start the relay log: load the tracked set, then one consumer per relay
 /// and the periodic refresh. Returns the status the UI reads and the tasks.
+/// `policy` gives each relay's connect policy (production: always
+/// [`FetchPolicy::STRICT`]).
 pub async fn start(
     pool: &PgPool,
     relays: &[NormalizedUrl],
-    policy: FetchPolicy,
+    policy: impl Fn(&NormalizedUrl) -> FetchPolicy,
     tracked: &Arc<TrackedSet>,
 ) -> (Arc<RelayStatus>, Vec<JoinHandle<()>>) {
     let status = Arc::new(RelayStatus::new(relays.is_empty()));
@@ -104,7 +106,7 @@ pub async fn start(
             pool.clone(),
             r.as_str(),
             url,
-            policy,
+            policy(r),
             tracked.clone(),
             status.clone(),
         );

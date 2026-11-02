@@ -205,6 +205,9 @@ pub struct Limits {
 pub struct HttpClient {
     client: reqwest::Client,
     policy: FetchPolicy,
+    /// `[dev] stub_origins` (a `stubs` build only).
+    #[cfg(feature = "stubs")]
+    pub(super) stub_origins: Option<Arc<super::stub_origins::StubOrigins>>,
 }
 
 impl HttpClient {
@@ -231,6 +234,8 @@ impl HttpClient {
         Self {
             client: builder.build().expect("reqwest client"),
             policy,
+            #[cfg(feature = "stubs")]
+            stub_origins: None,
         }
     }
 
@@ -240,6 +245,16 @@ impl HttpClient {
     }
 
     fn check_url(&self, url: &Url) -> Result<(), FetchError> {
+        // A `stubs` build: plain http to a configured loopback stub origin
+        // (an IP literal, so no DNS answer is involved).
+        #[cfg(feature = "stubs")]
+        if self
+            .stub_origins
+            .as_ref()
+            .is_some_and(|o| o.admits(url, "http"))
+        {
+            return Ok(());
+        }
         match url.scheme() {
             "https" => {}
             "http" if self.policy.allow_http => {}
@@ -574,6 +589,71 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, FetchError::Connect), "{err}");
         assert!(!err.may_have_been_sent());
+    }
+
+    /// Decisions log : a default or release build cannot relax the SSRF
+    /// rules. `HttpClient::STUB_ORIGINS_BUILT` is an inherent constant of
+    /// the stub-origins module, which the `stubs` feature alone compiles.
+    /// An inherent constant takes precedence over a trait's, so if that
+    /// module (and with it the relaxation) were ever built without the
+    /// feature, this sees `true` and fails.
+    #[cfg(not(feature = "stubs"))]
+    #[test]
+    // The constants are the point: which one resolves is decided at compile
+    // time.
+    #[allow(clippy::assertions_on_constants)]
+    fn a_build_without_the_stubs_feature_has_no_fetch_relaxation() {
+        trait Absent {
+            const STUB_ORIGINS_BUILT: bool = false;
+        }
+        impl Absent for HttpClient {}
+        assert!(
+            !HttpClient::STUB_ORIGINS_BUILT,
+            "the stub-origin relaxation is compiled into a build without the stubs feature"
+        );
+        assert!(!cfg!(feature = "stubs"));
+        // The only clients serve builds are strict, and a `[dev]` section is
+        // set aside: the http stub URL it would admit is refused (exit 78).
+        assert_eq!(HttpClient::new().policy(), FetchPolicy::STRICT);
+        let text = r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/k"
+[prism]
+did = "did:web:prism.example"
+url = "http://127.0.0.1:7100"
+[ui]
+oauth_key_path = "/o"
+[dev]
+stub_origins = ["http://127.0.0.1:7100"]
+"#;
+        let env = |n: &str| (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned());
+        let err = crate::config::load(text, &env).unwrap_err();
+        assert!(err.to_string().contains("prism.url"), "{err}");
+        let loaded = crate::config::load(
+            &text.replace("url = \"http://127.0.0.1:7100\"\n[ui]", "[ui]"),
+            &env,
+        )
+        .unwrap();
+        assert!(
+            loaded.set_aside.iter().any(|s| s.key == "dev"),
+            "{:?}",
+            loaded.set_aside
+        );
+    }
+
+    /// The detection above works: in a `stubs` build it sees the constant.
+    #[cfg(feature = "stubs")]
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn the_relaxation_detection_sees_a_stubs_build() {
+        #[allow(dead_code)]
+        trait Absent {
+            const STUB_ORIGINS_BUILT: bool = false;
+        }
+        impl Absent for HttpClient {}
+        assert!(HttpClient::STUB_ORIGINS_BUILT);
     }
 
     #[test]

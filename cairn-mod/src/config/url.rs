@@ -51,6 +51,48 @@ impl NormalizedUrl {
     }
 }
 
+/// The scheme rules for configured upstream URLs: https (wss for relays).
+/// In a `stubs` build with `[dev] stub_origins`, a plain http (ws) URL at
+/// one of those origins is admitted too.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct UrlRules<'a> {
+    #[cfg(feature = "stubs")]
+    stubs: Option<&'a crate::clients::stub_origins::StubOrigins>,
+    #[cfg(not(feature = "stubs"))]
+    _strict: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> UrlRules<'a> {
+    /// Rules admitting `origins` as well (a `stubs` build only).
+    #[cfg(feature = "stubs")]
+    pub(crate) fn with_stub_origins(
+        origins: &'a crate::clients::stub_origins::StubOrigins,
+    ) -> Self {
+        Self {
+            stubs: Some(origins),
+        }
+    }
+
+    /// An https URL (or a configured http stub origin).
+    pub(crate) fn https(self, input: &str) -> Result<NormalizedUrl, String> {
+        self.secure(input, "https", "http")
+    }
+
+    /// A wss URL (or a configured ws stub origin).
+    pub(crate) fn wss(self, input: &str) -> Result<NormalizedUrl, String> {
+        self.secure(input, "wss", "ws")
+    }
+
+    #[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
+    fn secure(self, input: &str, scheme: &str, plain: &str) -> Result<NormalizedUrl, String> {
+        #[cfg(feature = "stubs")]
+        if self.stubs.is_some_and(|o| o.admits_text(input, plain)) {
+            return NormalizedUrl::parse(input);
+        }
+        NormalizedUrl::with_scheme(input, scheme)
+    }
+}
+
 impl std::fmt::Display for NormalizedUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

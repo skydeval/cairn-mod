@@ -64,11 +64,72 @@ pub struct Upstreams<M, I> {
     pub prism: Option<Arc<PrismClient>>,
 }
 
+/// The hardened client every upstream call of `serve` goes through:
+/// [`FetchPolicy::STRICT`]. In a build with the `stubs` feature and
+/// `[dev] stub_origins` set, it also admits plain http to those loopback
+/// origins, and only to them. A build without the
+/// feature has no other client.
+#[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
+pub fn upstream_http(loaded: &Loaded) -> HttpClient {
+    #[cfg(feature = "stubs")]
+    if !loaded.config.dev.stub_origins.is_empty() {
+        return HttpClient::with_stub_origins(Arc::new(loaded.config.dev.stub_origins.clone()));
+    }
+    HttpClient::new()
+}
+
+/// The DID resolver over `http`: the public PLC directory, or `[dev]
+/// plc_url` in a `stubs` build.
+#[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
+pub fn upstream_resolver(loaded: &Loaded, http: HttpClient) -> DidResolver {
+    #[cfg(feature = "stubs")]
+    if let Some(plc) = &loaded.config.dev.plc_url
+        && let Ok(plc) = url::Url::parse(plc.as_str())
+    {
+        return DidResolver::with(http, plc, Arc::new(SystemClock));
+    }
+    DidResolver::new(http)
+}
+
+/// Each relay's connect policy: [`FetchPolicy::STRICT`], or, in a `stubs`
+/// build, loopback ws for a relay at a configured `ws://` stub origin.
+#[cfg(feature = "stubs")]
+fn relay_policy(loaded: &Loaded) -> impl Fn(&crate::config::NormalizedUrl) -> FetchPolicy + '_ {
+    |relay| loaded.config.dev.stub_origins.relay_policy(relay)
+}
+
+/// Each relay's connect policy: always [`FetchPolicy::STRICT`].
+#[cfg(not(feature = "stubs"))]
+fn relay_policy(_: &Loaded) -> impl Fn(&crate::config::NormalizedUrl) -> FetchPolicy {
+    |_| FetchPolicy::STRICT
+}
+
+/// Say loudly at startup that a stub run's relaxation is on.
+#[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
+fn warn_if_relaxed(loaded: &Loaded) {
+    #[cfg(feature = "stubs")]
+    if !loaded.config.dev.stub_origins.is_empty() {
+        let origins: Vec<String> = loaded
+            .config
+            .dev
+            .stub_origins
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        tracing::warn!(
+            event = "stub_origins_admitted",
+            origins = %origins.join(" "),
+            plc = loaded.config.dev.plc_url.as_ref().map(|u| u.as_str()),
+            "a stubs build with [dev] stub_origins: plain http and ws to these loopback origins are allowed; never run this against real data"
+        );
+    }
+}
+
 /// The production upstreams: the prism clients over the hardened client,
 /// signing as the service with the label key.
 pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Client, E5Client> {
-    let http = HttpClient::new();
-    let resolver = DidResolver::new(http.clone());
+    let http = upstream_http(loaded);
+    let resolver = upstream_resolver(loaded, http.clone());
     let signer = ServiceSigner::new(
         loaded.config.service.did.as_str(),
         key,
@@ -189,6 +250,7 @@ where
         }
     };
 
+    warn_if_relaxed(loaded);
     let url = &loaded.config.database.url.0;
     let mut lock = InstanceLock::acquire(url, instance::RETRY).await;
 
@@ -229,7 +291,7 @@ where
     let (relay_status, relay_tasks) = relay::start(
         &pool,
         &loaded.config.relays.urls,
-        FetchPolicy::STRICT,
+        relay_policy(loaded),
         &tracked,
     )
     .await;
@@ -239,7 +301,7 @@ where
         // Missing-rev deadlines, gap serving and follow-up reads at the
         // author's PDS. The own-takedown check is the interim superset until
         // the shared predicate lands.
-        let http = HttpClient::new();
+        let http = upstream_http(loaded);
         let clock = Arc::new(SystemClock);
         let signer = ServiceSigner::new(
             loaded.config.service.did.as_str(),
@@ -248,7 +310,7 @@ where
         );
         background.push(relay::start_worker(
             pool.clone(),
-            DidResolver::new(http.clone()),
+            upstream_resolver(loaded, http.clone()),
             PdsClient::new(http, signer, clock),
             AnyOutboxRow,
         ));
@@ -270,7 +332,7 @@ where
         key: key.clone(),
         auth: Arc::new(ServiceAuth::new(
             loaded.config.service.did.as_str(),
-            DidResolver::new(HttpClient::new()),
+            upstream_resolver(loaded, upstream_http(loaded)),
             Arc::new(SystemClock),
         )),
         sequencer,
@@ -286,13 +348,13 @@ where
     };
     tracing::info!(event = "serving", addr = %listen, label_key = %key.did_key());
 
-    let ui_http = HttpClient::new();
+    let ui_http = upstream_http(loaded);
     let ui_state = UiState {
         pool: pool.clone(),
         flows: Flows::new(
             Arc::new(Client::new(&loaded.config, oauth_key)),
             ui_http.clone(),
-            DidResolver::new(ui_http),
+            upstream_resolver(loaded, ui_http),
         ),
         status: StatusSources {
             scope,
