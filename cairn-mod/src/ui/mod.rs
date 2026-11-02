@@ -272,5 +272,88 @@ pub fn router(state: UiState) -> Router {
         .with_state(state)
 }
 
+/// The routes the shipped proxy templates (`Caddyfile`,
+/// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s (#68;
+///  T3,  T3): `emitEvent` and cairn's email form posts, and
+/// `refreshStats` and cairn's stats refresh form. A trailing `/` is a
+/// prefix. The two form paths are reserved placeholders: those forms are
+/// not built yet and must post under them.
+pub const LONG_READ_ROUTES: [&str; 4] = [
+    "/xrpc/tools.ozone.moderation.emitEvent",
+    "/xrpc/tools.ozone.report.refreshStats",
+    "/ui/email/",
+    "/ui/analytics/refresh",
+];
+
+/// The read timeout the templates set on [`LONG_READ_ROUTES`].
+pub const LONG_READ_TIMEOUT_SECS: u64 = 200;
+
+#[cfg(test)]
+mod proxy_template_tests {
+    use super::*;
+
+    fn read(rel: &str) -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    #[test]
+    fn caddy_gives_the_long_routes_200_s_and_nothing_else() {
+        let c = read("Caddyfile");
+        let line = c
+            .lines()
+            .find(|l| l.trim_start().starts_with("@long path"))
+            .expect("the @long matcher");
+        for r in LONG_READ_ROUTES {
+            let caddy = if r.ends_with('/') {
+                format!("{r}*")
+            } else {
+                r.to_owned()
+            };
+            assert!(
+                line.split_whitespace().any(|w| w == caddy),
+                "{r} not in {line}"
+            );
+        }
+        let t = format!("{LONG_READ_TIMEOUT_SECS}s");
+        assert_eq!(c.matches(&format!("read_timeout {t}")).count(), 1);
+        assert_eq!(
+            c.matches(&format!("response_header_timeout {t}")).count(),
+            1
+        );
+        // No other timeout is set: other routes keep Caddy's defaults.
+        assert_eq!(c.matches("_timeout").count(), 2, "{c}");
+    }
+
+    #[test]
+    fn nginx_gives_the_long_routes_200_s_and_nothing_else() {
+        let n = read("deploy/nginx/cairn.conf");
+        let t = format!("proxy_read_timeout {LONG_READ_TIMEOUT_SECS}s;");
+        for r in LONG_READ_ROUTES {
+            let loc = if r.ends_with('/') {
+                format!("location {r} {{")
+            } else {
+                format!("location = {r} {{")
+            };
+            let at = n.find(&loc).unwrap_or_else(|| panic!("no {loc}"));
+            let block = &n[at..at + n[at..].find('}').expect("block end")];
+            assert!(block.contains(&t), "{r}: {block}");
+            assert!(block.contains("proxy_pass http://cairn;"), "{r}");
+        }
+        assert_eq!(n.matches(&t).count(), LONG_READ_ROUTES.len());
+        // The other read timeouts are the ones that were there: media and
+        // the label stream.
+        let others: Vec<&str> = n
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("proxy_read_timeout") && *l != t)
+            .collect();
+        assert_eq!(
+            others,
+            ["proxy_read_timeout 1h;", "proxy_read_timeout 180s;"]
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests;

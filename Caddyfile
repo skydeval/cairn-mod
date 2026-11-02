@@ -11,11 +11,28 @@
 # - /ui/media/t/* is never written to an access log (log_skip, Caddy 2.8+):
 #   a response's size is a private blob's size.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
+# - Long requests (@long) get a 200 s read timeout, set explicitly so the
+#   bound is stated: emitEvent and cairn's email form posts (a send is
+#   bounded at about 146 s plus its transaction;  T3), and
+#   refreshStats and cairn's stats refresh form (synchronous, slower the
+#   older the days;  T3). Every other route keeps Caddy's defaults.
+#   PLACEHOLDER paths: /ui/email/* and /ui/analytics/refresh are reserved
+#   for those forms, which are not built yet; they must post there.
 
 {$CAIRN_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
 	log_skip /ui/media/t/*
+
+	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh
+	handle @long {
+		reverse_proxy cairn:8080 {
+			transport http {
+				response_header_timeout 200s
+				read_timeout 200s
+			}
+		}
+	}
 
 	handle /ui/media/* {
 		reverse_proxy cairn:8080 {
