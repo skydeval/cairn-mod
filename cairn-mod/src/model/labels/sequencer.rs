@@ -30,7 +30,8 @@ use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio::sync::broadcast;
 
-use super::{Label, StoredLabel, wire_value};
+use super::store::{LabelRow, from_row};
+use super::{StoredLabel, wire_value};
 
 /// The NOTIFY channel.
 pub const CHANNEL: &str = "cairn_label";
@@ -53,41 +54,10 @@ pub struct Sequencer {
     tx: broadcast::Sender<Arc<StoredLabel>>,
 }
 
-type Row = (
-    i64,
-    String,
-    String,
-    String,
-    String,
-    bool,
-    String,
-    Option<String>,
-    Vec<u8>,
-    Option<i64>,
-);
-
-fn from_row(r: Row) -> StoredLabel {
-    StoredLabel {
-        id: r.0,
-        label: Label {
-            ver: 1,
-            src: r.1,
-            uri: r.2,
-            cid: (!r.3.is_empty()).then_some(r.3),
-            val: r.4,
-            neg: r.5,
-            cts: r.6,
-            exp: r.7,
-            sig: r.8.try_into().ok(),
-        },
-        event_id: r.9,
-    }
-}
-
 /// Rows with `after < id <= upto`, in id order, at most [`PAGE`].
 async fn page(pool: &PgPool, after: i64, upto: i64) -> Result<Vec<StoredLabel>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, src, uri, cid, val, neg, cts, exp, sig, event_id FROM label
+    let rows: Vec<LabelRow> = sqlx::query_as(
+        "SELECT id, seq, src, uri, cid, val, neg, cts, exp, sig, event_id FROM label
          WHERE id > $1 AND id <= $2 ORDER BY id LIMIT $3",
     )
     .bind(after)

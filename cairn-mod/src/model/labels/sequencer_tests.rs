@@ -10,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use super::sequencer::{
     self, CONNECTIONS_KEY, ClientEvent, Conn, Ended, HOLD_KEY, Sequencer, close,
 };
-use super::{Labeler, emit_for_event};
+use super::{Labelers, emit_for_event};
 use crate::auth::key::SigningKey;
 use crate::db::OrderedTx;
 use crate::model::events::{Event, EventType, write_event};
@@ -22,11 +22,12 @@ const SRC: &str = "did:web:mod.example";
 /// Take an account down (one `!takedown` label); the transaction is held
 /// open `hold` after its label insert before it commits.
 async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
-    let key = SigningKey::from_bytes([7; 32]);
-    let labeler = Labeler {
-        src: SRC,
-        key: &key,
-    };
+    let labelers = Labelers::new(
+        SRC,
+        Arc::new(SigningKey::from_bytes([7; 32])),
+        "did:web:labels-private.mod.example",
+        Arc::new(SigningKey::from_bytes([9; 32])),
+    );
     let ev = Event::new(
         EventType::Takedown,
         Subject::account(&format!("did:plc:acct{n}")).unwrap(),
@@ -34,7 +35,7 @@ async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
     );
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let labels = emit_for_event(&mut tx, labeler, &ev, &w).await.unwrap();
+    let labels = emit_for_event(&mut tx, &labelers, &ev, &w).await.unwrap();
     tokio::time::sleep(hold).await;
     tx.commit().await.unwrap();
     labels[0].id

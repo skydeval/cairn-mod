@@ -17,9 +17,48 @@ use sqlx::PgPool;
 
 use super::store::Labeler;
 use crate::auth::key::SigningKey;
+use crate::config::Config;
+use crate::model::subject::Subject;
 
 /// The `service_state` key holding both labelers' DIDs.
 pub const LABELER_DIDS_KEY: &str = "labeler_dids";
+
+/// The collection prefix whose records the private labeler labels (;
+/// exactly prism's source binding,).
+pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
+
+/// The labeler of a subject: a record whose collection
+/// starts with `tools.kryphocron.` goes to the private labeler; any other
+/// record and every account (DID) to the public one. By subject, never by
+/// value.
+pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
+    match subject.record_path() {
+        Some(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
+        _ => LabelerKind::Public,
+    }
+}
+
+/// The labeler of a label subject string: an `at://<did>/<collection>/…`
+/// URI routes by its collection as [`kind_for_subject`] does; a DID (or
+/// anything else) is public.
+pub fn kind_for_uri(uri: &str) -> LabelerKind {
+    let collection = uri
+        .strip_prefix("at://")
+        .and_then(|rest| rest.split('/').nth(1));
+    match collection {
+        Some(c) if c.starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
+        _ => LabelerKind::Public,
+    }
+}
+
+/// The configured DID of the labeler of `kind` (for readers that hold the
+/// configuration but no keys).
+pub fn labeler_did(config: &Config, kind: LabelerKind) -> &str {
+    match kind {
+        LabelerKind::Public => config.service.did.as_str(),
+        LabelerKind::Private => config.private_labeler.did.as_str(),
+    }
+}
 
 /// Which of the two labelers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,6 +138,21 @@ impl Labelers {
             LabelerKind::Public => &self.public,
             LabelerKind::Private => &self.private,
         }
+    }
+
+    /// The labeler of `subject` ([`kind_for_subject`]).
+    pub fn for_subject(&self, subject: &Subject) -> &LabelerIdentity {
+        self.get(kind_for_subject(subject))
+    }
+
+    /// The labeler of the label subject `uri` ([`kind_for_uri`]).
+    pub fn for_uri(&self, uri: &str) -> &LabelerIdentity {
+        self.get(kind_for_uri(uri))
+    }
+
+    /// The DID of `uri`'s labeler, for reads of its label rows.
+    pub fn did_for_uri(&self, uri: &str) -> &str {
+        &self.for_uri(uri).did
     }
 
     /// The labeler whose DID is `did`, if either.
@@ -206,6 +260,43 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(v, serde_json::json!({ "public": a, "private": b }));
+    }
+
+    ///: by subject, never by value; blobs never; an account
+    /// is public whatever posts its action concerns.
+    #[test]
+    fn routing_by_subject() {
+        let did = "did:plc:author";
+        let private =
+            Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap();
+        let public = Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap();
+        let account = Subject::account(did).unwrap();
+        assert_eq!(kind_for_subject(&private), LabelerKind::Private);
+        assert_eq!(kind_for_subject(&public), LabelerKind::Public);
+        assert_eq!(kind_for_subject(&account), LabelerKind::Public);
+        for s in [&private, &public, &account] {
+            assert_eq!(kind_for_uri(&s.label_uri()), kind_for_subject(s));
+        }
+        // Any tools.kryphocron.* collection, as prism binds it; nothing else.
+        assert_eq!(
+            kind_for_uri("at://did:plc:a/tools.kryphocron.graph.other/x"),
+            LabelerKind::Private
+        );
+        for uri in [
+            "did:plc:a",
+            "at://did:plc:a",
+            "at://did:plc:a/app.bsky.actor.profile/self",
+            "at://did:plc:a/tools.kryphocronx.feed.post/x",
+            "at://tools.kryphocron.feed.postPrivate",
+            "tools.kryphocron.feed.postPrivate",
+        ] {
+            assert_eq!(kind_for_uri(uri), LabelerKind::Public, "{uri}");
+        }
+        let k = Arc::new(SigningKey::from_bytes([1; 32]));
+        let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
+        assert_eq!(l.for_subject(&private).did, "did:web:b");
+        assert_eq!(l.did_for_uri(&public.label_uri()), "did:web:a");
+        assert_eq!(l.did_for_uri(did), "did:web:a");
     }
 
     #[test]

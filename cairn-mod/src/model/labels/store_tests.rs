@@ -13,6 +13,7 @@ use crate::model::subject::Subject;
 use crate::testing::skew;
 
 const SRC: &str = "did:web:mod.example";
+const PRIV: &str = "did:web:labels-private.mod.example";
 const DID: &str = "did:plc:author";
 const MOD: &str = "did:plc:moderator";
 
@@ -20,8 +21,28 @@ fn key() -> SigningKey {
     SigningKey::from_bytes([7; 32])
 }
 
+fn private_key() -> SigningKey {
+    SigningKey::from_bytes([9; 32])
+}
+
+fn labelers() -> Labelers {
+    Labelers::new(
+        SRC,
+        std::sync::Arc::new(key()),
+        PRIV,
+        std::sync::Arc::new(private_key()),
+    )
+}
+
 fn post() -> Subject {
     Subject::record(&format!("at://{DID}/app.bsky.feed.post/3kpost")).unwrap()
+}
+
+fn private_post() -> Subject {
+    Subject::record(&format!(
+        "at://{DID}/tools.kryphocron.feed.postPrivate/3kpriv"
+    ))
+    .unwrap()
 }
 
 fn account() -> Subject {
@@ -35,14 +56,12 @@ fn on(kind: EventType, subject: Subject, cid: Option<&str>) -> Event {
 }
 
 async fn act(pool: &PgPool, ev: &Event) -> (Written, Vec<StoredLabel>) {
-    let k = key();
-    let labeler = Labeler { src: SRC, key: &k };
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(uri) = ev.subject.uri() {
         tx.lock_uri(&uri).await.unwrap();
     }
     let w = write_event(&mut tx, ev).await.unwrap();
-    let labels = emit_for_event(&mut tx, labeler, ev, &w).await.unwrap();
+    let labels = emit_for_event(&mut tx, &labelers(), ev, &w).await.unwrap();
     tx.commit().await.unwrap();
     (w, labels)
 }
@@ -187,31 +206,31 @@ async fn label_event_negations(pool: PgPool) {
 /// and a rolled-back insert leaves no gap.
 #[sqlx::test]
 async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
-    const OTHER: &str = "did:web:labels-private.mod.example";
-    let write = |src: &'static str, commit: bool| {
+    let write = |subject: Subject, commit: bool| {
         let pool = pool.clone();
-        let k = SigningKey::from_bytes([7; 32]);
         async move {
-            let labeler = Labeler { src, key: &k };
-            let mut ev = on(EventType::Label, account(), None);
+            let mut ev = on(EventType::Label, subject, Some("bafyv1"));
             ev.create_label_vals = vec!["spam".into()];
             let mut tx = OrderedTx::begin(&pool).await.unwrap();
+            if let Some(uri) = ev.subject.uri() {
+                tx.lock_uri(&uri).await.unwrap();
+            }
             let w = write_event(&mut tx, &ev).await.unwrap();
-            emit_for_event(&mut tx, labeler, &ev, &w).await.unwrap();
+            emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
             if commit {
                 tx.commit().await.unwrap();
             }
         }
     };
-    for (src, commit) in [
-        (SRC, true),
-        (OTHER, true),
-        (SRC, false), // rolled back
-        (SRC, true),
-        (OTHER, true),
-        (OTHER, true),
+    for (subject, commit) in [
+        (account(), true),
+        (private_post(), true),
+        (post(), false), // rolled back
+        (post(), true),
+        (private_post(), true),
+        (private_post(), true),
     ] {
-        write(src, commit).await;
+        write(subject, commit).await;
     }
     let rows: Vec<(String, i64)> = sqlx::query_as("SELECT src, seq FROM label ORDER BY id")
         .fetch_all(&pool)
@@ -224,7 +243,69 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
             .collect()
     };
     assert_eq!(of(SRC), [1, 2]);
-    assert_eq!(of(OTHER), [1, 2, 3]);
+    assert_eq!(of(PRIV), [1, 2, 3]);
+}
+
+///: a `tools.kryphocron.*` record's labels are signed and
+/// sequenced by the private labeler; an `app.bsky.*` record's and every
+/// account's (even over private posts) by the public one. The same value on
+/// both kinds goes to each subject's labeler.
+#[sqlx::test]
+async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
+    let (_, l) = act(
+        &pool,
+        &on(EventType::Takedown, private_post(), Some("bafypriv")),
+    )
+    .await;
+    assert_eq!((l[0].label.src.as_str(), l[0].seq), (PRIV, 1));
+    verify_label(&private_key().public_multibase(), &l[0].label).expect("the private key");
+    assert!(verify_label(&key().public_multibase(), &l[0].label).is_err());
+
+    let (_, l) = act(&pool, &on(EventType::Takedown, account(), None)).await;
+    assert_eq!((l[0].label.src.as_str(), l[0].seq), (SRC, 1));
+    verify(&l[0]);
+
+    for (subject, want) in [(private_post(), PRIV), (post(), SRC)] {
+        let mut ev = on(EventType::Label, subject, Some("bafyv1"));
+        ev.create_label_vals = vec!["!hide".into()];
+        let (_, l) = act(&pool, &ev).await;
+        assert_eq!(l[0].label.src, want);
+    }
+
+    // A reversal finds and negates the private rows on the private labeler.
+    let (_, l) = act(
+        &pool,
+        &on(EventType::ReverseTakedown, private_post(), Some("bafynew")),
+    )
+    .await;
+    assert_eq!(l.len(), 1);
+    assert!(l[0].label.neg);
+    assert_eq!(
+        (l[0].label.src.as_str(), l[0].label.cid.as_deref()),
+        (PRIV, Some("bafypriv"))
+    );
+    // So does the release path's entry point, routed by the URI.
+    let uri = private_post().uri().unwrap();
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_uri(&uri).await.unwrap();
+    tx.lock_chain_tip().await.unwrap();
+    let n = negate_active(&mut tx, &labelers(), &uri, &["!hide"], Utc::now(), None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].label.src, PRIV);
+    let mut c = pool.acquire().await.unwrap();
+    assert!(
+        active_rows(&mut c, PRIV, &uri, &[], None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        active_rows(&mut c, SRC, DID, &[], None).await.unwrap(),
+        [(None, "!takedown".to_owned())]
+    );
 }
 
 #[sqlx::test]
@@ -246,8 +327,7 @@ async fn other_event_types_write_no_labels(pool: PgPool) {
 
 #[sqlx::test]
 async fn labels_need_the_chain_tip(pool: PgPool) {
-    let k = key();
-    let labeler = Labeler { src: SRC, key: &k };
+    let labelers = labelers();
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     let fake = Written {
         event_id: 1,
@@ -261,14 +341,14 @@ async fn labels_need_the_chain_tip(pool: PgPool) {
     };
     let err = emit_for_event(
         &mut tx,
-        labeler,
+        &labelers,
         &on(EventType::Takedown, account(), None),
         &fake,
     )
     .await
     .unwrap_err();
     assert!(matches!(err, LabelError::Tx(_)), "{err:?}");
-    let err = negate_active(&mut tx, labeler, DID, &["!takedown"], Utc::now(), None)
+    let err = negate_active(&mut tx, &labelers, DID, &["!takedown"], Utc::now(), None)
         .await
         .unwrap_err();
     assert!(matches!(err, LabelError::Tx(_)), "{err:?}");
@@ -330,8 +410,98 @@ fn no_label_insert_outside_the_store() {
 // ---------------------------------------------------------------------------
 
 async fn q(pool: &PgPool, query: &str) -> Result<QueryLabelsPage, crate::error::XrpcError> {
+    q_on(pool, SRC, query).await
+}
+
+async fn q_on(
+    pool: &PgPool,
+    src: &str,
+    query: &str,
+) -> Result<QueryLabelsPage, crate::error::XrpcError> {
     let mut c = pool.acquire().await.unwrap();
-    query_labels(&mut c, &QueryLabels::from_query(query)?).await
+    query_labels(&mut c, src, &QueryLabels::from_query(query)?).await
+}
+
+///: each origin's `queryLabels` serves its own labeler's rows only,
+/// whatever `sources` or `uriPatterns` ask; the cursor is that labeler's
+/// `seq`.
+#[sqlx::test]
+async fn query_labels_never_crosses_labelers(pool: PgPool) {
+    // Interleaved: public, private, public, private, public.
+    let label = |s: Subject| {
+        let mut ev = on(EventType::Label, s, Some("bafyv1"));
+        ev.create_label_vals = vec!["spam".into()];
+        ev
+    };
+    let a = Subject::record(&format!("at://{DID}/app.bsky.feed.post/a")).unwrap();
+    let b = Subject::record(&format!("at://{DID}/app.bsky.feed.post/b")).unwrap();
+    let p = Subject::record(&format!("at://{DID}/tools.kryphocron.feed.postPrivate/p")).unwrap();
+    let p2 = Subject::record(&format!("at://{DID}/tools.kryphocron.feed.postPrivate/p2")).unwrap();
+    for s in [a, p.clone(), b, p2] {
+        act(&pool, &label(s)).await;
+    }
+    act(&pool, &label(account())).await;
+
+    let srcs = |page: &QueryLabelsPage| -> Vec<(String, i64)> {
+        page.labels
+            .iter()
+            .map(|l| (l.label.src.clone(), l.seq))
+            .collect()
+    };
+    let all = q(&pool, "uriPatterns=*").await.unwrap();
+    assert_eq!(
+        srcs(&all),
+        [(SRC.into(), 1), (SRC.into(), 2), (SRC.into(), 3)],
+        "the public labeler's rows only, in seq order"
+    );
+    let private = q_on(&pool, PRIV, "uriPatterns=*").await.unwrap();
+    assert_eq!(srcs(&private), [(PRIV.into(), 1), (PRIV.into(), 2)]);
+
+    // The public origin, asked for the private labeler's rows.
+    for query in [
+        format!("uriPatterns=*&sources={PRIV}"),
+        format!("uriPatterns={}", urlenc(&p.uri().unwrap())),
+        format!(
+            "uriPatterns={}",
+            urlenc(&format!("at://{DID}/tools.kryphocron.*"))
+        ),
+    ] {
+        let page = q(&pool, &query).await.unwrap();
+        assert!(page.labels.is_empty(), "{query}");
+    }
+    // And the private origin, asked for public rows.
+    for query in [
+        format!("uriPatterns=*&sources={SRC}"),
+        format!("uriPatterns={DID}"),
+    ] {
+        let page = q_on(&pool, PRIV, &query).await.unwrap();
+        assert!(page.labels.is_empty(), "{query}");
+    }
+    // sources naming its own labeler is allowed (it narrows nothing), and
+    // naming both returns this origin's rows only.
+    let page = q(&pool, &format!("uriPatterns=*&sources={SRC}"))
+        .await
+        .unwrap();
+    assert_eq!(page.labels.len(), 3);
+    let page = q(
+        &pool,
+        &format!("uriPatterns=*&sources={PRIV}&sources={SRC}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(srcs(&page), srcs(&all));
+
+    // The cursor is the seq.
+    let p1 = q(&pool, "uriPatterns=*&limit=2").await.unwrap();
+    assert_eq!(p1.cursor.as_deref(), Some("2"));
+    let p2 = q(&pool, "uriPatterns=*&limit=2&cursor=2").await.unwrap();
+    assert_eq!(srcs(&p2), [(SRC.into(), 3)]);
+    assert_eq!(p2.cursor, None);
+    let json = query_labels_json(&p2);
+    assert!(
+        !json.to_string().contains("\"seq\""),
+        "no row id or seq in a label"
+    );
 }
 
 #[sqlx::test]
@@ -470,7 +640,10 @@ async fn query_labels_over_http(pool: PgPool) {
             "/xrpc/com.atproto.label.queryLabels",
             axum::routing::get(crate::xrpc::label::query_labels),
         )
-        .with_state(pool.clone());
+        .with_state(crate::xrpc::label::LabelQuery {
+            pool: pool.clone(),
+            src: SRC.into(),
+        });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

@@ -183,7 +183,10 @@ pub fn router(state: AppState) -> Router {
             "/xrpc/com.atproto.label.queryLabels",
             get(label::query_labels),
         )
-        .with_state(state.pool.clone())
+        .with_state(label::LabelQuery {
+            pool: state.pool.clone(),
+            src: state.config.service.did.as_str().to_owned(),
+        })
         .merge(
             Router::new()
                 .route(

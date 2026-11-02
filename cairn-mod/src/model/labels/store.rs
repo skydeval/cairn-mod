@@ -21,6 +21,7 @@
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use sqlx::PgConnection;
 
+use super::identity::Labelers;
 use super::{Label, LabelSignError, sign_label};
 use crate::auth::key::SigningKey;
 use crate::db::txn::{LockOrderError, OrderedTx, TxError};
@@ -28,10 +29,12 @@ use crate::error::XrpcError;
 use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
 
-/// The service's label signer: its DID (`src`) and `#atproto_label` key.
+/// One labeler's signer: its DID (`src`) and `#atproto_label` key (L66,
+///). The write entry points take both labelers and route each label
+/// to its subject's ([`super::identity::kind_for_uri`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Labeler<'a> {
-    /// The service DID, every label's `src`.
+    /// The labeler's DID, every one of its labels' `src`.
     pub src: &'a str,
     /// The label key.
     pub key: &'a SigningKey,
@@ -63,8 +66,11 @@ impl From<LockOrderError> for LabelError {
 /// A stored label row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredLabel {
-    /// The row id: the `subscribeLabels` sequence.
+    /// The row id: an internal key, never served by a label endpoint.
     pub id: i64,
+    /// Its position in its labeler's (`label.src`'s) gap-free sequence: the
+    /// `subscribeLabels` seq and `queryLabels` cursor.
+    pub seq: i64,
     /// The signed label.
     pub label: Label,
     /// The event that wrote it.
@@ -91,11 +97,11 @@ async fn insert(
     // `seq`: one more than the labeler's highest (1 for its first label).
     // The chain-tip lock serializes every insert, so no two take the same
     // number and a rolled-back insert leaves no gap.
-    let id: i64 = sqlx::query_scalar(
+    let (id, seq): (i64, i64) = sqlx::query_as(
         "INSERT INTO label (src, seq, uri, cid, val, neg, cts, exp, sig, event_id)
          VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM label WHERE src = $1),
                  $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id",
+         RETURNING id, seq",
     )
     .bind(&label.src)
     .bind(&label.uri)
@@ -108,14 +114,16 @@ async fn insert(
     .bind(event_id)
     .fetch_one(&mut *conn)
     .await?;
-    // Delivered at commit, to the sequencer.
+    // Delivered at commit, to the sequencer: `<seq> <src>`, enough
+    // to route it to its labeler's consumers.
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(super::sequencer::CHANNEL)
-        .bind(id.to_string())
+        .bind(format!("{seq} {}", label.src))
         .execute(&mut *conn)
         .await?;
     Ok(StoredLabel {
         id,
+        seq,
         label,
         event_id,
     })
@@ -123,7 +131,9 @@ async fn insert(
 
 /// The active `(cid, val)` pairs on `uri` among `vals` (all values when
 /// `vals` is empty), judged at `now` (or the database clock when `None`).
-/// `cid` is `None` for a label without one.
+/// `cid` is `None` for a label without one. `src` is `uri`'s labeler's DID
+/// (: [`Labelers::did_for_uri`] or
+/// [`super::identity::labeler_did`]); the other labeler holds no row on it.
 ///
 /// # Errors
 ///
@@ -174,13 +184,27 @@ pub async fn is_active(
 }
 
 /// Negate every active row of each of `vals` on `uri`, each at its own CID
-///, stamped `cts`. Returns the negation rows written (none when
-/// nothing was active). The transaction must hold the chain-tip lock.
+///, stamped `cts`, on `uri`'s labeler (: the rows it negates
+/// are on that labeler, since every row has its subject's labeler as
+/// `src`). Returns the negation rows written (none when nothing was
+/// active). The transaction must hold the chain-tip lock.
 ///
 /// # Errors
 ///
 /// The chain-tip lock is not held; a signing or database error.
 pub async fn negate_active(
+    tx: &mut OrderedTx,
+    labelers: &Labelers,
+    uri: &str,
+    vals: &[&str],
+    now: DateTime<Utc>,
+    event_id: Option<i64>,
+) -> Result<Vec<StoredLabel>, LabelError> {
+    let labeler = labelers.for_uri(uri).labeler();
+    negate_on(tx, labeler, uri, vals, now, event_id).await
+}
+
+async fn negate_on(
     tx: &mut OrderedTx,
     labeler: Labeler<'_>,
     uri: &str,
@@ -227,16 +251,22 @@ pub async fn negate_active(
 /// negations of are the caller's choice of not
 /// calling this for a reversal.
 ///
+/// Every label is signed and sequenced by the subject's labeler: the
+/// private one for a `tools.kryphocron.*` record, the public one for any
+/// other record and every account. A blob is never a label subject: a label
+/// event naming blobs labels the record, so it routes with the record.
+///
 /// # Errors
 ///
 /// The chain-tip lock is not held; a signing or database error.
 pub async fn emit_for_event(
     tx: &mut OrderedTx,
-    labeler: Labeler<'_>,
+    labelers: &Labelers,
     ev: &Event,
     written: &Written,
 ) -> Result<Vec<StoredLabel>, LabelError> {
     tx.after_chain_tip()?;
+    let labeler = labelers.for_subject(&ev.subject).labeler();
     let now = written.created_at;
     let uri = ev.subject.label_uri();
     let cid = if ev.subject.is_record() {
@@ -272,7 +302,7 @@ pub async fn emit_for_event(
             } else {
                 &[TAKEDOWN, SUSPEND]
             };
-            out.extend(negate_active(tx, labeler, &uri, vals, now, id).await?);
+            out.extend(negate_on(tx, labeler, &uri, vals, now, id).await?);
         }
         EventType::Label => {
             let exp = ev
@@ -282,7 +312,7 @@ pub async fn emit_for_event(
                 out.push(insert(tx, labeler, new(val, cid.clone(), exp.clone()), id).await?);
             }
             for val in &ev.negate_label_vals {
-                let negated = negate_active(tx, labeler, &uri, &[val.as_str()], now, id).await?;
+                let negated = negate_on(tx, labeler, &uri, &[val.as_str()], now, id).await?;
                 if negated.is_empty() {
                     let mut n = new(val, cid.clone(), None);
                     n.neg = true;
@@ -311,7 +341,7 @@ pub struct QueryLabels {
     pub sources: Vec<String>,
     /// Page size, 1..=250 (default 50).
     pub limit: Option<i64>,
-    /// The last row id of the previous page.
+    /// The last `seq` of the previous page.
     pub cursor: Option<String>,
 }
 
@@ -344,7 +374,7 @@ impl QueryLabels {
 /// A `queryLabels` answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLabelsPage {
-    /// The latest row per `(src, uri, cid, val)` matching, in id order.
+    /// The latest row per `(src, uri, cid, val)` matching, in `seq` order.
     pub labels: Vec<StoredLabel>,
     /// The cursor for the next page, when this page is full.
     pub cursor: Option<String>,
@@ -361,11 +391,49 @@ fn like_escape(s: &str) -> String {
     out
 }
 
-/// `com.atproto.label.queryLabels`: the latest row per
-/// `(src, uri, cid, val)` whose URI matches a pattern, negations and expired
-/// labels included (a consumer needs them to drop what it holds), in id
-/// order. A pattern is an exact URI or DID, or ends in a single `*`, which
-/// matches any URI with the prefix before it.
+/// The columns of a full label row, in [`from_row`]'s order.
+pub(super) type LabelRow = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+    Option<String>,
+    Vec<u8>,
+    Option<i64>,
+);
+
+/// A [`StoredLabel`] from `id, seq, src, uri, cid, val, neg, cts, exp, sig,
+/// event_id`.
+pub(super) fn from_row(r: LabelRow) -> StoredLabel {
+    StoredLabel {
+        id: r.0,
+        seq: r.1,
+        label: Label {
+            ver: 1,
+            src: r.2,
+            uri: r.3,
+            cid: (!r.4.is_empty()).then_some(r.4),
+            val: r.5,
+            neg: r.6,
+            cts: r.7,
+            exp: r.8,
+            sig: r.9.try_into().ok(),
+        },
+        event_id: r.10,
+    }
+}
+
+/// `com.atproto.label.queryLabels` of **one labeler**, `src`
+///: the latest row per `(src, uri, cid, val)`
+/// of that labeler whose URI matches a pattern, negations and expired labels
+/// included (a consumer needs them to drop what it holds), in `seq` order. A
+/// `sources` list only narrows: naming the other labeler returns nothing. A
+/// pattern is an exact URI or DID, or ends in a single `*`, which matches
+/// any URI with the prefix before it. The cursor is the labeler's `seq`.
 ///
 /// # Errors
 ///
@@ -374,6 +442,7 @@ fn like_escape(s: &str) -> String {
 /// `500`.
 pub async fn query_labels(
     conn: &mut PgConnection,
+    src: &str,
     q: &QueryLabels,
 ) -> Result<QueryLabelsPage, XrpcError> {
     if q.uri_patterns.is_empty() {
@@ -404,31 +473,21 @@ pub async fn query_labels(
             }
         }
     }
-    type Row = (
-        i64,
-        String,
-        String,
-        String,
-        String,
-        bool,
-        String,
-        Option<String>,
-        Vec<u8>,
-        Option<i64>,
-    );
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT l.id, l.src, l.uri, l.cid, l.val, l.neg, l.cts, l.exp, l.sig, l.event_id
+    let rows: Vec<LabelRow> = sqlx::query_as(
+        "SELECT l.id, l.seq, l.src, l.uri, l.cid, l.val, l.neg, l.cts, l.exp, l.sig, l.event_id
          FROM label l
-         WHERE l.id > $1
-           AND (l.uri = ANY($2) OR l.uri LIKE ANY($3))
-           AND (cardinality($4::text[]) = 0 OR l.src = ANY($4))
+         WHERE l.src = $1
+           AND l.seq > $2
+           AND (l.uri = ANY($3) OR l.uri LIKE ANY($4))
+           AND (cardinality($5::text[]) = 0 OR l.src = ANY($5))
            AND NOT EXISTS (
                SELECT 1 FROM label n
                WHERE n.src = l.src AND n.uri = l.uri AND n.cid = l.cid AND n.val = l.val
                  AND n.id > l.id)
-         ORDER BY l.id
-         LIMIT $5",
+         ORDER BY l.seq
+         LIMIT $6",
     )
+    .bind(src)
     .bind(after)
     .bind(&exact)
     .bind(&prefixes)
@@ -441,26 +500,9 @@ pub async fn query_labels(
         XrpcError::internal()
     })?;
     let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) == limit;
-    let labels: Vec<StoredLabel> = rows
-        .into_iter()
-        .map(|r| StoredLabel {
-            id: r.0,
-            label: Label {
-                ver: 1,
-                src: r.1,
-                uri: r.2,
-                cid: (!r.3.is_empty()).then_some(r.3),
-                val: r.4,
-                neg: r.5,
-                cts: r.6,
-                exp: r.7,
-                sig: r.8.try_into().ok(),
-            },
-            event_id: r.9,
-        })
-        .collect();
+    let labels: Vec<StoredLabel> = rows.into_iter().map(from_row).collect();
     let cursor = if full {
-        labels.last().map(|l| l.id.to_string())
+        labels.last().map(|l| l.seq.to_string())
     } else {
         None
     };
