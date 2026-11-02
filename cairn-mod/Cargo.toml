@@ -1,0 +1,11 @@
+[package]
+name = "cairn-mod"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+description = "ATProto moderation service for kryphocron and public communities, with Ozone-compatible APIs"
+publish = false
+repository = "https://github.com/skydeval/cairn-mod"
+
+[dependencies]
