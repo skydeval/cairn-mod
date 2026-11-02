@@ -1,0 +1,165 @@
+//! The status header on every UI screen (, with the
+//! restore holds and connection list of, terminal-9 N840):
+//!
+//! - the effective mode, prism's observed scope and when it was last
+//!   confirmed, the configured ceiling;
+//! - banners: unscoped, clamped, `prism_endpoint_mismatch`
+//!  , service-record drift, the label hold and the
+//!   subscribeLabels connections recorded during it, the timed-reversal
+//!   hold, relays silent for 5 minutes, relay log off.
+//!
+//! [`StatusView::gather`] reads the live sources; the view itself is plain
+//! data, so each banner renders from a fixture. Also served alone at
+//! `/ui/partials/status` for an htmx refresh.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use askama::Template;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::Value;
+use sqlx::PgPool;
+use tokio::time::Instant;
+
+use crate::clients::prism::PrismClient;
+use crate::model::labels::sequencer::{CONNECTIONS_KEY, HOLD_KEY};
+use crate::model::scope::{ModeView, ScopeHandle};
+use crate::relay::RelayStatus;
+
+/// The `service_state` key of the timed-reversal hold.
+pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
+/// How long without a relay frame before the header warns.
+pub const RELAY_SILENCE: Duration = Duration::from_secs(300);
+
+/// The mode line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeLine {
+    /// The effective mode.
+    pub effective: String,
+    /// prism's observed scope.
+    pub observed: String,
+    /// The configured ceiling, or `none`.
+    pub ceiling: String,
+    /// When the scope was last confirmed.
+    pub confirmed_at: String,
+}
+
+/// One subscribeLabels connection recorded during a hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnLine {
+    /// When it connected.
+    pub at: String,
+    /// Its cursor, or `none`.
+    pub cursor: String,
+    /// Whether it was answered `FutureCursor`.
+    pub future_cursor: bool,
+}
+
+/// Everything the header shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusView {
+    /// The mode line; `None` while unscoped.
+    pub mode: Option<ModeLine>,
+    /// The ceiling is wider than prism's scope.
+    pub clamped: bool,
+    /// The published record's mode (or `none`), when it drifted.
+    pub drift: Option<String>,
+    /// `[prism] url` differs from prism's DID document.
+    pub endpoint_mismatch: bool,
+    /// Labels are held after a restore.
+    pub labels_held: bool,
+    /// Timed reversals are held after a restore.
+    pub timed_held: bool,
+    /// subscribeLabels connections since the restore.
+    pub connections: Vec<ConnLine>,
+    /// `[relays] urls = []`.
+    pub relays_off: bool,
+    /// No relay frame for 5 minutes.
+    pub relays_silent: bool,
+}
+
+/// Where the header's facts come from.
+#[derive(Debug, Clone)]
+pub struct StatusSources {
+    /// The published mode.
+    pub scope: ScopeHandle,
+    /// prism's client (its endpoint-mismatch flag), when there is one.
+    pub prism: Option<Arc<PrismClient>>,
+    /// The relay log.
+    pub relays: Arc<RelayStatus>,
+    /// When the process started (the relay silence clock before any frame).
+    pub started: Instant,
+}
+
+fn time(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+impl StatusView {
+    /// Read the live sources.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn gather(pool: &PgPool, src: &StatusSources) -> Result<Self, sqlx::Error> {
+        let state = src.scope.current();
+        let mut v = Self {
+            clamped: state.mode.clamped(),
+            drift: state
+                .drift
+                .map(|p| p.map_or_else(|| "none".to_owned(), |m| m.as_str().to_owned())),
+            endpoint_mismatch: src.prism.as_ref().is_some_and(|p| p.endpoint_mismatch()),
+            relays_off: src.relays.disabled,
+            relays_silent: src.relays.silent_for(RELAY_SILENCE, src.started),
+            ..Self::default()
+        };
+        if let ModeView::Scoped {
+            effective,
+            observed,
+            ceiling,
+            confirmed_at,
+        } = state.mode
+        {
+            v.mode = Some(ModeLine {
+                effective: effective.as_str().to_owned(),
+                observed: observed.as_str().to_owned(),
+                ceiling: ceiling.map_or("none", |c| c.as_str()).to_owned(),
+                confirmed_at: time(confirmed_at),
+            });
+        }
+        let rows: Vec<(String, Value)> =
+            sqlx::query_as("SELECT key, value FROM service_state WHERE key = ANY($1)")
+                .bind([HOLD_KEY, TIMED_HOLD_KEY, CONNECTIONS_KEY])
+                .fetch_all(pool)
+                .await?;
+        for (k, value) in rows {
+            match k.as_str() {
+                HOLD_KEY => v.labels_held = value == Value::Bool(true),
+                TIMED_HOLD_KEY => v.timed_held = value == Value::Bool(true),
+                _ => {
+                    v.connections = value
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|c| ConnLine {
+                                    at: c["at"].as_str().unwrap_or_default().to_owned(),
+                                    cursor: c["cursor"].as_str().unwrap_or("none").to_owned(),
+                                    future_cursor: c["futureCursor"].as_bool().unwrap_or(false),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
+            }
+        }
+        Ok(v)
+    }
+}
+
+/// The header alone.
+#[derive(Template)]
+#[template(path = "status.html")]
+pub struct StatusTemplate<'a> {
+    /// The facts.
+    pub status: &'a StatusView,
+}

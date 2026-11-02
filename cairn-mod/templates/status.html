@@ -1,0 +1,40 @@
+<header id="status" class="status">
+{% match status.mode %}
+{% when Some with (m) %}
+  <p class="mode">Mode <strong>{{ m.effective }}</strong>; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}</p>
+{% when None %}
+  <p class="banner unscoped">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new subject is admitted until it is.</p>
+{% endmatch %}
+{% if status.clamped %}
+  <p class="banner clamped">The configured mode is wider than prism's scope: cairn runs at prism's scope.</p>
+{% endif %}
+{% if status.endpoint_mismatch %}
+  <p class="banner mismatch">prism_endpoint_mismatch: [prism] url does not match prism's #bsky_appview endpoint. Reads from prism fail until it does.</p>
+{% endif %}
+{% match status.drift %}
+{% when Some with (published) %}
+  <p class="banner drift">The published service record ({{ published }}) does not match the effective mode. Run cairn publish-service-record.</p>
+{% when None %}
+{% endmatch %}
+{% if status.labels_held %}
+  <p class="banner hold">Labels are held after a restore: no label is written until cairn admin release-labels.</p>
+  <div class="connections">
+    <p>subscribeLabels connections since the restore:</p>
+    {% if status.connections.is_empty() %}<p>none</p>{% else %}
+    <ul>
+    {% for c in status.connections %}
+      <li>{{ c.at }}: cursor {{ c.cursor }}{% if c.future_cursor %} (answered FutureCursor){% endif %}</li>
+    {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+{% endif %}
+{% if status.timed_held %}
+  <p class="banner hold">Timed reversals are held after a restore.</p>
+{% endif %}
+{% if status.relays_off %}
+  <p class="banner relays-off">The relay log is off ([relays] urls = []): later edits are covered by the daily re-reads only.</p>
+{% else if status.relays_silent %}
+  <p class="banner relays-down">No relay has delivered a frame for 5 minutes.</p>
+{% endif %}
+</header>

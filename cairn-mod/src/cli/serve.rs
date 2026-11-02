@@ -49,6 +49,7 @@ use crate::relay::followup::AnyOutboxRow;
 use crate::telemetry::Metrics;
 use crate::ui::UiState;
 use crate::ui::oauth::{Client, EcKey, Flows};
+use crate::ui::status::StatusSources;
 use crate::xrpc::AppState;
 use crate::{db, process, relay, ui, xrpc};
 
@@ -59,6 +60,8 @@ pub struct Upstreams<M, I> {
     pub e1: Arc<M>,
     /// E5 versions with the probe's (exempt) call class.
     pub e5_probe: Arc<I>,
+    /// The prism base client, for the UI header's endpoint-mismatch flag.
+    pub prism: Option<Arc<PrismClient>>,
 }
 
 /// The production upstreams: the prism clients over the hardened client,
@@ -80,7 +83,8 @@ pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Cli
     ));
     Upstreams {
         e1: Arc::new(E1Client::new(prism.clone())),
-        e5_probe: Arc::new(E5Client::new(prism, CallClass::Exempt)),
+        e5_probe: Arc::new(E5Client::new(prism.clone(), CallClass::Exempt)),
+        prism: Some(prism),
     }
 }
 
@@ -199,7 +203,7 @@ where
     };
 
     // The mode before anything is served; only the watcher changes it.
-    let (mut watcher, _scope) =
+    let (mut watcher, scope) =
         ScopeWatcher::new(pool.clone(), upstreams.e1, loaded.config.service.mode);
     watcher.startup().await;
     let watcher_task = tokio::spawn(watcher.run());
@@ -222,7 +226,7 @@ where
     ));
     // The relay log: one consumer per `[relays] urls` entry.
     let tracked = TrackedSet::new();
-    let (_relay_status, relay_tasks) = relay::start(
+    let (relay_status, relay_tasks) = relay::start(
         &pool,
         &loaded.config.relays.urls,
         FetchPolicy::STRICT,
@@ -290,6 +294,12 @@ where
             ui_http.clone(),
             DidResolver::new(ui_http),
         ),
+        status: StatusSources {
+            scope,
+            prism: upstreams.prism,
+            relays: relay_status,
+            started: tokio::time::Instant::now(),
+        },
     };
     let app = metrics
         .router()
@@ -373,6 +383,7 @@ mod tests {
         Upstreams {
             e1: Arc::new(FakeE1(Mode::Community, Duration::ZERO)),
             e5_probe: Arc::new(NoIndex),
+            prism: None,
         }
     }
 
@@ -387,6 +398,7 @@ mod tests {
         let upstreams = Upstreams {
             e1: Arc::new(FakeE1(Mode::Community, Duration::from_millis(800))),
             e5_probe: Arc::new(NoIndex),
+            prism: None,
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {

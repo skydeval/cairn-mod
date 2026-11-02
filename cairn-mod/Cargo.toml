@@ -29,6 +29,9 @@ stubs = []
 # pinned so a build is the build that was reviewed. Its build needs
 # `proto-blue-codegen` on PATH; kryphocron's zstd-sys needs a C toolchain.
 [dependencies]
+# The UI's compile-time checked templates, from cairn-mod/templates/,
+# HTML-escaped by default.
+askama = { version = "=0.12.1", default-features = false }
 axum = { version = "=0.8.9", features = ["ws"] }
 base64 = "=0.22.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }

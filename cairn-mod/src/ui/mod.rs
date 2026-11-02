@@ -2,16 +2,24 @@
 //! the same binary. UI handlers call the same service layer as XRPC.
 //!
 //! - [`oauth`]: sign-in;
-//! - [`session`]: sessions and CSRF.
+//! - [`session`]: sessions and CSRF;
+//! - [`status`]: the status header every signed-in screen carries.
+//!
+//! **Templates:** askama, compiled and type-checked with the crate, from
+//! `cairn-mod/templates/`, HTML-escaped by default. No client framework;
+//! partials (the status header at `/ui/partials/status`) are plain HTML
+//! fragments for htmx swaps.
 //!
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
-//! `POST /ui/logout`, and `GET /ui` (signed in). Every `/ui` answer is
-//! `Cache-Control: no-store`.
+//! `POST /ui/logout`, `GET /ui` (signed in) and `GET /ui/partials/status`.
+//! Every `/ui` answer is `Cache-Control: no-store`.
 
 pub mod oauth;
 pub mod session;
+pub mod status;
 
+use askama::Template;
 use axum::Router;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -23,6 +31,7 @@ use sqlx::PgPool;
 pub use self::oauth::Flows;
 use self::oauth::{CALLBACK_PATH, CLIENT_METADATA_PATH, JWKS_PATH};
 use self::session::Session;
+use self::status::{StatusSources, StatusTemplate, StatusView};
 use crate::auth::roles;
 
 /// What the UI handlers share.
@@ -32,6 +41,40 @@ pub struct UiState {
     pub pool: PgPool,
     /// The sign-in flows.
     pub flows: Flows,
+    /// The status header's sources.
+    pub status: StatusSources,
+}
+
+#[derive(Template)]
+#[template(path = "message.html")]
+struct MessageTemplate<'a> {
+    title: &'a str,
+    message: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginTemplate;
+
+/// The signed-in home screen.
+#[derive(Template)]
+#[template(path = "home.html")]
+pub struct HomeTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token for the sign-out form.
+    pub csrf: &'a str,
+}
+
+fn render(status: StatusCode, t: &impl Template) -> Response {
+    match t.render() {
+        Ok(html) => (status, Html(html)).into_response(),
+        Err(_) => crate::error::XrpcError::internal().into_response(),
+    }
 }
 
 fn no_store(mut r: Response) -> Response {
@@ -44,12 +87,8 @@ fn see_other(to: &str) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, to.to_owned())]).into_response()
 }
 
-fn page(status: StatusCode, title: &str, body: &str) -> Response {
-    // Static text only; no caller-supplied value is interpolated.
-    let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>cairn: {title}</title></head><body>{body}</body></html>"
-    );
-    (status, Html(html)).into_response()
+fn page(status: StatusCode, title: &str, message: &str) -> Response {
+    render(status, &MessageTemplate { title, message })
 }
 
 async fn client_metadata(State(st): State<UiState>) -> Response {
@@ -61,11 +100,7 @@ async fn jwks(State(st): State<UiState>) -> Response {
 }
 
 async fn login_page() -> Response {
-    no_store(page(
-        StatusCode::OK,
-        "sign in",
-        "<form method=\"post\" action=\"/ui/login\"><label>Handle or DID <input name=\"who\" required></label> <button>Sign in</button></form>",
-    ))
+    no_store(render(StatusCode::OK, &LoginTemplate))
 }
 
 #[derive(Deserialize)]
@@ -199,21 +234,36 @@ async fn home(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    // The DID and role are cairn's own data; the CSRF token is base64url.
-    no_store(page(
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return crate::error::Error::from(e).into_response(),
+    };
+    no_store(render(
         StatusCode::OK,
-        "home",
-        &format!(
-            "<p>Signed in as {} ({})</p><form method=\"post\" action=\"/ui/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form>",
-            s.did, s.role, s.csrf
-        ),
+        &HomeTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+        },
     ))
+}
+
+async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&st.pool, &headers).await {
+        return r;
+    }
+    match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => no_store(render(StatusCode::OK, &StatusTemplate { status: &v })),
+        Err(e) => crate::error::Error::from(e).into_response(),
+    }
 }
 
 /// The UI routes.
 pub fn router(state: UiState) -> Router {
     Router::new()
         .route("/ui", get(home))
+        .route("/ui/partials/status", get(status_partial))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))
         .route(CALLBACK_PATH, get(callback))

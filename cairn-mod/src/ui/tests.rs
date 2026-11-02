@@ -18,6 +18,184 @@ use crate::testing::{Recorded, Reply, StubServer, config_with};
 
 const MOD: &str = "did:plc:moderatorone";
 
+/// E1 that never answers (the header shows unscoped).
+#[derive(Debug)]
+struct NoE1;
+
+impl crate::model::scope::MembershipSource for NoE1 {
+    async fn memberships(
+        &self,
+        _dids: &[String],
+        _caller: crate::model::scope::E1Caller,
+    ) -> Result<crate::model::scope::Memberships, crate::model::scope::E1Failed> {
+        Err(crate::model::scope::E1Failed)
+    }
+}
+
+fn header_of(v: &status::StatusView) -> String {
+    use askama::Template;
+    status::StatusTemplate { status: v }.render().unwrap()
+}
+
+#[test]
+fn each_banner_renders_from_its_state() {
+    use status::{ConnLine, ModeLine, StatusView};
+    let scoped = StatusView {
+        mode: Some(ModeLine {
+            effective: "community".into(),
+            observed: "community".into(),
+            ceiling: "full".into(),
+            confirmed_at: "2026-11-02T12:00:00Z".into(),
+        }),
+        ..StatusView::default()
+    };
+    let h = header_of(&scoped);
+    assert!(h.contains("Mode <strong>community</strong>"));
+    assert!(h.contains("confirmed 2026-11-02T12:00:00Z"));
+    assert!(h.contains("ceiling full"));
+    for class in [
+        "unscoped",
+        "clamped",
+        "mismatch",
+        "drift",
+        "hold",
+        "relays-off",
+        "relays-down",
+    ] {
+        assert!(
+            !h.contains(&format!("banner {class}")),
+            "{class} shown with no cause"
+        );
+    }
+    let cases: Vec<(StatusView, &str, &str)> = vec![
+        (StatusView::default(), "banner unscoped", "Unscoped"),
+        (
+            StatusView {
+                clamped: true,
+                ..scoped.clone()
+            },
+            "banner clamped",
+            "wider than prism",
+        ),
+        (
+            StatusView {
+                endpoint_mismatch: true,
+                ..scoped.clone()
+            },
+            "banner mismatch",
+            "prism_endpoint_mismatch",
+        ),
+        (
+            StatusView {
+                drift: Some("kryphocron_only".into()),
+                ..scoped.clone()
+            },
+            "banner drift",
+            "(kryphocron_only)",
+        ),
+        (
+            StatusView {
+                timed_held: true,
+                ..scoped.clone()
+            },
+            "banner hold",
+            "Timed reversals are held",
+        ),
+        (
+            StatusView {
+                relays_off: true,
+                relays_silent: true,
+                ..scoped.clone()
+            },
+            "banner relays-off",
+            "relay log is off",
+        ),
+        (
+            StatusView {
+                relays_silent: true,
+                ..scoped.clone()
+            },
+            "banner relays-down",
+            "5 minutes",
+        ),
+    ];
+    for (v, class, text) in cases {
+        let h = header_of(&v);
+        assert!(h.contains(class) && h.contains(text), "{class}: {h}");
+    }
+    // The relays-off banner replaces the silence warning.
+    let off = header_of(&StatusView {
+        relays_off: true,
+        relays_silent: true,
+        ..scoped.clone()
+    });
+    assert!(!off.contains("relays-down"));
+    // The label hold lists the connections since the restore.
+    let held = header_of(&StatusView {
+        labels_held: true,
+        connections: vec![
+            ConnLine {
+                at: "t1".into(),
+                cursor: "none".into(),
+                future_cursor: false,
+            },
+            ConnLine {
+                at: "t2".into(),
+                cursor: "42".into(),
+                future_cursor: true,
+            },
+        ],
+        ..scoped.clone()
+    });
+    assert!(held.contains("Labels are held"));
+    assert!(held.contains("t1: cursor none"));
+    assert!(held.contains("t2: cursor 42 (answered FutureCursor)"));
+    let held_none = header_of(&StatusView {
+        labels_held: true,
+        ..scoped
+    });
+    assert!(held_none.contains("<p>none</p>"));
+}
+
+#[sqlx::test]
+async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at) VALUES
+           ('labels_held_after_restore', 'true', clock_timestamp()),
+           ('timed_reversals_held_after_restore', 'true', clock_timestamp()),
+           ('subscribe_connections_since_restore',
+            '[{\"cursor\": \"7\", \"futureCursor\": true, \"at\": \"2026-11-02T00:00:00Z\"}]', clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_w, scope) = crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
+    let src = StatusSources {
+        scope,
+        prism: None,
+        relays: Arc::new(crate::relay::RelayStatus::new(false)),
+        started: tokio::time::Instant::now(),
+    };
+    let v = status::StatusView::gather(&pool, &src).await.unwrap();
+    assert!(v.labels_held && v.timed_held);
+    assert_eq!(v.connections.len(), 1);
+    assert_eq!(v.connections[0].cursor, "7");
+    assert!(v.connections[0].future_cursor);
+    assert_eq!(v.mode, None, "unscoped before the watcher reads");
+    assert!(!v.relays_off && !v.relays_silent);
+    // Markup in a stored value is escaped.
+    let h = header_of(&status::StatusView {
+        connections: vec![status::ConnLine {
+            at: "<script>".into(),
+            cursor: "x".into(),
+            future_cursor: false,
+        }],
+        labels_held: true,
+        ..status::StatusView::default()
+    });
+    assert!(!h.contains("<script>") && h.contains("&lt;script&gt;"));
+}
+
 struct Env {
     addr: SocketAddr,
     stub: StubServer,
@@ -92,9 +270,17 @@ async fn env(pool: &PgPool) -> Env {
         &loaded.config,
         EcKey::from_bytes(&[9u8; 32]).unwrap(),
     ));
+    let (_watcher, scope) =
+        crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
     let state = UiState {
         pool: pool.clone(),
         flows: Flows::new(client, http, resolver),
+        status: StatusSources {
+            scope,
+            prism: None,
+            relays: Arc::new(crate::relay::RelayStatus::new(true)),
+            started: tokio::time::Instant::now(),
+        },
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -251,6 +437,26 @@ async fn a_member_signs_in_with_par_pkce_dpop_and_the_tokens_are_revoked(pool: P
     assert_eq!(home.headers()["cache-control"], "no-store");
     let text = home.text().await.unwrap();
     assert!(text.contains(MOD));
+    assert!(
+        text.contains("banner unscoped") && text.contains("banner relays-off"),
+        "the header is on the screen"
+    );
+    let partial = e
+        .http
+        .get(e.url("/ui/partials/status"))
+        .header("cookie", &token_value)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 200);
+    assert!(partial.text().await.unwrap().starts_with("<header"));
+    let anon = e
+        .http
+        .get(e.url("/ui/partials/status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), 303, "the partial needs a session");
     let csrf = text
         .split("name=\"csrf\" value=\"")
         .nth(1)
