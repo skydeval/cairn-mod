@@ -1,6 +1,8 @@
 //! A relay stub: a `subscribeRepos` WebSocket server on a loopback port
 //! that replays scripted frames after the client's cursor and records each
-//! connection's cursor.
+//! connection's cursor. Like a real relay, it upgrades only on
+//! `/xrpc/com.atproto.sync.subscribeRepos` and answers 404 on any other
+//! path (the root included).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,6 +11,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+
+use crate::relay::stream::SUBSCRIBE_PATH;
 
 /// Scripted frames: `(seq, bytes)`.
 type Frames = Arc<Mutex<Vec<(i64, Vec<u8>)>>>;
@@ -38,6 +43,11 @@ impl RelayStub {
                 tokio::spawn(async move {
                     let mut cursor = None;
                     let cb = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                        if req.uri().path() != SUBSCRIBE_PATH {
+                            let mut not_found = ErrorResponse::new(Some("not found".to_owned()));
+                            *not_found.status_mut() = StatusCode::NOT_FOUND;
+                            return Err(not_found);
+                        }
                         cursor = req.uri().query().and_then(|q| {
                             url::form_urlencoded::parse(q.as_bytes())
                                 .find(|(k, _)| k == "cursor")
@@ -76,7 +86,8 @@ impl RelayStub {
         }
     }
 
-    /// The stub's `ws://` URL.
+    /// The stub's `ws://` host root (configure this, as `[relays] urls`
+    /// would name a relay; the stream lives under it).
     pub fn url(&self) -> String {
         format!("ws://{}", self.addr)
     }

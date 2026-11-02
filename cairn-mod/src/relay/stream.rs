@@ -1,7 +1,8 @@
 //! One relay's stream (, "Cursors", "Unreachable
 //! relays").
 //!
-//! - **Connect:** `wss` only, to an address the SSRF rules allow (cairn
+//! - **Connect:** to [`SUBSCRIBE_PATH`] under the configured host root
+//!   ([`subscribe_url`]), `wss` only, to an address the SSRF rules allow (cairn
 //!   resolves the host and connects the socket itself, then runs TLS over
 //!   it), unauthenticated, frames capped at 5 MiB, resuming from the stored
 //!   cursor.
@@ -47,6 +48,23 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
 pub const CURSOR_EVERY: Duration = Duration::from_secs(1);
 /// The connect budget (DNS, TCP, TLS and the upgrade).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The XRPC path of the stream, under a relay's host root.
+pub const SUBSCRIBE_PATH: &str = "/xrpc/com.atproto.sync.subscribeRepos";
+
+/// The `subscribeRepos` endpoint for a configured relay URL. `[relays] urls`
+/// name host roots (`wss://bsky.network`); the stream's path is appended to
+/// the configured path. A URL that already ends in that path is taken as
+/// it is, so the path is never doubled. A trailing `/` is dropped either way.
+pub fn subscribe_url(configured: &Url) -> Url {
+    let mut url = configured.clone();
+    let base = url.path().trim_end_matches('/').to_owned();
+    if base.ends_with(SUBSCRIBE_PATH) {
+        url.set_path(&base);
+    } else {
+        url.set_path(&format!("{base}{SUBSCRIBE_PATH}"));
+    }
+    url
+}
 
 /// The UI's view of the relays.
 #[derive(Debug, Default)]
@@ -235,7 +253,8 @@ pub enum Ended {
 }
 
 impl Consumer {
-    /// A consumer for `relay` (normalized) at `url`.
+    /// A consumer for `relay` (normalized) at `url`, the configured relay
+    /// URL; it connects to [`subscribe_url`] of it.
     pub fn new(
         pool: PgPool,
         relay: &str,
@@ -248,7 +267,7 @@ impl Consumer {
         Self {
             pool,
             relay: relay.to_owned(),
-            url,
+            url: subscribe_url(&url),
             policy,
             tracked,
             status,

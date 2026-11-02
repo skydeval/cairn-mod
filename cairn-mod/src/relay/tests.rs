@@ -511,18 +511,21 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
     let stub = RelayStub::start(frames).await;
     let relay = "wss://stub.example";
     let status = Arc::new(RelayStatus::new(false));
-    let run = |status: Arc<RelayStatus>| {
+    // The stub upgrades only on the subscribeRepos path: the first run is
+    // configured with the host root (the path is appended), the restart
+    // with a URL already carrying the path (not doubled).
+    let run = |status: Arc<RelayStatus>, configured: String| {
         let c = Consumer::new(
             pool.clone(),
             relay,
-            Url::parse(&stub.url()).unwrap(),
+            Url::parse(&configured).unwrap(),
             STUB,
             set.clone(),
             status,
         );
         tokio::spawn(c.run())
     };
-    let task = run(status.clone());
+    let task = run(status.clone(), stub.url());
     let mut cursor = None;
     for _ in 0..100 {
         cursor = apply::load_cursor(&pool, relay).await.unwrap();
@@ -537,7 +540,10 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
     task.abort();
 
     // Restarted: resumes from the stored cursor; nothing is written twice.
-    let task = run(Arc::new(RelayStatus::new(false)));
+    let task = run(
+        Arc::new(RelayStatus::new(false)),
+        format!("{}{}/", stub.url(), stream::SUBSCRIBE_PATH),
+    );
     for _ in 0..100 {
         if stub.cursors().len() == 2 {
             break;
@@ -548,6 +554,60 @@ async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool)
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
     task.abort();
+}
+
+#[test]
+fn configured_relay_urls_get_the_subscribe_path_once() {
+    let full = |u: &str| stream::subscribe_url(&Url::parse(u).unwrap()).to_string();
+    let want = "wss://bsky.network/xrpc/com.atproto.sync.subscribeRepos";
+    // The defaults are host roots.
+    assert_eq!(full("wss://bsky.network"), want);
+    assert_eq!(full("wss://bsky.network/"), want);
+    assert_eq!(
+        full("wss://relay.fire.hose.cam"),
+        "wss://relay.fire.hose.cam/xrpc/com.atproto.sync.subscribeRepos"
+    );
+    // Already carrying the path: accepted, never doubled.
+    assert_eq!(full(want), want);
+    assert_eq!(full(&format!("{want}/")), want);
+    // A root under a path prefix keeps the prefix; the port is kept.
+    assert_eq!(
+        full("wss://relay.example:8443/base/"),
+        "wss://relay.example:8443/base/xrpc/com.atproto.sync.subscribeRepos"
+    );
+}
+
+#[tokio::test]
+async fn the_relay_stub_upgrades_only_on_the_subscribe_path() {
+    let stub = RelayStub::start(Vec::new()).await;
+    for wrong in [
+        stub.url(),
+        format!("{}/", stub.url()),
+        format!(
+            "{}/xrpc/com.atproto.sync.subscribeRepos/xrpc/com.atproto.sync.subscribeRepos",
+            stub.url()
+        ),
+    ] {
+        let Err(e) = tokio_tungstenite::connect_async(wrong.as_str()).await else {
+            panic!("{wrong} upgraded");
+        };
+        assert!(
+            matches!(&e, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 404),
+            "{wrong}: {e}"
+        );
+    }
+    let right = format!("{}{}", stub.url(), stream::SUBSCRIBE_PATH);
+    tokio_tungstenite::connect_async(right.as_str())
+        .await
+        .expect("the subscribe path upgrades");
+    for _ in 0..100 {
+        if !stub.cursors().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Only the one upgraded connection was recorded.
+    assert_eq!(stub.cursors(), vec![None]);
 }
 
 #[tokio::test]
