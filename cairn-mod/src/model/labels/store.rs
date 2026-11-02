@@ -101,8 +101,14 @@ async fn insert(
     .bind(&label.exp)
     .bind(&sig[..])
     .bind(event_id)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    // Delivered at commit, to the sequencer.
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(super::sequencer::CHANNEL)
+        .bind(id.to_string())
+        .execute(&mut *conn)
+        .await?;
     Ok(StoredLabel {
         id,
         label,
