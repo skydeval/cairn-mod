@@ -1,0 +1,307 @@
+//! The PDS stub.
+//!
+//! State:
+//!
+//! ```json
+//! {"records": {"at://…": {"cid": "…", "value": {…}}},
+//!  "repos": {"did:plc:a": {"active": true, "status": null, "rev": "…"}},
+//!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
+//!  "takedownAnswer": {"record": "RecordNotFound", "account": "RepoTakendown"},
+//!  "push": {"delayMs": 0, "fail": [429, 502]},
+//!  "blobs": {"<cid>": "<base64>"},
+//!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0}}
+//! ```
+//!
+//! Subject keys: a DID (`repoRef`), a record URI (`strongRef`), and
+//! `blob:<did>:<cid>` (`repoBlobRef`). While a takedown is applied, reads
+//! answer as `takedownAnswer` says (what a real PDS answers is what verification
+//! measures first,). Each push takes the next status from
+//! `push.fail` (`429` with `ratelimit-reset` one second ahead, `502`, …)
+//! until it is empty, after waiting `push.delayMs`; a successful push sets
+//! the takedown. `getBlob` streams in `chunkBytes` pieces, `delayMs` apart.
+
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
+
+use super::{Ctl, control, param, params, xrpc_error};
+
+/// A starting state.
+pub fn initial() -> Value {
+    json!({"records": {}, "repos": {}, "takedowns": {}, "takedownAnswer": {},
+           "push": {"delayMs": 0, "fail": []}, "blobs": {}, "blobPacing": {}})
+}
+
+fn applied(st: &Value, key: &str) -> bool {
+    st["takedowns"][key]["applied"].as_bool().unwrap_or(false)
+}
+
+fn answer(st: &Value, kind: &str, default: &str) -> String {
+    st["takedownAnswer"][kind]
+        .as_str()
+        .unwrap_or(default)
+        .to_owned()
+}
+
+async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let (Some(repo), Some(coll), Some(rkey)) = (
+        param(&p, "repo"),
+        param(&p, "collection"),
+        param(&p, "rkey"),
+    ) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let uri = format!("at://{repo}/{coll}/{rkey}");
+    if applied(&st, repo) {
+        return xrpc_error(400, &answer(&st, "account", "RepoTakendown"));
+    }
+    if applied(&st, &uri) {
+        return xrpc_error(400, &answer(&st, "record", "RecordNotFound"));
+    }
+    match st["records"].get(&uri) {
+        Some(r) if param(&p, "cid").is_none_or(|c| r["cid"].as_str() == Some(c)) => {
+            axum::Json(json!({"uri": uri, "cid": r["cid"], "value": r["value"]})).into_response()
+        }
+        _ => xrpc_error(400, "RecordNotFound"),
+    }
+}
+
+async fn list_records(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.repo.listRecords",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let (Some(repo), Some(coll)) = (param(&p, "repo"), param(&p, "collection")) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    if applied(&st, repo) {
+        return xrpc_error(400, &answer(&st, "account", "RepoTakendown"));
+    }
+    let limit: usize = param(&p, "limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(50);
+    let offset: usize = param(&p, "cursor")
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let prefix = format!("at://{repo}/{coll}/");
+    let empty = serde_json::Map::new();
+    let all: Vec<Value> = st["records"]
+        .as_object()
+        .unwrap_or(&empty)
+        .iter()
+        .filter(|(u, _)| u.starts_with(&prefix) && !applied(&st, u))
+        .map(|(u, r)| json!({"uri": u, "cid": r["cid"], "value": r["value"]}))
+        .collect();
+    let page: Vec<Value> = all.iter().skip(offset).take(limit).cloned().collect();
+    let mut body = json!({"records": page});
+    if offset + limit < all.len() {
+        body["cursor"] = Value::String((offset + limit).to_string());
+    }
+    axum::Json(body).into_response()
+}
+
+async fn repo_status(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.sync.getRepoStatus",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let Some(did) = param(&p, "did") else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let r = &st["repos"][did];
+    let mut body = json!({"did": did, "active": r["active"].as_bool().unwrap_or(true)});
+    if let Some(s) = r["status"].as_str() {
+        body["status"] = json!(s);
+    }
+    if let Some(rev) = r["rev"].as_str() {
+        body["rev"] = json!(rev);
+    }
+    if applied(&st, did) {
+        body["active"] = json!(false);
+        body["status"] = json!("takendown");
+    }
+    axum::Json(body).into_response()
+}
+
+fn subject_key(s: &Value) -> Option<String> {
+    match s["$type"].as_str()? {
+        "com.atproto.admin.defs#repoRef" => s["did"].as_str().map(str::to_owned),
+        "com.atproto.repo.strongRef" => s["uri"].as_str().map(str::to_owned),
+        "com.atproto.admin.defs#repoBlobRef" => Some(format!(
+            "blob:{}:{}",
+            s["did"].as_str()?,
+            s["cid"].as_str()?
+        )),
+        _ => None,
+    }
+}
+
+async fn update_subject_status(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
+    c.record(
+        "POST",
+        "/xrpc/com.atproto.admin.updateSubjectStatus",
+        None,
+        &headers,
+    );
+    if super::lxm_of(&headers).as_deref() != Some("com.atproto.admin.updateSubjectStatus") {
+        return xrpc_error(401, "InvalidToken");
+    }
+    let delay = c.state()["push"]["delayMs"].as_u64().unwrap_or(0);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    let mut fail = None;
+    c.update(|s| {
+        if let Some(q) = s["push"]["fail"].as_array_mut()
+            && !q.is_empty()
+        {
+            fail = q.remove(0).as_u64();
+        }
+    });
+    if let Some(status) = fail {
+        let mut r = xrpc_error(u16::try_from(status).unwrap_or(500), "StubFailure");
+        if status == 429 {
+            let reset = (chrono::Utc::now().timestamp() + 1).to_string();
+            r.headers_mut()
+                .insert("ratelimit-reset", reset.parse().expect("digits"));
+        }
+        return r;
+    }
+    let Ok(input) = serde_json::from_slice::<Value>(&body) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let Some(key) = subject_key(&input["subject"]) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let td = input["takedown"].clone();
+    c.update(|s| s["takedowns"][&key] = td);
+    axum::Json(json!({"subject": input["subject"], "takedown": input["takedown"]})).into_response()
+}
+
+async fn get_subject_status(
+    State(c): State<Ctl>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.admin.getSubjectStatus",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let (key, subject) = match (param(&p, "did"), param(&p, "uri"), param(&p, "blob")) {
+        (Some(d), None, Some(b)) => (
+            format!("blob:{d}:{b}"),
+            json!({"$type": "com.atproto.admin.defs#repoBlobRef", "did": d, "cid": b}),
+        ),
+        (Some(d), None, None) => (
+            d.to_owned(),
+            json!({"$type": "com.atproto.admin.defs#repoRef", "did": d}),
+        ),
+        (None, Some(u), None) => {
+            let cid = st["records"][u]["cid"].clone();
+            (
+                u.to_owned(),
+                json!({"$type": "com.atproto.repo.strongRef", "uri": u, "cid": cid}),
+            )
+        }
+        _ => return xrpc_error(400, "InvalidRequest"),
+    };
+    let mut body = json!({"subject": subject});
+    if let Some(t) = st["takedowns"].get(&key) {
+        body["takedown"] = t.clone();
+    }
+    axum::Json(body).into_response()
+}
+
+async fn get_blob(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.sync.getBlob",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    let p = params(q.as_deref());
+    let (Some(did), Some(cid)) = (param(&p, "did"), param(&p, "cid")) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    if applied(&st, did) || applied(&st, &format!("blob:{did}:{cid}")) {
+        return xrpc_error(400, &answer(&st, "blob", "BlobNotFound"));
+    }
+    let Some(bytes) = st["blobs"][cid]
+        .as_str()
+        .and_then(|b| STANDARD.decode(b).ok())
+    else {
+        return xrpc_error(400, "BlobNotFound");
+    };
+    paced(
+        bytes,
+        st["blobPacing"]["chunkBytes"].as_u64().unwrap_or(65536),
+        st["blobPacing"]["delayMs"].as_u64().unwrap_or(0),
+    )
+}
+
+/// `bytes` as a body streamed in `chunk` pieces, `delay_ms` apart.
+pub fn paced(bytes: Vec<u8>, chunk: u64, delay_ms: u64) -> Response {
+    let chunk = usize::try_from(chunk.max(1)).unwrap_or(65536);
+    let pieces: Vec<Bytes> = bytes.chunks(chunk).map(Bytes::copy_from_slice).collect();
+    let stream = futures_util::stream::unfold(pieces.into_iter(), move |mut it| async move {
+        let next = it.next()?;
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        Some((Ok::<_, std::io::Error>(next), it))
+    });
+    let mut r = Response::new(Body::from_stream(stream));
+    r.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        "application/octet-stream".parse().expect("static"),
+    );
+    r
+}
+
+/// The PDS stub's routes.
+pub fn router(ctl: Ctl) -> Router {
+    Router::new()
+        .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
+        .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
+        .route("/xrpc/com.atproto.sync.getRepoStatus", get(repo_status))
+        .route("/xrpc/com.atproto.sync.getBlob", get(get_blob))
+        .route(
+            "/xrpc/com.atproto.admin.updateSubjectStatus",
+            post(update_subject_status),
+        )
+        .route(
+            "/xrpc/com.atproto.admin.getSubjectStatus",
+            get(get_subject_status),
+        )
+        .merge(control())
+        .with_state(ctl)
+}

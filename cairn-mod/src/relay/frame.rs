@@ -270,6 +270,16 @@ fn op_of(v: &LexValue) -> Option<Op> {
     })
 }
 
+/// A frame's header and body as data-model values (for frames other than
+/// `subscribeRepos`', such as a `subscribeLabels` stream read by a stub).
+pub fn decode_parts(bytes: &[u8]) -> Option<(LexValue, LexValue)> {
+    let n = cbor_item_len(bytes, 0)?;
+    Some((
+        lex_cbor::decode_lenient(&bytes[..n]).ok()?,
+        lex_cbor::decode_lenient(&bytes[n..]).ok()?,
+    ))
+}
+
 /// Decode one frame.
 ///
 /// # Errors

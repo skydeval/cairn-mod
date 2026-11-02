@@ -1,0 +1,390 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use futures_util::StreamExt;
+use proto_blue::lex_data::LexValue;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::model::record::check_version;
+use crate::relay::frame::{Frame, decode, encode_frame, find_block};
+
+async fn up(app: Router) -> String {
+    let (addr, _task): (SocketAddr, _) = spawn(app, "127.0.0.1:0".parse().unwrap()).await;
+    format!("http://{addr}")
+}
+
+fn token(lxm: &str) -> String {
+    let payload = URL_SAFE_NO_PAD
+        .encode(json!({"lxm": lxm, "iss": "did:web:mod.example#atproto_labeler"}).to_string());
+    format!("e30.{payload}.c2ln")
+}
+
+async fn get(url: &str, lxm: Option<&str>) -> (u16, Value) {
+    let mut r = reqwest::Client::new().get(url);
+    if let Some(l) = lxm {
+        r = r.bearer_auth(token(l));
+    }
+    let resp = r.send().await.unwrap();
+    let s = resp.status().as_u16();
+    (s, resp.json().await.unwrap_or(Value::Null))
+}
+
+const E1: &str = "tools.cairn.appview.getMemberships";
+const E5: &str = "tools.cairn.appview.getRecordVersions";
+const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+const PRIV: &str = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k1";
+
+fn private_value(n: i64) -> Value {
+    json!({"$type": "tools.kryphocron.feed.postPrivate", "encodedContent": {"$bytes": "AAE"},
+           "createdAt": format!("2026-11-0{n}T00:00:00Z"), "langs": ["en"],
+           "reply": {"parent": {"uri": "at://did:plc:z/tools.kryphocron.feed.postPrivate/p", "cid": "x"}}})
+}
+
+#[tokio::test]
+async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
+    let ctl = Ctl::new(prism::initial());
+    let v = private_value(1);
+    let cid = check_version(&v, None).unwrap().cid.canonical();
+    ctl.update(|s| {
+        s["members"]["did:plc:a"] = json!("member");
+        s["members"]["did:plc:b"] = json!("reindexing");
+        s["records"][PRIV] =
+            json!({"cid": cid, "value": v, "indexedAt": "2026-11-01T00:00:00Z", "verified": false});
+    });
+    let base = up(prism::router(ctl.clone())).await;
+    let e1 = format!("{base}/xrpc/{E1}");
+
+    // The method binding: a token for another method is refused.
+    assert_eq!(get(&format!("{e1}?dids=did:plc:a"), Some(E5)).await.0, 401);
+    assert_eq!(get(&format!("{e1}?dids=did:plc:a"), None).await.0, 401);
+    let (s, b) = get(
+        &format!("{e1}?dids=did:plc:a&dids=did:plc:b&dids=did:plc:c&dids=did:plc:a"),
+        Some(E1),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(b["publicScope"], "community");
+    assert_eq!(
+        b["memberships"],
+        json!([{"did": "did:plc:a", "status": "member"}, {"did": "did:plc:b", "status": "reindexing"},
+               {"did": "did:plc:c", "status": "notMember"}])
+    );
+    let many: String = (0..101).map(|i| format!("dids=did:plc:m{i}&")).collect();
+    assert_eq!(get(&format!("{e1}?{many}"), Some(E1)).await.0, 400);
+    ctl.update(|s| s["fail"][E1] = json!(429));
+    assert_eq!(get(&e1, Some(E1)).await.0, 429);
+
+    let e5 = format!("{base}/xrpc/{E5}");
+    let (s, b) = get(
+        &format!("{e5}?uri=at://did:plc:a/tools.kryphocron.feed.postPrivate/none"),
+        Some(E5),
+    )
+    .await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("RecordNotFound")));
+    let (s, b) = get(&format!("{e5}?uri={PRIV}"), Some(E5)).await;
+    assert_eq!(s, 200);
+    assert_eq!(b["versions"][0]["cid"], json!(cid));
+    assert_eq!(b["live"]["cid"], json!(cid));
+    ctl.update(|s| {
+        s["records"][PRIV]["pending"] = json!(true);
+        s["degraded"] = json!(true);
+    });
+    let (_, b) = get(&format!("{e5}?uri={PRIV}"), Some(E5)).await;
+    assert_eq!(b["versions"], json!([]));
+    assert_eq!(b["degraded"], true);
+
+    let list = format!("{base}/xrpc/{LIST}");
+    let (s, b) = get(&format!("{list}?author=did:plc:a"), Some(LIST)).await;
+    assert_eq!(s, 200);
+    assert_eq!(b["posts"][0]["verified"], false);
+    assert!(
+        b["posts"][0]["value"].get("encodedContent").is_none(),
+        "clear fields only"
+    );
+    let (_, b) = get(
+        &format!("{list}?replyParent=at://did:plc:z/tools.kryphocron.feed.postPrivate/p"),
+        Some(LIST),
+    )
+    .await;
+    assert_eq!(b["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        get(&format!("{list}?author=did:plc:a&quoteOf=x"), Some(LIST))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(get(&list, Some(LIST)).await.0, 400);
+    assert_eq!(ctl.log().len(), 12);
+}
+
+#[test]
+fn a_stub_answer_for_a_stale_nsid_fails_validation() {
+    let r = prism::checked(
+        "app.nearhorizon.moderation.getMemberships",
+        json!({"publicScope": "community", "memberships": []}),
+    );
+    assert_eq!(r.status().as_u16(), 500);
+    let r = prism::checked(E1, json!({"publicScope": "community"}));
+    assert_eq!(
+        r.status().as_u16(),
+        500,
+        "an answer missing a required field"
+    );
+}
+
+#[tokio::test]
+async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
+    let ctl = Ctl::new(pds::initial());
+    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    ctl.update(|s| {
+        s["records"][uri] =
+            json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
+        s["blobs"]["bafkblob"] = json!(STANDARD.encode(vec![7u8; 100_000]));
+        s["blobPacing"] = json!({"chunkBytes": 10_000, "delayMs": 5});
+        s["push"]["fail"] = json!([429, 502]);
+    });
+    let base = up(pds::router(ctl.clone())).await;
+    let rec = format!(
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+    );
+    assert_eq!(get(&rec, None).await.1["cid"], "bafyx");
+    let push = |body: Value| {
+        reqwest::Client::new()
+            .post(format!("{base}/xrpc/com.atproto.admin.updateSubjectStatus"))
+            .bearer_auth(token("com.atproto.admin.updateSubjectStatus"))
+            .json(&body)
+            .send()
+    };
+    let body = json!({"subject": {"$type": "com.atproto.repo.strongRef", "uri": uri, "cid": "bafyx"},
+                      "takedown": {"applied": true, "ref": "CAIRN-1"}});
+    let r = push(body.clone()).await.unwrap();
+    assert_eq!(r.status(), 429);
+    assert!(r.headers().contains_key("ratelimit-reset"));
+    assert_eq!(push(body.clone()).await.unwrap().status(), 502);
+    assert_eq!(
+        get(&rec, None).await.0,
+        200,
+        "nothing applied by a failed push"
+    );
+    assert_eq!(push(body).await.unwrap().status(), 200);
+    let (s, b) = get(&rec, None).await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("RecordNotFound")));
+    let (_, st) = get(
+        &format!("{base}/xrpc/com.atproto.admin.getSubjectStatus?uri={uri}"),
+        None,
+    )
+    .await;
+    assert_eq!(st["takedown"]["applied"], true);
+    assert_eq!(st["takedown"]["ref"], "CAIRN-1");
+    ctl.update(|s| s["takedownAnswer"]["record"] = json!("RepoTakendown"));
+    assert_eq!(get(&rec, None).await.1["error"], "RepoTakendown");
+
+    let (_, status) = get(
+        &format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:a"),
+        None,
+    )
+    .await;
+    assert_eq!(status["active"], true);
+    let started = std::time::Instant::now();
+    let blob = reqwest::get(format!(
+        "{base}/xrpc/com.atproto.sync.getBlob?did=did:plc:a&cid=bafkblob"
+    ))
+    .await
+    .unwrap()
+    .bytes()
+    .await
+    .unwrap();
+    assert_eq!(blob.len(), 100_000);
+    assert!(started.elapsed() >= Duration::from_millis(40), "paced");
+}
+
+#[tokio::test]
+async fn the_plc_and_media_stubs_serve_their_state() {
+    let plc_ctl = Ctl::new(plc::initial());
+    plc_ctl.update(|s| s["docs"]["did:plc:a"] = plc::doc("did:plc:a", "https://pds.example", None));
+    let plc = up(plc::router(plc_ctl)).await;
+    let (s, d) = get(&format!("{plc}/did:plc:a"), None).await;
+    assert_eq!(s, 200);
+    assert_eq!(d["service"][0]["serviceEndpoint"], "https://pds.example");
+    assert_eq!(get(&format!("{plc}/did:plc:b"), None).await.0, 404);
+
+    let media_ctl = Ctl::new(media::initial());
+    media_ctl.update(|s| s["blobs"]["did:plc:a/bafk1"] = json!(STANDARD.encode(b"bytes")));
+    let media = up(media::router(media_ctl)).await;
+    let b = reqwest::get(format!("{media}/did:plc:a/bafk1"))
+        .await
+        .unwrap();
+    assert_eq!(b.bytes().await.unwrap().as_ref(), b"bytes");
+    let missing = reqwest::get(format!("{media}/did:plc:a/bafk2"))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
+async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
+    let ctl = Ctl::new(relay::initial());
+    let value =
+        json!({"$type": "app.bsky.feed.post", "text": "hi", "createdAt": "2026-11-02T00:00:00Z"});
+    let cid = check_version(&value, None).unwrap().cid.canonical();
+    let forged = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+    ctl.update(|s| {
+        s["frames"] = json!([
+            {"seq": 1, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa21", "ops": [{"action": "create", "path": "app.bsky.feed.post/1", "value": value}]}},
+            {"seq": 2, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa22", "since": "3kaaaaaaaaa21", "stripBlocks": true, "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value}]}},
+            {"seq": 3, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa23", "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value, "cid": forged}]}},
+            {"seq": 4, "sync": {"did": "did:plc:a", "rev": "3kaaaaaaaaa29"}}
+        ]);
+        s["outdatedCursor"] = json!(true);
+    });
+    let base = up(relay::router(ctl.clone()))
+        .await
+        .replace("http://", "ws://");
+    let url = format!("{base}/xrpc/com.atproto.sync.subscribeRepos");
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}?cursor=1"))
+        .await
+        .unwrap();
+    let mut frames = Vec::new();
+    while frames.len() < 4 {
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        frames.push(decode(&m.into_data()).unwrap());
+    }
+    assert_eq!(
+        frames[0],
+        Frame::Info {
+            name: "OutdatedCursor".into()
+        }
+    );
+    let Frame::Commit(stripped) = &frames[1] else {
+        panic!("a commit")
+    };
+    assert_eq!(stripped.seq, 2, "frames after the cursor only");
+    assert!(find_block(&stripped.blocks, stripped.ops[0].cid.as_ref().unwrap()).is_none());
+    let Frame::Commit(f) = &frames[2] else {
+        panic!("a commit")
+    };
+    let fcid = f.ops[0].cid.as_ref().unwrap();
+    assert_eq!(fcid.to_string_base32(), forged);
+    let block = find_block(&f.blocks, fcid).unwrap();
+    assert_ne!(
+        proto_blue::lex_data::Cid::for_cbor(block).to_string_base32(),
+        forged,
+        "a forged CID"
+    );
+    assert!(matches!(frames[3], Frame::Sync { seq: 4, .. }));
+
+    // A frame added later reaches the open connection; the first commit
+    // carries its genuine block.
+    ctl.update(|s| {
+        s["frames"].as_array_mut().unwrap().push(json!({"seq": 5, "account": {"did": "did:plc:a", "active": false, "status": "deleted"}}));
+    });
+    let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        decode(&m.into_data()).unwrap(),
+        Frame::Account {
+            seq: 5,
+            active: false,
+            ..
+        }
+    ));
+    let (mut ws2, _) = tokio_tungstenite::connect_async(url.clone()).await.unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(5), ws2.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Frame::Commit(first) = decode(&m.into_data()).unwrap() else {
+        panic!("a commit")
+    };
+    let c = first.ops[0].cid.as_ref().unwrap();
+    assert_eq!(c.to_string_base32(), cid);
+    assert!(find_block(&first.blocks, c).is_some());
+}
+
+fn labels_frame(labels: &[(&str, &str, bool)]) -> Vec<u8> {
+    let items = labels
+        .iter()
+        .map(|(uri, val, neg)| {
+            LexValue::Map(BTreeMap::from([
+                ("uri".to_owned(), LexValue::String((*uri).into())),
+                ("val".to_owned(), LexValue::String((*val).into())),
+                ("neg".to_owned(), LexValue::Bool(*neg)),
+            ]))
+        })
+        .collect();
+    encode_frame(
+        "#labels",
+        &LexValue::Map(BTreeMap::from([
+            ("seq".to_owned(), LexValue::Integer(1)),
+            ("labels".to_owned(), LexValue::Array(items)),
+        ])),
+    )
+}
+
+#[tokio::test]
+async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
+    let pds_ctl = Ctl::new(pds::initial());
+    let present = "at://did:plc:a/app.bsky.feed.post/1";
+    pds_ctl.update(|s| {
+        s["records"][present] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"}});
+        s["takedowns"]["did:plc:held"] = json!({"applied": true});
+    });
+    let pds = up(pds::router(pds_ctl)).await;
+    let c = Ctl::new(labels::initial());
+    c.update(|s| {
+        s["pds"] = json!(pds);
+        s["removeOnTakedown"] = json!(true);
+        s["restoreRetryMs"] = json!(20);
+        s["restoreWaitMs"] = json!(100);
+        s["notFoundWaitMs"] = json!(100);
+    });
+    let gone = "at://did:plc:a/app.bsky.feed.post/2";
+    let frame = labels_frame(&[
+        (present, "!takedown", false),
+        (gone, "!takedown", false),
+        ("did:plc:held", "!takedown", false),
+        ("did:plc:s", "!suspend", false),
+    ]);
+    for (uri, val, neg) in labels::labels_of(&frame) {
+        labels::apply(&c, &uri, &val, neg);
+    }
+    let st = c.state();
+    assert_eq!(
+        st["subjects"][present],
+        json!({"hidden": true, "removed": true, "restore": "none"})
+    );
+    assert_eq!(
+        st["subjects"]["did:plc:s"]["removed"], false,
+        "a suspension only hides"
+    );
+    let tasks: Vec<_> = [present, gone, "did:plc:held"]
+        .into_iter()
+        .filter_map(|u| labels::apply(&c, u, "!takedown", true))
+        .collect();
+    assert_eq!(tasks.len(), 3);
+    for t in tasks {
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let st = c.state();
+    assert_eq!(st["subjects"][present]["restore"], "restored");
+    assert_eq!(st["subjects"][present]["removed"], false);
+    assert_eq!(st["subjects"][gone]["restore"], "deleted");
+    assert_eq!(st["subjects"]["did:plc:held"]["restore"], "gave_up");
+    assert_eq!(st["subjects"]["did:plc:held"]["hidden"], false);
+}

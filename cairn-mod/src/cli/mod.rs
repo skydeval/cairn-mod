@@ -8,6 +8,8 @@ pub mod admin;
 #[cfg(feature = "probe")]
 pub mod probe;
 pub mod serve;
+#[cfg(feature = "stubs")]
+pub mod stubs;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -57,6 +59,13 @@ pub enum Command {
         #[command(subcommand)]
         command: Box<probe::ProbeCommand>,
     },
+    /// verification stubs (built with the `stubs` feature only).
+    #[cfg(feature = "stubs")]
+    Stubs {
+        /// The first port's address; the stubs take consecutive ports.
+        #[arg(long, default_value = "127.0.0.1:7100")]
+        base: SocketAddr,
+    },
 }
 
 /// Run a parsed command line and return the process exit code.
@@ -68,6 +77,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::PublishServiceRecord => not_built("publish-service-record"),
         #[cfg(feature = "probe")]
         Command::Probe { command } => probe::run(*command),
+        #[cfg(feature = "stubs")]
+        Command::Stubs { base } => stubs::run(base),
     }
 }
 
@@ -151,8 +162,8 @@ mod tests {
         let names: Vec<_> = Cli::command()
             .get_subcommands()
             .map(|c| c.get_name().to_owned())
-            // `probe` exists only in a `probe`-feature build.
-            .filter(|n| n != "help" && n != "probe")
+            // `probe` and `stubs` exist only in feature builds.
+            .filter(|n| n != "help" && n != "probe" && n != "stubs")
             .collect();
         assert_eq!(
             names,

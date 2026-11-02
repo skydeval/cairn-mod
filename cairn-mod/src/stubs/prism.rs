@@ -1,0 +1,206 @@
+//! The prism stub: E1 and E5 as prism's spec says.
+//!
+//! State:
+//!
+//! ```json
+//! {"publicScope": "community",
+//!  "members": {"did:plc:a": "member"},
+//!  "records": {"at://…": {"cid": "…", "value": {…}, "indexedAt": "…",
+//!                         "live": {"cid": "…", "at": "…"}, "pending": false,
+//!                         "verified": true}},
+//!  "degraded": false,
+//!  "fail": {"tools.cairn.appview.getMemberships": 429}}
+//! ```
+//!
+//! - A token whose `lxm` is not the method: `401 InvalidToken`. A method in
+//!   `fail`: that status (`429` with `Retry-After: 1`). Another method:
+//!   `501 MethodNotImplemented`.
+//! - E1: above 100 DIDs is `400 InvalidRequest`; duplicates answered once;
+//!   unknown DIDs `notMember`; `dids` absent answers the scope alone.
+//! - E5 versions: an unheld URI is `400 RecordNotFound`; a held one answers
+//!   its version (none while `pending`), `live` and `degraded`.
+//! - The listing: exactly one of `author`, `replyParent` (`reply.parent.uri`)
+//!   or `quoteOf` (the clear `quote.uri`, else the record-level
+//!   `embed.record.uri`), `limit` 1..=25, an offset cursor, newest
+//!   `createdAt` first, clear fields only, each item's `verified`.
+//! - Every answer is checked against the committed lexicons before it is
+//!   sent; one that fails is `500 StubAnswerInvalid`.
+
+use axum::Router;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use serde_json::{Value, json};
+
+use super::{Ctl, control, param, params, xrpc_error};
+use crate::clients::lexicon::Lexicons;
+
+const E1: &str = "tools.cairn.appview.getMemberships";
+const E5: &str = "tools.cairn.appview.getRecordVersions";
+const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
+
+/// Send `body` as the answer of `nsid`, if it is valid against the
+/// lexicons.
+pub fn checked(nsid: &str, body: Value) -> Response {
+    match Lexicons::appview().validate_output(nsid, &body) {
+        Ok(()) => axum::Json(body).into_response(),
+        Err(e) => {
+            tracing::warn!(event = "stub_answer_invalid", nsid, error = %e);
+            xrpc_error(500, "StubAnswerInvalid")
+        }
+    }
+}
+
+async fn xrpc(
+    State(c): State<Ctl>,
+    Path(nsid): Path<String>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    c.record("GET", &format!("/xrpc/{nsid}"), q.as_deref(), &headers);
+    if super::lxm_of(&headers).as_deref() != Some(nsid.as_str()) {
+        return xrpc_error(401, "InvalidToken");
+    }
+    let st = c.state();
+    if let Some(status) = st["fail"].get(&nsid).and_then(Value::as_u64) {
+        let mut r = xrpc_error(u16::try_from(status).unwrap_or(500), "StubFailure");
+        if status == 429 {
+            r.headers_mut()
+                .insert("retry-after", HeaderValue::from_static("1"));
+        }
+        return r;
+    }
+    let p = params(q.as_deref());
+    match nsid.as_str() {
+        E1 => memberships(&st, &p),
+        E5 => versions(&st, &p),
+        LIST => listing(&st, &p),
+        _ => xrpc_error(501, "MethodNotImplemented"),
+    }
+}
+
+fn memberships(st: &Value, p: &[(String, String)]) -> Response {
+    let mut dids: Vec<&str> = Vec::new();
+    for (k, v) in p {
+        if k == "dids" && !dids.contains(&v.as_str()) {
+            dids.push(v);
+        }
+    }
+    if p.iter().filter(|(k, _)| k == "dids").count() > 100 {
+        return xrpc_error(400, "InvalidRequest");
+    }
+    let memberships: Vec<Value> = dids
+        .iter()
+        .map(|d| {
+            let status = st["members"]
+                .get(*d)
+                .and_then(Value::as_str)
+                .unwrap_or("notMember");
+            json!({"did": d, "status": status})
+        })
+        .collect();
+    checked(
+        E1,
+        json!({"publicScope": st["publicScope"].as_str().unwrap_or("community"), "memberships": memberships}),
+    )
+}
+
+fn versions(st: &Value, p: &[(String, String)]) -> Response {
+    let Some(uri) = param(p, "uri") else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let Some(r) = st["records"].get(uri) else {
+        return xrpc_error(400, "RecordNotFound");
+    };
+    let versions = if r["pending"].as_bool().unwrap_or(false) {
+        json!([])
+    } else {
+        json!([{"cid": r["cid"], "indexedAt": r["indexedAt"], "value": r["value"]}])
+    };
+    let live = if r["live"].is_object() {
+        r["live"].clone()
+    } else {
+        json!({"cid": r["cid"], "at": r["indexedAt"]})
+    };
+    checked(
+        E5,
+        json!({"uri": uri, "versions": versions, "live": live,
+               "degraded": st["degraded"].as_bool().unwrap_or(false)}),
+    )
+}
+
+fn quote_of(v: &Value) -> Option<&str> {
+    v["quote"]["uri"]
+        .as_str()
+        .or_else(|| v["embed"]["record"]["uri"].as_str())
+}
+
+fn listing(st: &Value, p: &[(String, String)]) -> Response {
+    let by: Vec<(&str, &str)> = ["author", "replyParent", "quoteOf"]
+        .into_iter()
+        .filter_map(|k| param(p, k).map(|v| (k, v)))
+        .collect();
+    let [(kind, target)] = by[..] else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let limit = match param(p, "limit").map(str::parse::<usize>) {
+        None => 25,
+        Some(Ok(n)) if (1..=25).contains(&n) => n,
+        _ => return xrpc_error(400, "InvalidRequest"),
+    };
+    let offset: usize = param(p, "cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+    let empty = serde_json::Map::new();
+    let mut items: Vec<(&String, &Value)> = st["records"]
+        .as_object()
+        .unwrap_or(&empty)
+        .iter()
+        .filter(|(uri, r)| {
+            uri.contains("/tools.kryphocron.feed.postPrivate/")
+                && match kind {
+                    "author" => uri.starts_with(&format!("at://{target}/")),
+                    "replyParent" => r["value"]["reply"]["parent"]["uri"].as_str() == Some(target),
+                    _ => quote_of(&r["value"]) == Some(target),
+                }
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.1["value"]["createdAt"]
+            .as_str()
+            .cmp(&a.1["value"]["createdAt"].as_str())
+    });
+    let page: Vec<Value> = items
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(uri, r)| {
+            let mut value = r["value"].clone();
+            if let Some(o) = value.as_object_mut() {
+                for k in GATED {
+                    o.remove(k);
+                }
+            }
+            json!({"uri": uri, "cid": r["cid"], "createdAt": r["value"]["createdAt"],
+                   "value": value, "verified": r["verified"].as_bool().unwrap_or(true)})
+        })
+        .collect();
+    let mut body = json!({"posts": page, "degraded": st["degraded"].as_bool().unwrap_or(false)});
+    if offset + limit < items.len() {
+        body["cursor"] = Value::String((offset + limit).to_string());
+    }
+    checked(LIST, body)
+}
+
+/// The prism stub's routes.
+pub fn router(ctl: Ctl) -> Router {
+    Router::new()
+        .route("/xrpc/{nsid}", get(xrpc))
+        .merge(control())
+        .with_state(ctl)
+}
+
+/// A starting state: community scope, nothing held.
+pub fn initial() -> Value {
+    json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {}})
+}
