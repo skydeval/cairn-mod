@@ -10,8 +10,13 @@
 //! - `serve`: serves that document, and answers every `/xrpc/<nsid>` call by
 //!   verifying its service JWT, printing the `aud` form it carried, and
 //!   answering `501`. No database: it writes nothing;
-//! - `pds-read`: what a PDS answers to `getRecord`, `getRepoStatus` and
-//!   `getBlob` for a subject, right now;
+//! - `pds-read`: what a PDS answers, right now, to every read of
+//!   expected-answers table (`getRepoStatus`, `getLatestCommit`,
+//!   `getRecord`, `listRecords`, `sync.getRecord`, `getBlob`), each sent
+//!   regardless of the others so every answer is seen, plus cairn's account
+//!   check (steps 1–2 of "Reading the author's PDS"); printed as JSON and as
+//!   `| Read | Under | Answer |` rows, `--under` naming the case (a record,
+//!   blob or account takedown, a deactivation, a deleted account);
 //! - `pds-push`: one `updateSubjectStatus` push with cairn's service auth,
 //!   then the PDS's `getSubjectStatus` for it;
 //! - `pds-reverse-timed`: push a reversal, poll `getSubjectStatus` until it
@@ -44,8 +49,8 @@ use crate::auth::service::ServiceAuth;
 use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::http::{FetchPolicy, HttpClient, Limits};
 use crate::clients::pds::{
-    AdminSubject, PdsAdmin as _, PdsClient, PushOutcome, ReadFailure, RecordAnswer, RecordRef,
-    RecordSource as _, StatusOutcome, Takedown, xrpc_error_name,
+    AccountStep, AdminSubject, PdsAdmin as _, PdsClient, PushOutcome, ReadFailure, RecordAnswer,
+    RecordRef, RecordSource as _, StatusOutcome, Takedown, xrpc_error_name,
 };
 use crate::clock::SystemClock;
 use crate::error::XrpcError;
@@ -70,7 +75,9 @@ pub enum ProbeCommand {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
     },
-    /// Read a subject from a PDS: getRecord, getRepoStatus and getBlob.
+    /// Read a subject from a PDS: getRepoStatus, getLatestCommit, getRecord,
+    /// listRecords, sync.getRecord and getBlob, plus cairn's account check,
+    /// printed as rows of expected-answers table.
     PdsRead {
         /// The PDS.
         #[command(flatten)]
@@ -81,6 +88,11 @@ pub enum ProbeCommand {
         /// A blob CID the record names.
         #[arg(long)]
         blob: Option<String>,
+        /// The case the reads are made under, for the table's "Under"
+        /// column: none, record takedown, blob takedown, account takedown,
+        /// deactivation, deleted account.
+        #[arg(long, default_value = "none")]
+        under: String,
     },
     /// Push one updateSubjectStatus, then read getSubjectStatus.
     PdsPush {
@@ -243,9 +255,12 @@ pub fn run(command: ProbeCommand) -> ExitCode {
         match command {
             ProbeCommand::DidDoc(service) => did_doc_cmd(&service),
             ProbeCommand::Serve { service, listen } => serve_cmd(&service, listen).await,
-            ProbeCommand::PdsRead { pds, uri, blob } => {
-                pds_read_cmd(&pds, &uri, blob.as_deref()).await
-            }
+            ProbeCommand::PdsRead {
+                pds,
+                uri,
+                blob,
+                under,
+            } => pds_read_cmd(&pds, &uri, blob.as_deref(), &under).await,
             ProbeCommand::PdsPush {
                 pds,
                 service,
@@ -441,13 +456,56 @@ fn read_only_signer() -> ServiceSigner {
     )
 }
 
+fn failed_json(f: &ReadFailure) -> serde_json::Value {
+    serde_json::json!({"class": "failed", "failure": failure_json(f)})
+}
+
+fn account_json(step: &AccountStep) -> serde_json::Value {
+    match step {
+        AccountStep::State(s) => serde_json::json!({"class": "state", "state": s.as_str()}),
+        AccountStep::Failed(f) => failed_json(f),
+    }
+}
+
+/// Every read of expected-answers table for `uri` (and `blob`), each
+/// sent whatever the others answered, so the run sees every answer; then
+/// cairn's own account check (steps 1–2, which never sends getRecord).
 async fn pds_read_json(
     pds: &Pds,
     uri: &str,
     blob: Option<&str>,
+    under: &str,
 ) -> Result<serde_json::Value, String> {
     let (did, collection, rkey) = parse_record_uri(uri).ok_or("not a record AT-URI")?;
     let client = pds_client(pds, read_only_signer());
+    let mut rows = Vec::new();
+    let mut row = |read: &str, answer: serde_json::Value| {
+        rows.push(serde_json::json!({"read": read, "under": under, "answer": answer}));
+    };
+
+    let repo = client.get_repo_status(&pds.pds, &did).await;
+    row(
+        "getRepoStatus",
+        match &repo.outcome {
+            Ok(s) => serde_json::json!({
+                "class": "parsed", "active": s.active, "status": s.status, "rev": s.rev,
+                "step": account_json(&AccountStep::of_repo_status(&repo.outcome)),
+            }),
+            Err(f) => {
+                let mut v = failed_json(f);
+                v["step"] = account_json(&AccountStep::of_repo_status(&repo.outcome));
+                v
+            }
+        },
+    );
+    let commit = client.get_latest_commit(&pds.pds, &did).await;
+    row(
+        "getLatestCommit",
+        match &commit.outcome {
+            Ok(c) => serde_json::json!({"class": "parsed", "rev": c.rev, "cid": c.cid}),
+            Err(f) => failed_json(f),
+        },
+    );
     let record = client
         .get_record(
             &pds.pds,
@@ -459,23 +517,124 @@ async fn pds_read_json(
             None,
         )
         .await;
-    let repo = client.get_repo_status(&pds.pds, &did).await;
-    let repo_json = match &repo.outcome {
-        Ok(s) => {
-            serde_json::json!({"class": "parsed", "active": s.active, "status": s.status, "rev": s.rev})
-        }
-        Err(f) => serde_json::json!({"class": "failed", "failure": failure_json(f)}),
-    };
-    let mut out = serde_json::json!({
+    row("getRecord", describe_record(&record.outcome));
+    let page = client
+        .list_records(&pds.pds, &did, &collection, 100, None)
+        .await;
+    row(
+        "listRecords",
+        match &page.outcome {
+            Ok(p) => serde_json::json!({
+                "class": "page",
+                "count": p.records.len(),
+                "uri_listed": p.records.iter().any(|r| r.uri == uri),
+            }),
+            Err(f) => failed_json(f),
+        },
+    );
+    row(
+        "sync.getRecord",
+        sync_get_record_json(pds, &did, &collection, &rkey).await,
+    );
+    if let Some(cid) = blob {
+        row("getBlob", get_blob_json(pds, &did, cid).await);
+    }
+    let check = client.account_state(&pds.pds, &did).await;
+    Ok(serde_json::json!({
         "probe": "pds_read",
         "uri": uri,
-        "getRecord": describe_record(&record.outcome),
-        "getRepoStatus": repo_json,
-    });
-    if let Some(cid) = blob {
-        out["getBlob"] = get_blob_json(pds, &did, cid).await;
+        "under": under,
+        "rows": rows,
+        "account_check": account_json(&check.outcome),
+    }))
+}
+
+/// `com.atproto.sync.getRecord`: a CAR on success (its size only).
+async fn sync_get_record_json(
+    pds: &Pds,
+    did: &str,
+    collection: &str,
+    rkey: &str,
+) -> serde_json::Value {
+    let mut url = match pds.pds.join("/xrpc/com.atproto.sync.getRecord") {
+        Ok(u) => u,
+        Err(_) => return serde_json::json!({"class": "failed", "reason": "bad PDS URL"}),
+    };
+    url.query_pairs_mut()
+        .append_pair("did", did)
+        .append_pair("collection", collection)
+        .append_pair("rkey", rkey);
+    let limits = Limits {
+        timeout: Duration::from_secs(30),
+        max_bytes: 8 * 1024 * 1024,
+    };
+    match http(pds.allow_private)
+        .get(&url, reqwest::header::HeaderMap::new(), limits)
+        .await
+    {
+        Ok(a) if a.status == 200 => {
+            serde_json::json!({"class": "car", "status": 200, "bytes": a.body.len()})
+        }
+        Ok(a) => serde_json::json!({
+            "class": "failed",
+            "status": a.status,
+            "error": xrpc_error_name(&a),
+        }),
+        Err(e) => serde_json::json!({"class": "failed", "reason": e.to_string()}),
     }
-    Ok(out)
+}
+
+/// One answer as the table's "Answer" cell: status, error name or what was
+/// served. Never a value.
+fn answer_cell(a: &serde_json::Value) -> String {
+    let s = |k: &str| a[k].as_str().unwrap_or("").to_owned();
+    let failure = |f: &serde_json::Value| match (&f["status"], f["error"].as_str()) {
+        (serde_json::Value::Number(n), Some(e)) => format!("{n} {e}"),
+        (serde_json::Value::Number(n), None) => format!("{n}"),
+        _ => f["reason"].as_str().unwrap_or("failed").to_owned(),
+    };
+    match a["class"].as_str().unwrap_or("") {
+        "parsed" if a.get("active").is_some() => format!(
+            "200 active={} status={}",
+            a["active"],
+            a["status"].as_str().unwrap_or("-")
+        ),
+        "parsed" => format!("200 rev={}", s("rev")),
+        "version" => format!("200 version {} {}", s("cid"), s("type")),
+        "RecordNotFound" => "400 RecordNotFound".to_owned(),
+        "page" => format!(
+            "200 {} records, uri listed: {}",
+            a["count"], a["uri_listed"]
+        ),
+        "car" => format!("200 CAR, {} bytes", a["bytes"]),
+        "bytes" => format!(
+            "200 {} bytes, sha256 matches CID: {}",
+            a["bytes"], a["sha256_matches_cid"]
+        ),
+        "state" => s("state"),
+        "failed" if a.get("failure").is_some() => failure(&a["failure"]),
+        "failed" => failure(a),
+        other => other.to_owned(),
+    }
+}
+
+/// The run as `| Read | Under | Answer |` rows.
+fn pds_read_table(v: &serde_json::Value) -> String {
+    let mut out = String::from("| Read | Under | Answer |\n|---|---|---|\n");
+    for r in v["rows"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            r["read"].as_str().unwrap_or(""),
+            r["under"].as_str().unwrap_or(""),
+            answer_cell(&r["answer"])
+        ));
+    }
+    out.push_str(&format!(
+        "| cairn account check (steps 1–2) | {} | {} |\n",
+        v["under"].as_str().unwrap_or(""),
+        answer_cell(&v["account_check"])
+    ));
+    out
 }
 
 async fn get_blob_json(pds: &Pds, did: &str, cid: &str) -> serde_json::Value {
@@ -512,10 +671,12 @@ async fn get_blob_json(pds: &Pds, did: &str, cid: &str) -> serde_json::Value {
     }
 }
 
-async fn pds_read_cmd(pds: &Pds, uri: &str, blob: Option<&str>) -> ExitCode {
-    match pds_read_json(pds, uri, blob).await {
+async fn pds_read_cmd(pds: &Pds, uri: &str, blob: Option<&str>, under: &str) -> ExitCode {
+    match pds_read_json(pds, uri, blob, under).await {
         Ok(v) => {
             println!("{}", serde_json::to_string_pretty(&v).expect("json"));
+            println!();
+            print!("{}", pds_read_table(&v));
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1052,6 +1213,26 @@ mod tests {
             "/xrpc/com.atproto.sync.getBlob",
             [Reply::xrpc_error(400, "BlobNotFound", "x")],
         );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.sync.getLatestCommit",
+            [Reply::xrpc_error(400, "RepoTakendown", "x")],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.repo.listRecords",
+            [Reply::json(
+                200,
+                &serde_json::json!({"records": [{
+                    "uri": "at://did:plc:a/app.bsky.feed.post/3k", "cid": "bafyrei",
+                    "value": {"$type": "app.bsky.feed.post", "text": "SECRET-VALUE"}}]}),
+            )],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.sync.getRecord",
+            [Reply::status(200).body(vec![1u8; 77])],
+        );
         let pds = Pds {
             pds: Url::parse(&stub.url()).unwrap(),
             target_did: None,
@@ -1061,11 +1242,67 @@ mod tests {
             &pds,
             "at://did:plc:a/app.bsky.feed.post/3k",
             Some("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
+            "account takedown",
         )
         .await
         .unwrap();
-        assert_eq!(v["getRecord"]["failure"]["error"], "RepoTakendown");
-        assert_eq!(v["getRepoStatus"]["status"], "takendown");
-        assert_eq!(v["getBlob"]["error"], "BlobNotFound");
+        let reads: Vec<&str> = v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["read"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                "getRepoStatus",
+                "getLatestCommit",
+                "getRecord",
+                "listRecords",
+                "sync.getRecord",
+                "getBlob"
+            ]
+        );
+        let row = |i: usize| &v["rows"][i]["answer"];
+        assert_eq!(row(0)["status"], "takendown");
+        assert_eq!(row(0)["step"]["state"], "takendown");
+        assert_eq!(row(1)["failure"]["error"], "RepoTakendown");
+        assert_eq!(row(2)["failure"]["error"], "RepoTakendown");
+        assert_eq!(row(3)["uri_listed"], true);
+        assert_eq!(row(4)["bytes"], 77);
+        assert_eq!(row(5)["error"], "BlobNotFound");
+        assert_eq!(v["rows"][0]["under"], "account takedown");
+        assert_eq!(v["account_check"]["state"], "takendown");
+        // The account check stopped at step 1: one more getRepoStatus, no
+        // more getLatestCommit, and it sent no getRecord.
+        assert_eq!(
+            stub.requests_to("/xrpc/com.atproto.sync.getRepoStatus")
+                .len(),
+            2
+        );
+        assert_eq!(
+            stub.requests_to("/xrpc/com.atproto.sync.getLatestCommit")
+                .len(),
+            1
+        );
+        assert_eq!(
+            stub.requests_to("/xrpc/com.atproto.repo.getRecord").len(),
+            1
+        );
+        let table = pds_read_table(&v);
+        for line in [
+            "| Read | Under | Answer |",
+            "| `getRepoStatus` | account takedown | 200 active=false status=takendown |",
+            "| `getLatestCommit` | account takedown | 400 RepoTakendown |",
+            "| `getRecord` | account takedown | 400 RepoTakendown |",
+            "| `listRecords` | account takedown | 200 1 records, uri listed: true |",
+            "| `sync.getRecord` | account takedown | 200 CAR, 77 bytes |",
+            "| `getBlob` | account takedown | 400 BlobNotFound |",
+            "| cairn account check (steps 1–2) | account takedown | takendown |",
+        ] {
+            assert!(table.contains(line), "{line}\n{table}");
+        }
+        let all = format!("{v}{table}");
+        assert!(!all.contains("SECRET-VALUE"), "no record value printed");
     }
 }
