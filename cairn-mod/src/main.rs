@@ -7,5 +7,6 @@ use clap::Parser;
 
 fn main() -> ExitCode {
     let cli = cairn_mod::cli::Cli::parse();
+    cairn_mod::telemetry::init_tracing();
     cairn_mod::cli::run(cli)
 }

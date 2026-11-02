@@ -25,12 +25,17 @@ axum = "=0.8.9"
 clap = { version = "=4.6.7", features = ["derive"] }
 kryphocron = "=0.4.5"
 kryphocron-lexicons = "=0.3.4"
+metrics = "=0.24.6"
+metrics-exporter-prometheus = { version = "=0.16.2", default-features = false }
 proto-blue = "=0.3.3"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "json"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.53.1", features = ["full"] }
 tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 
 #: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
