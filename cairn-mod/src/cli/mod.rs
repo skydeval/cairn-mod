@@ -5,6 +5,8 @@
 //! builds what it drives.
 
 pub mod admin;
+#[cfg(feature = "probe")]
+pub mod probe;
 pub mod serve;
 
 use std::net::SocketAddr;
@@ -48,6 +50,13 @@ pub enum Command {
     },
     /// Publish the labeler service record for the current mode.
     PublishServiceRecord,
+    /// verification probes (built with the `probe` feature only).
+    #[cfg(feature = "probe")]
+    Probe {
+        /// The probe to run.
+        #[command(subcommand)]
+        command: Box<probe::ProbeCommand>,
+    },
 }
 
 /// Run a parsed command line and return the process exit code.
@@ -57,6 +66,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Migrate => migrate(&cli.config),
         Command::Admin { command } => admin::run(command, &cli.config),
         Command::PublishServiceRecord => not_built("publish-service-record"),
+        #[cfg(feature = "probe")]
+        Command::Probe { command } => probe::run(*command),
     }
 }
 
@@ -140,7 +151,8 @@ mod tests {
         let names: Vec<_> = Cli::command()
             .get_subcommands()
             .map(|c| c.get_name().to_owned())
-            .filter(|n| n != "help")
+            // `probe` exists only in a `probe`-feature build.
+            .filter(|n| n != "help" && n != "probe")
             .collect();
         assert_eq!(
             names,

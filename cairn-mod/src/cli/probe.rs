@@ -1,0 +1,1071 @@
+//! `cairn probe …`: the verification first-run probes ( "PDS answers
+//! under a takedown (run first)", and `aud` checks
+//! #54). Built only with the `probe` feature; not part of a release build.
+//!
+//! Each subcommand does one step and prints what it saw, so the operator can
+//! stop and read the result between steps:
+//!
+//! - `did-doc`: the DID document a `did:web` service DID must serve (the
+//!   `#atproto_label` key and the `#atproto_labeler` endpoint);
+//! - `serve`: serves that document, and answers every `/xrpc/<nsid>` call by
+//!   verifying its service JWT, printing the `aud` form it carried, and
+//!   answering `501`. No database: it writes nothing;
+//! - `pds-read`: what a PDS answers to `getRecord`, `getRepoStatus` and
+//!   `getBlob` for a subject, right now;
+//! - `pds-push`: one `updateSubjectStatus` push with cairn's service auth,
+//!   then the PDS's `getSubjectStatus` for it;
+//! - `pds-reverse-timed`: push a reversal, poll `getSubjectStatus` until it
+//!   is confirmed, then poll `getRecord` (and `getRepoStatus` for an
+//!   account) until the PDS serves again, and print the interval;
+//! - `prism-aud`: one `getMemberships` scope read per `aud` form, printing
+//!   prism's answer to each.
+//!
+//! Nothing here prints a record value or blob bytes: only statuses, XRPC
+//! error names, CIDs, `$type`s and sizes.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::{Path as AxPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use clap::{Args, Subcommand};
+use url::Url;
+
+use crate::auth::jwt;
+use crate::auth::key::SigningKey;
+use crate::auth::outbound::ServiceSigner;
+use crate::auth::service::ServiceAuth;
+use crate::clients::did::{DidResolver, Freshness};
+use crate::clients::http::{FetchPolicy, HttpClient, Limits};
+use crate::clients::pds::{
+    AdminSubject, PdsAdmin as _, PdsClient, PushOutcome, ReadFailure, RecordAnswer, RecordRef,
+    RecordSource as _, StatusOutcome, Takedown, xrpc_error_name,
+};
+use crate::clock::SystemClock;
+use crate::error::XrpcError;
+
+/// prism's DID.
+pub const PRISM_DID: &str = "did:web:prism.nearhorizon.app";
+/// The E1 method.
+pub const GET_MEMBERSHIPS: &str = "tools.cairn.appview.getMemberships";
+
+/// `cairn probe …`.
+#[derive(Debug, Subcommand)]
+pub enum ProbeCommand {
+    /// Print the DID document a did:web service DID must serve.
+    DidDoc(Service),
+    /// Serve the DID document and a 501 route that reports each inbound
+    /// service JWT's aud form.
+    Serve {
+        /// cairn's identity.
+        #[command(flatten)]
+        service: Service,
+        /// The address to listen on (behind the TLS proxy for public_url).
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: SocketAddr,
+    },
+    /// Read a subject from a PDS: getRecord, getRepoStatus and getBlob.
+    PdsRead {
+        /// The PDS.
+        #[command(flatten)]
+        pds: Pds,
+        /// A record AT-URI (at://did/collection/rkey).
+        #[arg(long)]
+        uri: String,
+        /// A blob CID the record names.
+        #[arg(long)]
+        blob: Option<String>,
+    },
+    /// Push one updateSubjectStatus, then read getSubjectStatus.
+    PdsPush {
+        /// The PDS.
+        #[command(flatten)]
+        pds: Pds,
+        /// cairn's identity.
+        #[command(flatten)]
+        service: Signing,
+        /// The subject.
+        #[command(flatten)]
+        subject: SubjectArgs,
+        /// Take down (true) or reverse (false).
+        #[arg(long, action = clap::ArgAction::Set)]
+        applied: bool,
+        /// The takedown ref.
+        #[arg(long = "ref", default_value = "CAIRN-TAKEDOWN-0-1")]
+        takedown_ref: String,
+    },
+    /// Reverse a takedown, wait for the PDS to confirm it, then time how long
+    /// until the PDS serves the record (and, for an account, the repo) again.
+    PdsReverseTimed {
+        /// The PDS.
+        #[command(flatten)]
+        pds: Pds,
+        /// cairn's identity.
+        #[command(flatten)]
+        service: Signing,
+        /// The subject that was taken down.
+        #[command(flatten)]
+        subject: SubjectArgs,
+        /// The record to poll with getRecord (for an account: one of its
+        /// records).
+        #[arg(long)]
+        uri: String,
+        /// Also poll getBlob for this blob CID (of the record's author)
+        /// until the PDS serves it.
+        #[arg(long)]
+        poll_blob: Option<String>,
+        /// How often to poll.
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+        /// Give up after this long.
+        #[arg(long, default_value_t = 1800)]
+        timeout_secs: u64,
+    },
+    /// Read prism's scope once per aud form and print each answer.
+    PrismAud {
+        /// cairn's identity.
+        #[command(flatten)]
+        service: Signing,
+        /// prism's DID.
+        #[arg(long, default_value = PRISM_DID)]
+        prism_did: String,
+    },
+}
+
+/// cairn's identity and public URL.
+#[derive(Debug, Args)]
+pub struct Service {
+    /// cairn's signing identity.
+    #[command(flatten)]
+    pub signing: Signing,
+    /// cairn's public https URL (the #atproto_labeler endpoint).
+    #[arg(long)]
+    pub public_url: Url,
+}
+
+/// cairn's service DID and its label key file.
+#[derive(Debug, Args)]
+pub struct Signing {
+    /// cairn's service DID.
+    #[arg(long)]
+    pub service_did: String,
+    /// The label signing key file (mode 0600, owned by you).
+    #[arg(long)]
+    pub key: PathBuf,
+}
+
+/// A PDS and its DID.
+#[derive(Debug, Args)]
+pub struct Pds {
+    /// The PDS's URL.
+    #[arg(long)]
+    pub pds: Url,
+    /// The PDS's own DID (the aud of admin calls; see describeServer).
+    #[arg(long)]
+    pub target_did: Option<String>,
+    /// Allow http and private addresses (a PDS on a private network).
+    #[arg(long)]
+    pub allow_private: bool,
+}
+
+/// The subject of a push: exactly one of account, record or blob.
+#[derive(Debug, Args)]
+pub struct SubjectArgs {
+    /// An account (repoRef).
+    #[arg(long, conflicts_with_all = ["record", "blob"])]
+    pub account: Option<String>,
+    /// A record URI (strongRef, with --cid).
+    #[arg(long, requires = "cid", conflicts_with = "blob")]
+    pub record: Option<String>,
+    /// The record's CID, for --record.
+    #[arg(long)]
+    pub cid: Option<String>,
+    /// A blob CID (repoBlobRef, with --did).
+    #[arg(long, requires = "did")]
+    pub blob: Option<String>,
+    /// The blob's DID, for --blob.
+    #[arg(long)]
+    pub did: Option<String>,
+    /// The record naming the blob (repoBlobRef recordUri), for --blob.
+    #[arg(long)]
+    pub record_uri: Option<String>,
+}
+
+impl SubjectArgs {
+    fn subject(&self) -> Option<AdminSubject> {
+        if let Some(did) = &self.account {
+            return Some(AdminSubject::Repo { did: did.clone() });
+        }
+        if let (Some(uri), Some(cid)) = (&self.record, &self.cid) {
+            return Some(AdminSubject::Record {
+                uri: uri.clone(),
+                cid: cid.clone(),
+            });
+        }
+        if let (Some(cid), Some(did)) = (&self.blob, &self.did) {
+            return Some(AdminSubject::Blob {
+                did: did.clone(),
+                cid: cid.clone(),
+                record_uri: self.record_uri.clone(),
+            });
+        }
+        None
+    }
+}
+
+fn http(allow_private: bool) -> HttpClient {
+    if allow_private {
+        HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        })
+    } else {
+        HttpClient::new()
+    }
+}
+
+fn load_key(path: &std::path::Path) -> Result<Arc<SigningKey>, ExitCode> {
+    SigningKey::load(path).map(Arc::new).map_err(|e| {
+        eprintln!("cairn probe: {e}");
+        ExitCode::from(crate::error::exit::CONFIG)
+    })
+}
+
+/// Run one probe.
+pub fn run(command: ProbeCommand) -> ExitCode {
+    super::runtime().block_on(async move {
+        match command {
+            ProbeCommand::DidDoc(service) => did_doc_cmd(&service),
+            ProbeCommand::Serve { service, listen } => serve_cmd(&service, listen).await,
+            ProbeCommand::PdsRead { pds, uri, blob } => {
+                pds_read_cmd(&pds, &uri, blob.as_deref()).await
+            }
+            ProbeCommand::PdsPush {
+                pds,
+                service,
+                subject,
+                applied,
+                takedown_ref,
+            } => pds_push_cmd(&pds, &service, &subject, applied, &takedown_ref).await,
+            ProbeCommand::PdsReverseTimed {
+                pds,
+                service,
+                subject,
+                uri,
+                poll_blob,
+                interval_ms,
+                timeout_secs,
+            } => {
+                pds_reverse_timed_cmd(
+                    &pds,
+                    &service,
+                    &subject,
+                    &uri,
+                    poll_blob.as_deref(),
+                    Duration::from_millis(interval_ms),
+                    Duration::from_secs(timeout_secs),
+                )
+                .await
+            }
+            ProbeCommand::PrismAud { service, prism_did } => {
+                prism_aud_cmd(&service, &prism_did).await
+            }
+        }
+    })
+}
+
+/// The DID document for `service_did` with `key`'s `#atproto_label` key
+/// and `public_url` as the `#atproto_labeler` endpoint.
+pub fn did_document(service_did: &str, public_url: &Url, key: &SigningKey) -> serde_json::Value {
+    serde_json::json!({
+        "id": service_did,
+        "verificationMethod": [{
+            "id": format!("{service_did}#atproto_label"),
+            "type": "Multikey",
+            "controller": service_did,
+            "publicKeyMultibase": key.public_multibase(),
+        }],
+        "service": [{
+            "id": "#atproto_labeler",
+            "type": "AtprotoLabeler",
+            "serviceEndpoint": public_url.as_str().trim_end_matches('/'),
+        }],
+    })
+}
+
+fn did_doc_cmd(service: &Service) -> ExitCode {
+    let key = match load_key(&service.signing.key) {
+        Ok(k) => k,
+        Err(c) => return c,
+    };
+    let doc = did_document(&service.signing.service_did, &service.public_url, &key);
+    println!("{}", serde_json::to_string_pretty(&doc).expect("json"));
+    eprintln!("label key did:key: {}", key.did_key());
+    ExitCode::SUCCESS
+}
+
+#[derive(Clone)]
+struct ProbeState {
+    doc: Arc<serde_json::Value>,
+    auth: Arc<ServiceAuth>,
+}
+
+/// The probe server's routes.
+fn probe_router(doc: serde_json::Value, auth: ServiceAuth) -> Router {
+    Router::new()
+        .route(
+            "/.well-known/did.json",
+            get(|State(s): State<ProbeState>| async move { axum::Json((*s.doc).clone()) }),
+        )
+        .route("/xrpc/{nsid}", get(inbound).post(inbound))
+        .with_state(ProbeState {
+            doc: Arc::new(doc),
+            auth: Arc::new(auth),
+        })
+}
+
+/// One inbound call: verify, report, answer 501. Writes nothing.
+async fn inbound(
+    State(s): State<ProbeState>,
+    AxPath(nsid): AxPath<String>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let line = inspect(&s.auth, &nsid, &headers).await;
+    println!("{line}");
+    XrpcError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "MethodNotImplemented",
+        Some("cairn probe: method not implemented (service JWT recorded)"),
+    )
+}
+
+/// What the inbound route reports for one call: the token's claims as
+/// sent, and the verifier's verdict with the `aud` form.
+async fn inspect(auth: &ServiceAuth, nsid: &str, headers: &HeaderMap) -> serde_json::Value {
+    let authorization = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let claims = authorization
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .and_then(|t| jwt::parse(t).ok())
+        .map(|p| p.claims);
+    let verified = auth.verify_header(authorization, nsid).await;
+    serde_json::json!({
+        "probe": "inbound_service_jwt",
+        "lxm_expected": nsid,
+        "iss": claims.as_ref().map(|c| c.iss.clone()),
+        "aud": claims.as_ref().map(|c| c.aud.clone()),
+        "lxm": claims.as_ref().map(|c| c.lxm.clone()),
+        "exp_minus_iat": claims.as_ref().map(|c| c.exp - c.iat),
+        "atproto_proxy": headers.get("atproto-proxy").and_then(|v| v.to_str().ok()),
+        "verified": verified.is_ok(),
+        "aud_form": verified.as_ref().ok().map(|v| v.aud_form.as_str()),
+        "refusal": verified.as_ref().err().map(ToString::to_string),
+    })
+}
+
+async fn serve_cmd(service: &Service, listen: SocketAddr) -> ExitCode {
+    let key = match load_key(&service.signing.key) {
+        Ok(k) => k,
+        Err(c) => return c,
+    };
+    let doc = did_document(&service.signing.service_did, &service.public_url, &key);
+    let auth = ServiceAuth::new(
+        &service.signing.service_did,
+        DidResolver::new(HttpClient::new()),
+        Arc::new(SystemClock),
+    );
+    let listener = match tokio::net::TcpListener::bind(listen).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("cairn probe serve: cannot bind {listen}: {}", e.kind());
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!("cairn probe serve: listening on {listen}; DID document and /xrpc/* (501)");
+    match axum::serve(listener, probe_router(doc, auth)).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cairn probe serve: {}", e.kind());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_record_uri(uri: &str) -> Option<(String, String, String)> {
+    let rest = uri.strip_prefix("at://")?;
+    let mut it = rest.splitn(3, '/');
+    let (did, collection, rkey) = (it.next()?, it.next()?, it.next()?);
+    (!did.is_empty() && !collection.is_empty() && !rkey.is_empty() && !rkey.contains('/'))
+        .then(|| (did.to_owned(), collection.to_owned(), rkey.to_owned()))
+}
+
+fn describe_record(answer: &RecordAnswer) -> serde_json::Value {
+    match answer {
+        RecordAnswer::Version(v) => serde_json::json!({
+            "class": "version",
+            "cid": v.cid,
+            "type": v.value.0.get("$type"),
+        }),
+        RecordAnswer::NotFound => serde_json::json!({"class": "RecordNotFound"}),
+        RecordAnswer::Failed(f) => {
+            serde_json::json!({"class": "failed", "failure": failure_json(f)})
+        }
+    }
+}
+
+fn failure_json(f: &ReadFailure) -> serde_json::Value {
+    match f {
+        ReadFailure::Xrpc { status, error } => {
+            serde_json::json!({"status": status, "error": error})
+        }
+        ReadFailure::Status(s) => serde_json::json!({"status": s, "error": null}),
+        other => serde_json::json!({"reason": other.to_string()}),
+    }
+}
+
+fn pds_client(pds: &Pds, signer: ServiceSigner) -> PdsClient {
+    PdsClient::new(http(pds.allow_private), signer, Arc::new(SystemClock))
+}
+
+/// A signer that is never used to sign (for reads).
+fn read_only_signer() -> ServiceSigner {
+    ServiceSigner::new(
+        "did:web:unused.invalid",
+        Arc::new(SigningKey::from_bytes([1; 32])),
+        Arc::new(SystemClock),
+    )
+}
+
+async fn pds_read_json(
+    pds: &Pds,
+    uri: &str,
+    blob: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let (did, collection, rkey) = parse_record_uri(uri).ok_or("not a record AT-URI")?;
+    let client = pds_client(pds, read_only_signer());
+    let record = client
+        .get_record(
+            &pds.pds,
+            &RecordRef {
+                did: &did,
+                collection: &collection,
+                rkey: &rkey,
+            },
+            None,
+        )
+        .await;
+    let repo = client.get_repo_status(&pds.pds, &did).await;
+    let repo_json = match &repo.outcome {
+        Ok(s) => {
+            serde_json::json!({"class": "parsed", "active": s.active, "status": s.status, "rev": s.rev})
+        }
+        Err(f) => serde_json::json!({"class": "failed", "failure": failure_json(f)}),
+    };
+    let mut out = serde_json::json!({
+        "probe": "pds_read",
+        "uri": uri,
+        "getRecord": describe_record(&record.outcome),
+        "getRepoStatus": repo_json,
+    });
+    if let Some(cid) = blob {
+        out["getBlob"] = get_blob_json(pds, &did, cid).await;
+    }
+    Ok(out)
+}
+
+async fn get_blob_json(pds: &Pds, did: &str, cid: &str) -> serde_json::Value {
+    let mut url = match pds.pds.join("/xrpc/com.atproto.sync.getBlob") {
+        Ok(u) => u,
+        Err(_) => return serde_json::json!({"class": "failed", "reason": "bad PDS URL"}),
+    };
+    url.query_pairs_mut()
+        .append_pair("did", did)
+        .append_pair("cid", cid);
+    let limits = Limits {
+        timeout: Duration::from_secs(60),
+        max_bytes: 64 * 1024 * 1024,
+    };
+    match http(pds.allow_private)
+        .get(&url, reqwest::header::HeaderMap::new(), limits)
+        .await
+    {
+        Ok(a) if a.status == 200 => serde_json::json!({
+            "class": "bytes",
+            "status": 200,
+            "bytes": a.body.len(),
+            "content_type": a.header("content-type"),
+            "sha256_matches_cid": crate::model::cid::BlobCid::parse(cid)
+                .map(|c| *c.digest() == proto_blue::crypto::sha256(&a.body))
+                .ok(),
+        }),
+        Ok(a) => serde_json::json!({
+            "class": "failed",
+            "status": a.status,
+            "error": xrpc_error_name(&a),
+        }),
+        Err(e) => serde_json::json!({"class": "failed", "reason": e.to_string()}),
+    }
+}
+
+async fn pds_read_cmd(pds: &Pds, uri: &str, blob: Option<&str>) -> ExitCode {
+    match pds_read_json(pds, uri, blob).await {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&v).expect("json"));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cairn probe pds-read: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn push_json(outcome: &PushOutcome) -> serde_json::Value {
+    match outcome {
+        PushOutcome::Success => serde_json::json!({"class": "success"}),
+        PushOutcome::MayHaveApplied(m) => {
+            serde_json::json!({"class": "may_have_applied", "detail": m})
+        }
+        PushOutcome::RateLimited { reset } => {
+            serde_json::json!({"class": "rate_limited", "reset": reset.map(|r| r.to_rfc3339())})
+        }
+        PushOutcome::Failure(m) => serde_json::json!({"class": "failure", "detail": m}),
+    }
+}
+
+fn status_json(outcome: &StatusOutcome) -> serde_json::Value {
+    match outcome {
+        StatusOutcome::Status(t) => {
+            serde_json::json!({"class": "parsed", "applied": t.applied, "ref": t.r#ref})
+        }
+        StatusOutcome::RateLimited { reset } => {
+            serde_json::json!({"class": "rate_limited", "reset": reset.map(|r| r.to_rfc3339())})
+        }
+        StatusOutcome::Failed(f) => {
+            serde_json::json!({"class": "failed", "failure": failure_json(f)})
+        }
+    }
+}
+
+fn admin_parts(
+    pds: &Pds,
+    service: &Signing,
+    subject: &SubjectArgs,
+) -> Result<(PdsClient, String, AdminSubject), ExitCode> {
+    let Some(target) = pds.target_did.clone() else {
+        eprintln!("cairn probe: --target-did is required (the PDS's DID, from describeServer)");
+        return Err(ExitCode::from(64));
+    };
+    let Some(admin_subject) = subject.subject() else {
+        eprintln!("cairn probe: give --account, --record with --cid, or --blob with --did");
+        return Err(ExitCode::from(64));
+    };
+    let key = load_key(&service.key)?;
+    let signer = ServiceSigner::new(&service.service_did, key, Arc::new(SystemClock));
+    Ok((pds_client(pds, signer), target, admin_subject))
+}
+
+async fn pds_push_cmd(
+    pds: &Pds,
+    service: &Signing,
+    subject: &SubjectArgs,
+    applied: bool,
+    takedown_ref: &str,
+) -> ExitCode {
+    let (client, target, admin_subject) = match admin_parts(pds, service, subject) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    let takedown = Takedown {
+        applied,
+        r#ref: applied.then(|| takedown_ref.to_owned()),
+    };
+    let push = client
+        .update_subject_status(&pds.pds, &target, &admin_subject, &takedown)
+        .await;
+    let status = client
+        .get_subject_status(&pds.pds, &target, &admin_subject)
+        .await;
+    let out = serde_json::json!({
+        "probe": "pds_push",
+        "subject": admin_subject.to_json(),
+        "applied": applied,
+        "updateSubjectStatus": push_json(&push.outcome),
+        "getSubjectStatus": status_json(&status.outcome),
+    });
+    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    if push.outcome == PushOutcome::Success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn pds_reverse_timed_cmd(
+    pds: &Pds,
+    service: &Signing,
+    subject: &SubjectArgs,
+    uri: &str,
+    poll_blob: Option<&str>,
+    interval: Duration,
+    timeout: Duration,
+) -> ExitCode {
+    let (client, target, admin_subject) = match admin_parts(pds, service, subject) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    let Some((did, collection, rkey)) = parse_record_uri(uri) else {
+        eprintln!("cairn probe: --uri is not a record AT-URI");
+        return ExitCode::from(64);
+    };
+    let record = RecordRef {
+        did: &did,
+        collection: &collection,
+        rkey: &rkey,
+    };
+    let is_account = matches!(admin_subject, AdminSubject::Repo { .. });
+    let started = Instant::now();
+    let push = client
+        .update_subject_status(
+            &pds.pds,
+            &target,
+            &admin_subject,
+            &Takedown {
+                applied: false,
+                r#ref: None,
+            },
+        )
+        .await;
+    if push.outcome != PushOutcome::Success {
+        println!(
+            "{}",
+            serde_json::json!({"probe": "pds_reverse_timed", "updateSubjectStatus": push_json(&push.outcome)})
+        );
+        return ExitCode::FAILURE;
+    }
+    // Confirmed = getSubjectStatus shows the takedown lifted.
+    let confirmed = loop {
+        let s = client
+            .get_subject_status(&pds.pds, &target, &admin_subject)
+            .await;
+        if matches!(&s.outcome, StatusOutcome::Status(t) if !t.applied) {
+            break Instant::now();
+        }
+        if started.elapsed() > timeout {
+            println!(
+                "{}",
+                serde_json::json!({"probe": "pds_reverse_timed", "confirmed": false,
+                                   "last_getSubjectStatus": status_json(&s.outcome)})
+            );
+            return ExitCode::FAILURE;
+        }
+        tokio::time::sleep(interval).await;
+    };
+    let mut record_served: Option<Duration> = None;
+    let mut repo_active: Option<Duration> = if is_account {
+        None
+    } else {
+        Some(Duration::ZERO)
+    };
+    let mut blob_served: Option<Duration> = if poll_blob.is_some() {
+        None
+    } else {
+        Some(Duration::ZERO)
+    };
+    let mut polls = 0u64;
+    let mut first_record = None;
+    let mut first_repo = None;
+    let mut first_blob = None;
+    loop {
+        polls += 1;
+        if let (None, Some(cid)) = (blob_served, poll_blob) {
+            let b = get_blob_json(pds, &did, cid).await;
+            if first_blob.is_none() {
+                first_blob = Some(b.clone());
+            }
+            if b["class"] == "bytes" {
+                blob_served = Some(confirmed.elapsed());
+            }
+        }
+        if record_served.is_none() {
+            let r = client.get_record(&pds.pds, &record, None).await;
+            if first_record.is_none() {
+                first_record = Some(describe_record(&r.outcome));
+            }
+            if matches!(r.outcome, RecordAnswer::Version(_)) {
+                record_served = Some(confirmed.elapsed());
+            }
+        }
+        if repo_active.is_none() {
+            let s = client.get_repo_status(&pds.pds, &did).await;
+            if first_repo.is_none() {
+                first_repo = Some(match &s.outcome {
+                    Ok(st) => serde_json::json!({"active": st.active, "status": st.status}),
+                    Err(f) => failure_json(f),
+                });
+            }
+            if s.outcome.as_ref().is_ok_and(|st| st.active) {
+                repo_active = Some(confirmed.elapsed());
+            }
+        }
+        if record_served.is_some() && repo_active.is_some() && blob_served.is_some() {
+            break;
+        }
+        if confirmed.elapsed() > timeout {
+            break;
+        }
+        tokio::time::sleep(interval).await;
+    }
+    let done = record_served.is_some() && repo_active.is_some() && blob_served.is_some();
+    let out = serde_json::json!({
+        "probe": "pds_reverse_timed",
+        "subject": admin_subject.to_json(),
+        "push_to_confirmed_ms": (confirmed - started).as_millis() as u64,
+        "first_getRecord_after_confirm": first_record,
+        "first_getRepoStatus_after_confirm": first_repo,
+        "record_served_after_confirm_ms": record_served.map(|d| d.as_millis() as u64),
+        "repo_active_after_confirm_ms": if is_account { repo_active.map(|d| d.as_millis() as u64) } else { None },
+        "first_getBlob_after_confirm": first_blob,
+        "blob_served_after_confirm_ms": if poll_blob.is_some() { blob_served.map(|d| d.as_millis() as u64) } else { None },
+        "polls": polls,
+        "poll_interval_ms": interval.as_millis() as u64,
+        "gave_up": !done,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    if done {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn prism_aud_cmd(service: &Signing, prism_did: &str) -> ExitCode {
+    let key = match load_key(&service.key) {
+        Ok(k) => k,
+        Err(c) => return c,
+    };
+    let http = HttpClient::new();
+    let resolver = DidResolver::new(http.clone());
+    let endpoint = match resolver.resolve(prism_did, Freshness::Fresh).await {
+        Ok(doc) => match doc.appview_endpoint() {
+            Some(e) => e,
+            None => {
+                eprintln!("cairn probe prism-aud: prism's DID document has no #bsky_appview");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) => {
+            eprintln!("cairn probe prism-aud: cannot resolve {prism_did}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let signer = ServiceSigner::new(&service.service_did, key, Arc::new(SystemClock));
+    let url = match endpoint.join(&format!("/xrpc/{GET_MEMBERSHIPS}")) {
+        Ok(u) => u,
+        Err(_) => return ExitCode::FAILURE,
+    };
+    let mut results = Vec::new();
+    for (form, aud) in [
+        ("bare", prism_did.to_owned()),
+        ("bsky_appview", format!("{prism_did}#bsky_appview")),
+        ("atproto_labeler", format!("{prism_did}#atproto_labeler")),
+    ] {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_str(&signer.bearer(&aud, GET_MEMBERSHIPS))
+                .expect("header"),
+        );
+        let limits = Limits {
+            timeout: Duration::from_secs(10),
+            max_bytes: 1024 * 1024,
+        };
+        let r = match http.get(&url, headers, limits).await {
+            Ok(a) => {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&a.body).unwrap_or(serde_json::Value::Null);
+                serde_json::json!({
+                    "aud_form": form, "aud": aud, "status": a.status,
+                    "error": body.get("error"), "publicScope": body.get("publicScope"),
+                })
+            }
+            Err(e) => serde_json::json!({"aud_form": form, "aud": aud, "failed": e.to_string()}),
+        };
+        results.push(r);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let out = serde_json::json!({
+        "probe": "prism_aud",
+        "endpoint": endpoint.as_str(),
+        "iss": signer.iss(),
+        "results": results,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+    use crate::auth::service::tests::{Issuer, SERVICE, doc as issuer_doc, verifier};
+    use crate::clock::ManualClock;
+    use crate::testing::{Reply, StubServer};
+
+    #[test]
+    fn the_did_document_carries_the_label_key_and_the_labeler_endpoint() {
+        let key = SigningKey::from_bytes([0x42; 32]);
+        let doc = did_document(
+            "did:web:mod.example",
+            &Url::parse("https://mod.example/").unwrap(),
+            &key,
+        );
+        let parsed: crate::clients::did::DidDocument = serde_json::from_value(doc).unwrap();
+        assert_eq!(
+            parsed.verification_key("atproto_label"),
+            Some(key.public_multibase().as_str())
+        );
+        assert_eq!(
+            parsed.service_endpoint("atproto_labeler").unwrap().as_str(),
+            "https://mod.example/"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_inbound_route_verifies_reports_and_answers_501() {
+        let clock = ManualClock::at(Utc::now());
+        let (stub, auth) = verifier(clock).await;
+        let (alice, mb) = Issuer::k256("did:plc:alice");
+        stub.script(
+            "GET",
+            "/did:plc:alice",
+            [Reply::json(200, &issuer_doc("did:plc:alice", &mb))],
+        );
+        let key = SigningKey::from_bytes([0x42; 32]);
+        let doc = did_document(SERVICE, &Url::parse("https://mod.example").unwrap(), &key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, probe_router(doc, auth)).await });
+
+        let client = reqwest::Client::new();
+        let token = alice.token(|_, c| {
+            c.lxm = "com.atproto.moderation.createReport".into();
+            c.aud = format!("{SERVICE}#atproto_labeler");
+        });
+        let resp = client
+            .post(format!(
+                "http://{addr}/xrpc/com.atproto.moderation.createReport"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 501);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["error"], "MethodNotImplemented");
+
+        let resp = client
+            .get(format!("http://{addr}/.well-known/did.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let served: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(served["id"], SERVICE);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_report_names_the_aud_form_or_the_refusal() {
+        let clock = ManualClock::at(Utc::now());
+        let (stub, auth) = verifier(clock).await;
+        let (alice, mb) = Issuer::k256("did:plc:alice");
+        stub.script(
+            "GET",
+            "/did:plc:alice",
+            [Reply::json(200, &issuer_doc("did:plc:alice", &mb))],
+        );
+        let nsid = "com.atproto.moderation.createReport";
+        let headers = |token: String| {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+            h.insert(
+                "atproto-proxy",
+                format!("{SERVICE}#atproto_labeler").parse().unwrap(),
+            );
+            h
+        };
+        let labeler = alice.token(|_, c| {
+            c.lxm = nsid.into();
+            c.aud = format!("{SERVICE}#atproto_labeler");
+        });
+        let r = inspect(&auth, nsid, &headers(labeler)).await;
+        assert_eq!(r["verified"], true);
+        assert_eq!(r["aud_form"], "labeler");
+        assert_eq!(r["aud"], format!("{SERVICE}#atproto_labeler"));
+        assert_eq!(r["exp_minus_iat"], 60);
+        assert_eq!(r["atproto_proxy"], format!("{SERVICE}#atproto_labeler"));
+
+        let bare = alice.token(|_, c| c.lxm = nsid.into());
+        let r = inspect(&auth, nsid, &headers(bare)).await;
+        assert_eq!(r["aud_form"], "bare");
+
+        let foreign = alice.token(|_, c| {
+            c.lxm = nsid.into();
+            c.aud = "did:web:other.example".into();
+        });
+        let r = inspect(&auth, nsid, &headers(foreign)).await;
+        assert_eq!(r["verified"], false);
+        assert_eq!(
+            r["aud"], "did:web:other.example",
+            "the sent aud is reported"
+        );
+        assert_eq!(r["refusal"], "aud is not this service");
+    }
+
+    #[tokio::test]
+    async fn reverse_timed_waits_for_confirmation_then_for_the_pds_to_serve() {
+        let stub = StubServer::start().await;
+        stub.script(
+            "POST",
+            "/xrpc/com.atproto.admin.updateSubjectStatus",
+            [Reply::json(200, &serde_json::json!({}))],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.admin.getSubjectStatus",
+            [
+                Reply::json(200, &serde_json::json!({"takedown": {"applied": true}})),
+                Reply::json(200, &serde_json::json!({"takedown": {"applied": false}})),
+            ],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.repo.getRecord",
+            [
+                Reply::xrpc_error(400, "RepoTakendown", "x"),
+                Reply::xrpc_error(400, "RecordNotFound", "x"),
+                Reply::json(
+                    200,
+                    &serde_json::json!({
+                        "uri": "at://did:plc:a/app.bsky.feed.post/3k", "cid": "bafyrei",
+                        "value": {"$type": "app.bsky.feed.post"}
+                    }),
+                ),
+            ],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.sync.getRepoStatus",
+            [
+                Reply::json(
+                    200,
+                    &serde_json::json!({"did": "did:plc:a", "active": false}),
+                ),
+                Reply::json(
+                    200,
+                    &serde_json::json!({"did": "did:plc:a", "active": true}),
+                ),
+            ],
+        );
+        let pds = Pds {
+            pds: Url::parse(&stub.url()).unwrap(),
+            target_did: Some("did:web:pds.example".into()),
+            allow_private: true,
+        };
+        let signing = Signing {
+            service_did: "did:web:mod.example".into(),
+            key: crate::testing::key_file(),
+        };
+        let subject = SubjectArgs {
+            account: Some("did:plc:a".into()),
+            record: None,
+            cid: None,
+            blob: None,
+            did: None,
+            record_uri: None,
+        };
+        let code = pds_reverse_timed_cmd(
+            &pds,
+            &signing,
+            &subject,
+            "at://did:plc:a/app.bsky.feed.post/3k",
+            None,
+            Duration::from_millis(10),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            stub.requests_to("/xrpc/com.atproto.admin.getSubjectStatus")
+                .len(),
+            2,
+            "polled until the lift was confirmed"
+        );
+        assert_eq!(
+            stub.requests_to("/xrpc/com.atproto.repo.getRecord").len(),
+            3
+        );
+        let push: serde_json::Value = serde_json::from_slice(
+            &stub.requests_to("/xrpc/com.atproto.admin.updateSubjectStatus")[0].body,
+        )
+        .unwrap();
+        assert_eq!(push["takedown"], serde_json::json!({"applied": false}));
+    }
+
+    #[test]
+    fn record_uris_split() {
+        assert_eq!(
+            parse_record_uri("at://did:plc:a/app.bsky.feed.post/3k"),
+            Some(("did:plc:a".into(), "app.bsky.feed.post".into(), "3k".into()))
+        );
+        assert_eq!(parse_record_uri("at://did:plc:a/app.bsky.feed.post"), None);
+        assert_eq!(parse_record_uri("https://x"), None);
+    }
+
+    #[tokio::test]
+    async fn pds_read_reports_classes_without_values() {
+        let stub = StubServer::start().await;
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.repo.getRecord",
+            [Reply::xrpc_error(400, "RepoTakendown", "taken down")],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.sync.getRepoStatus",
+            [Reply::json(
+                200,
+                &serde_json::json!({"did": "did:plc:a", "active": false, "status": "takendown"}),
+            )],
+        );
+        stub.script(
+            "GET",
+            "/xrpc/com.atproto.sync.getBlob",
+            [Reply::xrpc_error(400, "BlobNotFound", "x")],
+        );
+        let pds = Pds {
+            pds: Url::parse(&stub.url()).unwrap(),
+            target_did: None,
+            allow_private: true,
+        };
+        let v = pds_read_json(
+            &pds,
+            "at://did:plc:a/app.bsky.feed.post/3k",
+            Some("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["getRecord"]["failure"]["error"], "RepoTakendown");
+        assert_eq!(v["getRepoStatus"]["status"], "takendown");
+        assert_eq!(v["getBlob"]["error"], "BlobNotFound");
+    }
+}
