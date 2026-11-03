@@ -58,6 +58,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "moderation_event",
         "moderation_subject_status",
         "moderator_assignment",
+        "outbox_note",
         "prism_reindex_check",
         "prism_reindex_note",
         "private_view",

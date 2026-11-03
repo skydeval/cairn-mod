@@ -216,6 +216,7 @@ where
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
         chain::apply_read(tx.conn(), &input, outcome, false, &*self.own).await?;
+        crate::outbox::rows::join_uri(&mut tx, uri, did).await?;
         let booked = match row {
             None => false,
             Some(r) if r.scheduled => {

@@ -1199,6 +1199,10 @@ pub async fn settle_bundle(
         .rows_affected()
             > 0;
     }
+    // A settled block stored under a takedown joins its blobs.
+    if written.stored {
+        crate::outbox::rows::join_uri(&mut tx, &uri, &did).await?;
+    }
     tx.commit().await?;
     Ok(Some(Settled {
         class,

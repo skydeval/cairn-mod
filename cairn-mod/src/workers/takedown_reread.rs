@@ -182,6 +182,9 @@ where
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
         chain::apply_read(tx.conn(), &input, &outcome, false, &*self.own).await?;
+        // What the re-read stored joins the takedown's covered blobs (
+        // ).
+        crate::outbox::rows::join_uri(&mut tx, uri, did).await?;
         let next = row.next_at + takedown_reread::step_after(row.attempts + 1);
         let booked = sqlx::query(
             "UPDATE subject_record_state

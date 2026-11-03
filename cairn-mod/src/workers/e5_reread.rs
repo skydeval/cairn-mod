@@ -295,6 +295,7 @@ where
         }
         let booked = book(conn, row).await?;
         self.stop_at_the_limit(conn, uri, did).await?;
+        crate::outbox::rows::join_uri(&mut tx, uri, did).await?;
         tx.commit().await?;
         Ok(booked)
     }

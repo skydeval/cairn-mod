@@ -193,6 +193,9 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     .bind(next_attempts)
     .execute(tx.conn())
     .await?;
+    if let Some(s) = &subject {
+        crate::outbox::rows::join_uri(&mut tx, uri, s.did()).await?;
+    }
     tx.commit().await?;
     if result == FollowupOutcome::Dropped {
         tracing::warn!(event = "relay_followup_dropped", uri);

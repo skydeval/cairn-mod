@@ -1,0 +1,967 @@
+//! Outbox rows, the covered set and the blob CID rules (
+//! "Target", "Rows", "How events change rows", "Outbox row lock order";
+//!, "Which CIDs are accepted"; L39, L45, L67).
+//!
+//! Rows are written **by target match, in every mode**. The pieces,
+//! in the order an event path uses them:
+//!
+//! 1. **Before the event transaction** ([`resolve_target`]): with at least
+//!    one `[[enforcement.pds]]` target configured, the subject DID is
+//!    resolved (fresh, else cached however old, else the document stored
+//!    with a snapshot) and its `#atproto_pds` endpoint, normalized, is
+//!    matched against every identity of every target (`url` and
+//!    `previous`). No document at all is `503 PdsResolutionUnavailable`.
+//!    With no target configured nothing is resolved and every takedown is
+//!    label-only. The result ([`TargetMatch::writes_rows`]) is what decides
+//!    whether a takedown writes rows.
+//! 2. **The caller's list** ([`caller_blob_cids`], before any read): a
+//!    non-empty `subjectBlobCids` only on a record's label, takedown, mute
+//!    or unmute, each entry a blob CIDv1, canonicalized; else `400
+//!    InvalidRequest`.
+//! 3. **In the event transaction, under the URI's lock, after the versions
+//!    this request read are stored**: the [`covered_set`] from every stored
+//!    version; [`check_caller_cids`] (`400 RecordNotRead`, `400
+//!    BlobNotInRecord`); the event's own list ([`takedown_blob_cids`], or
+//!    [`reversal_blob_cids`] for a record reversal, read before the event is
+//!    written).
+//! 4. **After the event is written** (so after the chain-tip lock):
+//!    [`write_takedown_rows`] or [`write_reversal_rows`]. They write account
+//!    and record rows first, then blob rows in ascending `(target_did, did,
+//!    blob_cid)`, each through [`OrderedTx::outbox_row`], which refuses any
+//!    other order.
+//!
+//! **Joins** ([`join_uri`]): every transaction that stores versions of a URI
+//! under its lock calls it before committing; on an event path after the
+//! chain-tip lock (the lock order refuses a chain-tip lock after an outbox
+//! row), on a snapshot path right after storing. For each target whose
+//! record row of the URI is applied, every blob the URI's stored versions
+//! name that no blob row of that target lists for the URI joins: the URI is
+//! added to the row (created with the record row's ref when absent), logged
+//! `takedown_blob_joined` and noted for the Outbox screen. The covered set
+//! of an applied record row already holds every version stored before its
+//! takedown, so what joins is exactly what a version stored later names.
+//!
+//! **Desired state** is `applied` (for a blob row: `parent_uris` non-empty).
+//! Every change of it bumps `generation` and resets the attempt counters,
+//! `dead`, `reconcile_failed` and `restore_frozen`, never the claim fields; a
+//! write that leaves it unchanged (a second record covering a blob already
+//! down, a reversal that leaves other URIs in `parent_uris`, a reversal of a
+//! row already lifted) bumps nothing. A blob row's ref is set when the row
+//! goes to `applied = true` (created, or after a lift), by the takedown or
+//! the join that did it, and kept otherwise: the ref names the push the PDS
+//! holds.
+//!
+//! **Label-only takedowns** ([`TargetMatch::Unmatched`]) write no row,
+//! whatever rows exist from earlier; they log `pds_target_unmatched` and
+//! leave an [`OutboxNote`] for the Outbox screen's count. A reversal never
+//! resolves: it updates the subject's existing rows at every target.
+//!
+//! Terminal-9 nits N844/N846 (a `!takedown` outside `full` editing an
+//! account row's `negation_released_unconfirmed_uris`) no longer apply:
+//! those columns were removed with the restore-state check (migration
+//! 0007), and no takedown path here writes a row of a subject whose PDS
+//! matched no target.
+//!
+//! CIDs here are canonical CIDv1 base32 strings. A refusal never carries a
+//! submitted CID: every message is fixed text. The covered-set walk
+//! reads stored values as stored and never decodes `encodedContent`.
+
+use std::collections::{BTreeSet, HashSet};
+use std::future::Future;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool};
+use url::Url;
+
+use crate::clients::did::{DidDocument, DidResolver};
+use crate::config::{PdsTarget, normalize_url};
+use crate::db::txn::{OrderedTx, OutboxKey, TxError};
+use crate::error::XrpcError;
+use crate::model::cid::BlobCid;
+use crate::model::events::EventType;
+use crate::model::record::{blob_cids, decode_block};
+
+/// The `service_state` key holding the restore epoch: a random
+/// 64-bit value per `cairn admin restored`, absent (`0`) before any restore.
+pub const RESTORE_EPOCH_KEY: &str = "restore_epoch";
+
+/// The target a subject's pushes go to: its current identity, which every
+/// row written for it stores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The target's current URL, normalized.
+    pub url: String,
+    /// The target's current DID.
+    pub did: String,
+}
+
+/// What the pre-chain-tip resolution found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetMatch {
+    /// No `[[enforcement.pds]]` target is configured: label-only, nothing
+    /// resolved, never refused for want of a DID document.
+    NoTargets,
+    /// The DID's `#atproto_pds` matches no target: label-only
+    /// (`pds_target_unmatched`).
+    Unmatched {
+        /// The endpoint, normalized (`None`: the document names none).
+        pds_url: Option<String>,
+    },
+    /// It matches this target.
+    Matched(Target),
+}
+
+impl TargetMatch {
+    /// Whether a takedown with this match writes outbox rows.  stores
+    /// it on the event.
+    pub fn writes_rows(&self) -> bool {
+        matches!(self, Self::Matched(_))
+    }
+}
+
+/// The target whose `url` or a `previous` URL equals `pds` after
+/// normalization (lowercase scheme and host, default port and trailing
+/// slash removed).
+pub fn match_target(targets: &[PdsTarget], pds: &Url) -> Option<Target> {
+    let n = normalize_url(pds.as_str()).ok()?;
+    targets
+        .iter()
+        .find(|t| t.identities().any(|i| i.url == n))
+        .map(|t| Target {
+            url: t.current.url.as_str().to_owned(),
+            did: t.current.did.as_str().to_owned(),
+        })
+}
+
+/// DID resolution for [`resolve_target`]: a fresh resolution, else the
+/// cached document however old, else the one stored with a snapshot.
+pub trait TargetResolver: Send + Sync {
+    /// The document, or `None` when none is available at all.
+    fn resolve_for_target(
+        &self,
+        did: &str,
+        pool: &PgPool,
+    ) -> impl Future<Output = Result<Option<Arc<DidDocument>>, sqlx::Error>> + Send;
+}
+
+impl TargetResolver for DidResolver {
+    async fn resolve_for_target(
+        &self,
+        did: &str,
+        pool: &PgPool,
+    ) -> Result<Option<Arc<DidDocument>>, sqlx::Error> {
+        Ok(self
+            .resolve_with_fallback(did, pool)
+            .await?
+            .map(|(doc, _)| doc))
+    }
+}
+
+/// `503 PdsResolutionUnavailable` (retryable): no DID document at all.
+pub fn pds_resolution_unavailable() -> XrpcError {
+    XrpcError::unavailable(
+        "PdsResolutionUnavailable",
+        "the author's PDS could not be resolved; retry",
+    )
+}
+
+/// Resolve `did`'s target before the event transaction (module docs, 1).
+/// Takes no lock and runs no statement under one.
+///
+/// # Errors
+///
+/// `503 PdsResolutionUnavailable`, or `500` when reading the stored
+/// document failed.
+pub async fn resolve_target<R: TargetResolver>(
+    targets: &[PdsTarget],
+    resolver: &R,
+    pool: &PgPool,
+    did: &str,
+) -> Result<TargetMatch, XrpcError> {
+    if targets.is_empty() {
+        return Ok(TargetMatch::NoTargets);
+    }
+    let doc = resolver
+        .resolve_for_target(did, pool)
+        .await
+        .map_err(|e| {
+            tracing::error!(event = "pds_target_resolve_failed", error = %crate::error::Error::from(e));
+            XrpcError::internal()
+        })?
+        .ok_or_else(pds_resolution_unavailable)?;
+    let Some(pds) = doc.pds_endpoint() else {
+        return Ok(TargetMatch::Unmatched { pds_url: None });
+    };
+    Ok(match match_target(targets, &pds) {
+        Some(t) => TargetMatch::Matched(t),
+        None => TargetMatch::Unmatched {
+            pds_url: Some(
+                normalize_url(pds.as_str())
+                    .map_or_else(|_| pds.as_str().to_owned(), |n| n.as_str().to_owned()),
+            ),
+        },
+    })
+}
+
+/// A record's covered set: every blob a blob ref names in any stored
+/// version, canonical, deduplicated, in canonical order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoveredSet {
+    /// How many versions of the record are stored.
+    pub versions: usize,
+    /// The canonical CIDs.
+    pub cids: BTreeSet<String>,
+}
+
+impl CoveredSet {
+    /// Whether any version is stored.
+    pub fn any_version(&self) -> bool {
+        self.versions > 0
+    }
+
+    /// The CIDs, in canonical order.
+    pub fn list(&self) -> Vec<String> {
+        self.cids.iter().cloned().collect()
+    }
+}
+
+/// The covered set of `uri` from every stored version, in the caller's
+/// transaction (under the URI's lock, after this request's versions are
+/// stored). Logs nothing.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn covered_set(conn: &mut PgConnection, uri: &str) -> Result<CoveredSet, sqlx::Error> {
+    let blocks: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
+            .bind(uri)
+            .fetch_all(conn)
+            .await?;
+    let mut out = CoveredSet {
+        versions: blocks.len(),
+        cids: BTreeSet::new(),
+    };
+    for block in &blocks {
+        if let Ok(value) = decode_block(block) {
+            out.cids
+                .extend(blob_cids(&value).iter().map(BlobCid::canonical));
+        }
+    }
+    Ok(out)
+}
+
+const NOT_ACCEPTED: &str =
+    "subjectBlobCids is accepted only on a record's label, takedown, mute or unmute event";
+const NOT_A_BLOB_CID: &str = "subjectBlobCids holds an entry that is not a blob CIDv1";
+const NOT_IN_RECORD: &str = "a media CID is not named by this record; take down the post instead";
+const NOT_READ: &str = "this record has not been read yet; refresh it and retry";
+
+/// The caller's `subjectBlobCids`, checked before any read ( "Which
+/// CIDs are accepted"): empty is accepted on every event; a non-empty list
+/// only on a record subject's label, takedown, mute or unmute, each entry a
+/// raw sha2-256 CIDv1 in any multibase. Returns the canonical CIDs,
+/// deduplicated, in canonical order.
+///
+/// # Errors
+///
+/// `400 InvalidRequest`, with fixed text naming no CID.
+pub fn caller_blob_cids(
+    kind: EventType,
+    record_subject: bool,
+    raw: &[String],
+) -> Result<Vec<String>, XrpcError> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let allowed = matches!(
+        kind,
+        EventType::Label | EventType::Takedown | EventType::Mute | EventType::Unmute
+    );
+    if !record_subject || !allowed {
+        return Err(XrpcError::invalid_request(NOT_ACCEPTED));
+    }
+    let mut out = BTreeSet::new();
+    for text in raw {
+        let cid = BlobCid::parse(text).map_err(|_| XrpcError::invalid_request(NOT_A_BLOB_CID))?;
+        out.insert(cid.canonical());
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// Check the caller's canonical `cids` against the record's covered set, in
+/// the event transaction before the event is written.
+///
+/// # Errors
+///
+/// `400 RecordNotRead` when a non-empty list meets a record with no stored
+/// version; `400 BlobNotInRecord` when any CID is outside the set. Fixed
+/// text, naming no CID.
+pub fn check_caller_cids(cids: &[String], covered: &CoveredSet) -> Result<(), XrpcError> {
+    if cids.is_empty() {
+        return Ok(());
+    }
+    if !covered.any_version() {
+        return Err(XrpcError::bad_request("RecordNotRead", NOT_READ));
+    }
+    if cids.iter().any(|c| !covered.cids.contains(c)) {
+        return Err(XrpcError::bad_request("BlobNotInRecord", NOT_IN_RECORD));
+    }
+    Ok(())
+}
+
+/// A takedown event's own `subjectBlobCids`: the covered set when it
+/// writes outbox rows, else `[]` (label-only; the fold keeps `blob_cids`).
+/// An account takedown passes an empty set.
+pub fn takedown_blob_cids(target: &TargetMatch, covered: &CoveredSet) -> Vec<String> {
+    if target.writes_rows() {
+        covered.list()
+    } else {
+        Vec::new()
+    }
+}
+
+/// A record reversal's own `subjectBlobCids`: the CIDs of the blob
+/// rows, at every target, that list `uri`, deduplicated, in canonical
+/// order. Read in the event transaction before the event is written; empty
+/// when no row lists the URI (the event then carries no list).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reversal_blob_cids(
+    conn: &mut PgConnection,
+    did: &str,
+    uri: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let cids: Vec<String> = sqlx::query_scalar(
+        "SELECT blob_cid FROM enforcement_outbox
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
+    )
+    .bind(did)
+    .bind(uri)
+    .fetch_all(conn)
+    .await?;
+    Ok(cids
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+/// The restore epoch, `"0"` before any restore.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn restore_epoch(conn: &mut PgConnection) -> Result<String, sqlx::Error> {
+    let v: Option<String> =
+        sqlx::query_scalar("SELECT value #>> '{}' FROM service_state WHERE key = $1")
+            .bind(RESTORE_EPOCH_KEY)
+            .fetch_optional(conn)
+            .await?
+            .flatten();
+    Ok(
+        v.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or_else(|| "0".to_owned()),
+    )
+}
+
+/// A row's ref: `CAIRN-SUSPEND-<epoch>-<eventId>` for an account
+/// suspension (a takedown with a duration), else
+/// `CAIRN-TAKEDOWN-<epoch>-<eventId>`.
+pub fn takedown_ref(epoch: &str, event_id: i64, suspend: bool) -> String {
+    let kind = if suspend { "SUSPEND" } else { "TAKEDOWN" };
+    format!("CAIRN-{kind}-{epoch}-{event_id}")
+}
+
+/// A row whose desired state a write changed (created, or `applied`
+/// flipped): the generation it now asks the pusher for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Changed {
+    /// The row id.
+    pub id: i64,
+    /// Its new generation.
+    pub generation: i64,
+}
+
+/// What a row write did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RowsWritten {
+    /// Some row was written or updated (for a takedown: the target matched).
+    pub wrote: bool,
+    /// The rows whose desired state changed, in write order.
+    pub changed: Vec<Changed>,
+}
+
+/// One takedown's rows.
+#[derive(Debug, Clone, Copy)]
+pub struct Takedown<'a> {
+    /// The subject DID (the record's author).
+    pub did: &'a str,
+    /// The record URI; `None` for an account takedown.
+    pub uri: Option<&'a str>,
+    /// The record row's `strongRef` cid: the takedown's subject CID.
+    pub record_cid: Option<&'a str>,
+    /// The takedown event.
+    pub event_id: i64,
+    /// An account suspension (a takedown with `durationInHours`).
+    pub suspend: bool,
+    /// The record's covered set (empty for an account).
+    pub covered: &'a CoveredSet,
+}
+
+/// The fields of an outbox row a write reads back.
+#[derive(Debug, sqlx::FromRow)]
+struct Existing {
+    id: i64,
+    applied: bool,
+    parent_uris: Vec<String>,
+}
+
+/// A desired-state change's resets.
+const RESETS: &str = ", generation = generation + 1, attempts = 0, next_attempt_at = '-infinity',
+     reconcile_attempts = 0, reconcile_next_at = '-infinity', dead = false,
+     reconcile_failed = false, restore_frozen = false";
+
+/// One update of a locked row.
+struct Update<'a> {
+    applied: bool,
+    parent_uris: Option<&'a [String]>,
+    reference: Option<&'a str>,
+    record_cid: Option<&'a str>,
+    target_url: Option<&'a str>,
+    bump: bool,
+}
+
+async fn update(
+    conn: &mut PgConnection,
+    id: i64,
+    u: Update<'_>,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    let resets = if u.bump { RESETS } else { "" };
+    sqlx::query_scalar(&format!(
+        "UPDATE enforcement_outbox SET
+             applied = $2,
+             parent_uris = coalesce($3::text[], parent_uris),
+             ref = coalesce($4::text, ref),
+             record_cid = coalesce($5::text, record_cid),
+             target_url = coalesce($6::text, target_url),
+             updated_at = $7{resets}
+         WHERE id = $1 RETURNING generation"
+    ))
+    .bind(id)
+    .bind(u.applied)
+    .bind(u.parent_uris)
+    .bind(u.reference)
+    .bind(u.record_cid)
+    .bind(u.target_url)
+    .bind(now)
+    .fetch_one(conn)
+    .await
+}
+
+async fn lock_by_id(conn: &mut PgConnection, id: i64) -> Result<Existing, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, applied, parent_uris FROM enforcement_outbox WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Upsert the account or record row of a matched takedown to `applied =
+/// true` with its ref (and, for a record, its `strongRef` cid).
+async fn upsert_subject_row(
+    tx: &mut OrderedTx,
+    target: &Target,
+    t: &Takedown<'_>,
+    reference: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Changed>, TxError> {
+    let (key, kind, conflict) = match t.uri {
+        None => (
+            OutboxKey::Account,
+            "account",
+            "(target_did, did) WHERE kind = 'account'",
+        ),
+        Some(_) => (
+            OutboxKey::Record,
+            "record",
+            "(target_did, uri) WHERE kind = 'record'",
+        ),
+    };
+    let conn = tx.outbox_row(&key)?;
+    let inserted: Option<(i64, i64)> = sqlx::query_as(&format!(
+        "INSERT INTO enforcement_outbox
+             (kind, target_did, target_url, did, uri, record_cid, ref, applied,
+              created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $8)
+         ON CONFLICT {conflict} DO NOTHING
+         RETURNING id, generation"
+    ))
+    .bind(kind)
+    .bind(&target.did)
+    .bind(&target.url)
+    .bind(t.did)
+    .bind(t.uri)
+    .bind(t.record_cid)
+    .bind(reference)
+    .bind(now)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((id, generation)) = inserted {
+        return Ok(Some(Changed { id, generation }));
+    }
+    let existing: Existing = sqlx::query_as(
+        "SELECT id, applied, parent_uris FROM enforcement_outbox
+         WHERE kind = $1 AND target_did = $2
+           AND ((kind = 'account' AND did = $3) OR (kind = 'record' AND uri = $4))
+         FOR UPDATE",
+    )
+    .bind(kind)
+    .bind(&target.did)
+    .bind(t.did)
+    .bind(t.uri)
+    .fetch_one(&mut *conn)
+    .await?;
+    let bump = !existing.applied;
+    let generation = update(
+        conn,
+        existing.id,
+        Update {
+            applied: true,
+            parent_uris: None,
+            reference: Some(reference),
+            record_cid: t.record_cid,
+            target_url: Some(&target.url),
+            bump,
+        },
+        now,
+    )
+    .await?;
+    Ok(bump.then_some(Changed {
+        id: existing.id,
+        generation,
+    }))
+}
+
+/// What adding a URI to a blob row did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Added {
+    /// The row already listed the URI.
+    Listed,
+    /// Added; the desired state was already `applied = true`.
+    Joined,
+    /// Added, and the row went to `applied = true` (created, or after a
+    /// lift).
+    Changed(Changed),
+}
+
+/// Add `uri` to the blob row `(target, did, cid)`, creating it with
+/// `reference` when absent (the ref is set only when the row goes to
+/// `applied = true`).
+#[allow(clippy::too_many_arguments)]
+async fn add_parent(
+    tx: &mut OrderedTx,
+    target_did: &str,
+    target_url: &str,
+    did: &str,
+    cid: &str,
+    uri: &str,
+    reference: &str,
+    now: DateTime<Utc>,
+) -> Result<Added, TxError> {
+    let conn = tx.outbox_row(&OutboxKey::Blob {
+        target_did: target_did.to_owned(),
+        did: did.to_owned(),
+        blob_cid: cid.to_owned(),
+    })?;
+    let inserted: Option<(i64, i64)> = sqlx::query_as(
+        "INSERT INTO enforcement_outbox
+             (kind, target_did, target_url, did, blob_cid, parent_uris, ref, applied,
+              created_at, updated_at)
+         VALUES ('blob', $1, $2, $3, $4, ARRAY[$5::text], $6, true, $7, $7)
+         ON CONFLICT (target_did, did, blob_cid) WHERE kind = 'blob' DO NOTHING
+         RETURNING id, generation",
+    )
+    .bind(target_did)
+    .bind(target_url)
+    .bind(did)
+    .bind(cid)
+    .bind(uri)
+    .bind(reference)
+    .bind(now)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((id, generation)) = inserted {
+        return Ok(Added::Changed(Changed { id, generation }));
+    }
+    let existing: Existing = sqlx::query_as(
+        "SELECT id, applied, parent_uris FROM enforcement_outbox
+         WHERE kind = 'blob' AND target_did = $1 AND did = $2 AND blob_cid = $3
+         FOR UPDATE",
+    )
+    .bind(target_did)
+    .bind(did)
+    .bind(cid)
+    .fetch_one(&mut *conn)
+    .await?;
+    if existing.parent_uris.iter().any(|u| u == uri) {
+        return Ok(Added::Listed);
+    }
+    let mut parents = existing.parent_uris.clone();
+    parents.push(uri.to_owned());
+    let bump = !existing.applied;
+    let generation = update(
+        conn,
+        existing.id,
+        Update {
+            applied: true,
+            parent_uris: Some(&parents),
+            reference: bump.then_some(reference),
+            record_cid: None,
+            target_url: Some(target_url),
+            bump,
+        },
+        now,
+    )
+    .await?;
+    Ok(if bump {
+        Added::Changed(Changed {
+            id: existing.id,
+            generation,
+        })
+    } else {
+        Added::Joined
+    })
+}
+
+/// The Outbox screen's notes that are not rows (`outbox_note`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    /// A label-only takedown: the author's PDS matched no target.
+    PdsTargetUnmatched,
+    /// A blob that joined a takedown from a version stored later.
+    TakedownBlobJoined,
+}
+
+impl NoteKind {
+    /// The column value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PdsTargetUnmatched => "pds_target_unmatched",
+            Self::TakedownBlobJoined => "takedown_blob_joined",
+        }
+    }
+}
+
+/// One `outbox_note` row.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OutboxNote {
+    /// The row id.
+    pub id: i64,
+    /// The subject DID.
+    pub did: String,
+    /// The record URI (an unmatched account takedown has none).
+    pub uri: Option<String>,
+    /// The takedown event (unmatched).
+    pub event_id: Option<i64>,
+    /// The author's `#atproto_pds`, normalized (unmatched).
+    pub pds_url: Option<String>,
+    /// The blob row's target (joined).
+    pub target_did: Option<String>,
+    /// The joined blob, canonical (joined).
+    pub blob_cid: Option<String>,
+    /// When (database clock).
+    pub created_at: DateTime<Utc>,
+}
+
+/// The count of `kind` notes and the latest `limit` of them, newest first:
+/// the Outbox screen's "count with the latest few".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn notes(
+    conn: &mut PgConnection,
+    kind: NoteKind,
+    limit: i64,
+) -> Result<(i64, Vec<OutboxNote>), sqlx::Error> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_note WHERE kind = $1")
+        .bind(kind.as_str())
+        .fetch_one(&mut *conn)
+        .await?;
+    let latest = sqlx::query_as(
+        "SELECT id, did, uri, event_id, pds_url, target_did, blob_cid, created_at
+         FROM outbox_note WHERE kind = $1 ORDER BY id DESC LIMIT $2",
+    )
+    .bind(kind.as_str())
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    Ok((count, latest))
+}
+
+/// Write a takedown's rows (module docs, 4), in its event transaction after
+/// the event is written. `Matched`: the account row, or the record row then
+/// one blob row per covered CID in ascending order. `Unmatched`: no row;
+/// `pds_target_unmatched` is logged and noted. `NoTargets`: nothing.
+///
+/// # Errors
+///
+/// A lock-order refusal (the chain-tip lock is not held, or an outbox row
+/// came earlier out of order) or a database error.
+pub async fn write_takedown_rows(
+    tx: &mut OrderedTx,
+    target: &TargetMatch,
+    t: &Takedown<'_>,
+) -> Result<RowsWritten, TxError> {
+    let mut out = RowsWritten::default();
+    let target = match target {
+        TargetMatch::NoTargets => return Ok(out),
+        TargetMatch::Unmatched { pds_url } => {
+            let now = tx.db_now().await?;
+            tracing::info!(
+                event = "pds_target_unmatched",
+                did = t.did,
+                uri = t.uri.unwrap_or_default(),
+                event_id = t.event_id
+            );
+            sqlx::query(
+                "INSERT INTO outbox_note (kind, did, uri, event_id, pds_url, created_at)
+                 VALUES ('pds_target_unmatched', $1, $2, $3, $4, $5)",
+            )
+            .bind(t.did)
+            .bind(t.uri)
+            .bind(t.event_id)
+            .bind(pds_url)
+            .bind(now)
+            .execute(tx.after_chain_tip()?)
+            .await?;
+            return Ok(out);
+        }
+        TargetMatch::Matched(target) => target,
+    };
+    // An outbox row is never written before the chain-tip lock.
+    tx.after_chain_tip()?;
+    let now = tx.db_now().await?;
+    let epoch = restore_epoch(tx.conn()).await?;
+    let reference = takedown_ref(&epoch, t.event_id, t.suspend && t.uri.is_none());
+    out.wrote = true;
+    out.changed
+        .extend(upsert_subject_row(tx, target, t, &reference, now).await?);
+    if let Some(uri) = t.uri {
+        for cid in &t.covered.cids {
+            let added = add_parent(
+                tx,
+                &target.did,
+                &target.url,
+                t.did,
+                cid,
+                uri,
+                &reference,
+                now,
+            )
+            .await?;
+            if let Added::Changed(c) = added {
+                out.changed.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Write a reversal's rows, in its event transaction after
+/// the event is written: the subject's account rows (`uri` `None`) or record
+/// rows at every target go to `applied = false`; for a record, the URI is
+/// removed from every blob row listing it, in ascending order, and a row
+/// left with no parent goes to `applied = false`. A row already lifted, or a
+/// blob row other URIs still hold, changes no desired state.
+///
+/// # Errors
+///
+/// A lock-order refusal or a database error.
+pub async fn write_reversal_rows(
+    tx: &mut OrderedTx,
+    did: &str,
+    uri: Option<&str>,
+) -> Result<RowsWritten, TxError> {
+    tx.after_chain_tip()?;
+    let now = tx.db_now().await?;
+    let mut out = RowsWritten::default();
+    let mut subject_rows: Vec<(String, i64)> = match uri {
+        None => {
+            sqlx::query_as(
+                "SELECT target_did, id FROM enforcement_outbox
+                 WHERE kind = 'account' AND did = $1",
+            )
+            .bind(did)
+            .fetch_all(tx.conn())
+            .await?
+        }
+        Some(u) => {
+            sqlx::query_as(
+                "SELECT target_did, id FROM enforcement_outbox
+                 WHERE kind = 'record' AND uri = $1",
+            )
+            .bind(u)
+            .fetch_all(tx.conn())
+            .await?
+        }
+    };
+    subject_rows.sort();
+    let key = if uri.is_some() {
+        OutboxKey::Record
+    } else {
+        OutboxKey::Account
+    };
+    for (_, id) in subject_rows {
+        let conn = tx.outbox_row(&key)?;
+        let existing = lock_by_id(conn, id).await?;
+        out.wrote = true;
+        if !existing.applied {
+            continue;
+        }
+        let generation = update(
+            conn,
+            id,
+            Update {
+                applied: false,
+                parent_uris: None,
+                reference: None,
+                record_cid: None,
+                target_url: None,
+                bump: true,
+            },
+            now,
+        )
+        .await?;
+        out.changed.push(Changed { id, generation });
+    }
+    let Some(uri) = uri else {
+        return Ok(out);
+    };
+    let mut blobs: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT target_did, blob_cid, id FROM enforcement_outbox
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
+    )
+    .bind(did)
+    .bind(uri)
+    .fetch_all(tx.conn())
+    .await?;
+    blobs.sort();
+    for (target_did, cid, id) in blobs {
+        let conn = tx.outbox_row(&OutboxKey::Blob {
+            target_did,
+            did: did.to_owned(),
+            blob_cid: cid,
+        })?;
+        let existing = lock_by_id(conn, id).await?;
+        if !existing.parent_uris.iter().any(|u| u == uri) {
+            continue;
+        }
+        let parents: Vec<String> = existing
+            .parent_uris
+            .into_iter()
+            .filter(|u| u != uri)
+            .collect();
+        let applied = existing.applied && !parents.is_empty();
+        let bump = applied != existing.applied;
+        out.wrote = true;
+        let generation = update(
+            conn,
+            id,
+            Update {
+                applied,
+                parent_uris: Some(&parents),
+                reference: None,
+                record_cid: None,
+                target_url: None,
+                bump,
+            },
+            now,
+        )
+        .await?;
+        if bump {
+            out.changed.push(Changed { id, generation });
+        }
+    }
+    Ok(out)
+}
+
+/// Join the blobs the stored versions of `uri` (by `did`) name to every
+/// applied record row of the URI (module docs, "Joins"). Call it under the
+/// URI's lock in every transaction that stores versions, before commit; on
+/// an event path after the chain-tip lock. Returns how many `(target, CID)`
+/// pairs joined.
+///
+/// # Errors
+///
+/// A lock-order refusal (an out-of-order outbox row) or a database error.
+pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize, TxError> {
+    let mut records: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT target_did, target_url, ref FROM enforcement_outbox
+         WHERE kind = 'record' AND uri = $1 AND applied",
+    )
+    .bind(uri)
+    .fetch_all(tx.conn())
+    .await?;
+    if records.is_empty() {
+        return Ok(0);
+    }
+    records.sort();
+    let covered = covered_set(tx.conn(), uri).await?;
+    if covered.cids.is_empty() {
+        return Ok(0);
+    }
+    let listed: HashSet<(String, String)> = sqlx::query_as(
+        "SELECT target_did, blob_cid FROM enforcement_outbox
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
+    )
+    .bind(did)
+    .bind(uri)
+    .fetch_all(tx.conn())
+    .await?
+    .into_iter()
+    .collect();
+    let mut todo: Vec<(&str, &str, &str, &str)> = Vec::new();
+    for (target_did, target_url, reference) in &records {
+        for cid in &covered.cids {
+            if !listed.contains(&(target_did.clone(), cid.clone())) {
+                todo.push((target_did.as_str(), cid.as_str(), target_url, reference));
+            }
+        }
+    }
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    todo.sort_unstable();
+    let now = tx.db_now().await?;
+    let mut joined = 0;
+    for (target_did, cid, target_url, reference) in todo {
+        let added = add_parent(tx, target_did, target_url, did, cid, uri, reference, now).await?;
+        if added == Added::Listed {
+            continue;
+        }
+        joined += 1;
+        tracing::info!(event = "takedown_blob_joined", uri, cid, target_did);
+        sqlx::query(
+            "INSERT INTO outbox_note (kind, did, uri, target_did, blob_cid, created_at)
+             VALUES ('takedown_blob_joined', $1, $2, $3, $4, $5)",
+        )
+        .bind(did)
+        .bind(uri)
+        .bind(target_did)
+        .bind(cid)
+        .bind(now)
+        .execute(tx.conn())
+        .await?;
+    }
+    Ok(joined)
+}
+
+#[cfg(test)]
+mod tests;

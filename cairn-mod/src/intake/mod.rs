@@ -491,6 +491,12 @@ where
             }
             None => None,
         };
+        // A version stored while a takedown of the URI is in force joins its
+        // blobs; on this event path after the chain-tip lock ( "Outbox
+        // row lock order").
+        crate::outbox::rows::join_uri(tx, &reads.uri, &reads.did)
+            .await
+            .map_err(tx_error)?;
         Ok(Filed {
             event_id: written.event_id,
             created_at: written.created_at,

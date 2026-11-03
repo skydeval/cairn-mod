@@ -385,6 +385,7 @@ pub async fn apply_commit(
         tx.lock_relay_gap(did).await?;
         let now = tx.db_now().await?;
         let mut new_op = false;
+        let mut stored_any = false;
         for checked_op in ops {
             let op = checked_op.op;
             let class = checked_op.outcome.class();
@@ -411,6 +412,7 @@ pub async fn apply_commit(
                 out.copies += 1;
             }
             out.stored += usize::from(w.stored);
+            stored_any |= w.stored;
             out.dropped += usize::from(w.dropped);
             out.parked += usize::from(w.parked);
             out.gap |= w.gap;
@@ -443,6 +445,11 @@ pub async fn apply_commit(
                 out.gap |= step.gap;
                 out.chain = true;
             }
+        }
+        // A relay version stored under a takedown joins its blobs (,
+        // L45, L56); this transaction takes no chain-tip lock.
+        if stored_any {
+            crate::outbox::rows::join_uri(&mut tx, &uri, did).await?;
         }
         tx.commit().await?;
     }

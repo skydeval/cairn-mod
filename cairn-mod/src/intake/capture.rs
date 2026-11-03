@@ -550,6 +550,11 @@ where
             )
             .await
             .map_err(TxFail::Db)?;
+            // A snapshot transaction (no chain-tip lock): a URI whose record
+            // takedown stands joins what it stored.
+            crate::outbox::rows::join_uri(&mut tx, &reads.uri, &reads.did)
+                .await
+                .map_err(TxFail::Tx)?;
             tx.commit().await.map_err(TxFail::Db)?;
             Ok::<_, TxFail>(c)
         };
