@@ -16,8 +16,12 @@
 //!   raise-only; the block stored only for a verified or stored-unverified
 //!   op; a refused op's DID gap; a pending op's parked bundle), and a
 //!   follow-up read is queued when an op's row is new. The relay's chain
-//!   step for the DID ([`chain::step`], with any gap it finds, on the
-//!   frame's rev as in ) is in the last of those transactions.
+//!   for the DID is written in the last of those transactions, decided by
+//!   the frame's commit-level result: a keyless
+//!   failure only counts its ops ([`chain::count_only`]; its refused ops
+//!   wrote the DID gap); a verified commit steps on the signed rev with the
+//!   `prevData` check and sets `last_data`; a pending one steps as in slice
+//!   1 and clears `last_data` when it moves `last_rev` ([`chain::step`]).
 //! - **Bounds:** a block over 2 MiB is refused (`relay_block_too_large`); at
 //!   most 20 unraised versions per URI and relay are kept
 //!   (`relay_version_cap`); past 10,000 ops a day per relay and DID the ops
@@ -26,8 +30,12 @@
 //! - **A commit touching no tracked URI of a tracked DID:** the commit-level
 //!   steps only, against a current document only, never deferred
 //!   (`relay_commit_check` logged with `verified`, the keyless class, or
-//!   `unchecked`), then the chain step alone, in a short transaction that
-//!   takes the `tracked_account` row `FOR SHARE` first.
+//!   `unchecked`), then the chain step alone by the same rule, in a short
+//!   transaction that takes the `tracked_account` row `FOR SHARE` first; a
+//!   keyless failure takes no step and writes a DID gap.
+//! - **`#sync` of a tracked DID** ([`apply_sync`]): the commit-level steps on
+//!   its one block, against a current document only, never deferred; the
+//!   row, the gap and the reset rule are [`chain::sync_reset`]'s.
 //! - **`#account` / `#identity` of a tracked DID:** one row each, in a short
 //!   transaction after the `tracked_account` row `FOR SHARE`.
 //!
@@ -42,7 +50,7 @@ use proto_blue::lex_data::Cid;
 use sqlx::{PgConnection, PgPool};
 
 use super::car_index::CarIndex;
-use super::chain::{self, StepInput};
+use super::chain::{self, Data, GapKind, StepInput};
 use super::frame::{Action, Commit, Op};
 use super::outcome::{self, OpCopy, Outcome, Parked, Proof, RecordBlock};
 use super::tracked::{Class, TrackedSet};
@@ -85,7 +93,8 @@ pub struct CommitApplied {
     pub stored: usize,
     /// Blocks dropped by the CID or shape check.
     pub dropped: usize,
-    /// Whether the relay's chain row was written.
+    /// Whether the relay's chain step ran (not for a commit-level keyless
+    /// failure, which only counts its ops).
     pub chain: bool,
     /// A DID gap was written (by the chain step or a refused op).
     pub gap: bool,
@@ -158,6 +167,25 @@ fn commit_level(
             data: commit.data.clone(),
         },
         (Ok(_), _) => CommitLevel::NotVerified,
+    }
+}
+
+/// What a stepping frame's level lets its step do with `last_data`.
+fn step_data<'a>(level: &'a CommitLevel, c: &'a Commit) -> Data<'a> {
+    match level {
+        CommitLevel::Verified { data } => Data::Verified {
+            data,
+            prev_data: c.prev_data.as_ref(),
+        },
+        CommitLevel::NotVerified | CommitLevel::Failed(_) => Data::Unverified,
+    }
+}
+
+/// A commit-level keyless failure takes no chain step, so a frame
+/// rev that is not a TID is logged here as the step would have.
+fn log_invalid_rev(relay: &str, did: &str, rev: &str) {
+    if chain::tid_time(rev).is_none() {
+        tracing::warn!(event = "relay_invalid_rev", relay, did);
     }
 }
 
@@ -256,6 +284,7 @@ pub async fn apply_commit(
         since: c.since.as_deref(),
         counted,
         force_gap: false,
+        data: Data::Unverified,
     };
     if by_uri.is_empty() {
         if did_class == Class::Tracked {
@@ -275,11 +304,30 @@ pub async fn apply_commit(
                 did,
                 class = class.as_str()
             );
-            out.commit = Some(level);
-            if let Some(step) = chain::step_alone(pool, input).await? {
+            if let CommitLevel::Failed(class) = level {
+                //: the chain untouched, a DID
+                // gap.
+                tracing::warn!(
+                    event = "relay_verification_failed",
+                    relay,
+                    did,
+                    class = class.as_str()
+                );
+                log_invalid_rev(relay, did, &c.rev);
+                out.gap = chain::gap_alone(pool, did, GapKind::Did).await?;
+            } else if let Some(step) = chain::step_alone(
+                pool,
+                StepInput {
+                    data: step_data(&level, c),
+                    ..input
+                },
+            )
+            .await?
+            {
                 out.chain = true;
                 out.gap = step.gap;
             }
+            out.commit = Some(level);
         }
         return Ok(out);
     }
@@ -310,7 +358,7 @@ pub async fn apply_commit(
     // hash-checked block index and one lookup cache per frame.
     let mut index = CarIndex::new(&c.blocks);
     let (checked, key) = check_frame(&mut index, resolver, relay, c);
-    out.commit = Some(commit_level(&checked, key.as_ref()));
+    let level = commit_level(&checked, key.as_ref());
     let mut lookup = Lookup::new();
     let by_uri: Vec<(String, Vec<Checked<'_>>)> = by_uri
         .into_iter()
@@ -374,13 +422,124 @@ pub async fn apply_commit(
             queue_followup(tx.conn(), &uri, did, now).await?;
         }
         if i == last {
-            let step = chain::step(tx.conn(), input, now).await?;
-            out.gap |= step.gap;
-            out.chain = true;
+            if let CommitLevel::Failed(_) = level {
+                //: counted, the chain untouched (each refused op wrote
+                // its DID gap).
+                chain::count_only(tx.conn(), relay, did, counted, now).await?;
+                log_invalid_rev(relay, did, &c.rev);
+            } else {
+                let step = chain::step(
+                    tx.conn(),
+                    StepInput {
+                        data: step_data(&level, c),
+                        ..input
+                    },
+                    now,
+                )
+                .await?;
+                out.gap |= step.gap;
+                out.chain = true;
+            }
         }
         tx.commit().await?;
     }
+    out.commit = Some(level);
     Ok(out)
+}
+
+/// A `#sync` frame's fields.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncInput<'a> {
+    /// The DID.
+    pub did: &'a str,
+    /// The frame's rev.
+    pub rev: &'a str,
+    /// The relay's sequence number.
+    pub seq: i64,
+    /// The frame's own time.
+    pub time: Option<DateTime<Utc>>,
+    /// The CAR holding the commit block (first root), as sent.
+    pub blocks: &'a [u8],
+}
+
+/// What a `#sync` wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncApplied {
+    /// The `#sync`'s class: `verified`, `unchecked` (no current document,
+    /// or it does not verify the signature), or a keyless failure.
+    pub class: verify::Class,
+    /// The chain was reset.
+    pub reset: bool,
+}
+
+/// Apply a `#sync` of a tracked DID from `relay` (relay-verification,
+///): the commit-level steps on its one block ([`FrameKind::Sync`]),
+/// the signature against a current document for `relay` only, never
+/// fetched and never deferred; then [`chain::sync_reset`] writes the `sync`
+/// row with its class and a DID gap, and resets the chain only when it
+/// verified, is above `last_rev` and not in the future. Returns `None` when
+/// the DID has no `tracked_account` row.
+///
+/// # Errors
+///
+/// A database error (the frame is not counted processed, so it is retried).
+pub async fn apply_sync(
+    pool: &PgPool,
+    relay: &str,
+    s: &SyncInput<'_>,
+    resolver: &DidResolver,
+) -> Result<Option<SyncApplied>, TxError> {
+    let mut index = CarIndex::new(s.blocks);
+    let commit_cid = index.first_root().map(Cid::to_string_base32);
+    let checked = verify::check_commit(
+        &mut index,
+        FrameKind::Sync {
+            did: s.did,
+            rev: s.rev,
+        },
+    );
+    let (class, data) = match &checked {
+        Err(class) => (*class, None),
+        Ok(commit) => match resolver
+            .current_for_relay(relay, s.did)
+            .map(|cur| verify::verify_with_key(commit, cur.doc.verification_key("atproto")))
+        {
+            Some(KeyCheck::Verified { .. }) => (verify::Class::Verified, Some(commit.data.clone())),
+            _ => (verify::Class::Unchecked, None),
+        },
+    };
+    tracing::info!(
+        event = "relay_sync_check",
+        relay,
+        did = s.did,
+        class = class.as_str()
+    );
+    if class.refused() {
+        tracing::warn!(
+            event = "relay_verification_failed",
+            relay,
+            did = s.did,
+            class = class.as_str()
+        );
+    }
+    let step = chain::sync_reset(
+        pool,
+        &chain::SyncRow {
+            relay,
+            did: s.did,
+            rev: s.rev,
+            seq: s.seq,
+            time: s.time,
+            class,
+            commit_cid: commit_cid.as_deref(),
+            data: data.as_ref(),
+        },
+    )
+    .await?;
+    Ok(step.map(|st| SyncApplied {
+        class,
+        reset: st.reset,
+    }))
 }
 
 /// Queue a follow-up read of `uri`: one pending read per

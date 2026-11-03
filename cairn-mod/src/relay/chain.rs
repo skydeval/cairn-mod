@@ -21,6 +21,19 @@
 //! A commit at or below `last_rev` (a replay) never makes a gap, and fills
 //! the missing rev it matches, on its own relay's chain only.
 //!
+//! **Which frames step (relay-verification,; "Which
+//! frames take a chain step",  T4).** A frame with a
+//! commit-level keyless failure takes no step: [`count_only`] updates the
+//! day counter and leaves `last_rev`, `missing_revs` and `last_data`
+//! alone. A frame whose signature verified now steps with
+//! [`Data::Verified`]: first the `prevData` check (`since` = `last_rev`, the
+//! frame carries `prevData`, `last_data` is set, and they differ:
+//! `relay_prevdata_mismatch`, a DID gap), then `last_data` = the commit's
+//! `data` when the step moves `last_rev`. Any other step ([`Data::Unverified`]:
+//! a pending or unchecked frame, the op cap's forced gap) clears
+//! `last_data` when it moves `last_rev`. A `#sync` resets the chain only
+//! when verified, above `last_rev` and not in the future ([`sync_reset`]).
+//!
 //! A gap is a `relay_gap` row `(did, kind, version)`, every `version` drawn
 //! from the `relay_gap_version` sequence, merged to the wider kind (a relay
 //! gap is wider than a DID gap), in the same transaction as what found it.
@@ -29,9 +42,11 @@
 //! only the consumer touches it.
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use proto_blue::lex_data::Cid;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
+use super::verify::Class;
 use crate::db::{OrderedTx, RowLock, TxError};
 
 /// A rev this far past cairn's clock is a future rev.
@@ -151,6 +166,27 @@ pub struct StepOutcome {
     pub future: bool,
     /// A missing rev was filled.
     pub filled: bool,
+    /// The step moved `last_rev`.
+    pub moved: bool,
+    /// The `prevData` check found a mismatch (a DID gap).
+    pub prevdata_mismatch: bool,
+}
+
+/// What a stepping frame's commit-level result lets the step do with
+/// `last_data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Data<'a> {
+    /// The signature verified now: the `prevData` check, then `last_data` =
+    /// `data` when the step moves `last_rev`.
+    Verified {
+        /// The commit's `data`.
+        data: &'a Cid,
+        /// The frame's `prevData` (unsigned), when it carries one.
+        prev_data: Option<&'a Cid>,
+    },
+    /// Not verified now (`pending`, `unchecked`, or the op cap's forced
+    /// step): `last_data` is cleared when the step moves `last_rev`.
+    Unverified,
 }
 
 /// The input of a chain step.
@@ -168,6 +204,8 @@ pub struct StepInput<'a> {
     pub counted: i32,
     /// Write a DID gap whatever the chain says (the op cap).
     pub force_gap: bool,
+    /// The frame's commit-level result, for `last_data`.
+    pub data: Data<'a>,
 }
 
 /// Ensure the relay's chain row exists (the insert itself is the row's
@@ -191,11 +229,19 @@ pub async fn ensure_row(
     Ok(())
 }
 
-type Row = (Option<String>, serde_json::Value, Option<NaiveDate>, i32);
+type Row = (
+    Option<String>,
+    serde_json::Value,
+    Option<NaiveDate>,
+    i32,
+    Option<String>,
+);
 
 /// One commit's chain step, in the caller's transaction, which holds the
 /// relay's `relay_chain` row and the DID's `relay_gap` step and read its
-/// clock (`now`).
+/// clock (`now`). Only a frame that passed its commit-level keyless checks
+/// steps (a keyless failure takes [`count_only`]); `input.data` decides
+/// the `prevData` check and `last_data` (module docs).
 ///
 /// # Errors
 ///
@@ -205,8 +251,8 @@ pub async fn step(
     input: StepInput<'_>,
     now: DateTime<Utc>,
 ) -> Result<StepOutcome, sqlx::Error> {
-    let (last, missing, ops_day, ops_count): Row = sqlx::query_as(
-        "SELECT last_rev, missing_revs, ops_day, ops_count FROM relay_chain
+    let (last, missing, ops_day, ops_count, last_data): Row = sqlx::query_as(
+        "SELECT last_rev, missing_revs, ops_day, ops_count, last_data FROM relay_chain
          WHERE relay = $1 AND did = $2",
     )
     .bind(input.relay)
@@ -214,11 +260,31 @@ pub async fn step(
     .fetch_one(&mut *conn)
     .await?;
     let mut missing: Vec<Missing> = serde_json::from_value(missing).unwrap_or_default();
+    let before = last.clone();
     let mut last = last;
     let mut out = StepOutcome {
         gap: input.force_gap,
         ..StepOutcome::default()
     };
+    // The `prevData` continuity check: unsigned, so a forger gains
+    // only a gap.
+    if let Data::Verified {
+        prev_data: Some(prev),
+        ..
+    } = input.data
+        && input.since.is_some()
+        && input.since == last.as_deref()
+        && let Some(ld) = &last_data
+        && *ld != prev.to_string_base32()
+    {
+        tracing::warn!(
+            event = "relay_prevdata_mismatch",
+            relay = input.relay,
+            did = input.did
+        );
+        out.prevdata_mismatch = true;
+        out.gap = true;
+    }
     let rev = input.rev;
     match last.as_deref() {
         Some(l) if rev <= l => {
@@ -269,10 +335,23 @@ pub async fn step(
             }
         }
     }
+    // `last_data` is the `data` of the verified commit at `last_rev`, and
+    // null whenever anything else last moved it; a step that leaves
+    // `last_rev` alone leaves it alone.
+    out.moved = last != before;
+    let last_data = if out.moved {
+        match input.data {
+            Data::Verified { data, .. } => Some(data.to_string_base32()),
+            Data::Unverified => None,
+        }
+    } else {
+        last_data
+    };
     let today = now.date_naive();
     let count = if ops_day == Some(today) { ops_count } else { 0 };
     sqlx::query(
-        "UPDATE relay_chain SET last_rev = $3, missing_revs = $4, ops_day = $5, ops_count = $6
+        "UPDATE relay_chain SET last_rev = $3, missing_revs = $4, ops_day = $5, ops_count = $6,
+             last_data = $7
          WHERE relay = $1 AND did = $2",
     )
     .bind(input.relay)
@@ -281,12 +360,45 @@ pub async fn step(
     .bind(serde_json::to_value(&missing).expect("serializable"))
     .bind(today)
     .bind(count.saturating_add(input.counted))
+    .bind(&last_data)
     .execute(&mut *conn)
     .await?;
     if out.gap {
         write_gap(conn, input.did, GapKind::Did).await?;
     }
     Ok(out)
+}
+
+/// A frame with a commit-level keyless failure: its tracked ops are
+/// counted on the relay's day counter, in the caller's transaction (which
+/// holds the `relay_chain` row and read `now`); `last_rev`, `missing_revs`
+/// and `last_data` are not touched. The DID gap is the caller's (each
+/// refused op writes it).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn count_only(
+    conn: &mut PgConnection,
+    relay: &str,
+    did: &str,
+    counted: i32,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE relay_chain SET
+             ops_count = least(CASE WHEN ops_day = $3 THEN ops_count ELSE 0 END::bigint + $4,
+                               2147483647)::int,
+             ops_day = $3
+         WHERE relay = $1 AND did = $2",
+    )
+    .bind(relay)
+    .bind(did)
+    .bind(now.date_naive())
+    .bind(i64::from(counted))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Today's op count of the relay for the DID (read without a lock: only
@@ -336,60 +448,116 @@ pub async fn step_alone(
     Ok(Some(out))
 }
 
-/// A `#sync` of a tracked DID: reset the relay's chain (`last_rev` = the
-/// frame's rev, missing revs cleared; not for a rev that is not a TID),
-/// write a `sync` hosting row and a gap. Returns false when the DID has no `tracked_account` row.
+/// A `#sync` of a tracked DID, as checked.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncRow<'a> {
+    /// The delivering relay.
+    pub relay: &'a str,
+    /// The DID.
+    pub did: &'a str,
+    /// The frame's rev.
+    pub rev: &'a str,
+    /// The relay's sequence number.
+    pub seq: i64,
+    /// The frame's own time.
+    pub time: Option<DateTime<Utc>>,
+    /// Its class: `verified`, `unchecked`, or a keyless failure.
+    pub class: Class,
+    /// The commit CID (the CAR's first root), canonical base32, when the
+    /// CAR has one.
+    pub commit_cid: Option<&'a str>,
+    /// For a `verified` `#sync`, the commit's `data`.
+    pub data: Option<&'a Cid>,
+}
+
+/// What a `#sync` did to its relay's chain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncStep {
+    /// The chain was reset.
+    pub reset: bool,
+}
+
+/// A `#sync` of a tracked DID (; "A DID gap is persisted at
+/// once"): a `sync` hosting row with its class and a DID gap, always; the
+/// relay's chain is reset (`last_rev` = the signed rev, missing revs
+/// cleared, `last_data` = the commit's `data`) only when the `#sync`
+/// verified, its rev is above `last_rev` (or there is none) and not more
+/// than [`FUTURE_SLACK`] past the database clock. A rev that is not a TID
+/// is logged `relay_invalid_rev`. Returns `None` when the DID has no
+/// `tracked_account` row.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn sync_reset(
-    pool: &PgPool,
-    relay: &str,
-    did: &str,
-    rev: &str,
-    seq: i64,
-    time: Option<DateTime<Utc>>,
-) -> Result<bool, TxError> {
+pub async fn sync_reset(pool: &PgPool, s: &SyncRow<'_>) -> Result<Option<SyncStep>, TxError> {
+    let (relay, did, rev) = (s.relay, s.did, s.rev);
     let mut tx = OrderedTx::begin(pool).await?;
     if !tx.lock_tracked_account(did, RowLock::Share, false).await? {
         tx.rollback().await?;
-        return Ok(false);
+        return Ok(None);
     }
     ensure_row(tx.conn(), relay, did).await?;
     tx.lock_relay_chain(relay, did).await?;
     tx.lock_relay_gap(did).await?;
     let now = tx.db_now().await?;
-    // A rev that is not a TID never resets the chain (it could sort above
-    // every genuine rev and pin `last_rev`); the row and the gap are
-    // still written.
-    if tid_time(rev).is_some() {
+    let last: Option<String> =
+        sqlx::query_scalar("SELECT last_rev FROM relay_chain WHERE relay = $1 AND did = $2")
+            .bind(relay)
+            .bind(did)
+            .fetch_one(tx.conn())
+            .await?;
+    let at = tid_time(rev);
+    if at.is_none() {
+        // Never a reset (it could sort above every genuine rev).
+        tracing::warn!(event = "relay_invalid_rev", relay, did);
+    }
+    let future = at.is_some_and(|t| t > now + FUTURE_SLACK);
+    let verified = match (s.class, s.data) {
+        (Class::Verified, Some(data)) => Some(data),
+        _ => None,
+    };
+    if verified.is_some() && future {
+        tracing::warn!(event = "relay_future_rev", relay, did);
+    }
+    let above = last.as_deref().is_none_or(|l| rev > l);
+    let mut out = SyncStep::default();
+    if let Some(data) = verified
+        && at.is_some()
+        && !future
+        && above
+    {
         sqlx::query(
-            "UPDATE relay_chain SET last_rev = $3, missing_revs = '[]' WHERE relay = $1 AND did = $2",
+            "UPDATE relay_chain SET last_rev = $3, missing_revs = '[]', last_data = $4
+             WHERE relay = $1 AND did = $2",
         )
         .bind(relay)
         .bind(did)
         .bind(rev)
+        .bind(data.to_string_base32())
         .execute(tx.conn())
         .await?;
-    } else {
-        tracing::warn!(event = "relay_invalid_rev", relay, did);
+        out.reset = true;
     }
     sqlx::query(
-        "INSERT INTO hosting_event (did, kind, rev, relay, seq, event_time, received_at)
-         VALUES ($1, 'sync', $2, $3, $4, $5, $6)",
+        "INSERT INTO hosting_event
+             (did, kind, rev, relay, seq, event_time, received_at, verification, evidence_at,
+              commit_cid, signed_rev)
+         VALUES ($1, 'sync', $2, $3, $4, $5, $6, $7, $6, $8, $9)",
     )
     .bind(did)
     .bind(rev)
     .bind(relay)
-    .bind(seq)
-    .bind(time)
+    .bind(s.seq)
+    .bind(s.time)
     .bind(now)
+    .bind(s.class.as_str())
+    .bind(s.commit_cid)
+    .bind(verified.map(|_| rev))
     .execute(tx.conn())
     .await?;
     write_gap(tx.conn(), did, GapKind::Did).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(out))
 }
 
 /// A gap for one DID in a short transaction of its own (`tracked_account`

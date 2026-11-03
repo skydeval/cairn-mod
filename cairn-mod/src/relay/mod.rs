@@ -146,3 +146,5 @@ mod tests;
 mod tests_ii;
 #[cfg(test)]
 mod tests_iii;
+#[cfg(test)]
+mod tests_iv;

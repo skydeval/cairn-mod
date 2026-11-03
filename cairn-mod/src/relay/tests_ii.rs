@@ -14,8 +14,8 @@ use super::chain::{self, GapKind, tid_at};
 use super::followup::{self, AccountChecks, AnyOutboxRow, FollowupOutcome, OwnTakedownCheck};
 use super::frame::{Action, Commit, Op, encode_frame};
 use super::tests::{
-    Capture, DID, R1, R2, consumer, count, last_rev, post, signed_frame, track, tracked_set, uri,
-    verifying_resolver,
+    Capture, DID, R1, R2, author, consumer, count, last_rev, post, signed_frame, track,
+    tracked_set, uri, verifying_consumer, verifying_resolver,
 };
 use super::tracked::TrackedSet;
 use super::verify::Class;
@@ -857,29 +857,16 @@ async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
     assert_eq!(followup::serve_gaps_once(&pool).await.unwrap(), 1);
     assert_eq!(gap_version(&pool).await, None);
 
-    // #sync resets the delivering relay's chain and writes a gap.
+    // #sync resets the delivering relay's chain and writes a gap. 
+    //: only a verified #sync resets, so it is the
+    // author's signed #sync, read with a current document.
     let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
     apply(&pool, R1, &set, &e(&rev(1), None)).await;
     apply(&pool, R1, &set, &e(&rev(3), Some(&rev(2)))).await;
     assert_eq!(missing(&pool, R1).await.len(), 1);
-    let sync = encode_frame(
-        "#sync",
-        &proto_blue::lex_data::LexValue::Map(
-            [
-                ("seq".to_owned(), proto_blue::lex_data::LexValue::Integer(9)),
-                (
-                    "did".to_owned(),
-                    proto_blue::lex_data::LexValue::String(DID.into()),
-                ),
-                (
-                    "rev".to_owned(),
-                    proto_blue::lex_data::LexValue::String(rev(50)),
-                ),
-            ]
-            .into(),
-        ),
-    );
-    c1.handle(&sync).await.unwrap();
+    let sync = author(DID).sync(&rev(50)).sync_frame(9).encode();
+    let mut c2 = verifying_consumer(&pool, R1, &set).await;
+    c2.handle(&sync).await.unwrap();
     assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(50)));
     assert!(missing(&pool, R1).await.is_empty());
     assert!(gap_version(&pool).await.is_some());
@@ -1268,18 +1255,60 @@ async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
     // A first commit on another relay with such a rev is no start either.
     assert!(apply(&pool, R2, &set, &e(&hostile, None)).await.gap);
     assert_eq!(last_rev(&pool, R2, DID).await, None);
-    // A #sync with it writes its row and gap but no reset.
-    assert!(
-        chain::sync_reset(&pool, R1, DID, &hostile, 9, None)
-            .await
-            .unwrap()
-    );
+    // A #sync with it writes its row and gap but no reset (signed over
+    // a rev that is not a TID, it is `commit_invalid`).
+    let resolver = verifying_resolver(&pool).await;
+    let sync = |r: &str, seq: i64| author(DID).sync(r).sync_frame(seq).encode();
+    let s = apply_sync_bytes(&pool, &resolver, &sync(&hostile, 9)).await;
+    assert_eq!((s.class, s.reset), (Class::CommitInvalid, false));
     assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(2)));
     // A genuine #sync still resets.
-    chain::sync_reset(&pool, R1, DID, &rev(5), 10, None)
-        .await
-        .unwrap();
+    let s = apply_sync_bytes(&pool, &resolver, &sync(&rev(5), 10)).await;
+    assert_eq!((s.class, s.reset), (Class::Verified, true));
     assert_eq!(last_rev(&pool, R1, DID).await, Some(rev(5)));
+}
+
+/// Apply an encoded `#sync` from [`R1`].
+pub(super) async fn apply_sync_bytes(
+    pool: &PgPool,
+    resolver: &DidResolver,
+    bytes: &[u8],
+) -> super::apply::SyncApplied {
+    apply_sync_from(pool, R1, resolver, bytes).await
+}
+
+/// Apply an encoded `#sync` from `relay`.
+pub(super) async fn apply_sync_from(
+    pool: &PgPool,
+    relay: &str,
+    resolver: &DidResolver,
+    bytes: &[u8],
+) -> super::apply::SyncApplied {
+    let super::frame::Frame::Sync {
+        seq,
+        did,
+        rev,
+        time,
+        blocks,
+    } = super::frame::decode(bytes).unwrap()
+    else {
+        panic!("a #sync");
+    };
+    super::apply::apply_sync(
+        pool,
+        relay,
+        &super::apply::SyncInput {
+            did: &did,
+            rev: &rev,
+            seq,
+            time,
+            blocks: &blocks,
+        },
+        resolver,
+    )
+    .await
+    .unwrap()
+    .unwrap()
 }
 
 /// the record block is taken through

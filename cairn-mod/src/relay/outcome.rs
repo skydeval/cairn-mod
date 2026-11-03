@@ -905,6 +905,10 @@ pub struct Settled {
     pub data: Option<Cid>,
     /// What the copy wrote.
     pub written: CopyWritten,
+    /// The settle verified while the delivering relay's `last_rev` still
+    /// equalled the bundle's rev, so it set that chain's `last_data`
+    ///.
+    pub chain_data: bool,
 }
 
 /// `<collection>/<rkey>` of an `at://<did>/<collection>/<rkey>` URI.
@@ -933,10 +937,12 @@ type BundleRow = (
 );
 
 /// Settle parked bundle `id` against `key`: in one short transaction
-/// under the bundle's URI lock (then the DID's `relay_gap` step), the bundle
+/// under the bundle's URI lock (then the delivering relay's `relay_chain`
+/// row and the DID's `relay_gap` step, the consumer's order), the bundle
 /// is deleted with `DELETE … RETURNING`, its commit re-checked, and the
 /// outcome written as the frame's own would be, dated by the bundle's
-/// `created_at`. A fetched document that verifies the signature settles the
+/// `created_at`. A `verified` settle while that relay's `last_rev` still
+/// equals the bundle's rev sets its `last_data` to the commit's `data`. A fetched document that verifies the signature settles the
 /// recorded lookup (`verified`, or `mst_invalid`); one that does not is
 /// `bad_signature` (a DID gap); no key or an unsupported key is stored
 /// unverified with that reason; [`SettleKey::Unavailable`] is
@@ -954,16 +960,18 @@ pub async fn settle_bundle(
     id: i64,
     key: SettleKey<'_>,
 ) -> Result<Option<Settled>, TxError> {
-    let found: Option<(String, String)> =
-        sqlx::query_as("SELECT uri, did FROM relay_pending_verification WHERE id = $1")
+    let found: Option<(String, String, String)> =
+        sqlx::query_as("SELECT uri, did, relay FROM relay_pending_verification WHERE id = $1")
             .bind(id)
             .fetch_optional(pool)
             .await?;
-    let Some((uri, did)) = found else {
+    let Some((uri, did, chain_relay)) = found else {
         return Ok(None);
     };
+    // The consumer's lock order: the URI, the relay's chain row, the gap.
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(&uri).await?;
+    tx.lock_relay_chain(&chain_relay, &did).await?;
     tx.lock_relay_gap(&did).await?;
     let now = tx.db_now().await?;
     let row: Option<BundleRow> = sqlx::query_as(
@@ -1049,6 +1057,23 @@ pub async fn settle_bundle(
     };
     let class = outcome.class();
     let written = write_copy(tx.conn(), &copy, outcome, block, now).await?;
+    // A verified settle while the delivering relay's `last_rev` is still
+    // the bundle's rev restores that chain's `last_data`, so a deferred
+    // frame does not switch off the `prevData` check.
+    let mut chain_data = false;
+    if let Some(d) = data.as_ref().filter(|_| class == Class::Verified) {
+        chain_data = sqlx::query(
+            "UPDATE relay_chain SET last_data = $3 WHERE relay = $1 AND did = $2 AND last_rev = $4",
+        )
+        .bind(&relay)
+        .bind(&did)
+        .bind(d.to_string_base32())
+        .bind(&rev)
+        .execute(tx.conn())
+        .await?
+        .rows_affected()
+            > 0;
+    }
     tx.commit().await?;
     Ok(Some(Settled {
         class,
@@ -1057,6 +1082,7 @@ pub async fn settle_bundle(
         rev,
         data,
         written,
+        chain_data,
     }))
 }
 

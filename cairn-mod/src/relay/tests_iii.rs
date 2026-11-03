@@ -5,8 +5,8 @@
 //!
 //! The takedown flag and the relay-evidence predicate are 's: the
 //! replay items assert `signed_state` and the signed-rev mark only. The
-//! chain's commit-level rule is 's: the chain still steps as in
-//!  here. The park bounds (`deferred_cap`) are 's.
+//! chain's commit-level rule is 's and has its own tests
+//! (`tests_iv`). The park bounds (`deferred_cap`) are 's.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use proto_blue::lex_data::Cid;
@@ -1078,7 +1078,8 @@ async fn a_commit_with_no_tracked_op_is_checked_but_never_deferred(pool: PgPool)
     );
     let short = verified(&pool, R1, &set, &s.clone().sig_len(63).frame(1)).await;
     assert_eq!(short.commit, Some(CommitLevel::Failed(Class::BadSignature)));
-    assert!(idle.chain && current.chain && short.chain);
+    // a keyless failure takes no chain step, and gaps.
+    assert!(idle.chain && current.chain && !short.chain && short.gap);
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 0);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM relay_pending_verification").await,

@@ -31,7 +31,8 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
 use super::apply::{
-    AccountRow, apply_account, apply_commit, clear_cursor, load_cursor, save_cursor,
+    AccountRow, SyncInput, apply_account, apply_commit, apply_sync, clear_cursor, load_cursor,
+    save_cursor,
 };
 use super::chain::{self, GapKind};
 use super::frame::{self, Frame, FrameError, MAX_FRAME_BYTES};
@@ -415,11 +416,22 @@ impl Consumer {
                 did,
                 rev,
                 time,
-                ..
+                blocks,
             } => match self.tracked.did_class(did) {
-                Class::Tracked => chain::sync_reset(&self.pool, &self.relay, did, rev, *seq, *time)
-                    .await
-                    .map(|_| ()),
+                Class::Tracked => apply_sync(
+                    &self.pool,
+                    &self.relay,
+                    &SyncInput {
+                        did,
+                        rev,
+                        seq: *seq,
+                        time: *time,
+                        blocks,
+                    },
+                    &self.resolver,
+                )
+                .await
+                .map(|_| ()),
                 Class::Pending => {
                     self.tracked.hold(&self.relay, frame.clone());
                     Ok(())
