@@ -157,6 +157,13 @@ impl ScopeHandle {
     pub fn current(&self) -> ScopeState {
         self.rx.borrow().clone()
     }
+
+    /// A handle that always reads `mode` (no watcher: tests, and paths
+    /// given a mode from elsewhere).
+    pub fn fixed(mode: ModeView) -> Self {
+        let (_tx, rx) = watch::channel(ScopeState { mode, drift: None });
+        Self { rx }
+    }
 }
 
 /// Effective mode: the observed scope, or the ceiling if narrower.

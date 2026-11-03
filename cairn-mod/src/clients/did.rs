@@ -540,6 +540,36 @@ pub async fn load_stored(
     Ok(row.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// Keep `doc`, with its handle, as the document stored with the subject's
+/// snapshot (: the author's DID document;
+/// an account subject's DID document and handle), replacing an older one;
+/// `resolved_at` on the database clock. Called after the chain-tip lock, so
+/// two event transactions never wait on each other's row here while one of
+/// them waits for that lock.
+///
+/// # Errors
+///
+/// The statement failed.
+pub async fn store_with_snapshot(
+    conn: &mut sqlx::PgConnection,
+    doc: &DidDocument,
+) -> Result<(), sqlx::Error> {
+    let document = serde_json::to_value(doc).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    sqlx::query(
+        "INSERT INTO stored_did_document (did, document, handle, resolved_at)
+         VALUES ($1, $2, $3, clock_timestamp())
+         ON CONFLICT (did) DO UPDATE
+           SET document = EXCLUDED.document, handle = EXCLUDED.handle,
+               resolved_at = EXCLUDED.resolved_at",
+    )
+    .bind(&doc.id)
+    .bind(document)
+    .bind(doc.handle())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

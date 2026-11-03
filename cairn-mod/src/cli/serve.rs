@@ -32,6 +32,7 @@ use std::sync::Arc;
 use crate::auth::key::SigningKey;
 use crate::auth::outbound::ServiceSigner;
 use crate::auth::service::ServiceAuth;
+use crate::clients::appview::AppviewClient;
 use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clients::pds::PdsClient;
@@ -42,9 +43,11 @@ use crate::clock::SystemClock;
 use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
+use crate::intake::Intake;
 use crate::model::labels::Labelers;
 use crate::model::labels::identity::{RecordedDids, check_recorded_dids};
 use crate::model::labels::sequencer::Sequencer;
+use crate::model::reasons::ReasonList;
 use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
@@ -55,6 +58,7 @@ use crate::ui::UiState;
 use crate::ui::oauth::{Client, EcKey, Flows};
 use crate::ui::status::StatusSources;
 use crate::xrpc::AppState;
+use crate::xrpc::create_report::ReportRoute;
 use crate::xrpc::discovery::{self, DocCheck};
 use crate::{db, process, relay, ui, xrpc};
 
@@ -65,6 +69,8 @@ pub struct Upstreams<M, I> {
     pub e1: Arc<M>,
     /// E5 versions with the probe's (exempt) call class.
     pub e5_probe: Arc<I>,
+    /// E5 versions as interactive calls (report intake).
+    pub e5: Arc<I>,
     /// The prism base client, for the UI header's endpoint-mismatch flag.
     pub prism: Option<Arc<PrismClient>>,
 }
@@ -158,6 +164,7 @@ pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Cli
     Upstreams {
         e1: Arc::new(E1Client::new(prism.clone())),
         e5_probe: Arc::new(E5Client::new(prism.clone(), CallClass::Exempt)),
+        e5: Arc::new(E5Client::new(prism.clone(), CallClass::Interactive)),
         prism: Some(prism),
     }
 }
@@ -347,11 +354,26 @@ where
     }
     let key = labelers.public.key.clone();
 
+    // The accepted report reasons: a reasons file that does not load
+    // refuses the start, so reports are never checked against another list.
+    let reasons = match ReasonList::load(loaded.config.reports.reasons_file.as_deref()) {
+        Ok(r) => Arc::new(r),
+        Err(e) => {
+            tracing::error!(event = "reasons_file_refused", error = %e);
+            eprintln!("cairn serve: [reports] reasons_file: {e}");
+            return ExitCode::from(exit::CONFIG);
+        }
+    };
+
     // The mode before anything is served; only the watcher changes it.
-    let (mut watcher, scope) =
-        ScopeWatcher::new(pool.clone(), upstreams.e1, loaded.config.service.mode);
+    let (mut watcher, scope) = ScopeWatcher::new(
+        pool.clone(),
+        upstreams.e1.clone(),
+        loaded.config.service.mode,
+    );
     watcher.startup().await;
     let watcher_task = tokio::spawn(watcher.run());
+    let intake_scope = scope.clone();
 
     // The E5 instance clock survives restarts; the probe clears it.
     let e5_clock = match InstanceClock::load(&pool).await {
@@ -364,7 +386,7 @@ where
     };
     let probe_task = tokio::spawn(run_probe(
         pool.clone(),
-        e5_clock,
+        e5_clock.clone(),
         upstreams.e5_probe,
         loaded.config.service.did.as_str().to_owned(),
         loaded.config.snapshot.e5_absent,
@@ -475,22 +497,40 @@ where
             started: tokio::time::Instant::now(),
             doc_check: Some(doc_check.clone()),
         },
-        reasons: Arc::new(
-            crate::model::reasons::ReasonList::load(loaded.config.reports.reasons_file.as_deref())
-                .unwrap_or_else(|e| {
-                    // The list only fills the UI's reason filters; reports are
-                    // checked where they are taken.
-                    tracing::warn!(event = "ui_reasons_unavailable", error = %e);
-                    crate::model::reasons::ReasonList::default_list()
-                }),
-        ),
+        reasons: reasons.clone(),
         service_did: loaded.config.service.did.as_str().to_owned(),
     };
+    // Report intake: its own E5 class, the author's PDS, the public
+    // record sources and DID resolution, under the shared own-takedown rule.
+    let intake_http = upstream_http(loaded);
+    let intake = Arc::new(Intake {
+        pool: pool.clone(),
+        config: state.config.clone(),
+        scope: intake_scope,
+        membership: upstreams.e1,
+        index: upstreams.e5,
+        pds: Arc::new(PdsClient::new(
+            intake_http.clone(),
+            outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+            Arc::new(SystemClock),
+        )),
+        appview: Arc::new(AppviewClient::new(intake_http.clone())),
+        resolver: Arc::new(upstream_resolver(loaded, intake_http)),
+        own: Arc::new(OwnTakedownRule::from_config(&loaded.config)),
+        e5_clock,
+        tracked: tracked.clone(),
+    });
+    let reports = xrpc::create_report::routes(ReportRoute {
+        app: state.clone(),
+        intake,
+        reasons,
+    });
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
+        .merge(reports)
         .merge(ui::router(ui_state));
     let app = discovery::by_host(
         loaded.config.private_labeler.public_url.clone(),
@@ -597,6 +637,7 @@ mod tests {
         Upstreams {
             e1: Arc::new(FakeE1(Mode::Community, Duration::ZERO)),
             e5_probe: Arc::new(NoIndex),
+            e5: Arc::new(NoIndex),
             prism: None,
         }
     }
@@ -611,6 +652,7 @@ mod tests {
         let upstreams = Upstreams {
             e1: Arc::new(FakeE1(Mode::Community, Duration::from_millis(800))),
             e5_probe: Arc::new(NoIndex),
+            e5: Arc::new(NoIndex),
             prism: None,
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

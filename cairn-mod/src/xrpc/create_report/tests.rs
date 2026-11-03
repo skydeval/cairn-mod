@@ -1,0 +1,225 @@
+//! `createReport` end to end through its handler: the JWT, the body, the
+//! reason list, the `AccountTakedown` rule and the answer.
+
+use axum::http::HeaderValue;
+use serde_json::json;
+use sqlx::PgPool;
+
+use super::*;
+use crate::config::Mode;
+use crate::intake::tests::{
+    AUTHOR, REASON, REPORTER, cid_of, e5_version, intake, no_rows, priv_uri, rows, scoped, value,
+};
+use crate::model::subject::POST_PRIVATE;
+use crate::xrpc::tests::{PRIVATE_DID, env};
+
+type Route = ReportRoute<
+    crate::intake::tests::E1,
+    crate::intake::tests::Index,
+    crate::intake::tests::Records,
+    crate::intake::tests::Appview,
+    crate::intake::tests::Resolver,
+>;
+
+fn route(app: AppState, pool: &PgPool) -> Route {
+    ReportRoute {
+        app,
+        intake: Arc::new(intake(pool, scoped(Mode::Community))),
+        reasons: Arc::new(ReasonList::default_list()),
+    }
+}
+
+fn bearer(token: &str) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    h
+}
+
+fn body(reason_type: &str, subject: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "reasonType": reason_type,
+        "reason": "look at this",
+        "subject": subject,
+    }))
+    .unwrap()
+}
+
+fn post_subject(cid: &str) -> Value {
+    json!({"$type": STRONG_REF, "uri": priv_uri(), "cid": cid})
+}
+
+#[sqlx::test]
+async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let v1 = value(POST_PRIVATE, 1);
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let who = e.issuer(REPORTER);
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let out = handle(&r, &headers, &body(REASON, post_subject(&cid_of(&v1))))
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(out["id"], id);
+    assert_eq!(out["reasonType"], REASON);
+    assert_eq!(out["reason"], "look at this");
+    assert_eq!(out["reportedBy"], REPORTER);
+    assert_eq!(out["subject"]["$type"], STRONG_REF);
+    assert_eq!(out["subject"]["uri"], priv_uri());
+    assert_eq!(out["subject"]["cid"], cid_of(&v1));
+    assert!(out["createdAt"].as_str().unwrap().ends_with('Z'));
+    let status: String = sqlx::query_scalar("SELECT status FROM report_snapshot")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "matched");
+}
+
+#[sqlx::test]
+async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let who = e.issuer(REPORTER);
+    for aud in [
+        PRIVATE_DID.to_owned(),
+        format!("{PRIVATE_DID}#atproto_labeler"),
+    ] {
+        let headers = bearer(&who.token(|_, c| {
+            c.lxm = CREATE_REPORT.into();
+            c.aud = aud.clone();
+        }));
+        let err = handle(&r, &headers, &body(REASON, post_subject("bafyx")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 401, "{aud}");
+    }
+    let err = handle(&r, &HeaderMap::new(), &body(REASON, post_subject("bafyx")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 401, "no token");
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
+    no_rows(&pool).await;
+}
+
+#[sqlx::test]
+async fn bad_bodies_and_unlisted_reasons_write_no_rows(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let who = e.issuer(REPORTER);
+    let cid = cid_of(&value(POST_PRIVATE, 1));
+    let cases: Vec<(&str, Vec<u8>, u16, &str)> =
+        vec![
+        (
+            "unlisted reason",
+            body("tools.ozone.report.defs#reasonNope", post_subject(&cid)),
+            400,
+            "InvalidReasonType",
+        ),
+        (
+            "postPublic is not moderated",
+            body(
+                REASON,
+                json!({"$type": STRONG_REF,
+                       "uri": format!("at://{AUTHOR}/tools.kryphocron.feed.postPublic/1"),
+                       "cid": cid}),
+            ),
+            400,
+            "UnknownCollection",
+        ),
+        (
+            "not a record CID",
+            body(REASON, post_subject("not-a-cid")),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "a strongRef without a CID",
+            body(REASON, json!({"$type": STRONG_REF, "uri": priv_uri()})),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "another subject type",
+            body(REASON, json!({"$type": "com.atproto.admin.defs#repoBlobRef", "did": AUTHOR})),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "a NUL in the reason",
+            serde_json::to_vec(&json!({
+                "reasonType": REASON, "reason": "a\u{0}b", "subject": post_subject(&cid)
+            }))
+            .unwrap(),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "a reason over 20,000 bytes",
+            serde_json::to_vec(&json!({
+                "reasonType": REASON, "reason": "x".repeat(20_001), "subject": post_subject(&cid)
+            }))
+            .unwrap(),
+            400,
+            "InvalidRequest",
+        ),
+    ];
+    for (name, b, status, error) in cases {
+        let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+        let err = handle(&r, &headers, &b).await.unwrap_err();
+        assert_eq!(
+            (err.status().as_u16(), &*err.body().error),
+            (status, error),
+            "{name}"
+        );
+    }
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
+    no_rows(&pool).await;
+}
+
+#[sqlx::test]
+async fn a_taken_down_reporter_may_only_appeal(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, review_state, takendown, created_at, updated_at)
+         VALUES ($1, '', 'closed', true, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(REPORTER)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = rows(&pool).await;
+    let who = e.issuer(REPORTER);
+    let cid = cid_of(&value(POST_PRIVATE, 1));
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(&r, &headers, &body(REASON, post_subject(&cid)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status().as_u16(), &*err.body().error),
+        (403, "AccountTakedown")
+    );
+    assert_eq!(rows(&pool).await, before, "no rows written");
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
+
+    // An appeal is not refused by this rule.
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let appeal = json!({"$type": REPO_REF, "did": REPORTER});
+    let out = handle(
+        &r,
+        &headers,
+        &body("tools.ozone.report.defs#reasonAppeal", appeal),
+    )
+    .await;
+    assert!(
+        !matches!(&out, Err(e) if e.body().error == "AccountTakedown"),
+        "{out:?}"
+    );
+}

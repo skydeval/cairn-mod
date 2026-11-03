@@ -13,7 +13,8 @@
 //!   verification").
 //! - [`apply_live`]: `subject_record_state` live state, with the `state_at`
 //!   rule and the `live_from_fallback` marker.
-//! - [`current_version`], [`deletion_stands`], [`reevaluate`].
+//! - [`current_version`], [`deletion_stands`], [`reevaluate`], and
+//!   [`insert_report_row`] (a report's row, evaluated by the same rule).
 //! - [`chain`]: the source chain per subject kind (reads, outside any lock)
 //!   and applying a read (under the URI's lock).
 //!
@@ -467,23 +468,61 @@ pub async fn current_version(
 ///
 /// A database error.
 pub async fn reevaluate(conn: &mut PgConnection, uri: &str) -> Result<u64, sqlx::Error> {
-    let r = sqlx::query(
+    let r = sqlx::query(&format!(
         "UPDATE report_snapshot rs SET status = n.status
          FROM (
-             SELECT r.id, CASE
-                 WHEN EXISTS (SELECT 1 FROM subject_snapshot s
-                              WHERE s.uri = r.uri AND s.cid = r.reported_cid) THEN 'matched'
-                 WHEN EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = r.uri) THEN 'not_found'
-                 WHEN EXISTS (SELECT 1 FROM subject_record_state l
-                              WHERE l.uri = r.uri AND l.deleted_at IS NOT NULL) THEN 'gone'
-                 ELSE 'unavailable' END AS status
+             SELECT r.id, {} AS status
              FROM report_snapshot r
              WHERE r.uri = $1 AND r.status <> 'matched'
          ) n
          WHERE rs.id = n.id AND rs.status <> n.status",
-    )
+        status_case("r.uri", "r.reported_cid")
+    ))
     .bind(uri)
     .execute(conn)
     .await?;
     Ok(r.rows_affected())
+}
+
+/// The rule as SQL, for the row naming `uri_col` and
+/// `cid_col`.
+fn status_case(uri_col: &str, cid_col: &str) -> String {
+    format!(
+        "CASE
+             WHEN EXISTS (SELECT 1 FROM subject_snapshot s
+                          WHERE s.uri = {uri_col} AND s.cid = {cid_col}) THEN 'matched'
+             WHEN EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = {uri_col}) THEN 'not_found'
+             WHEN EXISTS (SELECT 1 FROM subject_record_state l
+                          WHERE l.uri = {uri_col} AND l.deleted_at IS NOT NULL) THEN 'gone'
+             ELSE 'unavailable' END"
+    )
+}
+
+/// Write a report's `report_snapshot` row ( "Intake for a record
+/// subject" step 4), its status evaluated by the rule [`reevaluate`] uses,
+/// and its first retry slot one minute after the report (`reported_at`,
+/// the event's `created_at`;). Returns the status.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn insert_report_row(
+    conn: &mut PgConnection,
+    event_id: i64,
+    uri: &str,
+    reported_cid: Option<&str>,
+    reported_at: DateTime<Utc>,
+) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "INSERT INTO report_snapshot (event_id, uri, reported_cid, status, next_attempt_at)
+         SELECT $1, $2::text, $3::text, {}, $4::timestamptz + interval '1 minute'
+         RETURNING status",
+        status_case("$2::text", "$3::text")
+    ))
+    .bind(event_id)
+    .bind(uri)
+    .bind(reported_cid)
+    .bind(reported_at)
+    .fetch_one(conn)
+    .await
 }
