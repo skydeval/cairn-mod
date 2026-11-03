@@ -211,7 +211,9 @@ impl<P: PdsAdmin> Pusher<P> {
     pub async fn run(self) {
         loop {
             match self.pass().await {
-                Ok(r) if r.confirmed > 0 => self.handle.completed.notify_waiters(),
+                // One consumer (the negation release): the permit is kept
+                // when it is mid-pass.
+                Ok(r) if r.confirmed > 0 => self.handle.completed.notify_one(),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(
                     event = "outbox_pass_failed",

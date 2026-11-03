@@ -384,6 +384,9 @@ pub struct Changed {
     pub id: i64,
     /// Its new generation.
     pub generation: i64,
+    /// A blob row; else an account or
+    /// record row.
+    pub blob: bool,
 }
 
 /// What a row write did.
@@ -513,7 +516,11 @@ async fn upsert_subject_row(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, generation)) = inserted {
-        return Ok(Some(Changed { id, generation }));
+        return Ok(Some(Changed {
+            id,
+            generation,
+            blob: false,
+        }));
     }
     let existing: Existing = sqlx::query_as(
         "SELECT id, applied, parent_uris FROM enforcement_outbox
@@ -545,6 +552,7 @@ async fn upsert_subject_row(
     Ok(bump.then_some(Changed {
         id: existing.id,
         generation,
+        blob: false,
     }))
 }
 
@@ -597,7 +605,11 @@ async fn add_parent(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, generation)) = inserted {
-        return Ok(Added::Changed(Changed { id, generation }));
+        return Ok(Added::Changed(Changed {
+            id,
+            generation,
+            blob: true,
+        }));
     }
     let existing: Existing = sqlx::query_as(
         "SELECT id, applied, parent_uris FROM enforcement_outbox
@@ -633,6 +645,7 @@ async fn add_parent(
         Added::Changed(Changed {
             id: existing.id,
             generation,
+            blob: true,
         })
     } else {
         Added::Joined
@@ -839,7 +852,11 @@ pub async fn write_reversal_rows(
             now,
         )
         .await?;
-        out.changed.push(Changed { id, generation });
+        out.changed.push(Changed {
+            id,
+            generation,
+            blob: false,
+        });
     }
     let Some(uri) = uri else {
         return Ok(out);
@@ -886,7 +903,11 @@ pub async fn write_reversal_rows(
         )
         .await?;
         if bump {
-            out.changed.push(Changed { id, generation });
+            out.changed.push(Changed {
+                id,
+                generation,
+                blob: true,
+            });
         }
     }
     Ok(out)

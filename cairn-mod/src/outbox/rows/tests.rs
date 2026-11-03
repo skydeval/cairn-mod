@@ -898,7 +898,14 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     let done = takedown(&pool, &matched(), Some(&p), Some(&v), &[])
         .await
         .unwrap();
-    assert_eq!(done.rows.changed, vec![Changed { id, generation: 4 }]);
+    assert_eq!(
+        done.rows.changed,
+        vec![Changed {
+            id,
+            generation: 4,
+            blob: false
+        }]
+    );
     type Flags = (i32, bool, i32, bool, bool, bool, bool, bool, String);
     let f: Flags = sqlx::query_as(
         "SELECT attempts, dead, reconcile_attempts, reconcile_failed, restore_frozen,

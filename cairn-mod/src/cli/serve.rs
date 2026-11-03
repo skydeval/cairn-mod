@@ -599,6 +599,13 @@ where
         clock: Arc::new(SystemClock),
         handle: crate::outbox::pusher::PusherHandle::new(),
     };
+    // The negation release: every 30 s and after each pusher pass
+    // that confirmed something.
+    let release_task = tokio::spawn(crate::outbox::release::run(
+        pool.clone(),
+        labelers.clone(),
+        pusher.handle.completed(),
+    ));
     let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
@@ -636,6 +643,7 @@ where
     doc_task.abort();
     worker_task.abort();
     pusher_task.abort();
+    release_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;
