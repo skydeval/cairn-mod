@@ -17,6 +17,8 @@
 //!   [`insert_report_row`] (a report's row, evaluated by the same rule).
 //! - [`chain`]: the source chain per subject kind (reads, outside any lock)
 //!   and applying a read (under the URI's lock).
+//! - [`takedown_reread`]: the takedown re-read flag, its failing mark and
+//!   the panel notes.
 //!
 //! Every function taking a connection runs inside the caller's transaction,
 //! which holds the URI's per-URI lock. Times written here
@@ -28,6 +30,7 @@
 
 pub mod chain;
 pub mod e5;
+pub mod takedown_reread;
 
 #[cfg(test)]
 mod tests;

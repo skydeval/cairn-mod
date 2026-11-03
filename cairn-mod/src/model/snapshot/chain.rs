@@ -803,6 +803,10 @@ async fn held_disagreement(
 /// under cairn's takedown at prism leaves `e5_last_state` unchanged; an E5
 /// answer with a version or a `live` field stamps `e5_served_at`.
 ///
+/// **Takedown re-reads.** While the URI is flagged, a pass that stored no
+/// version sets `takedown_reread_failing` (unless set) and one that stored a
+/// version clears it ([`super::takedown_reread::note_read`]).
+///
 /// # Errors
 ///
 /// A database error.
@@ -1061,6 +1065,9 @@ pub async fn apply_read<O: OwnTakedownCheck>(
     if applied.completed {
         applied.reevaluated = reevaluate(conn, input.uri).await?;
     }
+    // A takedown re-read's failing mark, on every path: a version
+    // answer is a version some source served that passed the CID check.
+    super::takedown_reread::note_read(conn, input.uri, !applied.stored.is_empty()).await?;
     Ok(applied)
 }
 

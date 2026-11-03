@@ -291,6 +291,30 @@ impl OwnTakedownRule {
         Ok(intervals(&rows, TimeDelta::zero(), None, DateTime::<Utc>::MAX_UTC).any_open)
     }
 
+    /// Whether cairn's `!takedown` label on `uri` (its labeler), and on
+    /// `did` (the public labeler), is active now, each on its own: what
+    /// governs takedown re-reads where no outbox row was written.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn takedown_labels_active(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+        did: &str,
+    ) -> Result<(bool, bool), sqlx::Error> {
+        let (on_uri, on_did): (Vec<LabelRow>, Vec<LabelRow>) = self
+            .takedown_rows(conn, uri, did)
+            .await?
+            .into_iter()
+            .partition(|r| r.1 == uri);
+        let open = |rows: &[LabelRow]| {
+            intervals(rows, TimeDelta::zero(), None, DateTime::<Utc>::MAX_UTC).any_open
+        };
+        Ok((open(&on_uri), open(&on_did)))
+    }
+
     /// The E5 re-read episode's **paused time** since `since` ( "E5
     /// re-read", ): the length of the union of the intervals during
     /// which an active `!takedown` on the URI or its DID existed, from its

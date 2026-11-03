@@ -2,14 +2,15 @@
 //! timed reverser, negation release and the other passes `cairn serve` runs.
 //!
 //! [`Worker`] is the snapshot worker: a list of named passes run in order
-//! every [`POLL_INTERVAL`]. [`snapshot`] is the report-snapshot retry pass
-//! and [`e5_reread`] the E5 re-read; later passes (takedown re-reads, the
-//! re-index check, relay gap serving, the blob check, the purge) register
-//! the same way. A pass logs its own failures; one failing pass never stops
-//! the others.
+//! every [`POLL_INTERVAL`]. [`snapshot`] is the report-snapshot retry pass,
+//! [`e5_reread`] the E5 re-read and [`takedown_reread`] the takedown
+//! re-reads; later passes (the re-index check, the blob check, the purge)
+//! register the same way. A pass logs its own failures; one failing pass
+//! never stops the others.
 
 pub mod e5_reread;
 pub mod snapshot;
+pub mod takedown_reread;
 
 use std::future::Future;
 use std::pin::Pin;

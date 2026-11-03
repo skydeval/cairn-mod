@@ -105,6 +105,18 @@ impl RelayStatus {
             .is_some_and(|h| h.connected)
     }
 
+    /// Whether some relay is connected now (never while the log is off):
+    /// the takedown re-read note's "may never succeed" test.
+    pub fn any_connected(&self) -> bool {
+        !self.disabled
+            && self
+                .health
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .any(|h| h.connected)
+    }
+
     /// Whether no relay has delivered a frame within `within` (the header
     /// warns at 5 minutes). Never true while the log is off.
     pub fn silent_for(&self, within: Duration, since_start: Instant) -> bool {

@@ -694,13 +694,17 @@ pub async fn write_copy(
     now: DateTime<Utc>,
 ) -> Result<CopyWritten, sqlx::Error> {
     let row = load_row(conn, copy).await?;
-    match outcome {
-        Outcome::Pending(parked) => write_pending(conn, copy, row, parked, block, now).await,
+    let written = match outcome {
+        Outcome::Pending(parked) => write_pending(conn, copy, row, parked, block, now).await?,
         Outcome::Final { class, proof } => {
             count_class(copy.relay, class);
-            write_final(conn, copy, row, class, proof.as_ref(), block, now).await
+            write_final(conn, copy, row, class, proof.as_ref(), block, now).await?
         }
-    }
+    };
+    // A relay capture or deletion past the flag's floor clears a takedown
+    // re-read's failing mark, whichever copy settled it.
+    crate::model::snapshot::takedown_reread::relay_seen(conn, copy.uri).await?;
+    Ok(written)
 }
 
 async fn write_pending(

@@ -550,6 +550,22 @@ where
             })
         });
     }
+    // The takedown re-reads: no E5 call (prism holds nothing of a
+    // taken-down subject).
+    {
+        let intake = intake.clone();
+        worker.register("takedown_reread", move || {
+            let intake = intake.clone();
+            Box::pin(async move {
+                if let Err(e) = intake.takedown_reread_pass().await {
+                    tracing::warn!(
+                        event = "takedown_reread_pass_failed",
+                        error = %crate::error::Error::from(e)
+                    );
+                }
+            })
+        });
+    }
     // The E5 re-read, on the same background class.
     worker.register("e5_reread", move || {
         let intake = intake.clone();
