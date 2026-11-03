@@ -12,6 +12,8 @@
 //!   (event row and audit link, fold, `tracked_account`, the author
 //!   notification of).
 //! - [`mod_tool`]: the `modTool` check and its stored form.
+//! - [`appeal`]: the appeal checks and the `acknowledgeAccountSubjects`
+//!   cascade.
 //!
 //! **One clock.** An event's `created_at` is the
 //! transaction's one read of the database clock, taken after the chain-tip
@@ -19,6 +21,7 @@
 //! `updated_at` it writes are that same value. Read-time checks
 //! ([`muted_now`]) compare with the database clock too.
 
+pub mod appeal;
 mod fold;
 pub mod mod_tool;
 mod write;
@@ -27,7 +30,7 @@ mod write;
 mod tests;
 
 pub use self::fold::{ReviewState, Status, fold};
-pub use self::write::{EventError, Written, muted_now, read_status, write_event};
+pub use self::write::{EventError, Written, lock_for_event, muted_now, read_status, write_event};
 
 use crate::error::XrpcError;
 use crate::model::subject::Subject;
@@ -174,8 +177,11 @@ pub struct Event {
     /// `externalId`.
     pub external_id: Option<String>,
     /// `acknowledgeAccountSubjects` (acknowledge and takedown; the cascade
-    /// itself is 's).
+    /// is [`appeal::acknowledge_account_subjects`], run by the caller).
     pub acknowledge_account_subjects: bool,
+    /// The event a cascade event answers for (
+    /// `acknowledgeAccountSubjects`), stored in `meta.triggerEventId`.
+    pub trigger_event_id: Option<i64>,
 }
 
 impl Event {
@@ -198,6 +204,7 @@ impl Event {
             remove_tags: Vec::new(),
             external_id: None,
             acknowledge_account_subjects: false,
+            trigger_event_id: None,
         }
     }
 

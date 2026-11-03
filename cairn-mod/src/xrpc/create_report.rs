@@ -10,8 +10,10 @@
 //!    no NUL), and a `com.atproto.admin.defs#repoRef` or
 //!    `com.atproto.repo.strongRef` subject (a moderable collection, a record
 //!    CID);
-//! 3. the reason against the configured list, not via an appview
-//!    lookup: `400 InvalidReasonType`;
+//! 3. for an appeal reason, the reporter is the subject's DID (`403
+//!    Forbidden`, check 1); then the reason against the configured
+//!    list, not via an appview lookup: `400 InvalidReasonType`. An
+//!    appeal's pending check runs in the event transaction (check 3);
 //! 4. a reporter whose account status row is taken down may file only
 //!    appeals: `403 AccountTakedown`;
 //! 5. the intake ([`crate::intake::Intake::file_report`]): scope, the
@@ -43,6 +45,7 @@ use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake, Report};
 use crate::model::cid::RecordCid;
 use crate::model::events::APPEAL_REASONS;
+use crate::model::events::appeal::check_reporter;
 use crate::model::reasons::ReasonList;
 use crate::model::reports::check_no_nul;
 use crate::model::scope::{MembershipSource, Path};
@@ -203,8 +206,13 @@ where
         }
         check_no_nul("reason", r)?;
     }
-    st.reasons.check(&input.reason_type)?;
+    // order for an appeal: the reporter is the subject's DID, then
+    // the reason is listed, then (in the transaction) none is pending.
     let appeal = APPEAL_REASONS.contains(&input.reason_type.as_str());
+    if appeal {
+        check_reporter(&caller.did, &subject)?;
+    }
+    st.reasons.check(&input.reason_type)?;
     if !appeal
         && reporter_taken_down(&st.app.pool, &caller.did)
             .await

@@ -54,7 +54,7 @@ use crate::config::{Config, PublicSource};
 use crate::db::{OrderedTx, TxError};
 use crate::error::XrpcError;
 use crate::model::cid::RecordCid;
-use crate::model::events::{Event, EventError, EventType, write_event};
+use crate::model::events::{Event, EventError, EventType, appeal, lock_for_event, write_event};
 use crate::model::scope::{self, MembershipSource, ModeView, Path, ScopeHandle};
 use crate::model::snapshot::chain::{
     self, Answer, AppviewSource, ChainInput, IndexAnswer, IndexSource, PdsReason, ReadOutcome,
@@ -446,6 +446,16 @@ where
         chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
             .await
             .map_err(db_error)?;
+        // An author's appeal: check 3 of under the chain-tip lock,
+        // so two concurrent appeals of one subject cannot both pass.
+        if report.path == (Path::CreateReport { appeal: true }) {
+            lock_for_event(tx, report.subject.did())
+                .await
+                .map_err(event_error)?;
+            appeal::check_not_pending(tx, &report.subject)
+                .await
+                .map_err(event_error)?;
+        }
         //  parses `modTool` before any read; it is stored here, on
         // the event.
         let mut ev = Event::new(

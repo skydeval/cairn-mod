@@ -172,6 +172,9 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             serde_json::Value::Bool(true),
         );
     }
+    if let Some(id) = ev.trigger_event_id {
+        meta.insert("triggerEventId".into(), serde_json::Value::from(id));
+    }
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: if ev.subject.is_record() {
@@ -262,33 +265,7 @@ fn duplicate_external_id() -> XrpcError {
 pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, EventError> {
     ev.validate()?;
     let did = ev.subject.did();
-
-    // Step 2: the DID's tracked_account row.
-    match tx.tracked_did() {
-        Some(t) if t == did => {}
-        Some(_) => {
-            return Err(LockOrderError::OutOfOrder {
-                attempted: Step::TrackedAccount,
-                held: tx.step(),
-            }
-            .into());
-        }
-        None => {
-            tx.lock_tracked_account(did, RowLock::Update, true).await?;
-            sqlx::query(
-                "UPDATE tracked_account SET purging_at = NULL, purged_at = NULL
-                 WHERE did = $1 AND (purging_at IS NOT NULL OR purged_at IS NOT NULL)",
-            )
-            .bind(did)
-            .execute(tx.conn())
-            .await?;
-        }
-    }
-
-    // Step 5: the chain-tip lock, then the one clock.
-    if !tx.holds_chain_tip() {
-        tx.lock_chain_tip().await?;
-    }
+    lock_for_event(tx, did).await?;
     let now = tx.db_now().await?;
 
     let conn = tx.after_chain_tip()?;
@@ -330,6 +307,46 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
         status,
         notified,
     })
+}
+
+/// Steps 2 and 5 of an event write for `did`: the DID's `tracked_account`
+/// row (created if absent, locked, its purge marks cleared) and the
+/// chain-tip lock, each unless the transaction already holds it. A caller
+/// that must read under the chain-tip lock before the event (an appeal's
+/// check,) calls this first; [`write_event`] then skips both.
+///
+/// # Errors
+///
+/// A lock-order error (step 2 for another DID after it was taken), or a
+/// database error.
+pub async fn lock_for_event(tx: &mut OrderedTx, did: &str) -> Result<(), EventError> {
+    // Step 2: the DID's tracked_account row.
+    match tx.tracked_did() {
+        Some(t) if t == did => {}
+        Some(_) => {
+            return Err(LockOrderError::OutOfOrder {
+                attempted: Step::TrackedAccount,
+                held: tx.step(),
+            }
+            .into());
+        }
+        None => {
+            tx.lock_tracked_account(did, RowLock::Update, true).await?;
+            sqlx::query(
+                "UPDATE tracked_account SET purging_at = NULL, purged_at = NULL
+                 WHERE did = $1 AND (purging_at IS NOT NULL OR purged_at IS NOT NULL)",
+            )
+            .bind(did)
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+
+    // Step 5: the chain-tip lock (the one clock is read after it).
+    if !tx.holds_chain_tip() {
+        tx.lock_chain_tip().await?;
+    }
+    Ok(())
 }
 
 fn is_external_id_conflict(e: &sqlx::Error) -> bool {

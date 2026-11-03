@@ -209,17 +209,59 @@ async fn a_taken_down_reporter_may_only_appeal(pool: PgPool) {
     assert_eq!(rows(&pool).await, before, "no rows written");
     assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
 
-    // An appeal is not refused by this rule.
+    // Its appeal of its own account is accepted.
     let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
     let appeal = json!({"$type": REPO_REF, "did": REPORTER});
-    let out = handle(
-        &r,
-        &headers,
-        &body("tools.ozone.report.defs#reasonAppeal", appeal),
+    let out = handle(&r, &headers, &body(APPEAL, appeal)).await.unwrap();
+    assert_eq!(out["reasonType"], APPEAL);
+    let (state, appealed): (String, Option<bool>) = sqlx::query_as(
+        "SELECT review_state, appealed FROM moderation_subject_status
+         WHERE did = $1 AND record_path = ''",
     )
-    .await;
-    assert!(
-        !matches!(&out, Err(e) if e.body().error == "AccountTakedown"),
-        "{out:?}"
+    .bind(REPORTER)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((state.as_str(), appealed), ("escalated", Some(true)));
+}
+
+const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
+
+#[sqlx::test]
+async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let who = e.issuer(REPORTER);
+    let cid = cid_of(&value(POST_PRIVATE, 1));
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(&r, &headers, &body(APPEAL, post_subject(&cid)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status().as_u16(), &*err.body().error),
+        (403, "Forbidden")
     );
+    // Check 1 comes before check 2: an unlisted appeal reason is still
+    // Forbidden for a third party.
+    let list = ReasonList::from_toml(
+        "[[groups]]\nid = \"other\"\nlocales = [{ lang = \"en\", name = \"Other\" }]\n\
+         [[reasons]]\ntoken = \"tools.ozone.report.defs#reasonOther\"\ngroup = \"other\"\n\
+         locales = [{ lang = \"en\", name = \"Other\" }]\n",
+    )
+    .unwrap();
+    assert!(
+        list.check(APPEAL).is_err(),
+        "the appeal reason is not listed"
+    );
+    let r = ReportRoute {
+        reasons: Arc::new(list),
+        ..r
+    };
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(&r, &headers, &body(APPEAL, post_subject(&cid)))
+        .await
+        .unwrap_err();
+    assert_eq!(&*err.body().error, "Forbidden");
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
+    no_rows(&pool).await;
 }
