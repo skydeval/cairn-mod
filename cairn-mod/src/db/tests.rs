@@ -701,8 +701,6 @@ async fn outbox_time_columns_default_to_minus_infinity(pool: PgPool) {
         .unwrap();
     let all_minus_infinity: bool = sqlx::query_scalar(
         "SELECT pushed_confirmed_at = '-infinity'
-            AND negation_released_unconfirmed_at = '-infinity'
-            AND reversal_confirmed_after_release_at = '-infinity'
             AND claimed_until = '-infinity'
             AND uncertain_until = '-infinity'
             AND next_attempt_at = '-infinity'
@@ -1131,4 +1129,187 @@ async fn the_relay_verification_migration_applies_over_slice_one_relay_rows(pool
         .unwrap();
         assert!(exists, "{table}.{column}");
     }
+}
+
+async fn column_exists(pool: &PgPool, table: &str, column: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_name = $1 AND column_name = $2)",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// #289: the restore-state migration over a database at
+/// 0006 holding an outbox row and a re-index note: the removed stamps and
+/// note columns are gone, the outbox row is kept, the check gains prism's
+/// answer, its end and outcome, one row per subject of any kind, and the
+/// constraints refuse out-of-domain values.
+#[sqlx::test(migrations = false)]
+async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool) {
+    for v in 1..=6 {
+        sqlx::raw_sql(&migration_sql(v))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    insert_outbox(&pool, "account", "did:plc:a", None, None, None)
+        .await
+        .unwrap();
+    for cause in ["prism_not_reindexed", "reversal_confirmed_after_release"] {
+        sqlx::query(
+            "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
+                                             created_at, concerns_account)
+             VALUES ('did:plc:a', $1, true, 1, clock_timestamp(), true)",
+        )
+        .bind(cause)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(&migration_sql(7))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for column in [
+        "negation_released_unconfirmed_at",
+        "negation_released_unconfirmed_uris",
+        "suspended_during_prism_restore_event_id",
+        "suspended_during_prism_restore_negation_id",
+        "suspended_during_prism_restore_uris",
+        "suspended_during_prism_restore_unverified",
+        "reversal_confirmed_after_release_at",
+        "reversal_confirmed_after_release_event_id",
+    ] {
+        assert!(
+            !column_exists(&pool, "enforcement_outbox", column).await,
+            "{column}"
+        );
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM enforcement_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "the outbox row is kept");
+    for column in ["uris", "concerns_account"] {
+        assert!(
+            !column_exists(&pool, "prism_reindex_note", column).await,
+            "{column}"
+        );
+    }
+    assert!(column_exists(&pool, "prism_reindex_note", "prism_last_answer").await);
+    let causes: Vec<String> = sqlx::query_scalar("SELECT cause FROM prism_reindex_note")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        causes,
+        ["prism_not_reindexed"],
+        "removed causes go with them"
+    );
+    for column in [
+        "negated_at",
+        "pds_step",
+        "prism_state",
+        "prism_last_answer",
+        "prism_changed_at",
+        "prism_updated_at",
+        "prism_waiting_since",
+        "prism_next_attempt_at",
+        "prism_read_at",
+        "prism_failing_since",
+        "prism_asked_at",
+        "ended_at",
+        "ended_by",
+        "outcome",
+        "follows_did",
+    ] {
+        assert!(
+            column_exists(&pool, "prism_reindex_check", column).await,
+            "{column}"
+        );
+    }
+
+    // `extra` is one `column=value` set on the new row, or empty.
+    let check = |did: &'static str, uri: Option<&'static str>, extra: &'static str| {
+        let pool = pool.clone();
+        let (col, val) = match extra.split_once('=') {
+            Some((c, v)) => (format!(", {c}"), format!(", {v}")),
+            None => (String::new(), String::new()),
+        };
+        async move {
+            sqlx::query(&format!(
+                "INSERT INTO prism_reindex_check
+                     (subject_did, subject_uri, negation_label_id, negated_at, due_at{col})
+                 VALUES ($1, $2, 1, clock_timestamp(), clock_timestamp(){val})"
+            ))
+            .bind(did)
+            .bind(uri)
+            .execute(&pool)
+            .await
+        }
+    };
+    let post = Some("at://did:plc:a/app.bsky.feed.post/1");
+    check("did:plc:a", None, "")
+        .await
+        .expect("an account's check");
+    check("did:plc:a", post, "")
+        .await
+        .expect("a record's check");
+    let e = check("did:plc:a", None, "")
+        .await
+        .expect_err("one check per account");
+    assert_eq!(
+        violation(e),
+        (
+            UNIQUE_VIOLATION.into(),
+            "prism_reindex_check_subject_idx".into()
+        )
+    );
+    let e = check("did:plc:a", post, "")
+        .await
+        .expect_err("one per record");
+    assert_eq!(violation(e).0, UNIQUE_VIOLATION);
+    for (did, extra) in [
+        ("did:plc:b", "prism_state='pending'"),
+        ("did:plc:c", "prism_last_answer='maybe'"),
+        ("did:plc:d", "ended_by='operator'"),
+        ("did:plc:e", "outcome='lost'"),
+        ("did:plc:f", "ended_at=clock_timestamp()"),
+        ("did:plc:g", "prism_state='active'"),
+        ("did:plc:h", "follows_did=true"),
+    ] {
+        let e = check(did, None, extra).await.expect_err(extra);
+        assert_eq!(violation(e).0, CHECK_VIOLATION, "{extra}");
+    }
+    sqlx::query(
+        "UPDATE prism_reindex_check
+         SET prism_state = 'restored', prism_last_answer = 'notFound',
+             prism_read_at = clock_timestamp(), ended_at = clock_timestamp(),
+             ended_by = 'prism', outcome = 'note'
+         WHERE subject_uri IS NOT NULL",
+    )
+    .execute(&pool)
+    .await
+    .expect("an ended check with prism's answer");
+    let e = sqlx::query(
+        "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write, created_at)
+         VALUES ('did:plc:a', 'reversal_confirmed_after_release', true, 1, clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("a removed cause");
+    assert_eq!(violation(e).0, CHECK_VIOLATION);
+    sqlx::query(
+        "INSERT INTO prism_reindex_note (subject_did, cause, verified, prism_last_answer,
+                                         event_id_at_write, created_at)
+         VALUES ('did:plc:a', 'prism_abandoned', true, 'takedown', 1, clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .expect("an abandoned note with prism's answer");
 }
