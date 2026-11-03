@@ -366,7 +366,7 @@ async fn write_row(
 
 /// How the version's `commit_proof` is raised.
 #[derive(Debug, Clone, Copy)]
-enum ProofMark<'a> {
+pub(crate) enum ProofMark<'a> {
     /// `verified`, with the proof's signed rev and commit CID.
     Verified { rev: &'a str, commit_cid: &'a str },
     /// `unverified` with this reason, where nothing is set yet.
@@ -374,7 +374,7 @@ enum ProofMark<'a> {
 }
 
 /// Raise `(uri, cid)`'s `commit_proof`.
-async fn mark_commit_proof(
+pub(crate) async fn mark_commit_proof(
     conn: &mut PgConnection,
     uri: &str,
     cid: &str,
@@ -560,39 +560,113 @@ async fn judge_and_mark(
     })
 }
 
-/// Write the proof row if absent: presence per `(uri, cid)`, absence per
-/// `(uri, rev)`. A proof over 64 KiB is not kept.
+/// Where a proof row's proof was read (`relay_proof.proof_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofSource {
+    /// A relay frame's own CAR.
+    Relay,
+    /// A `com.atproto.sync.getRecord` answer (the relay-proof backfill).
+    PdsSyncGetRecord,
+}
+
+impl ProofSource {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Relay => "relay",
+            Self::PdsSyncGetRecord => "pds_sync_get_record",
+        }
+    }
+}
+
+/// One `relay_proof` row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProofRow<'a> {
+    /// The record URI.
+    pub uri: &'a str,
+    /// The record CID (`''` for an absence).
+    pub cid: &'a str,
+    /// The repo's DID.
+    pub did: &'a str,
+    /// The signed commit's CID.
+    pub commit_cid: &'a str,
+    /// The signed rev.
+    pub rev: &'a str,
+    /// The multibase key the commit verified under.
+    pub key: &'a str,
+    /// Where the proof was read.
+    pub source: ProofSource,
+    /// The relay or PDS URL.
+    pub host: &'a str,
+    /// The CARv1 of the commit block and the visited MST nodes.
+    pub blocks: &'a [u8],
+    /// When it was written (database clock).
+    pub created_at: DateTime<Utc>,
+}
+
+/// Write `row` if absent: presence per `(uri, cid)`, absence per `(uri,
+/// rev)`. Returns false, writing nothing, for
+/// a proof over 64 KiB, which is not kept (the caller logs
+/// `relay_proof_too_large`).
+pub(crate) async fn insert_proof(
+    conn: &mut PgConnection,
+    row: &ProofRow<'_>,
+) -> Result<bool, sqlx::Error> {
+    if row.blocks.len() > MAX_PROOF_BYTES {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO relay_proof
+             (uri, cid, did, commit_cid, rev, key, proof_source, proof_host, blocks, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(row.uri)
+    .bind(row.cid)
+    .bind(row.did)
+    .bind(row.commit_cid)
+    .bind(row.rev)
+    .bind(row.key)
+    .bind(row.source.as_str())
+    .bind(row.host)
+    .bind(row.blocks)
+    .bind(row.created_at)
+    .execute(conn)
+    .await?;
+    Ok(true)
+}
+
+/// Write the copy's proof row if absent ([`insert_proof`]). A proof over
+/// 64 KiB is not kept.
 async fn write_proof(
     conn: &mut PgConnection,
     copy: &OpCopy<'_>,
     proof: &Proof,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    if proof.car.len() > MAX_PROOF_BYTES {
+    let cid = copy.cid_text();
+    let kept = insert_proof(
+        conn,
+        &ProofRow {
+            uri: copy.uri,
+            cid: &cid,
+            did: copy.did,
+            commit_cid: copy.commit_cid.unwrap_or_default(),
+            rev: copy.rev,
+            key: &proof.key,
+            source: ProofSource::Relay,
+            host: copy.relay,
+            blocks: &proof.car,
+            created_at: now,
+        },
+    )
+    .await?;
+    if !kept {
         tracing::info!(
             event = "relay_proof_too_large",
             relay = copy.relay,
             uri = copy.uri
         );
-        return Ok(());
     }
-    sqlx::query(
-        "INSERT INTO relay_proof
-             (uri, cid, did, commit_cid, rev, key, proof_source, proof_host, blocks, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'relay', $7, $8, $9)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(copy.uri)
-    .bind(copy.cid_text())
-    .bind(copy.did)
-    .bind(copy.commit_cid.unwrap_or_default())
-    .bind(copy.rev)
-    .bind(&proof.key)
-    .bind(copy.relay)
-    .bind(&proof.car)
-    .bind(now)
-    .execute(conn)
-    .await?;
     Ok(())
 }
 

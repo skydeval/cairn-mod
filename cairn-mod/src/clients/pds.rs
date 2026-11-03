@@ -80,6 +80,8 @@ pub const LIST_RECORDS: &str = "com.atproto.repo.listRecords";
 pub const GET_REPO_STATUS: &str = "com.atproto.sync.getRepoStatus";
 /// `com.atproto.sync.getLatestCommit`.
 pub const GET_LATEST_COMMIT: &str = "com.atproto.sync.getLatestCommit";
+/// `com.atproto.sync.getRecord` (the relay-proof backfill only).
+pub const SYNC_GET_RECORD: &str = "com.atproto.sync.getRecord";
 /// `com.atproto.admin.updateSubjectStatus`.
 pub const UPDATE_SUBJECT_STATUS: &str = "com.atproto.admin.updateSubjectStatus";
 /// `com.atproto.admin.getSubjectStatus`.
@@ -99,6 +101,12 @@ pub const LIST_LIMITS: Limits = Limits {
 pub const STATUS_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(30),
     max_bytes: 64 * 1024,
+};
+/// `sync.getRecord`'s limits: getRecord's timeout, and room for a 2 MiB
+/// record block beside the commit and the MST path.
+pub const SYNC_RECORD_LIMITS: Limits = Limits {
+    timeout: Duration::from_secs(30),
+    max_bytes: 4 * 1024 * 1024,
 };
 /// The admin calls' limits (: a 30 s push timeout, inside the 60 s
 /// lease).
@@ -696,6 +704,44 @@ impl PdsClient {
                 return Err(failure_of(&a));
             }
             serde_json::from_slice(&a.body).map_err(|_| ReadFailure::Parse)
+        });
+        Read {
+            sent_at: read.sent_at,
+            host: read.host,
+            outcome,
+        }
+    }
+
+    /// `com.atproto.sync.getRecord` for `record`, unauthenticated: the CAR
+    /// of a `200` (its bytes, unchecked here), or the failed read. Sent only
+    /// by the relay-proof backfill, after the account check showed the repo
+    /// active; its answer never judges a
+    /// record's takedown or deletion.
+    pub async fn sync_get_record(
+        &self,
+        host: &Url,
+        record: &RecordRef<'_>,
+    ) -> Read<Result<Vec<u8>, ReadFailure>> {
+        let query = [
+            ("did", record.did),
+            ("collection", record.collection),
+            ("rkey", record.rkey),
+        ];
+        let read = self
+            .read_get(
+                host,
+                SYNC_GET_RECORD,
+                &query,
+                HeaderMap::new(),
+                SYNC_RECORD_LIMITS,
+            )
+            .await;
+        let outcome = read.outcome.and_then(|a| {
+            if a.status == 200 {
+                Ok(a.body)
+            } else {
+                Err(failure_of(&a))
+            }
         });
         Read {
             sent_at: read.sent_at,
@@ -1593,6 +1639,45 @@ mod tests {
                 .outcome,
             StatusOutcome::Failed(ReadFailure::Xrpc { status: 404, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn sync_get_record_returns_the_car_bytes_unauthenticated() {
+        let (stub, client, _, host) = setup().await;
+        let path = "/xrpc/com.atproto.sync.getRecord";
+        stub.script(
+            "GET",
+            path,
+            [
+                Reply::status(200)
+                    .header("content-type", "application/vnd.ipld.car")
+                    .body(vec![1u8, 2, 3]),
+                Reply::xrpc_error(400, "RecordNotFound", "x"),
+                Reply::status(200).body(vec![0u8; 4 * 1024 * 1024 + 1]),
+            ],
+        );
+        let r = client.sync_get_record(&host, &POST).await;
+        assert_eq!(r.outcome.unwrap(), vec![1u8, 2, 3]);
+        let req = &stub.requests_to(path)[0];
+        assert_eq!(req.query_param("did").as_deref(), Some(DID));
+        assert_eq!(
+            req.query_param("collection").as_deref(),
+            Some("app.bsky.feed.post")
+        );
+        assert_eq!(req.query_param("rkey").as_deref(), Some("3k"));
+        assert!(req.headers.get("authorization").is_none());
+        assert_eq!(
+            client.sync_get_record(&host, &POST).await.outcome,
+            Err(ReadFailure::Xrpc {
+                status: 400,
+                error: "RecordNotFound".into()
+            })
+        );
+        assert!(matches!(
+            client.sync_get_record(&host, &POST).await.outcome,
+            Err(ReadFailure::Fetch(_))
+        ));
+        assert!(stub.requests_to(GR).is_empty(), "never repo.getRecord");
     }
 
     #[test]

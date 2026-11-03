@@ -37,6 +37,13 @@ pub enum AdminCommand {
         /// An account DID or a record AT-URI.
         subject: String,
     },
+    /// Prove relay versions stored before verification existed, from the
+    /// author's PDS (`com.atproto.sync.getRecord`, after the account check):
+    /// each `not_checked` relay version that is still its URI's current
+    /// version is raised to `verified` with a proof row when the signed repo
+    /// holds it. Proves presence only; changes nothing else (relay
+    /// verification).
+    RelayProofBackfill,
 }
 
 /// `cairn admin member …`.
@@ -92,7 +99,75 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(labels(&loaded, &subject))
         }
+        AdminCommand::RelayProofBackfill => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(relay_proof_backfill(&loaded))
+        }
     }
+}
+
+/// `cairn admin relay-proof-backfill`: the PDS client is the service's
+/// (its `[service]` key loaded as `cairn serve` loads it, though every read
+/// here is unauthenticated), the resolver and client `cairn serve`'s, and
+/// the own-takedown rule the follow-up reads' interim check.
+async fn relay_proof_backfill(loaded: &crate::config::Loaded) -> ExitCode {
+    use std::sync::Arc;
+
+    use crate::clients::pds::PdsClient;
+    use crate::clock::SystemClock;
+    use crate::relay::backfill;
+    use crate::relay::followup::AnyOutboxRow;
+
+    let key = match super::serve::load_signing_key(loaded) {
+        Ok(k) => k,
+        Err(code) => return code,
+    };
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let http = super::serve::upstream_http(loaded);
+    let resolver = super::serve::upstream_resolver(loaded, http.clone());
+    let signer = super::serve::outbound_signer(loaded, Arc::new(key), Arc::new(SystemClock));
+    let pds = PdsClient::new(http, signer, Arc::new(SystemClock));
+    match backfill::run(&pool, &resolver, &pds, &AnyOutboxRow).await {
+        Ok(results) => {
+            print!("{}", backfill_report(&results));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let what = match &e {
+                crate::db::TxError::Db(e) => crate::db::describe_connect_error(e),
+                other => other.to_string(),
+            };
+            eprintln!("cairn admin relay-proof-backfill: {what}");
+            ExitCode::from(exit::DATABASE)
+        }
+    }
+}
+
+/// The text `cairn admin relay-proof-backfill` prints: one line per version
+/// (`<uri>\t<cid>\t<result>`), then the totals.
+pub fn backfill_report(results: &[crate::relay::backfill::VersionResult]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for r in results {
+        let _ = writeln!(out, "{}\t{}\t{}", r.uri, r.cid, r.outcome.text());
+    }
+    let verified = results
+        .iter()
+        .filter(|r| matches!(r.outcome, crate::relay::backfill::Outcome::Verified { .. }))
+        .count();
+    let _ = writeln!(
+        out,
+        "{} versions read: {verified} verified, {} unproved",
+        results.len(),
+        results.len() - verified
+    );
+    out
 }
 
 /// `cairn admin labels <uri|did>`: print the report, or the exit code.
@@ -452,6 +527,39 @@ mod tests {
                 command: AdminCommand::Labels { .. }
             }
         ));
+    }
+
+    #[test]
+    fn relay_proof_backfill_parses_and_reports_each_version() {
+        use clap::Parser;
+
+        use crate::relay::backfill::{Outcome, VersionResult};
+        let cli =
+            crate::cli::Cli::try_parse_from(["cairn", "admin", "relay-proof-backfill"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::cli::Command::Admin {
+                command: AdminCommand::RelayProofBackfill
+            }
+        ));
+        let text = backfill_report(&[
+            VersionResult {
+                uri: "at://did:plc:a/app.bsky.feed.post/1".into(),
+                cid: "bafyone".into(),
+                outcome: Outcome::Verified { proof_kept: true },
+            },
+            VersionResult {
+                uri: "at://did:plc:a/app.bsky.feed.post/2".into(),
+                cid: "bafytwo".into(),
+                outcome: Outcome::AccountInactive(crate::clients::pds::AccountState::Takendown),
+            },
+        ]);
+        assert_eq!(
+            text,
+            "at://did:plc:a/app.bsky.feed.post/1\tbafyone\tverified\n\
+             at://did:plc:a/app.bsky.feed.post/2\tbafytwo\tunproved: account takendown\n\
+             2 versions read: 1 verified, 1 unproved\n"
+        );
     }
 
     #[test]

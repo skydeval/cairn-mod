@@ -14,6 +14,8 @@
 //! - [`deferral`]: the park bounds and the deferral worker (fetches,
 //!   budgets, retries, the deadline, the failing-DID pool);
 //! - [`followup`]: follow-up reads at the author's PDS and gap serving;
+//! - [`backfill`]: `cairn admin relay-proof-backfill`, proving relay
+//!   versions stored before verification from the author's PDS;
 //! - [`stream`]: one relay's connection, reconnects and cursor;
 //! - [`verify`]: commit verification's pure, panic-free core (the commit,
 //!   signature and MST checks, and the classes);
@@ -30,6 +32,7 @@
 //! reads.
 
 pub mod apply;
+pub mod backfill;
 pub mod car_index;
 pub mod chain;
 pub mod deferral;
