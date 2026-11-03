@@ -1,9 +1,15 @@
 //! The prism clients: the shared base every E1 and E5
 //! call goes through. The methods themselves build on [`PrismClient::query`]:
 //! [`e1`] (`getMemberships`, the scope and membership source) and [`e5`]
-//! (`getRecordVersions`, the index source, and `listPrivatePosts`), each
-//! answer checked against the committed `tools.cairn.appview.*` lexicons
-//! ([`crate::clients::lexicon`]).
+//! (`getRecordVersions`, the index source, and `listPrivatePosts`) and [`e6`]
+//! (`getRestoreStates`, the restore signal), each answer checked against the
+//! committed `tools.cairn.appview.*` lexicons ([`crate::clients::lexicon`]).
+//!
+//! **Two labelers.** Every call is the public labeler's, with
+//! one exception: `getRestoreStates` for `tools.kryphocron.*` subjects goes
+//! through the private labeler's client ([`PrismClient::private_labeler`]),
+//! signed as the private labeler and drawing on its own bucket, which may
+//! call no other method.
 //!
 //! **Trust.** The base URL is the `#bsky_appview` endpoint of the
 //! configured `[prism] did`'s DID document (either id form), resolved through
@@ -29,6 +35,7 @@
 
 pub mod e1;
 pub mod e5;
+pub mod e6;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -204,6 +211,10 @@ pub enum PrismReadError {
     /// prism answered `429`; the bucket is paused.
     #[error("prism answered 429")]
     RateLimited,
+    /// This client may not call the method (the private labeler's client
+    /// calls `getRestoreStates` only,). Nothing was sent.
+    #[error("this prism client may not call {0}")]
+    NotAllowed(String),
 }
 
 /// The shared base of the prism clients.
@@ -216,9 +227,29 @@ pub struct PrismClient {
     configured_url: Option<NormalizedUrl>,
     bucket: Arc<Bucket>,
     mismatch: AtomicBool,
+    /// The one method this client may call, when restricted.
+    only: Option<&'static str>,
 }
 
 impl PrismClient {
+    /// The private labeler's client: its own signer (`iss =
+    /// <private DID>#atproto_labeler`, its own label key) and its own
+    /// bucket of the same size and rules, and it may call
+    /// `getRestoreStates` only; any other method is refused before anything
+    /// is sent.
+    pub fn private_labeler(
+        http: HttpClient,
+        resolver: DidResolver,
+        signer: ServiceSigner,
+        prism_did: &str,
+        configured_url: Option<NormalizedUrl>,
+    ) -> Self {
+        Self {
+            only: Some(e6::NSID),
+            ..Self::new(http, resolver, signer, prism_did, configured_url)
+        }
+    }
+
     /// A client for `prism_did`, checking `configured_url` when set.
     pub fn new(
         http: HttpClient,
@@ -235,6 +266,7 @@ impl PrismClient {
             configured_url,
             bucket: Arc::new(Bucket::new()),
             mismatch: AtomicBool::new(false),
+            only: None,
         }
     }
 
@@ -295,6 +327,9 @@ impl PrismClient {
         class: CallClass,
         limits: Limits,
     ) -> Result<Answer, PrismReadError> {
+        if self.only.is_some_and(|only| only != nsid) {
+            return Err(PrismReadError::NotAllowed(nsid.to_owned()));
+        }
         let endpoint = self.endpoint().await?;
         let mut url = endpoint
             .join(&format!("/xrpc/{nsid}"))
@@ -342,6 +377,32 @@ pub(crate) mod test_support {
 
     /// prism's DID in the tests.
     pub const PRISM: &str = "did:plc:prism";
+
+    /// The private labeler's DID in the tests.
+    pub const PRIVATE: &str = "did:web:private.mod.example";
+
+    /// [`stub_prism`] plus the private labeler's client for the same stub
+    /// (its own key and bucket, `getRestoreStates` only).
+    pub async fn stub_prism_pair() -> (StubServer, Arc<PrismClient>, Arc<PrismClient>) {
+        let (stub, public) = stub_prism().await;
+        let clock = ManualClock::at(Utc::now());
+        let http = HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        });
+        let resolver = DidResolver::with(
+            http.clone(),
+            Url::parse(&stub.url()).unwrap(),
+            Arc::new(clock.clone()),
+        );
+        let signer = ServiceSigner::new(
+            PRIVATE,
+            Arc::new(SigningKey::from_bytes([0x43; 32])),
+            Arc::new(clock),
+        );
+        let private = PrismClient::private_labeler(http, resolver, signer, PRISM, None);
+        (stub, public, Arc::new(private))
+    }
 
     /// A stub serving prism's DID document (endpoint: the stub) and a
     /// client for it; the caller scripts the methods.
