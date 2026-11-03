@@ -11,7 +11,9 @@
 //! - [`followup`]: follow-up reads at the author's PDS and gap serving;
 //! - [`stream`]: one relay's connection, reconnects and cursor;
 //! - [`verify`]: commit verification's pure, panic-free core (the commit,
-//!   signature and MST checks, and the classes).
+//!   signature and MST checks, and the classes);
+//! - `signed_repo` (test builds and the `stubs` feature only): signed repos
+//!   with real MSTs, the genuine and tampered frames the relay stubs send.
 //!
 //! [`start`] runs one consumer per `[relays] urls` entry, and
 //! [`start_worker`] the passes that read the stored rows (missing-rev
@@ -25,6 +27,8 @@ pub mod car_index;
 pub mod chain;
 pub mod followup;
 pub mod frame;
+#[cfg(any(test, feature = "stubs"))]
+pub mod signed_repo;
 pub mod stream;
 pub mod tracked;
 pub mod verify;

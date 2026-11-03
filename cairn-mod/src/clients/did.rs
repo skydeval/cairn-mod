@@ -277,6 +277,10 @@ pub struct DidResolver {
     /// DID (process clock; in memory only).
     identity_seen: Arc<Mutex<IdentitySeen>>,
     clock: Arc<dyn Clock>,
+    /// Test builds only: a stub host every `did:web` document is read from
+    /// ([`DidResolver::with_did_web_host`]).
+    #[cfg(test)]
+    web_host: Option<Url>,
 }
 
 /// `(relay, DID)` → when that relay last delivered `#identity` for the DID.
@@ -301,7 +305,21 @@ impl DidResolver {
             last_fresh: Arc::default(),
             identity_seen: Arc::default(),
             clock,
+            #[cfg(test)]
+            web_host: None,
         }
+    }
+
+    /// Test builds only: read every `did:web` document from the stub at
+    /// `host` (an `http://` loopback base) instead of its `https://` host:
+    /// `did:web:a.example` from `<host>/a.example/.well-known/did.json`,
+    /// `did:web:a.example:u:x` from `<host>/a.example/u/x/did.json` (the
+    /// DID's host, with its port when it has one, becomes the first path
+    /// segment). Everything else about the fetch is unchanged.
+    #[cfg(test)]
+    pub fn with_did_web_host(mut self, host: Url) -> Self {
+        self.web_host = Some(host);
+        self
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
@@ -332,7 +350,19 @@ impl DidResolver {
             let base = self.plc.as_str().trim_end_matches('/');
             Url::parse(&format!("{base}/{did}")).map_err(|_| ResolveError::Unsupported)
         } else if did.starts_with("did:web:") {
-            did_web_url(did)
+            let url = did_web_url(did)?;
+            #[cfg(test)]
+            if let Some(host) = &self.web_host {
+                let authority = match (url.host_str(), url.port()) {
+                    (Some(h), Some(p)) => format!("{h}:{p}"),
+                    (Some(h), None) => h.to_owned(),
+                    (None, _) => return Err(ResolveError::Unsupported),
+                };
+                let base = host.as_str().trim_end_matches('/');
+                return Url::parse(&format!("{base}/{authority}{}", url.path()))
+                    .map_err(|_| ResolveError::Unsupported);
+            }
+            Ok(url)
         } else {
             Err(ResolveError::Unsupported)
         }

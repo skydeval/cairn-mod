@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,7 +8,8 @@ use proto_blue::lex_data::{Cid, LexValue};
 use sqlx::PgPool;
 use url::Url;
 
-use super::frame::{Action, CommitFrame, encode_frame};
+use super::frame::{Action, encode_frame};
+use super::signed_repo::{CommitFrame, Repo, assert_genuine};
 use super::*;
 use crate::testing::relay_stub::RelayStub;
 use crate::testing::{EventFixture, TestSubject};
@@ -60,17 +62,55 @@ struct C {
     blocks: Vec<(Cid, Vec<u8>)>,
 }
 
-fn commit(c: C) -> Vec<u8> {
-    CommitFrame {
-        seq: c.seq,
-        repo: c.did.into(),
-        rev: c.rev.into(),
-        since: None,
-        ops: c.ops,
-        blocks: c.blocks,
-        time: "2026-11-02T00:00:00Z".into(),
+thread_local! {
+    /// The authors' repos this test builds frames from. Each test runs on
+    /// its own thread, so each starts from empty repos; frames stay genuine
+    /// whatever history a repo already holds.
+    static AUTHORS: RefCell<HashMap<String, Repo>> = RefCell::new(HashMap::new());
+}
+
+/// `did`'s repo for this test (its stable k256 key).
+pub(super) fn author(did: &str) -> Repo {
+    AUTHORS.with(|a| {
+        a.borrow_mut()
+            .entry(did.to_owned())
+            .or_insert_with(|| Repo::for_did(did))
+            .clone()
+    })
+}
+
+/// A genuine `#commit` of `ops` at `rev` from `did`'s repo, carrying
+/// `blocks` as its record blocks (as given: forged, duplicated or none),
+/// with `since` as given (unsigned;  chain reads it) and the
+/// builder's `prevData`. Every frame whose rev is a valid TID is checked
+/// through the verifier: its signature and every op verify
+///. A frame signed over a non-TID rev is
+/// `commit_invalid` by definition and is checked to be that.
+pub(super) fn signed_frame(
+    seq: i64,
+    did: &str,
+    rev: &str,
+    since: Option<&str>,
+    ops: &[(Action, String, Option<Cid>)],
+    blocks: &[(Cid, Vec<u8>)],
+) -> CommitFrame {
+    let repo = author(did);
+    let mut f = repo.commit(rev, ops, blocks).frame(seq);
+    f.since = since.map(str::to_owned);
+    let bytes = f.encode();
+    if verify::is_valid_tid(rev) {
+        assert_genuine(&bytes, &repo.key().multibase());
+    } else {
+        assert_eq!(
+            signed_repo::check_frame(&bytes, Some(&repo.key().multibase()), true),
+            signed_repo::Verdict::Refused(verify::Class::CommitInvalid)
+        );
     }
-    .encode()
+    f
+}
+
+fn commit(c: C) -> Vec<u8> {
+    signed_frame(c.seq, c.did, c.rev, None, &c.ops, &c.blocks).encode()
 }
 
 pub(super) fn path(rkey: &str) -> String {

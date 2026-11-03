@@ -541,6 +541,103 @@ async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     assert!(find_block(&first.blocks, c).is_some());
 }
 
+/// in signed mode every frame is genuine under the key
+/// `/_stub/authors` names, and each tamper flag gets its class.
+#[tokio::test]
+async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
+    use crate::relay::signed_repo::{Verdict, check_frame, is_genuine};
+    use crate::relay::verify::{Class, KeyCheck};
+
+    let ctl = Ctl::new(relay::initial());
+    let value = |n: i64| json!({"$type": "app.bsky.feed.post", "text": format!("v{n}"), "createdAt": "2026-11-02T00:00:00Z"});
+    let p = "app.bsky.feed.post/1";
+    let commit = |seq: i64, did: &str, rev: &str, extra: Value| {
+        let mut c = json!({"repo": did, "rev": rev, "ops": [{"action": "update", "path": p, "value": value(seq)}]});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        json!({"seq": seq, "commit": c})
+    };
+    ctl.update(|s| {
+        s["signed"] = json!(true);
+        s["keys"] = json!({"did:plc:b": "p256"});
+        s["frames"] = json!([
+            commit(1, "did:plc:a", "3kaaaaaaaaa2a", json!({})),
+            commit(2, "did:plc:b", "3kaaaaaaaaa22", json!({})),
+            commit(3, "did:plc:a", "3kaaaaaaaaa23", json!({"stripBlocks": true})),
+            {"seq": 4, "sync": {"did": "did:plc:a", "rev": "3kaaaaaaaaa24"}},
+            commit(5, "did:plc:a", "3kaaaaaaaaa25", json!({"badSig": true})),
+            commit(6, "did:plc:a", "3kaaaaaaaaa26", json!({"omitNodes": true})),
+            commit(7, "did:plc:a", "3kaaaaaaaaa27", json!({"forgeCommit": true})),
+            {"seq": 8, "account": {"did": "did:plc:a", "active": true}}
+        ]);
+    });
+    let base = up(relay::router(ctl.clone())).await;
+    let (s, authors) = get(&format!("{base}/_stub/authors"), None).await;
+    assert_eq!(s, 200);
+    let key = |did: &str| {
+        authors[did]["publicKeyMultibase"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(authors["did:plc:b"]["curve"], "p256");
+    assert_eq!(
+        authors["did:plc:a"]["document"]["verificationMethod"][0]["publicKeyMultibase"],
+        json!(key("did:plc:a"))
+    );
+
+    let url = format!(
+        "{}/xrpc/com.atproto.sync.subscribeRepos",
+        base.replace("http://", "ws://")
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut frames = Vec::new();
+    while frames.len() < 8 {
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        frames.push(m.into_data().to_vec());
+    }
+    let (a, b) = (key("did:plc:a"), key("did:plc:b"));
+    assert!(is_genuine(&frames[0], &a));
+    assert!(is_genuine(&frames[1], &b) && !is_genuine(&frames[1], &a));
+    // Stripped: verified without the record block.
+    assert!(is_genuine(&frames[2], &a));
+    let Frame::Commit(stripped) = decode(&frames[2]).unwrap() else {
+        panic!("a commit")
+    };
+    assert!(find_block(&stripped.blocks, stripped.ops[0].cid.as_ref().unwrap()).is_none());
+    assert_eq!(
+        stripped.since.as_deref(),
+        Some("3kaaaaaaaaa2a"),
+        "from the repo"
+    );
+    assert!(stripped.ops[0].prev.is_some(), "an update of a held record");
+    assert!(is_genuine(&frames[3], &a), "#sync");
+    assert_eq!(
+        check_frame(&frames[4], Some(&a), true),
+        Verdict::Ops {
+            key: KeyCheck::Failed,
+            classes: vec![Class::BadSignature]
+        }
+    );
+    assert!(matches!(
+        check_frame(&frames[5], Some(&a), true),
+        Verdict::Ops { classes, .. } if classes == [Class::MstIncomplete]
+    ));
+    assert_eq!(
+        check_frame(&frames[6], Some(&a), true),
+        Verdict::Refused(Class::CommitMissing)
+    );
+    assert!(matches!(
+        decode(&frames[7]).unwrap(),
+        Frame::Account { seq: 8, .. }
+    ));
+}
+
 const PUB_DID: &str = "did:web:mod.example";
 const PRIV_DID: &str = "did:web:labels-private.mod.example";
 

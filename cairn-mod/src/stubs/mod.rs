@@ -16,7 +16,8 @@
 //! status, admin pushes and reads with hold/delay/`429`/`502` controls,
 //! paced `getBlob`), [`plc`], [`media`] (a `[media] sources` template
 //! host), [`relay`] (lagged replay, forged and stripped blocks, `#sync`,
-//! `OutdatedCursor`) and [`labels`] (a label consumer that hides, removes
+//! `OutdatedCursor`, and a signed mode whose frames carry real signed
+//! commits over real MSTs) and [`labels`] (a label consumer that hides, removes
 //! and restores per prism's retry table).
 
 pub mod labels;

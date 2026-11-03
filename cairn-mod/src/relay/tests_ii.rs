@@ -12,9 +12,9 @@ use url::Url;
 use super::apply::{CommitApplied, apply_commit};
 use super::chain::{self, GapKind, tid_at};
 use super::followup::{self, AccountChecks, AnyOutboxRow, FollowupOutcome, OwnTakedownCheck};
-use super::frame::{Action, Commit, Op, car, encode_frame};
+use super::frame::{Action, Commit, Op, encode_frame};
 use super::tests::{
-    Capture, DID, R1, R2, consumer, count, last_rev, post, track, tracked_set, uri,
+    Capture, DID, R1, R2, consumer, count, last_rev, post, signed_frame, track, tracked_set, uri,
 };
 use super::tracked::TrackedSet;
 use crate::auth::key::SigningKey;
@@ -47,19 +47,22 @@ fn op(action: Action, rkey: &str, cid: Option<&Cid>) -> Op {
     }
 }
 
+/// A genuine signed commit of `ops` at `rev` from the test's author repo
+/// (`tests::signed_frame`: checked through the verifier), as decoded.
 fn mk(seq: i64, rev: &str, since: Option<&str>, ops: Vec<Op>, blocks: &[(Cid, Vec<u8>)]) -> Commit {
-    Commit {
-        seq,
-        repo: DID.into(),
-        rev: rev.into(),
-        since: since.map(str::to_owned),
-        time: None,
-        ops,
-        blocks: car(&[], blocks),
-        commit: None,
-        prev_data: None,
-        too_big: false,
-    }
+    let ops: Vec<(Action, String, Option<Cid>)> = ops
+        .iter()
+        .map(|o| {
+            (
+                o.action,
+                format!("{}/{}", o.collection, o.rkey),
+                o.cid.clone(),
+            )
+        })
+        .collect();
+    let mut f = signed_frame(seq, DID, rev, since, &ops, blocks);
+    f.time = None;
+    f.decoded()
 }
 
 async fn apply(pool: &PgPool, relay: &str, set: &TrackedSet, c: &Commit) -> CommitApplied {
@@ -485,24 +488,19 @@ async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version
     )
     .unwrap();
     let fcid = Cid::for_cbor(&fblock);
-    let c = Commit {
-        seq: 1,
-        repo: DID.into(),
-        rev: rev(1),
-        since: None,
-        time: None,
-        ops: vec![Op {
+    let c = mk(
+        1,
+        &rev(1),
+        None,
+        vec![Op {
             action: Action::Update,
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: Some(fcid.clone()),
             prev: None,
         }],
-        blocks: car(&[], &[(fcid.clone(), fblock)]),
-        commit: None,
-        prev_data: None,
-        too_big: false,
-    };
+        &[(fcid.clone(), fblock)],
+    );
     assert_eq!(apply(&pool, R1, &set, &c).await.stored, 1);
     assert_eq!(live(&pool, &priv_uri("p")).await.0, None, "never current");
 
@@ -551,24 +549,19 @@ async fn the_followup_raises_a_relay_version_to_author_pds(pool: PgPool) {
         crate::model::record::encode_block(&crate::model::record::value_from_json(&v).unwrap())
             .unwrap();
     let cid = Cid::for_cbor(&block);
-    let c = Commit {
-        seq: 1,
-        repo: DID.into(),
-        rev: rev(1),
-        since: None,
-        time: None,
-        ops: vec![Op {
+    let c = mk(
+        1,
+        &rev(1),
+        None,
+        vec![Op {
             action: Action::Update,
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: Some(cid.clone()),
             prev: None,
         }],
-        blocks: car(&[], &[(cid.clone(), block)]),
-        commit: None,
-        prev_data: None,
-        too_big: false,
-    };
+        &[(cid.clone(), block)],
+    );
     apply(&pool, R1, &set, &c).await;
     p.stub.script(
         "GET",
@@ -610,24 +603,19 @@ async fn a_false_relay_delete_is_corrected_and_no_report_moves_to_gone(pool: PgP
     .await
     .unwrap();
     let p = pds().await;
-    let c = Commit {
-        seq: 1,
-        repo: DID.into(),
-        rev: rev(1),
-        since: None,
-        time: None,
-        ops: vec![Op {
+    let c = mk(
+        1,
+        &rev(1),
+        None,
+        vec![Op {
             action: Action::Delete,
             collection: PRIV.into(),
             rkey: "p".into(),
             cid: None,
             prev: None,
         }],
-        blocks: vec![],
-        commit: None,
-        prev_data: None,
-        too_big: false,
-    };
+        &[],
+    );
     apply(&pool, R1, &set, &c).await;
     assert_eq!(
         live(&pool, &priv_uri("p")).await.1,

@@ -10,11 +10,17 @@
 //!   clock; it can be advanced, set and skewed.
 //! - **Upstreams.** [`stub::StubServer`] is an HTTP server on a loopback
 //!   port that answers from a script and logs every request.
+//! - **Relays and identity.** [`relay_stub::RelayStub`] serves scripted
+//!   `subscribeRepos` frames (genuine ones come from
+//!   `crate::relay::signed_repo`); [`identity::Identity`] is a PLC directory
+//!   and a `did:web` host with a resolver over them, which makes an author's
+//!   document current without the consumer fetching.
 //! - **Skewed host clock.** [`skew::run_skewed`] runs a child test with the
 //!   process's wall clock offset from the database server's (
 //!   ).
 
 pub mod fixtures;
+pub mod identity;
 pub mod relay_stub;
 pub mod skew;
 pub mod stub;

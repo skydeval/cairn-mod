@@ -20,8 +20,9 @@
 //! the DID when the body still names one (the gap rules of tell the
 //! two apart).
 //!
-//! The encoders ([`encode_frame`], [`CommitFrame`], [`car`]) build frames for
-//! the relay stubs.
+//! The encoders ([`encode_frame`], [`car`]) build frames for the relay
+//! stubs; `#commit` and `#sync` frames with signed commits and real MSTs
+//! come from `super::signed_repo` (test builds and the `stubs` feature).
 
 use std::collections::BTreeMap;
 
@@ -501,66 +502,6 @@ pub fn encode_error_frame(error: &str, message: &str) -> Vec<u8> {
     out
 }
 
-/// A `#commit` to encode (for stubs).
-#[derive(Debug, Clone, Default)]
-pub struct CommitFrame {
-    /// Sequence number.
-    pub seq: i64,
-    /// The repo.
-    pub repo: String,
-    /// The revision.
-    pub rev: String,
-    /// The previous revision.
-    pub since: Option<String>,
-    /// `(action, "collection/rkey", cid)`.
-    pub ops: Vec<(Action, String, Option<Cid>)>,
-    /// Blocks for the CAR, under the CID given.
-    pub blocks: Vec<(Cid, Vec<u8>)>,
-    /// The frame time (RFC 3339).
-    pub time: String,
-}
-
-impl CommitFrame {
-    /// The frame bytes.
-    pub fn encode(&self) -> Vec<u8> {
-        let ops = self
-            .ops
-            .iter()
-            .map(|(a, path, cid)| {
-                LexValue::Map(BTreeMap::from([
-                    ("action".to_owned(), LexValue::String(a.as_str().to_owned())),
-                    ("path".to_owned(), LexValue::String(path.clone())),
-                    (
-                        "cid".to_owned(),
-                        cid.clone().map_or(LexValue::Null, LexValue::Cid),
-                    ),
-                ]))
-            })
-            .collect();
-        let commit_cid = Cid::for_cbor(self.rev.as_bytes());
-        let body = LexValue::Map(BTreeMap::from([
-            ("seq".to_owned(), LexValue::Integer(self.seq)),
-            ("repo".to_owned(), LexValue::String(self.repo.clone())),
-            ("rev".to_owned(), LexValue::String(self.rev.clone())),
-            (
-                "since".to_owned(),
-                self.since.clone().map_or(LexValue::Null, LexValue::String),
-            ),
-            ("commit".to_owned(), LexValue::Cid(commit_cid.clone())),
-            ("rebase".to_owned(), LexValue::Bool(false)),
-            ("tooBig".to_owned(), LexValue::Bool(false)),
-            ("ops".to_owned(), LexValue::Array(ops)),
-            ("blobs".to_owned(), LexValue::Array(Vec::new())),
-            (
-                "blocks".to_owned(),
-                LexValue::Bytes(car(&[commit_cid], &self.blocks)),
-            ),
-            ("time".to_owned(), LexValue::String(self.time.clone())),
-        ]));
-        encode_frame("#commit", &body)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,13 +520,14 @@ mod tests {
 
     #[test]
     fn a_commit_round_trips_header_and_ops_only() {
+        use crate::relay::signed_repo::{Repo, assert_genuine};
+
         let (cid, bytes) = block("hello");
-        let frame = CommitFrame {
-            seq: 42,
-            repo: "did:plc:a".into(),
-            rev: "3kaaaaaaaaaa2".into(),
-            since: Some("3kaaaaaaaaaa1".into()),
-            ops: vec![
+        let repo = Repo::for_did("did:plc:a");
+        repo.sync("3kaaaaaaaaaa1");
+        let signed = repo.commit(
+            "3kaaaaaaaaaa2",
+            &[
                 (
                     Action::Create,
                     "app.bsky.feed.post/3kp".into(),
@@ -593,16 +535,19 @@ mod tests {
                 ),
                 (Action::Delete, "app.bsky.feed.post/3kq".into(), None),
             ],
-            blocks: vec![(cid.clone(), bytes.clone())],
-            time: "2026-11-02T00:00:00Z".into(),
-        }
-        .encode();
+            &[(cid.clone(), bytes.clone())],
+        );
+        let frame = signed.frame(42).encode();
+        assert_genuine(&frame, &repo.key().multibase());
         let Frame::Commit(c) = decode(&frame).unwrap() else {
             panic!("a commit");
         };
         assert_eq!(c.seq, 42);
         assert_eq!(c.repo, "did:plc:a");
         assert_eq!(c.since.as_deref(), Some("3kaaaaaaaaaa1"));
+        assert_eq!(c.commit.as_ref(), Some(&signed.cid));
+        assert!(c.prev_data.is_some());
+        assert_eq!(c.prev_data, signed.prev_data);
         assert_eq!(c.ops.len(), 2);
         assert_eq!(
             c.ops[0].uri("did:plc:a"),

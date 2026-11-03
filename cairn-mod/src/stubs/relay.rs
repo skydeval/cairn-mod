@@ -22,10 +22,28 @@
 //! client's cursor are sent in `seq` order, each after `lagMs`, and frames
 //! added later reach open connections. With `outdatedCursor`, a client
 //! that sends a cursor first gets `#info OutdatedCursor`.
+//!
+//! **Signed mode**: each DID's
+//! frames are built, in `seq` order, from a real repo
+//! ([`crate::relay::signed_repo`]): every `#commit` is a v3 commit signed
+//! over a real MST, the frame's `commit` CID and the CAR's first root, with
+//! `since`, `prevData` and op `prev` from the repo (a `since` given in the
+//! frame replaces the repo's), and every `#sync` a signed commit at its rev
+//! in a CAR of that block only. A DID's key is the stable one derived from
+//! the DID, on the curve `keys` names (`{"keys": {"did:…": "p256"}}`;
+//! `k256` by default); `GET /_stub/authors` lists each DID's
+//! `publicKeyMultibase` and a DID document naming it, for the PLC stub's
+//! `docs`. In this mode `stripBlocks` drops only the record blocks (the
+//! commit still verifies), a forged `cid` puts the forged CID in the tree
+//! (verifies, the block does not hash), and three tamper flags apply to a
+//! commit: `badSig` (a signature byte flipped: `bad_signature`),
+//! `omitNodes` (no MST nodes: `mst_incomplete`) and `forgeCommit` (the
+//! frame's `commit` field names another CID: `commit_missing`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use axum::Json;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{RawQuery, State};
@@ -37,11 +55,146 @@ use serde_json::{Value, json};
 
 use super::{Ctl, control, param, params};
 use crate::model::record::{encode_block, value_from_json};
-use crate::relay::frame::{Action, CommitFrame, encode_frame};
+use crate::relay::frame::{Action, car, encode_frame};
+use crate::relay::signed_repo::{AuthorKey, CommitFrame, Curve, FrameOp, Repo, document};
 
 /// A starting state.
 pub fn initial() -> Value {
-    json!({"lagMs": 0, "outdatedCursor": false, "replayWithoutCursor": true, "frames": []})
+    json!({"lagMs": 0, "outdatedCursor": false, "replayWithoutCursor": true, "signed": false,
+           "keys": {}, "frames": []})
+}
+
+/// An op's `(action, path, cid)` and its record block, as scripted.
+type ScriptedOp = ((Action, String, Option<Cid>), Option<(Cid, Vec<u8>)>);
+
+fn scripted_ops(c: &Value) -> Option<Vec<ScriptedOp>> {
+    let mut out = Vec::new();
+    for op in c["ops"].as_array()? {
+        let a = action(op["action"].as_str()?)?;
+        let block = match &op["value"] {
+            Value::Null => None,
+            v => Some(encode_block(&value_from_json(v).ok()?).ok()?),
+        };
+        let cid = match op["cid"].as_str() {
+            Some(s) => Some(s.parse::<Cid>().ok()?),
+            None => block.as_ref().map(|b| Cid::for_cbor(b)),
+        };
+        let carried = match (block, &cid) {
+            (Some(b), Some(c)) => Some((c.clone(), b)),
+            _ => None,
+        };
+        out.push(((a, op["path"].as_str()?.to_owned(), cid), carried));
+    }
+    Some(out)
+}
+
+/// The curve `keys` names for `did` (k256 by default).
+fn curve_of(st: &Value, did: &str) -> Curve {
+    st["keys"][did]
+        .as_str()
+        .and_then(Curve::parse)
+        .unwrap_or(Curve::K256)
+}
+
+/// Every DID a frame names, with its key: `{did: {curve,
+/// publicKeyMultibase, document}}`.
+pub fn authors(st: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for f in st["frames"].as_array().into_iter().flatten() {
+        let did = f["commit"]["repo"].as_str().or(f["sync"]["did"].as_str());
+        if let Some(did) = did {
+            let curve = curve_of(st, did);
+            let name = match curve {
+                Curve::K256 => "k256",
+                Curve::P256 => "p256",
+            };
+            let mb = AuthorKey::for_did(curve, did).multibase();
+            out.insert(
+                did.to_owned(),
+                json!({"curve": name, "publicKeyMultibase": mb,
+                       "document": document(did, &mb, "https://pds.example")}),
+            );
+        }
+    }
+    Value::Object(out)
+}
+
+/// Every scripted frame, built in signed mode: `(seq, bytes)` in `seq`
+/// order (`None` for a frame that does not build).
+pub fn build_signed(st: &Value) -> Vec<(i64, Option<Vec<u8>>)> {
+    let mut frames: Vec<&Value> = st["frames"]
+        .as_array()
+        .map(|f| f.iter().filter(|x| x["seq"].as_i64().is_some()).collect())
+        .unwrap_or_default();
+    frames.sort_by_key(|x| x["seq"].as_i64());
+    let mut repos: HashMap<String, Repo> = HashMap::new();
+    let mut repo = |did: &str| {
+        repos
+            .entry(did.to_owned())
+            .or_insert_with(|| Repo::new(did, AuthorKey::for_did(curve_of(st, did), did)))
+            .clone()
+    };
+    frames
+        .into_iter()
+        .map(|f| {
+            let seq = f["seq"].as_i64().unwrap_or_default();
+            let bytes = if let Some(c) = f.get("commit") {
+                signed_commit(c, seq, &mut repo)
+            } else if let Some(s) = f.get("sync") {
+                s["did"].as_str().zip(s["rev"].as_str()).map(|(did, rev)| {
+                    let mut sync = repo(did).sync(rev).sync_frame(seq);
+                    sync.time = Some(chrono::Utc::now().to_rfc3339());
+                    sync.encode()
+                })
+            } else {
+                build(f)
+            };
+            (seq, bytes)
+        })
+        .collect()
+}
+
+fn signed_commit(c: &Value, seq: i64, repo: &mut impl FnMut(&str) -> Repo) -> Option<Vec<u8>> {
+    let did = c["repo"].as_str()?;
+    let rev = c["rev"].as_str()?;
+    let scripted = scripted_ops(c)?;
+    let ops: Vec<_> = scripted.iter().map(|(o, _)| o.clone()).collect();
+    let mut records: Vec<_> = scripted.into_iter().filter_map(|(_, b)| b).collect();
+    if c["stripBlocks"].as_bool().unwrap_or(false) {
+        records.clear();
+    }
+    let mut signed = repo(did).commit(rev, &ops, &records);
+    if c["badSig"].as_bool().unwrap_or(false) {
+        signed = signed.flipped_sig();
+    }
+    if c["omitNodes"].as_bool().unwrap_or(false) {
+        signed.nodes.clear();
+    }
+    let mut f = signed.frame(seq);
+    if let Some(since) = c["since"].as_str() {
+        f.since = Some(since.to_owned());
+    }
+    if c["forgeCommit"].as_bool().unwrap_or(false) {
+        f.commit = Some(Cid::for_cbor(&car(&[], &[])));
+    }
+    f.time = Some(chrono::Utc::now().to_rfc3339());
+    Some(f.encode())
+}
+
+/// Every scripted frame as the current mode builds it, in `seq` order.
+pub fn build_all(st: &Value) -> Vec<(i64, Option<Vec<u8>>)> {
+    if st["signed"].as_bool().unwrap_or(false) {
+        return build_signed(st);
+    }
+    let mut frames: Vec<&Value> = st["frames"]
+        .as_array()
+        .map(|f| f.iter().filter(|x| x["seq"].as_i64().is_some()).collect())
+        .unwrap_or_default();
+    frames.sort_by_key(|x| x["seq"].as_i64());
+    frames
+        .into_iter()
+        .map(|f| (f["seq"].as_i64().unwrap_or_default(), build(f)))
+        .collect()
 }
 
 fn action(s: &str) -> Option<Action> {
@@ -61,35 +214,35 @@ fn text(v: &Value) -> LexValue {
 pub fn build(f: &Value) -> Option<Vec<u8>> {
     let seq = f["seq"].as_i64()?;
     if let Some(c) = f.get("commit") {
-        let mut ops = Vec::new();
-        let mut blocks = Vec::new();
-        for op in c["ops"].as_array()? {
-            let a = action(op["action"].as_str()?)?;
-            let block = match &op["value"] {
-                Value::Null => None,
-                v => Some(encode_block(&value_from_json(v).ok()?).ok()?),
-            };
-            let cid = match op["cid"].as_str() {
-                Some(s) => Some(s.parse::<Cid>().ok()?),
-                None => block.as_ref().map(|b| Cid::for_cbor(b)),
-            };
-            if let (Some(b), Some(c)) = (block, &cid) {
-                blocks.push((c.clone(), b));
-            }
-            ops.push((a, op["path"].as_str()?.to_owned(), cid));
-        }
+        // Unsigned mode: no signed commit, and a `commit` CID that names
+        // nothing in the CAR (every op `commit_missing` to a verifier).
+        let scripted = scripted_ops(c)?;
+        let mut blocks: Vec<_> = scripted.iter().filter_map(|(_, b)| b.clone()).collect();
         if c["stripBlocks"].as_bool().unwrap_or(false) {
             blocks.clear();
         }
+        let rev = c["rev"].as_str()?.to_owned();
+        let unsigned = Cid::for_cbor(rev.as_bytes());
         return Some(
             CommitFrame {
                 seq,
                 repo: c["repo"].as_str()?.to_owned(),
-                rev: c["rev"].as_str()?.to_owned(),
+                rev,
                 since: c["since"].as_str().map(str::to_owned),
-                ops,
+                commit: Some(unsigned.clone()),
+                prev_data: None,
+                ops: scripted
+                    .into_iter()
+                    .map(|((action, path, cid), _)| FrameOp {
+                        action,
+                        path,
+                        cid,
+                        prev: None,
+                    })
+                    .collect(),
+                roots: vec![unsigned],
                 blocks,
-                time: chrono::Utc::now().to_rfc3339(),
+                time: Some(chrono::Utc::now().to_rfc3339()),
             }
             .encode(),
         );
@@ -174,21 +327,26 @@ async fn stream(c: Ctl, mut socket: WebSocket, cursor: Option<i64>) {
     loop {
         let st = c.state();
         let lag = st["lagMs"].as_u64().unwrap_or(0);
-        let mut due: Vec<&Value> = st["frames"]
-            .as_array()
-            .map(|f| {
-                f.iter()
-                    .filter(|x| x["seq"].as_i64().is_some_and(|s| s > last))
-                    .collect()
-            })
-            .unwrap_or_default();
-        due.sort_by_key(|x| x["seq"].as_i64());
-        for f in due {
+        let any_due = st["frames"].as_array().is_some_and(|f| {
+            f.iter()
+                .any(|x| x["seq"].as_i64().is_some_and(|s| s > last))
+        });
+        // Signed mode builds every frame (each DID's repo from its first
+        // frame); only those after `last` are sent.
+        let due: Vec<(i64, Option<Vec<u8>>)> = if any_due {
+            build_all(&st)
+                .into_iter()
+                .filter(|(s, _)| *s > last)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (seq, bytes) in due {
             if lag > 0 {
                 tokio::time::sleep(Duration::from_millis(lag)).await;
             }
-            last = f["seq"].as_i64().unwrap_or(last);
-            let Some(bytes) = build(f) else {
+            last = seq;
+            let Some(bytes) = bytes else {
                 continue;
             };
             if socket.send(Message::Binary(bytes.into())).await.is_err() {
@@ -206,10 +364,15 @@ async fn stream(c: Ctl, mut socket: WebSocket, cursor: Option<i64>) {
     }
 }
 
+async fn get_authors(State(c): State<Ctl>) -> Json<Value> {
+    Json(authors(&c.state()))
+}
+
 /// The relay stub's routes.
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route("/xrpc/com.atproto.sync.subscribeRepos", get(subscribe))
+        .route("/_stub/authors", get(get_authors))
         .merge(control())
         .with_state(ctl)
 }
