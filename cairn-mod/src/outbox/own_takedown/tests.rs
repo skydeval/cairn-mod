@@ -771,3 +771,135 @@ async fn e5_not_found_under_the_prism_rule_keeps_the_last_state(pool: PgPool) {
             .unwrap();
     assert!(served.is_some(), "a live field stamps e5_served_at");
 }
+
+// ---------------------------------------------------------------------------
+// The E5 re-read's pause
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_union_of_intervals_is_counted_once_and_cut_to_the_episode() {
+    let t = Utc::now();
+    let h = TimeDelta::hours;
+    // Overlapping, nested and disjoint intervals, one before the episode.
+    let spans = [
+        (t - h(10), t - h(6)),
+        (t - h(8), t - h(4)),
+        (t - h(7), t - h(5)),
+        (t - h(2), t - h(1)),
+        (t - h(30), t - h(20)),
+    ];
+    assert_eq!(union_length(&spans, t - h(12), t), h(7));
+    // Cut at the episode's start and at now.
+    assert_eq!(union_length(&spans, t - h(9), t - h(5)), h(4));
+    assert_eq!(union_length(&[], t - h(9), t), TimeDelta::zero());
+}
+
+#[test]
+fn a_negation_closes_its_label_extended_by_the_grace_or_cut_at_a_serve() {
+    let t = Utc::now();
+    let d = TimeDelta::days;
+    let g = TimeDelta::hours(25);
+    let row = |uri: &str, neg: bool, at| ("src".to_owned(), uri.to_owned(), String::new(), neg, at);
+    let rows = vec![
+        row("at://a", false, t - d(20)),
+        row("at://a", true, t - d(10)),
+        // Re-labelled: a new interval, still open.
+        row("at://a", false, t - d(2)),
+        row("did:b", false, t - d(5)),
+        row("did:b", true, t - d(4)),
+    ];
+    let i = intervals(&rows, g, None, t);
+    assert_eq!(
+        i.spans,
+        vec![
+            (t - d(20), t - d(10) + g),
+            (t - d(2), t),
+            (t - d(5), t - d(4) + g)
+        ]
+    );
+    assert!(i.any_open);
+    // A serve after a negation and before its grace ends cuts it there; one
+    // before the negation does not.
+    let served = t - d(4) + TimeDelta::hours(2);
+    let i = intervals(&rows[3..], g, Some(served), t);
+    assert_eq!(i.spans, vec![(t - d(5), served)]);
+    assert!(!i.any_open);
+    let i = intervals(&rows[3..], g, Some(t - d(6)), t);
+    assert_eq!(i.spans, vec![(t - d(5), t - d(4) + g)]);
+}
+
+async fn paused(pool: &PgPool, u: &str, since: DateTime<Utc>) -> TimeDelta {
+    let mut conn = pool.acquire().await.unwrap();
+    own_takedown_rule()
+        .paused_time(&mut conn, u, DID, since)
+        .await
+        .unwrap()
+}
+
+/// an account takedown counts like a record takedown, a grace that
+/// expires counts up to the negation plus 25 h, and the label is active (no
+/// re-read attempted) until its negation's row.
+#[sqlx::test]
+async fn the_pause_is_computed_from_label_rows(pool: PgPool) {
+    let u = uri();
+    let now = Utc::now();
+    let d = TimeDelta::days;
+    let since = now - d(45);
+    let rule = own_takedown_rule();
+    let active = |pool: PgPool, u: String| async move {
+        let mut c = pool.acquire().await.unwrap();
+        own_takedown_rule()
+            .takedown_label_active(&mut c, &u, DID)
+            .await
+            .unwrap()
+    };
+    assert_eq!(paused(&pool, &u, since).await, TimeDelta::zero());
+    assert!(!active(pool.clone(), u.clone()).await);
+    // The account taken down 41 days ago: active, paused all along.
+    label(
+        &pool,
+        TEST_PUBLIC_LABELER,
+        DID,
+        TAKEDOWN,
+        false,
+        now - d(41),
+    )
+    .await;
+    assert!(active(pool.clone(), u.clone()).await, "on the DID");
+    let p = paused(&pool, &u, since).await;
+    assert!((p - d(41)).num_seconds().abs() < 60, "{p}");
+    // Reversed a day ago: no longer active; still paused, inside the grace.
+    label(&pool, TEST_PUBLIC_LABELER, DID, TAKEDOWN, true, now - d(1)).await;
+    assert!(!active(pool.clone(), u.clone()).await);
+    let p = paused(&pool, &u, since).await;
+    assert!((p - d(41)).num_seconds().abs() < 60, "{p}");
+    // E5 serving the URI now ends the grace now.
+    served_now(&pool, &u).await;
+    let p = paused(&pool, &u, since).await;
+    assert!((p - d(41)).num_seconds().abs() < 60, "{p}");
+    // A record takedown overlapping the account's counts once.
+    let v = TestSubject::public_post(DID, "v").uri().unwrap();
+    label(&pool, TEST_PUBLIC_LABELER, &v, TAKEDOWN, false, now - d(30)).await;
+    label(&pool, TEST_PUBLIC_LABELER, &v, TAKEDOWN, true, now - d(20)).await;
+    let p = paused(&pool, &v, since).await;
+    assert!((p - d(41)).num_seconds().abs() < 60, "{p}");
+    // An expired grace: the account's interval ends at the negation + 25 h.
+    let w = TestSubject::public_post("did:plc:other", "w")
+        .uri()
+        .unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    for (subject, neg, at) in [
+        (w.as_str(), false, now - d(20)),
+        (w.as_str(), true, now - d(10)),
+    ] {
+        label(&pool, TEST_PUBLIC_LABELER, subject, TAKEDOWN, neg, at).await;
+    }
+    let p = rule
+        .paused_time(&mut c, &w, "did:plc:other", since)
+        .await
+        .unwrap();
+    assert!(
+        (p - d(10) - TimeDelta::hours(25)).num_seconds().abs() < 1,
+        "{p}"
+    );
+}

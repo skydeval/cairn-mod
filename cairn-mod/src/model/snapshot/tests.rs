@@ -1064,7 +1064,10 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     let before = state(&pool, &uri).await;
     f.records.calls.lock().unwrap().clear();
     // Now an E5 RecordNotFound ends the read: no PDS read, nothing stored,
-    // the live state unchanged, still a completed read.
+    // the live state unchanged, still a completed read. "Not held" agrees
+    // with the PDS-sourced deletion, so the marker clears ( "Two-step
+    // drain").
+    assert!(before.live_from_fallback);
     f.index
         .answers
         .lock()
@@ -1077,7 +1080,13 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     let (o, _) = f.run(&pool, &input).await;
     assert!(o.completed);
     assert!(f.records.calls.lock().unwrap().is_empty());
-    assert_eq!(state(&pool, &uri).await, before);
+    assert_eq!(
+        state(&pool, &uri).await,
+        LiveState {
+            live_from_fallback: false,
+            ..before
+        }
+    );
     // Public: the same, the later sources are not read.
     let puri = pub_uri("app.bsky.feed.post");
     f.index

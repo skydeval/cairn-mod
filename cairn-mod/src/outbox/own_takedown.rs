@@ -243,6 +243,84 @@ impl OwnTakedownRule {
         out
     }
 
+    /// The labeler whose `!takedown` on `uri` counts: the URI's own.
+    fn uri_labeler(&self, uri: &str) -> &str {
+        match kind_for_uri(uri) {
+            LabelerKind::Public => &self.public_labeler,
+            LabelerKind::Private => &self.private_labeler,
+        }
+    }
+
+    /// cairn's `!takedown` label rows on `uri` (its labeler) and on `did`
+    /// (the public labeler), oldest first per label, with their times
+    /// (database clock).
+    async fn takedown_rows(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+        did: &str,
+    ) -> Result<Vec<LabelRow>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT src, uri, cid, neg, cts::timestamptz FROM label
+             WHERE val = $5 AND ((src = $1 AND uri = $2) OR (src = $3 AND uri = $4))
+             ORDER BY src, uri, cid, id",
+        )
+        .bind(self.uri_labeler(uri))
+        .bind(uri)
+        .bind(&self.public_labeler)
+        .bind(did)
+        .bind(TAKEDOWN)
+        .fetch_all(conn)
+        .await
+    }
+
+    /// Whether cairn's `!takedown` label on `uri` or its DID is active now
+    /// (not negated; a pending negation still counts as active): the E5
+    /// re-read is not attempted.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn takedown_label_active(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+        did: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let rows = self.takedown_rows(conn, uri, did).await?;
+        Ok(intervals(&rows, TimeDelta::zero(), None, DateTime::<Utc>::MAX_UTC).any_open)
+    }
+
+    /// The E5 re-read episode's **paused time** since `since` ( "E5
+    /// re-read", ): the length of the union of the intervals during
+    /// which an active `!takedown` on the URI or its DID existed, from its
+    /// label row to its negation's row (still open while not negated), each
+    /// extended to the negation plus `restore_grace_hours`, or to
+    /// `e5_served_at` when that is after the negation and earlier; counted
+    /// up to now (database clock).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn paused_time(
+        &self,
+        conn: &mut PgConnection,
+        uri: &str,
+        did: &str,
+        since: DateTime<Utc>,
+    ) -> Result<TimeDelta, sqlx::Error> {
+        let rows = self.takedown_rows(conn, uri, did).await?;
+        let (served, now): (Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+            "SELECT (SELECT e5_served_at FROM subject_record_state WHERE uri = $1),
+                    clock_timestamp()",
+        )
+        .bind(uri)
+        .fetch_one(conn)
+        .await?;
+        let spans = intervals(&rows, self.restore_grace, served, now).spans;
+        Ok(union_length(&spans, since, now))
+    }
+
     /// Whether `sent_at` is in the restore window and a host with
     /// `identities` is in the restore target set.
     async fn in_window(
@@ -358,6 +436,91 @@ impl OwnTakedownCheck for OwnTakedownRule {
         .fetch_one(conn)
         .await
     }
+}
+
+/// One label row: `(src, uri, cid, neg, time)`.
+type LabelRow = (String, String, String, bool, DateTime<Utc>);
+
+/// The takedown intervals of a set of label rows.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Intervals {
+    /// `(from, to)` per interval: from a label row to its negation's row
+    /// extended by `grace` (cut at `served` when that falls after the
+    /// negation and earlier), or to `now` while not negated.
+    spans: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+    /// Some label is not negated.
+    any_open: bool,
+}
+
+/// The intervals of `rows`, ordered by label (`src`, `uri`, `cid`) and then
+/// by row id: a label row opens an interval, its negation closes it, and a
+/// later label row opens a new one.
+fn intervals(
+    rows: &[LabelRow],
+    grace: TimeDelta,
+    served: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Intervals {
+    let mut out = Intervals::default();
+    let mut i = 0;
+    while i < rows.len() {
+        let key = (&rows[i].0, &rows[i].1, &rows[i].2);
+        let mut open: Option<DateTime<Utc>> = None;
+        while i < rows.len() && (&rows[i].0, &rows[i].1, &rows[i].2) == key {
+            let (.., neg, at) = &rows[i];
+            match (open, *neg) {
+                (None, false) => open = Some(*at),
+                (Some(from), true) => {
+                    let mut to = *at + grace;
+                    if let Some(s) = served
+                        && s > *at
+                        && s < to
+                    {
+                        to = s;
+                    }
+                    out.spans.push((from, to));
+                    open = None;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if let Some(from) = open {
+            out.any_open = true;
+            out.spans.push((from, now));
+        }
+    }
+    out
+}
+
+/// The length of the union of `spans`, each cut to `[since, now]`.
+fn union_length(
+    spans: &[(DateTime<Utc>, DateTime<Utc>)],
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> TimeDelta {
+    let mut cut: Vec<_> = spans
+        .iter()
+        .map(|&(a, b)| (a.max(since), b.min(now)))
+        .filter(|(a, b)| a < b)
+        .collect();
+    cut.sort();
+    let mut total = TimeDelta::zero();
+    let mut current: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
+    for (a, b) in cut {
+        current = match current {
+            Some((ca, cb)) if a <= cb => Some((ca, cb.max(b))),
+            Some((ca, cb)) => {
+                total += cb - ca;
+                Some((a, b))
+            }
+            None => Some((a, b)),
+        };
+    }
+    if let Some((a, b)) = current {
+        total += b - a;
+    }
+    total
 }
 
 #[cfg(test)]

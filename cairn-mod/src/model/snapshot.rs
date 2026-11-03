@@ -239,6 +239,10 @@ pub enum LiveSource {
     },
     /// The author's PDS; `state_at` is cairn's time of the answer.
     Pds,
+    /// The author's PDS, with `state_at` the time cairn sent the read
+    /// (database clock): the E5 re-read's PDS check, so an
+    /// older answer never overwrites a reading written meanwhile.
+    PdsFetchedAt(DateTime<Utc>),
 }
 
 /// What [`apply_live`] did.
@@ -349,10 +353,10 @@ pub async fn apply_live(
     let (state_at, source_col) = match source {
         LiveSource::PrismIndex { at, .. } => (at, "prism_index"),
         LiveSource::Pds => (now, "pds"),
+        LiveSource::PdsFetchedAt(at) => (at, "pds"),
     };
-    if stored.state_at.is_some_and(|s| state_at < s) {
-        return Ok(LiveOutcome::Older);
-    }
+    // While the marker is set an E5 fact is judged by agreement alone, so a
+    // disagreement is held (and seen) whatever its time.
     if matches!(source, LiveSource::PrismIndex { .. }) && stored.live_from_fallback {
         let agrees = match fact {
             LiveFact::Current(cid) => {
@@ -370,11 +374,14 @@ pub async fn apply_live(
             .await?;
         return Ok(LiveOutcome::Agreed);
     }
+    if stored.state_at.is_some_and(|s| state_at < s) {
+        return Ok(LiveOutcome::Older);
+    }
     let (current, deleted) = match fact {
         LiveFact::Current(cid) => (Some(cid.as_str()), None),
         LiveFact::Deleted => (None, Some(state_at)),
     };
-    let marker = matches!(source, LiveSource::Pds) && private_post;
+    let marker = matches!(source, LiveSource::Pds | LiveSource::PdsFetchedAt(_)) && private_post;
     sqlx::query(
         "UPDATE subject_record_state
          SET current_cid = $2, deleted_at = $3, state_at = $4, source = $5,

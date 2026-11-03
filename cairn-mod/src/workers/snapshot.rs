@@ -300,7 +300,8 @@ where
     }
 }
 
-fn split(uri: &str) -> (&str, &str) {
+/// A record URI's collection and record key.
+pub(crate) fn split(uri: &str) -> (&str, &str) {
     let path = uri
         .strip_prefix("at://")
         .and_then(|r| r.split_once('/'))

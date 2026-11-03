@@ -534,13 +534,30 @@ where
     // pass reading on the background E5 class.
     let mut worker = Worker::new();
     let background_e5 = upstreams.e5_background;
-    worker.register("snapshot_retry", move || {
+    {
+        let intake = intake.clone();
+        let background_e5 = background_e5.clone();
+        worker.register("snapshot_retry", move || {
+            let intake = intake.clone();
+            let index = background_e5.clone();
+            Box::pin(async move {
+                if let Err(e) = intake.retry_pass(&index).await {
+                    tracing::warn!(
+                        event = "snapshot_retry_pass_failed",
+                        error = %crate::error::Error::from(e)
+                    );
+                }
+            })
+        });
+    }
+    // The E5 re-read, on the same background class.
+    worker.register("e5_reread", move || {
         let intake = intake.clone();
         let index = background_e5.clone();
         Box::pin(async move {
-            if let Err(e) = intake.retry_pass(&index).await {
+            if let Err(e) = intake.e5_reread_pass(&index).await {
                 tracing::warn!(
-                    event = "snapshot_retry_pass_failed",
+                    event = "e5_reread_pass_failed",
                     error = %crate::error::Error::from(e)
                 );
             }

@@ -197,6 +197,10 @@ pub struct ChainInput<'a> {
     /// this request (an account takedown's capture, the re-index check's
     /// probe URIs): used instead of a new check when made at the same host.
     pub account: Option<&'a AccountRead>,
+    /// The E5 re-read's own read ([`crate::workers::e5_reread`]): a held
+    /// disagreement it sees neither re-sets `e5_reread_due` nor brings
+    /// `e5_reread_next_at` forward (the re-read books its own backoff).
+    pub e5_reread: bool,
 }
 
 impl<'a> ChainInput<'a> {
@@ -224,6 +228,7 @@ impl<'a> ChainInput<'a> {
             deadline: None,
             e5_cap: None,
             account: None,
+            e5_reread: false,
         }
     }
 }
@@ -656,12 +661,87 @@ fn nv<'a>(
     }
 }
 
+/// What starts (or moves) an E5 re-read episode (, "When
+/// the re-read stops").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Episode {
+    /// A flagged PDS reading (the fallback): starts an episode when none is
+    /// running, due at once; a running one is left as it is (`reread_since`
+    /// is not moved by later PDS writes).
+    Fallback,
+    /// Another path saw a disagreeing E5 live state held by the marker:
+    /// starts an episode when none is running, due within 5 minutes, or
+    /// brings a running one's `e5_reread_next_at` to at most 5 minutes from
+    /// now.
+    HeldDisagreement,
+    /// A moderator's manual re-read: always a new episode, due at once.
+    Manual,
+}
+
+/// The pull-forward of a held disagreement seen by another path.
+pub const PULL_FORWARD_SECS: i32 = 5 * 60;
+
+/// Start or move an E5 re-read episode for `uri` (see [`Episode`]), under
+/// the caller's lock. A new episode sets `e5_reread_due` and a new
+/// `reread_since`, clears `e5_reread_stopped_at` and `e5_state_at_stop`,
+/// and resets `e5_reread_attempts` and the backoff.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn start_reread_episode(
+    conn: &mut PgConnection,
+    uri: &str,
+    did: &str,
+    why: Episode,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(uri)
+    .bind(did)
+    .execute(&mut *conn)
+    .await?;
+    // Every expression reads the row as it was before the update.
+    sqlx::query(
+        "UPDATE subject_record_state SET
+             reread_since = CASE WHEN $2 OR NOT e5_reread_due THEN clock_timestamp()
+                                 ELSE reread_since END,
+             e5_reread_stopped_at = CASE WHEN $2 OR NOT e5_reread_due THEN NULL
+                                         ELSE e5_reread_stopped_at END,
+             e5_state_at_stop = CASE WHEN $2 OR NOT e5_reread_due THEN NULL
+                                     ELSE e5_state_at_stop END,
+             e5_reread_attempts = CASE WHEN $2 OR NOT e5_reread_due THEN 0
+                                       ELSE e5_reread_attempts END,
+             e5_reread_last_attempt_at = CASE WHEN $2 OR NOT e5_reread_due THEN '-infinity'
+                                              ELSE e5_reread_last_attempt_at END,
+             e5_reread_next_at = CASE
+                 WHEN $3 AND NOT e5_reread_due
+                     THEN clock_timestamp() + $4 * interval '1 second'
+                 WHEN $3 THEN least(e5_reread_next_at, clock_timestamp() + $4 * interval '1 second')
+                 WHEN $2 OR NOT e5_reread_due THEN '-infinity'
+                 ELSE e5_reread_next_at END,
+             e5_reread_due = true
+         WHERE uri = $1",
+    )
+    .bind(uri)
+    .bind(why == Episode::Manual)
+    .bind(why == Episode::HeldDisagreement)
+    .bind(PULL_FORWARD_SECS)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn set_state_flags(
     conn: &mut PgConnection,
     input: &ChainInput<'_>,
     reread_due: bool,
     e5_last_state: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    if reread_due {
+        start_reread_episode(conn, input.uri, input.did, Episode::Fallback).await?;
+    }
     sqlx::query(
         "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
     )
@@ -670,17 +750,39 @@ async fn set_state_flags(
     .execute(&mut *conn)
     .await?;
     sqlx::query(
-        "UPDATE subject_record_state
-         SET e5_reread_due = e5_reread_due OR $2,
-             e5_last_state = coalesce($3, e5_last_state)
+        "UPDATE subject_record_state SET e5_last_state = coalesce($2, e5_last_state)
          WHERE uri = $1",
     )
     .bind(input.uri)
-    .bind(reread_due)
     .bind(e5_last_state)
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Another path saw E5's live state `cid` disagree with the PDS-sourced
+/// stored state: a running episode is
+/// brought forward; with none running, a new one starts, unless the last
+/// one stopped on this same E5 state (`e5_state_at_stop`; null counts as
+/// different).
+async fn held_disagreement(
+    conn: &mut PgConnection,
+    input: &ChainInput<'_>,
+    cid: &str,
+) -> Result<(), sqlx::Error> {
+    let row: Option<(bool, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+        "SELECT e5_reread_due, e5_reread_stopped_at, e5_state_at_stop
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(input.uri)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((false, Some(_), Some(at_stop))) = &row
+        && at_stop == cid
+    {
+        return Ok(());
+    }
+    start_reread_episode(conn, input.uri, input.did, Episode::HeldDisagreement).await
 }
 
 /// Store a pass's answers under the URI's lock (in the caller's
@@ -749,7 +851,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             note(&mut applied, r);
                         }
                         if let Some(l) = live {
-                            apply_live(
+                            let applied_live = apply_live(
                                 conn,
                                 input.uri,
                                 input.did,
@@ -761,6 +863,15 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                 input.private,
                             )
                             .await?;
+                            // A held disagreement always has a re-read
+                            // behind it (a degraded answer settles nothing).
+                            if input.private
+                                && !input.e5_reread
+                                && !*degraded
+                                && applied_live == super::LiveOutcome::HeldByFallback
+                            {
+                                held_disagreement(conn, input, &l.cid).await?;
+                            }
                         }
                         if input.private {
                             let last = live
@@ -778,6 +889,15 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             && !own.under_prism_takedown(conn, input.uri, input.did).await?
                         {
                             set_state_flags(conn, input, false, Some("not_held")).await?;
+                            // "Not held" agrees with a PDS-sourced deletion:
+                            // the marker clears, on any path.
+                            sqlx::query(
+                                "UPDATE subject_record_state SET live_from_fallback = false
+                                 WHERE uri = $1 AND live_from_fallback AND deleted_at IS NOT NULL",
+                            )
+                            .bind(input.uri)
+                            .execute(&mut *conn)
+                            .await?;
                         }
                     }
                     IndexAnswer::Failed(_) => {}

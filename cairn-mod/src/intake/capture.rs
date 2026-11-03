@@ -672,10 +672,13 @@ pub async fn apply_capture<O: OwnTakedownCheck>(
     }
     // A deletion the PDS reports while E5 served a version is held.
     if pds_deleted && e5.is_some_and(|e| !e5_served(e).is_empty()) {
-        sqlx::query("UPDATE subject_record_state SET e5_reread_due = true WHERE uri = $1")
-            .bind(&reads.uri)
-            .execute(&mut *conn)
-            .await?;
+        crate::model::snapshot::chain::start_reread_episode(
+            conn,
+            &reads.uri,
+            &reads.did,
+            crate::model::snapshot::chain::Episode::HeldDisagreement,
+        )
+        .await?;
     }
 
     let outcome = if !applied.stored.is_empty() {
