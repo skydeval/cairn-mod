@@ -1,4 +1,4 @@
-//! The prism stub: E1 and E5 as prism's spec says.
+//! The prism stub: E1, E5 and E6 as prism's spec says.
 //!
 //! State:
 //!
@@ -9,12 +9,25 @@
 //!                         "live": {"cid": "…", "at": "…"}, "pending": false,
 //!                         "verified": true}},
 //!  "degraded": false,
-//!  "fail": {"tools.cairn.appview.getMemberships": 429}}
+//!  "fail": {"tools.cairn.appview.getMemberships": 429},
+//!  "publicLabeler": "did:web:mod.example",
+//!  "privateLabeler": "did:web:private.mod.example",
+//!  "restoreStates": {"<caller DID>": {"<subject>": {"state": "restoring",
+//!                    "lastAnswer": "takedown", "changedAt": "…", …}}}}
 //! ```
 //!
 //! - A token whose `lxm` is not the method: `401 InvalidToken`. A method in
-//!   `fail`: that status (`429` with `Retry-After: 1`). Another method:
-//!   `501 MethodNotImplemented`.
+//!   `fail`: that status (`429` with `Retry-After: 1`; `414`, `500`, `501`
+//!   for E6 on demand). Another method: `501 MethodNotImplemented`.
+//! - The caller is the token's `iss` without its fragment. The private
+//!   labeler (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
+//!   other method. E6 admits it and the public labeler (`publicLabeler`; any
+//!   other caller while that is null).
+//! - E6: above 100 subjects is `400 InvalidRequest`; each distinct subject
+//!   once, in the order first asked; a subject answers its scripted fields
+//!   (times kept as scripted) only for the caller it is scripted under and
+//!   only in that caller's role (the private labeler: `tools.kryphocron.*`
+//!   records; the public one: everything else), else `none`.
 //! - E1: above 100 DIDs is `400 InvalidRequest`; duplicates answered once;
 //!   unknown DIDs `notMember`; `dids` absent answers the scope alone.
 //! - E5 versions: an unheld URI is `400 RecordNotFound`; a held one answers
@@ -39,6 +52,7 @@ use crate::clients::lexicon::Lexicons;
 const E1: &str = "tools.cairn.appview.getMemberships";
 const E5: &str = "tools.cairn.appview.getRecordVersions";
 const LIST: &str = "tools.cairn.appview.listPrivatePosts";
+const E6: &str = "tools.cairn.appview.getRestoreStates";
 const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
 
 /// Send `body` as the answer of `nsid`, if it is valid against the
@@ -64,6 +78,18 @@ async fn xrpc(
         return xrpc_error(401, "InvalidToken");
     }
     let st = c.state();
+    let caller = caller_of(&headers).unwrap_or_default();
+    // The private labeler may call getRestoreStates only; only the
+    // two labelers may call it.
+    if is_private(&st, &caller) && nsid != E6 {
+        return xrpc_error(401, "InvalidToken");
+    }
+    if nsid == E6
+        && !is_private(&st, &caller)
+        && st["publicLabeler"].as_str().is_some_and(|p| p != caller)
+    {
+        return xrpc_error(401, "InvalidToken");
+    }
     if let Some(status) = st["fail"].get(&nsid).and_then(Value::as_u64) {
         let mut r = xrpc_error(u16::try_from(status).unwrap_or(500), "StubFailure");
         if status == 429 {
@@ -77,8 +103,63 @@ async fn xrpc(
         E1 => memberships(&st, &p),
         E5 => versions(&st, &p),
         LIST => listing(&st, &p),
+        E6 => restore_states(&st, &caller, &p),
         _ => xrpc_error(501, "MethodNotImplemented"),
     }
+}
+
+/// The token's issuer DID, without the `#atproto_labeler` fragment.
+fn caller_of(headers: &HeaderMap) -> Option<String> {
+    let iss = super::claims_of(headers)?.get("iss")?.as_str()?.to_owned();
+    Some(iss.split('#').next().unwrap_or_default().to_owned())
+}
+
+/// Whether `caller` is the private labeler (`privateLabeler` in the state).
+fn is_private(st: &Value, caller: &str) -> bool {
+    st["privateLabeler"].as_str() == Some(caller)
+}
+
+/// A `tools.kryphocron.*` record: the private labeler's role.
+fn private_subject(subject: &str) -> bool {
+    subject
+        .strip_prefix("at://")
+        .and_then(|r| r.split('/').nth(1))
+        .is_some_and(|c| c.starts_with("tools.kryphocron."))
+}
+
+fn restore_states(st: &Value, caller: &str, p: &[(String, String)]) -> Response {
+    let asked: Vec<&str> = p
+        .iter()
+        .filter(|(k, _)| k == "subjects")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    if asked.len() > 100 {
+        return xrpc_error(400, "InvalidRequest");
+    }
+    let private = is_private(st, caller);
+    let mut seen = Vec::new();
+    let mut states = Vec::new();
+    for s in asked {
+        if seen.contains(&s) {
+            continue;
+        }
+        seen.push(s);
+        // Only the caller's own subjects, of its own role; `none` otherwise.
+        let scripted = (private_subject(s) == private)
+            .then(|| st["restoreStates"][caller].get(s))
+            .flatten()
+            .and_then(Value::as_object);
+        let mut entry = json!({"subject": s, "state": "none"});
+        if let Some(fields) = scripted {
+            for (k, v) in fields {
+                if k != "subject" {
+                    entry[k] = v.clone();
+                }
+            }
+        }
+        states.push(entry);
+    }
+    checked(E6, json!({"states": states}))
 }
 
 fn memberships(st: &Value, p: &[(String, String)]) -> Response {
@@ -202,5 +283,6 @@ pub fn router(ctl: Ctl) -> Router {
 
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
-    json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {}})
+    json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {},
+           "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
 }

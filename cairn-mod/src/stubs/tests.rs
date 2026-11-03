@@ -121,6 +121,156 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     assert_eq!(ctl.log().len(), 12);
 }
 
+const E6: &str = "tools.cairn.appview.getRestoreStates";
+const PUBLIC_LABELER: &str = "did:web:mod.example";
+const PRIVATE_LABELER: &str = "did:web:private.mod.example";
+
+/// A GET of `url` with a token of `iss` (the labeler form) bound to `lxm`.
+async fn get_as(url: &str, lxm: &str, iss: &str) -> (u16, Value) {
+    let payload = URL_SAFE_NO_PAD
+        .encode(json!({"lxm": lxm, "iss": format!("{iss}#atproto_labeler")}).to_string());
+    let resp = reqwest::Client::new()
+        .get(url)
+        .bearer_auth(format!("e30.{payload}.c2ln"))
+        .send()
+        .await
+        .unwrap();
+    let s = resp.status().as_u16();
+    (s, resp.json().await.unwrap_or(Value::Null))
+}
+
+fn e6_url(base: &str, subjects: &[&str]) -> String {
+    let q: Vec<String> = subjects
+        .iter()
+        .map(|s| {
+            format!(
+                "subjects={}",
+                url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()
+            )
+        })
+        .collect();
+    format!("{base}/xrpc/{E6}?{}", q.join("&"))
+}
+
+/// #288: E6 for both labelers, the per-caller and per-role `none` rule,
+/// scripted times kept, on-demand failures, the private token refused
+/// elsewhere, and a wrong `lxm` refused.
+#[tokio::test]
+async fn the_prism_stub_answers_e6_for_both_labelers() {
+    const POST: &str = "at://did:plc:a/app.bsky.feed.post/1";
+    let ctl = Ctl::new(prism::initial());
+    ctl.update(|s| {
+        s["publicLabeler"] = json!(PUBLIC_LABELER);
+        s["privateLabeler"] = json!(PRIVATE_LABELER);
+        s["restoreStates"][PUBLIC_LABELER][POST] = json!({"state": "restoring",
+            "lastAnswer": "takedown", "changedAt": "2026-11-03T00:00:00.123Z",
+            "updatedAt": "2026-11-03T00:02:00Z", "waitingSince": "2026-11-03T00:01:00Z",
+            "nextAttemptAt": "2026-11-03T00:10:00Z"});
+        s["restoreStates"][PUBLIC_LABELER]["did:plc:a"] = json!({"state": "active",
+            "changedAt": "2026-11-03T00:00:00Z", "updatedAt": "2026-11-03T00:00:00Z"});
+        s["restoreStates"][PRIVATE_LABELER][PRIV] = json!({"state": "restored",
+            "lastAnswer": "found", "changedAt": "2026-11-03T01:00:00Z",
+            "updatedAt": "2026-11-03T01:00:00Z"});
+        // Scripted under the wrong role: never answered.
+        s["restoreStates"][PRIVATE_LABELER][POST] = json!({"state": "active"});
+        s["restoreStates"][PUBLIC_LABELER][PRIV] = json!({"state": "active"});
+    });
+    let base = up(prism::router(ctl.clone())).await;
+
+    // The public labeler: its own public subjects; the private post, an
+    // unscripted subject and a repeat read none / once.
+    let (s, b) = get_as(
+        &e6_url(&base, &[POST, "did:plc:a", PRIV, "did:plc:x", POST]),
+        E6,
+        PUBLIC_LABELER,
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    let states = b["states"].as_array().unwrap();
+    assert_eq!(states.len(), 4, "each distinct subject once");
+    assert_eq!(states[0]["subject"], POST);
+    assert_eq!(states[0]["state"], "restoring");
+    assert_eq!(states[0]["lastAnswer"], "takedown");
+    assert_eq!(
+        states[0]["changedAt"], "2026-11-03T00:00:00.123Z",
+        "times as scripted"
+    );
+    assert_eq!(states[0]["waitingSince"], "2026-11-03T00:01:00Z");
+    assert_eq!(states[0]["nextAttemptAt"], "2026-11-03T00:10:00Z");
+    assert_eq!(states[1]["state"], "active");
+    assert_eq!(
+        states[2],
+        json!({"subject": PRIV, "state": "none"}),
+        "the other role's subject"
+    );
+    assert_eq!(
+        states[3],
+        json!({"subject": "did:plc:x", "state": "none"}),
+        "unscripted"
+    );
+
+    // The private labeler: only its own private records.
+    let (s, b) = get_as(&e6_url(&base, &[PRIV, POST]), E6, PRIVATE_LABELER).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["states"][0]["state"], "restored");
+    assert_eq!(b["states"][0]["lastAnswer"], "found");
+    assert_eq!(b["states"][1], json!({"subject": POST, "state": "none"}));
+
+    // Another caller is refused; the private token on every other method.
+    assert_eq!(
+        get_as(&e6_url(&base, &[POST]), E6, "did:web:other.example")
+            .await
+            .0,
+        401
+    );
+    for nsid in [E1, E5, LIST] {
+        let (s, b) = get_as(&format!("{base}/xrpc/{nsid}"), nsid, PRIVATE_LABELER).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (401, Some("InvalidToken")),
+            "{nsid}"
+        );
+    }
+    // A token bound to another method.
+    assert_eq!(
+        get_as(&e6_url(&base, &[POST]), E1, PUBLIC_LABELER).await.0,
+        401
+    );
+    // Over 100 subjects.
+    let many: Vec<String> = (0..101).map(|i| format!("did:plc:m{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(
+        get_as(&e6_url(&base, &many), E6, PUBLIC_LABELER).await.0,
+        400
+    );
+
+    // On-demand failures.
+    for status in [414u16, 429, 500, 501] {
+        ctl.update(|s| s["fail"][E6] = json!(status));
+        assert_eq!(
+            get_as(&e6_url(&base, &[POST]), E6, PRIVATE_LABELER).await.0,
+            status
+        );
+    }
+    // Every request is in the log.
+    let logged = ctl
+        .log()
+        .iter()
+        .filter(|r| r["path"].as_str().is_some_and(|p| p.ends_with(E6)))
+        .count();
+    assert!(logged >= 9, "{logged}");
+}
+
+/// An E6 answer outside the lexicon (a state without its subject) is never
+/// sent.
+#[test]
+fn an_invalid_e6_answer_fails_validation() {
+    let r = prism::checked(E6, json!({"states": [{"state": "none"}]}));
+    assert_eq!(r.status().as_u16(), 500);
+    let r = prism::checked(E6, json!({"states": []}));
+    assert_eq!(r.status().as_u16(), 200);
+}
+
 #[test]
 fn a_stub_answer_for_a_stale_nsid_fails_validation() {
     let r = prism::checked(
