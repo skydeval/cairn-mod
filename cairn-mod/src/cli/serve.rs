@@ -864,9 +864,14 @@ mod tests {
         assert!(!task.is_finished(), "it waits, it does not exit");
 
         other.release().await;
-        let addr = tokio::time::timeout(Duration::from_secs(8), bound_rx)
+        // The wait loop retries every `instance::RETRY` (5 s), so the lock
+        // alone can take that long after the release, before the pool, the
+        // labeler-DID check and the scope startup read run. The bound is
+        // generous: the test asserts the order (nothing bound while the
+        // lock is held, bound after), not the speed under a loaded suite.
+        let addr = tokio::time::timeout(instance::RETRY * 12, bound_rx)
             .await
-            .expect("serves once the lock is free")
+            .expect("bound within 60 s of the lock's release")
             .expect("serves once the lock is free");
         assert!(listening(addr).await, "serves once the lock is free");
         let resp = reqwest::get(format!("http://{addr}/metrics"))
@@ -875,13 +880,13 @@ mod tests {
         assert_eq!(resp.status(), 200);
 
         stop_tx.send(()).unwrap();
-        let code = tokio::time::timeout(Duration::from_secs(5), task)
+        let code = tokio::time::timeout(Duration::from_secs(30), task)
             .await
-            .unwrap()
+            .expect("stopped within 30 s of the stop signal")
             .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         let mut released = false;
-        for _ in 0..50 {
+        for _ in 0..300 {
             if holder_pid(&pool).await.is_none() {
                 released = true;
                 break;
