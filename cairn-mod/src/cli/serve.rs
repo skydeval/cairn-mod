@@ -580,6 +580,19 @@ where
         })
     });
     let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
+    // The pusher, in every mode: a pass when kicked and every 30 s.
+    let pusher_http = upstream_http(loaded);
+    let pusher = crate::outbox::pusher::Pusher {
+        pool: pool.clone(),
+        pds: Arc::new(PdsClient::new(
+            pusher_http,
+            outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+            Arc::new(SystemClock),
+        )),
+        clock: Arc::new(SystemClock),
+        handle: crate::outbox::pusher::PusherHandle::new(),
+    };
+    let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
     let public = metrics
@@ -615,6 +628,7 @@ where
     stop_background();
     doc_task.abort();
     worker_task.abort();
+    pusher_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

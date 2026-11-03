@@ -44,7 +44,26 @@ pub enum AdminCommand {
     /// holds it. Proves presence only; changes nothing else (relay
     /// verification).
     RelayProofBackfill,
+    /// Retry a `dead` or `reconcile_failed` outbox row: clears both
+    /// flags and their counters; a `reconcile_failed` row is reconciled
+    /// again. Refuses a `restore_frozen` row (`unfreeze` releases it), and,
+    /// within 7 days of `cairn admin restored`, a row whose desired state is
+    /// `applied = false` unless `--force`.
+    Retry {
+        /// The outbox row id (as the Outbox screen lists it).
+        #[arg(required_unless_present = "target", conflicts_with = "target")]
+        row: Option<i64>,
+        /// Retry every failed row of this target DID instead.
+        #[arg(long)]
+        target: Option<String>,
+        /// Inside the restore window, retry rows that would lift a takedown.
+        #[arg(long)]
+        force: bool,
+    },
 }
+
+/// `cairn admin retry` refused the row.
+pub const RETRY_REFUSED: u8 = 65;
 
 /// `cairn admin member …`.
 #[derive(Debug, Subcommand)]
@@ -106,7 +125,87 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(relay_proof_backfill(&loaded))
         }
+        AdminCommand::Retry { row, target, force } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(retry(&loaded, row, target.as_deref(), force))
+        }
     }
+}
+
+/// `cairn admin retry <row> | --target <did> [--force]`.
+async fn retry(
+    loaded: &crate::config::Loaded,
+    row: Option<i64>,
+    target: Option<&str>,
+    force: bool,
+) -> ExitCode {
+    use crate::outbox::pusher::{self, Retry};
+
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let db_failed = |e: sqlx::Error| {
+        eprintln!(
+            "cairn admin retry: {}",
+            crate::db::describe_connect_error(&e)
+        );
+        ExitCode::from(exit::DATABASE)
+    };
+    if let Some(did) = target {
+        return match pusher::retry_target(&pool, did, force).await {
+            Ok(r) => {
+                print!("{}", retry_target_report(did, &r));
+                ExitCode::SUCCESS
+            }
+            Err(e) => db_failed(e),
+        };
+    }
+    let Some(id) = row else {
+        eprintln!("cairn admin retry: give a row id or --target <did>");
+        return ExitCode::from(BAD_ARGUMENT);
+    };
+    match pusher::retry_row(&pool, id, force).await {
+        Ok(Retry::Retried) => {
+            println!("row {id}: retried");
+            ExitCode::SUCCESS
+        }
+        Ok(r) => {
+            let why = match r {
+                Retry::NotFound => "no such outbox row",
+                Retry::NotFailed => "the row is neither dead nor reconcile_failed",
+                Retry::Frozen => "the row is restore_frozen; use cairn admin unfreeze",
+                _ => {
+                    "the row would lift a takedown within 7 days of a restore; \
+                     pass --force to retry it anyway"
+                }
+            };
+            eprintln!("cairn admin retry: row {id}: {why}");
+            ExitCode::from(RETRY_REFUSED)
+        }
+        Err(e) => db_failed(e),
+    }
+}
+
+/// The text `cairn admin retry --target` prints.
+pub fn retry_target_report(did: &str, r: &crate::outbox::pusher::TargetRetry) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for id in &r.retried {
+        let _ = writeln!(out, "row {id}: retried");
+    }
+    let _ = writeln!(
+        out,
+        "{did}: {} retried, {} restore_frozen (use cairn admin unfreeze), \
+         {} refused within the restore window (pass --force)",
+        r.retried.len(),
+        r.frozen,
+        r.restore_window
+    );
+    out
 }
 
 /// `cairn admin relay-proof-backfill`: the PDS client is the service's
@@ -528,6 +627,49 @@ mod tests {
                 command: AdminCommand::Labels { .. }
             }
         ));
+    }
+
+    #[test]
+    fn retry_takes_a_row_or_a_target_and_force() {
+        use clap::Parser;
+
+        let parse = |args: &[&str]| {
+            crate::cli::Cli::try_parse_from(["cairn", "admin", "retry"].iter().chain(args).copied())
+                .map(|c| c.command)
+        };
+        assert!(matches!(
+            parse(&["42"]).unwrap(),
+            crate::cli::Command::Admin {
+                command: AdminCommand::Retry {
+                    row: Some(42),
+                    target: None,
+                    force: false
+                }
+            }
+        ));
+        let Ok(crate::cli::Command::Admin {
+            command: AdminCommand::Retry { row, target, force },
+        }) = parse(&["--target", "did:web:pds.example", "--force"])
+        else {
+            panic!("--target parses");
+        };
+        assert_eq!(
+            (row, target.as_deref(), force),
+            (None, Some("did:web:pds.example"), true)
+        );
+        assert!(parse(&[]).is_err(), "a row or --target is required");
+        assert!(parse(&["1", "--target", "did:web:x"]).is_err());
+        let text = retry_target_report(
+            "did:web:pds.example",
+            &crate::outbox::pusher::TargetRetry {
+                retried: vec![3, 7],
+                frozen: 1,
+                restore_window: 2,
+            },
+        );
+        assert!(text.starts_with("row 3: retried\nrow 7: retried\n"));
+        assert!(text.contains("2 retried, 1 restore_frozen"));
+        assert!(text.contains("2 refused within the restore window"));
     }
 
     #[test]
