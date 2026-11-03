@@ -19,7 +19,8 @@
 //!
 //! While serving, the scope watcher reads E1 every 60 s (10 s after a
 //! failure), the E5 probe runs every 60 s while the instance clock is set,
-//! the relay log reads each `[relays] urls` relay, and the lock
+//! the relay log reads each `[relays] urls` relay, the snapshot
+//! worker runs its passes every 15 s ([`crate::workers`]), and the lock
 //! connection is checked every 5 s; a failed check exits 70.
 //! SIGTERM or SIGINT shuts down gracefully (exit 0).
 
@@ -57,6 +58,7 @@ use crate::telemetry::Metrics;
 use crate::ui::UiState;
 use crate::ui::oauth::{Client, EcKey, Flows};
 use crate::ui::status::StatusSources;
+use crate::workers::{POLL_INTERVAL, Worker};
 use crate::xrpc::AppState;
 use crate::xrpc::create_report::ReportRoute;
 use crate::xrpc::discovery::{self, DocCheck};
@@ -71,6 +73,8 @@ pub struct Upstreams<M, I> {
     pub e5_probe: Arc<I>,
     /// E5 versions as interactive calls (report intake).
     pub e5: Arc<I>,
+    /// E5 versions on the background reserve (the snapshot worker).
+    pub e5_background: Arc<I>,
     /// The prism base client, for the UI header's endpoint-mismatch flag.
     pub prism: Option<Arc<PrismClient>>,
 }
@@ -165,6 +169,7 @@ pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Cli
         e1: Arc::new(E1Client::new(prism.clone())),
         e5_probe: Arc::new(E5Client::new(prism.clone(), CallClass::Exempt)),
         e5: Arc::new(E5Client::new(prism.clone(), CallClass::Interactive)),
+        e5_background: Arc::new(E5Client::new(prism.clone(), CallClass::Background)),
         prism: Some(prism),
     }
 }
@@ -522,9 +527,26 @@ where
     });
     let reports = xrpc::create_report::routes(ReportRoute {
         app: state.clone(),
-        intake,
+        intake: intake.clone(),
         reasons,
     });
+    // The snapshot worker: its passes every 15 s, the retry
+    // pass reading on the background E5 class.
+    let mut worker = Worker::new();
+    let background_e5 = upstreams.e5_background;
+    worker.register("snapshot_retry", move || {
+        let intake = intake.clone();
+        let index = background_e5.clone();
+        Box::pin(async move {
+            if let Err(e) = intake.retry_pass(&index).await {
+                tracing::warn!(
+                    event = "snapshot_retry_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+        })
+    });
+    let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
     let public = metrics
@@ -559,6 +581,7 @@ where
     };
     stop_background();
     doc_task.abort();
+    worker_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;
@@ -638,6 +661,7 @@ mod tests {
             e1: Arc::new(FakeE1(Mode::Community, Duration::ZERO)),
             e5_probe: Arc::new(NoIndex),
             e5: Arc::new(NoIndex),
+            e5_background: Arc::new(NoIndex),
             prism: None,
         }
     }
@@ -653,6 +677,7 @@ mod tests {
             e1: Arc::new(FakeE1(Mode::Community, Duration::from_millis(800))),
             e5_probe: Arc::new(NoIndex),
             e5: Arc::new(NoIndex),
+            e5_background: Arc::new(NoIndex),
             prism: None,
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
