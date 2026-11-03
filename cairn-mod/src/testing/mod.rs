@@ -25,8 +25,26 @@ pub mod relay_stub;
 pub mod skew;
 pub mod stub;
 
-pub use self::fixtures::{EventFixture, OutboxFixture, TestSubject, VersionFixture};
+pub use self::fixtures::{EventFixture, LabelFixture, OutboxFixture, TestSubject, VersionFixture};
 pub use self::stub::{Recorded, Reply, StubServer};
+
+/// The public labeler DID of [`own_takedown_rule`].
+pub const TEST_PUBLIC_LABELER: &str = "did:web:labeler.test";
+/// The private labeler DID of [`own_takedown_rule`].
+pub const TEST_PRIVATE_LABELER: &str = "did:web:private-labeler.test";
+
+/// The own-takedown rule with no `[[enforcement.pds]]` target, the default
+/// settle margin (120 s) and restore grace (25 h), and the test labelers.
+/// With no outbox row, no restore and no label it holds for nothing.
+pub fn own_takedown_rule() -> crate::outbox::own_takedown::OwnTakedownRule {
+    crate::outbox::own_takedown::OwnTakedownRule::new(
+        Vec::new(),
+        120,
+        TEST_PUBLIC_LABELER,
+        TEST_PRIVATE_LABELER,
+        25,
+    )
+}
 
 /// A fresh path in the system temp directory, unique to this call, whose
 /// file name ends in `name`. Nothing is created.

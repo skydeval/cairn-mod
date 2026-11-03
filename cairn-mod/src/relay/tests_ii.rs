@@ -687,7 +687,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
         account: None,
     };
     let mut conn = pool.acquire().await.unwrap();
-    apply_read(&mut conn, &input, &outcome, false)
+    apply_read(&mut conn, &input, &outcome, false, &AnyOutboxRow)
         .await
         .unwrap();
     let (current, deleted, _) = live(&pool, &priv_uri("p")).await;
@@ -1148,15 +1148,23 @@ async fn a_gaps_rereads_of_one_did_share_the_account_check(pool: PgPool) {
 struct RecordingOwn(std::sync::Mutex<Vec<DateTime<Utc>>>);
 
 impl OwnTakedownCheck for RecordingOwn {
-    async fn may_be_applied(
+    async fn judge(
         &self,
         _conn: &mut sqlx::PgConnection,
         _host: &Url,
+        _covered: crate::outbox::own_takedown::Covered<'_>,
+        sent_at: DateTime<Utc>,
+    ) -> Result<crate::outbox::own_takedown::Judgment, sqlx::Error> {
+        self.0.lock().unwrap().push(sent_at);
+        Ok(crate::outbox::own_takedown::Judgment::default())
+    }
+
+    async fn under_prism_takedown(
+        &self,
+        _conn: &mut sqlx::PgConnection,
         _uri: &str,
         _did: &str,
-        sent_at: DateTime<Utc>,
     ) -> Result<bool, sqlx::Error> {
-        self.0.lock().unwrap().push(sent_at);
         Ok(false)
     }
 }
@@ -1207,7 +1215,11 @@ async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(*own.0.lock().unwrap(), [t0], "step 1's send time");
+    let asked = own.0.lock().unwrap().clone();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|t| *t == t0),
+        "step 1's send time: {asked:?}"
+    );
     assert!(
         p.stub
             .requests_to("/xrpc/com.atproto.sync.getRepoStatus")

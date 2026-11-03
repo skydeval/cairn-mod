@@ -57,6 +57,7 @@ use crate::clients::pds::{
     RecordSource,
 };
 use crate::config::PublicSource;
+use crate::outbox::own_takedown::{Covered, Judgment, OwnTakedownCheck};
 use crate::telemetry::Redacted;
 
 /// One version E5 holds.
@@ -598,6 +599,25 @@ pub struct Applied {
     pub dropped: usize,
     /// Report rows whose status changed.
     pub reevaluated: u64,
+    /// The read is completed once the own-takedown rule is applied: some
+    /// source gave a parsed answer that the rule did not turn into a failed
+    /// read.
+    pub completed: bool,
+    /// The own-takedown rule held for a PDS answer of this pass (
+    /// "cairn's own takedown is not a deletion").
+    pub pds_own_takedown: bool,
+    /// A PDS version was taken as under an account row of cairn's:
+    /// `source_asserted`, no live state.
+    pub pds_version_asserted: bool,
+}
+
+/// Whether an answer is parsed (a source "has" or "does not have" it).
+fn parsed(answer: &Answer) -> bool {
+    match answer {
+        Answer::Index(e) => e.is_parsed(),
+        Answer::Pds(r, _) | Answer::Cache(r) => !matches!(r.outcome, RecordAnswer::Failed(_)),
+        Answer::Appview(a) => !matches!(a, AppviewAnswer::Failed(_)),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -659,21 +679,40 @@ async fn set_state_flags(
 /// re-evaluation. `intake` marks intake's write (it relabels a
 /// `reveal_fetch` row).
 ///
+/// **cairn's own takedown.** Each PDS answer is judged by the
+/// own-takedown rule for the host it was sent to, from its send time, under
+/// the caller's lock: while the rule holds, an answer other than a version
+/// is a failed read (no `deleted_at`, no `e5_reread_due`, no
+/// `pds_account_inactive` log, and it completes nothing); a version under an
+/// account row of cairn's that may be applied (or, in the restore window,
+/// one whose request did not show the repo active) is stored
+/// `source_asserted` and sets no live state. An E5 `RecordNotFound` for a URI
+/// under cairn's takedown at prism leaves `e5_last_state` unchanged; an E5
+/// answer with a version or a `live` field stamps `e5_served_at`.
+///
 /// # Errors
 ///
 /// A database error.
-pub async fn apply_read(
+pub async fn apply_read<O: OwnTakedownCheck>(
     conn: &mut PgConnection,
     input: &ChainInput<'_>,
     outcome: &ReadOutcome,
     intake: bool,
+    own: &O,
 ) -> Result<Applied, sqlx::Error> {
     let mut applied = Applied::default();
+    let mut completed = false;
     for answer in &outcome.answers {
+        let mut ruled = false;
         match answer {
             Answer::Index(e5) => {
                 if input.private {
                     super::e5::record_uri_clock(conn, input.uri, input.did, e5.is_parsed()).await?;
+                }
+                if let IndexAnswer::Versions { versions, live, .. } = e5
+                    && (!versions.is_empty() || live.is_some())
+                {
+                    stamp_e5_served(conn, input).await?;
                 }
                 match e5 {
                     IndexAnswer::Versions {
@@ -721,7 +760,12 @@ pub async fn apply_read(
                         }
                     }
                     IndexAnswer::NotFound { degraded } => {
-                        if input.private && !degraded {
+                        // Under cairn's takedown at prism a `RecordNotFound`
+                        // is prism's removal, never "prism lost the record".
+                        if input.private
+                            && !degraded
+                            && !own.under_prism_takedown(conn, input.uri, input.did).await?
+                        {
                             set_state_flags(conn, input, false, Some("not_held")).await?;
                         }
                     }
@@ -730,7 +774,56 @@ pub async fn apply_read(
             }
             Answer::Pds(read, reason) => {
                 let flagged = reason.is_some_and(PdsReason::flagged);
+                // A failed read is one whatever the rule says; every other
+                // answer is judged for the host it was sent to.
+                let judgment = match &read.outcome {
+                    RecordAnswer::Failed(f) if !matches!(f, ReadFailure::AccountInactive(_)) => {
+                        Judgment::default()
+                    }
+                    _ => {
+                        own.judge(
+                            conn,
+                            &read.host,
+                            Covered::Record {
+                                uri: input.uri,
+                                did: input.did,
+                            },
+                            read.sent_at,
+                        )
+                        .await?
+                    }
+                };
+                let account_active = outcome.account.as_ref().is_some_and(|a| {
+                    a.host == read.host && a.outcome == AccountStep::State(AccountState::Active)
+                });
+                if judgment.holds() {
+                    applied.pds_own_takedown = true;
+                }
                 match &read.outcome {
+                    RecordAnswer::Version(v) if !judgment.version_first_party(account_active) => {
+                        // Under an account row of cairn's the PDS may pass the
+                        // read through to its appview: asserted, no
+                        // live state, still a stored version.
+                        applied.pds_version_asserted = true;
+                        let r = store_version(
+                            conn,
+                            nv(
+                                input,
+                                intake,
+                                SourceKind::Pds,
+                                Provenance::SourceAsserted,
+                                flagged,
+                                v.cid.as_deref(),
+                                &v.value.0,
+                                None,
+                            ),
+                        )
+                        .await?;
+                        note(&mut applied, r);
+                    }
+                    RecordAnswer::NotFound | RecordAnswer::Failed(_) if judgment.holds() => {
+                        ruled = true;
+                    }
                     RecordAnswer::Version(v) => {
                         let r = store_version(
                             conn,
@@ -829,11 +922,31 @@ pub async fn apply_read(
             }
             Answer::Appview(_) => {}
         }
+        completed |= !ruled && parsed(answer);
     }
-    if outcome.completed {
+    applied.completed = outcome.completed && completed;
+    if applied.completed {
         applied.reevaluated = reevaluate(conn, input.uri).await?;
     }
     Ok(applied)
+}
+
+/// `e5_served_at`: E5 answered with a version or a `live` field for the URI
+///, on the database clock.
+async fn stamp_e5_served(
+    conn: &mut PgConnection,
+    input: &ChainInput<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, e5_served_at)
+         VALUES ($1, $2, clock_timestamp())
+         ON CONFLICT (uri) DO UPDATE SET e5_served_at = clock_timestamp()",
+    )
+    .bind(input.uri)
+    .bind(input.did)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 fn note(applied: &mut Applied, r: Stored) {

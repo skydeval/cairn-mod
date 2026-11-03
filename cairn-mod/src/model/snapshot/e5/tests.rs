@@ -555,7 +555,15 @@ async fn run(pool: &PgPool, inp: &ChainInput<'_>, index: &SlowIndex, pds: &SlowP
     let out = read_sources(inp, index, pds, &NoAppview).await;
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     tx.lock_uri(inp.uri).await.unwrap();
-    apply_read(tx.conn(), inp, &out, true).await.unwrap();
+    apply_read(
+        tx.conn(),
+        inp,
+        &out,
+        true,
+        &crate::testing::own_takedown_rule(),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     out
 }

@@ -469,7 +469,15 @@ async fn read(
     input.pds_host = Some(&host);
     let outcome = read_sources(&input, &s.e5, &pds_client(), &AppviewClient::new(http())).await;
     let mut conn = pool.acquire().await.unwrap();
-    apply_read(&mut conn, &input, &outcome, true).await.unwrap();
+    apply_read(
+        &mut conn,
+        &input,
+        &outcome,
+        true,
+        &crate::testing::own_takedown_rule(),
+    )
+    .await
+    .unwrap();
     sqlx::query_scalar("SELECT source FROM subject_snapshot WHERE uri = $1")
         .bind(uri)
         .fetch_optional(pool)

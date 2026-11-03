@@ -25,7 +25,6 @@
 //!   kind.
 
 use std::collections::HashMap;
-use std::future::Future;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgConnection, PgPool};
@@ -50,47 +49,52 @@ pub const RETRY_STEPS: [TimeDelta; 5] = [
     TimeDelta::minutes(240),
 ];
 
-/// Whether cairn's own takedown may be applied at the PDS a read was sent
-/// to: then that PDS's
-/// `RecordNotFound` is a failed read, not a deletion.
-pub trait OwnTakedownCheck: Send + Sync {
-    /// The rule for a read of `uri` (by `did`) sent to `host` at `sent_at`.
-    fn may_be_applied(
-        &self,
-        conn: &mut PgConnection,
-        host: &Url,
-        uri: &str,
-        did: &str,
-        sent_at: DateTime<Utc>,
-    ) -> impl Future<Output = Result<bool, sqlx::Error>> + Send;
-}
+pub use crate::outbox::own_takedown::OwnTakedownCheck;
+use crate::outbox::own_takedown::{Covered, Judgment};
 
-/// The interim check until the shared own-takedown predicate lands:
-/// any account row of the DID or record row of the URI in the outbox, at
-/// any target and in any state, counts as "may be applied". A superset of
-/// the rule's answer, so it errs toward a failed read over a false
-/// deletion.
+/// The interim check until  moves this path to the shared rule
+/// ([`crate::outbox::own_takedown::OwnTakedownRule`]): any account row of
+/// the DID or record row of the URI in the outbox, at any target and in any
+/// state, counts as "may be applied". A superset of the rule's answer, so
+/// it errs toward a failed read over a false deletion. These paths never
+/// read E5, so it answers no URI as under cairn's takedown at prism.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AnyOutboxRow;
 
 impl OwnTakedownCheck for AnyOutboxRow {
-    async fn may_be_applied(
+    async fn judge(
         &self,
         conn: &mut PgConnection,
         _host: &Url,
-        uri: &str,
-        did: &str,
+        covered: Covered<'_>,
         _sent_at: DateTime<Utc>,
-    ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM enforcement_outbox
-                            WHERE (kind = 'account' AND did = $2)
-                               OR (kind = 'record' AND uri = $1))",
+    ) -> Result<Judgment, sqlx::Error> {
+        let (uri, did) = match covered {
+            Covered::Record { uri, did } => (Some(uri), did),
+            Covered::Blob { did, .. } | Covered::Account { did } => (None, did),
+        };
+        let (account_row, subject_row): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'account' AND did = $2),
+                    EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'record' AND uri = $1)",
         )
         .bind(uri)
         .bind(did)
         .fetch_one(conn)
-        .await
+        .await?;
+        Ok(Judgment {
+            subject_row,
+            account_row,
+            window: false,
+        })
+    }
+
+    async fn under_prism_takedown(
+        &self,
+        _conn: &mut PgConnection,
+        _uri: &str,
+        _did: &str,
+    ) -> Result<bool, sqlx::Error> {
+        Ok(false)
     }
 }
 
@@ -207,7 +211,7 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
             pds_host: host.clone(),
             account,
         };
-        apply_read(tx.conn(), &input, &outcome, false).await?;
+        apply_read(tx.conn(), &input, &outcome, false, own).await?;
     }
     let result = if completed {
         FollowupOutcome::Completed

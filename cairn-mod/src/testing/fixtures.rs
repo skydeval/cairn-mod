@@ -316,6 +316,56 @@ impl OutboxFixture {
     }
 }
 
+/// A raw, unsigned label row (`sig` is one zero byte), for tests that read
+/// label state without the event pipeline. Never served: the label
+/// endpoints' own tests write through the store.
+#[derive(Debug, Clone)]
+pub struct LabelFixture {
+    src: String,
+    uri: String,
+    val: String,
+    neg: bool,
+    cts: chrono::DateTime<chrono::Utc>,
+}
+
+impl LabelFixture {
+    /// A label of `val` on `uri` (a URI or a DID) by the labeler `src`,
+    /// stamped `cts`.
+    pub fn new(src: &str, uri: &str, val: &str, cts: chrono::DateTime<chrono::Utc>) -> Self {
+        Self {
+            src: src.to_owned(),
+            uri: uri.to_owned(),
+            val: val.to_owned(),
+            neg: false,
+            cts,
+        }
+    }
+
+    /// Make it a negation.
+    pub fn negation(mut self) -> Self {
+        self.neg = true;
+        self
+    }
+
+    /// Insert the row (next `seq` of its labeler) and return its id.
+    pub async fn insert(self, pool: &PgPool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO label (src, seq, uri, val, neg, cts, sig)
+             VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM label WHERE src = $1),
+                     $2, $3, $4, $5, '\\x00')
+             RETURNING id",
+        )
+        .bind(&self.src)
+        .bind(&self.uri)
+        .bind(&self.val)
+        .bind(self.neg)
+        .bind(crate::model::labels::label_time(self.cts))
+        .fetch_one(pool)
+        .await
+        .expect("insert label fixture")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

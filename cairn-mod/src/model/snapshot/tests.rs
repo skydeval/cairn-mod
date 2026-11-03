@@ -800,7 +800,15 @@ impl Fixture {
         let outcome = read_sources(input, &self.index, &self.records, &self.appview).await;
         let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
         tx.lock_uri(input.uri).await.unwrap();
-        let applied = apply_read(tx.conn(), input, &outcome, true).await.unwrap();
+        let applied = apply_read(
+            tx.conn(),
+            input,
+            &outcome,
+            true,
+            &crate::testing::own_takedown_rule(),
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         (outcome, applied)
     }

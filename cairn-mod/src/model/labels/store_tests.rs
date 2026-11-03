@@ -392,14 +392,16 @@ fn no_label_insert_outside_the_store() {
         .iter()
         .map(|p| p.strip_prefix(&src).unwrap().to_string_lossy().into_owned())
         .collect();
-    // The store, this test's own fixture insert, and the schema test of the
-    // two-labeler migration (raw rows, no store).
+    // The store, this test's own fixture insert, the schema test of the
+    // two-labeler migration (raw rows, no store), and the test harness's
+    // raw label fixture (test builds only).
     assert_eq!(
         names,
         [
             "db/tests.rs",
             "model/labels/store.rs",
-            "model/labels/store_tests.rs"
+            "model/labels/store_tests.rs",
+            "testing/fixtures.rs"
         ],
         "{found:?}"
     );
