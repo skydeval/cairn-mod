@@ -234,6 +234,9 @@ pub struct PrismConfig {
 pub struct RelaysConfig {
     /// `wss` relay URLs; empty disables the relay log.
     pub urls: Vec<NormalizedUrl>,
+    /// DID-document fetches each relay may cause per minute for commit
+    /// verification. Default 60.
+    pub verify_fetches_per_minute: u32,
 }
 
 /// `[retention]`.

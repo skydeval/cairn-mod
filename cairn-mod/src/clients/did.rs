@@ -448,6 +448,13 @@ impl DidResolver {
             .insert((relay.to_owned(), did.to_owned()), self.clock.now());
     }
 
+    /// The resolver's process clock now: the clock [`Self::last_fresh_at`]
+    /// and every cache entry's start are read on (the deferral worker's
+    /// once-per-60-s bound and fetch budgets compare against it).
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
     /// When the relay worker last fetched `did` (process clock), if it has.
     pub fn last_fresh_at(&self, did: &str) -> Option<DateTime<Utc>> {
         self.last_fresh

@@ -31,7 +31,9 @@
 //! - **Refused:** nothing is stored; `relay_verification_failed` is logged,
 //!   and a DID gap is written where the class gaps ([`Class::gaps`]).
 //! - **`pending`:** the row is written by the rules above and the proof
-//!   bundle parked ([`park`]), except for the two shortcuts: a copy of a
+//!   bundle parked ([`park`]; past a park bound, [`deferral::park_bound`],
+//!   the copy is `deferred_cap` instead, refused with a DID gap; a replayed
+//!   bundle parks nothing and uses no bound), except for the two shortcuts: a copy of a
 //!   `verified` row whose content is held parks nothing, and a copy of a
 //!   `verified` content-less row with the same `commit_cid` that carries the
 //!   record block stores it verified at once.
@@ -51,6 +53,7 @@ use sqlx::{PgConnection, PgPool};
 use super::apply::{MAX_BLOCK_BYTES, MAX_UNRAISED_VERSIONS};
 use super::car_index::CarIndex;
 use super::chain::{self, FUTURE_SLACK, GapKind};
+use super::deferral;
 use super::frame::{self, Action};
 use super::verify::{self, Class, Found, FrameKind, KeyCheck, Lookup, LookupFail, Tier};
 use crate::db::{OrderedTx, TxError};
@@ -169,6 +172,9 @@ pub struct CopyWritten {
     pub gap: bool,
     /// A bundle was parked.
     pub parked: bool,
+    /// The copy was pending but a park bound was full: `deferred_cap`
+    /// (refused, a DID gap), nothing parked.
+    pub capped: bool,
 }
 
 /// How the hosting row is written.
@@ -613,11 +619,11 @@ pub async fn write_copy(
     block: RecordBlock<'_>,
     now: DateTime<Utc>,
 ) -> Result<CopyWritten, sqlx::Error> {
-    count_class(copy.relay, outcome.class());
     let row = load_row(conn, copy).await?;
     match outcome {
-        Outcome::Pending(parked) => write_pending(conn, copy, row, parked, block).await,
+        Outcome::Pending(parked) => write_pending(conn, copy, row, parked, block, now).await,
         Outcome::Final { class, proof } => {
+            count_class(copy.relay, class);
             write_final(conn, copy, row, class, proof.as_ref(), block, now).await
         }
     }
@@ -629,6 +635,7 @@ async fn write_pending(
     row: Option<Row>,
     parked: Parked,
     block: RecordBlock<'_>,
+    now: DateTime<Utc>,
 ) -> Result<CopyWritten, sqlx::Error> {
     let mut out = CopyWritten::default();
     let values = RowValues {
@@ -642,6 +649,7 @@ async fn write_pending(
     {
         // Shortcut 1: proved and held; its outcome could change nothing.
         if r.content_held == Some(true) {
+            count_class(copy.relay, Class::Pending);
             let (id, new) = write_row(conn, copy, values, RowWrite::Keep, false).await?;
             out.id = id;
             out.new = new;
@@ -654,6 +662,7 @@ async fn write_pending(
             && r.commit_cid.as_deref() == copy.commit_cid
             && matches!(block, RecordBlock::Good(_))
         {
+            count_class(copy.relay, Class::Pending);
             let (stored, held) = store_relay_block(conn, copy, block).await?;
             if held
                 && let (Some(cid), Some(rev), Some(commit_cid)) =
@@ -679,24 +688,55 @@ async fn write_pending(
     let (id, new) = write_row(conn, copy, values, how, false).await?;
     out.id = id;
     out.new = new;
-    out.parked = park(
-        conn,
-        &Bundle {
-            relay: copy.relay,
-            did: copy.did,
-            uri: copy.uri,
-            action: copy.action,
-            cid: copy.cid,
-            rev: copy.rev,
-            seq: copy.seq,
-            commit_cid: copy.commit_cid.unwrap_or_default(),
-            hosting_event_id: id,
-            car: &parked.car,
-            lookup: &parked.lookup,
-            created_at: copy.arrival,
-        },
-    )
-    .await?;
+    let bundle = Bundle {
+        relay: copy.relay,
+        did: copy.did,
+        uri: copy.uri,
+        action: copy.action,
+        cid: copy.cid,
+        rev: copy.rev,
+        seq: copy.seq,
+        commit_cid: copy.commit_cid.unwrap_or_default(),
+        hosting_event_id: id,
+        car: &parked.car,
+        lookup: &parked.lookup,
+        created_at: copy.arrival,
+    };
+    // A frame replayed after a crash finds its bundle parked: nothing new,
+    // and no bound used.
+    if deferral::already_parked(conn, &bundle).await? {
+        count_class(copy.relay, Class::Pending);
+        return Ok(out);
+    }
+    // Past a park bound the op is `deferred_cap`: refused, logged, a DID
+    // gap, written by rules (a row another parked bundle keeps
+    // pending stays pending).
+    if let Some(bound) = deferral::park_bound(conn, &bundle).await? {
+        count_class(copy.relay, Class::DeferredCap);
+        tracing::warn!(
+            event = "relay_deferred_cap",
+            relay = copy.relay,
+            did = copy.did,
+            uri = copy.uri,
+            bound = bound.as_str()
+        );
+        let row = load_row(conn, copy).await?;
+        let w = write_final(
+            conn,
+            copy,
+            row,
+            Class::DeferredCap,
+            None,
+            RecordBlock::Absent,
+            now,
+        )
+        .await?;
+        out.gap = w.gap;
+        out.capped = true;
+        return Ok(out);
+    }
+    count_class(copy.relay, Class::Pending);
+    out.parked = park(conn, &bundle).await?;
     Ok(out)
 }
 
@@ -817,8 +857,8 @@ pub struct Bundle<'a> {
 /// already parked (unique on `(hosting_event_id, relay, commit_cid)`: a
 /// frame replayed after a crash parks nothing new).
 ///
-/// The park bounds (per relay, DID and URI, the failing-DID pool) are the
-/// deferral worker's and are not checked here.
+/// The park bounds (per relay, DID and URI, the failing-DID pool) are not
+/// checked here: the pending path checks [`deferral::park_bound`] first.
 ///
 /// # Errors
 ///
@@ -888,6 +928,9 @@ pub enum SettleKey<'a> {
     /// No document could be fetched within the retries or the 24-hour
     /// deadline: `identity_unavailable`.
     Unavailable,
+    /// Evicted from the failing-DID pool: `deferred_cap`, refused
+    /// with a DID gap, whatever the bundle holds.
+    Capped,
 }
 
 /// What a settle wrote.
@@ -1008,6 +1051,10 @@ pub async fn settle_bundle(
     let recorded = parse_lookup(&lookup).unwrap_or(Err(LookupFail::Invalid));
     let mut data = None;
     let outcome = match (&checked, key) {
+        (_, SettleKey::Capped) => Outcome::Final {
+            class: Class::DeferredCap,
+            proof: None,
+        },
         (Err(class), _) => Outcome::Final {
             class: *class,
             proof: None,

@@ -391,6 +391,13 @@ where
         let http = upstream_http(loaded);
         let clock = Arc::new(SystemClock);
         let signer = outbound_signer(loaded, key.clone(), clock.clone());
+        // The deferral worker in its own
+        // task: a slow document fetch never delays the relay passes below.
+        background.push(relay::start_verifier(
+            pool.clone(),
+            relay_resolver.clone(),
+            loaded.config.relays.verify_fetches_per_minute,
+        ));
         background.push(relay::start_worker(
             pool.clone(),
             relay_resolver,

@@ -108,6 +108,8 @@ pub struct CommitApplied {
     pub refused: usize,
     /// Bundles parked (pending ops, minus the shortcuts and replays).
     pub parked: usize,
+    /// Pending ops refused as `deferred_cap` (a park bound was full).
+    pub deferred_cap: usize,
     /// The frame's commit-level result, when it was checked (not for a
     /// frame over the op cap, nor one of an untracked or pending DID).
     pub commit: Option<CommitLevel>,
@@ -414,9 +416,10 @@ pub async fn apply_commit(
             out.gap |= w.gap;
             if class == verify::Class::Verified {
                 out.verified += 1;
-            } else if class.refused() {
+            } else if class.refused() || w.capped {
                 out.refused += 1;
             }
+            out.deferred_cap += usize::from(w.capped);
         }
         if new_op {
             queue_followup(tx.conn(), &uri, did, now).await?;

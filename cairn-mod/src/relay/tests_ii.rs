@@ -372,13 +372,15 @@ async fn a_followup_is_queued_at_most_once_per_5_minutes_per_uri(pool: PgPool) {
 
 const PRIV: &str = "tools.kryphocron.feed.postPrivate";
 
-struct Pds {
-    stub: StubServer,
-    resolver: DidResolver,
-    client: PdsClient,
+pub(super) struct Pds {
+    pub(super) stub: StubServer,
+    pub(super) resolver: DidResolver,
+    pub(super) client: PdsClient,
 }
 
-async fn pds() -> Pds {
+/// A PDS stub serving [`DID`]'s document, repo status and latest commit,
+/// with a resolver and a client reading it.
+pub(super) async fn pds() -> Pds {
     let stub = StubServer::start().await;
     stub.script(
         "GET",

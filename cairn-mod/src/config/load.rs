@@ -298,8 +298,18 @@ fn load_relays(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> 
             rules.wss(v.as_str().ok_or("expected a string")?)
         })
         .unwrap_or_else(default_relays);
+    let per_minute = s.opt_int(
+        "verify_fetches_per_minute",
+        1..=i64::from(u32::MAX),
+        i64::from(crate::relay::deferral::DEFAULT_FETCHES_PER_MINUTE),
+        out,
+    );
     s.finish(out);
-    RelaysConfig { urls }
+    RelaysConfig {
+        urls,
+        verify_fetches_per_minute: u32::try_from(per_minute)
+            .unwrap_or(crate::relay::deferral::DEFAULT_FETCHES_PER_MINUTE),
+    }
 }
 
 fn load_retention(mut s: Section, out: &mut Vec<SetAside>) -> RetentionConfig {

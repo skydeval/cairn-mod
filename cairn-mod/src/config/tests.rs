@@ -94,6 +94,7 @@ fn defaults_round_trip() {
             .collect::<Vec<_>>(),
         ["wss://bsky.network", "wss://relay.fire.hose.cam"]
     );
+    assert_eq!(c.relays.verify_fetches_per_minute, 60);
     assert_eq!(c.retention.deleted_account_days, 90);
     assert_eq!(c.hydration.appview_url, None);
     assert_eq!(
@@ -150,6 +151,7 @@ restore_grace_hours = 25
 
 [relays]
 urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
+verify_fetches_per_minute = 60
 
 [retention]
 deleted_account_days = 90
@@ -548,6 +550,12 @@ fn set_aside_cases() {
                     .collect::<Vec<_>>()
                     == ["wss://relay.example"]
             },
+        },
+        Case {
+            name: "verify_fetches_per_minute zero",
+            text: set("relays", "verify_fetches_per_minute = 0"),
+            key: "relays.verify_fetches_per_minute",
+            check: |c| c.relays.verify_fetches_per_minute == 60,
         },
         Case {
             name: "relays not a list",

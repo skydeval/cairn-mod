@@ -11,6 +11,8 @@
 //! - [`outcome`]: what a verification outcome writes (the hosting row's
 //!   rules, stored blocks, proof rows, the signed-rev mark, parked bundles)
 //!   and the settle of a parked bundle;
+//! - [`deferral`]: the park bounds and the deferral worker (fetches,
+//!   budgets, retries, the deadline, the failing-DID pool);
 //! - [`followup`]: follow-up reads at the author's PDS and gap serving;
 //! - [`stream`]: one relay's connection, reconnects and cursor;
 //! - [`verify`]: commit verification's pure, panic-free core (the commit,
@@ -20,7 +22,9 @@
 //!
 //! [`start`] runs one consumer per `[relays] urls` entry, and
 //! [`start_worker`] the passes that read the stored rows (missing-rev
-//! deadlines, gap serving, follow-up reads) every [`WORKER_EVERY`]. With
+//! deadlines, gap serving, follow-up reads) every [`WORKER_EVERY`];
+//! [`start_verifier`] runs the deferral passes in a task of their own, so a
+//! slow document fetch never delays those (r9 N1). With
 //! `urls = []` the log is off: a warning (`relay_log_disabled`), the
 //! `cairn_relay_log_enabled` gauge at 0, and the status flag the UI banner
 //! reads.
@@ -28,6 +32,7 @@
 pub mod apply;
 pub mod car_index;
 pub mod chain;
+pub mod deferral;
 pub mod followup;
 pub mod frame;
 pub mod outcome;
@@ -57,14 +62,45 @@ pub const FOLLOWUPS_PER_PASS: i64 = 100;
 
 /// Run the relay passes for the life of the process: expired missing revs
 /// become gaps, gaps queue follow-up reads, due follow-up reads are made.
+/// Parked bundles are settled by [`start_verifier`]'s task, not here.
 pub fn start_worker<R, O>(pool: PgPool, resolver: DidResolver, pds: R, own: O) -> JoinHandle<()>
+where
+    R: RecordSource + 'static,
+    O: OwnTakedownCheck + 'static,
+{
+    start_worker_every(pool, resolver, pds, own, WORKER_EVERY)
+}
+
+/// Run the deferral passes every
+/// [`deferral::VERIFY_EVERY`] in their own task, each relay allowed
+/// `fetches_per_minute` document fetches (`[relays]
+/// verify_fetches_per_minute`).
+pub fn start_verifier(
+    pool: PgPool,
+    resolver: DidResolver,
+    fetches_per_minute: u32,
+) -> JoinHandle<()> {
+    deferral::start_every(
+        deferral::Verifier::new(pool, resolver, fetches_per_minute),
+        deferral::VERIFY_EVERY,
+    )
+}
+
+/// [`start_worker`] with its period given (tests).
+pub(crate) fn start_worker_every<R, O>(
+    pool: PgPool,
+    resolver: DidResolver,
+    pds: R,
+    own: O,
+    every: Duration,
+) -> JoinHandle<()>
 where
     R: RecordSource + 'static,
     O: OwnTakedownCheck + 'static,
 {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(WORKER_EVERY).await;
+            tokio::time::sleep(every).await;
             if let Err(e) = chain::expire_missing_once(&pool).await {
                 tracing::warn!(event = "relay_worker_failed", pass = "missing_revs", error = %e);
             }
@@ -148,3 +184,5 @@ mod tests_ii;
 mod tests_iii;
 #[cfg(test)]
 mod tests_iv;
+#[cfg(test)]
+mod tests_v;
