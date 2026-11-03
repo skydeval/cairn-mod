@@ -359,6 +359,13 @@ where
     }
     let key = labelers.public.key.clone();
 
+    // Renamed targets: every outbox row moves to its target's current
+    // identity, under the instance lock, before anything is served or pushed.
+    if let Err(e) = crate::outbox::rename::rewrite(&pool, &loaded.config.enforcement.pds).await {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
+
     // The accepted report reasons: a reasons file that does not load
     // refuses the start, so reports are never checked against another list.
     let reasons = match ReasonList::load(loaded.config.reports.reasons_file.as_deref()) {
