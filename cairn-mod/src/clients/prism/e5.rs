@@ -33,11 +33,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{CallClass, PrismClient, SMALL_CAP, VERSIONS_CAP};
+use super::{CallClass, PrismClient, PrismReadError, SMALL_CAP, VERSIONS_CAP};
 use crate::clients::http::{Answer, Limits};
 use crate::clients::lexicon::Lexicons;
 use crate::clients::pds::xrpc_error_name;
-use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion};
+use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion, NO_TOKEN};
 use crate::model::subject::POST_PRIVATE;
 use crate::telemetry::Redacted;
 
@@ -330,6 +330,8 @@ impl IndexSource for E5Client {
             .await
         {
             Ok(answer) => parse_versions(uri, &answer),
+            // Never sent: no failure clock moves.
+            Err(PrismReadError::Busy(_)) => IndexAnswer::Failed(NO_TOKEN.to_owned()),
             Err(e) => IndexAnswer::Failed(e.to_string()),
         }
     }

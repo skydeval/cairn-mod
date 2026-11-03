@@ -126,7 +126,9 @@ impl InstanceClock {
     /// A database error.
     pub async fn note(&self, pool: &PgPool, outcome: &ReadOutcome) -> Result<(), sqlx::Error> {
         for a in &outcome.answers {
-            if let Answer::Index(e5) = a {
+            if let Answer::Index(e5) = a
+                && !e5.is_token_miss()
+            {
                 self.record(pool, e5.is_parsed()).await?;
             }
         }

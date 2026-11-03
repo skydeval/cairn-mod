@@ -104,10 +104,20 @@ pub enum IndexAnswer {
     Failed(String),
 }
 
+/// The failure text of an E5 call that got no prism token: it never reached
+/// prism, so it counts on neither E5 failure clock.
+pub const NO_TOKEN: &str = "no prism request token";
+
 impl IndexAnswer {
     /// Whether the answer is parsed (it clears the failure clocks).
     pub fn is_parsed(&self) -> bool {
         !matches!(self, Self::Failed(_))
+    }
+
+    /// Whether this is a client-side token miss ([`NO_TOKEN`]): a failed
+    /// read that moves no failure clock.
+    pub fn is_token_miss(&self) -> bool {
+        matches!(self, Self::Failed(m) if m == NO_TOKEN)
     }
 
     /// Whether prism flagged the answer `degraded`.
@@ -349,8 +359,9 @@ pub async fn read_after_check<R: RecordSource>(
     }
 }
 
-/// `fut` cut at `deadline`, and at `cap` from now.
-async fn within<T>(
+/// `fut` cut at `deadline`, and at `cap` from now; `on_timeout` answers for
+/// a cut read.
+pub async fn within<T>(
     deadline: Option<Instant>,
     cap: Option<Duration>,
     fut: impl Future<Output = T>,
@@ -706,7 +717,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
         let mut ruled = false;
         match answer {
             Answer::Index(e5) => {
-                if input.private {
+                if input.private && !e5.is_token_miss() {
                     super::e5::record_uri_clock(conn, input.uri, input.did, e5.is_parsed()).await?;
                 }
                 if let IndexAnswer::Versions { versions, live, .. } = e5
@@ -840,7 +851,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                         )
                         .await?;
                         if let Stored::Version { cid, .. } = &r {
-                            apply_live(
+                            let live = apply_live(
                                 conn,
                                 input.uri,
                                 input.did,
@@ -849,7 +860,9 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                 input.private,
                             )
                             .await?;
-                            if flagged {
+                            // A PDS write ignored under the `state_at` rule
+                            // sets no marker (the version is still stored).
+                            if flagged && live != super::LiveOutcome::Older {
                                 set_state_flags(conn, input, true, None).await?;
                             }
                         }

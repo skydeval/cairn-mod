@@ -32,10 +32,13 @@
 //! ([`crate::xrpc::create_report`]), which adds the JWT, the reason check
 //! and the `AccountTakedown` rule.
 //!
+//! [`capture`] is the capture before a takedown, on the same sources.
+//!
 //! Every refusal (scope, membership, a refused event) writes no row: the
 //! scope check runs before any read, and the transaction rolls back as a
 //! whole.
 
+pub mod capture;
 pub mod wording;
 
 #[cfg(test)]
