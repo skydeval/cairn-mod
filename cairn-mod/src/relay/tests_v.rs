@@ -29,7 +29,6 @@ use super::deferral::{
     self, DID_MAX_BUNDLES, DID_MAX_BYTES, FetchOutcome, POOL_MAX_BUNDLES, RELAY_MAX_BUNDLES,
     RELAY_MAX_BYTES, RETRY_MINUTES, URI_MAX_BUNDLES, Verifier,
 };
-use super::followup::AnyOutboxRow;
 use super::frame::Action;
 use super::outcome::{SettleKey, Settled, settle_bundle};
 use super::signed_repo::{AuthorKey, CommitFrame, Curve, Repo};
@@ -1145,7 +1144,7 @@ async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup
         pool.clone(),
         p.resolver,
         p.client,
-        AnyOutboxRow,
+        crate::testing::own_takedown_rule(),
         Duration::from_millis(50),
     );
     let started = Instant::now();

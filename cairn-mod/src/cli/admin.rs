@@ -112,14 +112,14 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
 /// `cairn admin relay-proof-backfill`: the PDS client is the service's
 /// (its `[service]` key loaded as `cairn serve` loads it, though every read
 /// here is unauthenticated), the resolver and client `cairn serve`'s, and
-/// the own-takedown rule the follow-up reads' interim check.
+/// the own-takedown rule the shared one, as configured.
 async fn relay_proof_backfill(loaded: &crate::config::Loaded) -> ExitCode {
     use std::sync::Arc;
 
     use crate::clients::pds::PdsClient;
     use crate::clock::SystemClock;
+    use crate::outbox::own_takedown::OwnTakedownRule;
     use crate::relay::backfill;
-    use crate::relay::followup::AnyOutboxRow;
 
     let key = match super::serve::load_signing_key(loaded) {
         Ok(k) => k,
@@ -133,7 +133,8 @@ async fn relay_proof_backfill(loaded: &crate::config::Loaded) -> ExitCode {
     let resolver = super::serve::upstream_resolver(loaded, http.clone());
     let signer = super::serve::outbound_signer(loaded, Arc::new(key), Arc::new(SystemClock));
     let pds = PdsClient::new(http, signer, Arc::new(SystemClock));
-    match backfill::run(&pool, &resolver, &pds, &AnyOutboxRow).await {
+    let own = OwnTakedownRule::from_config(&loaded.config);
+    match backfill::run(&pool, &resolver, &pds, &own).await {
         Ok(results) => {
             print!("{}", backfill_report(&results));
             ExitCode::SUCCESS

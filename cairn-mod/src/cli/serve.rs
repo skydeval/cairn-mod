@@ -48,8 +48,8 @@ use crate::model::labels::sequencer::Sequencer;
 use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
+use crate::outbox::own_takedown::OwnTakedownRule;
 use crate::relay::TrackedSet;
-use crate::relay::followup::AnyOutboxRow;
 use crate::telemetry::Metrics;
 use crate::ui::UiState;
 use crate::ui::oauth::{Client, EcKey, Flows};
@@ -386,8 +386,7 @@ where
     background.extend(relay_tasks);
     if !loaded.config.relays.urls.is_empty() {
         // Missing-rev deadlines, gap serving and follow-up reads at the
-        // author's PDS. The own-takedown check is the interim superset until
-        // the shared predicate lands.
+        // author's PDS, under the shared own-takedown rule.
         let http = upstream_http(loaded);
         let clock = Arc::new(SystemClock);
         let signer = outbound_signer(loaded, key.clone(), clock.clone());
@@ -402,7 +401,7 @@ where
             pool.clone(),
             relay_resolver,
             PdsClient::new(http, signer, clock),
-            AnyOutboxRow,
+            OwnTakedownRule::from_config(&loaded.config),
         ));
     }
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);

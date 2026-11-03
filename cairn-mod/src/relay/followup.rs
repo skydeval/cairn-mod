@@ -12,9 +12,12 @@
 //!   `RecordNotFound`, or a repo the host no longer has, marks the record
 //!   deleted; the URI's report rows are re-evaluated. A taken-down or
 //!   deactivated account is a failed read (logged `pds_account_inactive`
-//!   outside the own-takedown rule). A not-found while cairn's own takedown
-//!   may be applied at that PDS is a failed read ([`OwnTakedownCheck`],
-//!   judged with step 1's send time). A failed read is retried on 5/5/15/60/240
+//!   outside the own-takedown rule). Under the shared own-takedown rule
+//!   ([`OwnTakedownCheck`]; in production
+//!   [`crate::outbox::own_takedown::OwnTakedownRule`], judged for the host
+//!   the read was sent to with step 1's send time) a not-found or an
+//!   inactive account is a failed read, and a version under an account row
+//!   of cairn's is `source_asserted` with no live state. A failed read is retried on 5/5/15/60/240
 //!   minutes (the 1-minute step is 5: no read of a URI within 5 minutes of
 //!   the last), then dropped; a success or the drop resets the attempts.
 //! - **Gap serving** ([`serve_gaps_once`]): each `relay_gap` row queues a
@@ -27,7 +30,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgPool;
 use url::Url;
 
 use super::apply::queue_followup;
@@ -50,53 +53,6 @@ pub const RETRY_STEPS: [TimeDelta; 5] = [
 ];
 
 pub use crate::outbox::own_takedown::OwnTakedownCheck;
-use crate::outbox::own_takedown::{Covered, Judgment};
-
-/// The interim check until  moves this path to the shared rule
-/// ([`crate::outbox::own_takedown::OwnTakedownRule`]): any account row of
-/// the DID or record row of the URI in the outbox, at any target and in any
-/// state, counts as "may be applied". A superset of the rule's answer, so
-/// it errs toward a failed read over a false deletion. These paths never
-/// read E5, so it answers no URI as under cairn's takedown at prism.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AnyOutboxRow;
-
-impl OwnTakedownCheck for AnyOutboxRow {
-    async fn judge(
-        &self,
-        conn: &mut PgConnection,
-        _host: &Url,
-        covered: Covered<'_>,
-        _sent_at: DateTime<Utc>,
-    ) -> Result<Judgment, sqlx::Error> {
-        let (uri, did) = match covered {
-            Covered::Record { uri, did } => (Some(uri), did),
-            Covered::Blob { did, .. } | Covered::Account { did } => (None, did),
-        };
-        let (account_row, subject_row): (bool, bool) = sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'account' AND did = $2),
-                    EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'record' AND uri = $1)",
-        )
-        .bind(uri)
-        .bind(did)
-        .fetch_one(conn)
-        .await?;
-        Ok(Judgment {
-            subject_row,
-            account_row,
-            window: false,
-        })
-    }
-
-    async fn under_prism_takedown(
-        &self,
-        _conn: &mut PgConnection,
-        _uri: &str,
-        _did: &str,
-    ) -> Result<bool, sqlx::Error> {
-        Ok(false)
-    }
-}
 
 /// What one follow-up read did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,44 +131,31 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
     let now = tx.db_now().await?;
-    let mut read = read;
-    // The own-takedown rule, over the whole read: step 1's send time.
-    let under_rule = match (&subject, &read.outcome) {
-        (Some(s), RecordAnswer::NotFound)
-        | (Some(s), RecordAnswer::Failed(ReadFailure::AccountInactive(_))) => {
-            own.may_be_applied(tx.conn(), &read.host, uri, s.did(), read.sent_at)
+    // The own-takedown rule is judged by `apply_read` under this lock, for
+    // the host the read was sent to, from step 1's send time: a not-found or
+    // an inactive account under it is a failed read, and a version under an
+    // account row of cairn's is `source_asserted` with no live state.
+    let completed = match &subject {
+        Some(s) => {
+            let rp = s.record_path().expect("a record subject");
+            let private = s.is_private_post();
+            let input = ChainInput {
+                pds_host: host.as_ref(),
+                ..ChainInput::new(uri, s.did(), rp.collection(), rp.rkey(), private, &[])
+            };
+            let outcome = ReadOutcome {
+                answers: vec![Answer::Pds(read, private.then_some(PdsReason::NoRecord))],
+                completed: true,
+                degraded: false,
+                pds_host: host.clone(),
+                account,
+            };
+            apply_read(tx.conn(), &input, &outcome, false, own)
                 .await?
+                .completed
         }
-        _ => false,
+        None => false,
     };
-    match &read.outcome {
-        RecordAnswer::NotFound if under_rule => {
-            read.outcome = RecordAnswer::Failed(ReadFailure::Fetch(
-                "cairn's own takedown may be applied at this PDS".to_owned(),
-            ));
-        }
-        RecordAnswer::Failed(ReadFailure::AccountInactive(state)) if !under_rule => {
-            tracing::warn!(event = "pds_account_inactive", uri, status = state.as_str());
-        }
-        _ => {}
-    }
-    let completed = !matches!(read.outcome, RecordAnswer::Failed(_));
-    if completed && let Some(s) = &subject {
-        let rp = s.record_path().expect("a record subject");
-        let private = s.is_private_post();
-        let input = ChainInput {
-            pds_host: host.as_ref(),
-            ..ChainInput::new(uri, s.did(), rp.collection(), rp.rkey(), private, &[])
-        };
-        let outcome = ReadOutcome {
-            answers: vec![Answer::Pds(read, private.then_some(PdsReason::NoRecord))],
-            completed: true,
-            degraded: false,
-            pds_host: host.clone(),
-            account,
-        };
-        apply_read(tx.conn(), &input, &outcome, false, own).await?;
-    }
     let result = if completed {
         FollowupOutcome::Completed
     } else if usize::try_from(attempts).unwrap_or(0) >= RETRY_STEPS.len() {

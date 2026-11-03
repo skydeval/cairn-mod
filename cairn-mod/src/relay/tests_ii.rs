@@ -11,7 +11,7 @@ use url::Url;
 
 use super::apply::{CommitApplied, CommitLevel, apply_commit};
 use super::chain::{self, GapKind, tid_at};
-use super::followup::{self, AccountChecks, AnyOutboxRow, FollowupOutcome, OwnTakedownCheck};
+use super::followup::{self, AccountChecks, FollowupOutcome, OwnTakedownCheck};
 use super::frame::{Action, Commit, Op, encode_frame};
 use super::tests::{
     Capture, DID, R1, R2, author, consumer, count, last_rev, post, signed_frame, track,
@@ -477,9 +477,15 @@ async fn live(pool: &PgPool, uri: &str) -> Live {
 }
 
 async fn run_followups(pool: &PgPool, p: &Pds) -> usize {
-    followup::followup_once(pool, &p.resolver, &p.client, &AnyOutboxRow, 10)
-        .await
-        .unwrap()
+    followup::followup_once(
+        pool,
+        &p.resolver,
+        &p.client,
+        &crate::testing::own_takedown_rule(),
+        10,
+    )
+    .await
+    .unwrap()
 }
 
 #[sqlx::test]
@@ -687,26 +693,102 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
         account: None,
     };
     let mut conn = pool.acquire().await.unwrap();
-    apply_read(&mut conn, &input, &outcome, false, &AnyOutboxRow)
-        .await
-        .unwrap();
+    apply_read(
+        &mut conn,
+        &input,
+        &outcome,
+        false,
+        &crate::testing::own_takedown_rule(),
+    )
+    .await
+    .unwrap();
     let (current, deleted, _) = live(&pool, &priv_uri("p")).await;
     assert!(deleted.is_some() && current.is_none(), "still deleted");
+}
+
+/// #67: the follow-up judges the shared rule for the host it read: an
+/// account row of cairn's at that host makes a version `source_asserted`
+/// with no live state; a row at another host holds nothing, so a
+/// `RecordNotFound` there is the author's deletion.
+#[sqlx::test]
+async fn the_followup_uses_the_shared_rule_for_the_host_it_read(pool: PgPool) {
+    track_priv(&pool, "v").await;
+    track_priv(&pool, "n").await;
+    let p = pds().await;
+    let here = crate::config::normalize_url(&p.stub.url()).unwrap();
+    for target in [here.as_str(), "https://elsewhere.example"] {
+        sqlx::query(
+            "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, ref, applied,
+                                             created_at, updated_at)
+             VALUES ('account', $3, $2, $1, 'r', $4, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(DID)
+        .bind(target)
+        .bind(format!("did:web:t{}.example", target.len()))
+        .bind(true)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // A version under the applied account row at the stub.
+    let real = priv_value(77);
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::json(
+            200,
+            &json!({"uri": priv_uri("v"), "cid": cid_of(&real), "value": real}),
+        )],
+    );
+    queue_now(&pool, &priv_uri("v")).await;
+    assert_eq!(run_followups(&pool, &p).await, 1);
+    let prov: String = sqlx::query_scalar("SELECT provenance FROM subject_snapshot WHERE cid = $1")
+        .bind(cid_of(&real))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(prov, "source_asserted", "under an account row");
+    assert_eq!(live(&pool, &priv_uri("v")).await.0, None, "no live state");
+
+    // The stub's row settles (reversed, confirmed long ago); only the other
+    // host's applied row is left, which does not hold for this read.
+    sqlx::query(
+        "UPDATE enforcement_outbox SET applied = false, generation = 2, pushed_generation = 2,
+             pushed_applied = false WHERE target_url = $1",
+    )
+    .bind(here.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    p.stub.script(
+        "GET",
+        "/xrpc/com.atproto.repo.getRecord",
+        [Reply::xrpc_error(400, "RecordNotFound", "gone")],
+    );
+    queue_now(&pool, &priv_uri("n")).await;
+    assert_eq!(run_followups(&pool, &p).await, 1);
+    assert!(
+        live(&pool, &priv_uri("n")).await.1.is_some(),
+        "a deletion: no row for this host may be applied"
+    );
 }
 
 #[sqlx::test]
 async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool: PgPool) {
     track_priv(&pool, "p").await;
+    let p = pds().await;
+    // #67: the row is for the host the read is sent to (the stub PDS).
+    let host = crate::config::normalize_url(&p.stub.url()).unwrap();
     sqlx::query(
         "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied, created_at, updated_at)
-         VALUES ('record', 'did:web:pds.example', 'https://pds.example', $1, $2, 'r', true, clock_timestamp(), clock_timestamp())",
+         VALUES ('record', 'did:web:pds.example', $3, $1, $2, 'r', true, clock_timestamp(), clock_timestamp())",
     )
     .bind(DID)
     .bind(priv_uri("p"))
+    .bind(host.as_str())
     .execute(&pool)
     .await
     .unwrap();
-    let p = pds().await;
     queue_now(&pool, &priv_uri("p")).await;
     p.stub.script(
         "GET",
@@ -724,7 +806,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &pool,
         &p.resolver,
         &p.client,
-        &AnyOutboxRow,
+        &crate::testing::own_takedown_rule(),
         &mut AccountChecks::new(),
         &priv_uri("p"),
         due,
@@ -750,7 +832,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &pool,
         &p.resolver,
         &p.client,
-        &AnyOutboxRow,
+        &crate::testing::own_takedown_rule(),
         &mut AccountChecks::new(),
         &priv_uri("p"),
         due2,
@@ -770,7 +852,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
         &pool,
         &p.resolver,
         &p.client,
-        &AnyOutboxRow,
+        &crate::testing::own_takedown_rule(),
         &mut AccountChecks::new(),
         &priv_uri("p"),
         due2,

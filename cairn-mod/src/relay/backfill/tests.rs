@@ -22,10 +22,10 @@ use crate::auth::outbound::ServiceSigner;
 use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clock::SystemClock;
 use crate::relay::chain::tid_at;
-use crate::relay::followup::AnyOutboxRow;
 use crate::relay::frame::car;
 use crate::relay::signed_repo::{AuthorKey, Block, Repo, SignedCommit};
 use crate::relay::tests::{Capture, post};
+use crate::testing::own_takedown_rule;
 use crate::testing::{Reply, StubServer};
 
 const DID: &str = "did:plc:backfillauthor";
@@ -126,6 +126,14 @@ impl Env {
         super::run(pool, &self.resolver, &self.pds, own)
             .await
             .unwrap()
+    }
+
+    /// The stub PDS's URL, normalized as an outbox row stores it.
+    fn host(&self) -> String {
+        crate::config::normalize_url(&self.stub.url())
+            .unwrap()
+            .as_str()
+            .to_owned()
     }
 }
 
@@ -285,7 +293,7 @@ async fn a_current_version_is_raised_with_a_proof_row_and_nothing_else_changes(p
     let cap = Capture::default();
     let results = {
         let _guard = cap.install();
-        env.run(&pool, &AnyOutboxRow).await
+        env.run(&pool, &own_takedown_rule()).await
     };
     assert_eq!(
         results,
@@ -375,7 +383,7 @@ async fn a_current_version_is_raised_with_a_proof_row_and_nothing_else_changes(p
             .await
             .unwrap();
     let sent = env.stub.requests().len();
-    assert!(env.run(&pool, &AnyOutboxRow).await.is_empty());
+    assert!(env.run(&pool, &own_takedown_rule()).await.is_empty());
     assert_eq!(env.stub.requests().len(), sent, "a re-run sends nothing");
     assert_eq!(proof_rows(&pool).await, 1);
     let again: Option<chrono::DateTime<Utc>> =
@@ -397,7 +405,7 @@ async fn a_version_no_longer_current_is_never_read(pool: PgPool) {
     seed(&pool, "a", &a, &newer.0).await;
     env.serve(sync_car(&commit, "a", Some(&a)));
     let before = untouchable(&pool).await;
-    assert!(env.run(&pool, &AnyOutboxRow).await.is_empty());
+    assert!(env.run(&pool, &own_takedown_rule()).await.is_empty());
     assert!(env.stub.requests().is_empty(), "no document, no PDS read");
     assert_eq!(proof_cols(&pool, "a", &a.0).await, not_checked());
     assert_eq!(proof_rows(&pool).await, 0);
@@ -482,7 +490,7 @@ async fn a_car_that_proves_nothing_changes_nothing(pool: PgPool) {
     for (what, bytes, want) in cases {
         env.serve(bytes);
         let sent = env.sync_reads();
-        let results = env.run(&pool, &AnyOutboxRow).await;
+        let results = env.run(&pool, &own_takedown_rule()).await;
         assert_eq!(results.len(), 1, "{what}");
         assert_eq!(results[0].outcome, want, "{what}");
         assert_eq!(env.sync_reads(), sent + 1, "{what}: read");
@@ -502,14 +510,14 @@ async fn a_car_that_proves_nothing_changes_nothing(pool: PgPool) {
             "Could not find record",
         )],
     );
-    let results = env.run(&pool, &AnyOutboxRow).await;
+    let results = env.run(&pool, &own_takedown_rule()).await;
     assert_eq!(results[0].outcome, Outcome::ReadFailed);
     assert_eq!(proof_cols(&pool, "a", &a.0).await, not_checked());
     assert_eq!(untouchable(&pool).await, before);
 
     // The genuine CAR proves it, so the cases above failed on their own.
     env.serve(sync_car(&commit, "a", Some(&a)));
-    let results = env.run(&pool, &AnyOutboxRow).await;
+    let results = env.run(&pool, &own_takedown_rule()).await;
     assert_eq!(results[0].outcome, Outcome::Verified { proof_kept: true });
 }
 
@@ -576,7 +584,7 @@ async fn an_inactive_or_missing_repo_sends_no_sync_get_record(pool: PgPool) {
     for (what, step1, step2, want) in cases {
         env.stub.script("GET", RS, [step1]);
         env.stub.script("GET", LC, [step2]);
-        let results = env.run(&pool, &AnyOutboxRow).await;
+        let results = env.run(&pool, &own_takedown_rule()).await;
         assert_eq!(results.len(), 1, "{what}");
         assert_eq!(results[0].outcome, want, "{what}");
         assert_eq!(env.sync_reads(), 0, "{what}: no sync.getRecord");
@@ -595,23 +603,33 @@ async fn an_answer_under_cairns_own_takedown_changes_nothing(pool: PgPool) {
     let (commit, a) = genuine(&env.repo, 1);
     seed(&pool, "a", &a, &a.0).await;
     env.serve(sync_car(&commit, "a", Some(&a)));
+    let own = own_takedown_rule();
+    let insert = |kind: &'static str, row_uri: Option<String>, target_url: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied,
+                                                 created_at, updated_at)
+                 VALUES ($1, 'did:web:' || md5($4), $4, $2, $3, 'r', true,
+                         clock_timestamp(), clock_timestamp())
+                 RETURNING id",
+            )
+            .bind(kind)
+            .bind(DID)
+            .bind(row_uri)
+            .bind(target_url)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // #67: a row for another host does not hold the rule for this read.
+    let elsewhere = insert("account", None, "https://elsewhere.example".to_owned()).await;
     for (kind, row_uri) in [("record", Some(uri("a"))), ("account", None)] {
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied,
-                                             created_at, updated_at)
-             VALUES ($1, 'did:web:pds.example', 'https://pds.example', $2, $3, 'r', true,
-                     clock_timestamp(), clock_timestamp())
-             RETURNING id",
-        )
-        .bind(kind)
-        .bind(DID)
-        .bind(row_uri)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let id = insert(kind, row_uri, env.host()).await;
         let before = untouchable(&pool).await;
         let sent = env.sync_reads();
-        let results = env.run(&pool, &AnyOutboxRow).await;
+        let results = env.run(&pool, &own).await;
         assert_eq!(results[0].outcome, Outcome::OwnTakedown, "{kind}");
         assert_eq!(env.sync_reads(), sent + 1, "{kind}: the read was made");
         assert_eq!(proof_cols(&pool, "a", &a.0).await, not_checked(), "{kind}");
@@ -623,8 +641,14 @@ async fn an_answer_under_cairns_own_takedown_changes_nothing(pool: PgPool) {
             .await
             .unwrap();
     }
-    // With the rule no longer holding, the same answer proves the version.
-    let results = env.run(&pool, &AnyOutboxRow).await;
+    // With the rule no longer holding (only the other host's row is left),
+    // the same answer proves the version.
+    let left: i64 = sqlx::query_scalar("SELECT id FROM enforcement_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, elsewhere);
+    let results = env.run(&pool, &own).await;
     assert_eq!(results[0].outcome, Outcome::Verified { proof_kept: true });
     assert_eq!(proof_rows(&pool).await, 1);
 }
@@ -638,7 +662,7 @@ async fn an_unreachable_document_proves_nothing(pool: PgPool) {
     env.stub
         .script("GET", &format!("/{DID}"), [Reply::status(502)]);
     let before = untouchable(&pool).await;
-    let results = env.run(&pool, &AnyOutboxRow).await;
+    let results = env.run(&pool, &own_takedown_rule()).await;
     assert_eq!(results[0].outcome, Outcome::IdentityUnavailable);
     assert!(env.stub.requests_to(RS).is_empty());
     assert_eq!(env.sync_reads(), 0);
