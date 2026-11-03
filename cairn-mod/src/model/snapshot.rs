@@ -7,7 +7,10 @@
 //!   the first writer's source kept except a `reveal_fetch` row relabelled by
 //!   intake, provenance only raised, `e5_fallback` cleared when E5 serves the
 //!   version. The value is never replaced, and no function here deletes a
-//!   version.
+//!   version. A `(uri, cid)` a relay frame proved (a `relay_proof` row, or
+//!   a verified hosting row when the proof was too large to keep) is stored
+//!   with `commit_proof = verified`, whatever the path ( "Commit
+//!   verification").
 //! - [`apply_live`]: `subject_record_state` live state, with the `state_at`
 //!   rule and the `live_from_fallback` marker.
 //! - [`current_version`], [`deletion_stands`], [`reevaluate`].
@@ -187,7 +190,29 @@ pub async fn store_version(
     .bind(v.source_relay)
     .bind(v.indexed_at)
     .bind(v.intake)
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
+    .await?;
+    // Commit verification: whatever path
+    // stores a (uri, cid) a relay frame already proved takes `commit_proof =
+    // verified` from its proof row or, when the proof was too large to
+    // keep, from its verified hosting row. Raise-only.
+    sqlx::query(
+        "UPDATE subject_snapshot s SET commit_proof = 'verified', commit_proof_reason = NULL,
+             commit_proof_rev = p.rev, commit_proof_cid = p.commit_cid,
+             commit_proof_at = clock_timestamp()
+         FROM (SELECT rev, commit_cid FROM (
+                   SELECT 0 AS k, rev, commit_cid FROM relay_proof
+                   WHERE uri = $1 AND cid = $2
+                   UNION ALL
+                   SELECT 1, signed_rev, commit_cid FROM hosting_event
+                   WHERE kind = 'record' AND uri = $1 AND cid = $2 AND op IN ('create', 'update')
+                         AND verification = 'verified'
+               ) q ORDER BY k LIMIT 1) p
+         WHERE s.uri = $1 AND s.cid = $2 AND s.commit_proof IS DISTINCT FROM 'verified'",
+    )
+    .bind(v.uri)
+    .bind(&cid)
+    .execute(conn)
     .await?;
     Ok(Stored::Version { cid, new: inserted })
 }

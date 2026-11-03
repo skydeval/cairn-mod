@@ -363,16 +363,18 @@ impl Consumer {
                 .set(lag.max(0.0));
         }
         let result = match &**frame {
-            Frame::Commit(c) => match apply_commit(&self.pool, &self.relay, c, &self.tracked).await
-            {
-                Ok(applied) => {
-                    if applied.hold {
-                        self.tracked.hold(&self.relay, frame.clone());
+            Frame::Commit(c) => {
+                match apply_commit(&self.pool, &self.relay, c, &self.tracked, &self.resolver).await
+                {
+                    Ok(applied) => {
+                        if applied.hold {
+                            self.tracked.hold(&self.relay, frame.clone());
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    Err(e) => Err(e),
                 }
-                Err(e) => Err(e),
-            },
+            }
             Frame::Account {
                 seq,
                 did,

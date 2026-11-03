@@ -8,6 +8,9 @@
 //! - [`apply`]: the writes (`hosting_event`, relay versions, follow-up
 //!   queue, the bounds, the cursor);
 //! - [`chain`]: the per-relay chains, gaps and missing-rev deadlines;
+//! - [`outcome`]: what a verification outcome writes (the hosting row's
+//!   rules, stored blocks, proof rows, the signed-rev mark, parked bundles)
+//!   and the settle of a parked bundle;
 //! - [`followup`]: follow-up reads at the author's PDS and gap serving;
 //! - [`stream`]: one relay's connection, reconnects and cursor;
 //! - [`verify`]: commit verification's pure, panic-free core (the commit,
@@ -27,6 +30,7 @@ pub mod car_index;
 pub mod chain;
 pub mod followup;
 pub mod frame;
+pub mod outcome;
 #[cfg(any(test, feature = "stubs"))]
 pub mod signed_repo;
 pub mod stream;
@@ -140,3 +144,5 @@ pub async fn start(
 mod tests;
 #[cfg(test)]
 mod tests_ii;
+#[cfg(test)]
+mod tests_iii;

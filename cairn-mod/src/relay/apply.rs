@@ -1,23 +1,33 @@
 //! What the relay consumer writes (, "Where the
-//! chain is written").
+//! chain is written", "Commit verification").
 //!
-//! - **A commit touching tracked URIs:** one short transaction per URI, in
-//!   ascending URI order, each under the URI's lock: a `hosting_event` row
-//!   per op, unique on `(did, uri, rev, op, cid)` (a unique conflict is a
-//!   copy, already applied); for a create or update whose block the CAR
-//!   carries, the block stored as a `relay` version (`source_asserted`,
-//!   `source_relay`), CID-checked, never as live state; and a follow-up read
-//!   queued when the op is new. The relay's chain step for the DID
-//!   ([`chain::step`], with any gap it finds) is in the last of those
-//!   transactions. New ops beside a same-rev op of another CID log
-//!   `relay_conflicting_op`, below an applied rev `relay_out_of_order`.
+//! - **A commit touching tracked URIs:** first the op cap (below), then the
+//!   frame is checked once ([`verify`]): the keyless commit-level steps, the
+//!   signature against a **current** document for the delivering relay
+//!   ([`DidResolver::current_for_relay`]; the consumer never fetches), and
+//!   cairn's MST lookup per tracked op. Each op gets its class: `verified`,
+//!   a keyless refusal (`commit_missing`, `commit_invalid`,
+//!   `frame_mismatch`, `bad_signature` for a signature that can never
+//!   verify, `mst_mismatch`, `mst_incomplete`), `mst_invalid` (signature
+//!   verified), or `pending` (no current document, or it does not verify
+//!   the signature). Then one short transaction per URI, in ascending URI
+//!   order, each under the URI's lock (and the DID's `relay_gap` step):
+//!   each op's copy is written by [`outcome::write_copy`] (the hosting row,
+//!   raise-only; the block stored only for a verified or stored-unverified
+//!   op; a refused op's DID gap; a pending op's parked bundle), and a
+//!   follow-up read is queued when an op's row is new. The relay's chain
+//!   step for the DID ([`chain::step`], with any gap it finds, on the
+//!   frame's rev as in ) is in the last of those transactions.
 //! - **Bounds:** a block over 2 MiB is refused (`relay_block_too_large`); at
 //!   most 20 unraised versions per URI and relay are kept
 //!   (`relay_version_cap`); past 10,000 ops a day per relay and DID the ops
-//!   are counted, not written, and a DID gap is written (`relay_op_cap`).
-//! - **A commit touching no tracked URI of a tracked DID:** the chain step
-//!   alone, in a short transaction that takes the `tracked_account` row
-//!   `FOR SHARE` first.
+//!   are counted, not verified and not written, and a DID gap is written
+//!   (`relay_op_cap`), whatever the frame's check would have said.
+//! - **A commit touching no tracked URI of a tracked DID:** the commit-level
+//!   steps only, against a current document only, never deferred
+//!   (`relay_commit_check` logged with `verified`, the keyless class, or
+//!   `unchecked`), then the chain step alone, in a short transaction that
+//!   takes the `tracked_account` row `FOR SHARE` first.
 //! - **`#account` / `#identity` of a tracked DID:** one row each, in a short
 //!   transaction after the `tracked_account` row `FOR SHARE`.
 //!
@@ -34,15 +44,35 @@ use sqlx::{PgConnection, PgPool};
 use super::car_index::CarIndex;
 use super::chain::{self, StepInput};
 use super::frame::{Action, Commit, Op};
+use super::outcome::{self, OpCopy, Outcome, Parked, Proof, RecordBlock};
 use super::tracked::{Class, TrackedSet};
+use super::verify::{self, CheckedCommit, FrameKind, KeyCheck, Lookup};
+use crate::clients::did::DidResolver;
 use crate::db::{OrderedTx, RowLock, TxError};
-use crate::model::record::{decode_block, value_to_json};
-use crate::model::snapshot::{NewVersion, Provenance, SourceKind, Stored, store_version};
 
 /// The largest record block stored.
 pub const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 /// The most unraised versions kept per URI and relay.
 pub const MAX_UNRAISED_VERSIONS: i64 = 20;
+
+/// A frame's commit-level result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitLevel {
+    /// The keyless steps passed and the signature verified against a
+    /// current document; `data` is the commit's MST root.
+    Verified {
+        /// The commit's `data`.
+        data: Cid,
+    },
+    /// The keyless steps passed, but no current document verified the
+    /// signature now (`pending` for a frame with tracked ops, `unchecked`
+    /// for one without).
+    NotVerified,
+    /// A keyless commit-level failure: `commit_missing`, `commit_invalid`,
+    /// `frame_mismatch`, or a signature that can never verify
+    /// (`bad_signature`).
+    Failed(verify::Class),
+}
 
 /// What one commit wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,15 +87,143 @@ pub struct CommitApplied {
     pub dropped: usize,
     /// Whether the relay's chain row was written.
     pub chain: bool,
-    /// A DID gap was written.
+    /// A DID gap was written (by the chain step or a refused op).
     pub gap: bool,
-    /// Over the day's op cap: ops counted, not written.
+    /// Over the day's op cap: ops counted, not verified, not written.
     pub capped: bool,
     /// Some op or the DID is pending: the frame must be held.
     pub hold: bool,
+    /// Tracked ops whose own outcome was `verified`.
+    pub verified: usize,
+    /// Tracked ops whose own outcome was refused.
+    pub refused: usize,
+    /// Bundles parked (pending ops, minus the shortcuts and replays).
+    pub parked: usize,
+    /// The frame's commit-level result, when it was checked (not for a
+    /// frame over the op cap, nor one of an untracked or pending DID).
+    pub commit: Option<CommitLevel>,
 }
 
-/// Apply the tracked part of `c` from `relay`.
+/// One tracked op of a frame, checked.
+struct Checked<'f> {
+    op: &'f Op,
+    outcome: Outcome,
+    block: RecordBlock<'f>,
+}
+
+/// The record block an op names, through the frame's index.
+fn record_block<'f>(index: &mut CarIndex<'f>, op: &Op) -> RecordBlock<'f> {
+    match &op.cid {
+        Some(cid) if op.action != Action::Delete => match index.block(cid) {
+            Some(b) => RecordBlock::Good(b),
+            None if index.carries(cid) => RecordBlock::Corrupt,
+            None => RecordBlock::Absent,
+        },
+        _ => RecordBlock::Absent,
+    }
+}
+
+/// The keyless commit-level steps and, when they pass, the signature
+/// against a current document for `relay` (never fetched).
+fn check_frame(
+    index: &mut CarIndex<'_>,
+    resolver: &DidResolver,
+    relay: &str,
+    c: &Commit,
+) -> (Result<CheckedCommit, verify::Class>, Option<KeyCheck>) {
+    let checked = verify::check_commit(
+        index,
+        FrameKind::Commit {
+            commit: c.commit.as_ref(),
+            repo: &c.repo,
+            rev: &c.rev,
+        },
+    );
+    let key = match &checked {
+        Ok(commit) => resolver
+            .current_for_relay(relay, &c.repo)
+            .map(|cur| verify::verify_with_key(commit, cur.doc.verification_key("atproto"))),
+        Err(_) => None,
+    };
+    (checked, key)
+}
+
+fn commit_level(
+    checked: &Result<CheckedCommit, verify::Class>,
+    key: Option<&KeyCheck>,
+) -> CommitLevel {
+    match (checked, key) {
+        (Err(class), _) => CommitLevel::Failed(*class),
+        (Ok(commit), Some(KeyCheck::Verified { .. })) => CommitLevel::Verified {
+            data: commit.data.clone(),
+        },
+        (Ok(_), _) => CommitLevel::NotVerified,
+    }
+}
+
+/// Check one tracked op of a frame whose commit-level result is `checked`.
+fn check_op<'f>(
+    index: &mut CarIndex<'f>,
+    lookup: &mut Lookup,
+    checked: &Result<CheckedCommit, verify::Class>,
+    key: Option<&KeyCheck>,
+    op: &'f Op,
+) -> Checked<'f> {
+    let block = record_block(index, op);
+    let commit = match checked {
+        Err(class) => {
+            return Checked {
+                op,
+                outcome: Outcome::Final {
+                    class: *class,
+                    proof: None,
+                },
+                block,
+            };
+        }
+        Ok(commit) => commit,
+    };
+    let found = lookup.find(
+        index,
+        &commit.data,
+        &verify::op_key(&op.collection, &op.rkey),
+    );
+    let class = verify::classify(op.action, op.cid.as_ref(), &found.outcome, key, false);
+    let outcome = match class {
+        verify::Class::Verified => {
+            let nodes = outcome::visited_blocks(index, &found.visited);
+            Outcome::Final {
+                class,
+                proof: match key {
+                    Some(KeyCheck::Verified { key }) => Some(Proof {
+                        key: key.clone(),
+                        car: outcome::proof_car(commit, nodes),
+                    }),
+                    _ => None,
+                },
+            }
+        }
+        verify::Class::Pending => {
+            let mut blocks = outcome::visited_blocks(index, &found.visited);
+            // The record block as published, never one that would be
+            // refused at settle.
+            if let (RecordBlock::Good(b), Some(cid)) = (block, &op.cid)
+                && b.len() <= MAX_BLOCK_BYTES
+            {
+                blocks.push((cid.clone(), b.to_vec()));
+            }
+            Outcome::Pending(Parked {
+                car: outcome::proof_car(commit, blocks),
+                lookup: found.as_column().unwrap_or_default(),
+            })
+        }
+        class => Outcome::Final { class, proof: None },
+    };
+    Checked { op, outcome, block }
+}
+
+/// Apply the tracked part of `c` from `relay`, verifying it against
+/// `resolver`'s current documents (read only, never fetched).
 ///
 /// # Errors
 ///
@@ -75,6 +233,7 @@ pub async fn apply_commit(
     relay: &str,
     c: &Commit,
     tracked: &TrackedSet,
+    resolver: &DidResolver,
 ) -> Result<CommitApplied, TxError> {
     let did = c.repo.as_str();
     let mut out = CommitApplied::default();
@@ -99,11 +258,28 @@ pub async fn apply_commit(
         force_gap: false,
     };
     if by_uri.is_empty() {
-        if did_class == Class::Tracked
-            && let Some(step) = chain::step_alone(pool, input).await?
-        {
-            out.chain = true;
-            out.gap = step.gap;
+        if did_class == Class::Tracked {
+            //: the commit-level steps only, against a current document
+            // only, never deferred (nothing would be stored).
+            let mut index = CarIndex::new(&c.blocks);
+            let (checked, key) = check_frame(&mut index, resolver, relay, c);
+            let level = commit_level(&checked, key.as_ref());
+            let class = match &level {
+                CommitLevel::Verified { .. } => verify::Class::Verified,
+                CommitLevel::NotVerified => verify::Class::Unchecked,
+                CommitLevel::Failed(class) => *class,
+            };
+            tracing::info!(
+                event = "relay_commit_check",
+                relay,
+                did,
+                class = class.as_str()
+            );
+            out.commit = Some(level);
+            if let Some(step) = chain::step_alone(pool, input).await? {
+                out.chain = true;
+                out.gap = step.gap;
+            }
         }
         return Ok(out);
     }
@@ -130,35 +306,68 @@ pub async fn apply_commit(
         }
         return Ok(out);
     }
+    // The frame is checked once: one
+    // hash-checked block index and one lookup cache per frame.
+    let mut index = CarIndex::new(&c.blocks);
+    let (checked, key) = check_frame(&mut index, resolver, relay, c);
+    out.commit = Some(commit_level(&checked, key.as_ref()));
+    let mut lookup = Lookup::new();
+    let by_uri: Vec<(String, Vec<Checked<'_>>)> = by_uri
+        .into_iter()
+        .map(|(uri, ops)| {
+            let checked_ops = ops
+                .into_iter()
+                .map(|op| check_op(&mut index, &mut lookup, &checked, key.as_ref(), op))
+                .collect();
+            (uri, checked_ops)
+        })
+        .collect();
+    let commit_cid = c.commit.as_ref().map(Cid::to_string_base32);
     let last = by_uri.len() - 1;
-    // One hash-checked block index per frame.
-    let mut blocks = CarIndex::new(&c.blocks);
     for (i, (uri, ops)) in by_uri.into_iter().enumerate() {
         let mut tx = OrderedTx::begin(pool).await?;
         tx.lock_uri(&uri).await?;
         if i == last {
             chain::ensure_row(tx.conn(), relay, did).await?;
             tx.lock_relay_chain(relay, did).await?;
-            tx.lock_relay_gap(did).await?;
         }
+        // Any op may write a DID gap (a refused class).
+        tx.lock_relay_gap(did).await?;
         let now = tx.db_now().await?;
         let mut new_op = false;
-        for op in ops {
-            let new = insert_record_op(tx.conn(), relay, c, op, &uri, now).await?;
-            if new {
+        for checked_op in ops {
+            let op = checked_op.op;
+            let class = checked_op.outcome.class();
+            let copy = OpCopy {
+                relay,
+                did,
+                uri: &uri,
+                action: op.action,
+                collection: &op.collection,
+                cid: op.cid.as_ref(),
+                rev: &c.rev,
+                seq: c.seq,
+                event_time: c.time,
+                commit_cid: commit_cid.as_deref(),
+                arrival: now,
+            };
+            let w =
+                outcome::write_copy(tx.conn(), &copy, checked_op.outcome, checked_op.block, now)
+                    .await?;
+            if w.new {
                 out.written += 1;
                 new_op = true;
             } else {
                 out.copies += 1;
             }
-            if let Some(cid) = &op.cid
-                && op.action != Action::Delete
-            {
-                match store_block(tx.conn(), relay, c, &mut blocks, op, &uri, cid).await? {
-                    Some(Stored::Version { .. }) => out.stored += 1,
-                    Some(Stored::Dropped) => out.dropped += 1,
-                    None => {}
-                }
+            out.stored += usize::from(w.stored);
+            out.dropped += usize::from(w.dropped);
+            out.parked += usize::from(w.parked);
+            out.gap |= w.gap;
+            if class == verify::Class::Verified {
+                out.verified += 1;
+            } else if class.refused() {
+                out.refused += 1;
             }
         }
         if new_op {
@@ -166,153 +375,12 @@ pub async fn apply_commit(
         }
         if i == last {
             let step = chain::step(tx.conn(), input, now).await?;
-            out.gap = step.gap;
+            out.gap |= step.gap;
             out.chain = true;
         }
         tx.commit().await?;
     }
     Ok(out)
-}
-
-async fn insert_record_op(
-    conn: &mut PgConnection,
-    relay: &str,
-    c: &Commit,
-    op: &Op,
-    uri: &str,
-    now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let cid = op
-        .cid
-        .as_ref()
-        .map_or_else(String::new, Cid::to_string_base32);
-    let id: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO hosting_event
-             (did, uri, kind, op, cid, rev, relay, seq, event_time, received_at)
-         VALUES ($1, $2, 'record', $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (did, uri, rev, op, cid) WHERE kind = 'record' DO NOTHING
-         RETURNING id",
-    )
-    .bind(&c.repo)
-    .bind(uri)
-    .bind(op.action.as_str())
-    .bind(&cid)
-    .bind(&c.rev)
-    .bind(relay)
-    .bind(c.seq)
-    .bind(c.time)
-    .bind(now)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(id) = id else {
-        return Ok(false);
-    };
-    // A new op beside another with the same rev and a different CID (one is
-    // forged, or the repo forked), or below an op already applied: written
-    // all the same, and logged.
-    let (newer, conflicting): (Option<bool>, Option<bool>) = sqlx::query_as(
-        "SELECT bool_or(rev > $3), bool_or(rev = $3 AND op = $4 AND cid <> $5)
-         FROM hosting_event
-         WHERE did = $1 AND uri = $2 AND kind = 'record' AND id <> $6",
-    )
-    .bind(&c.repo)
-    .bind(uri)
-    .bind(&c.rev)
-    .bind(op.action.as_str())
-    .bind(&cid)
-    .bind(id)
-    .fetch_one(conn)
-    .await?;
-    if conflicting == Some(true) {
-        tracing::warn!(event = "relay_conflicting_op", relay, uri);
-    }
-    if newer == Some(true) {
-        tracing::info!(event = "relay_out_of_order", relay, uri);
-    }
-    Ok(true)
-}
-
-/// Store the op's block, if the CAR carries a section under its CID that
-/// hashes to it (the frame's [`CarIndex`]). `None` when there is no such
-/// block.
-async fn store_block(
-    conn: &mut PgConnection,
-    relay: &str,
-    c: &Commit,
-    blocks: &mut CarIndex<'_>,
-    op: &Op,
-    uri: &str,
-    cid: &Cid,
-) -> Result<Option<Stored>, sqlx::Error> {
-    let Some(block) = blocks.block(cid) else {
-        // Sections under the CID, none hashing to it: a forged or corrupt
-        // block, dropped and logged as  did.
-        if blocks.carries(cid) {
-            tracing::warn!(
-                event = "snapshot_cid_unverified",
-                uri,
-                source = "relay",
-                relay,
-                reason = "hash_mismatch"
-            );
-            return Ok(Some(Stored::Dropped));
-        }
-        return Ok(None);
-    };
-    if block.len() > MAX_BLOCK_BYTES {
-        tracing::warn!(event = "relay_block_too_large", relay, uri);
-        return Ok(Some(Stored::Dropped));
-    }
-    // At most 20 versions no stronger source raised, per URI and relay; past
-    // that this relay's new blocks for the URI are not stored.
-    let cid_text = cid.to_string_base32();
-    let (held, unraised): (bool, i64) = sqlx::query_as(
-        "SELECT bool_or(cid = $3) IS TRUE,
-                count(*) FILTER (WHERE source_relay = $2 AND provenance = 'source_asserted')
-         FROM subject_snapshot WHERE uri = $1",
-    )
-    .bind(uri)
-    .bind(relay)
-    .bind(&cid_text)
-    .fetch_one(&mut *conn)
-    .await?;
-    if !held && unraised >= MAX_UNRAISED_VERSIONS {
-        tracing::warn!(event = "relay_version_cap", relay, uri);
-        return Ok(None);
-    }
-    // The block must be canonical DAG-CBOR of a record of the op's
-    // collection; the store recomputes its CID against the op's.
-    let value = match decode_block(block) {
-        Ok(v) if v.type_name() == Some(op.collection.as_str()) => v,
-        _ => {
-            tracing::warn!(
-                event = "snapshot_cid_unverified",
-                uri,
-                source = "relay",
-                relay,
-                reason = "invalid_value"
-            );
-            return Ok(Some(Stored::Dropped));
-        }
-    };
-    let json = value_to_json(&value);
-    store_version(
-        conn,
-        NewVersion {
-            uri,
-            did: &c.repo,
-            given_cid: Some(&cid_text),
-            value: &json,
-            source: SourceKind::Relay,
-            provenance: Provenance::SourceAsserted,
-            e5_fallback: false,
-            source_relay: Some(relay),
-            indexed_at: None,
-            intake: false,
-        },
-    )
-    .await
-    .map(Some)
 }
 
 /// Queue a follow-up read of `uri`: one pending read per

@@ -54,7 +54,8 @@ impl Action {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    /// The action named `s` (`create`, `update`, `delete`).
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "create" => Some(Self::Create),
             "update" => Some(Self::Update),

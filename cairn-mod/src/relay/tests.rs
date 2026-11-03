@@ -11,6 +11,7 @@ use url::Url;
 use super::frame::{Action, encode_frame};
 use super::signed_repo::{CommitFrame, Repo, assert_genuine};
 use super::*;
+use crate::testing::identity::Identity;
 use crate::testing::relay_stub::RelayStub;
 use crate::testing::{EventFixture, TestSubject};
 
@@ -117,8 +118,49 @@ pub(super) fn path(rkey: &str) -> String {
     format!("app.bsky.feed.post/{rkey}")
 }
 
+thread_local! {
+    /// The identity stubs of the test on this thread, keyed by its database
+    /// (one per `sqlx::test`), so a resolver never outlives its test.
+    static IDENTITY: RefCell<Option<(String, Identity)>> = const { RefCell::new(None) };
+}
+
+/// A resolver holding a current document for [`DID`]'s repo (its key as
+/// `#atproto`), reached the way production's is
+/// ([`Identity::make_current`]): the consumer verifies its frames at once.
+pub(super) async fn verifying_resolver(pool: &PgPool) -> DidResolver {
+    let db: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let held = IDENTITY.with(|i| {
+        i.borrow()
+            .as_ref()
+            .filter(|(d, _)| *d == db)
+            .map(|(_, id)| id.resolver.clone())
+    });
+    if let Some(r) = held {
+        return r;
+    }
+    let id = Identity::start().await;
+    id.make_current(&author(DID)).await.unwrap();
+    let r = id.resolver.clone();
+    IDENTITY.with(|i| *i.borrow_mut() = Some((db, id)));
+    r
+}
+
+/// A consumer whose frames of [`DID`] verify at once
+/// ([`verifying_resolver`]).
+pub(super) async fn verifying_consumer(
+    pool: &PgPool,
+    relay: &str,
+    tracked: &Arc<TrackedSet>,
+) -> Consumer {
+    consumer_with(pool, relay, tracked, verifying_resolver(pool).await)
+}
+
 /// A resolver nothing in the consumer tests may fetch through (its PLC
-/// directory is a closed port).
+/// directory is a closed port): no document is ever current, so every
+/// tracked op whose keyless checks pass is `pending` (parked).
 pub(super) fn idle_resolver() -> DidResolver {
     DidResolver::with(
         crate::clients::http::HttpClient::with_policy(STUB),
@@ -172,7 +214,9 @@ pub(super) async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<St
 async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chain(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
-    let mut c1 = consumer(&pool, R1, &set);
+    // a current document, so the tracked op verifies and its block is
+    // stored at once (with none it would be parked, `pending`).
+    let mut c1 = verifying_consumer(&pool, R1, &set).await;
     let (cid, block) = post("a");
     c1.handle(&commit(C {
         seq: 1,
@@ -231,6 +275,14 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
         count(&pool, "SELECT count(*) FROM subject_snapshot").await,
         1,
         "only the tracked record's block"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM hosting_event WHERE verification = 'verified' AND content_held"
+        )
+        .await,
+        1
     );
     assert_eq!(c1.storable_cursor(), Some(3));
 }
@@ -299,6 +351,25 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
         Some("3kaaaaaaaab24")
     );
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
+    // no current document (the idle resolver), so each op is pending:
+    // one bundle per (row, relay, commit), and the replay parks nothing new
+    //; nothing is stored until a bundle settles.
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM hosting_event WHERE verification = 'pending'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM relay_pending_verification").await,
+        4
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        0
+    );
 }
 
 /// A test log capture for the current thread.
@@ -349,7 +420,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
 
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
-    let mut c1 = consumer(&pool, R1, &set);
+    let mut c1 = verifying_consumer(&pool, R1, &set).await;
     let (cid, block) = post(MARKER);
     c1.handle(&commit(C {
         seq: 5,
@@ -417,13 +488,27 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
     let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("snapshot_cid_unverified"), "{log}");
+    // the signed tree holds the claimed CID, so the op is verified,
+    // without content.
+    let held: Option<bool> = sqlx::query_scalar(
+        "SELECT content_held FROM hosting_event WHERE cid = $1 AND verification = 'verified'",
+    )
+    .bind(claimed.to_string_base32())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, Some(false));
 
     // Nothing the consumer writes outside the snapshot, or logs, holds
-    // record content.
-    let rows: Vec<String> = sqlx::query_scalar("SELECT row_to_json(h)::text FROM hosting_event h")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    // record content (proof rows hold only the commit and MST nodes).
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT row_to_json(h)::text FROM hosting_event h
+         UNION ALL SELECT encode(blocks, 'escape') FROM relay_proof",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4, "two rows, two proof rows");
     assert!(rows.iter().all(|r| !r.contains(MARKER)));
     assert!(!log.contains(MARKER));
     let state: String =

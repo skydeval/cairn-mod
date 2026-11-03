@@ -9,14 +9,16 @@ use serde_json::json;
 use sqlx::PgPool;
 use url::Url;
 
-use super::apply::{CommitApplied, apply_commit};
+use super::apply::{CommitApplied, CommitLevel, apply_commit};
 use super::chain::{self, GapKind, tid_at};
 use super::followup::{self, AccountChecks, AnyOutboxRow, FollowupOutcome, OwnTakedownCheck};
 use super::frame::{Action, Commit, Op, encode_frame};
 use super::tests::{
     Capture, DID, R1, R2, consumer, count, last_rev, post, signed_frame, track, tracked_set, uri,
+    verifying_resolver,
 };
 use super::tracked::TrackedSet;
+use super::verify::Class;
 use crate::auth::key::SigningKey;
 use crate::auth::outbound::ServiceSigner;
 use crate::clients::did::DidResolver;
@@ -65,8 +67,11 @@ fn mk(seq: i64, rev: &str, since: Option<&str>, ops: Vec<Op>, blocks: &[(Cid, Ve
     f.decoded()
 }
 
+/// Apply `c` with a current document for the author (genuine frames
+/// verify at once, so their blocks are stored as  stored them).
 async fn apply(pool: &PgPool, relay: &str, set: &TrackedSet, c: &Commit) -> CommitApplied {
-    apply_commit(pool, relay, c, set).await.unwrap()
+    let resolver = verifying_resolver(pool).await;
+    apply_commit(pool, relay, c, set, &resolver).await.unwrap()
 }
 
 async fn missing(pool: &PgPool, relay: &str) -> Vec<String> {
@@ -1247,6 +1252,15 @@ async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
     assert!(f.gap);
     assert_eq!(last_rev(&pool, R1, DID).await, Some(r1.clone()));
     assert!(cap.text().contains("relay_invalid_rev"));
+    // a commit signed over a rev that is not a TID is `commit_invalid`
+    //: refused, its row carries the class, and a DID gap.
+    assert_eq!(f.commit, Some(CommitLevel::Failed(Class::CommitInvalid)));
+    let class: String = sqlx::query_scalar("SELECT verification FROM hosting_event WHERE rev = $1")
+        .bind(&hostile)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(class, "commit_invalid");
     // The genuine next rev still moves the chain.
     let g = apply(&pool, R1, &set, &e(&rev(2), Some(&r1))).await;
     assert!(!g.gap);
