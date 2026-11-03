@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -324,36 +323,12 @@ async fn codec_failures(pool: PgPool) {
     ));
 }
 
-/// A test log capture for the current thread.
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Capture {
-        self.clone()
-    }
-}
+use crate::testing::log_capture::Capture;
 
 #[sqlx::test]
 async fn decode_output_never_reaches_a_log(pool: PgPool) {
     let cap = Capture::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(sub);
+    let _guard = cap.install_at(tracing::Level::TRACE);
     let payload = content_payload(json!({"text": MARKER, "facets": {"bad": MARKER}}));
     let block = encoded("3k1", &payload, json!({}));
     let r = open(&pool, "3k1", &block).await.unwrap();

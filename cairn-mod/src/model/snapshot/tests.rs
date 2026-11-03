@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
@@ -217,35 +217,12 @@ async fn e5_clears_the_fallback_flag_and_intake_relabels_a_reveal_fetch(pool: Pg
     assert_eq!(row(&pool, &uri, &cid2).await.0, "prism_index");
 }
 
-/// A test log capture for the current thread.
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Capture {
-        self.clone()
-    }
-}
+use crate::testing::log_capture::Capture;
 
 #[sqlx::test]
 async fn a_cid_mismatch_is_dropped_and_logged(pool: PgPool) {
     let cap = Capture::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(sub);
+    let _guard = cap.install();
 
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -883,11 +860,7 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
 async fn an_inactive_account_sends_no_get_record_and_deletes_nothing(pool: PgPool) {
     for state_ in [AccountState::Takendown, AccountState::Deactivated] {
         let cap = Capture::default();
-        let sub = tracing_subscriber::fmt()
-            .with_writer(cap.clone())
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let _guard = cap.install();
         let f = Fixture::new();
         let uri = priv_uri();
         let v = value(PP, 40);

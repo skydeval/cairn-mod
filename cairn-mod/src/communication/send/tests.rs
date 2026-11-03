@@ -340,36 +340,12 @@ async fn a_slow_host_does_not_hold_the_global_slots() {
     }
 }
 
-/// A test log capture.
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Capture {
-        self.clone()
-    }
-}
+use crate::testing::log_capture::Capture;
 
 #[tokio::test(start_paused = true)]
 async fn a_non_delivery_logs_the_reason_and_never_the_text() {
     let cap = Capture::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(sub);
+    let _guard = cap.install_at(tracing::Level::TRACE);
     let fake = Arc::new(Fake::default());
     fake.sends
         .lock()

@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
@@ -178,26 +176,7 @@ fn a_body_over_the_limit_is_413_before_parsing() {
     assert_eq!(e.status(), StatusCode::BAD_REQUEST);
 }
 
-/// A test log capture for the current thread.
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Capture {
-        self.clone()
-    }
-}
+use crate::testing::log_capture::Capture;
 
 async fn add(body: Bytes) -> Response {
     match read_json::<AddRule>(&body, DEFAULT_JSON_LIMIT) {
@@ -259,12 +238,7 @@ fn padded(base: Value, len: usize) -> Vec<u8> {
 #[tokio::test]
 async fn routes_refuse_marker_inputs_without_echo_and_enforce_their_limits() {
     let cap = Capture::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    let _guard = tracing::subscriber::set_default(sub);
+    let _guard = cap.install_at(tracing::Level::TRACE);
 
     for (name, body) in malformed_add_bodies() {
         let (status, text) = call("/addRule", body).await;

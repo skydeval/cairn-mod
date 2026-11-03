@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use proto_blue::lex_cbor;
@@ -372,51 +372,12 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
     );
 }
 
-/// A test log capture for the current thread.
-#[derive(Clone, Default)]
-pub(super) struct Capture(pub(super) Arc<Mutex<Vec<u8>>>);
-
-impl Capture {
-    /// Capture this thread's logs until the guard drops.
-    pub(super) fn install(&self) -> tracing::subscriber::DefaultGuard {
-        let sub = tracing_subscriber::fmt()
-            .with_writer(self.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::set_default(sub)
-    }
-
-    /// What was logged.
-    pub(super) fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
-
-impl std::io::Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Capture;
-    fn make_writer(&'a self) -> Capture {
-        self.clone()
-    }
-}
+pub(super) use crate::testing::log_capture::Capture;
 
 #[sqlx::test]
 async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(pool: PgPool) {
     let cap = Capture::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(sub);
+    let _guard = cap.install();
 
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
