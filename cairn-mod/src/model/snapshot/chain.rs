@@ -1084,8 +1084,10 @@ async fn stamp_e5_served(
     )
     .bind(input.uri)
     .bind(input.did)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    // prism has the subject again: its re-index notes are hidden.
+    crate::reindex::hide_by_e5(conn, input.uri, input.did).await?;
     Ok(())
 }
 

@@ -137,6 +137,7 @@ impl MembershipSource for E1Client {
         let class = match caller {
             E1Caller::Watcher => CallClass::Exempt,
             E1Caller::Request => CallClass::Interactive,
+            E1Caller::Background => CallClass::Background,
         };
         let mut seen = HashSet::new();
         let unique: Vec<&str> = dids

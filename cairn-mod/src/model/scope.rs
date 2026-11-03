@@ -79,6 +79,9 @@ pub enum E1Caller {
     Watcher,
     /// A request's membership check (interactive).
     Request,
+    /// A worker's read (the background reserve): the re-index check's E1
+    /// step.
+    Background,
 }
 
 /// A failed E1 read.

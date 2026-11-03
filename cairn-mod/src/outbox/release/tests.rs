@@ -193,6 +193,24 @@ async fn a_bumping_reversal_waits_for_the_pds(pool: PgPool) {
     assert!(active(&pool, PUB, &post_uri()).await.is_empty());
     assert!(pending(&pool).await.is_empty());
     assert_eq!(note(&pool, &subject).await, None);
+    // The released negation opened the post's re-index check, at
+    // the negation's label time.
+    let check: (
+        Option<String>,
+        i64,
+        chrono::DateTime<chrono::Utc>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT subject_uri, negation_label_id, negated_at, outcome FROM prism_reindex_check",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (check.0.as_deref(), check.1, check.3),
+        (Some(post_uri().as_str()), labels[0].id, None)
+    );
+    assert_eq!(check.2, cts.with_timezone(&chrono::Utc));
 }
 
 /// A re-takedown before the confirmation deletes the pending entry and no

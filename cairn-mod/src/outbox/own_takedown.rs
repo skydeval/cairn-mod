@@ -221,6 +221,11 @@ impl OwnTakedownRule {
         )
     }
 
+    /// The public labeler's DID.
+    pub fn public_labeler(&self) -> &str {
+        &self.public_labeler
+    }
+
     /// The host's normalized URL and every identity of a configured target
     /// one of whose identities is that URL: what a row's stored
     /// `target_url` or `target_did` is matched against.

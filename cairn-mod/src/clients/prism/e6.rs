@@ -20,6 +20,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -256,13 +257,33 @@ pub fn parse_answer(answer: &Answer, asked: &[&str]) -> Result<Vec<SubjectState>
 #[derive(Debug, Clone)]
 pub struct E6Client {
     prism: Arc<PrismClient>,
+    /// The batch size: [`MAX_SUBJECTS`], halved on each `414` and kept
+    /// until restart.
+    size: Arc<AtomicUsize>,
 }
 
 impl E6Client {
     /// An E6 client over `prism`: the public labeler's shared client, or
     /// the private labeler's ([`PrismClient::private_labeler`]).
     pub fn new(prism: Arc<PrismClient>) -> Self {
-        Self { prism }
+        Self {
+            prism,
+            size: Arc::new(AtomicUsize::new(MAX_SUBJECTS)),
+        }
+    }
+
+    /// The batch size now.
+    pub fn batch_size(&self) -> usize {
+        self.size.load(Ordering::Relaxed)
+    }
+
+    /// Keep `half` as the batch size if it is smaller (logged once per
+    /// change).
+    fn keep_smaller(&self, half: usize) {
+        let before = self.size.fetch_min(half, Ordering::Relaxed);
+        if half < before {
+            tracing::warn!(event = "restore_states_batch_halved", size = half);
+        }
     }
 
     async fn call(&self, subjects: &[&str]) -> Result<Vec<SubjectState>, E6Failed> {
@@ -281,6 +302,7 @@ impl E6Client {
             match self.call(chunk).await {
                 Err(E6Failed::Parse(E6ParseError::Status(414))) if chunk.len() > 1 => {
                     let half = chunk.len().div_ceil(2);
+                    self.keep_smaller(half);
                     out.extend(Box::pin(self.batch(chunk, half)).await?);
                 }
                 r => out.extend(r?),
@@ -290,8 +312,8 @@ impl E6Client {
     }
 
     /// The restore states of `subjects`, each distinct subject asked once,
-    /// in batches of at most [`MAX_SUBJECTS`]. Any failed call fails the
-    /// whole read.
+    /// in batches of at most [`E6Client::batch_size`] (at first
+    /// [`MAX_SUBJECTS`]). Any failed call fails the whole read.
     ///
     /// # Errors
     ///
@@ -306,9 +328,11 @@ impl E6Client {
         if unique.is_empty() {
             return Ok(Vec::new());
         }
-        self.batch(&unique, MAX_SUBJECTS).await.inspect_err(|e| {
-            tracing::warn!(event = "e6_read_failed", reason = %e, subjects = unique.len());
-        })
+        self.batch(&unique, self.batch_size())
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(event = "e6_read_failed", reason = %e, subjects = unique.len());
+            })
     }
 }
 

@@ -39,6 +39,7 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clients::pds::PdsClient;
 use crate::clients::prism::e1::E1Client;
 use crate::clients::prism::e5::E5Client;
+use crate::clients::prism::e6::E6Client;
 use crate::clients::prism::{CallClass, PrismClient};
 use crate::clock::SystemClock;
 use crate::config::Loaded;
@@ -53,6 +54,7 @@ use crate::model::scope::{MembershipSource, ScopeWatcher};
 use crate::model::snapshot::chain::IndexSource;
 use crate::model::snapshot::e5::{InstanceClock, run_probe};
 use crate::outbox::own_takedown::OwnTakedownRule;
+use crate::reindex::worker::Restore;
 use crate::relay::TrackedSet;
 use crate::telemetry::Metrics;
 use crate::ui::UiState;
@@ -494,6 +496,29 @@ where
         private_label_key = %labelers.private.key.did_key()
     );
 
+    // E6 for the re-index check: the public labeler shares the
+    // prism client (and bucket) with E1 and E5; the private labeler asks
+    // with its own identity, key and bucket, `getRestoreStates` only.
+    let restore = upstreams.prism.clone().map(|public| {
+        let http = upstream_http(loaded);
+        let resolver = upstream_resolver(loaded, http.clone());
+        let signer = ServiceSigner::new(
+            loaded.config.private_labeler.did.as_str(),
+            labelers.private.key.clone(),
+            Arc::new(SystemClock),
+        );
+        let private = PrismClient::private_labeler(
+            http,
+            resolver,
+            signer,
+            loaded.config.prism.did.as_str(),
+            loaded.config.prism.url.clone(),
+        );
+        Arc::new(Restore::new(
+            E6Client::new(public),
+            E6Client::new(Arc::new(private)),
+        ))
+    });
     let ui_http = upstream_http(loaded);
     let ui_state = UiState {
         pool: pool.clone(),
@@ -567,6 +592,25 @@ where
                 if let Err(e) = intake.takedown_reread_pass().await {
                     tracing::warn!(
                         event = "takedown_reread_pass_failed",
+                        error = %crate::error::Error::from(e)
+                    );
+                }
+            })
+        });
+    }
+    // The re-index check: E6 at most once a minute per subject, the
+    // fallback steps on the background E5 class.
+    {
+        let intake = intake.clone();
+        let background_e5 = background_e5.clone();
+        worker.register("reindex_check", move || {
+            let intake = intake.clone();
+            let index = background_e5.clone();
+            let restore = restore.clone();
+            Box::pin(async move {
+                if let Err(e) = intake.reindex_pass(&index, restore.as_deref()).await {
+                    tracing::warn!(
+                        event = "reindex_check_pass_failed",
                         error = %crate::error::Error::from(e)
                     );
                 }

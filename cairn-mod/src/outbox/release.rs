@@ -35,7 +35,9 @@
 //! the reversal's entries. A release whose entry was settled by `dead` or
 //! `reconcile_failed` logs `negation_released_unconfirmed`. A takedown
 //! deletes its subject's entries in its own event transaction
-//! ([`delete_for_takedown`]).
+//! ([`delete_for_takedown`]). Every `!takedown` negation written here, at
+//! once or by a release, opens its subject's re-index check in the same
+//! transaction ([`crate::reindex::open_for_negations`]).
 //!
 //! Blob rows hold no negation (prism serves no blobs, L40).
 
@@ -168,9 +170,10 @@ pub async fn defer_or_negate(
     if entries > 0 {
         return Ok(Reversal::Deferred(entries));
     }
-    Ok(Reversal::Negated(
-        emit_for_event(tx, labelers, ev, written).await?,
-    ))
+    let labels = emit_for_event(tx, labelers, ev, written).await?;
+    // Every `!takedown` negation opens its subject's re-index check.
+    crate::reindex::open_for_negations(tx, &labels).await?;
+    Ok(Reversal::Negated(labels))
 }
 
 /// A takedown of `subject` deletes its pending entries, in its event
@@ -330,6 +333,9 @@ pub async fn release(
             Some(reversal),
         )
         .await?;
+        // Every released `!takedown` negation opens its subject's re-index
+        // check, in the release's transaction.
+        crate::reindex::open_for_negations(&mut tx, &labels).await?;
         if unconfirmed {
             tracing::warn!(
                 event = "negation_released_unconfirmed",

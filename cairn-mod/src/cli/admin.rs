@@ -60,7 +60,31 @@ pub enum AdminCommand {
         #[arg(long)]
         force: bool,
     },
+    /// prism re-index notes.
+    ReindexNote {
+        /// The note command to run.
+        #[command(subcommand)]
+        command: ReindexNoteCommand,
+    },
 }
+
+/// `cairn admin reindex-note …`.
+#[derive(Debug, Subcommand)]
+pub enum ReindexNoteCommand {
+    /// Resolve a re-index note by hand (`resolved_by = 'operator'`, with the
+    /// reason), so the subject and Outbox screens stop showing it. Logged as
+    /// `reindex_note_resolved`; not part of the audit chain.
+    Resolve {
+        /// The note id (as the Outbox screen lists it).
+        id: i64,
+        /// Why it is resolved.
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `cairn admin reindex-note resolve` found nothing to resolve.
+pub const NOTE_NOT_RESOLVED: u8 = 65;
 
 /// `cairn admin retry` refused the row.
 pub const RETRY_REFUSED: u8 = 65;
@@ -131,6 +155,51 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 Err(code) => return code,
             };
             super::runtime().block_on(retry(&loaded, row, target.as_deref(), force))
+        }
+        AdminCommand::ReindexNote {
+            command: ReindexNoteCommand::Resolve { id, reason },
+        } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(reindex_note_resolve(&loaded, id, &reason))
+        }
+    }
+}
+
+/// `cairn admin reindex-note resolve <id> --reason …` (operator tier).
+async fn reindex_note_resolve(loaded: &crate::config::Loaded, id: i64, reason: &str) -> ExitCode {
+    use crate::reindex::{Resolve, resolve_note};
+
+    if reason.trim().is_empty() {
+        eprintln!("cairn admin reindex-note resolve: --reason must not be empty");
+        return ExitCode::from(BAD_ARGUMENT);
+    }
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match resolve_note(&pool, id, "operator", reason).await {
+        Ok(Resolve::Resolved) => {
+            println!("note {id}: resolved");
+            ExitCode::SUCCESS
+        }
+        Ok(r) => {
+            let why = if r == Resolve::NotFound {
+                "no such note"
+            } else {
+                "already resolved"
+            };
+            eprintln!("cairn admin reindex-note resolve: note {id}: {why}");
+            ExitCode::from(NOTE_NOT_RESOLVED)
+        }
+        Err(e) => {
+            eprintln!(
+                "cairn admin reindex-note resolve: {}",
+                crate::db::describe_connect_error(&e)
+            );
+            ExitCode::from(exit::DATABASE)
         }
     }
 }
@@ -627,6 +696,63 @@ mod tests {
                 command: AdminCommand::Labels { .. }
             }
         ));
+    }
+
+    /// `cairn admin reindex-note resolve <id> --reason …` resolves as the
+    /// operator; an unknown or resolved note exits 65; an empty reason 64.
+    #[sqlx::test]
+    async fn reindex_note_resolve_writes_operator(pool: sqlx::PgPool) {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from([
+            "cairn",
+            "admin",
+            "reindex-note",
+            "resolve",
+            "7",
+            "--reason",
+            "checked at prism",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::cli::Command::Admin {
+                command: AdminCommand::ReindexNote {
+                    command: ReindexNoteCommand::Resolve { id: 7, .. }
+                }
+            }
+        ));
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
+                 created_at)
+             VALUES ('did:plc:a', 'prism_abandoned', true, 0, clock_timestamp()) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reindex_note_resolve(&loaded, id, " ").await,
+            ExitCode::from(BAD_ARGUMENT)
+        );
+        assert_eq!(
+            reindex_note_resolve(&loaded, id, "checked").await,
+            ExitCode::SUCCESS
+        );
+        let by: Option<String> =
+            sqlx::query_scalar("SELECT resolved_by FROM prism_reindex_note WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(by.as_deref(), Some("operator"));
+        assert_eq!(
+            reindex_note_resolve(&loaded, id, "again").await,
+            ExitCode::from(NOTE_NOT_RESOLVED)
+        );
+        assert_eq!(
+            reindex_note_resolve(&loaded, id + 1, "x").await,
+            ExitCode::from(NOTE_NOT_RESOLVED)
+        );
     }
 
     #[test]

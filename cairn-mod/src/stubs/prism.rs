@@ -73,7 +73,14 @@ async fn xrpc(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    c.record("GET", &format!("/xrpc/{nsid}"), q.as_deref(), &headers);
+    // Who asked is logged with the token's claims.
+    c.record_with(
+        "GET",
+        &format!("/xrpc/{nsid}"),
+        q.as_deref(),
+        &headers,
+        json!({}),
+    );
     if super::lxm_of(&headers).as_deref() != Some(nsid.as_str()) {
         return xrpc_error(401, "InvalidToken");
     }

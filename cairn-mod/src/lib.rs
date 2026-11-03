@@ -33,6 +33,7 @@ pub mod media;
 pub mod model;
 pub mod outbox;
 pub mod process;
+pub mod reindex;
 pub mod relay;
 pub mod stats;
 #[cfg(any(test, feature = "stubs"))]
