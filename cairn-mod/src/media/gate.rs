@@ -1,0 +1,273 @@
+//! The two media routes and their gates ( "The gate for private
+//! media", "Public media", "Headers", "Concurrency"; L38).
+//!
+//! - `GET /ui/media/t/<token>`: a token from a reveal response. Served only
+//!   when the session's moderator is the row's `moderator_did` (an active
+//!   member: the session check re-reads `member`) and the row is under an
+//!   hour old ([`super::token`]).
+//! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
+//!   version of an `app.bsky.*` record of that DID references anywhere in
+//!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
+//!
+//! Order, on both: an HTTP/1.0 request is `505` with no body (a media body is
+//! never close-delimited); `HEAD` and every other method are `405` (an
+//! explicit `HEAD` handler, since axum's `get` would answer it); then a
+//! signed-in session of an active member, else `401`, before any lookup;
+//! then the gate, else `404`. Only a request that passed its gate reaches
+//! [`super::Serve`], so no slot, fetch or refusal that needs no fetch is
+//! reached by a request that would be refused anyway. Refusals carry no
+//! body.
+//!
+//! **Logging.** The request is logged by path prefix only
+//! (`media_request`), with no token, DID, CID or byte count.
+
+use std::collections::BTreeMap;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version, header};
+use axum::response::{IntoResponse, Response};
+use sqlx::PgPool;
+use tokio::time::Instant;
+
+use super::kind::MediaType;
+use super::token::TOKEN_PREFIX;
+use super::{MediaRequest, PathKind};
+use crate::clients::hydration::MediaUrl;
+use crate::model::cid::BlobCid;
+use crate::model::record::{Declared, blob_refs, decode_block};
+use crate::ui::UiState;
+use crate::ui::session;
+
+/// The public route's prefix.
+pub const PUBLIC_PREFIX: &str = "/ui/media/public/";
+
+/// A refusal: `status`, no body, `no-store`.
+pub fn refusal(status: StatusCode) -> Response {
+    let mut r = status.into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `503` "busy", with `Retry-After`.
+pub fn busy() -> Response {
+    let mut r = refusal(StatusCode::SERVICE_UNAVAILABLE);
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    r
+}
+
+/// Set every media response's headers: the detected type,
+/// `nosniff`, an inline disposition (`<cid>.<ext>` on the public path,
+/// `media.<ext>` on the token path, so no header carries a private CID), the
+/// sandbox CSP, `same-origin` CORP and `no-store`.
+pub fn set_headers(h: &mut HeaderMap, ty: MediaType, path: PathKind, cid: &BlobCid) {
+    let name = match path {
+        PathKind::Public => format!("{}.{}", cid.canonical(), ty.ext()),
+        PathKind::Token => format!("media.{}", ty.ext()),
+    };
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ty.mime()));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+/// The refs to blobs in the stored `app.bsky.*` versions of `did`, with
+/// their declared facts: the CIDs the public path serves for that DID.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn public_refs(
+    pool: &PgPool,
+    did: &str,
+) -> Result<BTreeMap<BlobCid, Declared>, sqlx::Error> {
+    let prefix = format!("at://{did}/app.bsky.");
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1")
+            .bind(did)
+            .fetch_all(pool)
+            .await?;
+    let mut out: BTreeMap<BlobCid, Declared> = BTreeMap::new();
+    for (uri, block) in rows {
+        if !uri.starts_with(&prefix) {
+            continue;
+        }
+        let Ok(value) = decode_block(&block) else {
+            continue;
+        };
+        for (cid, d) in blob_refs(&value) {
+            let e = out.entry(cid).or_default();
+            e.mime_types.extend(d.mime_types);
+            e.size = e.size.or(d.size);
+        }
+    }
+    Ok(out)
+}
+
+/// How a hydrated view's media URL is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// Rewritten to cairn's public path.
+    Public(String),
+    /// "media not shown here", with the CID when the URL names one.
+    NotShown(Option<String>),
+}
+
+/// "media not shown here".
+pub const NOT_SHOWN_HERE: &str = "media not shown here";
+
+/// The public path of `(did, cid)`.
+pub fn public_path(did: &str, cid: &BlobCid) -> String {
+    format!("{PUBLIC_PREFIX}{did}/{}", cid.canonical())
+}
+
+/// Rewrite each media URL of a hydrated view by `did` (the view's author):
+/// to the public path when its CID qualifies there (`qualifying`, from
+/// [`public_refs`]), else "media not shown here". A URL is never rendered
+/// as it came.
+pub fn rewrite(
+    media: &[MediaUrl],
+    did: &str,
+    qualifying: &BTreeMap<BlobCid, Declared>,
+) -> Vec<(String, Shown)> {
+    media
+        .iter()
+        .map(|m| {
+            let cid = m.cid.as_deref().and_then(|c| BlobCid::parse(c).ok());
+            let shown = match cid {
+                Some(c) if qualifying.contains_key(&c) => Shown::Public(public_path(did, &c)),
+                Some(c) => Shown::NotShown(Some(c.canonical())),
+                None => Shown::NotShown(None),
+            };
+            (m.pointer.clone(), shown)
+        })
+        .collect()
+}
+
+fn log_request(path: PathKind) {
+    let prefix = match path {
+        PathKind::Token => TOKEN_PREFIX,
+        PathKind::Public => PUBLIC_PREFIX,
+    };
+    tracing::info!(event = "media_request", path = prefix);
+}
+
+/// The checks before any lookup: the protocol version and the session.
+async fn pre_gate(
+    st: &UiState,
+    version: Version,
+    headers: &HeaderMap,
+) -> Result<session::Session, Response> {
+    if version < Version::HTTP_11 {
+        return Err(refusal(StatusCode::HTTP_VERSION_NOT_SUPPORTED));
+    }
+    match session::current(&st.pool, headers).await {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(refusal(StatusCode::UNAUTHORIZED)),
+        Err(e) => {
+            tracing::error!(event = "media_session_failed", error = %crate::error::Error::from(e));
+            Err(refusal(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+    }
+}
+
+fn range_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// `GET /ui/media/t/<token>`.
+pub async fn token_route(
+    State(st): State<UiState>,
+    Path(token): Path<String>,
+    version: Version,
+    headers: HeaderMap,
+) -> Response {
+    log_request(PathKind::Token);
+    let s = match pre_gate(&st, version, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Some(e) = st.media.tokens.get(&token) else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    if e.moderator_did != s.did {
+        return refusal(StatusCode::NOT_FOUND);
+    }
+    st.media
+        .serve
+        .serve(MediaRequest {
+            did: e.did,
+            cid: e.cid,
+            declared: e.declared,
+            path: PathKind::Token,
+            stored_value: e.stored_value,
+            range: range_of(&headers),
+            session: s.key(),
+            hard_end: Some(e.expires),
+            arrived: Instant::now(),
+        })
+        .await
+}
+
+/// `GET /ui/media/public/<did>/<cid>`.
+pub async fn public_route(
+    State(st): State<UiState>,
+    Path((did, cid)): Path<(String, String)>,
+    version: Version,
+    headers: HeaderMap,
+) -> Response {
+    log_request(PathKind::Public);
+    let s = match pre_gate(&st, version, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Ok(cid) = BlobCid::parse(&cid) else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    let refs = match public_refs(&st.pool, &did).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(event = "media_gate_failed", error = %crate::error::Error::from(e));
+            return refusal(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    let Some(declared) = refs.get(&cid).cloned() else {
+        return refusal(StatusCode::NOT_FOUND);
+    };
+    st.media
+        .serve
+        .serve(MediaRequest {
+            did,
+            cid,
+            declared,
+            path: PathKind::Public,
+            stored_value: true,
+            range: range_of(&headers),
+            session: s.key(),
+            hard_end: None,
+            arrived: Instant::now(),
+        })
+        .await
+}
+
+/// `HEAD` (and, through the method router, every method but `GET`): `405`.
+pub async fn method_refused() -> Response {
+    refusal(StatusCode::METHOD_NOT_ALLOWED)
+}

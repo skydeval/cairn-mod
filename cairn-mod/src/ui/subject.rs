@@ -124,6 +124,34 @@ pub struct VersionLine {
     pub gated: Vec<String>,
     /// The stored block does not decode.
     pub unreadable: bool,
+    /// A public (`app.bsky.*`) version's media, through cairn's public path
+    ///; never a private post's, which needs a reveal.
+    pub media: Vec<crate::media::token::MediaItem>,
+}
+
+/// The media of a stored public version: every blob ref, served from
+/// `/ui/media/public/<did>/<cid>`. Empty for any other collection.
+pub fn public_media(
+    collection: &str,
+    did: &str,
+    block: &[u8],
+) -> Vec<crate::media::token::MediaItem> {
+    if !collection.starts_with("app.bsky.") {
+        return Vec::new();
+    }
+    let Ok(value) = decode_block(block) else {
+        return Vec::new();
+    };
+    crate::model::record::blob_refs(&value)
+        .into_iter()
+        .map(|(cid, d)| crate::media::token::MediaItem {
+            src: crate::media::gate::public_path(did, &cid),
+            cid: cid.canonical(),
+            kind: crate::media::token::kind_of(&d),
+            place: "",
+            coverage: "",
+        })
+        .collect()
 }
 
 /// One report.
@@ -641,7 +669,9 @@ async fn record_parts(
             Some((f, g)) => (f, g, false),
             None => (Vec::new(), Vec::new(), true),
         };
+        let media = public_media(&collection, subject.did(), &block);
         v.versions.push(VersionLine {
+            media,
             reported: reported.contains(&cid),
             cid,
             source,

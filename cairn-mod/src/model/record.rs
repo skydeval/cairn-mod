@@ -5,7 +5,7 @@
 //! Nothing here decodes `encodedContent`: values are handled as published,
 //! and the walk never enters that field.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proto_blue::lex_cbor;
 use proto_blue::lex_data::LexValue;
@@ -152,7 +152,30 @@ pub fn check_version(
 /// whose CID is not a raw sha2-256 CIDv1 is skipped: no PDS holds a blob
 /// under it.
 pub fn blob_cids(value: &LexValue) -> BTreeSet<BlobCid> {
-    let mut out = BTreeSet::new();
+    blob_refs(value).into_keys().collect()
+}
+
+/// Declared facts of the blob refs naming one CID: each ref's `mimeType`
+/// and, where given, its `size`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// Every declared `mimeType`, sorted.
+    pub mime_types: BTreeSet<String>,
+    /// The first ref's declared `size`, in walk order.
+    pub size: Option<i64>,
+}
+
+impl Declared {
+    /// Some ref declares an `image/*` type.
+    pub fn declares_image(&self) -> bool {
+        self.mime_types.iter().any(|m| m.starts_with("image/"))
+    }
+}
+
+/// [`blob_cids`] with each CID's declared facts: the same walk, keyed by
+/// the canonical CID.
+pub fn blob_refs(value: &LexValue) -> BTreeMap<BlobCid, Declared> {
+    let mut out = BTreeMap::new();
     match value {
         LexValue::Map(map) => {
             if blob_ref(map, &mut out) {
@@ -175,7 +198,7 @@ pub fn covered_set<'a>(versions: impl IntoIterator<Item = &'a LexValue>) -> BTre
     versions.into_iter().flat_map(blob_cids).collect()
 }
 
-fn walk(value: &LexValue, out: &mut BTreeSet<BlobCid>) {
+fn walk(value: &LexValue, out: &mut BTreeMap<BlobCid, Declared>) {
     match value {
         LexValue::Map(map) => {
             if !blob_ref(map, out) {
@@ -190,28 +213,34 @@ fn walk(value: &LexValue, out: &mut BTreeSet<BlobCid>) {
 }
 
 /// If `map` is a blob ref, record its CID (when acceptable) and return true.
-fn blob_ref(
-    map: &std::collections::BTreeMap<String, LexValue>,
-    out: &mut BTreeSet<BlobCid>,
-) -> bool {
-    let mime_is_string = map.get("mimeType").and_then(LexValue::as_str).is_some();
+fn blob_ref(map: &BTreeMap<String, LexValue>, out: &mut BTreeMap<BlobCid, Declared>) -> bool {
+    let Some(mime) = map.get("mimeType").and_then(LexValue::as_str) else {
+        return false;
+    };
+    let size = match map.get("size") {
+        Some(LexValue::Integer(n)) => Some(*n),
+        _ => None,
+    };
+    let mut add = |blob: BlobCid| {
+        let d = out.entry(blob).or_default();
+        d.mime_types.insert(mime.to_owned());
+        if d.size.is_none() {
+            d.size = size;
+        }
+    };
     if map.get("$type").and_then(LexValue::as_str) == Some("blob") {
         let Some(LexValue::Cid(cid)) = map.get("ref") else {
             return false;
         };
-        if !mime_is_string {
-            return false;
-        }
         if let Ok(blob) = BlobCid::from_cid(cid) {
-            out.insert(blob);
+            add(blob);
         }
         return true;
     }
-    let legacy_cid = map.get("cid").and_then(LexValue::as_str);
-    match legacy_cid {
-        Some(text) if !map.contains_key("$type") && mime_is_string => {
+    match map.get("cid").and_then(LexValue::as_str) {
+        Some(text) if !map.contains_key("$type") => {
             if let Ok(blob) = BlobCid::parse(text) {
-                out.insert(blob);
+                add(blob);
             }
             true
         }

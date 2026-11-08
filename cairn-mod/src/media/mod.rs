@@ -1,2 +1,116 @@
-//! Media: blob fetch and serving to moderators, the image
-//! check, tokens and blob facts. No media bytes are kept.
+//! Media: blob fetch and serving to
+//! moderators, the image check, tokens and blob facts. **No media bytes are
+//! kept**: not in the database, on disk, in a cache or a log. Bytes exist
+//! only in process memory, for the one response that fetched them.
+//!
+//! - [`kind`]: the type allowlist, from magic numbers;
+//! - [`token`]: the in-memory media tokens a reveal response issues;
+//! - [`gate`]: the routes `/ui/media/t/<token>` and
+//!   `/ui/media/public/<did>/<cid>`, their gates and the response headers.
+//!
+//! A request that passed its gate is a [`MediaRequest`], answered by the
+//! [`Serve`] in [`Media`].
+
+pub mod gate;
+pub mod kind;
+pub mod token;
+
+use std::sync::Arc;
+
+use axum::response::Response;
+use futures_util::future::BoxFuture;
+use tokio::time::Instant;
+
+use crate::model::cid::BlobCid;
+use crate::model::record::Declared;
+
+/// Which route a request came by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// `/ui/media/public/<did>/<cid>`.
+    Public,
+    /// `/ui/media/t/<token>`.
+    Token,
+}
+
+/// A media request that passed its gate. Its `Debug` prints no CID.
+#[derive(Clone)]
+pub struct MediaRequest {
+    /// The blob's DID (the record's author).
+    pub did: String,
+    /// The blob.
+    pub cid: BlobCid,
+    /// The declared facts of the qualifying refs (they choose the image
+    /// path, "Which path").
+    pub declared: Declared,
+    /// Which route.
+    pub path: PathKind,
+    /// The CID is from a stored record value: it may be recorded in
+    /// `subject_blob` and named in logs. A decode-only CID is neither.
+    pub stored_value: bool,
+    /// The request's `Range` header, as sent.
+    pub range: Option<String>,
+    /// The UI session's key (its image-check share).
+    pub session: Vec<u8>,
+    /// A token response's hard end: its row's hour.
+    pub hard_end: Option<Instant>,
+    /// When the request arrived (its 120 s wait for a status line).
+    pub arrived: Instant,
+}
+
+impl std::fmt::Debug for MediaRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaRequest")
+            .field("path", &self.path)
+            .field("stored_value", &self.stored_value)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What answers a gated media request.
+pub trait Serve: Send + Sync {
+    /// Answer `req`.
+    fn serve(&self, req: MediaRequest) -> BoxFuture<'static, Response>;
+}
+
+/// A [`Serve`] that has no source to fetch from: every request is `503`
+/// "busy" (a test state that needs no media).
+#[derive(Debug, Default)]
+pub struct NoSources;
+
+impl Serve for NoSources {
+    fn serve(&self, _req: MediaRequest) -> BoxFuture<'static, Response> {
+        Box::pin(async { gate::busy() })
+    }
+}
+
+/// The media state the UI routes share.
+#[derive(Clone)]
+pub struct Media {
+    /// The token map.
+    pub tokens: Arc<token::TokenMap>,
+    /// What serves a gated request.
+    pub serve: Arc<dyn Serve>,
+}
+
+impl std::fmt::Debug for Media {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Media").finish_non_exhaustive()
+    }
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Self::new(Arc::new(NoSources))
+    }
+}
+
+impl Media {
+    /// A fresh token map with `serve`.
+    pub fn new(serve: Arc<dyn Serve>) -> Self {
+        Self {
+            tokens: Arc::default(),
+            serve,
+        }
+    }
+}

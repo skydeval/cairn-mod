@@ -31,6 +31,13 @@
 <input type="hidden" name="relation" value="via_reveal">
 <label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
 <button>Reveal as context</button></form>{% endif %}{% endif %}
+<h2>Media</h2>
+{% if v.media.is_empty() %}<p class="empty">None.</p>{% else %}<ul class="media">
+{% for m in v.media %}<li class="media-item">{% if m.kind == "image" %}<img src="{{ m.src }}" alt="">{% else if m.kind == "video" %}<video controls preload="none" src="{{ m.src }}"></video>
+<p class="seek-note">Seeking, or resuming a paused video, plays bytes that are not checked as they play. cairn checks the video from its start when it can, and stops playback if that check fails.</p>{% else %}<a href="{{ m.src }}">open media</a>{% endif %}
+<p class="media-cid">CID {{ m.cid }}{% if !m.place.is_empty() %} · <span class="place">{{ m.place }}</span>{% endif %}</p>
+<p class="coverage">{{ m.coverage }}</p></li>
+{% endfor %}</ul>{% endif %}
 <h2>Media this record names</h2>
 {% if v.held_blobs.is_empty() %}<p class="empty">None.</p>{% else %}<ul class="held-blobs">
 {% for b in v.held_blobs %}<li>{{ b }}</li>

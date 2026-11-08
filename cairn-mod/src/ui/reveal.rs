@@ -22,7 +22,9 @@
 //!    URI, CID, basis, rationale) linked into the audit chain; commit;
 //! 4. [`PrivateViewGrant::from_committed`] from the committed row;
 //! 5. [`decode::reveal`] of the stored version the row names;
-//! 6. the page, `Cache-Control: no-store`.
+//! 6. the page, `Cache-Control: no-store`, with one media token per blob of
+//!    the version ([`crate::media::token::issue_for_reveal`], from step 5's
+//!    output, in memory only).
 //!
 //! **Refusals write nothing**: a refused basis, a bad rationale, a purged
 //! version (`404 SnapshotPurged`, [`crate::purge::snapshot_purged`]) or a
@@ -660,6 +662,9 @@ pub struct RevealView {
     pub payload_quote: String,
     /// Every blob CID the stored value holds outside `encodedContent`.
     pub held_blobs: Vec<String>,
+    /// The version's media, each with its token URL: issued by this
+    /// response, from this reveal's own decode output.
+    pub media: Vec<crate::media::token::MediaItem>,
     /// The decode failed (cairn's own words), else empty.
     pub error: String,
     /// The reveal panel offers Reveal as context for `quote_ref` (this post
@@ -1054,7 +1059,31 @@ async fn decode_committed(
         match decode::reveal(&grant, registry(), grant.subject_uri(), grant.cid(), &block).await {
             Ok(r) => {
                 let quotes = context::embed_quote(r.embed.as_ref());
-                (RevealView::from_revealed(base, &r), quotes)
+                // The media tokens: this reveal's own decode output
+                // and the stored value, under the grant from the same row,
+                // in memory; the row's hour bounds them.
+                let expires = crate::media::token::row_expiry(&st.pool, grant.view_id()).await;
+                let media = match (decode_block(&block), expires) {
+                    (Ok(stored), Ok(expires)) => crate::media::token::issue_for_reveal(
+                        &st.media.tokens,
+                        &grant,
+                        &r,
+                        &stored,
+                        expires,
+                    ),
+                    (_, Err(e)) => {
+                        tracing::error!(event = "reveal_media_failed", id = grant.view_id(), error = %e);
+                        Vec::new()
+                    }
+                    (Err(_), _) => Vec::new(),
+                };
+                (
+                    RevealView {
+                        media,
+                        ..RevealView::from_revealed(base, &r)
+                    },
+                    quotes,
+                )
             }
             Err(e) => {
                 tracing::info!(event = "reveal_decode_failed", id = grant.view_id(), error = %e);

@@ -554,6 +554,7 @@ where
         service: None,
         refresh_gate: Arc::default(),
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
+        media: crate::media::Media::default(),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.

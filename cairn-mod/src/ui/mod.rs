@@ -26,7 +26,9 @@
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `POST /ui/reveal`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
-//! `POST /ui/reindex-note/resolve` and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
+//! `POST /ui/reindex-note/resolve`, the media routes `GET /ui/media/t/<token>`
+//! and `GET /ui/media/public/<did>/<cid>` ([`crate::media::gate`]) and the
+//! htmx script. Every `/ui` answer is `Cache-Control: no-store`,
 //! except the versioned htmx script.
 
 pub mod actions;
@@ -83,6 +85,8 @@ pub struct UiState {
     pub refresh_gate: Arc<service::RefreshGate>,
     /// What the action panels read from the configuration.
     pub panel: Arc<actions::PanelConfig>,
+    /// The media tokens and what serves a gated media request.
+    pub media: crate::media::Media,
 }
 
 impl std::fmt::Debug for dyn service::UiService {
@@ -324,6 +328,14 @@ pub fn router(state: UiState) -> Router {
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
         .route(screens::HTMX_PATH, get(screens::htmx))
+        .route(
+            "/ui/media/t/{token}",
+            get(crate::media::gate::token_route).head(crate::media::gate::method_refused),
+        )
+        .route(
+            "/ui/media/public/{did}/{cid}",
+            get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
+        )
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))
         .route(CALLBACK_PATH, get(callback))
@@ -514,6 +526,8 @@ mod proxy_template_tests {
 mod actions_tests;
 #[cfg(test)]
 mod context_tests;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]

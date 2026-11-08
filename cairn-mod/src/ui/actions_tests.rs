@@ -115,6 +115,7 @@ async fn env(pool: &PgPool, panel: PanelConfig) -> Env {
         service: Some(Arc::new(route)),
         refresh_gate: Arc::default(),
         panel: Arc::new(panel),
+        media: crate::media::Media::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

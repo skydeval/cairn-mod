@@ -81,7 +81,7 @@ pub(super) fn post_quoting(rkey: &str, target: &str) -> Value {
 }
 
 /// An encoded post at `rkey` with the content-form `content`, plus `extra`.
-fn post_with(rkey: &str, content: &Value, extra: Value) -> Value {
+pub(super) fn post_with(rkey: &str, content: &Value, extra: Value) -> Value {
     let mut payload = vec![crate::decode::CONTENT_FORM_MARKER];
     payload.extend(serde_json::to_vec(content).unwrap());
     let enc =
@@ -143,13 +143,18 @@ pub(super) async fn event_on(pool: &PgPool, did: &str, path: &str) {
 
 pub(super) struct Env {
     _xrpc: crate::xrpc::tests::Env,
-    addr: std::net::SocketAddr,
-    http: reqwest::Client,
+    pub(super) addr: std::net::SocketAddr,
+    pub(super) http: reqwest::Client,
     pub(super) index: Arc<Index>,
     pub(super) pds: Arc<Records>,
 }
 
 pub(super) async fn env(pool: &PgPool) -> Env {
+    env_with(pool, crate::media::Media::default()).await
+}
+
+/// [`env`] with `media` as the UI's media state.
+pub(super) async fn env_with(pool: &PgPool, media: crate::media::Media) -> Env {
     let xrpc = crate::xrpc::tests::env(pool).await;
     let h = intake(pool, scoped(Mode::Community));
     let index = h.index.clone();
@@ -193,6 +198,7 @@ pub(super) async fn env(pool: &PgPool) -> Env {
         service: Some(Arc::new(route)),
         refresh_gate: Arc::default(),
         panel: Arc::new(PanelConfig::default()),
+        media,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
