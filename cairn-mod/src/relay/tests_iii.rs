@@ -18,12 +18,31 @@ use super::chain::tid_at;
 use super::frame::Action;
 use super::outcome::{SettleKey, settle_bundle};
 use super::signed_repo::{
-    CommitFrame, FrameOp, HostileNode, Repo, SignedCommit, far_future_rev, hostile, top_bit_rev,
+    AuthorKey, CommitFrame, FrameOp, HostileNode, Repo, SignedCommit, far_future_rev, hostile,
+    top_bit_rev,
 };
 use super::tests::{
-    Capture, DID, R1, R2, author, count, idle_resolver, last_rev, path, post, track, tracked_set,
-    uri, verifying_resolver,
+    Capture, DID, R1, R2, author, both_curves, count, curve, idle_resolver, last_rev, path, post,
+    track, tracked_set, uri, verifying_resolver,
 };
+
+// Every case here signs: each runs once per curve.
+both_curves!(
+    a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_the_mark,
+    each_refused_class_stores_nothing_writes_its_class_and_its_gap,
+    a_mixed_frame_steps_once_stores_one_version_and_gaps_once,
+    a_forged_first_copy_is_raised_by_the_genuine_one,
+    a_forged_copy_settling_bad_signature_leaves_a_verified_row,
+    a_forged_first_copy_then_a_genuine_identity_unavailable_one,
+    a_replayed_commit_with_made_up_ops_is_verified_older_state,
+    with_no_mark_a_commit_before_the_floor_is_older_state,
+    a_far_future_rev_never_raises_the_mark,
+    verified_without_content_until_a_copy_carries_the_block,
+    keyless_failure_frames_are_held_to_the_op_cap,
+    a_proof_without_content_is_taken_by_a_later_store,
+    a_copy_with_the_block_of_a_proved_commit_is_stored_not_parked,
+    a_commit_with_no_tracked_op_is_checked_but_never_deferred,
+);
 use super::tracked::TrackedSet;
 use super::verify::{self, Class, Found, FrameKind, KeyCheck, Lookup};
 use crate::clients::did::DidResolver;
@@ -188,7 +207,6 @@ fn key() -> String {
 
 /// : a genuine update is stored verified, its proof row
 /// re-verifies on its own, and the URI's signed-rev mark is raised.
-#[sqlx::test]
 async fn a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_the_mark(
     pool: PgPool,
 ) {
@@ -290,7 +308,6 @@ async fn a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_t
 /// writes a DID gap except `mst_invalid` (the author's). A bad 64-byte
 /// signature is `pending` at the consumer (the chain steps, as in )
 /// and `bad_signature` with a gap when its bundle settles.
-#[sqlx::test]
 async fn each_refused_class_stores_nothing_writes_its_class_and_its_gap(pool: PgPool) {
     let (other, _) = post("not the commit");
     let (v, b) = post("a record");
@@ -427,7 +444,6 @@ async fn each_refused_class_stores_nothing_writes_its_class_and_its_gap(pool: Pg
 /// item 2b: a mixed frame (the commit verifies, one op verified, one
 /// `mst_mismatch`): the chain steps once on the signed rev, one version is
 /// stored, one DID gap.
-#[sqlx::test]
 async fn a_mixed_frame_steps_once_stores_one_version_and_gaps_once(pool: PgPool) {
     track(&pool, "a").await;
     track(&pool, "b").await;
@@ -466,7 +482,6 @@ async fn a_mixed_frame_steps_once_stores_one_version_and_gaps_once(pool: PgPool)
 /// item 3a: a forged first copy (refused), then the genuine copy from
 /// relay B: the row is raised, its relay and seq replaced, the block stored,
 /// and no second follow-up queued (a raised copy is still a copy).
-#[sqlx::test]
 async fn a_forged_first_copy_is_raised_by_the_genuine_one(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -503,7 +518,6 @@ async fn a_forged_first_copy_is_raised_by_the_genuine_one(pool: PgPool) {
 /// item 3b: genuine and verified first, then a forged copy (a bad
 /// 64-byte signature) settles `bad_signature`: the row stays verified, and
 /// the settle writes its gap.
-#[sqlx::test]
 async fn a_forged_copy_settling_bad_signature_leaves_a_verified_row(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -538,7 +552,6 @@ async fn a_forged_copy_settling_bad_signature_leaves_a_verified_row(pool: PgPool
 /// `identity_unavailable`: the row becomes stored-unverified evidence with
 /// B's relay and seq, dated by B's frame, and the block is stored
 /// unverified. A settle of a bundle already gone settles nothing.
-#[sqlx::test]
 async fn a_forged_first_copy_then_a_genuine_identity_unavailable_one(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -617,7 +630,6 @@ async fn a_forged_first_copy_then_a_genuine_identity_unavailable_one(pool: PgPoo
 /// a record created later and a made-up update of an untouched record:
 /// each verifies as state at R, and is older state (R is at or below the
 /// URI's mark); the mark is unchanged.
-#[sqlx::test]
 async fn a_replayed_commit_with_made_up_ops_is_verified_older_state(pool: PgPool) {
     track(&pool, "b").await;
     track(&pool, "c").await;
@@ -685,7 +697,6 @@ async fn a_replayed_commit_with_made_up_ops_is_verified_older_state(pool: PgPool
 /// state: the floor is the earliest held version (captured from the PDS
 /// only) minus 5 minutes, or, with none held, the URI's first moderation
 /// event minus 5 minutes. A genuine commit after the floor is newer.
-#[sqlx::test]
 async fn with_no_mark_a_commit_before_the_floor_is_older_state(pool: PgPool) {
     track(&pool, "p").await;
     track(&pool, "q").await;
@@ -747,7 +758,6 @@ async fn with_no_mark_a_commit_before_the_floor_is_older_state(pool: PgPool) {
 
 /// item 14c: an author-signed far-future rev verifies but never raises
 /// the mark (older state); a later genuine op is still newer state.
-#[sqlx::test]
 async fn a_far_future_rev_never_raises_the_mark(pool: PgPool) {
     track(&pool, "f").await;
     let set = tracked_set(&pool).await;
@@ -786,7 +796,6 @@ async fn a_far_future_rev_never_raises_the_mark(pool: PgPool) {
 /// one from a relay at its 20-version cap, are verified without content
 /// (`content_held = false`, nothing stored); a later copy that carries the
 /// block stores it and sets `content_held`.
-#[sqlx::test]
 async fn verified_without_content_until_a_copy_carries_the_block(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -842,7 +851,6 @@ async fn verified_without_content_until_a_copy_carries_the_block(pool: PgPool) {
 /// item 15f: commit-level keyless failures count against the op cap
 /// like any frame; past 10,000 tracked ops a day they are counted, not
 /// verified and not written, and a gap is written.
-#[sqlx::test]
 async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
     track(&pool, "a").await;
     track(&pool, "b").await;
@@ -883,7 +891,6 @@ async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
 /// later PDS store of the same (uri, cid) is `commit_proof = verified`
 /// (from the hosting row when the proof was too large to keep); a delete
 /// after a re-creation gets its own absence proof row.
-#[sqlx::test]
 async fn a_proof_without_content_is_taken_by_a_later_store(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -945,7 +952,7 @@ async fn a_proof_without_content_is_taken_by_a_later_store(pool: PgPool) {
 
     // A proof over 64 KiB is not kept; the store takes the hosting row's.
     const DID2: &str = "did:plc:bigtreeauthoraaaaaaaa";
-    let repo = Repo::for_did(DID2);
+    let repo = Repo::new(DID2, AuthorKey::for_did(curve(), DID2));
     let id = Identity::start().await;
     id.make_current(&repo).await.unwrap();
     let mut rkeys: Vec<String> = (0..1000)
@@ -1024,7 +1031,6 @@ async fn pds_store(pool: &PgPool, did: &str, uri: &str, cid: &Cid, block: &[u8])
 /// row with the same commit CID and the block is stored verified at once,
 /// not parked, even with no current document; a copy of a verified,
 /// content-held row is not parked either.
-#[sqlx::test]
 async fn a_copy_with_the_block_of_a_proved_commit_is_stored_not_parked(pool: PgPool) {
     track(&pool, "l").await;
     let set = tracked_set(&pool).await;
@@ -1061,7 +1067,6 @@ async fn a_copy_with_the_block_of_a_proved_commit_is_stored_not_parked(pool: PgP
 ///: a tracked DID's commit touching no tracked URI gets the
 /// commit-level steps only, against a current document only, never
 /// deferred: no row, no bundle.
-#[sqlx::test]
 async fn a_commit_with_no_tracked_op_is_checked_but_never_deferred(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;

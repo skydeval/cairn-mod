@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use url::Url;
 
 use super::frame::{Action, encode_frame};
-use super::signed_repo::{CommitFrame, Repo, assert_genuine};
+use super::signed_repo::{AuthorKey, CommitFrame, Curve, Repo, assert_genuine};
 use super::*;
 use crate::testing::identity::Identity;
 use crate::testing::relay_stub::RelayStub;
@@ -68,17 +68,54 @@ thread_local! {
     /// its own thread, so each starts from empty repos; frames stay genuine
     /// whatever history a repo already holds.
     static AUTHORS: RefCell<HashMap<String, Repo>> = RefCell::new(HashMap::new());
+    /// The curve this test's authors sign with ([`use_curve`]).
+    static CURVE: std::cell::Cell<Curve> = const { std::cell::Cell::new(Curve::K256) };
 }
 
-/// `did`'s repo for this test (its stable k256 key).
+/// Sign this test's authors' commits on `curve` (k256 unless set). Set it
+/// before the first [`author`] call; [`both_curves!`] does.
+pub(super) fn use_curve(curve: Curve) {
+    CURVE.with(|c| c.set(curve));
+}
+
+/// The curve this test's authors sign with.
+pub(super) fn curve() -> Curve {
+    CURVE.with(std::cell::Cell::get)
+}
+
+/// `did`'s repo for this test (its stable key on [`curve`]).
 pub(super) fn author(did: &str) -> Repo {
     AUTHORS.with(|a| {
         a.borrow_mut()
             .entry(did.to_owned())
-            .or_insert_with(|| Repo::for_did(did))
+            .or_insert_with(|| Repo::new(did, AuthorKey::for_did(curve(), did)))
             .clone()
     })
 }
+
+/// Runs each named `async fn(PgPool)` as two `sqlx::test`s, `<name>::k256`
+/// and `<name>::p256`, its authors signing on that curve: every signing
+/// case runs for both curves atproto allows.
+macro_rules! both_curves {
+    ($($name:ident),* $(,)?) => {$(
+        mod $name {
+            use $crate::relay::signed_repo::Curve;
+
+            #[sqlx::test]
+            async fn k256(pool: sqlx::PgPool) {
+                $crate::relay::tests::use_curve(Curve::K256);
+                super::$name(pool).await;
+            }
+
+            #[sqlx::test]
+            async fn p256(pool: sqlx::PgPool) {
+                $crate::relay::tests::use_curve(Curve::P256);
+                super::$name(pool).await;
+            }
+        }
+    )*};
+}
+pub(super) use both_curves;
 
 /// A genuine `#commit` of `ops` at `rev` from `did`'s repo, carrying
 /// `blocks` as its record blocks (as given: forged, duplicated or none),
