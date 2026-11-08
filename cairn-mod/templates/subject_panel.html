@@ -35,7 +35,7 @@
 {% if !view.reread_note.is_empty() %}<p class="reread-note">{{ view.reread_note }}</p>{% endif %}
 {% if view.versions.is_empty() %}<p class="empty">No version captured.</p>{% endif %}
 {% for ver in view.versions %}<article class="version">
-<p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ ver.observed_at }}{% if ver.fallback %} · fallback version{% endif %}{% if !ver.relay.is_empty() %} · via {{ ver.relay }}{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
+<p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ ver.observed_at }}{% if ver.fallback %} · fallback version{% endif %}{% if !ver.relay.is_empty() %} · via {{ ver.relay }}{% endif %}{% if !ver.proof.is_empty() %} · <span class="proof">{{ ver.proof }}</span>{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
 {% if ver.unreadable %}<p class="unreadable">The stored block does not decode.</p>{% endif %}
 {% if view.private %}<p class="asserted">Clear fields, as the encoder asserts them:</p>{% endif %}
 <dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>

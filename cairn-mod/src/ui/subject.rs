@@ -116,6 +116,8 @@ pub struct VersionLine {
     pub fallback: bool,
     /// The relay it came from, for a relay capture.
     pub relay: String,
+    /// Its commit-proof marker, or empty.
+    pub proof: String,
     /// A report named it.
     pub reported: bool,
     /// The fields shown: a private post's clear fields only.
@@ -327,6 +329,8 @@ struct HostingRow {
     verification: Option<String>,
     signed_rev: Option<String>,
     signed_state: Option<String>,
+    content_held: Option<bool>,
+    relay: Option<String>,
     held: bool,
 }
 
@@ -337,25 +341,21 @@ fn hosting_line(r: &HostingRow) -> String {
         |t| format!("{} (frame time)", when(t)),
     );
     match r.kind.as_str() {
-        "record" => {
-            let class = match (r.verification.as_deref(), r.signed_state.as_deref()) {
-                (Some("verified"), Some("newer")) => format!(
-                    "signed repo state, rev {} (author's clock)",
-                    r.signed_rev.as_deref().unwrap_or_default()
-                ),
-                (Some("verified"), _) => "signed repo state, older".to_owned(),
-                (Some("pending"), _) => "pending verification".to_owned(),
-                (Some(c @ ("bad_signature" | "mst_mismatch" | "deferred_cap")), _) => {
-                    format!("refused: {c}")
-                }
-                _ => "unverified".to_owned(),
-            };
-            let cid = r.cid.as_deref().unwrap_or_default();
-            match r.op.as_deref() {
-                Some("delete") => format!("relay reports a delete at {t} ({class})"),
-                _ if r.held => format!("version {cid} at {t} ({class})"),
-                _ => format!("edited at {t}, CID {cid}, content not captured ({class})"),
-            }
+        // Worded by class.
+        kind @ ("record" | "sync") => {
+            super::relay_words::hosting_record(&super::relay_words::HostingRecord {
+                kind,
+                op: r.op.as_deref(),
+                cid: r.cid.as_deref().unwrap_or_default(),
+                rev: r.rev.as_deref().unwrap_or_default(),
+                verification: r.verification.as_deref(),
+                signed_state: r.signed_state.as_deref(),
+                signed_rev: r.signed_rev.as_deref(),
+                content_held: r.content_held,
+                held: r.held,
+                relay: r.relay.as_deref().unwrap_or_default(),
+                time: &t,
+            })
         }
         "account" => format!(
             "account {} (active: {}) at {t}",
@@ -657,15 +657,26 @@ async fn record_parts(
         Option<String>,
         DateTime<Utc>,
         Vec<u8>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
     );
     let versions: Vec<Version> = sqlx::query_as(
-        "SELECT cid, source, provenance, e5_fallback, source_relay, observed_at, value_cbor
+        "SELECT cid, source, provenance, e5_fallback, source_relay, observed_at, value_cbor,
+                commit_proof, commit_proof_reason, commit_proof_rev
          FROM subject_snapshot WHERE uri = $1 ORDER BY observed_at DESC, id DESC",
     )
     .bind(uri)
     .fetch_all(&mut *conn)
     .await?;
-    for (cid, source, provenance, fallback, relay, observed, block) in versions {
+    for (cid, source, provenance, fallback, relay, observed, block, proof, reason, proof_rev) in
+        versions
+    {
+        let proof = super::relay_words::version_marker(
+            proof.as_deref(),
+            reason.as_deref(),
+            proof_rev.as_deref(),
+        );
         let (fields, gated, unreadable) = match version_fields(&collection, &block) {
             Some((f, g)) => (f, g, false),
             None => (Vec::new(), Vec::new(), true),
@@ -687,6 +698,7 @@ async fn record_parts(
             observed_at: when(observed),
             fallback,
             relay: relay.unwrap_or_default(),
+            proof,
             fields,
             gated,
             unreadable,
@@ -945,7 +957,8 @@ async fn hosting(
 ) -> Result<(), sqlx::Error> {
     let rows: Vec<HostingRow> = sqlx::query_as(
         "SELECT h.kind, h.op, h.status, h.active, h.cid, h.rev, h.handle, h.event_time,
-                h.received_at, h.verification, h.signed_rev, h.signed_state,
+                h.received_at, h.verification, h.signed_rev, h.signed_state, h.content_held,
+                h.relay,
                 EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = h.uri AND s.cid = h.cid)
                     AS held
          FROM hosting_event h

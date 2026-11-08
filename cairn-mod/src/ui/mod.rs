@@ -36,6 +36,7 @@ pub mod context;
 pub mod email;
 pub mod oauth;
 pub mod outbox;
+pub mod relay_words;
 pub mod reveal;
 pub mod screens;
 pub mod service;

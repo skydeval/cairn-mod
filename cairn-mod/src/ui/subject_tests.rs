@@ -325,7 +325,23 @@ async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
     assert!(body.contains(&format!("Live state: current version {CID_B}")));
     // The hosting log lists both rows, each worded by its class.
     assert!(body.contains("edited at") && body.contains("content not captured (unverified)"));
-    assert!(body.contains("(refused: bad_signature)"));
+    assert!(
+        body.contains("(rejected: did not verify against the"),
+        "{body}"
+    );
+    assert!(body.contains("· via wss://r.example"));
+    // The versions list's marker.
+    exec(
+        &pool,
+        "UPDATE subject_snapshot SET commit_proof = 'unverified',
+             commit_proof_reason = 'identity_unavailable'",
+    )
+    .await;
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(
+        body.contains("Unverified relay copy (cairn could not resolve the author"),
+        "{body}"
+    );
 
     // `gone`, with the PDS deletion's time.
     exec(

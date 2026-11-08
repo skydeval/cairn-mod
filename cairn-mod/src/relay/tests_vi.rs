@@ -190,6 +190,57 @@ async fn a_capture_signed_before_the_mark_or_still_pending_leaves_it(pool: PgPoo
     );
 }
 
+/// relay-verification: every outcome is counted in
+/// `cairn_relay_verification_total{relay, class}`, by its relay and class.
+#[sqlx::test]
+async fn each_outcome_is_counted_by_relay_and_class(pool: PgPool) {
+    let (recorder, metrics) = crate::telemetry::Metrics::unregistered();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    track(&pool, "a").await;
+    let set = tracked_set(&pool).await;
+    let resolver = verifying_resolver(&pool).await;
+    let v = post("verified");
+    deliver(
+        &pool,
+        &set,
+        &resolver,
+        1,
+        &rev(0),
+        (Action::Update, "a", Some(&v)),
+        true,
+    )
+    .await;
+    let p = post("pending");
+    let f = author(DID)
+        .commit(
+            &rev(1),
+            &[(Action::Update, path("a"), Some(p.0.clone()))],
+            std::slice::from_ref(&p),
+        )
+        .frame(2);
+    apply_commit(
+        &pool,
+        super::tests::R2,
+        &f.decoded(),
+        &set,
+        &idle_resolver(),
+    )
+    .await
+    .unwrap();
+    let text = metrics.render();
+    let line = |relay: &str, class: &str| {
+        text.lines().any(|l| {
+            l.starts_with("cairn_relay_verification_total{")
+                && l.contains(&format!("relay=\"{relay}\""))
+                && l.contains(&format!("class=\"{class}\""))
+                && l.ends_with(" 1")
+        })
+    };
+    assert!(line(R1, "verified"), "{text}");
+    assert!(line(super::tests::R2, "pending"), "{text}");
+    assert!(!line(R1, "pending"), "{text}");
+}
+
 /// "Deleted under a takedown": the relay delivers the delete. It is a relay
 /// deletion: the mark clears, `deleted_at` stays null (no PDS reading), and
 /// the note says the relay log shows no record in the author's signed repo,
