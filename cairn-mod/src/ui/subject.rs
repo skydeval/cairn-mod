@@ -1019,6 +1019,8 @@ pub struct SubjectTemplate<'a> {
     /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
     /// outside the refreshed panel so a refresh never clears a form.
     pub actions: &'a str,
+    /// The reveal forms, rendered ([`super::reveal::forms_for`]), or empty.
+    pub reveal: &'a str,
 }
 
 /// The screen's query.
@@ -1089,6 +1091,10 @@ pub async fn subject(
     let Ok(actions) = (ActionPanelTemplate { panel: &panel }).render() else {
         return crate::error::XrpcError::internal().into_response();
     };
+    let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {
+        Ok(r) => r,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let refresh = refresh_url(&view.subject);
     no_store(render(
         StatusCode::OK,
@@ -1101,6 +1107,7 @@ pub async fn subject(
             refresh: &refresh,
             trigger: TRIGGER_OPEN,
             actions: &actions,
+            reveal: &reveal,
         },
     ))
 }

@@ -175,7 +175,7 @@ pub async fn store_version(
                  WHEN subject_snapshot.provenance = 'source_asserted'
                      THEN EXCLUDED.provenance
                  ELSE subject_snapshot.provenance END,
-             e5_fallback = subject_snapshot.e5_fallback AND EXCLUDED.source <> 'prism_index',
+             e5_fallback = subject_snapshot.e5_fallback AND EXCLUDED.provenance <> 'index',
              source = CASE
                  WHEN subject_snapshot.source = 'reveal_fetch' AND $11
                       AND EXCLUDED.source <> 'reveal_fetch' AND EXCLUDED.source <> 'relay'

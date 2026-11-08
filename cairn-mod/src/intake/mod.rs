@@ -40,6 +40,7 @@
 
 pub mod capture;
 pub mod emit;
+pub mod reveal_fetch;
 pub mod wording;
 
 #[cfg(test)]

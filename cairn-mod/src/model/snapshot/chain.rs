@@ -201,6 +201,10 @@ pub struct ChainInput<'a> {
     /// disagreement it sees neither re-sets `e5_reread_due` nor brings
     /// `e5_reread_next_at` forward (the re-read books its own backoff).
     pub e5_reread: bool,
+    /// A reveal-time fetch: the versions E5 and the author's PDS
+    /// serve are stored with `source = 'reveal_fetch'` (provenance `index`
+    /// or `author_pds` as on any path).
+    pub reveal_fetch: bool,
 }
 
 impl<'a> ChainInput<'a> {
@@ -229,6 +233,7 @@ impl<'a> ChainInput<'a> {
             e5_cap: None,
             account: None,
             e5_reread: false,
+            reveal_fetch: false,
         }
     }
 }
@@ -647,6 +652,12 @@ fn nv<'a>(
     value: &'a serde_json::Value,
     indexed_at: Option<DateTime<Utc>>,
 ) -> NewVersion<'a> {
+    // A reveal-time fetch reads the private-post sources only (E5, then the
+    // author's PDS); what they serve is labelled as the fetch's.
+    let source = match source {
+        SourceKind::PrismIndex | SourceKind::Pds if input.reveal_fetch => SourceKind::RevealFetch,
+        s => s,
+    };
     NewVersion {
         uri: input.uri,
         did: input.did,

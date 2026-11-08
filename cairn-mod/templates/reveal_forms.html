@@ -1,0 +1,15 @@
+<section id="reveal" class="reveal-forms">
+<h2>Reveal</h2>
+<p>A reveal is recorded with your rationale in the audit log and shown to every team member. The author is not notified.</p>
+{% if !held.is_empty() %}<form method="post" action="/ui/reveal" class="reveal-held"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="uri" value="{{ uri }}">
+<label>Version <select name="cid"><option value="">current version</option>
+{% for c in held %}<option value="{{ c }}">{{ c }}</option>
+{% endfor %}</select></label>
+<label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
+<button>Reveal</button></form>{% endif %}
+{% if !deleted %}<form method="post" action="/ui/reveal" class="reveal-fetch"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="uri" value="{{ uri }}"><input type="hidden" name="fetch" value="1">
+<label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
+<button>Reveal current version</button></form>{% endif %}
+</section>

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}reveal{% endblock %}
+{% block header %}{% include "status.html" %}
+{% include "nav.html" %}{% endblock %}
+{% block content %}
+<h1>Revealed post</h1>
+<section class="revealed">
+<p>{{ r.uri }} · CID {{ r.cid }} · basis: {{ r.basis }} · reveal row #{{ r.view_id }}</p>
+<p class="no-notify">This reveal is recorded in the audit log. The author is not notified.</p>
+{% if !r.error.is_empty() %}<p class="reveal-error">{{ r.error }}</p>{% else %}
+<p class="form">{{ r.form }}</p>
+{% if r.clear_mismatch %}<p class="mismatch">The clear fields the encoder asserts do not match the content.</p>{% endif %}
+{% for d in r.dropped %}<p class="dropped">The payload's {{ d }} has the wrong type and is not shown.</p>
+{% endfor %}
+<h2>Text</h2>
+<pre class="text">{{ r.text }}</pre>
+{% if !r.facets.is_empty() %}<h2>Facets</h2>
+<pre class="facets">{{ r.facets }}</pre>{% endif %}
+{% if !r.embed.is_empty() %}<h2>Embed</h2>
+<pre class="embed">{{ r.embed }}</pre>{% endif %}
+<h2>Context references</h2>
+{% if r.quote_ref.is_empty() && r.payload_quote.is_empty() %}<p class="empty">None.</p>{% endif %}
+{% if !r.quote_ref.is_empty() %}<p class="quote-ref">Quotes {{ r.quote_ref }}</p>{% endif %}
+{% if !r.payload_quote.is_empty() %}<p class="payload-quote">Quotes {{ r.payload_quote }} (only in the content; checked by revealing this post again)</p>{% endif %}
+<h2>Media this record names</h2>
+{% if r.held_blobs.is_empty() %}<p class="empty">None.</p>{% else %}<ul class="held-blobs">
+{% for b in r.held_blobs %}<li>{{ b }}</li>
+{% endfor %}</ul>{% endif %}
+{% endif %}
+</section>
+{{ actions|safe }}
+{% endblock %}

@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use sqlx::PgConnection;
 use tokio::time::Instant;
 
 use crate::auth::roles::Role;
@@ -17,7 +18,7 @@ use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake};
 use crate::model::events::Event;
 use crate::model::scope::MembershipSource;
-use crate::model::snapshot::chain::{AppviewSource, IndexSource};
+use crate::model::snapshot::chain::{Applied, AppviewSource, IndexSource, ReadOutcome};
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
 use crate::outbox::rows::TargetResolver;
@@ -44,6 +45,29 @@ pub trait UiService: Send + Sync + 'static {
         ev: Event,
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
+
+    /// A reveal-time fetch's read of the `postPrivate` `uri` by `did`, with
+    /// no lock held ([`Intake::reveal_read`]). A service without source
+    /// clients cannot fetch.
+    fn reveal_read<'a>(
+        &'a self,
+        _uri: &'a str,
+        _did: &'a str,
+    ) -> BoxFuture<'a, Result<ReadOutcome, sqlx::Error>> {
+        Box::pin(async { Err(sqlx::Error::Protocol("no source clients".into())) })
+    }
+
+    /// Apply a reveal-time fetch's read in the reveal's transaction, under
+    /// the URI's lock ([`Intake::apply_reveal_fetch`]).
+    fn reveal_apply<'a>(
+        &'a self,
+        _conn: &'a mut PgConnection,
+        _uri: &'a str,
+        _did: &'a str,
+        _outcome: &'a ReadOutcome,
+    ) -> BoxFuture<'a, Result<Applied, sqlx::Error>> {
+        Box::pin(async { Err(sqlx::Error::Protocol("no source clients".into())) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -72,6 +96,24 @@ where
             let emitted = emit_event::run_emit(self.clone(), ev, deadline).await?;
             Ok(emitted.event_id)
         })
+    }
+
+    fn reveal_read<'a>(
+        &'a self,
+        uri: &'a str,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<ReadOutcome, sqlx::Error>> {
+        Box::pin(self.intake.reveal_read(uri, did))
+    }
+
+    fn reveal_apply<'a>(
+        &'a self,
+        conn: &'a mut PgConnection,
+        uri: &'a str,
+        did: &'a str,
+        outcome: &'a ReadOutcome,
+    ) -> BoxFuture<'a, Result<Applied, sqlx::Error>> {
+        Box::pin(self.intake.apply_reveal_fetch(conn, uri, did, outcome))
     }
 }
 

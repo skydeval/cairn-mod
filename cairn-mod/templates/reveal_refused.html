@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}reveal{% endblock %}
+{% block header %}{% include "nav.html" %}{% endblock %}
+{% block content %}
+<h1>Nothing revealed</h1>
+<p class="fetch-refused">{{ error }}: {{ why }}</p>
+<p>No reveal was recorded. {{ uri }}</p>
+{% if held.is_empty() %}<p class="empty">cairn holds no version of this post.</p>{% else %}
+<p>The versions cairn holds can be revealed on the same basis:</p>
+<form method="post" action="/ui/reveal" class="reveal-held"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="uri" value="{{ uri }}">
+<label>Version <select name="cid">
+{% for c in held %}<option value="{{ c }}">{{ c }}</option>
+{% endfor %}</select></label>
+<label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
+<button>Reveal</button></form>{% endif %}
+{% endblock %}
