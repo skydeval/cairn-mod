@@ -499,19 +499,33 @@ pub async fn pending_note(
     conn: &mut PgConnection,
     subject: &Subject,
 ) -> Result<Option<PendingNote>, sqlx::Error> {
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "SELECT kind FROM label_negation_pending
-         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2",
+    // An `own` entry whose row is already confirmed lifted (or settled by
+    // `dead` / `reconcile_failed`) no longer waits for the PDS: a record
+    // whose push confirmed but whose author's account row still holds it
+    // reads as waiting for the account restriction.
+    let kinds: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT p.kind,
+                coalesce(p.kind = 'own' AND o.id IS NOT NULL
+                    AND NOT (o.dead OR o.reconcile_failed)
+                    AND NOT (o.pushed_generation >= p.generation_at_reversal
+                             AND NOT o.pushed_applied
+                             AND o.uncertain_until = '-infinity'), false)
+         FROM label_negation_pending p
+         LEFT JOIN enforcement_outbox o ON o.id = p.outbox_row_id
+         WHERE p.subject_did = $1 AND p.subject_uri IS NOT DISTINCT FROM $2",
     )
     .bind(subject.did())
     .bind(subject.uri())
     .fetch_all(&mut *conn)
     .await?;
-    if kinds.iter().any(|k| k == "own") {
+    if kinds.iter().any(|(_, waiting_own)| *waiting_own) {
         return Ok(Some(PendingNote::WaitsForPds));
     }
-    if !kinds.is_empty() {
+    if kinds.iter().any(|(k, _)| k == "author_account") {
         return Ok(Some(PendingNote::WaitsForAccount));
+    }
+    if !kinds.is_empty() {
+        return Ok(Some(PendingNote::WaitsForPds));
     }
     let unconfirmed: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM enforcement_outbox

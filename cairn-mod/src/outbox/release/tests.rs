@@ -370,3 +370,28 @@ async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPoo
     let (_, r) = reverse(&pool, &post).await;
     assert!(matches!(r, Reversal::Negated(_)), "{r:?}");
 }
+
+/// with a PDS-target record: while the record's own push is
+/// unconfirmed the panel waits for the PDS; once it confirms and only the
+/// author's suspension holds, the panel names the account restriction.
+#[sqlx::test]
+async fn a_confirmed_record_held_by_the_suspension_names_the_account(pool: PgPool) {
+    let account = Subject::account(AUTHOR).unwrap();
+    let post = Subject::record(&post_uri()).unwrap();
+    takedown(&pool, &post, &matched(), None).await;
+    takedown(&pool, &account, &matched(), Some(168)).await;
+    confirm(&pool, AUTHOR).await;
+    let (_, r) = reverse(&pool, &post).await;
+    assert_eq!(r, Reversal::Deferred(2));
+    assert_eq!(note(&pool, &post).await, Some(PendingNote::WaitsForPds));
+    sqlx::query(
+        "UPDATE enforcement_outbox SET pushed_generation = generation, pushed_applied = applied
+         WHERE kind = 'record'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(release_pass(&pool, &labelers()).await.unwrap().is_empty());
+    assert_eq!(note(&pool, &post).await, Some(PendingNote::WaitsForAccount));
+    assert_eq!(PendingNote::WaitsForAccount.text(), WAITS_FOR_ACCOUNT);
+}

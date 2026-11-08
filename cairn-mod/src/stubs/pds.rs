@@ -10,8 +10,10 @@
 //!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
 //!  "takedownAnswer": {"record": "RecordNotFound", "account": null},
 //!  "appview": {"configured": true, "records": {"at://…": {"cid": "…", "value": {…}}}},
-//!  "push": {"delayMs": 0, "fail": [429, 502]},
-//!  "read": {"delayMs": 0, "fail": {"at://…": 502}},
+//!  "push": {"delayMs": 0, "fail": [429, 502], "ignore": false},
+//!  "read": {"delayMs": 0, "fail": {"at://…": 502}, "liftLagMs": 0},
+//!  "lifted": {"<subject key>": <epoch ms>},
+//!  "did": "did:web:pds.example",
 //!  "blobs": {"<cid>": "<base64>"},
 //!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0},
 //!  "email": {…}}
@@ -45,6 +47,15 @@
 //! `read.fail` makes its `getRecord` answer that status (a failing PDS for
 //! one record, the account still active).
 //!
+//! `push.ignore` answers a push `200` without changing `takedowns` (a PDS
+//! that accepts a push and never applies it, so `getSubjectStatus` keeps
+//! reading the old state). A successful push that lifts an applied takedown
+//! stamps `lifted[key]`; for `read.liftLagMs` after that, the key's
+//! `getRecord` still answers as if taken down (a PDS serving a reversal
+//! late). With `did` set, a push or `getSubjectStatus` whose token `aud` is
+//! not that DID answers `401 InvalidToken`. Push and admin-read log entries
+//! carry the token's claims, and pushes their body.
+//!
 //! Every route is in the request log (`GET /_stub/log`), so a test can read
 //! the order of the reads and that no `getRecord` was sent.
 
@@ -75,6 +86,25 @@ pub fn initial() -> Value {
 
 fn applied(st: &Value, key: &str) -> bool {
     st["takedowns"][key]["applied"].as_bool().unwrap_or(false)
+}
+
+/// `read.liftLagMs`: the record reads of `key` still refuse this long after
+/// a push lifted its takedown (a PDS serving a reversal late).
+fn lift_lagging(st: &Value, key: &str) -> bool {
+    let lag = st["read"]["liftLagMs"].as_i64().unwrap_or(0);
+    st["lifted"][key]
+        .as_i64()
+        .is_some_and(|at| chrono::Utc::now().timestamp_millis() < at + lag)
+}
+
+/// With `did` set, a push or admin read whose token's `aud` is another DID
+/// is refused (the stub checks which target cairn thinks it is calling).
+fn aud_ok(st: &Value, headers: &HeaderMap) -> bool {
+    let Some(want) = st["did"].as_str() else {
+        return true;
+    };
+    super::claims_of(headers).and_then(|c| c["aud"].as_str().map(str::to_owned))
+        == Some(want.to_owned())
 }
 
 fn answer(st: &Value, kind: &str, default: &str) -> String {
@@ -157,7 +187,7 @@ async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQu
             None => xrpc_error(400, "RecordNotFound"),
         };
     }
-    if applied(&st, &uri) {
+    if applied(&st, &uri) || lift_lagging(&st, &uri) {
         return xrpc_error(400, &answer(&st, "record", "RecordNotFound"));
     }
     match st["records"].get(&uri) {
@@ -293,15 +323,19 @@ fn subject_key(s: &Value) -> Option<String> {
 }
 
 async fn update_subject_status(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
-    c.record(
+    c.record_with(
         "POST",
         "/xrpc/com.atproto.admin.updateSubjectStatus",
         None,
         &headers,
+        json!({"body": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)}),
     );
-    if super::lxm_of(&headers).as_deref() != Some("com.atproto.admin.updateSubjectStatus") {
+    if super::lxm_of(&headers).as_deref() != Some("com.atproto.admin.updateSubjectStatus")
+        || !aud_ok(&c.state(), &headers)
+    {
         return xrpc_error(401, "InvalidToken");
     }
+    let ignored = c.state()["push"]["ignore"].as_bool().unwrap_or(false);
     let delay = c.state()["push"]["delayMs"].as_u64().unwrap_or(0);
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -330,7 +364,14 @@ async fn update_subject_status(State(c): State<Ctl>, headers: HeaderMap, body: B
         return xrpc_error(400, "InvalidRequest");
     };
     let td = input["takedown"].clone();
-    c.update(|s| s["takedowns"][&key] = td);
+    if !ignored {
+        c.update(|s| {
+            if applied(s, &key) && td["applied"].as_bool() != Some(true) {
+                s["lifted"][&key] = json!(chrono::Utc::now().timestamp_millis());
+            }
+            s["takedowns"][&key] = td;
+        });
+    }
     axum::Json(json!({"subject": input["subject"], "takedown": input["takedown"]})).into_response()
 }
 
@@ -339,13 +380,17 @@ async fn get_subject_status(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    c.record(
+    c.record_with(
         "GET",
         "/xrpc/com.atproto.admin.getSubjectStatus",
         q.as_deref(),
         &headers,
+        json!({}),
     );
     let st = c.state();
+    if !aud_ok(&st, &headers) {
+        return xrpc_error(401, "InvalidToken");
+    }
     let p = params(q.as_deref());
     let (key, subject) = match (param(&p, "did"), param(&p, "uri"), param(&p, "blob")) {
         (Some(d), None, Some(b)) => (

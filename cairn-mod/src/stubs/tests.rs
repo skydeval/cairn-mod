@@ -421,6 +421,96 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     assert!(started.elapsed() >= Duration::from_millis(40), "paced");
 }
 
+/// #299: `push.ignore` accepts a push without applying it; `read.liftLagMs`
+/// keeps a lifted record refusing; `did` refuses a token for another target.
+#[tokio::test]
+async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
+    let ctl = Ctl::new(pds::initial());
+    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    ctl.update(|s| {
+        s["records"][uri] =
+            json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
+        s["push"]["ignore"] = json!(true);
+        s["did"] = json!("did:web:b.example");
+    });
+    let base = up(pds::router(ctl.clone())).await;
+    let rec = format!(
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+    );
+    let status = format!("{base}/xrpc/com.atproto.admin.getSubjectStatus?uri={uri}");
+    let tok = |lxm: &str, aud: &str| {
+        let payload = URL_SAFE_NO_PAD.encode(json!({"lxm": lxm, "aud": aud}).to_string());
+        format!("e30.{payload}.c2ln")
+    };
+    let push = |applied: bool, aud: &str| {
+        reqwest::Client::new()
+            .post(format!("{base}/xrpc/com.atproto.admin.updateSubjectStatus"))
+            .bearer_auth(tok("com.atproto.admin.updateSubjectStatus", aud))
+            .json(&json!({"subject": {"$type": "com.atproto.repo.strongRef", "uri": uri, "cid": "bafyx"},
+                          "takedown": {"applied": applied, "ref": "CAIRN-1"}}))
+            .send()
+    };
+    let read_status = |aud: &str| {
+        reqwest::Client::new()
+            .get(&status)
+            .bearer_auth(tok("com.atproto.admin.getSubjectStatus", aud))
+            .send()
+    };
+
+    assert_eq!(push(true, "did:web:a.example").await.unwrap().status(), 401);
+    assert_eq!(
+        read_status("did:web:a.example").await.unwrap().status(),
+        401
+    );
+    assert_eq!(push(true, "did:web:b.example").await.unwrap().status(), 200);
+    assert_eq!(
+        get(&rec, None).await.0,
+        200,
+        "an ignored push applies nothing"
+    );
+    let st: Value = read_status("did:web:b.example")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(st.get("takedown").is_none(), "{st}");
+    let log = ctl.log();
+    let last = log
+        .iter()
+        .rev()
+        .find(|e| e["path"] == "/xrpc/com.atproto.admin.updateSubjectStatus")
+        .unwrap();
+    assert_eq!(last["claims"]["aud"], "did:web:b.example");
+    assert_eq!(last["body"]["subject"]["uri"], uri);
+
+    ctl.update(|s| {
+        s["push"]["ignore"] = json!(false);
+        s["read"]["liftLagMs"] = json!(300);
+    });
+    assert_eq!(push(true, "did:web:b.example").await.unwrap().status(), 200);
+    assert_eq!(get(&rec, None).await.0, 400);
+    assert_eq!(
+        push(false, "did:web:b.example").await.unwrap().status(),
+        200
+    );
+    let (s, b) = get(&rec, None).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (400, Some("RecordNotFound")),
+        "still refusing inside the lag"
+    );
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(get(&rec, None).await.0, 200, "served after the lag");
+    let st: Value = read_status("did:web:b.example")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["takedown"]["applied"], false);
+}
+
 /// #282: getLatestCommit and getRepoStatus answer each account state as
 /// expected-answers table says.
 #[tokio::test]
