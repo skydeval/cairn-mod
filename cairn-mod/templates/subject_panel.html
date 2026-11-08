@@ -40,7 +40,7 @@
 {% if view.private %}<p class="asserted">Clear fields, as the encoder asserts them:</p>{% endif %}
 <dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
 {% if !ver.gated.is_empty() %}<p class="gated">Held for a reveal: {{ ver.gated.join(", ") }}</p>{% endif %}
-{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<img src="{{ m.src }}" alt="">{% else if m.kind == "video" %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span></div>
+{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<img src="{{ m.src }}" alt="">{% else if m.kind == "video" %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
 {% endfor %}
 </article>
 {% endfor %}

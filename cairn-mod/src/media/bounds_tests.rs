@@ -1,0 +1,493 @@
+//! Failure memory, bounds, drains and blob facts: bullets
+//! not in , `subject_blob` facts and the worker's blob check.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use proto_blue::lex_data::LexValue;
+use serde_json::json;
+use sqlx::PgPool;
+use url::Url;
+
+use super::facts::{self, Row, clear_refs, refusal_from_row};
+use super::fetch::{Bounds, FAILURE_HEADER, TAIL};
+use super::fetch_tests::{
+    Behaviour, DID, Got, assert_same, cid_of, config, fetch, fetcher, front, stub, video,
+};
+use super::kind::tests::png;
+use crate::model::cid::BlobCid;
+use crate::model::record::value_from_json;
+use crate::testing::log_capture::Capture;
+
+async fn row(pool: &PgPool, cid: &BlobCid) -> Option<Row> {
+    facts::row(pool, DID, cid).await.unwrap()
+}
+
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+/// GET with extra query pairs.
+async fn get(
+    addr: std::net::SocketAddr,
+    cid: &BlobCid,
+    extra: &[(&str, &str)],
+    range: Option<&str>,
+) -> Got {
+    let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
+    url.query_pairs_mut().append_pair("cid", &cid.canonical());
+    for (k, v) in extra {
+        url.query_pairs_mut().append_pair(k, v);
+    }
+    let mut r = reqwest::Client::new().get(url);
+    if let Some(range) = range {
+        r = r.header("range", range);
+    }
+    let mut resp = r.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let mut body = Vec::new();
+    let mut broken = false;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(c)) => body.extend_from_slice(&c),
+            Ok(None) => break,
+            Err(_) => {
+                broken = true;
+                break;
+            }
+        }
+    }
+    Got {
+        status,
+        headers,
+        body,
+        broken,
+        first_byte: None,
+        last_byte: None,
+    }
+}
+
+#[sqlx::test]
+async fn a_failing_source_is_fetched_once_in_60_s(pool: PgPool) {
+    let s = stub(Behaviour {
+        status: Some(503),
+        ..Behaviour::serving(Vec::new())
+    })
+    .await;
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        config(&[&s]),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let c = cid_of(b"whatever");
+    for _ in 0..5 {
+        let g = fetch(addr, &c, None, None).await;
+        assert_eq!(g.status, 502);
+        assert_eq!(g.headers[FAILURE_HEADER], "unavailable");
+    }
+    assert_eq!(s.ranges().len(), 1, "remembered, not re-fetched");
+}
+
+#[sqlx::test]
+async fn busy_is_never_remembered(pool: PgPool) {
+    let v = video(512 * 1024);
+    let slow = stub(Behaviour {
+        chunk: 16 * 1024,
+        delay: Duration::from_millis(50),
+        ..Behaviour::serving(v.clone())
+    })
+    .await;
+    let mut cfg = config(&[&slow]);
+    cfg.max_concurrent_streams = 1;
+    cfg.max_concurrent_image_checks = 1;
+    let bounds = Bounds {
+        start_limit: Duration::from_millis(300),
+        ..Bounds::default()
+    };
+    let addr = front(Arc::new(fetcher(&pool, cfg, &[], bounds))).await;
+    let cv = cid_of(&v);
+    let first = cv.clone();
+    let playing = tokio::spawn(async move { fetch(addr, &first, None, None).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The one stream is held: a second request is "busy" after the start
+    // limit, never a source failure.
+    let g = fetch(addr, &cv, None, None).await;
+    assert_eq!(g.status, 503);
+    assert!(g.headers.contains_key("retry-after"));
+    assert!(g.body.is_empty());
+    assert_eq!(slow.ranges().len(), 1, "the busy request fetched nothing");
+    assert_eq!(playing.await.unwrap().status, 200);
+    settle().await;
+    // The slot is free: the next request fetches (no failure was kept).
+    let g = fetch(addr, &cv, None, None).await;
+    assert_eq!(g.status, 200);
+    assert_same(&g.body, &v);
+    assert_eq!(slow.ranges().len(), 2);
+}
+
+#[sqlx::test]
+async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    let v = video(8 * 1024 * 1024);
+    let c = cid_of(&v);
+    let mut wrong = v.clone();
+    wrong[8_000_000] ^= 1;
+    let bad = stub(Behaviour {
+        chunk: 64 * 1024,
+        delay: Duration::from_millis(5),
+        ..Behaviour::serving(wrong)
+    })
+    .await;
+    let good = stub(Behaviour::serving(v.clone())).await;
+    let f = fetcher(&pool, config(&[&bad, &good]), &[], Bounds::default());
+    let memory = f.memory().clone();
+    let addr = front(Arc::new(f)).await;
+    // A partial from the bad source, paused by its client, still running
+    // when the proof is made.
+    let c2 = c.clone();
+    let partial = tokio::spawn(async move {
+        let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
+        url.query_pairs_mut().append_pair("cid", &c2.canonical());
+        let mut r = reqwest::Client::new()
+            .get(url)
+            .header("range", "bytes=100000-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206);
+        let _ = r.chunk().await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        loop {
+            match r.chunk().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return false,
+                Err(_) => return true,
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let whole = fetch(addr, &c, None, None).await;
+    assert!(whole.broken, "the mismatch is aborted");
+    assert!(
+        partial.await.unwrap(),
+        "the running partial was aborted at the proof"
+    );
+    assert!(cap.text().contains("blob_cid_mismatch"));
+    // The next request, whole or partial, skips the bad source.
+    let before = bad.ranges().len();
+    let g = fetch(addr, &c, None, None).await;
+    assert_same(&g.body, &v);
+    let g = fetch(addr, &c, None, Some("bytes=100-")).await;
+    assert_eq!(g.status, 206);
+    assert_eq!(
+        bad.ranges().len(),
+        before,
+        "the bad source saw nothing more"
+    );
+    assert!(memory.failed(&(DID.to_owned(), c, 1)).is_some());
+}
+
+#[sqlx::test]
+async fn a_token_response_ends_at_its_rows_hour(pool: PgPool) {
+    let v = video(1024 * 1024);
+    let s = stub(Behaviour {
+        chunk: 32 * 1024,
+        delay: Duration::from_millis(50),
+        ..Behaviour::serving(v.clone())
+    })
+    .await;
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        config(&[&s]),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let started = tokio::time::Instant::now();
+    let g = get(addr, &cid_of(&v), &[("hard_ms", "700")], None).await;
+    assert_eq!(g.status, 200);
+    assert!(g.broken, "ended, aborted, at the hour");
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    // An image still fetching when the hour comes: nothing is sent.
+    let p = png(1024 * 1024);
+    let s = stub(Behaviour {
+        chunk: 32 * 1024,
+        delay: Duration::from_millis(50),
+        ..Behaviour::serving(p.clone())
+    })
+    .await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
+    let g = get(
+        addr,
+        &cid_of(&p),
+        &[("hard_ms", "500"), ("mime", "image/png")],
+        None,
+    )
+    .await;
+    assert!(g.status >= 400 && g.body.is_empty());
+    settle().await;
+    let n = limits.counts();
+    assert_eq!((n.image_checks, n.image_bytes), (0, 0), "{n:?}");
+}
+
+#[sqlx::test]
+async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    let v = video(2 * 1024 * 1024);
+    let c = cid_of(&v);
+    let mut wrong = v.clone();
+    wrong[1_900_000] ^= 1;
+    let s = stub(Behaviour {
+        chunk: 64 * 1024,
+        delay: Duration::from_millis(20),
+        ..Behaviour::serving(wrong)
+    })
+    .await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let (limits, memory) = (f.limits().clone(), f.memory().clone());
+    let addr = front(Arc::new(f)).await;
+    // The client reads a little and goes away (a seek, a closed tab).
+    let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
+    url.query_pairs_mut().append_pair("cid", &c.canonical());
+    let mut resp = reqwest::get(url).await.unwrap();
+    let _ = resp.chunk().await;
+    drop(resp);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let n = limits.counts();
+    assert_eq!(
+        (n.drains, n.streams),
+        (1, 0),
+        "a drain, holding no stream slot: {n:?}"
+    );
+    // It reads on to the end, sending nothing, and proves the mismatch.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(limits.counts().drains, 0);
+    assert!(cap.text().contains("blob_cid_mismatch"), "{}", cap.text());
+    assert_eq!(
+        memory.failed(&(DID.to_owned(), c.clone(), 1)),
+        Some(super::fetch::Failure::Mismatch)
+    );
+    assert_eq!(
+        row(&pool, &c).await.unwrap().last_failure.as_deref(),
+        Some("cid_mismatch")
+    );
+}
+
+#[sqlx::test]
+async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
+    let v = video(100_000);
+    let c = cid_of(&v);
+    let s = stub(Behaviour::serving(v.clone())).await;
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        config(&[&s]),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let g = fetch(addr, &c, Some("video/mp4"), None).await;
+    assert_same(&g.body, &v);
+    settle().await;
+    let r = row(&pool, &c).await.expect("a row");
+    assert_eq!(r.detected_type.as_deref(), Some("video/mp4"));
+    assert_eq!(r.declared_mime_type.as_deref(), Some("video/mp4"));
+    assert_eq!(r.byte_size, Some(100_000));
+    assert_eq!(r.sha256.as_deref(), Some(&c.digest()[..]));
+    assert!(r.first_fetched_at.is_some() && r.last_failure.is_none());
+    // A later 404 is "gone"; a view's cap failure only stamps the time.
+    s.set(|b| b.status = Some(404));
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        config(&[&s]),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let _ = fetch(addr, &c, None, None).await;
+    settle().await;
+    let r = row(&pool, &c).await.unwrap();
+    assert_eq!(r.last_failure.as_deref(), Some("gone"));
+    assert!(r.last_failed_at.is_some());
+    assert_eq!(r.byte_size, Some(100_000), "facts unchanged");
+    // A decode-only CID is recorded nowhere.
+    let d = video(5000);
+    let s2 = stub(Behaviour::serving(d.clone())).await;
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        config(&[&s2]),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let _ = get(addr, &cid_of(&d), &[("decoded", "1")], None).await;
+    settle().await;
+    assert!(row(&pool, &cid_of(&d)).await.is_none());
+}
+
+#[sqlx::test]
+async fn the_blob_check_proves_cap_and_type_and_views_are_then_refused(pool: PgPool) {
+    let v = video(3 * 1024 * 1024);
+    let c = cid_of(&v);
+    let html = b"<!DOCTYPE html><html><body>an html blob</body></html>".to_vec();
+    let ch = cid_of(&html);
+    let s = stub(Behaviour::serving(v.clone())).await;
+    let sh = stub(Behaviour::serving(html.clone())).await;
+    for (cid, mime) in [(&c, "video/mp4"), (&ch, "image/png")] {
+        sqlx::query("INSERT INTO subject_blob (did, cid, declared_mime_type) VALUES ($1, $2, $3)")
+            .bind(DID)
+            .bind(cid.canonical())
+            .bind(mime)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut cfg = config(&[&s]);
+    cfg.max_video_bytes = 1024 * 1024;
+    // The video: a view is aborted and records no size or cap.
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        cfg.clone(),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let g = fetch(addr, &c, None, None).await;
+    assert!(g.status >= 400 || g.broken);
+    settle().await;
+    let r = row(&pool, &c).await.unwrap();
+    assert!(
+        r.byte_size.is_none() && r.last_failure.as_deref() != Some("cap"),
+        "{r:?}"
+    );
+    // The worker's hash pass proves it (reset the row as fresh first).
+    sqlx::query("UPDATE subject_blob SET last_failed_at = NULL, last_failure = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let f = fetcher(&pool, cfg.clone(), &[], Bounds::default());
+    assert_eq!(f.blob_check_pass().await.unwrap(), 2);
+    let r = row(&pool, &c).await.unwrap();
+    assert_eq!(r.last_failure.as_deref(), Some("cap"));
+    assert_eq!(r.byte_size, Some(3 * 1024 * 1024));
+    assert_eq!(r.sha256.as_deref(), Some(&c.digest()[..]));
+    // The next view is refused at once from the row: no request at the stub.
+    let before = s.ranges().len();
+    let addr = front(Arc::new(fetcher(
+        &pool,
+        cfg.clone(),
+        &[],
+        Bounds::default(),
+    )))
+    .await;
+    let g = fetch(addr, &c, None, None).await;
+    assert_eq!(g.status, 413);
+    assert_eq!(g.headers[FAILURE_HEADER], "cap");
+    assert_eq!(s.ranges().len(), before);
+    // Raise the cap: it streams and checks again, and the proof clears it.
+    let mut raised = cfg.clone();
+    raised.max_video_bytes = 4 * 1024 * 1024;
+    let addr = front(Arc::new(fetcher(&pool, raised, &[], Bounds::default()))).await;
+    let g = fetch(addr, &c, None, None).await;
+    assert_same(&g.body, &v);
+    settle().await;
+    assert!(row(&pool, &c).await.unwrap().last_failure.is_none());
+    // The HTML blob (no source for it but its own stub).
+    let mut cfgh = config(&[&sh]);
+    cfgh.max_video_bytes = 1024 * 1024;
+    sqlx::query("UPDATE subject_blob SET last_failed_at = NULL WHERE cid = $1")
+        .bind(ch.canonical())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let _ = fetcher(&pool, cfgh.clone(), &[], Bounds::default())
+        .blob_check_pass()
+        .await
+        .unwrap();
+    let r = row(&pool, &ch).await.unwrap();
+    assert_eq!(r.last_failure.as_deref(), Some("type"));
+    let before = sh.ranges().len();
+    let addr = front(Arc::new(fetcher(&pool, cfgh, &[], Bounds::default()))).await;
+    let g = fetch(addr, &ch, None, None).await;
+    assert_eq!(g.headers[FAILURE_HEADER], "type");
+    assert_eq!(sh.ranges().len(), before);
+}
+
+#[sqlx::test]
+async fn a_blob_check_mismatch_records_no_size_and_tries_the_next_source(pool: PgPool) {
+    let v = video(300_000);
+    let c = cid_of(&v);
+    let mut wrong = v.clone();
+    wrong[200_000] ^= 1;
+    let bad = stub(Behaviour::serving(wrong)).await;
+    let good = stub(Behaviour::serving(v.clone())).await;
+    sqlx::query("INSERT INTO subject_blob (did, cid) VALUES ($1, $2)")
+        .bind(DID)
+        .bind(c.canonical())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let f = fetcher(&pool, config(&[&bad, &good]), &[], Bounds::default());
+    f.blob_check_pass().await.unwrap();
+    let r = row(&pool, &c).await.unwrap();
+    assert_eq!(r.byte_size, Some(300_000));
+    assert!(r.last_failure.is_none());
+    // A worker check never enters the view failure memory.
+    assert!(f.memory().failed(&(DID.to_owned(), c, 1)).is_none());
+}
+
+#[test]
+fn rows_refuse_only_on_proved_facts() {
+    let cfg = config(&[]);
+    let proved = |kind: &str, ty: &str, size: i64| Row {
+        detected_type: Some(ty.into()),
+        byte_size: Some(size),
+        sha256: Some(vec![0; 32]),
+        last_failure: Some(kind.into()),
+        ..Row::default()
+    };
+    assert!(refusal_from_row(&proved("type", "", 10), false, &cfg).is_some());
+    assert!(refusal_from_row(&proved("cap", "video/mp4", 400_000_000), false, &cfg).is_some());
+    assert!(
+        refusal_from_row(&proved("cap", "video/mp4", 200_000_000), false, &cfg).is_none(),
+        "the cap was raised"
+    );
+    // A declared image proved to be a 50 MB video: refused on the image path.
+    let big = Row {
+        last_failure: None,
+        ..proved("cap", "video/mp4", 50_000_000)
+    };
+    assert!(refusal_from_row(&big, true, &cfg).is_some());
+    assert!(refusal_from_row(&big, false, &cfg).is_none());
+    // An unproved failure refuses nothing.
+    let unproved = Row {
+        sha256: None,
+        ..proved("type", "", 10)
+    };
+    assert!(refusal_from_row(&unproved, false, &cfg).is_none());
+}
+
+#[test]
+fn a_private_posts_gated_embed_is_not_a_clear_field() {
+    let a = cid_of(b"clear");
+    let b = cid_of(b"gated");
+    let bref = |c: &BlobCid| json!({"$type": "blob", "ref": {"$link": c.canonical()}, "mimeType": "image/png", "size": 1});
+    let value: LexValue = value_from_json(&json!({
+        "embedBlobs": [bref(&a)],
+        "embed": {"$type": "app.bsky.embed.images", "images": [{"alt": "", "image": bref(&b)}]}
+    }))
+    .unwrap();
+    let private = clear_refs("at://did:plc:x/tools.kryphocron.feed.postPrivate/1", &value);
+    assert!(private.contains_key(&a) && !private.contains_key(&b));
+    let public = clear_refs("at://did:plc:x/app.bsky.feed.post/1", &value);
+    assert!(public.contains_key(&a) && public.contains_key(&b));
+    // A tail-sized constant check (the drain test relies on it).
+    assert_eq!(TAIL, 65536);
+}

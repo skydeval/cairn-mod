@@ -1063,7 +1063,7 @@ async fn decode_committed(
                 // and the stored value, under the grant from the same row,
                 // in memory; the row's hour bounds them.
                 let expires = crate::media::token::row_expiry(&st.pool, grant.view_id()).await;
-                let media = match (decode_block(&block), expires) {
+                let mut media = match (decode_block(&block), expires) {
                     (Ok(stored), Ok(expires)) => crate::media::token::issue_for_reveal(
                         &st.media.tokens,
                         &grant,
@@ -1077,6 +1077,19 @@ async fn decode_committed(
                     }
                     (Err(_), _) => Vec::new(),
                 };
+                // A held ref's recorded facts (a stored-value CID); a
+                // decode-only one has none.
+                let did = Subject::record(grant.subject_uri())
+                    .map(|s| s.did().to_owned())
+                    .unwrap_or_default();
+                for m in &mut media {
+                    if m.coverage == crate::media::token::COVERED
+                        && let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
+                        && let Ok(Some(r)) = crate::media::facts::row(&st.pool, &did, &cid).await
+                    {
+                        m.facts = crate::media::facts::facts_line(&cid, &r);
+                    }
+                }
                 (
                     RevealView {
                         media,

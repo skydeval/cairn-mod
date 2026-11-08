@@ -150,6 +150,7 @@ pub fn public_media(
             kind: crate::media::token::kind_of(&d),
             place: "",
             coverage: "",
+            facts: String::new(),
         })
         .collect()
 }
@@ -669,7 +670,14 @@ async fn record_parts(
             Some((f, g)) => (f, g, false),
             None => (Vec::new(), Vec::new(), true),
         };
-        let media = public_media(&collection, subject.did(), &block);
+        let mut media = public_media(&collection, subject.did(), &block);
+        for m in &mut media {
+            if let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
+                && let Some(r) = crate::media::facts::row(&mut *conn, subject.did(), &cid).await?
+            {
+                m.facts = crate::media::facts::facts_line(&cid, &r);
+            }
+        }
         v.versions.push(VersionLine {
             media,
             reported: reported.contains(&cid),

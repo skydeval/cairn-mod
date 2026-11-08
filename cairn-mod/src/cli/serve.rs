@@ -532,6 +532,21 @@ where
             E6Client::new(Arc::new(private)),
         ))
     });
+    // Media: the author's PDS and `[media] sources`, through the SSRF
+    // client rebuilt HTTP/1.1-only; one fetcher (its limits and failure
+    // memory) for views and the worker's blob check.
+    let media_fetcher = {
+        let http = upstream_http(loaded);
+        crate::media::limits::log_memory_bound(&loaded.config.media);
+        crate::media::fetch::Fetcher::new(
+            pool.clone(),
+            &http,
+            Arc::new(upstream_resolver(loaded, http.clone())),
+            loaded.config.media.clone(),
+            crate::media::limits::exempt_hosts(&loaded.config.enforcement),
+        )
+        .with_own_takedown(OwnTakedownRule::from_config(&loaded.config))
+    };
     let ui_http = upstream_http(loaded);
     let mut ui_state = UiState {
         pool: pool.clone(),
@@ -556,17 +571,7 @@ where
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
         // Media: the author's PDS and `[media] sources`, through
         // the SSRF client rebuilt HTTP/1.1-only.
-        media: {
-            let http = upstream_http(loaded);
-            crate::media::limits::log_memory_bound(&loaded.config.media);
-            crate::media::Media::new(Arc::new(crate::media::fetch::Fetcher::new(
-                pool.clone(),
-                &http,
-                Arc::new(upstream_resolver(loaded, http.clone())),
-                loaded.config.media.clone(),
-                crate::media::limits::exempt_hosts(&loaded.config.enforcement),
-            )))
-        },
+        media: crate::media::Media::new(Arc::new(media_fetcher.clone())),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
@@ -692,6 +697,19 @@ where
             })
         });
     }
+    // The blob check: a hash pass of each new clear-field blob, and
+    // of an own-takedown row once the rule lifts; one stream at a time.
+    worker.register("blob_check", move || {
+        let f = media_fetcher.clone();
+        Box::pin(async move {
+            if let Err(e) = f.blob_check_pass().await {
+                tracing::warn!(
+                    event = "blob_check_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+        })
+    });
     // The E5 re-read, on the same background class.
     worker.register("e5_reread", move || {
         let intake = intake.clone();

@@ -241,6 +241,8 @@ pub(crate) async fn front(serve: Arc<dyn Serve>) -> std::net::SocketAddr {
         mime: Option<String>,
         decoded: Option<String>,
         session: Option<String>,
+        /// A token path request whose row hour ends in this many ms.
+        hard_ms: Option<u64>,
     }
     let app = Router::new().fallback(axum::routing::get(
         move |Query(q): Query<Q>, headers: HeaderMap| {
@@ -255,14 +257,20 @@ pub(crate) async fn front(serve: Arc<dyn Serve>) -> std::net::SocketAddr {
                         did: DID.to_owned(),
                         cid: BlobCid::parse(&q.cid).unwrap(),
                         declared,
-                        path: PathKind::Public,
+                        path: if q.hard_ms.is_some() {
+                            PathKind::Token
+                        } else {
+                            PathKind::Public
+                        },
                         stored_value: q.decoded.is_none(),
                         range: headers
                             .get(header::RANGE)
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_owned),
                         session: q.session.unwrap_or_default().into_bytes(),
-                        hard_end: None,
+                        hard_end: q
+                            .hard_ms
+                            .map(|ms| Instant::now() + Duration::from_millis(ms)),
                         arrived: Instant::now(),
                     })
                     .await

@@ -10,18 +10,26 @@
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
 //!   tail and the check at the end, and range responses;
 //! - [`image`]: the image check's block copy and its bounded send;
-//! - [`limits`]: stream slots, the image-check grant and the gauges.
+//! - [`limits`]: stream slots, the image-check grant and the gauges;
+//! - [`memory`]: the failure memory and the running partials it aborts;
+//! - [`facts`]: `subject_blob`, its writes and the refusals it makes;
+//! - [`check`]: the worker's blob check (a hash pass).
 //!
 //! A request that passed its gate is a [`MediaRequest`], answered by the
 //! [`Serve`] in [`Media`].
 
+pub mod check;
+pub mod facts;
 pub mod fetch;
 pub mod gate;
 pub mod image;
 pub mod kind;
 pub mod limits;
+pub mod memory;
 pub mod token;
 
+#[cfg(test)]
+mod bounds_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]

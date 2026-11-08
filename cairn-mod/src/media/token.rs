@@ -154,6 +154,9 @@ pub struct MediaItem {
     pub place: &'static str,
     /// What a takedown of the post does for it, or empty.
     pub coverage: &'static str,
+    /// The recorded facts and last failure ([`super::facts::facts_line`]),
+    /// for a stored-value CID with a row; else empty.
+    pub facts: String,
 }
 
 /// A held blob absent from the revealed `embed` that `embedBlobs` lists.
@@ -291,6 +294,7 @@ pub fn issue_for_reveal(
                 kind,
                 place,
                 coverage: if stored_value { COVERED } else { DECODE_ONLY },
+                facts: String::new(),
             }
         })
         .collect()

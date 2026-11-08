@@ -196,6 +196,11 @@ pub async fn store_version(
     .bind(v.intake)
     .fetch_one(&mut *conn)
     .await?;
+    // The version's clear-field blobs get their `subject_blob` row (declared
+    // facts only) for the worker's blob check.
+    if inserted {
+        crate::media::facts::note_version(&mut *conn, v.did, v.uri, &checked.value).await?;
+    }
     // Commit verification: whatever path
     // stores a (uri, cid) a relay frame already proved takes `commit_proof =
     // verified` from its proof row or, when the proof was too large to

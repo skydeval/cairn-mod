@@ -69,13 +69,19 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use url::Url;
 
+use super::PathKind;
+use super::facts;
 use super::gate::{busy, refusal, set_headers};
 use super::kind::{HEAD_BYTES, MediaType};
-use super::limits::{FetchHold, ImageHold, LimitConfig, Limits, StreamSlot};
+use super::limits::{DrainSlot, FetchHold, ImageHold, LimitConfig, Limits, StreamSlot};
+use super::memory::Memory;
 use super::{MediaRequest, Serve};
 use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchError, HttpClient};
 use crate::config::MediaConfig;
+use crate::model::cid::BlobCid;
+use crate::model::record::Declared;
+use crate::outbox::own_takedown::{Covered, OwnTakedownCheck, OwnTakedownRule};
 
 /// Connecting and the answer's first byte.
 pub const FIRST_BYTE: Duration = Duration::from_secs(30);
@@ -99,6 +105,9 @@ pub enum Failure {
     Unavailable,
     /// The source answered that the blob is not found or taken down.
     Gone,
+    /// Refused while cairn's own takedown may hold the blob down at the
+    /// author's PDS: never `gone`.
+    OwnTakedown,
     /// The CID is not a verifiable blob CID.
     Unverifiable,
     /// The head is outside the allowlist.
@@ -115,6 +124,7 @@ impl Failure {
         match self {
             Self::Unavailable => "unavailable",
             Self::Gone => "gone",
+            Self::OwnTakedown => "own_takedown",
             Self::Unverifiable => "unverifiable",
             Self::Type => "type",
             Self::Cap => "cap",
@@ -126,7 +136,7 @@ impl Failure {
     pub fn status(self) -> StatusCode {
         match self {
             Self::Unavailable | Self::Mismatch => StatusCode::BAD_GATEWAY,
-            Self::Gone => StatusCode::GONE,
+            Self::Gone | Self::OwnTakedown => StatusCode::GONE,
             Self::Unverifiable | Self::Type => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Cap => StatusCode::PAYLOAD_TOO_LARGE,
         }
@@ -150,6 +160,9 @@ pub struct Source {
     pub url: Url,
     /// `host[:port]`, the per-host limits' key.
     pub host: String,
+    /// The author's PDS endpoint (index 0 only): the host the own-takedown
+    /// rule is judged for.
+    pub endpoint: Option<Url>,
 }
 
 /// One requested byte range.
@@ -289,6 +302,10 @@ pub(crate) struct Inner {
     pub(crate) cfg: MediaConfig,
     pub(crate) limits: Arc<Limits>,
     pub(crate) bounds: Bounds,
+    pub(crate) memory: Arc<Memory>,
+    /// rule on the blob row ("taken down by cairn"); none in a test
+    /// that needs no outbox.
+    pub(crate) own: Option<Arc<OwnTakedownRule>>,
 }
 
 /// What a source attempt holds when it reads a head.
@@ -325,6 +342,9 @@ struct Attempt<'a> {
     image: Option<ImageHold>,
     /// Where the start limit counts from (arrival, a re-queue, a retry).
     start: Instant,
+    /// A source of this request proved a mismatch (its `cid_mismatch`
+    /// stays recorded when a later source's check passes).
+    mismatched: bool,
 }
 
 /// The production [`Serve`].
@@ -375,8 +395,24 @@ impl Fetcher {
                 cfg,
                 limits,
                 bounds,
+                memory: Arc::default(),
+                own: None,
             }),
         }
+    }
+
+    /// Judge the author's PDS refusals under `rule` ( "taken down by
+    /// cairn"). Call before the fetcher is shared.
+    pub fn with_own_takedown(mut self, rule: OwnTakedownRule) -> Self {
+        if let Some(i) = Arc::get_mut(&mut self.inner) {
+            i.own = Some(Arc::new(rule));
+        }
+        self
+    }
+
+    /// The failure memory.
+    pub fn memory(&self) -> &Arc<Memory> {
+        &self.inner.memory
     }
 
     /// The concurrency ledger (its counts are the gauges).
@@ -412,6 +448,84 @@ pub(crate) fn log_mismatch(req: &MediaRequest, source: &Source) {
         tracing::warn!(event = "blob_cid_mismatch", did = %req.did, cid = %req.cid, source = source.index);
     } else {
         tracing::warn!(event = "blob_cid_mismatch", did = %req.did, source = source.index);
+    }
+}
+
+/// What a relay's end leaves behind: the failure memory, the blob facts (a
+/// stored-value CID only) and the log lines.
+#[allow(clippy::too_many_arguments)]
+async fn settle(
+    pool: &PgPool,
+    memory: &Memory,
+    req: &MediaRequest,
+    s: &Source,
+    ty: MediaType,
+    checked: bool,
+    end: RelayEnd,
+    size: u64,
+) {
+    let key = (req.did.clone(), req.cid.clone(), s.index);
+    let public = req.path == PathKind::Public;
+    let r = match end {
+        RelayEnd::Complete | RelayEnd::Drained(true) if checked => {
+            if req.stored_value {
+                facts::record_proof(
+                    pool,
+                    &req.did,
+                    &req.cid,
+                    &req.declared,
+                    Some(ty),
+                    size,
+                    None,
+                )
+                .await
+            } else {
+                Ok(())
+            }
+        }
+        RelayEnd::Failed(Failure::Mismatch) | RelayEnd::Drained(false) => {
+            log_mismatch(req, s);
+            memory.remember(&key, Failure::Mismatch, public);
+            if req.stored_value {
+                facts::record_failure(pool, &req.did, &req.cid, &req.declared, Failure::Mismatch)
+                    .await
+            } else {
+                Ok(())
+            }
+        }
+        RelayEnd::Failed(f) => {
+            tracing::info!(
+                event = "media_relay_aborted",
+                source = s.index,
+                failure = f.column()
+            );
+            memory.remember(&key, f, public);
+            if req.stored_value {
+                facts::record_failure(pool, &req.did, &req.cid, &req.declared, f).await
+            } else {
+                Ok(())
+            }
+        }
+        RelayEnd::DrainIncomplete => {
+            if req.stored_value {
+                tracing::info!(event = "blob_check_incomplete", did = %req.did, cid = %req.cid);
+            } else {
+                tracing::info!(event = "blob_check_incomplete", did = %req.did);
+            }
+            Ok(())
+        }
+        RelayEnd::ClientGone => {
+            tracing::info!(event = "media_client_gone", source = s.index);
+            Ok(())
+        }
+        RelayEnd::HardEnd => {
+            tracing::info!(event = "media_hard_end", source = s.index);
+            Ok(())
+        }
+        RelayEnd::Complete | RelayEnd::Drained(_) => Ok(()),
+    };
+    if let Err(e) = r {
+        tracing::warn!(event = "media_facts_failed", error = %crate::error::Error::from(e));
     }
 }
 
@@ -485,11 +599,20 @@ pub(crate) fn relay_body(rx: mpsc::Receiver<Msg>) -> Body {
 pub(crate) enum RelayEnd {
     /// Completed (checked, when checked).
     Complete,
-    /// Aborted for a source failure.
+    /// Aborted for a source failure (a proved mismatch included).
     Failed(Failure),
-    /// The client stopped taking bytes or went away.
+    /// The client stopped taking bytes or went away, with no drain.
     ClientGone,
+    /// The response's hard end came first (aborted).
+    HardEnd,
+    /// A drain read the body to its end: matched, or a proved mismatch.
+    Drained(bool),
+    /// A drain stopped at the hard end before the end of the body.
+    DrainIncomplete,
 }
+
+/// A public response ends this long after its first byte was sent.
+pub const PUBLIC_HARD_END: Duration = Duration::from_secs(600);
 
 /// One relay: a source body to the client.
 pub(crate) struct Relay {
@@ -509,8 +632,18 @@ pub(crate) struct Relay {
     /// A `206`: the body is cut off at `expect` (its span) rather than
     /// failed for running past it.
     pub(crate) cut: bool,
-    /// The stream slot the upstream holds, released when the relay ends.
+    /// The stream slot the upstream holds, released when the relay ends
+    /// (or when a drain starts).
     pub(crate) slot: Option<StreamSlot>,
+    /// The hard end: a token's row hour, or (public) 10 minutes after the
+    /// first byte sent.
+    pub(crate) hard_end: Option<Instant>,
+    /// A public response (its hard end starts at its first byte).
+    pub(crate) public: bool,
+    /// Where a drain slot comes from, and the source host.
+    pub(crate) drains: Option<(Arc<Limits>, String)>,
+    /// The drain running, once the client is gone.
+    pub(crate) draining: Option<DrainSlot>,
 }
 
 impl Relay {
@@ -536,6 +669,44 @@ impl Relay {
             digest,
             cut: false,
             slot: None,
+            hard_end: None,
+            public: false,
+            drains: None,
+            draining: None,
+        }
+    }
+
+    /// The response's bounds and drain source.
+    pub(crate) fn bounded(mut self, req: &MediaRequest, limits: &Arc<Limits>, host: &str) -> Self {
+        self.hard_end = req.hard_end;
+        self.public = req.path == PathKind::Public;
+        if self.checked {
+            self.drains = Some((limits.clone(), host.to_owned()));
+        }
+        self
+    }
+
+    /// The deadline of the next wait: `within` from now, or the hard end.
+    fn until(&self, within: Duration) -> (Instant, bool) {
+        let soft = Instant::now() + within;
+        match self.hard_end {
+            Some(h) if h <= soft => (h, true),
+            _ => (soft, false),
+        }
+    }
+
+    /// The client is gone: a checked relay goes on as a drain when a drain
+    /// slot is free (releasing its stream slot), else it ends.
+    fn client_gone(&mut self) -> Result<(), RelayEnd> {
+        let slot = self.drains.as_ref().and_then(|(l, host)| l.drain(host));
+        match slot {
+            Some(d) => {
+                self.draining = Some(d);
+                self.slot = None;
+                self.pending.clear();
+                Ok(())
+            }
+            None => Err(RelayEnd::ClientGone),
         }
     }
 
@@ -563,23 +734,42 @@ impl Relay {
         self.received > self.cap || self.expect.is_some_and(|n| self.received > n)
     }
 
-    /// Send what is not withheld.
+    /// Send what is not withheld (a drain sends nothing and holds nothing).
     async fn flush(&mut self, tx: &mpsc::Sender<Msg>, hold: usize) -> Result<(), RelayEnd> {
+        if self.draining.is_some() {
+            self.pending.clear();
+            return Ok(());
+        }
         if self.pending.len() <= hold {
             return Ok(());
         }
         let n = self.pending.len() - hold;
         let out = Bytes::copy_from_slice(&self.pending[..n]);
         self.pending.drain(..n);
-        match tokio::time::timeout(WRITE_PROGRESS, tx.send(Msg::Data(out))).await {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(RelayEnd::ClientGone),
+        let (until, hard) = self.until(WRITE_PROGRESS);
+        match tokio::time::timeout_at(until, tx.send(Msg::Data(out))).await {
+            Ok(Ok(())) => {
+                if self.public && self.hard_end.is_none() {
+                    self.hard_end = Some(Instant::now() + PUBLIC_HARD_END);
+                }
+                Ok(())
+            }
+            Err(_) if hard => Err(RelayEnd::HardEnd),
+            // No byte accepted for 30 s while bytes wait, or the client
+            // went away.
+            _ => self.client_gone(),
         }
     }
 
     /// Run to the end of the source's body (or a failure, or the client
     /// leaving).
-    pub(crate) async fn run(mut self, tx: mpsc::Sender<Msg>) -> RelayEnd {
+    pub(crate) async fn run(mut self, tx: mpsc::Sender<Msg>) -> (RelayEnd, u64) {
+        let end = self.run_body(tx).await;
+        // The upstream, the stream slot and any drain slot go now.
+        (end, self.received)
+    }
+
+    async fn run_body(&mut self, tx: mpsc::Sender<Msg>) -> RelayEnd {
         let hold = if self.checked { TAIL } else { 0 };
         if self.over() {
             return RelayEnd::Failed(Failure::Cap);
@@ -591,7 +781,15 @@ impl Relay {
             if self.cut && self.expect.is_some_and(|n| self.received >= n) {
                 break;
             }
-            match next_chunk(&mut self.resp, STALL).await {
+            let (until, hard) = self.until(STALL);
+            let next = tokio::time::timeout_at(until, HttpClient::chunk(&mut self.resp)).await;
+            let next = match next {
+                Err(_) if hard && self.draining.is_some() => return RelayEnd::DrainIncomplete,
+                Err(_) if hard => return RelayEnd::HardEnd,
+                Err(_) | Ok(Err(_)) => Err(Failure::Unavailable),
+                Ok(Ok(c)) => Ok(c),
+            };
+            match next {
                 Err(f) => return RelayEnd::Failed(f),
                 Ok(None) => break,
                 Ok(Some(mut c)) => {
@@ -620,11 +818,21 @@ impl Relay {
         if self.checked {
             let got: [u8; 32] = self.hasher.finalize_reset().into();
             if got != self.digest {
-                return RelayEnd::Failed(Failure::Mismatch);
+                return if self.draining.is_some() {
+                    RelayEnd::Drained(false)
+                } else {
+                    RelayEnd::Failed(Failure::Mismatch)
+                };
             }
+        }
+        if self.draining.is_some() {
+            return RelayEnd::Drained(true);
         }
         if let Err(end) = self.flush(&tx, 0).await {
             return end;
+        }
+        if self.draining.is_some() {
+            return RelayEnd::Drained(true);
         }
         let _ = tx.send(Msg::Done).await;
         RelayEnd::Complete
@@ -642,14 +850,15 @@ impl Inner {
             .await
         {
             Ok(Some((doc, _))) => {
-                if let Some(mut url) = doc
-                    .pds_endpoint()
-                    .and_then(|p| p.join("/xrpc/com.atproto.sync.getBlob").ok())
+                if let Some(pds) = doc.pds_endpoint()
+                    && let Ok(mut url) = pds.join("/xrpc/com.atproto.sync.getBlob")
                 {
                     url.query_pairs_mut()
                         .append_pair("did", &req.did)
                         .append_pair("cid", &cid);
-                    out.push(source(0, url));
+                    let mut s = source(0, url);
+                    s.endpoint = Some(pds);
+                    out.push(s);
                 }
             }
             Ok(None) => {}
@@ -669,36 +878,48 @@ impl Inner {
     /// `503` "busy" (every hold is dropped with the attempt).
     pub(crate) async fn serve(self: Arc<Self>, req: MediaRequest) -> Response {
         let wait = req.arrived + self.bounds.status_wait;
-        match tokio::time::timeout_at(wait, self.answer(&req)).await {
+        // A token whose row turns an hour old before the status line ends
+        // the request with nothing sent (its copy and slots dropped).
+        let until = req.hard_end.map_or(wait, |h| h.min(wait));
+        match tokio::time::timeout_at(until, self.answer(&req)).await {
             Ok(r) => r,
+            Err(_) if until < wait => refusal(StatusCode::NOT_FOUND),
             Err(_) => busy(),
         }
     }
 
-    /// Whether `subject_blob` knows the CID as an image: a proved detected
-    /// image type, or a declared `image/*` (in memory: nothing is written).
-    async fn row_says_image(&self, req: &MediaRequest) -> bool {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT detected_type, declared_mime_type FROM subject_blob WHERE did = $1 AND cid = $2",
-        )
-        .bind(&req.did)
-        .bind(req.cid.canonical())
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        row.is_some_and(|(detected, declared)| {
-            detected
+    /// Whether `row` knows the CID as an image: a proved detected image
+    /// type, or a declared `image/*`.
+    fn row_says_image(row: Option<&facts::Row>) -> bool {
+        row.is_some_and(|r| {
+            r.detected_type
                 .as_deref()
                 .and_then(MediaType::from_mime)
                 .is_some_and(MediaType::is_image)
-                || declared.is_some_and(|m| m.starts_with("image/"))
+                || r.declared_mime_type
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("image/"))
         })
     }
 
+    fn key(req: &MediaRequest, s: &Source) -> super::memory::Key {
+        (req.did.clone(), req.cid.clone(), s.index)
+    }
+
     async fn answer(&self, req: &MediaRequest) -> Response {
+        let row = facts::row(&self.pool, &req.did, &req.cid)
+            .await
+            .ok()
+            .flatten();
+        let known = req.declared.declares_image() || Self::row_says_image(row.as_ref());
+        // Refused at once from the row, with no fetch (after the gate).
+        if let Some(f) = row
+            .as_ref()
+            .and_then(|r| facts::refusal_from_row(r, known, &self.cfg))
+        {
+            return f.refusal();
+        }
         let sources = self.sources(req).await;
-        let known = req.declared.declares_image() || self.row_says_image(req).await;
         let span = req
             .range
             .as_deref()
@@ -709,9 +930,20 @@ impl Inner {
             known,
             image: None,
             start: req.arrived,
+            mismatched: false,
         };
+        let public = req.path == PathKind::Public;
         let mut worst: Option<Failure> = None;
+        let mut pds_sent: Option<(Url, chrono::DateTime<chrono::Utc>)> = None;
         for s in &sources {
+            let key = Self::key(req, s);
+            if let Some(f) = self.memory.failed(&key) {
+                worst = worst.max(Some(f));
+                continue;
+            }
+            if let Some(e) = &s.endpoint {
+                pds_sent = Some((e.clone(), chrono::Utc::now()));
+            }
             let r = match span {
                 Some(sp) => self.try_range(&mut a, s, sp).await,
                 None => self.try_whole(&mut a, s).await,
@@ -719,10 +951,79 @@ impl Inner {
             match r {
                 Ok(resp) => return resp,
                 Err(Stop::Busy) => return busy(),
-                Err(Stop::Source(f)) => worst = worst.max(Some(f)),
+                Err(Stop::Source(f)) => {
+                    self.memory.remember(&key, f, public);
+                    if f == Failure::Mismatch {
+                        a.mismatched = true;
+                        self.record(req, |p, d, c, dd| async move {
+                            facts::record_failure(&p, &d, &c, &dd, Failure::Mismatch).await
+                        });
+                    }
+                    worst = worst.max(Some(f));
+                }
             }
         }
-        worst.unwrap_or(Failure::Unavailable).refusal()
+        let mut f = worst.unwrap_or(Failure::Unavailable);
+        if f == Failure::Gone && self.own_takedown(req, pds_sent).await {
+            f = Failure::OwnTakedown;
+        }
+        if f != Failure::Mismatch {
+            self.record(req, move |p, d, c, dd| async move {
+                facts::record_failure(&p, &d, &c, &dd, f).await
+            });
+        }
+        f.refusal()
+    }
+
+    /// Whether cairn's own takedown may hold the blob down at the author's
+    /// PDS, judged over the request from its PDS send time ( rule on
+    /// the blob row, the account row and the restore window).
+    pub(crate) async fn own_takedown(
+        &self,
+        req: &MediaRequest,
+        pds_sent: Option<(Url, chrono::DateTime<chrono::Utc>)>,
+    ) -> bool {
+        let (Some(rule), Some((host, sent_at))) = (&self.own, pds_sent) else {
+            return false;
+        };
+        let Ok(mut conn) = self.pool.acquire().await else {
+            return false;
+        };
+        let cid = req.cid.canonical();
+        rule.judge(
+            &mut conn,
+            &host,
+            Covered::Blob {
+                did: &req.did,
+                cid: &cid,
+            },
+            sent_at,
+        )
+        .await
+        .is_ok_and(|j| j.holds())
+    }
+
+    /// Write blob facts for a stored-value CID, off the request's path; a
+    /// decode-only CID is recorded nowhere.
+    fn record<F, Fut>(&self, req: &MediaRequest, f: F)
+    where
+        F: FnOnce(PgPool, String, BlobCid, Declared) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), sqlx::Error>> + Send,
+    {
+        if !req.stored_value {
+            return;
+        }
+        let (pool, did, cid, d) = (
+            self.pool.clone(),
+            req.did.clone(),
+            req.cid.clone(),
+            req.declared.clone(),
+        );
+        tokio::spawn(async move {
+            if let Err(e) = f(pool, did, cid, d).await {
+                tracing::warn!(event = "media_facts_failed", error = %crate::error::Error::from(e));
+            }
+        });
     }
 
     /// The start limit's deadline, within the status-line wait.
@@ -851,6 +1152,7 @@ impl Inner {
         Ok(self.start_relay(
             req,
             s,
+            ty,
             out,
             Relay::new(resp, head, cap, expect, true, *req.cid.digest()).with_slot(slot),
         ))
@@ -861,29 +1163,32 @@ impl Inner {
         &self,
         req: &MediaRequest,
         s: &Source,
+        ty: MediaType,
         mut out: Response,
         relay: Relay,
     ) -> Response {
+        let relay = relay.bounded(req, &self.limits, &s.host);
+        let checked = relay.checked;
         let (tx, rx) = mpsc::channel(1);
         *out.body_mut() = relay_body(rx);
-        let req = req.clone();
-        let s = s.clone();
-        tokio::spawn(async move {
-            match relay.run(tx).await {
-                RelayEnd::Failed(Failure::Mismatch) => log_mismatch(&req, &s),
-                RelayEnd::Failed(f) => {
-                    tracing::info!(
-                        event = "media_relay_aborted",
-                        source = s.index,
-                        failure = f.column()
-                    );
+        let key = Self::key(req, s);
+        let (req, s) = (req.clone(), s.clone());
+        let (pool, memory) = (self.pool.clone(), self.memory.clone());
+        let id = memory.reserve();
+        let task = {
+            let (key, memory) = (key.clone(), memory.clone());
+            tokio::spawn(async move {
+                let (end, size) = relay.run(tx).await;
+                if !checked {
+                    memory.partial_ended(&key, id);
                 }
-                RelayEnd::ClientGone => {
-                    tracing::info!(event = "media_client_gone", source = s.index)
-                }
-                RelayEnd::Complete => {}
-            }
-        });
+                settle(&pool, &memory, &req, &s, ty, checked, end, size).await;
+            })
+        };
+        if !checked {
+            // A proved mismatch of this (did, cid) and source aborts it.
+            memory.partial(&key, id, task.abort_handle());
+        }
         out
     }
 
@@ -927,11 +1232,15 @@ impl Inner {
             return Err(Stop::Busy);
         };
         let len = copy.len();
-        let mut out = Response::new(super::image::send(
-            copy,
-            hold,
-            Instant::now() + self.bounds.image_send,
-        ));
+        // The proof (a view's clears `last_failure`, unless this request
+        // proved a mismatch at an earlier source).
+        let keep = a.mismatched.then_some(Failure::Mismatch);
+        self.record(req, move |p, d, c, dd| async move {
+            facts::record_proof(&p, &d, &c, &dd, Some(ty), len, keep).await
+        });
+        let send_by = Instant::now() + self.bounds.image_send;
+        let send_by = req.hard_end.map_or(send_by, |h| h.min(send_by));
+        let mut out = Response::new(super::image::send(copy, hold, send_by));
         set_headers(out.headers_mut(), ty, req.path, &req.cid);
         out.headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(len));
@@ -1060,7 +1369,7 @@ impl Inner {
         )
         .cut_at_span()
         .with_slot(Some(slot));
-        self.start_relay(req, s, out, relay)
+        self.start_relay(req, s, ty, out, relay)
     }
 
     /// A partial `206`, relayed unchecked and cut off at its span.
@@ -1095,11 +1404,16 @@ impl Inner {
         )
         .cut_at_span()
         .with_slot(Some(slot));
-        self.start_relay(req, s, out, relay)
+        self.start_relay(req, s, ty, out, relay)
     }
 }
 
 fn source(index: usize, url: Url) -> Source {
     let host = super::limits::host_key(&url);
-    Source { index, url, host }
+    Source {
+        index,
+        url,
+        host,
+        endpoint: None,
+    }
 }
