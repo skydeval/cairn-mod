@@ -572,6 +572,13 @@ async fn a_known_image_takes_the_image_path_whatever_its_head(pool: PgPool) {
         [None],
         "a range request for a known image makes no head request"
     );
+    // That failure's row (written off the request's path) declares the CID
+    // an image; clear it so the next request knows only its own refs.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sqlx::query("DELETE FROM subject_blob")
+        .execute(&pool)
+        .await
+        .unwrap();
     // Declared video/mp4 whose bytes are a PNG: the head shows an image, so
     // the head request is closed and one whole GET follows.
     let s = stub(Behaviour::serving(p.clone())).await;
