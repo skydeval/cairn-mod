@@ -387,6 +387,64 @@ impl OrderedTx {
         Ok(found.is_some())
     }
 
+    /// Step 2 for a writer that is not an event transaction and takes no
+    /// per-URI lock (the relay consumer's account, identity and chain rows,
+    /// the worker's `relay_gap` writes;):
+    /// lock the DID's existing `tracked_account` row and return whether the
+    /// writer may write: false when the row is absent, or when `purging_at`
+    /// or `purged_at` is set. Never creates the row.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error.
+    pub async fn lock_tracked_unpurged(
+        &mut self,
+        did: &str,
+        mode: RowLock,
+    ) -> Result<bool, TxError> {
+        self.advance_as(Step::TrackedAccount, Some(TxKind::Event))?;
+        let sql = match mode {
+            RowLock::Update => {
+                "SELECT purging_at IS NULL AND purged_at IS NULL FROM tracked_account
+                 WHERE did = $1 FOR UPDATE"
+            }
+            RowLock::Share => {
+                "SELECT purging_at IS NULL AND purged_at IS NULL FROM tracked_account
+                 WHERE did = $1 FOR SHARE"
+            }
+        };
+        let free: Option<bool> = sqlx::query_scalar(sql)
+            .bind(did)
+            .fetch_optional(&mut *self.tx)
+            .await?;
+        self.tracked_did = Some(did.to_owned());
+        Ok(free == Some(true))
+    }
+
+    /// Step 2 for an account takedown's capture transaction ( "The
+    /// deleted-account purge"): it writes on behalf of an event, so it
+    /// clears `purging_at` and `purged_at` with one conditional update of the
+    /// DID's row (`WHERE purging_at IS NOT NULL OR purged_at IS NOT NULL`),
+    /// stopping a running purge and tracking a purged DID again. Takes no row
+    /// lock when neither is set, and never creates the row. Returns whether
+    /// it cleared anything.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error.
+    pub async fn clear_purge_marks(&mut self, did: &str) -> Result<bool, TxError> {
+        self.advance_as(Step::TrackedAccount, Some(TxKind::Event))?;
+        let done = sqlx::query(
+            "UPDATE tracked_account SET purging_at = NULL, purged_at = NULL
+             WHERE did = $1 AND (purging_at IS NOT NULL OR purged_at IS NOT NULL)",
+        )
+        .bind(did)
+        .execute(&mut *self.tx)
+        .await?;
+        self.tracked_did = Some(did.to_owned());
+        Ok(done.rows_affected() > 0)
+    }
+
     /// Step 3: lock one `relay_chain` row. Several rows may be locked;
     /// returns whether the row exists.
     ///

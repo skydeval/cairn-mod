@@ -119,6 +119,10 @@ where
     async fn end_flag(&self, row: &FlaggedRow) -> Result<(), TxError> {
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(&row.uri).await?;
+        if crate::purge::marked(tx.conn(), &row.did).await? {
+            tx.rollback().await?;
+            return Ok(());
+        }
         let ended = sqlx::query(
             "UPDATE subject_record_state
              SET takedown_reread_next_at = '-infinity', takedown_reread_attempts = 0,
@@ -181,6 +185,11 @@ where
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
+        //: nothing is written for a DID being purged or purged.
+        if crate::purge::marked(tx.conn(), did).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         chain::apply_read(tx.conn(), &input, &outcome, false, &*self.own).await?;
         // What the re-read stored joins the takedown's covered blobs (
         // ).

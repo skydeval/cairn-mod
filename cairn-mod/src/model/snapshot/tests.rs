@@ -1237,7 +1237,9 @@ fn no_decode_and_no_version_delete() {
     }
     let mut all = Vec::new();
     walk(&root, &mut all);
-    for f in all {
+    // The deleted-account purge is the one exception to L51.
+    let purge = root.join("purge");
+    for f in all.into_iter().filter(|f| !f.starts_with(&purge)) {
         let text = std::fs::read_to_string(&f).unwrap().to_ascii_lowercase();
         assert!(
             !text.contains(&["delete from ", "subject_snapshot"].concat()),

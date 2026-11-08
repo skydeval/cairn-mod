@@ -234,6 +234,11 @@ async fn write<O: OwnTakedownCheck>(
 ) -> Result<Outcome, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
+    //: nothing is written for a DID being purged or purged.
+    if crate::purge::marked(tx.conn(), did).await? {
+        tx.rollback().await?;
+        return Ok(Outcome::NoLongerEligible);
+    }
     let eligible: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM subject_snapshot s
                         JOIN subject_record_state r ON r.uri = s.uri AND r.current_cid = s.cid

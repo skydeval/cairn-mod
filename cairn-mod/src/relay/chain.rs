@@ -432,10 +432,7 @@ pub async fn step_alone(
     input: StepInput<'_>,
 ) -> Result<Option<StepOutcome>, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
-    if !tx
-        .lock_tracked_account(input.did, RowLock::Share, false)
-        .await?
-    {
+    if !tx.lock_tracked_unpurged(input.did, RowLock::Share).await? {
         tx.rollback().await?;
         return Ok(None);
     }
@@ -492,7 +489,7 @@ pub struct SyncStep {
 pub async fn sync_reset(pool: &PgPool, s: &SyncRow<'_>) -> Result<Option<SyncStep>, TxError> {
     let (relay, did, rev) = (s.relay, s.did, s.rev);
     let mut tx = OrderedTx::begin(pool).await?;
-    if !tx.lock_tracked_account(did, RowLock::Share, false).await? {
+    if !tx.lock_tracked_unpurged(did, RowLock::Share).await? {
         tx.rollback().await?;
         return Ok(None);
     }
@@ -569,7 +566,7 @@ pub async fn sync_reset(pool: &PgPool, s: &SyncRow<'_>) -> Result<Option<SyncSte
 /// A database error.
 pub async fn gap_alone(pool: &PgPool, did: &str, kind: GapKind) -> Result<bool, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
-    if !tx.lock_tracked_account(did, RowLock::Share, false).await? {
+    if !tx.lock_tracked_unpurged(did, RowLock::Share).await? {
         tx.rollback().await?;
         return Ok(false);
     }
@@ -619,7 +616,7 @@ pub async fn expire_missing_once(pool: &PgPool) -> Result<usize, TxError> {
     let mut raised = 0;
     for (relay, did) in due {
         let mut tx = OrderedTx::begin(pool).await?;
-        if !tx.lock_tracked_account(&did, RowLock::Share, false).await? {
+        if !tx.lock_tracked_unpurged(&did, RowLock::Share).await? {
             tx.rollback().await?;
             continue;
         }

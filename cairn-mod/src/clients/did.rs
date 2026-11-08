@@ -210,6 +210,15 @@ pub enum Freshness {
     Fresh,
 }
 
+/// A fresh resolution's answer for the purge ([`DidResolver::resolve_for_purge`]).
+#[derive(Debug, Clone)]
+pub enum FreshAnswer {
+    /// The DID's current document.
+    Document(Arc<DidDocument>),
+    /// The PLC directory holds the DID as tombstoned.
+    Tombstoned,
+}
+
 /// Where a document came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -401,6 +410,25 @@ impl DidResolver {
         let doc = Arc::new(self.fetch(did).await?);
         self.store(did, doc.clone(), started_at);
         Ok(doc)
+    }
+
+    /// A fresh resolution for the deleted-account purge's confirmation
+    ///: always fetched, never the cache or a stored document. The PLC
+    /// directory answers `410` for a tombstoned `did:plc`, which is
+    /// [`FreshAnswer::Tombstoned`]; every other failure is an error (a failed
+    /// check, never a confirmation).
+    ///
+    /// # Errors
+    ///
+    /// The resolution failed.
+    pub async fn resolve_for_purge(&self, did: &str) -> Result<FreshAnswer, ResolveError> {
+        match self.resolve(did, Freshness::Fresh).await {
+            Ok(doc) => Ok(FreshAnswer::Document(doc)),
+            Err(ResolveError::Status(410)) if did.starts_with("did:plc:") => {
+                Ok(FreshAnswer::Tombstoned)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The cached document for `did`, however old.

@@ -110,6 +110,8 @@ pub struct CommitApplied {
     pub parked: usize,
     /// Pending ops refused as `deferred_cap` (a park bound was full).
     pub deferred_cap: usize,
+    /// The DID is being purged or was purged: nothing was written.
+    pub purged: bool,
     /// The frame's commit-level result, when it was checked (not for a
     /// frame over the op cap, nor one of an untracked or pending DID).
     pub commit: Option<CommitLevel>,
@@ -377,6 +379,13 @@ pub async fn apply_commit(
     for (i, (uri, ops)) in by_uri.into_iter().enumerate() {
         let mut tx = OrderedTx::begin(pool).await?;
         tx.lock_uri(&uri).await?;
+        //: nothing is written for a DID being purged or purged, the
+        // chain included (it stops advancing).
+        if crate::purge::marked(tx.conn(), did).await? {
+            tx.rollback().await?;
+            out.purged = true;
+            continue;
+        }
         if i == last {
             chain::ensure_row(tx.conn(), relay, did).await?;
             tx.lock_relay_chain(relay, did).await?;
@@ -605,8 +614,12 @@ pub struct AccountRow<'a> {
     pub time: Option<DateTime<Utc>>,
 }
 
-/// Write an `#account` / `#identity` row for a tracked DID. Returns whether
-/// it was written (the DID has a `tracked_account` row).
+/// Write an `#account` / `#identity` row for a tracked DID, and start or
+/// re-run the purge's confirmation check ([`crate::purge::note_frame`]).
+/// Returns whether it was written: false when the DID has no
+/// `tracked_account` row, or is being purged or was purged (: account
+/// and identity frames then write nothing). The row is taken `FOR UPDATE`,
+/// since the frame may write it.
 ///
 /// # Errors
 ///
@@ -617,14 +630,12 @@ pub async fn apply_account(
     row: &AccountRow<'_>,
 ) -> Result<bool, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
-    if !tx
-        .lock_tracked_account(row.did, RowLock::Share, false)
-        .await?
-    {
+    if !tx.lock_tracked_unpurged(row.did, RowLock::Update).await? {
         tx.rollback().await?;
         return Ok(false);
     }
     let now = tx.db_now().await?;
+    crate::purge::note_frame(tx.conn(), row, now).await?;
     sqlx::query(
         "INSERT INTO hosting_event
              (did, kind, status, active, handle, relay, seq, event_time, received_at)

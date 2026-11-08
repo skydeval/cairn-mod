@@ -215,6 +215,11 @@ where
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
+        //: nothing is written for a DID being purged or purged.
+        if crate::purge::marked(tx.conn(), did).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         chain::apply_read(tx.conn(), &input, outcome, false, &*self.own).await?;
         crate::outbox::rows::join_uri(&mut tx, uri, did).await?;
         let booked = match row {

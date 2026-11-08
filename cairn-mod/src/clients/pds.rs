@@ -256,7 +256,7 @@ pub enum AccountStep {
     Failed(ReadFailure),
 }
 
-fn is_xrpc_4xx(f: &ReadFailure, name: &str) -> bool {
+pub(crate) fn is_xrpc_4xx(f: &ReadFailure, name: &str) -> bool {
     matches!(f, ReadFailure::Xrpc { status, error } if (400..500).contains(status) && error == name)
 }
 

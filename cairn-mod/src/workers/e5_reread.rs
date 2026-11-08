@@ -261,6 +261,11 @@ where
         // 4. One transaction under the URI's lock.
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
+        //: nothing is written for a DID being purged or purged.
+        if crate::purge::marked(tx.conn(), did).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         let conn = tx.conn();
         let under_prism = self.own.under_prism_takedown(conn, uri, did).await?;
         let (collection, rkey) = split(uri);
@@ -482,6 +487,10 @@ where
         if split(uri).0 == POST_PRIVATE {
             let mut tx = OrderedTx::begin(&self.pool).await?;
             tx.lock_uri(uri).await?;
+            if crate::purge::marked(tx.conn(), did).await? {
+                tx.rollback().await?;
+                return Ok(());
+            }
             let restart: Option<bool> = sqlx::query_scalar(
                 "SELECT live_from_fallback OR e5_reread_due OR e5_reread_stopped_at IS NOT NULL
                  FROM subject_record_state WHERE uri = $1",

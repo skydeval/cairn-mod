@@ -617,6 +617,36 @@ where
             })
         });
     }
+    // The deleted-account purge: the owed confirmation checks,
+    // then the purge of every DID whose period passed (a held or unconfirmed
+    // one again a day later).
+    {
+        let purge_http = upstream_http(loaded);
+        let check = Arc::new(crate::purge::FreshCheck {
+            resolver: upstream_resolver(loaded, purge_http.clone()),
+            pds: Arc::new(PdsClient::new(
+                purge_http,
+                outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+                Arc::new(SystemClock),
+            )),
+        });
+        let pool = pool.clone();
+        let days = loaded.config.retention.deleted_account_days;
+        worker.register("purge", move || {
+            let (pool, check) = (pool.clone(), check.clone());
+            Box::pin(async move {
+                if let Err(e) = crate::purge::run_checks(&pool, &*check).await {
+                    tracing::warn!(
+                        event = "purge_check_pass_failed",
+                        error = %crate::error::Error::from(e)
+                    );
+                }
+                if let Err(e) = crate::purge::purge_pass(&pool, &*check, days).await {
+                    tracing::warn!(event = "purge_pass_failed", error = %e);
+                }
+            })
+        });
+    }
     // The E5 re-read, on the same background class.
     worker.register("e5_reread", move || {
         let intake = intake.clone();

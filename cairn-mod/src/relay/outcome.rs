@@ -1092,6 +1092,12 @@ pub async fn settle_bundle(
     // The consumer's lock order: the URI, the relay's chain row, the gap.
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(&uri).await?;
+    //: a DID being purged or purged settles nothing (its purge
+    // transaction deletes the bundle).
+    if crate::purge::marked(tx.conn(), &did).await? {
+        tx.rollback().await?;
+        return Ok(None);
+    }
     tx.lock_relay_chain(&chain_relay, &did).await?;
     tx.lock_relay_gap(&did).await?;
     let now = tx.db_now().await?;

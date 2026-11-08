@@ -542,6 +542,12 @@ where
         let run = async {
             let mut tx = OrderedTx::begin(&self.pool).await.map_err(TxFail::Db)?;
             tx.lock_uri(&reads.uri).await.map_err(TxFail::Tx)?;
+            //: a capture transaction writes on behalf of the takedown,
+            // so it clears the DID's purge marks first (a running purge
+            // stops; a purged DID is tracked again).
+            if tx.clear_purge_marks(&reads.did).await.map_err(TxFail::Tx)? {
+                tracing::info!(event = "purge_stopped_by_capture", did = %reads.did);
+            }
             let c = apply_capture(
                 tx.conn(),
                 reads,

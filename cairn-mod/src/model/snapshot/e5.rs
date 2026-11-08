@@ -188,6 +188,10 @@ pub async fn record_uri_clock_alone(
         crate::db::TxError::Db(e) => e,
         crate::db::TxError::Order(_) => sqlx::Error::Protocol("lock order".into()),
     })?;
+    //: no URI-clock write for a DID being purged or purged.
+    if crate::purge::marked(tx.conn(), did).await? {
+        return tx.rollback().await;
+    }
     record_uri_clock(tx.conn(), uri, did, parsed).await?;
     tx.commit().await
 }

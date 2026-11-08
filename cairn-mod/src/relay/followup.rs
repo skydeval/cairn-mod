@@ -63,6 +63,8 @@ pub enum FollowupOutcome {
     Retry,
     /// A failed read past its last retry: dropped.
     Dropped,
+    /// The DID is being purged or was purged: nothing was written.
+    Purged,
 }
 
 fn failed_read(host: Option<Url>, why: &str) -> Read<RecordAnswer> {
@@ -130,6 +132,14 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
 
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
+    //: a follow-up read writes nothing for a DID being purged or
+    // purged (its queue entry goes with the purge).
+    if let Some(s) = &subject
+        && crate::purge::marked(tx.conn(), s.did()).await?
+    {
+        tx.rollback().await?;
+        return Ok(FollowupOutcome::Purged);
+    }
     let now = tx.db_now().await?;
     // The own-takedown rule is judged by `apply_read` under this lock, for
     // the host the read was sent to, from step 1's send time: a not-found or
@@ -166,7 +176,9 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     // Bookkeeping is conditional on the queue entry this read was selected
     // with: a request merged meanwhile keeps its own due time.
     let (next_due, next_attempts): (Option<DateTime<Utc>>, i32) = match result {
-        FollowupOutcome::Completed | FollowupOutcome::Dropped => (None, 0),
+        FollowupOutcome::Completed | FollowupOutcome::Dropped | FollowupOutcome::Purged => {
+            (None, 0)
+        }
         FollowupOutcome::Retry => {
             let step = RETRY_STEPS[usize::try_from(attempts).unwrap_or(0)];
             (Some(now + step), attempts + 1)
@@ -253,6 +265,10 @@ pub async fn tracked_uris_of(pool: &PgPool, did: &str) -> Result<Vec<String>, sq
 async fn queue_alone(pool: &PgPool, uri: &str, did: &str) -> Result<(), TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
+    if crate::purge::marked(tx.conn(), did).await? {
+        tx.rollback().await?;
+        return Ok(());
+    }
     let now = tx.db_now().await?;
     queue_followup(tx.conn(), uri, did, now).await?;
     tx.commit().await?;
@@ -271,6 +287,16 @@ pub async fn serve_gaps_once(pool: &PgPool) -> Result<usize, TxError> {
             .await?;
     let n = gaps.len();
     for (did, kind, version) in gaps {
+        //: a gap of a DID being purged or purged is deleted unserved.
+        if crate::purge::marked(pool, &did).await? {
+            sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
+                .bind(&did)
+                .bind(version)
+                .execute(pool)
+                .await?;
+            tracing::info!(event = "relay_gap_dropped_purge", did = %did);
+            continue;
+        }
         let mut uris = tracked_uris_of(pool, &did).await?;
         if kind == "relay" {
             uris.push(format!("at://{did}/app.bsky.actor.profile/self"));

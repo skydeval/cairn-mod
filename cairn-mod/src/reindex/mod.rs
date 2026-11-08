@@ -256,14 +256,7 @@ pub(crate) async fn write_note(
     verified: bool,
     prism_last_answer: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let purged: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM tracked_account
-                        WHERE did = $1 AND (purging_at IS NOT NULL OR purged_at IS NOT NULL))",
-    )
-    .bind(did)
-    .fetch_one(&mut *conn)
-    .await?;
-    if purged {
+    if crate::purge::marked(&mut *conn, did).await? {
         return Ok(false);
     }
     sqlx::query(

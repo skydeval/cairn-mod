@@ -1,0 +1,688 @@
+//! The deleted-account purge. Every invariant is
+//! read back from the rows: what a frame, a check or a purge transaction
+//! wrote, and what it left alone.
+
+use std::sync::Mutex;
+
+use serde_json::json;
+use sqlx::PgPool;
+use url::Url;
+
+use super::*;
+use crate::clients::http::{FetchPolicy, HttpClient};
+use crate::clock::SystemClock;
+use crate::model::events::lock_for_event;
+use crate::relay::apply::apply_account;
+use crate::relay::chain::{GapKind, gap_alone};
+use crate::testing::log_capture::Capture;
+use crate::testing::{Reply, StubServer};
+
+const DID: &str = "did:plc:purgeauthor";
+const RELAY: &str = "wss://relay-one.example";
+
+fn uri(rkey: &str) -> String {
+    format!("at://{DID}/app.bsky.feed.post/{rkey}")
+}
+
+/// A fake check answering whatever it is set to, counting its calls.
+struct Fake(Mutex<(Answer, usize)>);
+
+impl Fake {
+    fn new(a: Answer) -> Self {
+        Self(Mutex::new((a, 0)))
+    }
+    fn set(&self, a: Answer) {
+        self.0.lock().unwrap().0 = a;
+    }
+    fn calls(&self) -> usize {
+        self.0.lock().unwrap().1
+    }
+}
+
+impl DeletionCheck for Fake {
+    async fn check(&self, _did: &str) -> Answer {
+        let mut g = self.0.lock().unwrap();
+        g.1 += 1;
+        g.0
+    }
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql)
+        .bind(DID)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The DID's tracked row's (seen, confirmed, purging, purged) as set/unset.
+async fn marks(pool: &PgPool) -> (bool, bool, bool, bool) {
+    sqlx::query_as(
+        "SELECT deleted_seen_at IS NOT NULL, deleted_confirmed_at IS NOT NULL,
+                purging_at IS NOT NULL, purged_at IS NOT NULL
+         FROM tracked_account WHERE did = $1",
+    )
+    .bind(DID)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A tracked account with stored data on two records and its profile: a
+/// version, a live state, a report row, a hosting row, a blob, a re-index
+/// check and note, the stored document, an event, a label and a reveal.
+async fn seed(pool: &PgPool) {
+    sqlx::query("INSERT INTO tracked_account (did) VALUES ($1)")
+        .bind(DID)
+        .execute(pool)
+        .await
+        .unwrap();
+    let profile = format!("at://{DID}/app.bsky.actor.profile/self");
+    for (i, u) in [uri("a"), uri("b"), profile].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO subject_snapshot (uri, did, cid, value_cbor, source, cid_source,
+                 provenance, fetched_at, observed_at)
+             VALUES ($1, $2, 'bafyreione', '\\xa0', 'pds', 'given', 'author_pds',
+                     clock_timestamp(), clock_timestamp())",
+        )
+        .bind(u)
+        .bind(DID)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO subject_record_state (uri, did, current_cid) VALUES ($1, $2, 'bafyreione')")
+            .bind(u)
+            .bind(DID)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO report_snapshot (event_id, uri, reported_cid, status)
+             VALUES ($1, $2, 'bafyreione', 'matched')",
+        )
+        .bind(1000 + i as i64)
+        .bind(u)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at)
+             VALUES ($1, $2, 'record', 'create', 'bafyreione', '3l', $3, 1, clock_timestamp())",
+        )
+        .bind(DID)
+        .bind(u)
+        .bind(RELAY)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    for sql in [
+        "INSERT INTO hosting_event (did, kind, status, active, relay, seq, received_at)
+         VALUES ($1, 'account', 'deleted', false, 'wss://relay-one.example', 2, clock_timestamp())",
+        "INSERT INTO subject_blob (did, cid) VALUES ($1, 'bafkreiblob')",
+        "INSERT INTO relay_chain (relay, did) VALUES ('wss://relay-one.example', $1)",
+        "INSERT INTO relay_gap (did, kind, version) VALUES ($1, 'did', nextval('relay_gap_version'))",
+        "INSERT INTO stored_did_document (did, document, resolved_at)
+         VALUES ($1, '{}', clock_timestamp())",
+        "INSERT INTO prism_reindex_check (subject_did, subject_uri, negation_label_id, negated_at, due_at)
+         VALUES ($1, 'at://did:plc:purgeauthor/app.bsky.feed.post/a', 1, clock_timestamp(), clock_timestamp())",
+        "INSERT INTO prism_reindex_check (subject_did, negation_label_id, negated_at, due_at)
+         VALUES ($1, 2, clock_timestamp(), clock_timestamp())",
+        "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
+             created_at)
+         VALUES ($1, 'prism_not_reindexed', true, 0, clock_timestamp())",
+    ] {
+        sqlx::query(sql).bind(DID).execute(pool).await.unwrap();
+    }
+    crate::testing::fixtures::LabelFixture::new("did:web:mod.example", DID, "!hide", Utc::now())
+        .insert(pool)
+        .await;
+    crate::testing::fixtures::EventFixture::new(
+        "modEventReport",
+        &crate::testing::fixtures::TestSubject::public_post(DID, "a"),
+    )
+    .insert(pool)
+    .await;
+}
+
+/// A status row of record `a` in `review_state`.
+async fn status(pool: &PgPool, review_state: &str) {
+    sqlx::query(
+        "INSERT INTO moderation_subject_status (did, record_path, review_state, created_at, updated_at)
+         VALUES ($1, 'app.bsky.feed.post/a', $2, clock_timestamp(), clock_timestamp())
+         ON CONFLICT (did, record_path) DO UPDATE SET review_state = EXCLUDED.review_state",
+    )
+    .bind(DID)
+    .bind(review_state)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Confirmed `days` ago.
+async fn confirmed_ago(pool: &PgPool, days: i32) {
+    sqlx::query(
+        "UPDATE tracked_account SET
+             deleted_seen_at = clock_timestamp() - make_interval(days => $2),
+             deleted_confirmed_at = clock_timestamp() - make_interval(days => $2)
+         WHERE did = $1",
+    )
+    .bind(DID)
+    .bind(days)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn frame<'a>(kind: &'static str, status: Option<&'a str>, active: Option<bool>) -> AccountRow<'a> {
+    AccountRow {
+        kind,
+        did: DID,
+        active,
+        status,
+        handle: None,
+        seq: 9,
+        time: None,
+    }
+}
+
+const KEPT: &str = "SELECT (SELECT count(*) FROM moderation_event WHERE subject_did = $1)
+                         + (SELECT count(*) FROM label WHERE uri = $1)";
+
+#[sqlx::test]
+async fn a_deleted_frame_starts_a_check_and_only_a_fresh_answer_counts(pool: PgPool) {
+    seed(&pool).await;
+    let fake = Fake::new(Answer::Active);
+    // The relay says deleted: seen, a check owed, nothing confirmed.
+    assert!(
+        apply_account(
+            &pool,
+            RELAY,
+            &frame("account", Some("deleted"), Some(false))
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(marks(&pool).await, (true, false, false, false));
+    // The stubs still show the account active: both cleared, nothing purged.
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 1);
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        3
+    );
+    // Seen again, with the PDS confirming: confirmed.
+    apply_account(
+        &pool,
+        RELAY,
+        &frame("account", Some("deleted"), Some(false)),
+    )
+    .await
+    .unwrap();
+    fake.set(Answer::RepoGone);
+    run_checks(&pool, &fake).await.unwrap();
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    // No check is owed any more.
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 0);
+}
+
+#[sqlx::test]
+async fn a_failed_check_confirms_nothing_and_is_retried_a_day_later(pool: PgPool) {
+    seed(&pool).await;
+    apply_account(
+        &pool,
+        RELAY,
+        &frame("account", Some("deleted"), Some(false)),
+    )
+    .await
+    .unwrap();
+    // A migrated account: resolution fails, so the old host's RepoNotFound
+    // is never asked.
+    let fake = Fake::new(Answer::Failed);
+    run_checks(&pool, &fake).await.unwrap();
+    assert_eq!(marks(&pool).await, (true, false, false, false));
+    let tomorrow: bool = sqlx::query_scalar(
+        "SELECT purge_check_due > clock_timestamp() + interval '23 hours' FROM tracked_account
+         WHERE did = $1",
+    )
+    .bind(DID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(tomorrow);
+    assert_eq!(
+        run_checks(&pool, &fake).await.unwrap(),
+        0,
+        "not due again yet"
+    );
+}
+
+#[sqlx::test]
+async fn a_later_frame_re_runs_the_check_and_only_its_result_counts(pool: PgPool) {
+    seed(&pool).await;
+    confirmed_ago(&pool, 3).await;
+    let before: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT deleted_confirmed_at FROM tracked_account WHERE did = $1")
+            .bind(DID)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    // An #identity frame on a deletion confirmed by RepoNotFound: the
+    // re-check confirms again and the time is kept.
+    apply_account(&pool, RELAY, &frame("identity", None, None))
+        .await
+        .unwrap();
+    let fake = Fake::new(Answer::RepoGone);
+    assert_eq!(run_checks(&pool, &fake).await.unwrap(), 1);
+    let after: chrono::DateTime<Utc> =
+        sqlx::query_scalar("SELECT deleted_confirmed_at FROM tracked_account WHERE did = $1")
+            .bind(DID)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before);
+    // An active=true frame with a failed check changes nothing.
+    apply_account(&pool, RELAY, &frame("account", None, Some(true)))
+        .await
+        .unwrap();
+    fake.set(Answer::Failed);
+    run_checks(&pool, &fake).await.unwrap();
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    // With the repo active again, the same frame cancels the purge.
+    apply_account(&pool, RELAY, &frame("account", None, Some(true)))
+        .await
+        .unwrap();
+    fake.set(Answer::Active);
+    run_checks(&pool, &fake).await.unwrap();
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+}
+
+#[sqlx::test]
+async fn only_a_tombstone_starts_the_clock_without_a_deleted_frame(pool: PgPool) {
+    seed(&pool).await;
+    // An #identity frame with the repo gone at a live document: no start.
+    apply_account(&pool, RELAY, &frame("identity", None, None))
+        .await
+        .unwrap();
+    run_checks(&pool, &Fake::new(Answer::RepoGone))
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+    // A tombstoned document does.
+    apply_account(&pool, RELAY, &frame("identity", None, None))
+        .await
+        .unwrap();
+    run_checks(&pool, &Fake::new(Answer::Tombstoned))
+        .await
+        .unwrap();
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+}
+
+#[sqlx::test]
+async fn an_untracked_dids_deletion_writes_nothing(pool: PgPool) {
+    assert!(
+        !apply_account(
+            &pool,
+            RELAY,
+            &frame("account", Some("deleted"), Some(false))
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM tracked_account WHERE did = $1").await,
+        0
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event WHERE did = $1").await,
+        0
+    );
+}
+
+#[sqlx::test]
+async fn an_open_case_holds_the_purge_until_it_closes(pool: PgPool) {
+    seed(&pool).await;
+    confirmed_ago(&pool, 2).await;
+    status(&pool, "open").await;
+    let fake = Fake::new(Answer::RepoGone);
+    let r = purge_pass(&pool, &fake, 1).await.unwrap();
+    assert_eq!(r, [(DID.to_owned(), Purge::Held)]);
+    assert_eq!(fake.calls(), 0, "a held DID is not re-confirmed");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        3
+    );
+    // Held: the next attempt is a day later.
+    assert!(purge_pass(&pool, &fake, 1).await.unwrap().is_empty());
+    // Acknowledged; the next daily pass purges.
+    status(&pool, "closed").await;
+    sqlx::query("UPDATE tracked_account SET purge_next_at = clock_timestamp() WHERE did = $1")
+        .bind(DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let kept = count(&pool, KEPT).await;
+    let log = Capture::default();
+    let r = {
+        let _g = log.install();
+        purge_pass(&pool, &fake, 1).await.unwrap()
+    };
+    assert_eq!(r, [(DID.to_owned(), Purge::Purged)]);
+    for (table, sql) in [
+        (
+            "subject_snapshot",
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1",
+        ),
+        (
+            "subject_record_state",
+            "SELECT count(*) FROM subject_record_state WHERE did = $1",
+        ),
+        (
+            "report_snapshot",
+            "SELECT count(*) FROM report_snapshot WHERE starts_with(uri, 'at://' || $1)",
+        ),
+        (
+            "subject_blob",
+            "SELECT count(*) FROM subject_blob WHERE did = $1",
+        ),
+        (
+            "hosting_event",
+            "SELECT count(*) FROM hosting_event WHERE did = $1",
+        ),
+        (
+            "prism_reindex_check",
+            "SELECT count(*) FROM prism_reindex_check WHERE subject_did = $1",
+        ),
+        (
+            "relay_chain",
+            "SELECT count(*) FROM relay_chain WHERE did = $1",
+        ),
+        ("relay_gap", "SELECT count(*) FROM relay_gap WHERE did = $1"),
+        (
+            "stored_did_document",
+            "SELECT count(*) FROM stored_did_document WHERE did = $1",
+        ),
+    ] {
+        assert_eq!(count(&pool, sql).await, 0, "{table} purged");
+    }
+    assert_eq!(count(&pool, KEPT).await, kept, "events and labels kept");
+    let note: (String, String) = sqlx::query_as(
+        "SELECT resolved_by, resolved_reason FROM prism_reindex_note WHERE subject_did = $1",
+    )
+    .bind(DID)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(note, ("purge".to_owned(), NOTE_REASON.to_owned()));
+    assert!(log.text().contains("reindex_note_resolved"));
+    assert_eq!(marks(&pool).await, (true, true, false, true));
+    assert!(purged_at(&pool, DID).await.unwrap().is_some());
+    assert!(marked(&pool, DID).await.unwrap());
+}
+
+#[sqlx::test]
+async fn the_re_confirmation_cancels_or_postpones(pool: PgPool) {
+    seed(&pool).await;
+    confirmed_ago(&pool, 2).await;
+    let fake = Fake::new(Answer::Failed);
+    assert_eq!(
+        purge_pass(&pool, &fake, 1).await.unwrap()[0].1,
+        Purge::Postponed
+    );
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    sqlx::query("UPDATE tracked_account SET purge_next_at = NULL WHERE did = $1")
+        .bind(DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fake.set(Answer::Active);
+    assert_eq!(
+        purge_pass(&pool, &fake, 1).await.unwrap()[0].1,
+        Purge::Cancelled
+    );
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        3
+    );
+}
+
+/// Start a purge by hand: confirmed, `purging_at` set. Returns the mark.
+async fn start(pool: &PgPool) -> DateTime<Utc> {
+    confirmed_ago(pool, 2).await;
+    sqlx::query_scalar(
+        "UPDATE tracked_account SET purging_at = clock_timestamp() WHERE did = $1
+         RETURNING purging_at",
+    )
+    .bind(DID)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn purge_race_an_event_between_two_uris_stops_the_rest(pool: PgPool) {
+    seed(&pool).await;
+    let mark = start(&pool).await;
+    assert!(purge_uri(&pool, DID, &uri("a"), mark).await.unwrap());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        2
+    );
+    // An event on a third record of the DID commits: its clear stops the
+    // purge.
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_uri(&uri("c")).await.unwrap();
+    lock_for_event(&mut tx, DID).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(!marks(&pool).await.2);
+    assert!(!purge_uri(&pool, DID, &uri("b"), mark).await.unwrap());
+    assert!(!purge_account(&pool, DID, mark).await.unwrap());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_blob WHERE did = $1").await,
+        1
+    );
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+}
+
+#[sqlx::test]
+async fn a_hold_seen_by_a_purge_transaction_stops_it_and_clears_the_mark(pool: PgPool) {
+    seed(&pool).await;
+    let mark = start(&pool).await;
+    // A report whose event committed after the mark, its clear having run
+    // before it: the status row is open, the mark still the worker's.
+    status(&pool, "open").await;
+    assert!(!purge_uri(&pool, DID, &uri("a"), mark).await.unwrap());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        3
+    );
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    // The relay log writes for the DID again.
+    assert!(gap_alone(&pool, DID, GapKind::Did).await.unwrap());
+}
+
+#[sqlx::test]
+async fn a_capture_transaction_stops_a_running_purge(pool: PgPool) {
+    seed(&pool).await;
+    let mark = start(&pool).await;
+    assert!(purge_uri(&pool, DID, &uri("a"), mark).await.unwrap());
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_uri(&uri("b")).await.unwrap();
+    assert!(tx.clear_purge_marks(DID).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(!purge_uri(&pool, DID, &uri("b"), mark).await.unwrap());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        2
+    );
+}
+
+#[sqlx::test]
+async fn after_the_purge_non_event_writers_write_nothing(pool: PgPool) {
+    seed(&pool).await;
+    confirmed_ago(&pool, 2).await;
+    purge_pass(&pool, &Fake::new(Answer::RepoGone), 1)
+        .await
+        .unwrap();
+    assert!(marks(&pool).await.3);
+    // Account and identity frames, gaps: nothing.
+    assert!(
+        !apply_account(
+            &pool,
+            RELAY,
+            &frame("account", Some("deleted"), Some(false))
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !apply_account(&pool, RELAY, &frame("identity", None, None))
+            .await
+            .unwrap()
+    );
+    assert!(!gap_alone(&pool, DID, GapKind::Did).await.unwrap());
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event WHERE did = $1").await,
+        0
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM relay_gap WHERE did = $1").await,
+        0
+    );
+    // No check is ever owed for a purged DID.
+    assert_eq!(
+        run_checks(&pool, &Fake::new(Answer::Active)).await.unwrap(),
+        0
+    );
+    // A capture tracks it again (clearing purged_at); the next pass purges
+    // what it wrote if its event failed.
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_uri(&uri("a")).await.unwrap();
+    assert!(tx.clear_purge_marks(DID).await.unwrap());
+    sqlx::query(
+        "INSERT INTO subject_snapshot (uri, did, cid, value_cbor, source, cid_source,
+             provenance, fetched_at, observed_at)
+         VALUES ($1, $2, 'bafyreitwo', '\\xa0', 'pds', 'given', 'author_pds',
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(uri("a"))
+    .bind(DID)
+    .execute(tx.conn())
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(marks(&pool).await, (true, true, false, false));
+    let r = purge_pass(&pool, &Fake::new(Answer::RepoGone), 1)
+        .await
+        .unwrap();
+    assert_eq!(r[0].1, Purge::Purged);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM subject_snapshot WHERE did = $1"
+        )
+        .await,
+        0
+    );
+}
+
+#[test]
+fn a_purged_reveal_is_refused_as_snapshot_purged() {
+    let e = snapshot_purged();
+    assert_eq!(e.status(), axum::http::StatusCode::NOT_FOUND);
+    assert_eq!(e.body().error, "SnapshotPurged");
+}
+
+/// The network check: a fresh resolution only, then getRepoStatus at the
+/// PDS that document names.
+#[tokio::test]
+async fn the_fresh_check_reads_plc_then_the_named_pds() {
+    let stub = StubServer::start().await;
+    let http = HttpClient::with_policy(FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    });
+    let check = FreshCheck {
+        resolver: DidResolver::with(
+            http.clone(),
+            Url::parse(&stub.url()).unwrap(),
+            Arc::new(SystemClock),
+        ),
+        pds: Arc::new(PdsClient::new(
+            http,
+            crate::auth::outbound::ServiceSigner::new(
+                "did:web:mod.example",
+                Arc::new(crate::auth::key::SigningKey::from_bytes([0x42; 32])),
+                Arc::new(SystemClock),
+            ),
+            Arc::new(SystemClock),
+        )),
+    };
+    let doc = json!({"id": DID, "service": [{"id": "#atproto_pds",
+        "type": "AtprotoPersonalDataServer", "serviceEndpoint": stub.url()}]});
+    let rs = "/xrpc/com.atproto.sync.getRepoStatus";
+    let plc = format!("/{DID}");
+    stub.script("GET", &plc, [Reply::status(410)]);
+    assert_eq!(check.check(DID).await, Answer::Tombstoned);
+    assert!(
+        stub.requests_to(rs).is_empty(),
+        "a tombstone needs no PDS read"
+    );
+    stub.script("GET", &plc, [Reply::status(500)]);
+    assert_eq!(check.check(DID).await, Answer::Failed);
+    stub.script("GET", &plc, [Reply::json(200, &doc)]);
+    stub.script("GET", rs, [Reply::xrpc_error(400, "RepoNotFound", "gone")]);
+    assert_eq!(check.check(DID).await, Answer::RepoGone);
+    stub.script("GET", &plc, [Reply::json(200, &doc)]);
+    stub.script(
+        "GET",
+        rs,
+        [Reply::json(200, &json!({"did": DID, "active": true}))],
+    );
+    assert_eq!(check.check(DID).await, Answer::Active);
+    stub.script("GET", &plc, [Reply::json(200, &doc)]);
+    stub.script(
+        "GET",
+        rs,
+        [Reply::json(
+            200,
+            &json!({"did": DID, "active": false, "status": "takendown"}),
+        )],
+    );
+    assert_eq!(check.check(DID).await, Answer::Failed);
+    // Every check fetched the document afresh (none came from the cache).
+    assert_eq!(stub.requests_to(&plc).len(), 5);
+}
