@@ -294,6 +294,64 @@ pub async fn admit_event<M, I, R, A, D>(
     Ok(ev)
 }
 
+/// Steps 3 and 4 for an event built by another caller of the same service
+/// layer (the UI's action panels): the role check, then the value
+/// checks, with the caller's raw `subjectBlobCids`. `ev.created_by` is the
+/// signed-in member.
+///
+/// # Errors
+///
+/// Every refusal of steps 3–4.
+pub fn admit_parsed<M, I, R, A, D>(
+    st: &EmitRoute<M, I, R, A, D>,
+    role: Option<Role>,
+    ev: &mut Event,
+    raw_cids: &[String],
+) -> Result<(), XrpcError> {
+    authorize(role, ev)?;
+    check_values(ev, raw_cids, None, &st.reasons, &st.label_values)
+}
+
+/// Step 5 and the pusher kick, in a task the caller awaits (a client that
+/// disconnects does not cut it short).
+///
+/// # Errors
+///
+/// Every refusal of [`Intake::emit`], or `500`.
+pub async fn run_emit<M, I, R, A, D>(
+    st: EmitRoute<M, I, R, A, D>,
+    ev: Event,
+    deadline: tokio::time::Instant,
+) -> Result<crate::intake::emit::Emitted, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    let task = tokio::spawn(async move {
+        let opts = EmitOptions {
+            labelers: &st.app.labelers,
+            deadline,
+            interactive_first: MAX_IN_FLIGHT,
+            background: &*st.background,
+            cascade: true,
+        };
+        let emitted = st.intake.emit(&ev, &opts).await?;
+        if emitted.outbox_changed
+            && let Some(p) = &st.pusher
+        {
+            p.kick();
+        }
+        Ok(emitted)
+    });
+    task.await.map_err(|e| {
+        tracing::error!(event = "emit_event_task_failed", error = %e);
+        XrpcError::internal()
+    })?
+}
+
 async fn emit_event<M, I, R, A, D>(
     State(st): State<EmitRoute<M, I, R, A, D>>,
     headers: HeaderMap,
@@ -328,27 +386,10 @@ where
     let ev = admit_event(&st, headers, body).await?;
     // The rest survives a client disconnect: axum drops this future, not
     // the task.
-    let task = tokio::spawn(async move {
-        let opts = EmitOptions {
-            labelers: &st.app.labelers,
-            deadline,
-            interactive_first: MAX_IN_FLIGHT,
-            background: &*st.background,
-            cascade: true,
-        };
-        let emitted = st.intake.emit(&ev, &opts).await?;
-        if emitted.outbox_changed
-            && let Some(p) = &st.pusher
-        {
-            p.kick();
-        }
-        let rows = event_rows_by_ids(&st.app.pool, &[emitted.event_id])
-            .await
-            .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
-        rows.first().map(event_view).ok_or_else(XrpcError::internal)
-    });
-    task.await.map_err(|e| {
-        tracing::error!(event = "emit_event_task_failed", error = %e);
-        XrpcError::internal()
-    })?
+    let pool = st.app.pool.clone();
+    let emitted = run_emit(st, ev, deadline).await?;
+    let rows = event_rows_by_ids(&pool, &[emitted.event_id])
+        .await
+        .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
+    rows.first().map(event_view).ok_or_else(XrpcError::internal)
 }

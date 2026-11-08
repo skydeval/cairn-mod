@@ -6,6 +6,7 @@
 //! - [`status`]: the status header every signed-in screen carries;
 //! - [`screens`]: the Queue, Events and Team screens;
 //! - [`subject`]: the Subject screen;
+//! - [`actions`]: the Subject screen's action panels;
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders.
 //!
@@ -19,9 +20,11 @@
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
-//! `GET /ui/subject`, `GET /ui/subject/refresh` and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
+//! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
+//! `GET /ui/subject/suspension-warning` and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
 //! except the versioned htmx script.
 
+pub mod actions;
 pub mod email;
 pub mod oauth;
 pub mod screens;
@@ -70,6 +73,8 @@ pub struct UiState {
     pub service: Option<Arc<dyn service::UiService>>,
     /// The subject screen's refresh pace.
     pub refresh_gate: Arc<service::RefreshGate>,
+    /// What the action panels read from the configuration.
+    pub panel: Arc<actions::PanelConfig>,
 }
 
 impl std::fmt::Debug for dyn service::UiService {
@@ -303,6 +308,8 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/team/role", axum::routing::post(screens::set_role))
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
+        .route(actions::ACTION_PATH, axum::routing::post(actions::action))
+        .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))
@@ -490,6 +497,8 @@ mod proxy_template_tests {
     }
 }
 
+#[cfg(test)]
+mod actions_tests;
 #[cfg(test)]
 mod screens_tests;
 #[cfg(test)]

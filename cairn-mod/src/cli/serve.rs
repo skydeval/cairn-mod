@@ -553,6 +553,7 @@ where
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: None,
         refresh_gate: Arc::default(),
+        panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
@@ -574,8 +575,6 @@ where
         e5_clock,
         tracked: tracked.clone(),
     });
-    // The UI's reads go through the same intake.
-    ui_state.service = Some(intake.clone() as Arc<dyn ui::service::UiService>);
     let reports = xrpc::create_report::routes(ReportRoute {
         app: state.clone(),
         intake: intake.clone(),
@@ -584,14 +583,18 @@ where
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
-    let emit = xrpc::emit_event::routes(EmitRoute {
+    let emit_route = EmitRoute {
         app: state.clone(),
         intake: intake.clone(),
         background: background_e5.clone(),
         reasons,
         label_values,
         pusher: Some(pusher_handle.clone()),
-    });
+    };
+    // The UI's reads and action panels go through the same intake and
+    // emitEvent path.
+    ui_state.service = Some(Arc::new(emit_route.clone()) as Arc<dyn ui::service::UiService>);
+    let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
     let mut worker = Worker::new();

@@ -1,7 +1,8 @@
 //! The service-layer calls the UI makes that need cairn's source clients
 //!. The
-//! intake is generic over its clients; [`UiService`] erases them so
-//! [`super::UiState`] stays one type, and a test can stand in its own.
+//! intake and the `emitEvent` route are generic over their clients;
+//! [`UiService`] erases them so [`super::UiState`] stays one type, and a
+//! test can stand in its own.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -10,13 +11,17 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use tokio::time::Instant;
 
+use crate::auth::roles::Role;
 use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake};
+use crate::model::events::Event;
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
+use crate::outbox::rows::TargetResolver;
+use crate::xrpc::emit_event::{self, EmitRoute};
 
 /// The subject screen refreshes a subject from its sources at most this
 /// often.
@@ -27,20 +32,46 @@ pub trait UiService: Send + Sync + 'static {
     /// A completed read of `subject`'s sources, applied as on any path
     /// ([`Intake::refresh`]); whether it completed.
     fn refresh<'a>(&'a self, subject: &'a Subject) -> BoxFuture<'a, Result<bool, XrpcError>>;
+
+    /// Emit `ev` for a signed-in member of `role` exactly as `emitEvent`
+    /// does after its JWT and body checks: the role check, the value checks
+    /// with the raw `subjectBlobCids`, then [`Intake::emit`] and the pusher
+    /// kick ([`emit_event::admit_parsed`], [`emit_event::run_emit`]). The
+    /// stored event's id.
+    fn emit(
+        &self,
+        role: Role,
+        ev: Event,
+        raw_cids: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 }
 
-impl<M, I, R, A, D> UiService for Intake<M, I, R, A, D>
+impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
 where
     M: MembershipSource + 'static,
     I: IndexSource + 'static,
     R: RecordSource + 'static,
     A: AppviewSource + 'static,
-    D: AuthorResolver + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
 {
     fn refresh<'a>(&'a self, subject: &'a Subject) -> BoxFuture<'a, Result<bool, XrpcError>> {
-        Box::pin(
-            async move { Intake::refresh(self, subject, RequestBudget::start().deadline()).await },
-        )
+        Box::pin(async move {
+            Intake::refresh(&*self.intake, subject, RequestBudget::start().deadline()).await
+        })
+    }
+
+    fn emit(
+        &self,
+        role: Role,
+        mut ev: Event,
+        raw_cids: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
+            let emitted = emit_event::run_emit(self.clone(), ev, deadline).await?;
+            Ok(emitted.event_id)
+        })
     }
 }
 

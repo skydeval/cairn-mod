@@ -1,0 +1,566 @@
+//! The Subject screen's action panels ( action panel,
+//! comment warning, for a takedown,
+//! "The warning"; L45, L67).
+//!
+//! `POST /ui/subject/action` builds the event from the form
+//! and hands it to [`super::service::UiService::emit`]: the same role and
+//! value checks as `emitEvent` and then [`crate::intake::Intake::emit`], so
+//! a panel's event is refused, written and folded exactly as the XRPC
+//! method's. A refusal is answered with its status and cairn's own fixed
+//! message (never a submitted CID); a written event redirects back to the
+//! screen. The panels: acknowledge (with the account cascade), escalate,
+//! comment (sticky), tag, label, mute, unmute, takedown (with the cascade),
+//! reverseTakedown and resolveAppeal; the enforcing ones only for
+//! moderator+, a feed generator's takedown and reversal only for an admin
+//! (the server checks again in any case).
+//!
+//! What the panels show, from stored rows only:
+//!
+//! - **the comment warning** (L23, [`has_private_view`]): on every comment
+//!   input once this moderator has a `private_view` row with the subject's
+//!   URI, or with it as the row's `anchor_uri`, or, on an account's screen,
+//!   for any post by that DID. It needs no state beyond those rows, so it
+//!   survives signing out and in;
+//! - **a record takedown** has no blob checkboxes: it says
+//!   [`COVERS_MEDIA`], lists the covered set's clear-field CIDs (a private
+//!   post's gated fields are never walked here) and the other records whose
+//!   stored versions name a covered blob in a clear field or in a public
+//!   record (the shared-blob list). On a `postPrivate` whose takedown may
+//!   write outbox rows, in any mode, it carries [`GATED_CIDS_WARNING`]
+//!   whether or not the post has gated blobs;
+//! - **an account takedown** asks [`SUSPENSION_PATH`] as the duration is
+//!   typed: [`crate::reindex::suspension_warns`] from stored check rows
+//!   (no E5 or prism call), advisory, writing nothing;
+//! - **label and mute** offer blob checkboxes limited to the covered set's
+//!   clear-field CIDs.
+//!
+//! "May write outbox rows" is read from the DID document cairn stores with
+//! the subject's snapshots against `[[enforcement.pds]]`, with no
+//! resolution: with targets configured and no stored document it counts as
+//! yes, so the advisory warnings err toward showing.
+
+use std::collections::BTreeSet;
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::TimeDelta;
+use proto_blue::lex_data::LexValue;
+use serde::Deserialize;
+use sqlx::{PgConnection, PgPool};
+
+use super::session::Session;
+use super::subject::parse_subject;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{self, Capability};
+use crate::clients::did;
+use crate::config::{Config, PdsTarget};
+use crate::error::{Error, XrpcError};
+use crate::model::events::{Event, EventType};
+use crate::model::record::{blob_cids, decode_block};
+use crate::model::subject::Subject;
+use crate::outbox::rows::match_target;
+use crate::reindex;
+use crate::xrpc::compat::{GATED_FIELDS, is_private_collection, split_uri};
+
+/// The panels' form target.
+pub const ACTION_PATH: &str = "/ui/subject/action";
+
+/// The account takedown's suspension-warning partial.
+pub const SUSPENSION_PATH: &str = "/ui/subject/suspension-warning";
+
+/// The comment warning, word for word.
+pub const COMMENT_WARNING: &str = "Comments are stored and visible to every team member, triage \
+     included. Do not paste revealed content.";
+
+/// A record takedown's media line.
+pub const COVERS_MEDIA: &str = "Every media file this post's record names is taken down with it";
+
+/// The gated-field CID warning: on every `postPrivate` takedown
+/// that may write outbox rows, and on a label or mute with a gated-field
+/// CID checked.
+pub const GATED_CIDS_WARNING: &str = "This post's media CIDs, including any in its gated fields, \
+     will be stored in the event log and visible to every team member.";
+
+/// The shared-blob list's lead and tail.
+pub const SHARED_LEAD: &str = "This media also appears in: ";
+/// See [`SHARED_LEAD`].
+pub const SHARED_TAIL: &str = "; it will stop loading there too.";
+
+/// What the panels read from the configuration.
+#[derive(Debug, Clone)]
+pub struct PanelConfig {
+    /// `[[enforcement.pds]]`.
+    pub targets: Vec<PdsTarget>,
+    /// `[prism] restore_grace_hours`.
+    pub restore_grace: TimeDelta,
+}
+
+impl Default for PanelConfig {
+    /// No targets, and the default 25-hour grace.
+    fn default() -> Self {
+        Self {
+            targets: Vec::new(),
+            restore_grace: TimeDelta::hours(25),
+        }
+    }
+}
+
+impl PanelConfig {
+    /// From the loaded configuration.
+    pub fn from_config(c: &Config) -> Self {
+        Self {
+            targets: c.enforcement.pds.clone(),
+            restore_grace: TimeDelta::hours(i64::from(c.prism.restore_grace_hours)),
+        }
+    }
+}
+
+/// Whether a takedown of one of `did`'s subjects may write outbox rows (a
+/// matching target, any mode, L67), from the stored DID document only (no
+/// resolution): no targets is no; targets and no stored document is yes.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn may_write_rows(
+    pool: &PgPool,
+    targets: &[PdsTarget],
+    did: &str,
+) -> Result<bool, sqlx::Error> {
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    Ok(match did::load_stored(pool, did).await? {
+        None => true,
+        Some(doc) => doc
+            .pds_endpoint()
+            .is_some_and(|u| match_target(targets, &u).is_some()),
+    })
+}
+
+/// Whether `moderator` has a `private_view` row on `subject` ( comment
+/// warning, L23): for a record, a row with its URI or with it as the
+/// `anchor_uri` (a context reveal from its screen); for an account, a row
+/// for any post by that DID.  note warnings use the same check.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn has_private_view(
+    conn: &mut PgConnection,
+    moderator: &str,
+    subject: &Subject,
+) -> Result<bool, sqlx::Error> {
+    match subject.uri() {
+        Some(uri) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM private_view
+                                WHERE moderator_did = $1 AND (subject_uri = $2 OR anchor_uri = $2))",
+            )
+            .bind(moderator)
+            .bind(uri)
+            .fetch_one(conn)
+            .await
+        }
+        None => {
+            let prefix = format!("at://{}/", subject.did());
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM private_view
+                                WHERE moderator_did = $1
+                                  AND left(subject_uri, length($2)) = $2)",
+            )
+            .bind(moderator)
+            .bind(prefix)
+            .fetch_one(conn)
+            .await
+        }
+    }
+}
+
+/// The blob CIDs a stored version names in its clear fields: every blob ref
+/// of a public record; for a private-tier value (or any value carrying
+/// `encodedContent`), every blob ref outside the gated fields.
+fn clear_field_cids(collection: &str, block: &[u8]) -> BTreeSet<String> {
+    let Ok(mut value) = decode_block(block) else {
+        return BTreeSet::new();
+    };
+    if let LexValue::Map(map) = &mut value {
+        let private = is_private_collection(collection)
+            || map.contains_key(crate::model::record::ENCODED_CONTENT);
+        if private {
+            for f in GATED_FIELDS {
+                map.remove(f);
+            }
+        }
+    }
+    blob_cids(&value).iter().map(|c| c.canonical()).collect()
+}
+
+/// One blob checkbox of the label and mute panels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobChoice {
+    /// The canonical CID.
+    pub cid: String,
+    /// It is a gated-field reference (offered only in a reveal panel, with
+    /// [`GATED_CIDS_WARNING`]).
+    pub gated: bool,
+}
+
+/// Everything the action panels show; plain data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActionPanel {
+    /// The DID or at-URI.
+    pub subject: String,
+    /// The version a record event names (its current version), or empty.
+    pub cid: String,
+    /// The CSRF token.
+    pub csrf: String,
+    /// A record subject.
+    pub is_record: bool,
+    /// Taken down now.
+    pub takendown: bool,
+    /// The member may label, take down, reverse, mute and unmute.
+    pub enforce: bool,
+    /// The member may take this subject down (a feed generator: admin).
+    pub can_takedown: bool,
+    /// [`COMMENT_WARNING`], or empty.
+    pub comment_warning: String,
+    /// The record takedown's media line ([`COVERS_MEDIA`]), or empty.
+    pub covers_media: String,
+    /// The covered set's clear-field CIDs.
+    pub covered: Vec<String>,
+    /// The shared-blob line, or empty.
+    pub shared: String,
+    /// [`GATED_CIDS_WARNING`] on the takedown, or empty.
+    pub gated_warning: String,
+    /// The label and mute blob checkboxes.
+    pub blob_choices: Vec<BlobChoice>,
+    /// [`GATED_CIDS_WARNING`] beside gated checkboxes, or empty.
+    pub choice_warning: String,
+    /// The suspension-warning partial's URL (an account), or empty.
+    pub suspension_url: String,
+}
+
+impl ActionPanel {
+    /// Read what the panels show for `subject` to the member of session `s`.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn gather(
+        pool: &PgPool,
+        cfg: &PanelConfig,
+        s: &Session,
+        subject: &Subject,
+    ) -> Result<Self, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let did = subject.did();
+        let mut p = Self {
+            subject: subject.label_uri(),
+            csrf: s.csrf.clone(),
+            is_record: subject.is_record(),
+            enforce: roles::require(Some(s.role), Capability::Enforce).is_ok(),
+            can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
+            ..Self::default()
+        };
+        p.takendown = sqlx::query_scalar(
+            "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                              WHERE did = $1 AND record_path = $2), false)",
+        )
+        .bind(did)
+        .bind(subject.status_path())
+        .fetch_one(&mut *conn)
+        .await?;
+        if has_private_view(&mut conn, &s.did, subject).await? {
+            COMMENT_WARNING.clone_into(&mut p.comment_warning);
+        }
+        let rows = may_write_rows(pool, &cfg.targets, did).await?;
+        match subject.uri() {
+            Some(uri) => {
+                p.cid = sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT coalesce(
+                         (SELECT current_cid FROM subject_record_state WHERE uri = $1),
+                         (SELECT cid FROM subject_snapshot WHERE uri = $1
+                          ORDER BY observed_at DESC, id DESC LIMIT 1))",
+                )
+                .bind(&uri)
+                .fetch_one(&mut *conn)
+                .await?
+                .unwrap_or_default();
+                record_media(&mut conn, subject, &uri, &mut p).await?;
+                if subject.is_private_post() && rows {
+                    GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
+                }
+            }
+            None => {
+                let mut q = url::form_urlencoded::Serializer::new(String::new());
+                q.append_pair("subject", did);
+                p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
+            }
+        }
+        if p.blob_choices.iter().any(|c| c.gated) {
+            GATED_CIDS_WARNING.clone_into(&mut p.choice_warning);
+        }
+        Ok(p)
+    }
+}
+
+/// A record's covered set as the panels show it outside a reveal: its
+/// clear-field CIDs, and the other records of the DID whose stored versions
+/// name a covered blob in a clear field (or anywhere, in a public record).
+async fn record_media(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    uri: &str,
+    p: &mut ActionPanel,
+) -> Result<(), sqlx::Error> {
+    let collection = subject
+        .record_path()
+        .map(|r| r.collection().to_owned())
+        .unwrap_or_default();
+    let covered = crate::outbox::rows::covered_set(&mut *conn, uri).await?;
+    let blocks: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
+            .bind(uri)
+            .fetch_all(&mut *conn)
+            .await?;
+    let clear: BTreeSet<String> = blocks
+        .iter()
+        .flat_map(|b| clear_field_cids(&collection, b))
+        .filter(|c| covered.cids.contains(c))
+        .collect();
+    p.covers_media = COVERS_MEDIA.to_owned();
+    p.covered = clear.iter().cloned().collect();
+    p.blob_choices = clear
+        .iter()
+        .map(|c| BlobChoice {
+            cid: c.clone(),
+            gated: false,
+        })
+        .collect();
+    if covered.cids.is_empty() {
+        return Ok(());
+    }
+    let others: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1 AND uri <> $2 ORDER BY uri, id",
+    )
+    .bind(subject.did())
+    .bind(uri)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut shared = BTreeSet::new();
+    for (other, block) in &others {
+        let other_collection = split_uri(other).map(|(_, c, _)| c).unwrap_or_default();
+        if clear_field_cids(other_collection, block)
+            .iter()
+            .any(|c| covered.cids.contains(c))
+        {
+            shared.insert(other.clone());
+        }
+    }
+    if !shared.is_empty() {
+        let list: Vec<String> = shared.into_iter().collect();
+        p.shared = format!("{SHARED_LEAD}{}{SHARED_TAIL}", list.join(", "));
+    }
+    Ok(())
+}
+
+/// The action panels (included by the Subject screen).
+#[derive(Template)]
+#[template(path = "action_panel.html")]
+pub struct ActionPanelTemplate<'a> {
+    /// The panels.
+    pub panel: &'a ActionPanel,
+}
+
+/// The form's fields, in order (a key may repeat: `blob`).
+struct Fields(Vec<(String, String)>);
+
+impl Fields {
+    fn parse(body: &[u8]) -> Self {
+        Self(
+            url::form_urlencoded::parse(body)
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect(),
+        )
+    }
+
+    fn get(&self, name: &str) -> &str {
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    fn all(&self, name: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(k, v)| k == name && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+
+    fn on(&self, name: &str) -> bool {
+        matches!(self.get(name), "on" | "true" | "1")
+    }
+
+    fn list(&self, name: &str) -> Vec<String> {
+        self.get(name)
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// The panel's event, with the caller's raw blob CIDs; `Err` is a fixed
+/// message for a `400`.
+fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
+    let kind = EventType::from_action(f.get("action"))
+        .filter(|k| *k != EventType::Report)
+        .ok_or("Unknown action.")?;
+    let subject = parse_subject(f.get("subject")).ok_or("Not a DID or a record at-URI.")?;
+    let is_record = subject.is_record();
+    let mut ev = Event::new(kind, subject, created_by);
+    if is_record && !f.get("cid").is_empty() {
+        ev.subject_cid = Some(f.get("cid").to_owned());
+    }
+    let comment = f.get("comment").trim();
+    if !comment.is_empty() {
+        ev.comment = Some(comment.to_owned());
+    }
+    match kind {
+        EventType::Comment => ev.sticky = f.on("sticky"),
+        EventType::Takedown | EventType::Mute | EventType::Label => {
+            let d = f.get("duration").trim();
+            if !d.is_empty() {
+                ev.duration_in_hours = Some(
+                    d.parse::<i32>()
+                        .ok()
+                        .filter(|h| *h >= 0)
+                        .ok_or("The duration must be a whole number of hours, 0 or more.")?,
+                );
+            }
+        }
+        _ => {}
+    }
+    match kind {
+        EventType::Takedown | EventType::Acknowledge => {
+            ev.acknowledge_account_subjects = !is_record && f.on("cascade");
+        }
+        EventType::Label => {
+            ev.create_label_vals = f.list("create");
+            ev.negate_label_vals = f.list("negate");
+        }
+        EventType::Tag => {
+            ev.add_tags = f.list("add");
+            ev.remove_tags = f.list("remove");
+        }
+        _ => {}
+    }
+    let blobs = if matches!(kind, EventType::Label | EventType::Mute | EventType::Unmute) {
+        f.all("blob")
+    } else {
+        Vec::new()
+    };
+    Ok((ev, blobs))
+}
+
+fn refusal(e: &XrpcError) -> Response {
+    let b = e.body();
+    let msg = b.message.as_deref().unwrap_or(b.error.as_ref());
+    no_store(page(e.status(), "refused", &format!("{}: {msg}", b.error)))
+}
+
+/// `POST /ui/subject/action`.
+pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let f = Fields::parse(&body);
+    let (ev, blobs) = match build(&f, &s.did) {
+        Ok(x) => x,
+        Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+    };
+    let Some(svc) = &st.service else {
+        return no_store(page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "refused",
+            "Events cannot be written here.",
+        ));
+    };
+    let back = {
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        q.append_pair("subject", &ev.subject.label_uri());
+        format!("/ui/subject?{}", q.finish())
+    };
+    let action = ev.kind.action();
+    match svc.emit(s.role, ev, blobs).await {
+        Ok(id) => {
+            tracing::info!(event = "ui_event_emitted", id, action, by = %s.did);
+            no_store(see_other(&back))
+        }
+        Err(e) => {
+            tracing::info!(event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
+            refusal(&e)
+        }
+    }
+}
+
+/// The suspension-warning partial's query.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SuspensionQuery {
+    /// The account's DID.
+    pub subject: String,
+    /// The duration typed, in hours.
+    pub duration: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = "{% if !text.is_empty() %}<p class=\"suspension-warning\">{{ text }}</p>{% endif %}",
+    ext = "html"
+)]
+struct SuspensionTemplate<'a> {
+    text: &'a str,
+}
+
+/// `GET /ui/subject/suspension-warning`: the account takedown's advisory
+/// warning for the duration typed, from stored rows only; writes
+/// nothing.
+pub async fn suspension_warning(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<SuspensionQuery>,
+) -> Response {
+    if let Err(r) = signed_in(&st.pool, &headers).await {
+        return r;
+    }
+    let Some(subject) = parse_subject(&q.subject).filter(|s| !s.is_record()) else {
+        return no_store(page(StatusCode::BAD_REQUEST, "refused", "Not a DID."));
+    };
+    let hours = q.duration.trim().parse::<i64>().unwrap_or(0);
+    let warns = async {
+        let rows = may_write_rows(&st.pool, &st.panel.targets, subject.did()).await?;
+        let mut c = st.pool.acquire().await?;
+        reindex::suspension_warns(&mut c, subject.did(), hours, rows, st.panel.restore_grace).await
+    };
+    match warns.await {
+        Ok(w) => no_store(render(
+            StatusCode::OK,
+            &SuspensionTemplate {
+                text: if w { reindex::SUSPENSION_WARNING } else { "" },
+            },
+        )),
+        Err(e) => Error::from(e).into_response(),
+    }
+}

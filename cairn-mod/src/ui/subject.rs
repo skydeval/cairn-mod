@@ -21,6 +21,9 @@
 //!   worded by each row's class, and the purge line;
 //! - the event history and the `private_view` history.
 //!
+//! Below the panels, outside the refreshed part, the action panels
+//! ([`super::actions`]).
+//!
 //! **Refresh.** The panel's history section asks
 //! `GET /ui/subject/refresh?subject=…` on load and every 5 minutes (htmx):
 //! at most once per 5 minutes per subject ([`super::service::RefreshGate`])
@@ -41,6 +44,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
 
+use super::actions::{ActionPanel, ActionPanelTemplate};
 use super::screens::{EventLine, event_line};
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
@@ -1012,6 +1016,9 @@ pub struct SubjectTemplate<'a> {
     pub refresh: &'a str,
     /// The htmx trigger ([`TRIGGER_OPEN`]).
     pub trigger: &'a str,
+    /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
+    /// outside the refreshed panel so a refresh never clears a form.
+    pub actions: &'a str,
 }
 
 /// The screen's query.
@@ -1075,6 +1082,13 @@ pub async fn subject(
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
+    let panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
+        Ok(p) => p,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let Ok(actions) = (ActionPanelTemplate { panel: &panel }).render() else {
+        return crate::error::XrpcError::internal().into_response();
+    };
     let refresh = refresh_url(&view.subject);
     no_store(render(
         StatusCode::OK,
@@ -1086,6 +1100,7 @@ pub async fn subject(
             view: &view,
             refresh: &refresh,
             trigger: TRIGGER_OPEN,
+            actions: &actions,
         },
     ))
 }

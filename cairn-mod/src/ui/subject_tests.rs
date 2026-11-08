@@ -55,6 +55,15 @@ impl UiService for Counting {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(true) })
     }
+
+    fn emit(
+        &self,
+        _role: Role,
+        _ev: crate::model::events::Event,
+        _raw_cids: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 struct Env {
@@ -100,6 +109,7 @@ async fn env(pool: &PgPool) -> Env {
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
         service: Some(counting.clone()),
         refresh_gate: Arc::default(),
+        panel: Arc::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
