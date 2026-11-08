@@ -793,35 +793,14 @@ async fn relay_after(
     uri: &str,
     after: DateTime<Utc>,
 ) -> Result<Vec<String>, sqlx::Error> {
-    type Row = (
-        String,
-        String,
-        Option<DateTime<Utc>>,
-        DateTime<Utc>,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT op, cid, event_time, received_at, verification, signed_rev
-         FROM hosting_event
-         WHERE kind = 'record' AND uri = $1 AND op IN ('update', 'delete')
-           AND received_at > $2
-           AND (verification IS NULL
-                OR verification IN ('identity_unavailable', 'no_key', 'unsupported_key',
-                                    'not_checked')
-                OR (verification = 'verified' AND signed_state = 'newer'))
-         ORDER BY received_at DESC, id DESC",
-    )
-    .bind(uri)
-    .bind(after)
-    .fetch_all(conn)
-    .await?;
+    let rows = takedown_reread::relay_ops_after(conn, uri, after).await?;
     Ok(rows
         .into_iter()
-        .map(|(op, cid, time, received, class, rev)| {
-            let t = when(time.unwrap_or(received));
-            if class.as_deref() == Some("verified") {
-                let rev = rev.unwrap_or_default();
+        .map(|r| {
+            let (op, cid) = (r.row.op.as_str(), r.cid.as_str());
+            let t = when(r.event_time.unwrap_or(r.received_at));
+            if r.row.verified() {
+                let rev = r.row.signed_rev.clone().unwrap_or_default();
                 if op == "delete" {
                     format!("per the relay log (signed repo state): no record at rev {rev}")
                 } else {

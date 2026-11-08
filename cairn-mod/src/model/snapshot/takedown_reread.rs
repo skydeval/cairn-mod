@@ -312,18 +312,69 @@ impl RelayRow {
     }
 }
 
+/// The select list of a [`RelayRow`] over `hosting_event h`, for every
+/// reader of the relay-evidence predicate (a reader that needs more columns
+/// adds them and flattens the row).
+pub const RELAY_ROW_COLUMNS: &str =
+    "h.op, h.rev, h.verification, h.content_held, h.signed_rev, h.signed_state,
+     coalesce(h.evidence_at, h.received_at) AS evidence_at,
+     EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = h.uri AND s.cid = h.cid)
+         AS block_stored";
+
 async fn relay_rows(conn: &mut PgConnection, uri: &str) -> Result<Vec<RelayRow>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT h.op, h.rev, h.verification, h.content_held, h.signed_rev, h.signed_state,
-                coalesce(h.evidence_at, h.received_at) AS evidence_at,
-                EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = h.uri AND s.cid = h.cid)
-                    AS block_stored
-         FROM hosting_event h
-         WHERE h.kind = 'record' AND h.uri = $1",
-    )
+    sqlx::query_as(&format!(
+        "SELECT {RELAY_ROW_COLUMNS} FROM hosting_event h
+         WHERE h.kind = 'record' AND h.uri = $1"
+    ))
     .bind(uri)
     .fetch_all(conn)
     .await
+}
+
+/// One relay update or delete of a URI that is relay evidence, as the
+/// `not_found` status lists it (, "Which relay rows are
+/// evidence").
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ListedRelayOp {
+    /// The row, as the predicate reads it.
+    #[sqlx(flatten)]
+    pub row: RelayRow,
+    /// The op's CID.
+    pub cid: String,
+    /// The frame's own time, when it carries one.
+    pub event_time: Option<DateTime<Utc>>,
+    /// When cairn received the row.
+    pub received_at: DateTime<Utc>,
+}
+
+/// The relay log's updates and deletes of `uri` received after `after` that
+/// are relay evidence ([`RelayRow::evidence`]; pending, refused and
+/// older-state rows are left out), newest first: what the `not_found`
+/// status lists beside the report.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn relay_ops_after(
+    conn: &mut PgConnection,
+    uri: &str,
+    after: DateTime<Utc>,
+) -> Result<Vec<ListedRelayOp>, sqlx::Error> {
+    let rows: Vec<ListedRelayOp> = sqlx::query_as(&format!(
+        "SELECT {RELAY_ROW_COLUMNS}, h.cid, h.event_time, h.received_at
+         FROM hosting_event h
+         WHERE h.kind = 'record' AND h.uri = $1 AND h.op IN ('update', 'delete')
+           AND h.received_at > $2
+         ORDER BY h.received_at DESC, h.id DESC"
+    ))
+    .bind(uri)
+    .bind(after)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| r.row.evidence().is_some())
+        .collect())
 }
 
 /// The URI's latest relay op: the relay-evidence row with the greatest
@@ -763,5 +814,57 @@ mod tests {
         .text();
         assert!(n.contains("in the author's signed repo as of 2026-01-02T03:04:05Z"));
         assert!(!n.contains("unverified"));
+    }
+
+    /// under "Which relay rows are evidence": the
+    /// `not_found` list holds only relay-evidence updates and deletes after
+    /// the report, through the one predicate.
+    #[sqlx::test]
+    async fn the_not_found_list_holds_relay_evidence_only(pool: sqlx::PgPool) {
+        let uri = "at://did:plc:evidence/app.bsky.feed.post/3kevidence";
+        let report = Utc::now();
+        // (op, rev, class, signed_state, after the report)
+        type Seed<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, bool);
+        let rows: [Seed<'_>; 9] = [
+            ("update", "r01", None, None, true),
+            ("update", "r02", Some("not_checked"), None, true),
+            ("delete", "r03", Some("identity_unavailable"), None, true),
+            ("update", "r04", Some("verified"), Some("newer"), true),
+            ("update", "r05", Some("verified"), Some("older"), true),
+            ("update", "r06", Some("pending"), None, true),
+            ("update", "r07", Some("bad_signature"), None, true),
+            ("update", "r08", Some("mst_invalid"), None, true),
+            ("update", "r09", None, None, false),
+        ];
+        for (i, (op, rev, class, state, after)) in rows.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at,
+                     verification, signed_state, signed_rev)
+                 VALUES ('did:plc:evidence', $1, 'record', $2, 'bafyop' || $3, $3, 'wss://r.example',
+                         $4, $5, $6, $7, CASE WHEN $6 = 'verified' THEN $3 END)",
+            )
+            .bind(uri)
+            .bind(op)
+            .bind(rev)
+            .bind(i as i64)
+            .bind(if *after {
+                report + TimeDelta::seconds(1 + i as i64)
+            } else {
+                report - TimeDelta::seconds(10)
+            })
+            .bind(class)
+            .bind(state)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        let listed: Vec<String> = relay_ops_after(&mut conn, uri, report)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.row.rev)
+            .collect();
+        assert_eq!(listed, ["r04", "r03", "r02", "r01"], "newest first");
     }
 }
