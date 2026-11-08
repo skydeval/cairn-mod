@@ -8,6 +8,7 @@ pub mod admin;
 #[cfg(feature = "probe")]
 pub mod probe;
 pub mod publish_service_record;
+pub mod restore_replay;
 pub mod serve;
 #[cfg(feature = "stubs")]
 pub mod stubs;

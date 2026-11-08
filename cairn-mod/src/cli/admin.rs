@@ -84,6 +84,31 @@ pub enum AdminCommand {
         /// The outbox row id.
         row: i64,
     },
+    /// Runbook step 6, scripted: replay what was
+    /// done after the backup, by each subject's final state, as a moderator
+    /// over admin XRPC. Runs only between `release-labels` and
+    /// `restore-done`; `--dry-run` prints the plan.
+    RestoreReplay {
+        /// The team's records: every subject acted on after the backup,
+        /// with its final state (JSON).
+        #[arg(long)]
+        records: std::path::PathBuf,
+        /// prism's label export for both labelers (JSON, runbook step 2).
+        #[arg(long)]
+        export: std::path::PathBuf,
+        /// The moderator acting (their DID).
+        #[arg(long)]
+        moderator: String,
+        /// The moderator's app password, in a file with mode 0600.
+        #[arg(long)]
+        password_file: std::path::PathBuf,
+        /// The moderator's PDS (else their DID document's).
+        #[arg(long)]
+        moderator_pds: Option<url::Url>,
+        /// Print the plan and send nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// prism re-index notes.
     ReindexNote {
         /// The note command to run.
@@ -188,6 +213,24 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(retry(&loaded, row, target.as_deref(), force))
         }
+        AdminCommand::RestoreReplay {
+            records,
+            export,
+            moderator,
+            password_file,
+            moderator_pds,
+            dry_run,
+        } => super::restore_replay::run(
+            config_path,
+            &super::restore_replay::Args {
+                records: &records,
+                export: &export,
+                moderator: &moderator,
+                password_file: &password_file,
+                moderator_pds: moderator_pds.as_ref(),
+                dry_run,
+            },
+        ),
         AdminCommand::ReindexNote {
             command: ReindexNoteCommand::Resolve { id, reason },
         } => {

@@ -196,6 +196,37 @@ pub async fn release_labels(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(was)
 }
 
+/// Where the runbook stands, for the scripted replay of step 6 (decisions
+/// log ): it runs only between `release-labels` and `restore-done`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayGate {
+    /// `restored` has run and `restore-done` has not (the timed hold).
+    pub timed_held: bool,
+    /// Label writes are still held (`release-labels` has not run).
+    pub labels_held: bool,
+    /// The database clock, the replay's one "now".
+    pub now: chrono::DateTime<chrono::Utc>,
+}
+
+/// Read [`ReplayGate`].
+///
+/// # Errors
+///
+/// A database error.
+pub async fn replay_gate(pool: &PgPool) -> Result<ReplayGate, sqlx::Error> {
+    let mut c = pool.acquire().await?;
+    let timed_held = flag(&mut c, TIMED_HOLD_KEY).await?;
+    let labels_held = flag(&mut c, HOLD_KEY).await?;
+    let now = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *c)
+        .await?;
+    Ok(ReplayGate {
+        timed_held,
+        labels_held,
+        now,
+    })
+}
+
 /// What [`restore_done`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreDone {
