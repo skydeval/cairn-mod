@@ -154,6 +154,24 @@ pub enum ProbeCommand {
         #[arg(long, value_parser = parse_prism_url)]
         prism_url: Option<Url>,
     },
+    /// Build a test record and print `{uri, cid, value}`: the JSON record in
+    /// `--record` as given, or, with a payload, a `postPrivate` whose
+    /// `encodedContent` is that payload encoded with laquna at the URI (the
+    /// record's other fields kept). For stub state in verification; test data only.
+    Record {
+        /// The record's AT-URI (at://did/collection/rkey).
+        #[arg(long)]
+        uri: String,
+        /// A JSON file with the record (its `$type` and clear fields).
+        #[arg(long)]
+        record: PathBuf,
+        /// A text-form payload: these UTF-8 bytes are encoded.
+        #[arg(long, conflicts_with = "payload_content")]
+        payload_text: Option<String>,
+        /// A content-form payload: a JSON file, encoded after the 0xFF marker.
+        #[arg(long)]
+        payload_content: Option<PathBuf>,
+    },
 }
 
 /// `--prism-url`: an https URL, or plain http to a loopback IP literal
@@ -361,8 +379,98 @@ pub fn run(command: ProbeCommand) -> ExitCode {
                 prism_did,
                 prism_url,
             } => prism_aud_cmd(&service, &prism_did, prism_url.as_ref()).await,
+            ProbeCommand::Record {
+                uri,
+                record,
+                payload_text,
+                payload_content,
+            } => record_cmd(
+                &uri,
+                &record,
+                payload_text.as_deref(),
+                payload_content.as_deref(),
+            ),
         }
     })
+}
+
+/// `cairn probe record`: a test record's `{uri, cid, value}`.
+fn record_cmd(
+    uri: &str,
+    record: &std::path::Path,
+    payload_text: Option<&str>,
+    payload_content: Option<&std::path::Path>,
+) -> ExitCode {
+    use base64::Engine as _;
+    let fail = |msg: String| {
+        eprintln!("cairn probe record: {msg}");
+        ExitCode::from(2)
+    };
+    let read_json = |p: &std::path::Path| -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let mut rec = match read_json(record) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let payload = match (payload_text, payload_content) {
+        (Some(t), _) => Some(t.as_bytes().to_vec()),
+        (None, Some(p)) => match read_json(p) {
+            Ok(v) => {
+                let mut b = vec![crate::decode::CONTENT_FORM_MARKER];
+                b.extend(serde_json::to_vec(&v).unwrap_or_default());
+                Some(b)
+            }
+            Err(e) => return fail(e),
+        },
+        (None, None) => None,
+    };
+    if let Some(payload) = payload {
+        let parts: Vec<&str> = uri
+            .strip_prefix("at://")
+            .unwrap_or_default()
+            .split('/')
+            .collect();
+        let [did, collection, rkey] = parts[..] else {
+            return fail("--uri must be at://did/collection/rkey".into());
+        };
+        let enc = match kryphocron::codec::laquna::encode_standalone(
+            &payload,
+            did,
+            collection,
+            rkey,
+            u64::try_from(chrono::Utc::now().timestamp()).unwrap_or_default(),
+        ) {
+            Ok(e) => e,
+            Err(e) => return fail(format!("encode: {e:?}")),
+        };
+        rec["encodedContent"] = serde_json::json!({
+            "$bytes": base64::engine::general_purpose::STANDARD_NO_PAD.encode(&enc.content)
+        });
+        rec["encodedContentCodec"] = enc.codec.as_str().into();
+        if let Some(g) = enc.generation.as_ref() {
+            rec["encodedContentGeneration"] = g.as_str().into();
+        }
+    }
+    let value = match crate::model::record::value_from_json(&rec) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("record: {e}")),
+    };
+    let block = match crate::model::record::encode_block(&value) {
+        Ok(b) => b,
+        Err(e) => return fail(format!("encode block: {e}")),
+    };
+    let cid = crate::model::cid::RecordCid::of_block(&block);
+    println!(
+        "{}",
+        serde_json::json!({
+            "uri": uri,
+            "cid": cid.canonical(),
+            "value": crate::model::record::value_to_json(&value),
+        })
+    );
+    ExitCode::SUCCESS
 }
 
 /// The DID document for `service_did` with `key`'s `#atproto_label` key
