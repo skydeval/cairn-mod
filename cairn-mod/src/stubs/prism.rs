@@ -10,6 +10,7 @@
 //!                         "verified": true}},
 //!  "degraded": false,
 //!  "fail": {"tools.cairn.appview.getMemberships": 429},
+//!  "delayMs": {"tools.cairn.appview.getRecordVersions": 4000},
 //!  "publicLabeler": "did:web:mod.example",
 //!  "privateLabeler": "did:web:private.mod.example",
 //!  "restoreStates": {"<caller DID>": {"<subject>": {"state": "restoring",
@@ -19,6 +20,9 @@
 //! - A token whose `lxm` is not the method: `401 InvalidToken`. A method in
 //!   `fail`: that status (`429` with `Retry-After: 1`; `414`, `500`, `501`
 //!   for E6 on demand). Another method: `501 MethodNotImplemented`.
+//! - A method in `delayMs` stalls that many milliseconds before it is
+//!   answered (the token check included), so one method can time out while
+//!   the others answer at once.
 //! - The caller is the token's `iss` without its fragment. The private
 //!   labeler (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
 //!   other method. E6 admits it and the public labeler (`publicLabeler`; any
@@ -83,6 +87,15 @@ async fn xrpc(
     );
     if super::lxm_of(&headers).as_deref() != Some(nsid.as_str()) {
         return xrpc_error(401, "InvalidToken");
+    }
+    // A scripted stall, per method, before anything is answered: lets one
+    // method time out while the others answer at once.
+    let delay = c.state()["delayMs"]
+        .get(&nsid)
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
     let st = c.state();
     let caller = caller_of(&headers).unwrap_or_default();
@@ -291,5 +304,5 @@ pub fn router(ctl: Ctl) -> Router {
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
     json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {},
-           "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
+           "delayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
 }

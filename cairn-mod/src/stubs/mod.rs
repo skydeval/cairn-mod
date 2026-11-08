@@ -17,9 +17,11 @@
 //! paced `getBlob`), [`plc`], [`media`] (a `[media] sources` template
 //! host), [`relay`] (lagged replay, forged and stripped blocks, `#sync`,
 //! `OutdatedCursor`, and a signed mode whose frames carry real signed
-//! commits over real MSTs) and [`labels`] (a label consumer that hides, removes
-//! and restores per prism's retry table).
+//! commits over real MSTs), [`labels`] (a label consumer that hides, removes
+//! and restores per prism's retry table) and [`labeler`] (a test labeler that
+//! emits scripted signed labels, misrouted ones included).
 
+pub mod labeler;
 pub mod labels;
 pub mod media;
 pub mod pds;

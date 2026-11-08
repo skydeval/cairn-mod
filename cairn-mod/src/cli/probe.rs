@@ -23,7 +23,10 @@
 //!   is confirmed, then poll `getRecord` (and `getRepoStatus` for an
 //!   account) until the PDS serves again, and print the interval;
 //! - `prism-aud`: one `getMemberships` scope read per `aud` form, printing
-//!   prism's answer to each.
+//!   prism's answer to each;
+//! - `record`: a test record's `{uri, cid, value}` for stub state;
+//! - `prism-token`: a service JWT shaped as prism sends one, signed with a
+//!   test key (the label-consumer stub's), for the private stream checks.
 //!
 //! Nothing here prints a record value or blob bytes: only statuses, XRPC
 //! error names, CIDs, `$type`s and sizes.
@@ -171,6 +174,27 @@ pub enum ProbeCommand {
         /// A content-form payload: a JSON file, encoded after the 0xFF marker.
         #[arg(long)]
         payload_content: Option<PathBuf>,
+    },
+    /// Mint a service JWT signed with a hex secp256k1 key, shaped as prism
+    /// sends one (ES256K, low-S, bare `iss` and `aud`, a fresh `jti`): with
+    /// the label-consumer stub's `prismKeyHex`, a prism-stub token. Printed
+    /// on stdout. Test keys only.
+    PrismToken {
+        /// The 32-byte private key, hex (the stub's `prismKeyHex`).
+        #[arg(long)]
+        key_hex: String,
+        /// The issuer.
+        #[arg(long, default_value = "did:plc:prismstub")]
+        iss: String,
+        /// The audience (the private labeler's DID for its stream).
+        #[arg(long)]
+        aud: String,
+        /// The method binding.
+        #[arg(long, default_value = "com.atproto.label.subscribeLabels")]
+        lxm: String,
+        /// Lifetime in seconds (negative for an expired token).
+        #[arg(long, default_value_t = 60, allow_negative_numbers = true)]
+        exp_secs: i64,
     },
 }
 
@@ -390,8 +414,48 @@ pub fn run(command: ProbeCommand) -> ExitCode {
                 payload_text.as_deref(),
                 payload_content.as_deref(),
             ),
+            ProbeCommand::PrismToken {
+                key_hex,
+                iss,
+                aud,
+                lxm,
+                exp_secs,
+            } => match mint_token(&key_hex, &iss, &aud, &lxm, exp_secs) {
+                Some(t) => {
+                    println!("{t}");
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!("cairn probe prism-token: --key-hex is not a secp256k1 key");
+                    ExitCode::from(2)
+                }
+            },
         }
     })
+}
+
+/// A service JWT signed with the hex key (`None` if it is not a usable
+/// secp256k1 key).
+pub fn mint_token(key_hex: &str, iss: &str, aud: &str, lxm: &str, exp_secs: i64) -> Option<String> {
+    let bytes: [u8; 32] = hex::decode(key_hex.trim()).ok()?.try_into().ok()?;
+    proto_blue::crypto::K256Keypair::from_private_key(&bytes).ok()?;
+    let key = SigningKey::from_bytes(bytes);
+    let now = chrono::Utc::now().timestamp();
+    let claims = jwt::Claims {
+        iss: iss.to_owned(),
+        aud: aud.to_owned(),
+        exp: now + exp_secs,
+        iat: now,
+        jti: hex::encode(proto_blue::crypto::random_bytes(16)),
+        lxm: lxm.to_owned(),
+    };
+    let header = jwt::Header {
+        alg: "ES256K".into(),
+        typ: Some("JWT".into()),
+    };
+    Some(jwt::assemble(&header, &claims, |input| {
+        key.sign(input).to_vec()
+    }))
 }
 
 /// `cairn probe record`: a test record's `{uri, cid, value}`.
@@ -1178,6 +1242,24 @@ mod tests {
     use crate::auth::service::tests::{Issuer, SERVICE, doc as issuer_doc, verifier};
     use crate::clock::ManualClock;
     use crate::testing::{Reply, StubServer};
+
+    #[test]
+    fn prism_token_mints_the_claims_asked_and_refuses_a_bad_key() {
+        let key = hex::encode([0x42u8; 32]);
+        let t = mint_token(&key, "did:plc:prismstub", "did:web:p.example", "x.y.z", 60).unwrap();
+        let parsed = jwt::parse(&t).unwrap();
+        assert_eq!(parsed.header.alg, "ES256K");
+        assert_eq!(parsed.claims.iss, "did:plc:prismstub");
+        assert_eq!(parsed.claims.aud, "did:web:p.example");
+        assert_eq!(parsed.claims.lxm, "x.y.z");
+        assert_eq!(parsed.claims.exp - parsed.claims.iat, 60);
+        let again = mint_token(&key, "a", "b", "c", -5).unwrap();
+        let again = jwt::parse(&again).unwrap();
+        assert_ne!(again.claims.jti, parsed.claims.jti);
+        assert!(again.claims.exp < again.claims.iat, "expired on demand");
+        assert!(mint_token("zz", "a", "b", "c", 60).is_none());
+        assert!(mint_token(&hex::encode([0u8; 32]), "a", "b", "c", 60).is_none());
+    }
 
     #[test]
     fn the_did_document_carries_the_label_key_and_the_labeler_endpoint() {

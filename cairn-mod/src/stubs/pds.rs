@@ -11,6 +11,7 @@
 //!  "takedownAnswer": {"record": "RecordNotFound", "account": null},
 //!  "appview": {"configured": true, "records": {"at://…": {"cid": "…", "value": {…}}}},
 //!  "push": {"delayMs": 0, "fail": [429, 502]},
+//!  "read": {"delayMs": 0, "fail": {"at://…": 502}},
 //!  "blobs": {"<cid>": "<base64>"},
 //!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0},
 //!  "email": {…}}
@@ -40,6 +41,9 @@
 //! `push.fail` (`429` with `ratelimit-reset` one second ahead, `502`, …)
 //! until it is empty, after waiting `push.delayMs`; a successful push sets
 //! the takedown. `getBlob` streams in `chunkBytes` pieces, `delayMs` apart.
+//! `read.delayMs` stalls `getRepoStatus` and `getRecord`; a URI in
+//! `read.fail` makes its `getRecord` answer that status (a failing PDS for
+//! one record, the account still active).
 //!
 //! Every route is in the request log (`GET /_stub/log`), so a test can read
 //! the order of the reads and that no `getRecord` was sent.
@@ -64,7 +68,8 @@ pub mod email;
 pub fn initial() -> Value {
     json!({"records": {}, "repos": {}, "takedowns": {}, "takedownAnswer": {},
            "appview": {"configured": true, "records": {}},
-           "push": {"delayMs": 0, "fail": []}, "blobs": {}, "blobPacing": {},
+           "push": {"delayMs": 0, "fail": []}, "read": {"delayMs": 0, "fail": {}},
+           "blobs": {}, "blobPacing": {},
            "email": email::initial()})
 }
 
@@ -104,6 +109,14 @@ fn account_override(st: &Value, state: &str) -> Option<String> {
     None
 }
 
+/// `read.delayMs`: a stall before `getRepoStatus` and `getRecord` answer.
+async fn read_delay(c: &Ctl) {
+    let ms = c.state()["read"]["delayMs"].as_u64().unwrap_or(0);
+    if ms > 0 {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
 fn appview_configured(st: &Value) -> bool {
     st["appview"]["configured"].as_bool().unwrap_or(true)
 }
@@ -115,6 +128,7 @@ async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQu
         q.as_deref(),
         &headers,
     );
+    read_delay(&c).await;
     let st = c.state();
     let p = params(q.as_deref());
     let (Some(repo), Some(coll), Some(rkey)) = (
@@ -125,6 +139,9 @@ async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQu
         return xrpc_error(400, "InvalidRequest");
     };
     let uri = format!("at://{repo}/{coll}/{rkey}");
+    if let Some(status) = st["read"]["fail"].get(&uri).and_then(Value::as_u64) {
+        return xrpc_error(u16::try_from(status).unwrap_or(502), "StubFailure");
+    }
     let state = account_state(&st, repo);
     if state != "active" {
         if let Some(e) = account_override(&st, state) {
@@ -206,6 +223,7 @@ async fn repo_status(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQ
         q.as_deref(),
         &headers,
     );
+    read_delay(&c).await;
     let st = c.state();
     let p = params(q.as_deref());
     let Some(did) = param(&p, "did") else {

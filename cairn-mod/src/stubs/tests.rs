@@ -121,6 +121,75 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     assert_eq!(ctl.log().len(), 12);
 }
 
+/// #297: `delayMs` stalls one method while the others answer at once, and
+/// the PLC stub's `resolveDelayMs` stalls DID documents.
+#[tokio::test]
+async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
+    let ctl = Ctl::new(prism::initial());
+    ctl.update(|s| s["delayMs"][E5] = json!(1500));
+    let base = up(prism::router(ctl.clone())).await;
+    let e5 = format!("{base}/xrpc/{E5}?uri={PRIV}");
+    let e1 = format!("{base}/xrpc/{E1}?dids=did:plc:a");
+
+    let t = std::time::Instant::now();
+    assert_eq!(get(&e1, Some(E1)).await.0, 200);
+    assert!(
+        t.elapsed() < Duration::from_millis(1000),
+        "E1 answers at once"
+    );
+    let t = std::time::Instant::now();
+    assert_eq!(get(&e5, Some(E5)).await.0, 400, "then answers as usual");
+    assert!(t.elapsed() >= Duration::from_millis(1500), "E5 stalls");
+    // A client giving up first sees a timeout.
+    let short = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let r = short.get(&e5).bearer_auth(token(E5)).send().await;
+    assert!(r.unwrap_err().is_timeout());
+    ctl.update(|s| s["delayMs"] = json!({}));
+    let t = std::time::Instant::now();
+    assert_eq!(get(&e5, Some(E5)).await.0, 400);
+    assert!(t.elapsed() < Duration::from_millis(1000), "cleared");
+
+    let plc = Ctl::new(plc::initial());
+    plc.update(|s| {
+        s["docs"]["did:plc:a"] = plc::doc("did:plc:a", "http://127.0.0.1:1", None);
+        s["resolveDelayMs"] = json!(1200);
+    });
+    let base = up(plc::router(plc.clone())).await;
+    let t = std::time::Instant::now();
+    assert_eq!(get(&format!("{base}/did:plc:a"), None).await.0, 200);
+    assert!(
+        t.elapsed() >= Duration::from_millis(1200),
+        "resolution stalls"
+    );
+
+    // The PDS stub: one record's getRecord failing, and every read stalling.
+    let pds_ctl = Ctl::new(pds::initial());
+    let rec = "at://did:plc:a/app.bsky.feed.post/1";
+    pds_ctl.update(|s| {
+        s["records"][rec] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"}});
+        s["read"]["fail"][rec] = json!(502);
+    });
+    let base = up(pds::router(pds_ctl.clone())).await;
+    let gr = format!(
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+    );
+    assert_eq!(get(&gr, None).await.0, 502);
+    pds_ctl.update(|s| {
+        s["read"] = json!({"delayMs": 1200, "fail": {}});
+    });
+    let t = std::time::Instant::now();
+    assert_eq!(get(&gr, None).await.0, 200);
+    let rs = format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:a");
+    assert_eq!(get(&rs, None).await.0, 200);
+    assert!(
+        t.elapsed() >= Duration::from_millis(2400),
+        "both reads stall"
+    );
+}
+
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 const PUBLIC_LABELER: &str = "did:web:mod.example";
 const PRIVATE_LABELER: &str = "did:web:private.mod.example";
@@ -995,6 +1064,98 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         st["authRefused"].as_u64().unwrap() >= 1,
         "the first token was refused (wrong key at the PLC): {st}"
     );
+}
+
+/// #298: the test labeler's misrouted labels reach the consumer stub over
+/// both streams, signed with each labeler's key, and the consumer drops
+/// each while applying the correctly routed ones.
+#[tokio::test]
+async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
+    let post = "at://did:plc:a/app.bsky.feed.post/1";
+    let private = "at://did:plc:a/tools.kryphocron.feed.postPrivate/1";
+    let post2 = "at://did:plc:a/app.bsky.feed.post/2";
+    let private2 = "at://did:plc:a/tools.kryphocron.feed.postPrivate/2";
+    let lab = Ctl::new(labeler::initial());
+    lab.update(|s| {
+        s["publicDid"] = json!(PUB_DID);
+        s["privateDid"] = json!(PRIV_DID);
+        s["labels"] = json!([
+            {"stream": "public", "src": "public", "uri": private, "val": "!hide"},
+            {"stream": "private", "src": "private", "uri": post, "val": "!hide"},
+            {"stream": "private", "src": "private", "uri": "did:plc:a", "val": "!hide"},
+            {"stream": "public", "src": "public", "uri": post2, "val": "!hide"},
+            {"stream": "private", "src": "private", "uri": private2, "val": "!hide"},
+        ]);
+    });
+    // Each frame verifies against its labeler's key.
+    let st = lab.state();
+    for (stream, n) in [("public", 2), ("private", 3)] {
+        let frames = labeler::frames(&st, stream);
+        assert_eq!(frames.len(), n);
+        for (_, b) in &frames {
+            let (_, body) = crate::relay::frame::decode_parts(b).unwrap();
+            let l = &body.as_map().unwrap()["labels"].as_array().unwrap()[0];
+            let m = l.as_map().unwrap();
+            let s = |k: &str| m.get(k).and_then(LexValue::as_str).map(str::to_owned);
+            let label = crate::model::labels::Label {
+                ver: 1,
+                src: s("src").unwrap(),
+                uri: s("uri").unwrap(),
+                cid: s("cid"),
+                val: s("val").unwrap(),
+                neg: false,
+                cts: s("cts").unwrap(),
+                exp: None,
+                sig: m
+                    .get("sig")
+                    .and_then(LexValue::as_bytes)
+                    .map(|b| b.try_into().unwrap()),
+            };
+            let key = st[format!("{stream}Key")].as_str().unwrap();
+            crate::model::labels::verify_label(key, &label).unwrap();
+        }
+    }
+    let base = up(labeler::router(lab.clone())).await;
+    let ws = base.replace("http://", "ws://");
+    let c = Ctl::new(labels::initial());
+    c.update(|s| {
+        s["cairn"] = json!(format!("{ws}/xrpc/com.atproto.label.subscribeLabels"));
+        s["cairnPrivate"] = json!(format!(
+            "{ws}/private/xrpc/com.atproto.label.subscribeLabels"
+        ));
+        s["publicDid"] = json!(PUB_DID);
+        s["privateDid"] = json!(PRIV_DID);
+    });
+    let task = tokio::spawn(labels::run(c.clone()));
+    for _ in 0..100 {
+        if c.state()["received"] == json!(5) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    task.abort();
+    let st = c.state();
+    assert_eq!(
+        (st["received"].clone(), st["dropped"].clone()),
+        (json!(5), json!(3)),
+        "{st}"
+    );
+    for u in [private, post, "did:plc:a"] {
+        assert!(st["subjects"].get(u).is_none(), "{u} dropped, not applied");
+    }
+    assert_eq!(st["subjects"][post2]["hidden"], true);
+    assert_eq!(st["subjects"][private2]["hidden"], true);
+    // The private stream was asked with prism's token.
+    let private_connect = lab
+        .log()
+        .into_iter()
+        .find(|e| {
+            e["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("/private/"))
+        })
+        .unwrap();
+    assert_eq!(private_connect["claims"]["aud"], PRIV_DID);
 }
 
 fn labels_frame(labels: &[(&str, &str, bool)]) -> Vec<u8> {

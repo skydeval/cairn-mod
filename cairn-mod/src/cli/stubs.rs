@@ -33,6 +33,10 @@ pub fn run(base: SocketAddr) -> ExitCode {
                 stubs::media::router(Ctl::new(stubs::media::initial())),
             ),
             ("label consumer", stubs::labels::router(labels.clone())),
+            (
+                "test labeler",
+                stubs::labeler::router(Ctl::new(stubs::labeler::initial())),
+            ),
         ];
         let mut tasks = Vec::new();
         for (i, (name, app)) in (0u16..).zip(all) {

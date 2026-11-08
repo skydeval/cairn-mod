@@ -2,7 +2,8 @@
 //! {…}}}` at `GET /<did>` (a missing DID is `404`), and audit logs from
 //! `{"audit": {"did:plc:a": [<entry>, …]}}` at `GET /<did>/log/audit` (a
 //! missing DID is `404`), each answered after `auditDelayMs` (default 0; set
-//! it above 5000 to exercise the timeline's 5 s bound).
+//! it above 5000 to exercise the timeline's 5 s bound). Documents are
+//! answered after `resolveDelayMs` (default 0), to stall DID resolution.
 
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use super::{Ctl, control};
 
 /// A starting state.
 pub fn initial() -> Value {
-    json!({"docs": {}, "audit": {}, "auditDelayMs": 0})
+    json!({"docs": {}, "audit": {}, "auditDelayMs": 0, "resolveDelayMs": 0})
 }
 
 /// A DID document naming `pds` as the `#atproto_pds` endpoint (and, when
@@ -42,6 +43,10 @@ pub fn audit_entry(did: &str, kind: &str, created_at: &str) -> Value {
 
 async fn resolve(State(c): State<Ctl>, Path(did): Path<String>, headers: HeaderMap) -> Response {
     c.record("GET", &format!("/{did}"), None, &headers);
+    let delay = c.state()["resolveDelayMs"].as_u64().unwrap_or(0);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
     match c.state()["docs"].get(&did) {
         Some(d) => axum::Json(d.clone()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
