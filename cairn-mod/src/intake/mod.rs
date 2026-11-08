@@ -420,6 +420,56 @@ where
             .push(Answer::Pds(read, Some(PdsReason::Capture)));
     }
 
+    /// The subject screen's refresh: [`Self::read`]
+    /// of `subject`'s sources, then its answers applied under the URI's lock
+    /// as on any path (versions, live state, and, for a completed read, the
+    /// re-evaluation of the URI's report rows), with the DID document kept
+    /// beside them. Writes no event. A DID being purged or purged is not
+    /// read. Returns whether the read
+    /// completed.
+    ///
+    /// # Errors
+    ///
+    /// `500` on a database error; nothing is written.
+    pub async fn refresh(&self, subject: &Subject, deadline: Instant) -> Result<bool, XrpcError> {
+        if crate::purge::marked(&self.pool, subject.did())
+            .await
+            .map_err(db_error)?
+        {
+            return Ok(false);
+        }
+        let pre = self
+            .tracked
+            .pre_add(subject.uri().as_deref(), subject.did());
+        let reads = self.read(subject, None, deadline).await.map_err(db_error)?;
+        let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
+        let r = async {
+            tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+            let input = reads.input(&self.config.snapshot.public_sources);
+            chain::apply_read(tx.conn(), &input, &reads.outcome, false, &*self.own)
+                .await
+                .map_err(db_error)?;
+            if let Some(doc) = &reads.doc {
+                did::store_with_snapshot(tx.conn(), doc)
+                    .await
+                    .map_err(db_error)?;
+            }
+            Ok::<_, XrpcError>(())
+        }
+        .await;
+        match r {
+            Ok(()) => {
+                tx.commit().await.map_err(db_error)?;
+                pre.committed();
+                Ok(reads.outcome.completed)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     /// The event transaction (module docs, step 4).
     ///
     /// # Errors

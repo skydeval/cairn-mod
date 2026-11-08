@@ -1,0 +1,1125 @@
+//! The subject screen (, Subject,
+//! clear fields, hosting log; L17, L52, L66, L67).
+//!
+//! `GET /ui/subject?subject=<did or at-uri>`, every role. The screen is a
+//! set of panels ([`SubjectView`], rendered by `subject_panel.html`) that a
+//! report page can embed unchanged:
+//!
+//! - the status row, the current labels (each marked public or private by
+//!   its labeler, L66), the pending-negation or release note, and
+//!   the account's rows at its PDS targets or the label-only note;
+//! - for a record: the history of **what cairn captured**, newest
+//!   first, with CID, source, provenance, `observed_at`, the fallback mark
+//!   and the `e5_reread_due` note; for a private post each version
+//!   shows its clear fields only, marked encoder-asserted, the gated
+//!   fields never reaching the page; the live state (current, changed,
+//!   deleted); the reports with their snapshot status in words; the
+//!   capture before a takedown and the takedown re-read note;
+//! - prism's restore state as the re-index check last read it, its outcome,
+//!   the failing-restore line and the re-index notes;
+//! - cairn's hosting log for the URI and its DID, "per the relay log",
+//!   worded by each row's class, and the purge line;
+//! - the event history and the `private_view` history.
+//!
+//! **Refresh.** The panel's history section asks
+//! `GET /ui/subject/refresh?subject=…` on load and every 5 minutes (htmx):
+//! at most once per 5 minutes per subject ([`super::service::RefreshGate`])
+//! it runs a completed read of the subject's sources
+//! ([`super::service::UiService::refresh`]), then answers the panel. The
+//! compat read endpoints never fetch.
+//!
+//! Every time shown is as stored (database clock, or a frame's own time
+//! where the log says so); "now" is one database clock read per request
+//! ( S13).
+
+use askama::Template;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use super::screens::{EventLine, event_line};
+use super::status::StatusView;
+use super::{UiState, no_store, page, render, signed_in};
+use crate::config::PublicSource;
+use crate::error::Error;
+use crate::intake::wording::{Facts, SnapshotStatus, status_text};
+use crate::model::record::{decode_block, value_to_json};
+use crate::model::snapshot::takedown_reread;
+use crate::model::subject::Subject;
+use crate::outbox::release;
+use crate::reindex;
+use crate::xrpc::compat::{self, REDACTED_KEY};
+use crate::xrpc::moderation::{self, Params};
+
+/// The events the screen lists.
+pub const EVENT_LIMIT: i64 = 100;
+
+fn when(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn when_opt(t: Option<DateTime<Utc>>) -> String {
+    t.map_or_else(|| "not given".to_owned(), when)
+}
+
+/// Parse the screen's `subject` (a DID or an at-URI).
+pub fn parse_subject(s: &str) -> Option<Subject> {
+    if s.starts_with("at://") {
+        Subject::record(s).ok()
+    } else {
+        Subject::account(s).ok()
+    }
+}
+
+/// One current label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelLine {
+    /// The value.
+    pub val: String,
+    /// `public` or `private`: its labeler.
+    pub labeler: &'static str,
+    /// The version it names, or empty.
+    pub cid: String,
+    /// Its expiry, or empty.
+    pub exp: String,
+}
+
+/// One clear field of a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldLine {
+    /// The field name.
+    pub name: String,
+    /// Its value as JSON text.
+    pub value: String,
+}
+
+/// One stored version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionLine {
+    /// The CID.
+    pub cid: String,
+    /// The source (`prism_index`, `pds`, …).
+    pub source: String,
+    /// The provenance.
+    pub provenance: String,
+    /// When cairn observed it.
+    pub observed_at: String,
+    /// A fallback version.
+    pub fallback: bool,
+    /// The relay it came from, for a relay capture.
+    pub relay: String,
+    /// A report named it.
+    pub reported: bool,
+    /// The fields shown: a private post's clear fields only.
+    pub fields: Vec<FieldLine>,
+    /// The gated fields held back until a reveal (a private post).
+    pub gated: Vec<String>,
+    /// The stored block does not decode.
+    pub unreadable: bool,
+}
+
+/// One report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportLine {
+    /// The event id.
+    pub id: i64,
+    /// When.
+    pub at: String,
+    /// Who.
+    pub by: String,
+    /// The reason token.
+    pub reason: String,
+    /// The reported CID, or empty.
+    pub cid: String,
+    /// The snapshot status (`matched`, …), or empty (an account report).
+    pub status: String,
+    /// words for a non-`matched` status.
+    pub words: String,
+    /// The record has changed since the reported version.
+    pub changed: bool,
+    /// The relay log's evidence after the report (a `not_found` row).
+    pub relay: Vec<String>,
+}
+
+/// prism's restore state, as the re-index check last read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreLine {
+    /// "prism: restoring since …, last answer `takedown`, next attempt …",
+    /// or that prism could not be asked.
+    pub answer: String,
+    /// The check's outcome, with its words; empty while open.
+    pub outcome: String,
+    /// prism's restore keeps failing on its side.
+    pub failing: bool,
+}
+
+/// One re-index note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteLine {
+    /// The note id (`cairn admin reindex-note resolve <id>`).
+    pub id: i64,
+    /// Its cause and remedy.
+    pub text: String,
+    /// Verified or not.
+    pub verified: bool,
+    /// prism's last answer behind it, or empty.
+    pub prism_last_answer: String,
+    /// When written.
+    pub at: String,
+}
+
+/// One `private_view` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewLine {
+    /// The moderator.
+    pub by: String,
+    /// The version.
+    pub cid: String,
+    /// `record`, `account` or `context` (with its relation).
+    pub basis: String,
+    /// The rationale.
+    pub rationale: String,
+    /// When.
+    pub at: String,
+}
+
+/// Everything the subject panels show; plain data, so each part renders
+/// from a fixture.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubjectView {
+    /// The DID or at-URI.
+    pub subject: String,
+    /// The DID.
+    pub did: String,
+    /// The stored handle, or empty.
+    pub handle: String,
+    /// A record subject.
+    pub is_record: bool,
+    /// A private post.
+    pub private: bool,
+    /// The review state, or `none` with no status row.
+    pub review: String,
+    /// Taken down.
+    pub takendown: bool,
+    /// Status details (suspend/mute end, sticky comment, tags).
+    pub status_details: Vec<String>,
+    /// Current labels.
+    pub labels: Vec<LabelLine>,
+    /// The pending-negation or release note.
+    pub pending: String,
+    /// The account's rows at its PDS targets.
+    pub pds_rows: Vec<String>,
+    /// A takedown had no matching PDS target (label only).
+    pub label_only: bool,
+    /// The account's data was purged.
+    pub purged: String,
+    /// The live state sentence (a record).
+    pub live: String,
+    /// The `e5_reread_due` note is shown.
+    pub reread_due: bool,
+    /// The history.
+    pub versions: Vec<VersionLine>,
+    /// The reports.
+    pub reports: Vec<ReportLine>,
+    /// The capture before a takedown, while one stands.
+    pub capture: Vec<String>,
+    /// The takedown re-read note.
+    pub reread_note: String,
+    /// prism's restore state.
+    pub restore: Option<RestoreLine>,
+    /// The re-index notes shown.
+    pub notes: Vec<NoteLine>,
+    /// When tracking began (the log's start), or empty.
+    pub tracked_since: String,
+    /// The hosting log lines, newest first.
+    pub hosting: Vec<String>,
+    /// The event history.
+    pub events: Vec<EventLine>,
+    /// The reveal history.
+    pub views: Vec<ViewLine>,
+}
+
+/// What [`SubjectView::gather`] needs besides the database.
+#[derive(Debug, Clone, Copy)]
+pub struct GatherCtx<'a> {
+    /// The private labeler's DID (any other `src` is the public one's).
+    pub private_labeler: &'a str,
+    /// `[snapshot] public_sources`.
+    pub public_sources: &'a [PublicSource],
+    /// Some relay is connected (the re-read note's "may never succeed").
+    pub relay_reachable: bool,
+}
+
+/// Words for a stored version's clear fields: the decoded value, a private
+/// post's (or any encoded record's) through the compat serializer, so the
+/// gated fields never reach the page.
+fn version_fields(collection: &str, block: &[u8]) -> Option<(Vec<FieldLine>, Vec<String>)> {
+    let value = value_to_json(&decode_block(block).ok()?);
+    let mut shown = compat::compat_value(collection, value);
+    let map = shown.as_object_mut()?;
+    let gated = map
+        .remove(REDACTED_KEY)
+        .and_then(|m| m.get("fields").cloned())
+        .and_then(|f| serde_json::from_value::<Vec<String>>(f).ok())
+        .unwrap_or_default();
+    let fields = map
+        .iter()
+        .map(|(k, v)| FieldLine {
+            name: k.clone(),
+            value: match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            },
+        })
+        .collect();
+    Some((fields, gated))
+}
+
+/// A hosting-log row's line.
+#[derive(Debug, sqlx::FromRow)]
+struct HostingRow {
+    kind: String,
+    op: Option<String>,
+    status: Option<String>,
+    active: Option<bool>,
+    cid: Option<String>,
+    rev: Option<String>,
+    handle: Option<String>,
+    event_time: Option<DateTime<Utc>>,
+    received_at: DateTime<Utc>,
+    verification: Option<String>,
+    signed_rev: Option<String>,
+    signed_state: Option<String>,
+    held: bool,
+}
+
+fn hosting_line(r: &HostingRow) -> String {
+    // A frame's own time where it carries one, else its receipt.
+    let t = r.event_time.map_or_else(
+        || format!("{} (received)", when(r.received_at)),
+        |t| format!("{} (frame time)", when(t)),
+    );
+    match r.kind.as_str() {
+        "record" => {
+            let class = match (r.verification.as_deref(), r.signed_state.as_deref()) {
+                (Some("verified"), Some("newer")) => format!(
+                    "signed repo state, rev {} (author's clock)",
+                    r.signed_rev.as_deref().unwrap_or_default()
+                ),
+                (Some("verified"), _) => "signed repo state, older".to_owned(),
+                (Some("pending"), _) => "pending verification".to_owned(),
+                (Some(c @ ("bad_signature" | "mst_mismatch" | "deferred_cap")), _) => {
+                    format!("refused: {c}")
+                }
+                _ => "unverified".to_owned(),
+            };
+            let cid = r.cid.as_deref().unwrap_or_default();
+            match r.op.as_deref() {
+                Some("delete") => format!("relay reports a delete at {t} ({class})"),
+                _ if r.held => format!("version {cid} at {t} ({class})"),
+                _ => format!("edited at {t}, CID {cid}, content not captured ({class})"),
+            }
+        }
+        "account" => format!(
+            "account {} (active: {}) at {t}",
+            r.status.as_deref().unwrap_or("status"),
+            r.active.map_or("unknown", |a| if a { "yes" } else { "no" })
+        ),
+        "identity" => match &r.handle {
+            Some(h) => format!("handle changed to {h} at {t}"),
+            None => format!("identity event at {t}"),
+        },
+        _ => format!(
+            "repo sync at {t}, rev {}",
+            r.rev.as_deref().unwrap_or_default()
+        ),
+    }
+}
+
+impl SubjectView {
+    /// Read everything the panels show for `subject`.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn gather(
+        conn: &mut PgConnection,
+        subject: &Subject,
+        ctx: GatherCtx<'_>,
+    ) -> Result<Self, sqlx::Error> {
+        let did = subject.did().to_owned();
+        let uri = subject.uri();
+        let label_uri = subject.label_uri();
+        let mut v = Self {
+            subject: label_uri.clone(),
+            did: did.clone(),
+            is_record: subject.is_record(),
+            private: subject.is_private_post(),
+            review: "none".to_owned(),
+            ..Self::default()
+        };
+        v.handle = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT handle FROM stored_did_document WHERE did = $1",
+        )
+        .bind(&did)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten()
+        .unwrap_or_default();
+        self::status(conn, subject, &mut v).await?;
+        v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
+        v.pending = release::pending_note(conn, subject)
+            .await?
+            .map(|n| n.text().to_owned())
+            .unwrap_or_default();
+        pds_state(conn, subject, &mut v).await?;
+        if let Some(t) = crate::purge::purged_at(&mut *conn, &did).await? {
+            v.purged = format!(
+                "The account's data was purged on {} after the account was deleted.",
+                when(t)
+            );
+        }
+        if let Some(u) = &uri {
+            record_parts(conn, subject, u, ctx, &mut v).await?;
+        }
+        restore_parts(conn, subject, &mut v).await?;
+        hosting(conn, &did, uri.as_deref(), &mut v).await?;
+        v.views = views(conn, uri.as_deref()).await?;
+        Ok(v)
+    }
+}
+
+async fn status(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    type Row = (
+        String,
+        bool,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Vec<String>,
+        DateTime<Utc>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT review_state, takendown, suspend_until, mute_until, comment, tags, created_at
+         FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+    )
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((review, takendown, suspend, mute, comment, tags, created)) = row {
+        v.review = review;
+        v.takendown = takendown;
+        if let Some(t) = suspend {
+            v.status_details
+                .push(format!("suspended until {}", when(t)));
+        }
+        if let Some(t) = mute {
+            v.status_details.push(format!("muted until {}", when(t)));
+        }
+        if let Some(c) = comment {
+            v.status_details.push(format!("sticky comment: {c}"));
+        }
+        if !tags.is_empty() {
+            v.status_details.push(format!("tags: {}", tags.join(", ")));
+        }
+        v.tracked_since = when(created);
+    }
+    Ok(())
+}
+
+async fn labels(
+    conn: &mut PgConnection,
+    uri: &str,
+    private_labeler: &str,
+) -> Result<Vec<LabelLine>, sqlx::Error> {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT src, cid, val, exp FROM (
+             SELECT DISTINCT ON (src, cid, val) src, cid, val, neg, exp, id
+             FROM label WHERE uri = $1
+             ORDER BY src, cid, val, id DESC
+         ) latest
+         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+         ORDER BY id",
+    )
+    .bind(uri)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(src, cid, val, exp)| LabelLine {
+            val,
+            labeler: if src == private_labeler {
+                "private"
+            } else {
+                "public"
+            },
+            cid,
+            exp: exp.unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// The subject's rows at its PDS targets (the account's for an account,
+/// the record's for a record) and whether a takedown found no matching
+/// target.
+async fn pds_state(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    type Row = (String, bool, bool, bool, bool, bool, bool, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT target_url, applied, pushed_applied, pushed_generation >= generation,
+                dead, reconcile_failed, restore_frozen, uncertain_until <> '-infinity'
+         FROM enforcement_outbox
+         WHERE (kind = 'account' AND did = $1 AND $2::text IS NULL)
+            OR (kind = 'record' AND uri = $2)
+         ORDER BY id",
+    )
+    .bind(subject.did())
+    .bind(subject.uri())
+    .fetch_all(&mut *conn)
+    .await?;
+    for (url, applied, pushed, confirmed, dead, failed, frozen, uncertain) in rows {
+        let want = if applied { "taken down" } else { "lifted" };
+        let state = if dead {
+            "dead".to_owned()
+        } else if failed {
+            "reconcile failed".to_owned()
+        } else if frozen {
+            "frozen after a restore".to_owned()
+        } else if uncertain {
+            "uncertain, being reconciled".to_owned()
+        } else if confirmed {
+            format!("confirmed {}", if pushed { "taken down" } else { "lifted" })
+        } else {
+            "pending".to_owned()
+        };
+        v.pds_rows
+            .push(format!("at {url}: cairn wants it {want}; {state}"));
+    }
+    v.label_only = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM outbox_note
+                        WHERE kind = 'pds_target_unmatched' AND did = $1
+                          AND uri IS NOT DISTINCT FROM $2)",
+    )
+    .bind(subject.did())
+    .bind(subject.uri())
+    .fetch_one(conn)
+    .await?;
+    Ok(())
+}
+
+/// A record's history, live state, reports, capture and re-read note.
+async fn record_parts(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    uri: &str,
+    ctx: GatherCtx<'_>,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    let collection = subject
+        .record_path()
+        .map(|p| p.collection().to_owned())
+        .unwrap_or_default();
+    type State = (
+        Option<String>,
+        Option<DateTime<Utc>>,
+        bool,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+    );
+    let state: Option<State> = sqlx::query_as(
+        "SELECT current_cid, deleted_at, e5_reread_due, takedown_capture, takedown_capture_at,
+                takedown_capture_pds
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (current, deleted_at, reread_due, capture, capture_at, capture_pds) =
+        state.unwrap_or_default();
+    v.reread_due = reread_due;
+    v.live = match (&current, deleted_at) {
+        (_, Some(t)) => format!("deleted (found deleted at the author's PDS at {})", when(t)),
+        (Some(c), None) => format!("current version {c}"),
+        (None, None) => "not yet read".to_owned(),
+    };
+
+    // Reports and the versions they name.
+    type Report = (
+        i64,
+        DateTime<Utc>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    );
+    let reports: Vec<Report> = sqlx::query_as(
+        "SELECT e.id, e.created_at, e.created_by, e.report_type, r.reported_cid, r.status,
+                coalesce(r.next_attempt_at = 'infinity', false)
+         FROM moderation_event e
+         LEFT JOIN report_snapshot r ON r.event_id = e.id
+         WHERE e.action = 'modEventReport' AND e.subject_did = $1 AND e.subject_uri = $2
+         ORDER BY e.id DESC",
+    )
+    .bind(subject.did())
+    .bind(uri)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut reported = Vec::new();
+    for (id, at, by, reason, cid, status, retry_ended) in reports {
+        let parsed = status.as_deref().and_then(SnapshotStatus::parse);
+        let words = parsed
+            .and_then(|s| {
+                status_text(
+                    s,
+                    Facts {
+                        reported_cid: cid.as_deref(),
+                        deleted_at,
+                        retry_ended,
+                    },
+                )
+            })
+            .unwrap_or_default();
+        let relay = if parsed == Some(SnapshotStatus::NotFound) {
+            relay_after(conn, uri, at).await?
+        } else {
+            Vec::new()
+        };
+        let changed = matches!((&cid, &current), (Some(r), Some(c)) if r != c);
+        if let Some(c) = &cid {
+            reported.push(c.clone());
+        }
+        v.reports.push(ReportLine {
+            id,
+            at: when(at),
+            by,
+            reason: reason.unwrap_or_default(),
+            cid: cid.unwrap_or_default(),
+            status: status.unwrap_or_default(),
+            words,
+            changed,
+            relay,
+        });
+    }
+
+    // The history: what cairn captured, newest first.
+    type Version = (
+        String,
+        String,
+        String,
+        bool,
+        Option<String>,
+        DateTime<Utc>,
+        Vec<u8>,
+    );
+    let versions: Vec<Version> = sqlx::query_as(
+        "SELECT cid, source, provenance, e5_fallback, source_relay, observed_at, value_cbor
+         FROM subject_snapshot WHERE uri = $1 ORDER BY observed_at DESC, id DESC",
+    )
+    .bind(uri)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (cid, source, provenance, fallback, relay, observed, block) in versions {
+        let (fields, gated, unreadable) = match version_fields(&collection, &block) {
+            Some((f, g)) => (f, g, false),
+            None => (Vec::new(), Vec::new(), true),
+        };
+        v.versions.push(VersionLine {
+            reported: reported.contains(&cid),
+            cid,
+            source,
+            provenance,
+            observed_at: when(observed),
+            fallback,
+            relay: relay.unwrap_or_default(),
+            fields,
+            gated,
+            unreadable,
+        });
+    }
+
+    // The capture before a takedown, shown only while a takedown of the
+    // record or its account stands.
+    let stands: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                        WHERE did = $1 AND takendown AND (record_path = '' OR record_path = $2))",
+    )
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_one(&mut *conn)
+    .await?;
+    if stands {
+        capture_lines(conn, uri, capture, capture_at, capture_pds, v).await?;
+    }
+    v.reread_note = takedown_reread::note(
+        conn,
+        uri,
+        subject.did(),
+        &collection,
+        ctx.public_sources,
+        ctx.relay_reachable,
+    )
+    .await?
+    .map(|n| n.text())
+    .unwrap_or_default();
+    Ok(())
+}
+
+async fn capture_lines(
+    conn: &mut PgConnection,
+    uri: &str,
+    capture: Option<String>,
+    capture_at: Option<DateTime<Utc>>,
+    capture_pds: Option<String>,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    match capture.as_deref() {
+        Some("captured") => v.capture.push(format!(
+            "Captured before the takedown at {}.",
+            when_opt(capture_at)
+        )),
+        Some("deleted") => v.capture.push(
+            "Nothing to capture before the takedown: the author's PDS reported the record deleted."
+                .to_owned(),
+        ),
+        Some("captured_late") => v.capture.push(format!(
+            "Not captured before the takedown; captured later, at {}.",
+            when_opt(capture_at)
+        )),
+        Some("failed") => {
+            let newest: Option<DateTime<Utc>> =
+                sqlx::query_scalar("SELECT max(observed_at) FROM subject_snapshot WHERE uri = $1")
+                    .bind(uri)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            v.capture.push(match newest {
+                Some(t) => format!(
+                    "Not captured before takedown; cairn holds only the versions it captured \
+                     earlier (the newest from {}).",
+                    when(t)
+                ),
+                None => "Not captured before takedown; cairn holds no version.".to_owned(),
+            });
+        }
+        _ => {}
+    }
+    // The PDS note, until a later read stores an `author_pds` version.
+    let later_pds: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM subject_snapshot
+                        WHERE uri = $1 AND provenance = 'author_pds' AND observed_at > $2)",
+    )
+    .bind(uri)
+    .bind(capture_at)
+    .fetch_one(conn)
+    .await?;
+    if !later_pds {
+        match capture_pds.as_deref() {
+            Some("failed") => v.capture.push(
+                "The author's PDS could not be read before the takedown; a newer version it \
+                 held may not be captured."
+                    .to_owned(),
+            ),
+            Some("own_takedown") => v.capture.push(
+                "The author's PDS refused the record under an earlier takedown of cairn's; a \
+                 newer version it held may not be captured."
+                    .to_owned(),
+            ),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The relay log's updates and deletes of `uri` after a report at `after`
+/// that are relay evidence (, "Which relay rows are
+/// evidence"), worded by class.
+async fn relay_after(
+    conn: &mut PgConnection,
+    uri: &str,
+    after: DateTime<Utc>,
+) -> Result<Vec<String>, sqlx::Error> {
+    type Row = (
+        String,
+        String,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT op, cid, event_time, received_at, verification, signed_rev
+         FROM hosting_event
+         WHERE kind = 'record' AND uri = $1 AND op IN ('update', 'delete')
+           AND received_at > $2
+           AND (verification IS NULL
+                OR verification IN ('identity_unavailable', 'no_key', 'unsupported_key',
+                                    'not_checked')
+                OR (verification = 'verified' AND signed_state = 'newer'))
+         ORDER BY received_at DESC, id DESC",
+    )
+    .bind(uri)
+    .bind(after)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(op, cid, time, received, class, rev)| {
+            let t = when(time.unwrap_or(received));
+            if class.as_deref() == Some("verified") {
+                let rev = rev.unwrap_or_default();
+                if op == "delete" {
+                    format!("per the relay log (signed repo state): no record at rev {rev}")
+                } else {
+                    format!("per the relay log (signed repo state): CID {cid} at rev {rev}")
+                }
+            } else if op == "delete" {
+                format!("per the relay log (unverified): deleted at {t}")
+            } else {
+                format!("per the relay log (unverified): edited at {t}, CID {cid}")
+            }
+        })
+        .collect())
+}
+
+/// prism's restore state, the check's outcome and the notes.
+async fn restore_parts(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        bool,
+        Option<String>,
+        bool,
+        bool,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT prism_state, prism_last_answer, prism_changed_at, prism_waiting_since,
+                prism_next_attempt_at, prism_updated_at, prism_read_at,
+                prism_asked_at IS NOT NULL
+                    AND (prism_read_at IS NULL OR prism_asked_at > prism_read_at),
+                outcome, follows_did,
+                coalesce(prism_state = 'restoring' AND prism_last_answer = 'failed'
+                         AND prism_failing_since <= clock_timestamp() - $3, false)
+         FROM prism_reindex_check
+         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2",
+    )
+    .bind(subject.did())
+    .bind(subject.uri())
+    .bind(reindex::FAILING_FOR)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((
+        state,
+        last,
+        changed,
+        waiting,
+        next,
+        updated,
+        read,
+        not_asked,
+        outcome,
+        follows,
+        failing,
+    )) = row
+    {
+        let answer = match &state {
+            _ if not_asked && state.is_none() => "prism could not be asked".to_owned(),
+            None => "prism not yet asked".to_owned(),
+            Some(s) => {
+                let mut a = format!("prism: {s}");
+                if let Some(t) = changed {
+                    a.push_str(&format!(" since {}", when(t)));
+                }
+                if let Some(l) = &last {
+                    a.push_str(&format!(", last answer `{l}`"));
+                }
+                if let Some(t) = waiting {
+                    a.push_str(&format!(", waiting since {}", when(t)));
+                }
+                if let Some(t) = next {
+                    a.push_str(&format!(", next attempt {}", when(t)));
+                }
+                if let Some(t) = updated {
+                    a.push_str(&format!(", updated {}", when(t)));
+                }
+                if let Some(t) = read {
+                    a.push_str(&format!(" (read by cairn at {})", when(t)));
+                }
+                if not_asked {
+                    a.push_str("; prism could not be asked since");
+                }
+                a
+            }
+        };
+        let outcome = match outcome.as_deref() {
+            None => String::new(),
+            Some("held_elsewhere") => {
+                let words = if follows || last.as_deref() == Some("refused") {
+                    reindex::HELD_ELSEWHERE_ACCOUNT
+                } else if state.as_deref() == Some("active") {
+                    reindex::HELD_ELSEWHERE_ACTIVE
+                } else {
+                    reindex::HELD_ELSEWHERE_NEW_CYCLE
+                };
+                format!("held_elsewhere: {words}")
+            }
+            Some("held_by_account") => format!("held_by_account: {}", reindex::HELD_BY_ACCOUNT),
+            Some(o) => o.to_owned(),
+        };
+        v.restore = Some(RestoreLine {
+            answer,
+            outcome,
+            failing,
+        });
+    }
+    let uri = subject.uri();
+    for n in reindex::shown_notes(conn, subject.did(), uri.as_deref()).await? {
+        let text = match n.cause.as_str() {
+            "prism_abandoned" => reindex::NoteCause::PrismAbandoned.text(),
+            _ => reindex::NoteCause::PrismNotReindexed.text(),
+        };
+        v.notes.push(NoteLine {
+            id: n.id,
+            text: if n.verified {
+                text
+            } else {
+                format!("{}; {text}", reindex::UNVERIFIED)
+            },
+            verified: n.verified,
+            prism_last_answer: n.prism_last_answer.unwrap_or_default(),
+            at: when(n.created_at),
+        });
+    }
+    Ok(())
+}
+
+/// The hosting log: the URI's record rows (a record) and the DID's account
+/// and identity events, newest first.
+async fn hosting(
+    conn: &mut PgConnection,
+    did: &str,
+    uri: Option<&str>,
+    v: &mut SubjectView,
+) -> Result<(), sqlx::Error> {
+    let rows: Vec<HostingRow> = sqlx::query_as(
+        "SELECT h.kind, h.op, h.status, h.active, h.cid, h.rev, h.handle, h.event_time,
+                h.received_at, h.verification, h.signed_rev, h.signed_state,
+                EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = h.uri AND s.cid = h.cid)
+                    AS held
+         FROM hosting_event h
+         WHERE h.did = $1
+           AND ((h.kind = 'record' AND h.uri = $2) OR h.kind IN ('account', 'identity'))
+         ORDER BY h.received_at DESC, h.id DESC
+         LIMIT 200",
+    )
+    .bind(did)
+    .bind(uri)
+    .fetch_all(conn)
+    .await?;
+    v.hosting = rows.iter().map(hosting_line).collect();
+    Ok(())
+}
+
+async fn views(conn: &mut PgConnection, uri: Option<&str>) -> Result<Vec<ViewLine>, sqlx::Error> {
+    let Some(uri) = uri else {
+        return Ok(Vec::new());
+    };
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        DateTime<Utc>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT moderator_did, cid, basis, relation, rationale, created_at
+         FROM private_view WHERE subject_uri = $1 ORDER BY id DESC",
+    )
+    .bind(uri)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(by, cid, basis, relation, rationale, at)| ViewLine {
+            by,
+            cid,
+            basis: match relation {
+                Some(r) => format!("{basis} ({r})"),
+                None => basis,
+            },
+            rationale,
+            at: when(at),
+        })
+        .collect())
+}
+
+/// The subject panels (embeddable: a report page includes them as is).
+#[derive(Template)]
+#[template(path = "subject_panel.html")]
+pub struct SubjectPanelTemplate<'a> {
+    /// The panels.
+    pub view: &'a SubjectView,
+    /// The refresh URL.
+    pub refresh: &'a str,
+    /// The htmx trigger ([`TRIGGER_OPEN`] or [`TRIGGER_AGAIN`]).
+    pub trigger: &'a str,
+}
+
+/// The panel's trigger on the screen: one refresh once open, then every 5
+/// minutes.
+pub const TRIGGER_OPEN: &str = "load delay:1s, every 300s";
+/// The refreshed panel's trigger: every 5 minutes (a `load` here would ask
+/// again at once after each swap).
+pub const TRIGGER_AGAIN: &str = "every 300s";
+
+/// The Subject screen.
+#[derive(Template)]
+#[template(path = "subject.html")]
+pub struct SubjectTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The panels.
+    pub view: &'a SubjectView,
+    /// The refresh URL.
+    pub refresh: &'a str,
+    /// The htmx trigger ([`TRIGGER_OPEN`]).
+    pub trigger: &'a str,
+}
+
+/// The screen's query.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SubjectQuery {
+    /// A DID or an at-URI.
+    pub subject: String,
+}
+
+fn refresh_url(subject: &str) -> String {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("subject", subject);
+    format!("/ui/subject/refresh?{}", s.finish())
+}
+
+async fn view_for(st: &UiState, subject: &Subject) -> Result<SubjectView, Error> {
+    let mut conn = st.pool.acquire().await?;
+    let ctx = GatherCtx {
+        private_labeler: &st.private_labeler_did,
+        public_sources: &st.public_sources,
+        relay_reachable: st.status.relays.any_connected(),
+    };
+    let mut v = SubjectView::gather(&mut conn, subject, ctx).await?;
+    // The subject's own events (an account's records' are on their screens).
+    let p = vec![
+        ("limit".to_owned(), EVENT_LIMIT.to_string()),
+        ("subject".to_owned(), v.subject.clone()),
+    ];
+    let (rows, _) = moderation::query_event_rows(&st.pool, &Params::from_pairs(p)).await?;
+    v.events = rows.iter().map(event_line).collect();
+    Ok(v)
+}
+
+fn bad_subject() -> Response {
+    no_store(page(
+        StatusCode::BAD_REQUEST,
+        "refused",
+        "Not a DID or a record at-URI cairn can moderate.",
+    ))
+}
+
+/// `GET /ui/subject`.
+pub async fn subject(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<SubjectQuery>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Some(subject) = parse_subject(&q.subject) else {
+        return bad_subject();
+    };
+    let view = match view_for(&st, &subject).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let refresh = refresh_url(&view.subject);
+    no_store(render(
+        StatusCode::OK,
+        &SubjectTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            view: &view,
+            refresh: &refresh,
+            trigger: TRIGGER_OPEN,
+        },
+    ))
+}
+
+/// `GET /ui/subject/refresh`: at most once per 5 minutes per subject, a
+/// completed read of its sources; then the panels (an htmx swap).
+pub async fn refresh(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<SubjectQuery>,
+) -> Response {
+    if let Err(r) = signed_in(&st.pool, &headers).await {
+        return r;
+    }
+    let Some(subject) = parse_subject(&q.subject) else {
+        return bad_subject();
+    };
+    if let Some(svc) = &st.service
+        && st.refresh_gate.take(&subject.label_uri())
+        && let Err(e) = svc.refresh(&subject).await
+    {
+        tracing::warn!(event = "subject_refresh_failed", subject = %subject.label_uri(), status = %e.status());
+    }
+    let view = match view_for(&st, &subject).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let refresh = refresh_url(&view.subject);
+    no_store(render(
+        StatusCode::OK,
+        &SubjectPanelTemplate {
+            view: &view,
+            refresh: &refresh,
+            trigger: TRIGGER_AGAIN,
+        },
+    ))
+}

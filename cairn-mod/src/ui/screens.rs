@@ -328,7 +328,8 @@ pub struct EventLine {
     pub comment: String,
 }
 
-fn event_line(r: &EventRow) -> EventLine {
+/// An event row as the screens list it.
+pub fn event_line(r: &EventRow) -> EventLine {
     let mut detail = Vec::new();
     for (sign, vals) in [
         ("+", &r.create_label_vals),

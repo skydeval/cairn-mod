@@ -719,3 +719,55 @@ async fn a_stalling_did_resolution_still_stores_e5s_version(pool: PgPool) {
         .unwrap();
     assert_eq!(docs, 0, "no document was resolved");
 }
+
+/// The subject screen's refresh: a completed read stores the
+/// version and re-evaluates the URI's report rows, writing no event; a
+/// purged DID is not read.
+#[sqlx::test]
+async fn a_refresh_is_a_completed_read_that_writes_no_event(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let uri = priv_uri();
+    let v1 = value(crate::model::subject::POST_PRIVATE, 1);
+    *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
+    let filed = h
+        .file_report(&report(&uri, Some(cid_of(&v1))), deadline())
+        .await
+        .unwrap();
+    assert_eq!(filed.snapshot, Some(SnapshotStatus::Unavailable));
+    let events = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM moderation_event")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(events(pool.clone()).await, 1);
+
+    *h.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let subject = Subject::record(&uri).unwrap();
+    assert!(h.refresh(&subject, deadline()).await.unwrap(), "completed");
+    assert!(version(&pool, &uri, &cid_of(&v1)).await.is_some());
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM report_snapshot WHERE event_id = $1")
+            .bind(filed.event_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "matched", "the refresh re-evaluated the row");
+    assert_eq!(events(pool.clone()).await, 1, "no event written");
+
+    let calls = *h.index.calls.lock().unwrap();
+    sqlx::query(
+        "INSERT INTO tracked_account (did, purged_at) VALUES ($1, clock_timestamp())
+         ON CONFLICT (did) DO UPDATE SET purged_at = clock_timestamp()",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!h.refresh(&subject, deadline()).await.unwrap());
+    assert_eq!(
+        *h.index.calls.lock().unwrap(),
+        calls,
+        "a purged DID is not read"
+    );
+}

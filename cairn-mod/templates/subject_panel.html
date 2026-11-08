@@ -1,0 +1,72 @@
+<div id="subject-panel" hx-get="{{ refresh }}" hx-trigger="{{ trigger }}" hx-swap="outerHTML">
+<section class="subject-status">
+<h2>{{ view.subject }}</h2>
+<p>{% if !view.handle.is_empty() %}{{ view.handle }} · {% endif %}{{ view.did }}</p>
+<p>Review: {{ view.review }}{% if view.takendown %} · taken down{% endif %}</p>
+{% for d in view.status_details %}<p class="detail">{{ d }}</p>
+{% endfor %}
+{% if !view.purged.is_empty() %}<p class="purged">{{ view.purged }}</p>{% endif %}
+<h3>Current labels</h3>
+{% if view.labels.is_empty() %}<p class="empty">No labels.</p>{% else %}<ul>
+{% for l in view.labels %}<li class="label">{{ l.val }} ({{ l.labeler }} labeler){% if !l.cid.is_empty() %} on {{ l.cid }}{% endif %}{% if !l.exp.is_empty() %}, expires {{ l.exp }}{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if !view.pending.is_empty() %}<p class="pending">{{ view.pending }}</p>{% endif %}
+{% if view.label_only %}<p class="label-only">A takedown of this subject had no matching PDS target: it is label only.</p>{% endif %}
+{% if !view.pds_rows.is_empty() %}<h3>At the PDS</h3><ul>
+{% for r in view.pds_rows %}<li>{{ r }}</li>
+{% endfor %}</ul>{% endif %}
+</section>
+{% match view.restore %}{% when Some with (r) %}<section class="restore">
+<h3>prism's restore state</h3>
+<p class="prism-answer">{{ r.answer }}</p>
+{% if !r.outcome.is_empty() %}<p class="outcome">Outcome: {{ r.outcome }}</p>{% endif %}
+{% if r.failing %}<p class="failing">prism's restore of this subject keeps failing on prism's side; its operator sees it on prism's Health card</p>{% endif %}
+</section>{% when None %}{% endmatch %}
+{% if !view.notes.is_empty() %}<section class="reindex-notes">
+<h3>Re-index notes</h3><ul>
+{% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer `{{ n.prism_last_answer }}`{% endif %}): {{ n.text }}</li>
+{% endfor %}</ul></section>{% endif %}
+{% if view.is_record %}<section class="history">
+<h3>What cairn captured</h3>
+<p>Live state: {{ view.live }}</p>
+{% if view.reread_due %}<p class="reread-due">prism's index has not yet been read for this post.</p>{% endif %}
+{% for c in view.capture %}<p class="capture">{{ c }}</p>
+{% endfor %}
+{% if !view.reread_note.is_empty() %}<p class="reread-note">{{ view.reread_note }}</p>{% endif %}
+{% if view.versions.is_empty() %}<p class="empty">No version captured.</p>{% endif %}
+{% for ver in view.versions %}<article class="version">
+<p>CID {{ ver.cid }} · {{ ver.source }} · {{ ver.provenance }} · observed {{ ver.observed_at }}{% if ver.fallback %} · fallback version{% endif %}{% if !ver.relay.is_empty() %} · via {{ ver.relay }}{% endif %}{% if ver.reported %} · <strong>reported</strong>{% endif %}</p>
+{% if ver.unreadable %}<p class="unreadable">The stored block does not decode.</p>{% endif %}
+{% if view.private %}<p class="asserted">Clear fields, as the encoder asserts them:</p>{% endif %}
+<dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
+{% if !ver.gated.is_empty() %}<p class="gated">Held for a reveal: {{ ver.gated.join(", ") }}</p>{% endif %}
+</article>
+{% endfor %}
+</section>
+<section class="reports">
+<h3>Reports</h3>
+{% if view.reports.is_empty() %}<p class="empty">No reports.</p>{% endif %}
+<ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ r.at }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}
+{% if !r.words.is_empty() %}<p class="status-words">{{ r.words }}</p>{% endif %}
+{% for l in r.relay %}<p class="relay-after">{{ l }}</p>{% endfor %}</li>
+{% endfor %}</ul>
+</section>{% endif %}
+<section class="hosting">
+<h3>Hosting log, per the relay log</h3>
+<p>The log starts when cairn began tracking this subject{% if !view.tracked_since.is_empty() %} ({{ view.tracked_since }}){% endif %}.</p>
+<ul>{% for h in view.hosting %}<li>{{ h }}</li>
+{% endfor %}</ul>
+</section>
+<section class="events">
+<h3>Events</h3>
+<table><tbody>
+{% for e in view.events %}<tr><td>{{ e.at }}</td><td>{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}</td><td>{{ e.comment }}</td></tr>
+{% endfor %}</tbody></table>
+</section>
+{% if view.is_record %}<section class="views">
+<h3>Reveals</h3>
+{% if view.views.is_empty() %}<p class="empty">No reveals.</p>{% endif %}
+<ul>{% for w in view.views %}<li>{{ w.at }} {{ w.by }} revealed {{ w.cid }} ({{ w.basis }}): {{ w.rationale }}</li>
+{% endfor %}</ul>
+</section>{% endif %}
+</div>

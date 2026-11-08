@@ -5,6 +5,8 @@
 //! - [`session`]: sessions and CSRF;
 //! - [`status`]: the status header every signed-in screen carries;
 //! - [`screens`]: the Queue, Events and Team screens;
+//! - [`subject`]: the Subject screen;
+//! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders.
 //!
 //! **Templates:** askama, compiled and type-checked with the crate, from
@@ -16,15 +18,17 @@
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
-//! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`
-//! and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
+//! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! `GET /ui/subject`, `GET /ui/subject/refresh` and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
 //! except the versioned htmx script.
 
 pub mod email;
 pub mod oauth;
 pub mod screens;
+pub mod service;
 pub mod session;
 pub mod status;
+pub mod subject;
 
 use std::sync::Arc;
 
@@ -57,6 +61,21 @@ pub struct UiState {
     pub reasons: Arc<ReasonList>,
     /// cairn's service DID (its member row is never changed).
     pub service_did: String,
+    /// The private labeler's DID: a label of its marks "private".
+    pub private_labeler_did: String,
+    /// `[snapshot] public_sources` (the re-read note's source test).
+    pub public_sources: Arc<Vec<crate::config::PublicSource>>,
+    /// The service layer with cairn's source clients (`None`: no reads, as
+    /// in a test that needs none).
+    pub service: Option<Arc<dyn service::UiService>>,
+    /// The subject screen's refresh pace.
+    pub refresh_gate: Arc<service::RefreshGate>,
+}
+
+impl std::fmt::Debug for dyn service::UiService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UiService")
+    }
 }
 
 #[derive(Template)]
@@ -282,6 +301,8 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/events", get(screens::events))
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
+        .route("/ui/subject", get(subject::subject))
+        .route("/ui/subject/refresh", get(subject::refresh))
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))
@@ -471,5 +492,7 @@ mod proxy_template_tests {
 
 #[cfg(test)]
 mod screens_tests;
+#[cfg(test)]
+mod subject_tests;
 #[cfg(test)]
 mod tests;

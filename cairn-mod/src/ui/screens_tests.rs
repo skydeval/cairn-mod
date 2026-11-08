@@ -75,6 +75,10 @@ async fn env(pool: &PgPool) -> Env {
         },
         reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
         service_did: loaded.config.service.did.as_str().to_owned(),
+        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
+        service: None,
+        refresh_gate: Arc::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

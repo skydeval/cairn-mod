@@ -533,7 +533,7 @@ where
         ))
     });
     let ui_http = upstream_http(loaded);
-    let ui_state = UiState {
+    let mut ui_state = UiState {
         pool: pool.clone(),
         flows: Flows::new(
             Arc::new(Client::new(&loaded.config, oauth_key)),
@@ -549,6 +549,10 @@ where
         },
         reasons: reasons.clone(),
         service_did: loaded.config.service.did.as_str().to_owned(),
+        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
+        service: None,
+        refresh_gate: Arc::default(),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
@@ -570,6 +574,8 @@ where
         e5_clock,
         tracked: tracked.clone(),
     });
+    // The UI's reads go through the same intake.
+    ui_state.service = Some(intake.clone() as Arc<dyn ui::service::UiService>);
     let reports = xrpc::create_report::routes(ReportRoute {
         app: state.clone(),
         intake: intake.clone(),
