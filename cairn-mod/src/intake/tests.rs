@@ -63,6 +63,40 @@ pub(crate) fn e5_version(v: &Value) -> IndexAnswer {
     }
 }
 
+/// What E5's parser makes of a `getRecordVersions` answer for `uri` whose one
+/// version is an `app.bsky.feed.post` value (its CID correct for that value):
+/// the wire answer  found stored.
+pub(crate) fn e5_wrong_type(uri: &str) -> IndexAnswer {
+    let v = value("app.bsky.feed.post", 1);
+    let at = (Utc::now() - TimeDelta::hours(1)).to_rfc3339();
+    let body = json!({
+        "uri": uri,
+        "versions": [{"cid": cid_of(&v), "indexedAt": at, "value": v}],
+        "live": {"cid": cid_of(&v), "at": at},
+        "degraded": false
+    });
+    crate::clients::prism::e5::parse_versions(
+        uri,
+        &crate::clients::http::Answer {
+            status: 200,
+            headers: reqwest::header::HeaderMap::new(),
+            body: serde_json::to_vec(&body).unwrap(),
+        },
+    )
+}
+
+/// The URI's live CID, if it has a live-state row.
+pub(crate) async fn live_cid(pool: &PgPool, uri: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT current_cid FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .flatten()
+}
+
 pub(crate) fn pds_version(uri: &str, v: &Value) -> RecordAnswer {
     RecordAnswer::Version(Version {
         uri: uri.to_owned(),
@@ -565,6 +599,30 @@ async fn intake_reads_the_pds_at_once_when_e5_fails_l58(pool: PgPool) {
             .await
             .unwrap();
     assert!(uri_clock.is_some(), "and the URI clock");
+}
+
+/// #296: an E5 version whose value's `$type` is not the URI's collection is
+/// a failed read, discarded whole: nothing stored, no live state.
+#[sqlx::test]
+async fn an_e5_version_of_another_collection_is_a_failed_read_at_intake(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let uri = priv_uri();
+    let answer = e5_wrong_type(&uri);
+    assert!(matches!(answer, IndexAnswer::Failed(_)), "{answer:?}");
+    *h.index.answer.lock().unwrap() = Some(answer);
+    let reported = cid_of(&value("app.bsky.feed.post", 1));
+    let filed = h
+        .file_report(&report(&uri, Some(reported)), deadline())
+        .await
+        .unwrap();
+    assert_eq!(filed.snapshot, Some(SnapshotStatus::Unavailable));
+    assert_eq!(
+        *h.pds.get_calls.lock().unwrap(),
+        1,
+        "L58: the PDS was tried"
+    );
+    assert_eq!(versions(&pool).await, 0, "nothing stored");
+    assert_eq!(live_cid(&pool, &uri).await, None, "no live state");
 }
 
 #[sqlx::test]

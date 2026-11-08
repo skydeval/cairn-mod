@@ -128,6 +128,19 @@ fn every_answer_class_of_section_10() {
             &json!({"uri": "at://did:plc:other/tools.kryphocron.feed.postPrivate/3kx",
                     "versions": [], "live": {"cid": cid, "at": AT}, "degraded": false}),
         ),
+        // A version whose value's $type is not the URI's collection (its CID
+        // correct for that value), and one with no $type.
+        {
+            let post = json!({"$type": "app.bsky.feed.post", "text": "x", "createdAt": AT});
+            let post_cid = check_version(&post, None).unwrap().cid.canonical();
+            answer(200, &versions_body(&post, &post_cid, false))
+        },
+        {
+            let mut bare = value.clone();
+            bare.as_object_mut().unwrap().remove("$type");
+            let bare_cid = check_version(&bare, None).unwrap().cid.canonical();
+            answer(200, &versions_body(&bare, &bare_cid, false))
+        },
         // A value that is not an object.
         answer(
             200,

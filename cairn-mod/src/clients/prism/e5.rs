@@ -14,7 +14,7 @@
 //! status (a `404` included), a `400` with another error, `501` before
 //! prism's E5 ships, `401`, `429`, `500`, a redirect, an endpoint problem, a
 //! body over the cap or not valid against the lexicon, an answer about
-//! another URI.
+//! another URI, a version whose value's `$type` is not the URI's collection.
 //!
 //! **Listing.** Exactly one of `author`, `replyParent`, `quoteOf`
 //! ([`ListBy`]), `limit` 1 to 25, `cursor`; 1 MiB. Only a `200` valid against
@@ -127,8 +127,18 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     let Some(live_at) = time(&body.live.at) else {
         return failed("live.at does not parse");
     };
+    // A version whose value is not a record of the URI's collection is an
+    // answer about another record: the whole answer is a failed read.
+    let collection = proto_blue::syntax::AtUri::new(uri)
+        .ok()
+        .and_then(|u| u.collection().map(str::to_owned));
     let mut versions = Vec::with_capacity(body.versions.len());
     for v in body.versions {
+        if collection.is_none()
+            || v.value.get("$type").and_then(serde_json::Value::as_str) != collection.as_deref()
+        {
+            return failed("the answer is about another record");
+        }
         let Some(indexed_at) = time(&v.indexed_at) else {
             return failed("indexedAt does not parse");
         };

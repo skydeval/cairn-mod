@@ -11,7 +11,8 @@ use super::*;
 use crate::clients::pds::RecordAnswer;
 use crate::config::Mode;
 use crate::intake::tests::{
-    FakeIntake, Index, cid_of, e5_version, intake, pds_version, priv_uri, report, scoped, value,
+    FakeIntake, Index, cid_of, e5_version, e5_wrong_type, intake, live_cid, pds_version, priv_uri,
+    report, scoped, value,
 };
 use crate::model::snapshot::chain::IndexAnswer;
 
@@ -103,6 +104,28 @@ async fn a_due_row_is_read_on_the_background_class_and_moves_to_its_next_slot(po
     assert_eq!(attempts, 1);
     assert_eq!(next, reported + TimeDelta::minutes(5));
     assert!(last > reported);
+}
+
+/// #296 on the worker: a retry whose E5 answer is a version of another
+/// collection stores nothing and leaves the row and live state alone.
+#[sqlx::test]
+async fn a_retry_reading_a_version_of_another_collection_changes_nothing(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    unavailable_report(&h).await;
+    clear_uri_clock(&pool).await;
+    make_due(&pool).await;
+    let background = Index::default();
+    *background.answer.lock().unwrap() = Some(e5_wrong_type(&priv_uri()));
+    let r = h.retry_pass(&background).await.unwrap();
+    assert_eq!(r.attempted, 1);
+    assert_eq!(*background.calls.lock().unwrap(), 1);
+    assert_eq!(row(&pool).await.0, "unavailable");
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "nothing stored");
+    assert_eq!(live_cid(&pool, &priv_uri()).await, None, "no live state");
 }
 
 #[sqlx::test]

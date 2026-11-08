@@ -25,7 +25,9 @@ use crate::clock::ManualClock;
 use crate::config::Mode;
 use crate::db::OrderedTx;
 use crate::db::audit::{NewEvent, append_event};
-use crate::intake::tests::{AUTHOR, Index, Records, e5_version, intake, scoped};
+use crate::intake::tests::{
+    AUTHOR, Index, Records, e5_version, e5_wrong_type, intake, live_cid, scoped,
+};
 use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
 use crate::model::record::check_version;
@@ -723,6 +725,27 @@ async fn a_reveal_time_fetch_stores_the_published_version_with_the_row(pool: PgP
     assert_no_marker_at_rest(&pool, &cap.text()).await;
     // Intake later relabels the row as its own: the fetch is not
     // permanent provenance.
+}
+
+/// #296 on the reveal-time fetch: E5 answering with a version of another
+/// collection is a failed fetch: no version, no row, no live state.
+#[sqlx::test]
+async fn a_reveal_time_fetch_of_a_version_of_another_collection_fails(pool: PgPool) {
+    let e = env(&pool).await;
+    event_on(&pool, AUTHOR, "").await;
+    let u = uri("3kw1");
+    *e.index.answer.lock().unwrap() = Some(e5_wrong_type(&u));
+    let m = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let a = e.reveal(&m, &u, &[("fetch", "1")]).await;
+    assert_eq!(a.status, 502, "{}", a.body);
+    assert!(a.body.contains("RevealFetchFailed"), "{}", a.body);
+    assert_eq!(*e.pds.get_calls.lock().unwrap(), 0, "fallback closed");
+    assert_eq!(views(&pool).await.len(), 0);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_snapshot").await,
+        0
+    );
+    assert_eq!(live_cid(&pool, &u).await, None);
 }
 
 #[sqlx::test]
