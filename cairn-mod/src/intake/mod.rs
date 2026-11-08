@@ -208,7 +208,7 @@ fn db_error(e: sqlx::Error) -> XrpcError {
     e.to_xrpc()
 }
 
-fn tx_error(e: TxError) -> XrpcError {
+pub(crate) fn tx_error(e: TxError) -> XrpcError {
     match e {
         TxError::Db(e) => db_error(e),
         TxError::Order(e) => {

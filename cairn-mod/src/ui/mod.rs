@@ -24,7 +24,8 @@
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
-//! `GET /ui/subject/suspension-warning`, `POST /ui/reveal`, `GET /ui/context`,
+//! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
+//! `POST /ui/reveal`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve`, the media routes `GET /ui/media/t/<token>`
 //! and `GET /ui/media/public/<did>/<cid>` ([`crate::media::gate`]) and the
@@ -323,6 +324,10 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/subject/refresh", get(subject::refresh))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
+        .route(
+            actions::REREAD_PATH,
+            axum::routing::post(actions::manual_reread),
+        )
         .route(reveal::REVEAL_PATH, axum::routing::post(reveal::reveal))
         .route(context::CONTEXT_PATH, get(context::context_listing))
         .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))

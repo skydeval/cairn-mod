@@ -48,6 +48,18 @@ pub trait UiService: Send + Sync + 'static {
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 
+    /// A moderator's manual re-read of the record `uri` by `did`
+    /// ([`Intake::manual_reread`]): a new E5 re-read episode where
+    /// "When the re-read stops" starts one, then a completed read like any
+    /// other. A service without source clients cannot read.
+    fn manual_reread<'a>(
+        &'a self,
+        _uri: &'a str,
+        _did: &'a str,
+    ) -> BoxFuture<'a, Result<(), XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
     /// A reveal-time fetch's read of the `postPrivate` `uri` by `did`, with
     /// no lock held ([`Intake::reveal_read`]). A service without source
     /// clients cannot fetch.
@@ -110,6 +122,19 @@ where
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
             let emitted = emit_event::run_emit(self.clone(), ev, deadline).await?;
             Ok(emitted.event_id)
+        })
+    }
+
+    fn manual_reread<'a>(
+        &'a self,
+        uri: &'a str,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<(), XrpcError>> {
+        Box::pin(async move {
+            self.intake
+                .manual_reread(uri, did)
+                .await
+                .map_err(crate::intake::tx_error)
         })
     }
 

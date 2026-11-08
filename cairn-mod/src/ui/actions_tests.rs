@@ -15,8 +15,8 @@ use sqlx::PgPool;
 use url::Url;
 
 use super::actions::{
-    ACTION_PATH, COMMENT_WARNING, COVERS_MEDIA, GATED_CIDS_WARNING, PanelConfig, SHARED_LEAD,
-    SUSPENSION_PATH,
+    ACTION_PATH, COMMENT_WARNING, COVERS_MEDIA, GATED_CIDS_WARNING, PanelConfig, REREAD_PATH,
+    SHARED_LEAD, SUSPENSION_PATH,
 };
 use super::oauth::{Client, EcKey};
 use super::*;
@@ -765,6 +765,117 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
     let mut c = pool.acquire().await.unwrap();
     let line = media_facts(&mut c, AUTHOR, &bc, &other).await.unwrap();
     assert_eq!(line, crate::media::facts::facts_line(&bc, &other));
+}
+
+/// POST the manual re-read form: `(status, location)`.
+async fn reread(e: &Env, cookie: &str, form: &[(&str, &str)]) -> (u16, String) {
+    let r = e
+        .http
+        .post(format!("http://{}{REREAD_PATH}", e.addr))
+        .header("cookie", cookie)
+        .form(form)
+        .send()
+        .await
+        .unwrap();
+    let loc = r
+        .headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    (r.status().as_u16(), loc)
+}
+
+/// `(e5_reread_due, stopped)` of `uri`.
+async fn reread_state(pool: &PgPool, uri: &str) -> (bool, bool) {
+    sqlx::query_as(
+        "SELECT e5_reread_due, e5_reread_stopped_at IS NOT NULL
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// #301, and "Retry": the screen offers a
+/// manual re-read to a moderator+ once the E5 re-read has stopped or a
+/// report's retry has ended; the form (CSRF, moderator+) starts a new
+/// episode (the stop cleared, `e5_reread_due` set) and reads; triage is
+/// refused and changes nothing; an account is not a record.
+#[sqlx::test]
+async fn the_manual_reread_restarts_a_stopped_reread(pool: PgPool) {
+    let e = env(&pool, PanelConfig::default()).await;
+    let (m, m_csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let (t, t_csrf) = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let post = TestSubject::private_post(AUTHOR, "3kmanual22222");
+    let uri = post.uri().unwrap();
+    sqlx::query(
+        "INSERT INTO subject_record_state
+             (uri, did, deleted_at, source, live_from_fallback, e5_reread_due, reread_since)
+         VALUES ($1, $2, clock_timestamp(), 'pds', true, false,
+                 clock_timestamp() - interval '31 days')",
+    )
+    .bind(&uri)
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Not stopped and no ended retry: not offered.
+    assert!(form(&e.screen(&m, &uri).await, "action-reread").is_empty());
+    sqlx::query(
+        "UPDATE subject_record_state
+         SET e5_reread_stopped_at = clock_timestamp(), e5_state_at_stop = 'bafyold'
+         WHERE uri = $1",
+    )
+    .bind(&uri)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let page = e.screen(&m, &uri).await;
+    let f = form(&page, "action-reread");
+    assert!(
+        f.contains(REREAD_PATH) || page.contains(REREAD_PATH),
+        "{page}"
+    );
+    assert!(f.contains("Manual re-read"), "{page}");
+    assert!(
+        form(&e.screen(&t, &uri).await, "action-reread").is_empty(),
+        "not for triage"
+    );
+
+    // Triage is refused; a missing CSRF token is refused; neither writes.
+    let (s, _) = reread(&e, &t, &[("csrf", &t_csrf), ("subject", &uri)]).await;
+    assert_eq!(s, 403);
+    let (s, _) = reread(&e, &m, &[("subject", &uri)]).await;
+    assert_eq!(s, 403);
+    assert_eq!(reread_state(&pool, &uri).await, (false, true));
+    // An account is not a record.
+    let (s, _) = reread(&e, &m, &[("csrf", &m_csrf), ("subject", AUTHOR)]).await;
+    assert_eq!(s, 400);
+
+    // The moderator's re-read: a new episode, back to the screen.
+    let (s, loc) = reread(&e, &m, &[("csrf", &m_csrf), ("subject", &uri)]).await;
+    assert_eq!(s, 303);
+    assert!(loc.starts_with("/ui/subject?subject="), "{loc}");
+    assert_eq!(reread_state(&pool, &uri).await, (true, false));
+    let page = e.screen(&m, &uri).await;
+    assert!(form(&page, "action-reread").is_empty(), "the stop is gone");
+
+    // A report whose retry has ended offers it again.
+    let ev = crate::testing::fixtures::EventFixture::new("modEventReport", &post)
+        .report_type("tools.ozone.report.defs#reasonOther")
+        .insert(&pool)
+        .await;
+    sqlx::query(
+        "INSERT INTO report_snapshot (event_id, uri, status, next_attempt_at)
+         VALUES ($1, $2, 'unavailable', 'infinity')",
+    )
+    .bind(ev)
+    .bind(&uri)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!form(&e.screen(&m, &uri).await, "action-reread").is_empty());
 }
 
 /// Whether the suspension-warning partial warns for `duration`.

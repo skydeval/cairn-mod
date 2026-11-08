@@ -51,6 +51,9 @@
 <label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
 {% call comment_input() %}<button>Take down</button></form>
 {% endif %}{% endif %}
+{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
+<input type="hidden" name="subject" value="{{ panel.subject }}"><button>Manual re-read</button></form>
+{% endif %}
 {% for n in panel.resolvable_notes %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="id" value="{{ n }}">
 <label>Resolve re-index note #{{ n }}: reason <input name="reason" required></label><button>Resolve</button></form>

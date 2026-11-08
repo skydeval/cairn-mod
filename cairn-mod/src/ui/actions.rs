@@ -71,6 +71,10 @@ pub const ACTION_PATH: &str = "/ui/subject/action";
 /// The account takedown's suspension-warning partial.
 pub const SUSPENSION_PATH: &str = "/ui/subject/suspension-warning";
 
+/// The manual re-read's form target (, "When the re-read
+/// stops").
+pub const REREAD_PATH: &str = "/ui/subject/reread";
+
 /// The comment warning, word for word.
 pub const COMMENT_WARNING: &str = "Comments are stored and visible to every team member, triage \
      included. Do not paste revealed content.";
@@ -327,6 +331,9 @@ pub struct ActionPanel {
     /// The subject's shown re-index notes a moderator+ may resolve here
     ///.
     pub resolvable_notes: Vec<i64>,
+    /// The manual re-read is offered (moderator+, a record whose E5
+    /// re-read has stopped or one of whose reports' retry has ended).
+    pub manual_reread: bool,
 }
 
 impl ActionPanel {
@@ -379,6 +386,7 @@ impl ActionPanel {
                 if subject.is_private_post() && rows {
                     GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
                 }
+                p.manual_reread = p.enforce && reread_offered(&mut conn, &uri).await?;
             }
             None => {
                 let mut q = url::form_urlencoded::Serializer::new(String::new());
@@ -399,6 +407,22 @@ impl ActionPanel {
         }
         Ok(p)
     }
+}
+
+/// Whether the screen offers a manual re-read of `uri`: its E5 re-read has
+/// stopped, or a report's row on it is
+/// still `unavailable` or `not_found` with its retry ended.
+async fn reread_offered(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM subject_record_state
+                        WHERE uri = $1 AND e5_reread_stopped_at IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM report_snapshot
+                        WHERE uri = $1 AND status IN ('unavailable', 'not_found')
+                          AND next_attempt_at = 'infinity')",
+    )
+    .bind(uri)
+    .fetch_one(conn)
+    .await
 }
 
 /// A record's covered set as the panels show it outside a reveal: its
@@ -603,6 +627,56 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         }
         Err(e) => {
             tracing::info!(event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
+            refusal(&e)
+        }
+    }
+}
+
+/// `POST /ui/subject/reread` (CSRF): a moderator's manual re-read of a
+/// record subject, moderator+:
+/// [`super::service::UiService::manual_reread`], past the refresh's
+/// 5-minute pace; then back to the screen.
+pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    if roles::require(Some(s.role), Capability::Enforce).is_err() {
+        tracing::warn!(event = "ui_manual_reread_refused", did = %s.did, role = s.role.as_str());
+        return no_store(page(
+            StatusCode::FORBIDDEN,
+            "refused",
+            "Only a moderator or admin can start a manual re-read.",
+        ));
+    }
+    let f = Fields::parse(&body);
+    let subject = parse_subject(f.get("subject"));
+    let Some((subject, uri)) = subject.and_then(|s| s.uri().map(|u| (s, u))) else {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "A manual re-read is of a record at-URI.",
+        ));
+    };
+    let Some(svc) = &st.service else {
+        return no_store(page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "refused",
+            "Records cannot be read here.",
+        ));
+    };
+    match svc.manual_reread(&uri, subject.did()).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_manual_reread", uri = %uri, by = %s.did);
+            let mut q = url::form_urlencoded::Serializer::new(String::new());
+            q.append_pair("subject", &subject.label_uri());
+            no_store(see_other(&format!("/ui/subject?{}", q.finish())))
+        }
+        Err(e) => {
+            tracing::warn!(event = "ui_manual_reread_failed", uri = %uri, status = e.status().as_u16());
             refusal(&e)
         }
     }
