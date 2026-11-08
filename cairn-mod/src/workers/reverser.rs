@@ -1,0 +1,286 @@
+//! The timed reverser (; restore holds;
+//! L66, L67).
+//!
+//! Every minute, unless `timed_reversals_held_after_restore` is set
+//! ([`timed_hold`], which  scheduler shares), the two expiries are
+//! handled independently:
+//!
+//! - `takendown` and `suspend_until < now`: `modEventReverseTakedown`
+//!   through the normal event path ([`write_event`], the outbox reversal
+//!   rows, the deferred or immediate negations of on the subject's
+//!   labeler), `created_by` the moderator of the latest takedown that
+//!   carried a duration, with [`COMMENT`];
+//! - `mute_until < now`: `modEventUnmute` the same way, `created_by` the
+//!   moderator of the latest mute.
+//!
+//! With no originating event the reversal is the service DID's, logged
+//! `scheduled_reversal_orphan`; an expired value is never left in place. The
+//! reverser acts as the service: no role is checked.
+//!
+//! **One clock ( S13).** "Expired" is compared with the database's
+//! `clock_timestamp()` in the query, again under the subject's lock before
+//! the write; the event's time is its transaction's one clock read.
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+
+use crate::db::{OrderedTx, TxError};
+use crate::model::events::{Event, EventError, EventType, write_event};
+use crate::model::labels::{LabelError, Labelers};
+use crate::model::subject::Subject;
+use crate::outbox::pusher::PusherHandle;
+use crate::outbox::release::defer_or_negate;
+use crate::outbox::rows::write_reversal_rows;
+
+/// How often the reverser runs.
+pub const TICK: Duration = Duration::from_secs(60);
+/// The `service_state` key of the restore's timed hold (JSON `true` while
+/// set; `cairn admin restored` sets it, `restore-done` clears it,).
+pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
+/// A timed reversal's comment.
+pub const COMMENT: &str = "[SCHEDULED_REVERSAL] Reverting action as originally scheduled";
+/// The most expiries of each kind one pass handles.
+pub const BATCH: i64 = 100;
+
+/// Whether the restore's timed hold is set.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn timed_hold(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM service_state WHERE key = $1 AND value = 'true'::jsonb)",
+    )
+    .bind(TIMED_HOLD_KEY)
+    .fetch_one(pool)
+    .await
+}
+
+/// Which expiry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    /// A timed takedown (`suspend_until`).
+    Suspension,
+    /// A mute (`mute_until`).
+    Mute,
+}
+
+impl Expiry {
+    /// The status test, on the database clock.
+    fn due(self) -> &'static str {
+        match self {
+            Self::Suspension => "takendown AND suspend_until < clock_timestamp()",
+            Self::Mute => "mute_until < clock_timestamp()",
+        }
+    }
+}
+
+/// What one pass did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReverserReport {
+    /// The timed hold was set: nothing ran.
+    pub held: bool,
+    /// Suspensions reversed.
+    pub reversed: usize,
+    /// Mutes ended.
+    pub unmuted: usize,
+    /// Of those, with no originating event (the service DID's).
+    pub orphans: usize,
+}
+
+/// Why one expiry was not written (logged; it stays due).
+#[derive(Debug, thiserror::Error)]
+pub enum ReverseError {
+    /// The event write refused or failed.
+    #[error(transparent)]
+    Event(#[from] EventError),
+    /// The negations failed.
+    #[error(transparent)]
+    Label(#[from] LabelError),
+    /// A lock-order or database failure.
+    #[error(transparent)]
+    Tx(#[from] TxError),
+}
+
+impl From<sqlx::Error> for ReverseError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Tx(TxError::Db(e))
+    }
+}
+
+/// The reverser.
+#[derive(Debug, Clone)]
+pub struct Reverser {
+    /// The database.
+    pub pool: PgPool,
+    /// Both labelers (each reversal negates on its subject's).
+    pub labelers: Labelers,
+    /// The service DID, for an orphan.
+    pub service_did: String,
+    /// Kicked after a pass that reversed something (its rows have work).
+    pub pusher: Option<PusherHandle>,
+}
+
+impl Reverser {
+    /// One pass (module docs).
+    ///
+    /// # Errors
+    ///
+    /// A database error reading the hold or the due subjects; one subject's
+    /// failure is logged and leaves it due.
+    pub async fn pass(&self) -> Result<ReverserReport, sqlx::Error> {
+        let mut report = ReverserReport::default();
+        if timed_hold(&self.pool).await? {
+            report.held = true;
+            return Ok(report);
+        }
+        for kind in [Expiry::Suspension, Expiry::Mute] {
+            let due: Vec<(String, String)> = sqlx::query_as(&format!(
+                "SELECT did, record_path FROM moderation_subject_status
+                 WHERE {} ORDER BY id LIMIT $1",
+                kind.due()
+            ))
+            .bind(BATCH)
+            .fetch_all(&self.pool)
+            .await?;
+            for (did, path) in due {
+                let subject = if path.is_empty() {
+                    Subject::account(&did)
+                } else {
+                    Subject::record(&format!("at://{did}/{path}"))
+                };
+                let Ok(subject) = subject else {
+                    tracing::warn!(
+                        event = "scheduled_reversal_failed",
+                        did,
+                        path,
+                        error = "subject"
+                    );
+                    continue;
+                };
+                match self.reverse(&subject, kind).await {
+                    Ok(None) => {}
+                    Ok(Some(orphan)) => {
+                        report.orphans += usize::from(orphan);
+                        match kind {
+                            Expiry::Suspension => report.reversed += 1,
+                            Expiry::Mute => report.unmuted += 1,
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        event = "scheduled_reversal_failed",
+                        did,
+                        path,
+                        error = %e
+                    ),
+                }
+            }
+        }
+        if report.reversed > 0
+            && let Some(p) = &self.pusher
+        {
+            p.kick();
+        }
+        Ok(report)
+    }
+
+    /// Reverse one expiry of `subject` in one event transaction. `None`
+    /// when it is no longer due; else whether it was an orphan.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ReverseError`]; nothing is written.
+    pub async fn reverse(
+        &self,
+        subject: &Subject,
+        kind: Expiry,
+    ) -> Result<Option<bool>, ReverseError> {
+        let mut tx = OrderedTx::begin(&self.pool).await?;
+        let uri = subject.uri();
+        if let Some(u) = &uri {
+            tx.lock_uri(u).await?;
+        }
+        let due: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                            WHERE did = $1 AND record_path = $2 AND {})",
+            kind.due()
+        ))
+        .bind(subject.did())
+        .bind(subject.status_path())
+        .fetch_one(tx.conn())
+        .await?;
+        if !due {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let (action, which) = match kind {
+            Expiry::Suspension => ("modEventTakedown", "AND duration_in_hours IS NOT NULL"),
+            Expiry::Mute => ("modEventMute", ""),
+        };
+        let by: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT created_by FROM moderation_event
+             WHERE action = $1 AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3 {which}
+             ORDER BY id DESC LIMIT 1"
+        ))
+        .bind(action)
+        .bind(subject.did())
+        .bind(&uri)
+        .fetch_optional(tx.conn())
+        .await?;
+        let orphan = by.is_none();
+        if orphan {
+            tracing::warn!(
+                event = "scheduled_reversal_orphan",
+                did = subject.did(),
+                uri = uri.as_deref().unwrap_or_default(),
+                action
+            );
+        }
+        let created_by = by.unwrap_or_else(|| self.service_did.clone());
+        let mut ev = match kind {
+            Expiry::Suspension => {
+                let mut ev = Event::new(EventType::ReverseTakedown, subject.clone(), &created_by);
+                ev.comment = Some(COMMENT.to_owned());
+                ev
+            }
+            Expiry::Mute => Event::new(EventType::Unmute, subject.clone(), &created_by),
+        };
+        ev.subject_cid = None;
+        let written = write_event(&mut tx, &ev).await?;
+        if kind == Expiry::Suspension {
+            let rows = write_reversal_rows(&mut tx, subject.did(), uri.as_deref()).await?;
+            defer_or_negate(&mut tx, &self.labelers, &ev, &written, &rows.changed).await?;
+        }
+        tx.commit().await?;
+        tracing::info!(
+            event = "scheduled_reversal",
+            did = subject.did(),
+            uri = uri.as_deref().unwrap_or_default(),
+            kind = match kind {
+                Expiry::Suspension => "reverse_takedown",
+                Expiry::Mute => "unmute",
+            },
+            event_id = written.event_id
+        );
+        Ok(Some(orphan))
+    }
+
+    /// Run [`Reverser::pass`] every [`TICK`], forever.
+    pub async fn run(self) {
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if let Err(e) = self.pass().await {
+                tracing::warn!(
+                    event = "scheduled_reversal_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

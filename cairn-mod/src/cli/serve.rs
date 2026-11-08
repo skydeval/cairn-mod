@@ -650,6 +650,17 @@ where
         labelers.clone(),
         pusher.handle.completed(),
     ));
+    // The timed reverser: every minute unless the restore's timed
+    // hold is set.
+    let reverser_task = tokio::spawn(
+        crate::workers::reverser::Reverser {
+            pool: pool.clone(),
+            labelers: labelers.clone(),
+            service_did: loaded.config.service.did.as_str().to_owned(),
+            pusher: Some(pusher.handle.clone()),
+        }
+        .run(),
+    );
     let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
@@ -688,6 +699,7 @@ where
     worker_task.abort();
     pusher_task.abort();
     release_task.abort();
+    reverser_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;
