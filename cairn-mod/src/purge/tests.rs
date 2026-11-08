@@ -619,6 +619,131 @@ async fn after_the_purge_non_event_writers_write_nothing(pool: PgPool) {
     );
 }
 
+const OTHER: &str = "did:plc:purgeother";
+
+/// A proof row (a presence) and a parked bundle (with its pending hosting
+/// row) of `did`'s record `rkey`. Returns the bundle's id.
+async fn relay_data(pool: &PgPool, did: &str, rkey: &str) -> i64 {
+    let u = format!("at://{did}/app.bsky.feed.post/{rkey}");
+    sqlx::query(
+        "INSERT INTO relay_proof (uri, cid, did, commit_cid, rev, key, proof_source, proof_host,
+             blocks, created_at)
+         VALUES ($1, 'bafyreiproof', $2, 'bafyreicommit', '3lproof', 'zkey', 'relay',
+                 'wss://relay-one.example', '\\x00', clock_timestamp())",
+    )
+    .bind(&u)
+    .bind(did)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "WITH h AS (
+             INSERT INTO hosting_event
+                 (did, uri, kind, op, cid, rev, relay, seq, received_at, verification, evidence_at)
+             VALUES ($2, $1, 'record', 'update', 'bafyreipark', '3lpark', $3, 7,
+                     clock_timestamp(), 'pending', clock_timestamp())
+             RETURNING id)
+         INSERT INTO relay_pending_verification
+             (relay, did, uri, op, cid, rev, seq, commit_cid, hosting_event_id, bundle,
+              bundle_bytes, lookup, created_at, next_at)
+         SELECT $3, $2, $1, 'update', 'bafyreipark', '3lpark', 7, 'bafyreicommit', id,
+                '\\x00', 1, 'absent', clock_timestamp(), '-infinity'
+         FROM h
+         RETURNING id",
+    )
+    .bind(&u)
+    .bind(did)
+    .bind(RELAY)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn relay_counts(pool: &PgPool, did: &str) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM relay_proof WHERE did = $1),
+                (SELECT count(*) FROM relay_pending_verification WHERE did = $1)",
+    )
+    .bind(did)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// relay-verification.md : the purge removes the DID's
+/// proof rows and parked bundles, on a record URI and on one only the relay
+/// tables name, and leaves another DID's untouched.
+#[sqlx::test]
+async fn the_purge_removes_proof_rows_and_bundles(pool: PgPool) {
+    seed(&pool).await;
+    relay_data(&pool, DID, "a").await;
+    // A URI no other table holds: the purge still finds it.
+    relay_data(&pool, DID, "relayonly").await;
+    relay_data(&pool, OTHER, "a").await;
+    assert_eq!(relay_counts(&pool, DID).await, (2, 2));
+    confirmed_ago(&pool, 2).await;
+    let r = purge_pass(&pool, &Fake::new(Answer::RepoGone), 1)
+        .await
+        .unwrap();
+    assert_eq!(r, [(DID.to_owned(), Purge::Purged)]);
+    assert_eq!(relay_counts(&pool, DID).await, (0, 0), "purged");
+    assert_eq!(
+        relay_counts(&pool, OTHER).await,
+        (1, 1),
+        "another DID's kept"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event WHERE did = $1").await,
+        0
+    );
+}
+
+/// relay-verification.md item 15e, the purge part: a settle that
+/// races a purge settles nothing. Once the DID is marked, the settle writes
+/// no class, no proof and no gap, and the purge then deletes the bundle.
+#[sqlx::test]
+async fn a_settle_racing_a_purge_settles_nothing(pool: PgPool) {
+    use crate::relay::outcome::{SettleKey, settle_bundle};
+    seed(&pool).await;
+    let bundle = relay_data(&pool, DID, "a").await;
+    let other = relay_data(&pool, OTHER, "a").await;
+    let mark = start(&pool).await;
+    let gaps = count(&pool, "SELECT count(*) FROM relay_gap WHERE did = $1").await;
+    assert_eq!(
+        settle_bundle(&pool, bundle, SettleKey::Unavailable)
+            .await
+            .unwrap(),
+        None,
+        "a purging DID settles nothing"
+    );
+    let class: Option<String> = sqlx::query_scalar(
+        "SELECT h.verification FROM hosting_event h
+         JOIN relay_pending_verification b ON b.hosting_event_id = h.id WHERE b.id = $1",
+    )
+    .bind(bundle)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(class.as_deref(), Some("pending"), "the row is unchanged");
+    assert_eq!(relay_counts(&pool, DID).await, (1, 1));
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM relay_gap WHERE did = $1").await,
+        gaps
+    );
+    // Another DID's bundle still settles.
+    assert!(
+        settle_bundle(&pool, other, SettleKey::Unavailable)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The purge's own transactions delete the bundle.
+    for rkey in ["a", "b"] {
+        assert!(purge_uri(&pool, DID, &uri(rkey), mark).await.unwrap());
+    }
+    assert_eq!(relay_counts(&pool, DID).await, (0, 0));
+}
+
 #[test]
 fn a_purged_reveal_is_refused_as_snapshot_purged() {
     let e = snapshot_purged();
