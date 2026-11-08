@@ -358,6 +358,69 @@ impl HttpClient {
         self.exchange(req, limits).await
     }
 
+    /// The media fetch client: the same rules, HTTP/1.1 only (so a
+    /// source's unread bytes wait in the kernel's socket buffers, not in an
+    /// HTTP/2 stream window) and 30 s to connect.
+    ///
+    /// # Panics
+    ///
+    /// The TLS backend cannot be initialized (a broken build).
+    pub fn for_media(&self) -> Self {
+        let mut builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(30))
+            .user_agent(concat!("cairn/", env!("CARGO_PKG_VERSION")));
+        if !self.policy.allow_private {
+            builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
+        }
+        Self {
+            client: builder.build().expect("reqwest client"),
+            policy: self.policy,
+            #[cfg(feature = "stubs")]
+            stub_origins: self.stub_origins.clone(),
+        }
+    }
+
+    /// `GET url` with `headers`, for a streamed body: the answer's status
+    /// and headers must arrive within `first_byte`; the body is the
+    /// caller's to read (and to bound). A `3xx` is [`FetchError::Redirect`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`].
+    pub async fn open(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+        first_byte: Duration,
+    ) -> Result<reqwest::Response, FetchError> {
+        self.check_url(url)?;
+        let send = self.client.get(url.clone()).headers(headers).send();
+        let resp = tokio::time::timeout(first_byte, send)
+            .await
+            .map_err(|_| FetchError::Timeout)?
+            .map_err(|e| FetchError::from_reqwest(&e))?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(FetchError::Redirect(status));
+        }
+        Ok(resp)
+    }
+
+    /// One chunk of a streamed body, mapped like every other error (no
+    /// URL).
+    ///
+    /// # Errors
+    ///
+    /// The body failed.
+    pub async fn chunk(
+        resp: &mut reqwest::Response,
+    ) -> Result<Option<axum::body::Bytes>, FetchError> {
+        resp.chunk().await.map_err(|e| FetchError::from_reqwest(&e))
+    }
+
     async fn exchange(
         &self,
         req: reqwest::RequestBuilder,

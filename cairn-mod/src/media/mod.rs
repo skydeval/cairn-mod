@@ -6,14 +6,20 @@
 //! - [`kind`]: the type allowlist, from magic numbers;
 //! - [`token`]: the in-memory media tokens a reveal response issues;
 //! - [`gate`]: the routes `/ui/media/t/<token>` and
-//!   `/ui/media/public/<did>/<cid>`, their gates and the response headers.
+//!   `/ui/media/public/<did>/<cid>`, their gates and the response headers;
+//! - [`fetch`]: the sources, the head, video streaming with the withheld
+//!   tail and the check at the end, and range responses.
 //!
 //! A request that passed its gate is a [`MediaRequest`], answered by the
 //! [`Serve`] in [`Media`].
 
+pub mod fetch;
 pub mod gate;
 pub mod kind;
 pub mod token;
+
+#[cfg(test)]
+mod fetch_tests;
 
 use std::sync::Arc;
 

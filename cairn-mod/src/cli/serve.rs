@@ -554,7 +554,17 @@ where
         service: None,
         refresh_gate: Arc::default(),
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
-        media: crate::media::Media::default(),
+        // Media: the author's PDS and `[media] sources`, through
+        // the SSRF client rebuilt HTTP/1.1-only.
+        media: {
+            let http = upstream_http(loaded);
+            crate::media::Media::new(Arc::new(crate::media::fetch::Fetcher::new(
+                pool.clone(),
+                &http,
+                Arc::new(upstream_resolver(loaded, http.clone())),
+                loaded.config.media.clone(),
+            )))
+        },
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.
