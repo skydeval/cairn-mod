@@ -361,6 +361,64 @@ pub async fn shown_notes(
     .await
 }
 
+/// Every note shown now, on any subject (the Outbox screen), by the same
+/// rule as [`shown_notes`].
+///
+/// # Errors
+///
+/// A database error.
+pub async fn all_shown_notes(conn: &mut PgConnection) -> Result<Vec<Note>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT n.id, n.subject_did, n.subject_uri, n.cause, n.verified, n.prism_last_answer,
+                n.created_at
+         FROM prism_reindex_note n
+         WHERE n.resolved_by IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM moderation_event e
+               WHERE e.id > n.event_id_at_write AND e.action = 'modEventTakedown'
+                 AND e.subject_did = n.subject_did
+                 AND e.subject_uri IS NOT DISTINCT FROM n.subject_uri
+                 AND (n.subject_uri IS NOT NULL OR coalesce(e.duration_in_hours, 0) <= 0))
+         ORDER BY n.id",
+    )
+    .fetch_all(conn)
+    .await
+}
+
+/// The words of a shown note: an unverified one leads with [`UNVERIFIED`].
+pub fn note_text(n: &Note) -> String {
+    let text = match n.cause.as_str() {
+        "prism_abandoned" => NoteCause::PrismAbandoned.text(),
+        _ => NoteCause::PrismNotReindexed.text(),
+    };
+    if n.verified {
+        text
+    } else {
+        format!("{UNVERIFIED}; {text}")
+    }
+}
+
+/// The subjects whose prism restore keeps failing on prism's side: an open
+/// check with `restoring` / `failed` for [`FAILING_FOR`], as
+/// `(did, uri)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn failing_restores(
+    conn: &mut PgConnection,
+) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT subject_did, subject_uri FROM prism_reindex_check
+         WHERE ended_at IS NULL AND prism_state = 'restoring' AND prism_last_answer = 'failed'
+           AND prism_failing_since <= clock_timestamp() - $1
+         ORDER BY id",
+    )
+    .bind(FAILING_FOR)
+    .fetch_all(conn)
+    .await
+}
+
 /// What a manual resolve did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolve {

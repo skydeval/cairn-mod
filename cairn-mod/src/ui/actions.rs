@@ -242,6 +242,9 @@ pub struct ActionPanel {
     pub choice_warning: String,
     /// The suspension-warning partial's URL (an account), or empty.
     pub suspension_url: String,
+    /// The subject's shown re-index notes a moderator+ may resolve here
+    ///.
+    pub resolvable_notes: Vec<i64>,
 }
 
 impl ActionPanel {
@@ -300,6 +303,14 @@ impl ActionPanel {
                 q.append_pair("subject", did);
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
+        }
+        if roles::require(Some(s.role), Capability::ResolveReindexNote).is_ok() {
+            let uri = subject.uri();
+            p.resolvable_notes = reindex::shown_notes(&mut conn, did, uri.as_deref())
+                .await?
+                .iter()
+                .map(|n| n.id)
+                .collect();
         }
         if p.blob_choices.iter().any(|c| c.gated) {
             GATED_CIDS_WARNING.clone_into(&mut p.choice_warning);
