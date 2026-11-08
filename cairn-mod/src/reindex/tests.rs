@@ -1056,3 +1056,78 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
         .unwrap()
     );
 }
+
+/// #34, the advisory warning ( "Timed suspension during prism's
+/// restore"): an open check within the grace warns whatever prism answered
+/// (`restoring`, a stale `active`, or no answer at all, the `501` case),
+/// for the DID's own check or a record's; the end time decides (a 24 h
+/// suspension right after the release and a 20 h one 10 h after it warn, a
+/// 12 h one at once does not); an ended check (`restored`), a negation still
+/// pending (no row), a check past the grace and an account on no target do
+/// not warn. Nothing is written.
+#[sqlx::test]
+async fn the_suspension_warning_reads_open_checks_within_the_grace(pool: PgPool) {
+    let grace = TimeDelta::hours(25);
+    let mut c = pool.acquire().await.unwrap();
+    let warns = |hours: i64, target: bool| {
+        let pool = pool.clone();
+        async move {
+            let mut c = pool.acquire().await.unwrap();
+            suspension_warns(&mut c, AUTHOR, hours, target, grace)
+                .await
+                .unwrap()
+        }
+    };
+    // A pending negation: no check row yet.
+    assert!(!warns(168, true).await);
+    let id = check(&pool, AUTHOR, TimeDelta::minutes(1)).await;
+    assert!(warns(168, true).await, "no answer from prism");
+    assert!(warns(24, true).await, "24 h right after the release");
+    assert!(!warns(12, true).await, "ends before prism's retry");
+    assert!(!warns(168, false).await, "no account row at a target");
+    for state in ["restoring", "active"] {
+        exec(
+            &pool,
+            &format!(
+                "UPDATE prism_reindex_check SET prism_state = '{state}',
+                     prism_read_at = clock_timestamp() WHERE id = {id}"
+            ),
+        )
+        .await;
+        assert!(warns(168, true).await, "{state}");
+    }
+    exec(
+        &pool,
+        "UPDATE prism_reindex_check SET negated_at = clock_timestamp() - interval '10 hours'",
+    )
+    .await;
+    assert!(
+        warns(20, true).await,
+        "20 h submitted 10 h after the release"
+    );
+    assert!(!warns(12, true).await);
+    exec(
+        &pool,
+        "UPDATE prism_reindex_check SET ended_at = clock_timestamp(), ended_by = 'prism',
+             outcome = 'restored'",
+    )
+    .await;
+    assert!(!warns(168, true).await, "already restored");
+    // A record's open check counts for its DID; past the grace it does not.
+    let post = check(&pool, &private_post(), TimeDelta::hours(1)).await;
+    assert!(warns(168, true).await, "a record's open check");
+    exec(
+        &pool,
+        &format!(
+            "UPDATE prism_reindex_check SET negated_at = clock_timestamp() - interval '26 hours'
+             WHERE id = {post}"
+        ),
+    )
+    .await;
+    assert!(!warns(168, true).await, "past the grace");
+    let before = row(&pool, post).await;
+    suspension_warns(&mut c, AUTHOR, 168, true, grace)
+        .await
+        .unwrap();
+    assert_eq!(row(&pool, post).await, before, "nothing written");
+}

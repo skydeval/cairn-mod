@@ -419,3 +419,53 @@ pub async fn resolve_note(
         Resolve::NotFound
     })
 }
+
+/// The takedown panel's advisory warning before a timed suspension of an
+/// account prism may still be restoring.
+pub const SUSPENSION_WARNING: &str = "prism may still be restoring this account (or these \
+     posts); a timed suspension now can leave it missing at prism after the suspension ends; \
+     take it down without a duration instead, and reverse it by hand at the intended end";
+
+/// The margin below prism's deadline: one hour for margin above
+/// prism's wait, one for prism's hourly retry and the timed-reverser tick.
+pub const SUSPENSION_MARGIN: TimeDelta = TimeDelta::hours(2);
+
+/// Whether a timed suspension of `did` for `duration_hours`, submitted now,
+/// warns (; advisory: nothing is written, and the event
+/// transaction does not evaluate it again). It holds when the takedown
+/// would write an account row at a matching target
+/// (`account_row_at_target`, any mode, L67) and the DID, or one of its
+/// records, has an open check (a released `!takedown` negation; a pending
+/// negation has no row) whose negation was written less than
+/// `restore_grace` ago, whatever prism last answered, and the suspension's
+/// end (now + its duration) is later than that negation's time plus
+/// `restore_grace` less [`SUSPENSION_MARGIN`]. Stored rows only: no E5 or
+/// prism call. Callable with no request ( workspace warning).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn suspension_warns(
+    conn: &mut PgConnection,
+    did: &str,
+    duration_hours: i64,
+    account_row_at_target: bool,
+    restore_grace: TimeDelta,
+) -> Result<bool, sqlx::Error> {
+    if !account_row_at_target || duration_hours <= 0 {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM prism_reindex_check
+             WHERE subject_did = $1 AND ended_at IS NULL
+               AND negated_at + $2 > clock_timestamp()
+               AND clock_timestamp() + $3 > negated_at + $2 - $4)",
+    )
+    .bind(did)
+    .bind(restore_grace)
+    .bind(TimeDelta::hours(duration_hours))
+    .bind(SUSPENSION_MARGIN)
+    .fetch_one(conn)
+    .await
+}
