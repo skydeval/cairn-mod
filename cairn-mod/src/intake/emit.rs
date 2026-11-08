@@ -496,7 +496,6 @@ where
         reads: Option<&Reads>,
         opts: &EmitOptions<'_, I>,
     ) -> Result<Wrote, XrpcError> {
-        let did = ev.subject.did();
         let uri = ev.subject.uri();
         let mut ev = ev.clone();
         // The per-URI lock: the URI read (a record, or an account's
@@ -510,19 +509,17 @@ where
         } else if let Some(u) = &uri {
             tx.lock_uri(u).await.map_err(tx_error)?;
         }
-        if let Some(u) = &uri {
-            if !ev.blob_cids.is_empty() {
-                let covered = rows::covered_set(tx.conn(), u).await.map_err(db_error)?;
-                rows::check_caller_cids(&ev.blob_cids, &covered)?;
-            }
-            // A record reversal's list is its blob rows', read
-            // before the event is written.
-            if ev.kind == EventType::ReverseTakedown {
-                ev.blob_cids = rows::reversal_blob_cids(tx.conn(), did, u)
-                    .await
-                    .map_err(db_error)?;
-            }
+        if let Some(u) = &uri
+            && !ev.blob_cids.is_empty()
+        {
+            let covered = rows::covered_set(tx.conn(), u).await.map_err(db_error)?;
+            rows::check_caller_cids(&ev.blob_cids, &covered)?;
         }
+        // A record reversal's list is its blob rows', read before the
+        // event is written.
+        release::set_reversal_cids(tx.conn(), &mut ev)
+            .await
+            .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
         // ( report-row step and  auto-tagger run here.)
         let mut snapshot = None;
@@ -557,24 +554,10 @@ where
                     .map_err(label_error)?;
             }
             EventType::ReverseTakedown => {
-                let reversed = rows::write_reversal_rows(tx, did, uri.as_deref())
-                    .await
-                    .map_err(tx_error)?;
-                outbox_changed = !reversed.changed.is_empty();
-                release::defer_or_negate(tx, opts.labelers, &ev, &written, &reversed.changed)
+                let reversed = release::after_reversal(tx, opts.labelers, &ev, &written)
                     .await
                     .map_err(label_error)?;
-                let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
-                match &uri {
-                    Some(u) => {
-                        takedown_reread::clear(conn, u).await.map_err(db_error)?;
-                    }
-                    None => {
-                        takedown_reread::clear_account(conn, did)
-                            .await
-                            .map_err(db_error)?;
-                    }
-                }
+                outbox_changed = !reversed.changed.is_empty();
             }
             EventType::Acknowledge
                 if ev.acknowledge_account_subjects && opts.cascade && uri.is_none() =>

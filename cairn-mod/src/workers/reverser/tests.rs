@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::auth::key::SigningKey;
 use crate::model::labels::{active_rows, emit_for_event};
+use crate::model::snapshot::takedown_reread;
 use crate::outbox::rows::{CoveredSet, Takedown, Target, TargetMatch, write_takedown_rows};
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
@@ -294,6 +295,119 @@ async fn a_suspension_at_a_target_reverses_its_account_row(pool: PgPool) {
         .unwrap();
     assert_eq!(pending, 1, "the negation waits for the PDS");
     assert_eq!(active(&pool).await, ["!suspend"]);
+}
+
+const POST: &str = "at://did:plc:author/app.bsky.feed.post/3kreverse2222";
+const CID: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+
+fn matched() -> TargetMatch {
+    TargetMatch::Matched(Target {
+        url: "https://pds.example".into(),
+        did: "did:web:pds.example".into(),
+    })
+}
+
+/// A 1 h takedown of `subject` at a matched target, covering [`CID`] for a
+/// record, with `flag_uri` re-read flagged as its takedown would.
+async fn timed_takedown(pool: &PgPool, subject: &Subject, flag_uri: &str) {
+    let mut tx = OrderedTx::begin(pool).await.unwrap();
+    let uri = subject.uri();
+    if let Some(u) = &uri {
+        tx.lock_uri(u).await.unwrap();
+    }
+    let mut ev = Event::new(EventType::Takedown, subject.clone(), MOD);
+    ev.duration_in_hours = Some(1);
+    let covered = if uri.is_some() {
+        ev.blob_cids = vec![CID.to_owned()];
+        CoveredSet {
+            versions: 1,
+            cids: [CID.to_owned()].into(),
+        }
+    } else {
+        CoveredSet::default()
+    };
+    let w = write_event(&mut tx, &ev).await.unwrap();
+    emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
+    write_takedown_rows(
+        &mut tx,
+        &matched(),
+        &Takedown {
+            did: AUTHOR,
+            uri: uri.as_deref(),
+            record_cid: None,
+            event_id: w.event_id,
+            suspend: uri.is_none(),
+            covered: &covered,
+        },
+    )
+    .await
+    .unwrap();
+    let conn = tx.after_chain_tip().unwrap();
+    takedown_reread::flag(conn, flag_uri, AUTHOR, true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn flagged(pool: &PgPool, uri: &str) -> bool {
+    let mut c = pool.acquire().await.unwrap();
+    takedown_reread::flag_state(&mut c, uri)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+/// #292: a timed record reversal runs emitEvent's reversal steps: its event
+/// carries the CIDs of the blob rows listing the URI ( "Record
+/// reverseTakedown"), the blob row is lifted, and the URI's takedown re-read
+/// flag is cleared.
+#[sqlx::test]
+async fn a_timed_record_reversal_carries_its_blob_cids_and_clears_its_flag(pool: PgPool) {
+    let subject = Subject::record(POST).unwrap();
+    timed_takedown(&pool, &subject, POST).await;
+    assert!(flagged(&pool, POST).await);
+    expire(&pool).await;
+    assert_eq!(reverser(&pool).pass().await.unwrap().reversed, 1);
+    let cids: Vec<String> = sqlx::query_scalar(
+        "SELECT subject_blob_cids FROM moderation_event WHERE action = 'modEventReverseTakedown'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cids, [CID], "the reversal's own subjectBlobCids");
+    let status_cids: Vec<String> = sqlx::query_scalar(
+        "SELECT blob_cids FROM moderation_subject_status WHERE did = $1 AND record_path <> ''",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status_cids, [CID]);
+    let blob_applied: bool =
+        sqlx::query_scalar("SELECT applied FROM enforcement_outbox WHERE kind = 'blob'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!blob_applied, "the blob row is lifted");
+    assert!(!flagged(&pool, POST).await, "the re-read flag is cleared");
+}
+
+/// #292: a timed account reversal clears the re-read flags its takedown
+/// set (`clear_account`), and its event carries no blob list.
+#[sqlx::test]
+async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
+    timed_takedown(&pool, &account(), POST).await;
+    assert!(flagged(&pool, POST).await);
+    expire(&pool).await;
+    assert_eq!(reverser(&pool).pass().await.unwrap().reversed, 1);
+    let cids: Vec<String> = sqlx::query_scalar(
+        "SELECT subject_blob_cids FROM moderation_event WHERE action = 'modEventReverseTakedown'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(cids.is_empty());
+    assert!(!flagged(&pool, POST).await, "the re-read flag is cleared");
 }
 
 ///  : with the app host's clock 5 minutes off either

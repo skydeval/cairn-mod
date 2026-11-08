@@ -6,9 +6,11 @@
 //! handled independently:
 //!
 //! - `takendown` and `suspend_until < now`: `modEventReverseTakedown`
-//!   through the normal event path ([`write_event`], the outbox reversal
-//!   rows, the deferred or immediate negations of on the subject's
-//!   labeler), `created_by` the moderator of the latest takedown that
+//!   through the normal event path, sharing emitEvent's reversal steps
+//!   ([`set_reversal_cids`], [`write_event`], [`after_reversal`]: a record's
+//!   blob rows' CIDs, the outbox reversal rows, the deferred or immediate
+//!   negations of on the subject's labeler, the re-read flags
+//!   cleared), `created_by` the moderator of the latest takedown that
 //!   carried a duration, with [`COMMENT`];
 //! - `mute_until < now`: `modEventUnmute` the same way, `created_by` the
 //!   moderator of the latest mute.
@@ -30,8 +32,7 @@ use crate::model::events::{Event, EventError, EventType, write_event};
 use crate::model::labels::{LabelError, Labelers};
 use crate::model::subject::Subject;
 use crate::outbox::pusher::PusherHandle;
-use crate::outbox::release::defer_or_negate;
-use crate::outbox::rows::write_reversal_rows;
+use crate::outbox::release::{after_reversal, set_reversal_cids};
 
 /// How often the reverser runs.
 pub const TICK: Duration = Duration::from_secs(60);
@@ -248,10 +249,13 @@ impl Reverser {
             Expiry::Mute => Event::new(EventType::Unmute, subject.clone(), &created_by),
         };
         ev.subject_cid = None;
+        // The same reversal steps as emitEvent's: a
+        // record reversal's blob rows' CIDs before the event, then the rows,
+        // the negations and the re-read flags cleared.
+        set_reversal_cids(tx.conn(), &mut ev).await?;
         let written = write_event(&mut tx, &ev).await?;
         if kind == Expiry::Suspension {
-            let rows = write_reversal_rows(&mut tx, subject.did(), uri.as_deref()).await?;
-            defer_or_negate(&mut tx, &self.labelers, &ev, &written, &rows.changed).await?;
+            after_reversal(&mut tx, &self.labelers, &ev, &written).await?;
         }
         tx.commit().await?;
         tracing::info!(

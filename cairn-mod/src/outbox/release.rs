@@ -48,13 +48,14 @@ use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 
 use crate::db::txn::{OrderedTx, TxError};
-use crate::model::events::{Event, Written};
+use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
 use crate::model::labels::{
     LabelError, Labelers, StoredLabel, emit_for_event, is_active, negate_active,
 };
+use crate::model::snapshot::takedown_reread;
 use crate::model::subject::Subject;
-use crate::outbox::rows::Changed;
+use crate::outbox::rows::{self, Changed};
 
 /// How often the release checks the pending entries.
 pub const POLL: Duration = Duration::from_secs(30);
@@ -174,6 +175,68 @@ pub async fn defer_or_negate(
     // Every `!takedown` negation opens its subject's re-index check.
     crate::reindex::open_for_negations(tx, &labels).await?;
     Ok(Reversal::Negated(labels))
+}
+
+/// A record reverseTakedown's own `subjectBlobCids` ( "Record
+/// reverseTakedown"): its blob rows' CIDs, read in the event transaction
+/// under the URI's lock before the event is written. Leaves any other event
+/// as it is. Shared by emitEvent and the timed reverser.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn set_reversal_cids(conn: &mut PgConnection, ev: &mut Event) -> Result<(), sqlx::Error> {
+    if ev.kind == EventType::ReverseTakedown
+        && let Some(u) = ev.subject.uri()
+    {
+        ev.blob_cids = rows::reversal_blob_cids(conn, ev.subject.did(), &u).await?;
+    }
+    Ok(())
+}
+
+/// What a reverseTakedown's steps after its event did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reversed {
+    /// The outbox rows whose desired state changed (the pusher has work
+    /// when any did).
+    pub changed: Vec<Changed>,
+    /// The labels: negated now, or deferred.
+    pub labels: Reversal,
+}
+
+/// A reverseTakedown's steps after its event, in its event transaction
+/// (any mode, L67): the reversal rows, the deferred or immediate
+/// negations ([`defer_or_negate`]) and the takedown re-read flags cleared
+/// (: a record's own, or for an account every flag its takedown set
+/// whose URI has no standing record takedown). Shared by emitEvent and the
+/// timed reverser.
+///
+/// # Errors
+///
+/// The chain-tip lock is not held; a signing or database error.
+pub async fn after_reversal(
+    tx: &mut OrderedTx,
+    labelers: &Labelers,
+    ev: &Event,
+    written: &Written,
+) -> Result<Reversed, LabelError> {
+    let did = ev.subject.did();
+    let uri = ev.subject.uri();
+    let written_rows = rows::write_reversal_rows(tx, did, uri.as_deref()).await?;
+    let labels = defer_or_negate(tx, labelers, ev, written, &written_rows.changed).await?;
+    let conn = tx.after_chain_tip()?;
+    match &uri {
+        Some(u) => {
+            takedown_reread::clear(conn, u).await?;
+        }
+        None => {
+            takedown_reread::clear_account(conn, did).await?;
+        }
+    }
+    Ok(Reversed {
+        changed: written_rows.changed,
+        labels,
+    })
 }
 
 /// A takedown of `subject` deletes its pending entries, in its event
