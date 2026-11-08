@@ -14,8 +14,10 @@ use url::Url;
 use super::*;
 use crate::clients::did::{DidDocument, Service};
 use crate::clients::pds::{
-    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordRef, Version,
+    AccountRead, AccountState, AccountStep, Read, ReadFailure, RecordAnswer, RecordLister,
+    RecordPage, RecordRef, Version,
 };
+use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
 use crate::config::{Mode, PublicSource};
 use crate::model::record::check_version;
 use crate::model::scope::{E1Caller, E1Failed, MemberStatus, Memberships, ModeView};
@@ -84,6 +86,20 @@ pub(crate) struct Index {
     pub(crate) calls: Mutex<usize>,
     pub(crate) watch: Mutex<Option<Arc<TrackedSet>>>,
     pub(crate) seen: Mutex<Option<Class>>,
+    /// The listing's scripted page (failing when unset) and its calls.
+    pub(crate) list: Mutex<Option<ListAnswer>>,
+    pub(crate) list_calls: Mutex<Vec<ListBy>>,
+}
+
+impl PrivateListing for Index {
+    async fn list_private_posts(&self, by: &ListBy, _limit: u8, _c: Option<&str>) -> ListAnswer {
+        self.list_calls.lock().unwrap().push(by.clone());
+        self.list
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(ListAnswer::Failed("unscripted".into()))
+    }
 }
 
 impl IndexSource for Index {
@@ -110,6 +126,34 @@ pub(crate) struct Records {
     pub(crate) answer: Mutex<Option<RecordAnswer>>,
     pub(crate) delay: Mutex<Duration>,
     pub(crate) get_calls: Mutex<usize>,
+    /// The account check's state (active when unset).
+    pub(crate) account: Mutex<Option<AccountState>>,
+    /// The `listRecords` page (failing when unset) and its calls.
+    pub(crate) page: Mutex<Option<RecordPage>>,
+    pub(crate) list_calls: Mutex<usize>,
+}
+
+impl RecordLister for Records {
+    async fn list_records(
+        &self,
+        host: &Url,
+        _did: &str,
+        _collection: &str,
+        _limit: u32,
+        _cursor: Option<&str>,
+    ) -> Read<Result<RecordPage, ReadFailure>> {
+        *self.list_calls.lock().unwrap() += 1;
+        Read {
+            sent_at: Utc::now(),
+            host: host.clone(),
+            outcome: self
+                .page
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(ReadFailure::Status(502)),
+        }
+    }
 }
 
 impl RecordSource for Records {
@@ -141,7 +185,9 @@ impl RecordSource for Records {
             sent_at: Utc::now(),
             latest_commit_sent_at: None,
             host: host.clone(),
-            outcome: AccountStep::State(AccountState::Active),
+            outcome: AccountStep::State(
+                self.account.lock().unwrap().unwrap_or(AccountState::Active),
+            ),
         }
     }
 }

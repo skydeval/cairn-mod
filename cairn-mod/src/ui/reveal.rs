@@ -57,11 +57,14 @@ use super::actions::{ActionPanel, ActionPanelTemplate, BlobChoice, GATED_CIDS_WA
 use super::session::{self, Session};
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render};
+use crate::clients::pds::RecordAnswer;
 use crate::db::audit::{NewPrivateView, append_private_view};
 use crate::db::{OrderedTx, TxError};
 use crate::decode::{self, Form, PrivateViewGrant, Registry, Revealed};
 use crate::error::{Error, XrpcError};
-use crate::model::snapshot::chain::Applied;
+use crate::model::context::{self, Relation};
+use crate::model::record::{check_version, decode_block, value_to_json};
+use crate::model::snapshot::chain::{Answer, Applied, IndexAnswer, ReadOutcome};
 use crate::model::snapshot::{current_version, live_state};
 use crate::model::subject::Subject;
 
@@ -84,6 +87,8 @@ pub enum Basis {
     Record,
     /// An event on R's author's account.
     Account,
+    /// R is in the context of an anchor revealable on its own ( (c)).
+    Context,
 }
 
 impl Basis {
@@ -92,8 +97,22 @@ impl Basis {
         match self {
             Self::Record => "record",
             Self::Account => "account",
+            Self::Context => "context",
         }
     }
+}
+
+/// A context reveal's anchor, as checked.
+#[derive(Debug, Clone)]
+pub struct Anchor {
+    /// A.
+    pub subject: Subject,
+    /// A's URI.
+    pub uri: String,
+    /// The relation named.
+    pub relation: Relation,
+    /// The version of A whose panel listed R (`via_reveal` only).
+    pub cid: Option<String>,
 }
 
 /// R's own basis, record before account: from the append-only event
@@ -141,6 +160,8 @@ pub struct RevealRequest {
     pub fetch: bool,
     /// The moderator's rationale.
     pub rationale: String,
+    /// The anchor and relation of a context reveal, when named.
+    pub anchor: Option<Anchor>,
 }
 
 fn get<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
@@ -173,15 +194,39 @@ impl RevealRequest {
             .filter(Subject::is_private_post)
             .ok_or_else(not_revealable)?;
         let uri = subject.uri().unwrap_or_default();
-        let cid = Some(get(&fields, "cid").trim())
-            .filter(|c| !c.is_empty())
-            .map(str::to_owned);
+        let opt = |name: &str| {
+            Some(get(&fields, name).trim())
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+        };
+        let cid = opt("cid");
+        // An anchor counts only with a relation; either alone is ignored and
+        // the reveal stands on R's own basis or is refused.
+        let anchor = match (
+            opt("anchor"),
+            opt("relation").as_deref().and_then(Relation::parse),
+        ) {
+            (Some(a), Some(relation)) => Some(
+                Subject::record(&a)
+                    .ok()
+                    .filter(Subject::is_private_post)
+                    .map(|subject| Anchor {
+                        uri: subject.uri().unwrap_or_default(),
+                        subject,
+                        relation,
+                        cid: opt("anchor_cid"),
+                    })
+                    .ok_or_else(not_revealable)?,
+            ),
+            _ => None,
+        };
         Ok(Self {
             subject,
             uri,
             cid,
             fetch: matches!(get(&fields, "fetch"), "1" | "on" | "true"),
             rationale,
+            anchor,
         })
     }
 }
@@ -293,16 +338,124 @@ async fn missing(pool: &PgPool, did: &str) -> Stop {
     }
 }
 
+/// The row: for a context reveal its relation, and its anchor except for
+/// `via_reveal`, which stores none.
 fn row(s: &Session, req: &RevealRequest, cid: &str, basis: Basis) -> NewPrivateView {
+    let anchor = req.anchor.as_ref().filter(|_| basis == Basis::Context);
     NewPrivateView {
         moderator_did: s.did.clone(),
         subject_uri: req.uri.clone(),
         cid: cid.to_owned(),
         basis: basis.as_str().to_owned(),
-        anchor_uri: None,
-        relation: None,
+        anchor_uri: anchor
+            .filter(|a| a.relation != Relation::ViaReveal)
+            .map(|a| a.uri.clone()),
+        relation: anchor.map(|a| a.relation.as_str().to_owned()),
         rationale: req.rationale.clone(),
     }
+}
+
+/// `(cid, value)` of every stored version of `uri`.
+async fn stored_values(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<Vec<(String, Value)>, sqlx::Error> {
+    let rows: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT cid, value_cbor FROM subject_snapshot WHERE uri = $1")
+            .bind(uri)
+            .fetch_all(conn)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(c, b)| decode_block(&b).ok().map(|v| (c, value_to_json(&v))))
+        .collect())
+}
+
+/// The anchor-side edges (`parent`, `root`, `quote`), on V(A): a quote from
+/// a record-level `embed` (no clear `quote`) counts only when `moderator`
+/// has a `private_view` row for that version of A.
+async fn anchor_edge(
+    conn: &mut PgConnection,
+    moderator: &str,
+    a: &str,
+    r: &str,
+    relation: Relation,
+) -> Result<bool, sqlx::Error> {
+    for (cid, v) in stored_values(&mut *conn, a).await? {
+        let hit = match relation {
+            Relation::Parent => context::reply_parent(&v) == Some(r),
+            Relation::Root => context::reply_root(&v) == Some(r),
+            Relation::Quote => match context::quote_reference(&v) {
+                (Some(q), false) => q == r,
+                (Some(q), true) if q == r => {
+                    sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM private_view
+                                    WHERE moderator_did = $1 AND subject_uri = $2 AND cid = $3)",
+                    )
+                    .bind(moderator)
+                    .bind(a)
+                    .bind(&cid)
+                    .fetch_one(&mut *conn)
+                    .await?
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if hit {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The R-side edges (`reply`, `quoted_by`) on `values` (V(R)).
+fn r_edge<'a>(values: impl IntoIterator<Item = &'a Value>, a: &str, relation: Relation) -> bool {
+    values.into_iter().any(|v| match relation {
+        Relation::Reply => context::reply_parent(v) == Some(a),
+        Relation::QuotedBy => context::quote_reference(v).0.as_deref() == Some(a),
+        _ => false,
+    })
+}
+
+/// The values a fetch read that pass the CID check.
+fn fetched_values(outcome: &ReadOutcome) -> Vec<Value> {
+    let mut out = Vec::new();
+    for a in &outcome.answers {
+        match a {
+            Answer::Index(IndexAnswer::Versions { versions, .. }) => {
+                for v in versions {
+                    if check_version(&v.value.0, Some(&v.cid)).is_ok() {
+                        out.push(v.value.0.clone());
+                    }
+                }
+            }
+            Answer::Pds(read, _) => {
+                if let RecordAnswer::Version(v) = &read.outcome
+                    && check_version(&v.value.0, v.cid.as_deref()).is_ok()
+                {
+                    out.push(v.value.0.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `outcome` without its versions: a refused context fetch still applies its
+/// completed read (live state, re-evaluation) but stores no version.
+fn without_versions(outcome: &ReadOutcome) -> ReadOutcome {
+    let mut o = outcome.clone();
+    o.answers.retain(
+        |a| !matches!(a, Answer::Pds(read, _) if matches!(read.outcome, RecordAnswer::Version(_))),
+    );
+    for a in &mut o.answers {
+        if let Answer::Index(IndexAnswer::Versions { versions, .. }) = a {
+            versions.clear();
+        }
+    }
+    o
 }
 
 /// Steps 1 and 3 for a held version: the row, committed.
@@ -388,10 +541,31 @@ async fn reveal_fetch(
         return Err(Stop::Refused(crate::purge::snapshot_purged()));
     }
     let outcome = svc.reveal_read(&req.uri, did).await.map_err(internal)?;
+    // Step 2's edge check for a context `reply` / `quoted_by`: on V(R), the
+    // versions just read included.
+    let edge_holds = match req.anchor.as_ref().filter(|_| basis == Basis::Context) {
+        Some(a) if matches!(a.relation, Relation::Reply | Relation::QuotedBy) => {
+            let mut c = st.pool.acquire().await.map_err(internal)?;
+            let held = stored_values(&mut c, &req.uri).await.map_err(internal)?;
+            let read = fetched_values(&outcome);
+            r_edge(
+                held.iter().map(|(_, v)| v).chain(read.iter()),
+                &a.uri,
+                a.relation,
+            )
+        }
+        _ => true,
+    };
+    let outcome = if edge_holds {
+        outcome
+    } else {
+        without_versions(&outcome)
+    };
     let mut tx = OrderedTx::begin(&st.pool).await.map_err(internal)?;
     enum Next {
         Purged,
         Refused(FetchRefusal),
+        NoEdge,
         NotHeld,
         Row(i64),
     }
@@ -401,6 +575,9 @@ async fn reveal_fetch(
             return Ok(Next::Purged);
         }
         let applied = svc.reveal_apply(tx.conn(), &req.uri, did, &outcome).await?;
+        if !edge_holds {
+            return Ok(Next::NoEdge);
+        }
         if applied.stored.is_empty() {
             return Ok(Next::Refused(
                 fetch_refusal(tx.conn(), &req.uri, &applied).await,
@@ -430,6 +607,12 @@ async fn reveal_fetch(
         Ok(Next::Refused(why)) => {
             tx.commit().await.map_err(internal)?;
             Err(Stop::Fetch(why))
+        }
+        // A refused context reveal whose read completed: the read applied,
+        // no version stored, no row.
+        Ok(Next::NoEdge) => {
+            tx.commit().await.map_err(internal)?;
+            Err(Stop::Refused(not_revealable()))
         }
         Ok(Next::Purged) => {
             let _ = tx.rollback().await;
@@ -479,6 +662,11 @@ pub struct RevealView {
     pub held_blobs: Vec<String>,
     /// The decode failed (cairn's own words), else empty.
     pub error: String,
+    /// The reveal panel offers Reveal as context for `quote_ref` (this post
+    /// is revealable on its own and the quote is a private post).
+    pub quote_form: bool,
+    /// The same for `payload_quote`, as a `via_reveal` request.
+    pub via_form: bool,
 }
 
 impl std::fmt::Debug for RevealView {
@@ -498,7 +686,16 @@ fn json_text(v: Option<&Value>) -> String {
 
 impl RevealView {
     fn from_revealed(base: Self, r: &Revealed) -> Self {
+        // Only a post revealable on its own is an anchor (context does not
+        // chain), and only private posts are revealed as context.
+        let anchor = base.basis != Basis::Context.as_str();
+        let private = |u: &Option<String>| {
+            u.as_deref()
+                .is_some_and(|u| Subject::record(u).is_ok_and(|s| s.is_private_post()))
+        };
         Self {
+            quote_form: anchor && private(&r.quote_ref),
+            via_form: anchor && private(&r.payload_quote),
             form: match r.form {
                 Form::Text => "text form",
                 Form::EncodedText => "encoded, text-form payload",
@@ -532,6 +729,10 @@ pub struct RevealTemplate<'a> {
     pub csrf: &'a str,
     /// The revealed version.
     pub r: &'a RevealView,
+    /// A's reveal, shown first, before a `via_reveal` context reveal.
+    pub first: Option<&'a RevealView>,
+    /// A refusal note (a failed `via_reveal` check), or empty.
+    pub note: &'a str,
     /// The action panels, rendered, with the gated choices.
     pub actions: &'a str,
 }
@@ -668,18 +869,62 @@ pub async fn reveal(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         Ok(r) => r,
         Err(e) => return refused(&e),
     };
-    let basis = {
-        let r = async {
-            let mut c = st.pool.acquire().await?;
-            own_basis(&mut c, &req.subject).await
-        };
-        match r.await {
-            Ok(Some(b)) => b,
-            Ok(None) => {
-                tracing::info!(event = "reveal_refused", by = %s.did, uri = %req.uri, reason = "no_basis");
+    let mut first: Option<RevealView> = None;
+    let basis = match decide_basis(&st, &s, &req).await {
+        Ok(Decided::Basis(b)) => b,
+        Ok(Decided::ViaReveal(a_basis)) => {
+            // Step 1 of "A quote only in the payload": a full reveal of that
+            // version of A on its own basis, its decode checked in memory.
+            let Some(anchor) = req.anchor.as_ref() else {
                 return refused(&not_revealable());
+            };
+            let a_req = RevealRequest {
+                subject: anchor.subject.clone(),
+                uri: anchor.uri.clone(),
+                cid: anchor.cid.clone(),
+                fetch: false,
+                rationale: req.rationale.clone(),
+                anchor: None,
+            };
+            let committed = match reveal_held(&st, &s, &a_req, a_basis).await {
+                Ok(c) => c,
+                Err(Stop::Refused(e)) => return refused(&e),
+                Err(Stop::Fetch(why)) => return fetch_refused(&st, &s, &a_req, why).await,
+            };
+            log_written(&s, &a_req, committed);
+            let (view, quotes) = match decode_committed(&st, committed).await {
+                Ok(x) => x,
+                Err(r) => return r,
+            };
+            if quotes.as_deref() != Some(req.uri.as_str()) {
+                // Nothing of A's embed is logged: not even which post it
+                // does not quote.
+                tracing::info!(event = "reveal_refused", by = %s.did, reason = "via_reveal_check");
+                return render_reveal(
+                    &st,
+                    &s,
+                    &a_req,
+                    &view,
+                    None,
+                    StatusCode::FORBIDDEN,
+                    "NotRevealable: the post is not quoted in this version's content.",
+                )
+                .await;
             }
-            Err(e) => return Error::from(e).into_response(),
+            first = Some(view);
+            Basis::Context
+        }
+        Err(e) => {
+            if req
+                .anchor
+                .as_ref()
+                .is_some_and(|a| a.relation == Relation::ViaReveal)
+            {
+                tracing::info!(event = "reveal_refused", by = %s.did, error = %e);
+            } else {
+                tracing::info!(event = "reveal_refused", by = %s.did, uri = %req.uri, error = %e);
+            }
+            return refused(&e);
         }
     };
     // Steps 2 and 3.
@@ -696,32 +941,106 @@ pub async fn reveal(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         }
         Err(Stop::Fetch(why)) => return fetch_refused(&st, &s, &req, why).await,
     };
+    log_written(&s, &req, committed);
+    let (view, _) = match decode_committed(&st, committed).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    render_reveal(&st, &s, &req, &view, first.as_ref(), StatusCode::OK, "").await
+}
+
+fn log_written(s: &Session, req: &RevealRequest, c: Committed) {
     tracing::info!(
         event = "private_view_written",
-        id = committed.view_id,
+        id = c.view_id,
         by = %s.did,
         uri = %req.uri,
-        basis = committed.basis.as_str()
+        basis = c.basis.as_str()
     );
-    // Step 4: the grant, from the committed row only.
-    let grant = match PrivateViewGrant::from_committed(&st.pool, committed.view_id).await {
-        Ok(g) => g,
-        Err(e) => return refused_internal(e),
+}
+
+/// What decides a reveal's basis (step 1).
+enum Decided {
+    /// R's own basis, or the context basis with its edge checked.
+    Basis(Basis),
+    /// A payload-only quote: reveal A first, on this basis of A's.
+    ViaReveal(Basis),
+}
+
+/// Step 1's basis check: R's own basis decides and the anchor is
+/// ignored; else a context reveal needs A ≠ R, A revealable on its own and
+/// the named edge (`parent`, `root`, `quote` on V(A); `reply`, `quoted_by`
+/// on R's held versions for a held reveal, after the read for a fetch; a
+/// payload-only quote by revealing A again).
+async fn decide_basis(
+    st: &UiState,
+    s: &Session,
+    req: &RevealRequest,
+) -> Result<Decided, XrpcError> {
+    let db = |e: sqlx::Error| {
+        tracing::error!(event = "reveal_failed", error = %e);
+        XrpcError::internal()
     };
-    // Step 5: the stored version the row names, decoded.
-    let block: Option<Vec<u8>> = match sqlx::query_scalar(
-        "SELECT value_cbor FROM subject_snapshot WHERE uri = $1 AND cid = $2",
-    )
-    .bind(grant.subject_uri())
-    .bind(grant.cid())
-    .fetch_optional(&st.pool)
-    .await
-    {
-        Ok(b) => b,
-        Err(e) => return refused_internal(e),
+    let mut c = st.pool.acquire().await.map_err(db)?;
+    if let Some(b) = own_basis(&mut c, &req.subject).await.map_err(db)? {
+        return Ok(Decided::Basis(b));
+    }
+    let Some(a) = &req.anchor else {
+        return Err(not_revealable());
     };
+    if a.uri == req.uri {
+        return Err(not_revealable());
+    }
+    // An anchor revealable only as context is never an anchor: context does
+    // not chain.
+    let Some(a_basis) = own_basis(&mut c, &a.subject).await.map_err(db)? else {
+        return Err(not_revealable());
+    };
+    let holds = match a.relation {
+        Relation::Parent | Relation::Root | Relation::Quote => {
+            anchor_edge(&mut c, &s.did, &a.uri, &req.uri, a.relation)
+                .await
+                .map_err(db)?
+        }
+        Relation::Reply | Relation::QuotedBy if req.fetch => true,
+        Relation::Reply | Relation::QuotedBy => {
+            let held = stored_values(&mut c, &req.uri).await.map_err(db)?;
+            r_edge(held.iter().map(|(_, v)| v), &a.uri, a.relation)
+        }
+        Relation::ViaReveal => {
+            return if a.cid.is_some() {
+                Ok(Decided::ViaReveal(a_basis))
+            } else {
+                Err(not_revealable())
+            };
+        }
+    };
+    if holds {
+        Ok(Decided::Basis(Basis::Context))
+    } else {
+        Err(not_revealable())
+    }
+}
+
+/// Steps 4 and 5: the grant from the committed row, then the decode of the
+/// stored version it names. Also returns the merged `embed`'s quoted URI,
+/// for the `via_reveal` check, in memory only.
+async fn decode_committed(
+    st: &UiState,
+    committed: Committed,
+) -> Result<(RevealView, Option<String>), Response> {
+    let grant = PrivateViewGrant::from_committed(&st.pool, committed.view_id)
+        .await
+        .map_err(refused_internal)?;
+    let block: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1 AND cid = $2")
+            .bind(grant.subject_uri())
+            .bind(grant.cid())
+            .fetch_optional(&st.pool)
+            .await
+            .map_err(refused_internal)?;
     let Some(block) = block else {
-        return refused(&crate::purge::snapshot_purged());
+        return Err(refused(&crate::purge::snapshot_purged()));
     };
     tracing::info!(event = "reveal_decode", id = grant.view_id());
     let base = RevealView {
@@ -731,34 +1050,55 @@ pub async fn reveal(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         view_id: grant.view_id(),
         ..RevealView::default()
     };
-    let view =
+    Ok(
         match decode::reveal(&grant, registry(), grant.subject_uri(), grant.cid(), &block).await {
-            Ok(r) => RevealView::from_revealed(base, &r),
+            Ok(r) => {
+                let quotes = context::embed_quote(r.embed.as_ref());
+                (RevealView::from_revealed(base, &r), quotes)
+            }
             Err(e) => {
                 tracing::info!(event = "reveal_decode_failed", id = grant.view_id(), error = %e);
-                RevealView {
-                    error: format!("The content could not be shown: {e}."),
-                    ..base
-                }
+                (
+                    RevealView {
+                        error: format!("The content could not be shown: {e}."),
+                        ..base
+                    },
+                    None,
+                )
             }
-        };
-    // Step 6: render, no-store.
+        },
+    )
+}
+
+/// Step 6: the page, `no-store`, with the action panels for the revealed
+/// post (`first`: A's reveal before a `via_reveal` context reveal).
+async fn render_reveal(
+    st: &UiState,
+    s: &Session,
+    req: &RevealRequest,
+    view: &RevealView,
+    first: Option<&RevealView>,
+    code: StatusCode,
+    note: &str,
+) -> Response {
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
-    let actions = match panel_with_gated(&st, &s, &req.subject, &req.uri, &view.held_blobs).await {
+    let actions = match panel_with_gated(st, s, &req.subject, &req.uri, &view.held_blobs).await {
         Ok(a) => a,
         Err(e) => return Error::from(e).into_response(),
     };
     no_store(render(
-        StatusCode::OK,
+        code,
         &RevealTemplate {
             status: &status,
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
-            r: &view,
+            r: view,
+            first,
+            note,
             actions: &actions,
         },
     ))

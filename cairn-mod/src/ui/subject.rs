@@ -1019,7 +1019,9 @@ pub struct SubjectTemplate<'a> {
     /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
     /// outside the refreshed panel so a refresh never clears a form.
     pub actions: &'a str,
-    /// The reveal forms, rendered ([`super::reveal::forms_for`]), or empty.
+    /// The reveal forms ([`super::reveal::forms_for`]) and the Context or
+    /// Private posts section ([`super::context::section_for`]), rendered, or
+    /// empty.
     pub reveal: &'a str,
 }
 
@@ -1093,6 +1095,10 @@ pub async fn subject(
     };
     let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {
         Ok(r) => r,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
+        Ok(c) => format!("{reveal}{c}"),
         Err(e) => return Error::from(e).into_response(),
     };
     let refresh = refresh_url(&view.subject);

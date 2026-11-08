@@ -1,0 +1,14 @@
+<div class="listing">
+{% if !note.is_empty() %}<p class="listing-note">{{ note }}</p>{% endif %}
+{% if entries.is_empty() && note.is_empty() %}<p class="empty">No posts listed.</p>{% endif %}
+<ul>{% for e in entries %}<li class="listed">{{ e.uri }} · CID {{ e.cid }}{% if !e.created_at.is_empty() %} · created {{ e.created_at }}{% endif %}{% if e.unverified %} · assembled by prism from indexed fields{% endif %}
+<dl>{% for f in e.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
+<form method="post" action="/ui/reveal" class="{% if anchor.is_empty() %}reveal-listed{% else %}reveal-context{% endif %}"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="uri" value="{{ e.uri }}"><input type="hidden" name="fetch" value="1">
+{% if !anchor.is_empty() %}<input type="hidden" name="anchor" value="{{ anchor }}"><input type="hidden" name="relation" value="{{ relation }}">{% endif %}
+<label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
+<button>{% if anchor.is_empty() %}Reveal{% else %}Reveal as context{% endif %}</button></form></li>
+{% endfor %}</ul>
+{% if !next.is_empty() %}<div hx-get="{{ next }}" hx-trigger="click" hx-swap="outerHTML"><button>More</button></div>{% endif %}
+{% if !continue_pds.is_empty() %}<div hx-get="{{ continue_pds }}" hx-trigger="click" hx-swap="outerHTML"><button>Continue with the author's PDS</button></div>{% endif %}
+</div>

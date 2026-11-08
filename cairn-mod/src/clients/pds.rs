@@ -444,6 +444,33 @@ pub trait RecordSource: Send + Sync {
     fn account_state(&self, host: &Url, did: &str) -> impl Future<Output = AccountRead> + Send;
 }
 
+/// Lists an author's records at their PDS (`com.atproto.repo.listRecords`,
+/// unauthenticated): the Private posts section's fallback.
+pub trait RecordLister: Send + Sync {
+    /// One page of `collection` in `did`'s repo at `host`.
+    fn list_records(
+        &self,
+        host: &Url,
+        did: &str,
+        collection: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> impl Future<Output = Read<Result<RecordPage, ReadFailure>>> + Send;
+}
+
+impl RecordLister for PdsClient {
+    async fn list_records(
+        &self,
+        host: &Url,
+        did: &str,
+        collection: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Read<Result<RecordPage, ReadFailure>> {
+        PdsClient::list_records(self, host, did, collection, limit, cursor).await
+    }
+}
+
 /// The PDS admin calls the pusher and reconcile use.
 pub trait PdsAdmin: Send + Sync {
     /// Push `takedown` for `subject` to the target at `host` whose DID is

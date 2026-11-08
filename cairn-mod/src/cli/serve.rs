@@ -312,7 +312,7 @@ pub async fn serve_with<M, I>(
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
-    I: IndexSource + 'static,
+    I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
 {
     // The UI's OAuth client key: the same file rules as the signing key
     //; a refused file is a configuration error.
@@ -834,6 +834,17 @@ mod tests {
     impl IndexSource for NoIndex {
         async fn get_record_versions(&self, _uri: &str) -> IndexAnswer {
             IndexAnswer::NotFound { degraded: false }
+        }
+    }
+
+    impl crate::clients::prism::e5::PrivateListing for NoIndex {
+        async fn list_private_posts(
+            &self,
+            _by: &crate::clients::prism::e5::ListBy,
+            _limit: u8,
+            _cursor: Option<&str>,
+        ) -> crate::clients::prism::e5::ListAnswer {
+            crate::clients::prism::e5::ListAnswer::Failed("no listing".into())
         }
     }
 

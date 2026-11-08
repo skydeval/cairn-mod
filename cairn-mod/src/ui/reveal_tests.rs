@@ -36,34 +36,54 @@ use crate::testing::fixtures::{TestSubject, VersionFixture};
 use crate::testing::log_capture::Capture;
 use crate::xrpc::emit_event::EmitRoute;
 
-const PP: &str = "tools.kryphocron.feed.postPrivate";
-const TRIAGE: &str = "did:plc:revealtriage";
-const MODERATOR: &str = "did:plc:revealmoderator";
-const MARK_TEXT: &str = "zq-reveal-marker-text";
+pub(super) const PP: &str = "tools.kryphocron.feed.postPrivate";
+pub(super) const TRIAGE: &str = "did:plc:revealtriage";
+pub(super) const MODERATOR: &str = "did:plc:revealmoderator";
+pub(super) const MARK_TEXT: &str = "zq-reveal-marker-text";
 const MARK_FACET: &str = "zq-reveal-marker-facet";
 const MARK_EMBED: &str = "zq-reveal-marker-embed";
 const BLOB: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
-const RATIONALE: &str = "reviewing the report on this post";
+pub(super) const RATIONALE: &str = "reviewing the report on this post";
 
-fn uri(rkey: &str) -> String {
+pub(super) fn uri(rkey: &str) -> String {
     format!("at://{AUTHOR}/{PP}/{rkey}")
 }
 
 /// An encoded `postPrivate` value (ATProto JSON) at `rkey`: a content-form
 /// payload with a marker in its text, facets and embed, plus `extra` record
 /// fields.
-fn post(rkey: &str, extra: Value) -> Value {
-    let mut payload = vec![crate::decode::CONTENT_FORM_MARKER];
-    payload.extend(
-        serde_json::to_vec(&json!({
+pub(super) fn post(rkey: &str, extra: Value) -> Value {
+    post_with(
+        rkey,
+        &json!({
             "text": MARK_TEXT,
             "facets": [{"index": {"byteStart": 0, "byteEnd": 1},
                         "features": [{"$type": "app.bsky.richtext.facet#tag", "tag": MARK_FACET}]}],
             "embed": {"$type": "app.bsky.embed.external",
                       "external": {"uri": "https://example.com", "title": MARK_EMBED, "description": ""}}
-        }))
-        .unwrap(),
-    );
+        }),
+        extra,
+    )
+}
+
+/// An encoded post whose content-form payload `embed` quotes `target`
+/// (marker in its text), with no clear `quote` and no record-level `embed`.
+pub(super) fn post_quoting(rkey: &str, target: &str) -> Value {
+    post_with(
+        rkey,
+        &json!({
+            "text": MARK_TEXT,
+            "embed": {"$type": "app.bsky.embed.record",
+                      "record": {"uri": target, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}
+        }),
+        json!({}),
+    )
+}
+
+/// An encoded post at `rkey` with the content-form `content`, plus `extra`.
+fn post_with(rkey: &str, content: &Value, extra: Value) -> Value {
+    let mut payload = vec![crate::decode::CONTENT_FORM_MARKER];
+    payload.extend(serde_json::to_vec(content).unwrap());
     let enc =
         kryphocron::codec::laquna::encode_standalone(&payload, AUTHOR, PP, rkey, 1_700_000_000)
             .expect("encode");
@@ -83,7 +103,7 @@ fn post(rkey: &str, extra: Value) -> Value {
 }
 
 /// `(canonical CID, stored block)` of a value.
-fn stored(v: &Value) -> (String, Vec<u8>) {
+pub(super) fn stored(v: &Value) -> (String, Vec<u8>) {
     let c = check_version(v, None).unwrap();
     (c.cid.canonical(), c.block)
 }
@@ -100,7 +120,7 @@ fn assert_opaque(block: &[u8]) {
 }
 
 /// A chained `moderation_event` on `(did, path)` (a basis).
-async fn event_on(pool: &PgPool, did: &str, path: &str) {
+pub(super) async fn event_on(pool: &PgPool, did: &str, path: &str) {
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
     append_event(
@@ -121,15 +141,15 @@ async fn event_on(pool: &PgPool, did: &str, path: &str) {
     tx.commit().await.unwrap();
 }
 
-struct Env {
+pub(super) struct Env {
     _xrpc: crate::xrpc::tests::Env,
     addr: std::net::SocketAddr,
     http: reqwest::Client,
-    index: Arc<Index>,
-    pds: Arc<Records>,
+    pub(super) index: Arc<Index>,
+    pub(super) pds: Arc<Records>,
 }
 
-async fn env(pool: &PgPool) -> Env {
+pub(super) async fn env(pool: &PgPool) -> Env {
     let xrpc = crate::xrpc::tests::env(pool).await;
     let h = intake(pool, scoped(Mode::Community));
     let index = h.index.clone();
@@ -192,7 +212,7 @@ async fn env(pool: &PgPool) -> Env {
 }
 
 /// A member's session: `(cookie, csrf)`.
-async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
+pub(super) async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     if roles::lookup(pool, did).await.unwrap().is_none() {
         add_member(pool, did, role).await.unwrap();
     }
@@ -203,13 +223,43 @@ async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     )
 }
 
-struct Answer {
-    status: u16,
-    cache: String,
-    body: String,
+pub(super) struct Answer {
+    pub(super) status: u16,
+    pub(super) cache: String,
+    pub(super) body: String,
 }
 
 impl Env {
+    /// GET `path` with `query`: `(status, body)`.
+    pub(super) async fn get(
+        &self,
+        cookie: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> (u16, String) {
+        let r = self
+            .http
+            .get(format!("http://{}{path}", self.addr))
+            .query(query)
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        (status, unescape(&r.text().await.unwrap()))
+    }
+
+    /// A reveal with every field given as owned values.
+    pub(super) async fn reveal_owned(
+        &self,
+        who: &(String, String),
+        fields: &[(&str, String)],
+    ) -> Answer {
+        let mut form: Vec<(&str, &str)> = vec![("csrf", who.1.as_str()), ("rationale", RATIONALE)];
+        form.extend(fields.iter().map(|(k, v)| (*k, v.as_str())));
+        self.post(&who.0, &form).await
+    }
+
     async fn post(&self, cookie: &str, form: &[(&str, &str)]) -> Answer {
         let r = self
             .http
@@ -234,7 +284,12 @@ impl Env {
 
     /// A reveal of `uri` by the session `(cookie, csrf)`, with `extra`
     /// fields.
-    async fn reveal(&self, who: &(String, String), uri: &str, extra: &[(&str, &str)]) -> Answer {
+    pub(super) async fn reveal(
+        &self,
+        who: &(String, String),
+        uri: &str,
+        extra: &[(&str, &str)],
+    ) -> Answer {
         let mut form = vec![
             ("csrf", who.1.as_str()),
             ("uri", uri),
@@ -244,7 +299,7 @@ impl Env {
         self.post(&who.0, &form).await
     }
 
-    async fn screen(&self, cookie: &str, subject: &str) -> String {
+    pub(super) async fn screen(&self, cookie: &str, subject: &str) -> String {
         let r = self
             .http
             .get(format!("http://{}/ui/subject", self.addr))
@@ -268,8 +323,25 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+pub(super) async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+/// Row counts of every table of the schema.
+pub(super) async fn all_rows(pool: &PgPool) -> Vec<(String, i64)> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    for t in tables {
+        let n = count(pool, &format!("SELECT count(*) FROM \"{t}\"")).await;
+        out.push((t, n));
+    }
+    out
 }
 
 /// Every `(table.column)` of the schema whose value contains `needle`: text
@@ -317,7 +389,7 @@ async fn assert_no_marker_at_rest(pool: &PgPool, log: &str) {
 }
 
 /// `(moderator, uri, cid, basis, rationale)` of every `private_view` row.
-async fn views(pool: &PgPool) -> Vec<(String, String, String, String, String)> {
+pub(super) async fn views(pool: &PgPool) -> Vec<(String, String, String, String, String)> {
     sqlx::query_as(
         "SELECT moderator_did, subject_uri, cid, basis, rationale FROM private_view ORDER BY id",
     )

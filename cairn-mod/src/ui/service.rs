@@ -12,15 +12,17 @@ use futures_util::future::BoxFuture;
 use sqlx::PgConnection;
 use tokio::time::Instant;
 
+use super::context::{E5_PAGE, PDS_PAGE, PdsListing};
 use crate::auth::roles::Role;
-use crate::clients::pds::RecordSource;
+use crate::clients::pds::{AccountState, AccountStep, RecordLister, RecordSource};
+use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
 use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake};
 use crate::model::events::Event;
 use crate::model::scope::MembershipSource;
-use crate::model::snapshot::chain::{Applied, AppviewSource, IndexSource, ReadOutcome};
+use crate::model::snapshot::chain::{self, Applied, AppviewSource, IndexSource, ReadOutcome};
 use crate::model::snapshot::e5::RequestBudget;
-use crate::model::subject::Subject;
+use crate::model::subject::{POST_PRIVATE, Subject};
 use crate::outbox::rows::TargetResolver;
 use crate::xrpc::emit_event::{self, EmitRoute};
 
@@ -68,13 +70,26 @@ pub trait UiService: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Applied, sqlx::Error>> {
         Box::pin(async { Err(sqlx::Error::Protocol("no source clients".into())) })
     }
+
+    /// One page of E5's `listPrivatePosts` (25 per page) on the
+    /// interactive class. Display data only.
+    fn list_e5(&self, _by: ListBy, _cursor: Option<String>) -> BoxFuture<'_, ListAnswer> {
+        Box::pin(async { ListAnswer::Failed("no listing source".into()) })
+    }
+
+    /// One page of `did`'s `postPrivate` records from the author's PDS:
+    /// steps 1–2 of "Reading the author's PDS" first, then `listRecords` (5
+    /// per page) only for an active repo. Display data only.
+    fn list_pds<'a>(&'a self, _did: &'a str, _cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
+        Box::pin(async { PdsListing::Failed("no listing source".into()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
 where
     M: MembershipSource + 'static,
-    I: IndexSource + 'static,
-    R: RecordSource + 'static,
+    I: IndexSource + PrivateListing + 'static,
+    R: RecordSource + RecordLister + 'static,
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
@@ -114,6 +129,47 @@ where
         outcome: &'a ReadOutcome,
     ) -> BoxFuture<'a, Result<Applied, sqlx::Error>> {
         Box::pin(self.intake.apply_reveal_fetch(conn, uri, did, outcome))
+    }
+
+    fn list_e5(&self, by: ListBy, cursor: Option<String>) -> BoxFuture<'_, ListAnswer> {
+        Box::pin(async move {
+            self.intake
+                .index
+                .list_private_posts(&by, E5_PAGE, cursor.as_deref())
+                .await
+        })
+    }
+
+    fn list_pds<'a>(&'a self, did: &'a str, cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            let Some(host) = self
+                .intake
+                .resolver
+                .resolve_author(did)
+                .await
+                .and_then(|d| d.pds_endpoint())
+            else {
+                return PdsListing::Failed("the author's PDS is not known".into());
+            };
+            let pds = &*self.intake.pds;
+            let account = chain::account_check(pds, &host, did, None, Some(deadline)).await;
+            match account.outcome {
+                AccountStep::State(AccountState::Active) => {}
+                AccountStep::State(s) => return PdsListing::Inactive(s.as_str()),
+                AccountStep::Failed(f) => return PdsListing::Failed(f.to_string()),
+            }
+            let read = pds
+                .list_records(&host, did, POST_PRIVATE, PDS_PAGE, cursor.as_deref())
+                .await;
+            match read.outcome {
+                Ok(page) => PdsListing::Page {
+                    posts: page.records,
+                    cursor: page.cursor,
+                },
+                Err(f) => PdsListing::Failed(f.to_string()),
+            }
+        })
     }
 }
 

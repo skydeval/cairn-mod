@@ -322,6 +322,24 @@ impl E5Client {
     }
 }
 
+/// E5's listing (`listPrivatePosts`), as the UI's Private posts and Context
+/// sections call it. Display data only: nothing it returns is stored.
+pub trait PrivateListing: Send + Sync {
+    /// One page (`limit` 1 to 25).
+    fn list_private_posts(
+        &self,
+        by: &ListBy,
+        limit: u8,
+        cursor: Option<&str>,
+    ) -> impl std::future::Future<Output = ListAnswer> + Send;
+}
+
+impl PrivateListing for E5Client {
+    async fn list_private_posts(&self, by: &ListBy, limit: u8, cursor: Option<&str>) -> ListAnswer {
+        E5Client::list_private_posts(self, by, limit, cursor).await
+    }
+}
+
 impl IndexSource for E5Client {
     async fn get_record_versions(&self, uri: &str) -> IndexAnswer {
         match self

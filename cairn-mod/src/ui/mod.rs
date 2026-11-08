@@ -8,6 +8,7 @@
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
+//! - [`context`]: the Context section and the Private posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders.
@@ -23,11 +24,13 @@
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
-//! `GET /ui/subject/suspension-warning`, `POST /ui/reveal`, `GET /ui/outbox`,
+//! `GET /ui/subject/suspension-warning`, `POST /ui/reveal`, `GET /ui/context`,
+//! `GET /ui/private-posts`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve` and the htmx script. Every `/ui` answer is `Cache-Control: no-store`,
 //! except the versioned htmx script.
 
 pub mod actions;
+pub mod context;
 pub mod email;
 pub mod oauth;
 pub mod outbox;
@@ -316,6 +319,8 @@ pub fn router(state: UiState) -> Router {
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
         .route(reveal::REVEAL_PATH, axum::routing::post(reveal::reveal))
+        .route(context::CONTEXT_PATH, get(context::context_listing))
+        .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
         .route(screens::HTMX_PATH, get(screens::htmx))
@@ -507,6 +512,8 @@ mod proxy_template_tests {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod context_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]
