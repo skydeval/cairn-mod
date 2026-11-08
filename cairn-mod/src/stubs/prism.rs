@@ -7,10 +7,11 @@
 //!  "members": {"did:plc:a": "member"},
 //!  "records": {"at://…": {"cid": "…", "value": {…}, "indexedAt": "…",
 //!                         "live": {"cid": "…", "at": "…"}, "pending": false,
-//!                         "verified": true}},
+//!                         "verified": true, "answerUri": "at://…"}},
 //!  "degraded": false,
 //!  "fail": {"tools.cairn.appview.getMemberships": 429},
 //!  "delayMs": {"tools.cairn.appview.getRecordVersions": 4000},
+//!  "uriDelayMs": {"at://…": 40000},
 //!  "publicLabeler": "did:web:mod.example",
 //!  "privateLabeler": "did:web:private.mod.example",
 //!  "restoreStates": {"<caller DID>": {"<subject>": {"state": "restoring",
@@ -22,7 +23,8 @@
 //!   for E6 on demand). Another method: `501 MethodNotImplemented`.
 //! - A method in `delayMs` stalls that many milliseconds before it is
 //!   answered (the token check included), so one method can time out while
-//!   the others answer at once.
+//!   the others answer at once. A URI in `uriDelayMs` stalls E5's answer
+//!   for that URI alone (the longer of the two stalls applies).
 //! - The caller is the token's `iss` without its fragment. The private
 //!   labeler (`privateLabeler`) may call E6 only: `401 InvalidToken` on every
 //!   other method. E6 admits it and the public labeler (`publicLabeler`; any
@@ -35,7 +37,8 @@
 //! - E1: above 100 DIDs is `400 InvalidRequest`; duplicates answered once;
 //!   unknown DIDs `notMember`; `dids` absent answers the scope alone.
 //! - E5 versions: an unheld URI is `400 RecordNotFound`; a held one answers
-//!   its version (none while `pending`), `live` and `degraded`.
+//!   its version (none while `pending`), `live` and `degraded`, under the
+//!   asked URI, or under its `answerUri` when set (a wrong answer).
 //! - The listing: exactly one of `author`, `replyParent` (`reply.parent.uri`)
 //!   or `quoteOf` (the clear `quote.uri`, else the record-level
 //!   `embed.record.uri`), `limit` 1..=25, an offset cursor, newest
@@ -94,6 +97,15 @@ async fn xrpc(
         .get(&nsid)
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    // And per URI for E5 (one URI timing out while the others answer).
+    let uri_delay = if nsid == E5 {
+        param(&params(q.as_deref()), "uri")
+            .and_then(|u| c.state()["uriDelayMs"].get(u).and_then(Value::as_u64))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let delay = delay.max(uri_delay);
     if delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
@@ -225,9 +237,11 @@ fn versions(st: &Value, p: &[(String, String)]) -> Response {
     } else {
         json!({"cid": r["cid"], "at": r["indexedAt"]})
     };
+    // `answerUri`: a wrong answer naming another URI.
+    let answered = r["answerUri"].as_str().unwrap_or(uri);
     checked(
         E5,
-        json!({"uri": uri, "versions": versions, "live": live,
+        json!({"uri": answered, "versions": versions, "live": live,
                "degraded": st["degraded"].as_bool().unwrap_or(false)}),
     )
 }
@@ -304,5 +318,5 @@ pub fn router(ctl: Ctl) -> Router {
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
     json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {},
-           "delayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
+           "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
 }

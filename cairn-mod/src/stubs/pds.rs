@@ -4,7 +4,7 @@
 //! State:
 //!
 //! ```json
-//! {"records": {"at://…": {"cid": "…", "value": {…}}},
+//! {"records": {"at://…": {"cid": "…", "value": {…}, "answerUri": "at://…"}},
 //!  "repos": {"did:plc:a": {"active": true, "status": null, "rev": "…",
 //!                          "commit": "<cid>", "deleted": false}},
 //!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
@@ -45,7 +45,8 @@
 //! the takedown. `getBlob` streams in `chunkBytes` pieces, `delayMs` apart.
 //! `read.delayMs` stalls `getRepoStatus` and `getRecord`; a URI in
 //! `read.fail` makes its `getRecord` answer that status (a failing PDS for
-//! one record, the account still active).
+//! one record, the account still active). A record with `answerUri` is
+//! answered under that URI instead of the asked one (a wrong answer).
 //!
 //! `push.ignore` answers a push `200` without changing `takedowns` (a PDS
 //! that accepts a push and never applies it, so `getSubjectStatus` keeps
@@ -192,7 +193,10 @@ async fn get_record(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQu
     }
     match st["records"].get(&uri) {
         Some(r) if param(&p, "cid").is_none_or(|c| r["cid"].as_str() == Some(c)) => {
-            axum::Json(json!({"uri": uri, "cid": r["cid"], "value": r["value"]})).into_response()
+            // `answerUri`: a wrong answer naming another URI.
+            let answered = r["answerUri"].as_str().unwrap_or(&uri);
+            axum::Json(json!({"uri": answered, "cid": r["cid"], "value": r["value"]}))
+                .into_response()
         }
         _ => xrpc_error(400, "RecordNotFound"),
     }

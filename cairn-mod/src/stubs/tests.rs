@@ -190,6 +190,64 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
     );
 }
 
+/// #62 : `uriDelayMs` stalls E5 for one URI while another answers
+/// at once; `answerUri` makes the E5 and PDS stubs answer a record under
+/// another URI (a wrong answer).
+#[tokio::test]
+async fn one_uri_stalls_and_a_record_can_be_answered_at_another_uri() {
+    let other = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k2";
+    let v = private_value(1);
+    let cid = check_version(&v, None).unwrap().cid.canonical();
+    let ctl = Ctl::new(prism::initial());
+    ctl.update(|s| {
+        for u in [PRIV, other] {
+            s["records"][u] = json!({"cid": cid, "value": v, "indexedAt": "2026-11-01T00:00:00Z"});
+        }
+        s["uriDelayMs"][PRIV] = json!(1500);
+    });
+    let base = up(prism::router(ctl.clone())).await;
+    let t = std::time::Instant::now();
+    let (s, b) = get(&format!("{base}/xrpc/{E5}?uri={other}"), Some(E5)).await;
+    assert_eq!((s, b["uri"].as_str()), (200, Some(other)));
+    assert!(t.elapsed() < Duration::from_millis(1000), "the other URI");
+    let t = std::time::Instant::now();
+    assert_eq!(
+        get(&format!("{base}/xrpc/{E5}?uri={PRIV}"), Some(E5))
+            .await
+            .0,
+        200
+    );
+    assert!(
+        t.elapsed() >= Duration::from_millis(1500),
+        "this URI stalls"
+    );
+    ctl.update(|s| {
+        s["uriDelayMs"] = json!({});
+        s["records"][PRIV]["answerUri"] = json!(other);
+    });
+    let (s, b) = get(&format!("{base}/xrpc/{E5}?uri={PRIV}"), Some(E5)).await;
+    assert_eq!((s, b["uri"].as_str()), (200, Some(other)), "another URI");
+
+    let pds_ctl = Ctl::new(pds::initial());
+    let rec = "at://did:plc:a/app.bsky.feed.post/1";
+    pds_ctl.update(|s| {
+        s["records"][rec] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"},
+                                   "answerUri": "at://did:plc:a/app.bsky.feed.post/2"});
+    });
+    let base = up(pds::router(pds_ctl)).await;
+    let (s, b) = get(
+        &format!(
+            "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (s, b["uri"].as_str()),
+        (200, Some("at://did:plc:a/app.bsky.feed.post/2"))
+    );
+}
+
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 const PUBLIC_LABELER: &str = "did:web:mod.example";
 const PRIVATE_LABELER: &str = "did:web:private.mod.example";
