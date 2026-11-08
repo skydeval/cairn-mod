@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::clients::did::Freshness;
+use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::http::{HttpClient, Limits};
 use crate::config::Loaded;
 use crate::error::exit;
@@ -996,6 +996,16 @@ pub fn run(config_path: &Path, args: &Args<'_>) -> ExitCode {
     super::runtime().block_on(run_loaded(&loaded, args))
 }
 
+/// The replay's HTTP client and DID resolver: the upstream pair `cairn
+/// serve` uses, so every DID resolves where serve resolves it. In a `stubs`
+/// build that is `[dev] plc_url` over a client admitting `[dev]
+/// stub_origins`; a plain client there could not fetch from the stub PLC.
+fn replay_clients(loaded: &Loaded) -> (HttpClient, DidResolver) {
+    let http = super::serve::upstream_http(loaded);
+    let resolver = super::serve::upstream_resolver(loaded, http.clone());
+    (http, resolver)
+}
+
 async fn run_loaded(loaded: &Loaded, args: &Args<'_>) -> ExitCode {
     let refused = |msg: &str| {
         eprintln!("cairn admin restore-replay: {msg}");
@@ -1033,8 +1043,7 @@ async fn run_loaded(loaded: &Loaded, args: &Args<'_>) -> ExitCode {
         }
         println!("note: {why}; printing the plan only");
     }
-    let http = HttpClient::new();
-    let resolver = super::serve::upstream_resolver(loaded, http.clone());
+    let (http, resolver) = replay_clients(loaded);
     let pds = match args.moderator_pds {
         Some(u) => u.clone(),
         None => match resolver.resolve(args.moderator, Freshness::Fresh).await {

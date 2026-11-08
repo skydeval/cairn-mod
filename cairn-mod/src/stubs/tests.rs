@@ -1058,6 +1058,25 @@ fn the_source_binding_drops_misrouted_labels() {
     assert!(st["subjects"].get(private).is_none(), "not applied");
 }
 
+/// The consumer replays a labeler from 0 on cairn's `FutureCursor` error
+/// frame, as prism does after a restore; any other frame
+/// keeps its cursor.
+#[test]
+fn the_label_consumer_replays_from_zero_on_future_cursor() {
+    let err = |e: &str| {
+        LexValue::Map(BTreeMap::from([
+            ("error".to_owned(), LexValue::String(e.into())),
+            ("message".to_owned(), LexValue::String("ahead".into())),
+        ]))
+    };
+    assert!(labels::future_cursor(&err("FutureCursor")));
+    assert!(!labels::future_cursor(&err("ConsumerTooSlow")));
+    assert!(!labels::future_cursor(&LexValue::Map(BTreeMap::from([(
+        "seq".to_owned(),
+        LexValue::Integer(7)
+    )]))));
+}
+
 /// The private subscribe token is shaped as prism sends it, and cairn's
 /// private verifier accepts it.
 #[tokio::test]

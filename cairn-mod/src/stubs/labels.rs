@@ -274,6 +274,14 @@ pub fn take_frame(c: &Ctl, b: &[u8]) {
     }
 }
 
+/// Whether a frame body is the `FutureCursor` error.
+pub fn future_cursor(body: &LexValue) -> bool {
+    body.as_map()
+        .and_then(|m| m.get("error"))
+        .and_then(LexValue::as_str)
+        == Some("FutureCursor")
+}
+
 /// The connect request of one stream: the public one as is; the private one
 /// with prism's Bearer token and, when set, `privateHost` as `Host`.
 fn request(
@@ -302,7 +310,10 @@ fn request(
 
 /// Consume one labeler's stream for the life of the task: reconnects every
 /// second (a fresh token each time on the private one), resuming after the
-/// last `seq` that labeler sent.
+/// last `seq` that labeler sent, or from 0 after a `FutureCursor` answer
+/// (counted in `futureCursor`), as prism replays a restored labeler. prism
+/// also drops what the new generation does not re-issue; the stub keeps
+/// each subject's last state instead.
 async fn consume(c: Ctl, private: bool) {
     let mut cursor = 0i64;
     loop {
@@ -316,13 +327,21 @@ async fn consume(c: Ctl, private: bool) {
                     let Message::Binary(b) = msg else {
                         continue;
                     };
-                    if let Some((_, body)) = decode_parts(&b)
-                        && let Some(seq) = body
+                    if let Some((_, body)) = decode_parts(&b) {
+                        if let Some(seq) = body
                             .as_map()
                             .and_then(|m| m.get("seq"))
                             .and_then(LexValue::as_integer)
-                    {
-                        cursor = cursor.max(seq);
+                        {
+                            cursor = cursor.max(seq);
+                        }
+                        // prism's answer to `FutureCursor` (cairn restored
+                        // from a backup,, E2): replay this labeler
+                        // from 0 as a new generation.
+                        if future_cursor(&body) {
+                            cursor = 0;
+                            bump(&c, "futureCursor");
+                        }
                     }
                     take_frame(&c, &b);
                 }

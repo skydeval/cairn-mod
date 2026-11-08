@@ -38,6 +38,7 @@
 //! of cairn's that may be applied is a failed attempt.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgConnection;
@@ -231,8 +232,13 @@ where
         TimeDelta::hours(i64::from(self.config.prism.restore_grace_hours))
     }
 
-    /// One re-index pass: ask prism (when `restore` is given), then step
-    /// each open row.
+    /// One re-index pass: ask prism (when `restore` is given), then step up
+    /// to [`PASS_LIMIT`] open rows, starting after the id in `after` and
+    /// wrapping round, and leave `after` at the last row stepped. Open rows
+    /// stay open for days (the grace, `active`, the waits), so stepping the
+    /// lowest ids each pass would leave every row past the first
+    /// [`PASS_LIMIT`] unstepped; the rotation reaches each in turn, and with
+    /// at most [`PASS_LIMIT`] open rows every one is stepped every pass.
     ///
     /// # Errors
     ///
@@ -242,17 +248,23 @@ where
         &self,
         index: &I,
         restore: Option<&Restore>,
+        after: &AtomicI64,
     ) -> Result<ReindexReport, sqlx::Error> {
         let mut report = ReindexReport::default();
         if let Some(r) = restore {
             self.ask(r, &mut report).await?;
         }
         let rows: Vec<Row> = sqlx::query_as(&format!(
-            "SELECT {ROW} FROM prism_reindex_check WHERE ended_at IS NULL ORDER BY id LIMIT $1"
+            "SELECT {ROW} FROM prism_reindex_check WHERE ended_at IS NULL
+             ORDER BY (id <= $2), id LIMIT $1"
         ))
         .bind(PASS_LIMIT)
+        .bind(after.load(Ordering::Relaxed))
         .fetch_all(&self.pool)
         .await?;
+        if let Some(last) = rows.last() {
+            after.store(last.id, Ordering::Relaxed);
+        }
         for row in rows {
             match self.step(index, &row).await {
                 Ok((ended, attempted)) => {

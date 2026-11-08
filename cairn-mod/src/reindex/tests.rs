@@ -204,9 +204,45 @@ async fn a_minute_later(pool: &PgPool) {
 }
 
 async fn pass(h: &FakeIntake, p: Option<&Prism>) -> super::worker::ReindexReport {
-    h.reindex_pass(&h.index, p.map(|p| &p.restore))
+    let after = std::sync::atomic::AtomicI64::new(0);
+    h.reindex_pass(&h.index, p.map(|p| &p.restore), &after)
         .await
         .unwrap()
+}
+
+/// More open rows than one pass steps: the pass rotates, so a row past the
+/// first [`PASS_LIMIT`](crate::workers::snapshot::PASS_LIMIT) is stepped on
+/// the next pass (verification #63: 130 open rows from one mass reversal left
+/// every later row unstepped, its fallback never run).
+#[sqlx::test]
+async fn the_pass_rotates_through_more_open_rows_than_it_steps(pool: PgPool) {
+    let h = h(&pool);
+    let limit = crate::workers::snapshot::PASS_LIMIT;
+    for i in 0..=limit {
+        let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kw{i}");
+        check(&pool, &uri, TimeDelta::minutes(1)).await;
+    }
+    // Past the 7-day stop, a public post with no fallback: ends `unanswered`
+    // once it is stepped.
+    let late = check(
+        &pool,
+        &format!("at://{AUTHOR}/app.bsky.feed.post/3klate"),
+        TimeDelta::days(8),
+    )
+    .await;
+    let after = std::sync::atomic::AtomicI64::new(0);
+    h.reindex_pass(&h.index, None, &after).await.unwrap();
+    assert_eq!(
+        row(&pool, late).await.outcome,
+        None,
+        "not reached on pass 1"
+    );
+    h.reindex_pass(&h.index, None, &after).await.unwrap();
+    assert_eq!(
+        row(&pool, late).await.outcome.as_deref(),
+        Some("unanswered"),
+        "reached on pass 2"
+    );
 }
 
 fn stored(id: i64, uri: &str, val: &str, neg: bool) -> StoredLabel {

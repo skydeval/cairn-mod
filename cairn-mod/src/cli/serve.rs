@@ -653,12 +653,18 @@ where
     {
         let intake = intake.clone();
         let background_e5 = background_e5.clone();
+        // Where the next pass starts stepping open rows (they rotate).
+        let after = Arc::new(std::sync::atomic::AtomicI64::new(0));
         worker.register("reindex_check", move || {
             let intake = intake.clone();
             let index = background_e5.clone();
             let restore = restore.clone();
+            let after = after.clone();
             Box::pin(async move {
-                if let Err(e) = intake.reindex_pass(&index, restore.as_deref()).await {
+                if let Err(e) = intake
+                    .reindex_pass(&index, restore.as_deref(), &after)
+                    .await
+                {
                     tracing::warn!(
                         event = "reindex_check_pass_failed",
                         error = %crate::error::Error::from(e)

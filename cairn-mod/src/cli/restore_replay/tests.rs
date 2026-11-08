@@ -636,3 +636,48 @@ async fn the_replay_acts_as_the_moderator_over_admin_xrpc() {
     );
     assert_eq!(emits[0]["createdBy"], json!(MOD_DID));
 }
+
+/// In a `stubs` build the replay resolves DIDs where `cairn serve` does:
+/// `[dev] plc_url`, over a client that admits `[dev] stub_origins` (verification
+/// #63: a plain client refused the stub PLC's `http` URL, so no subject's
+/// DID resolved and the replay stopped at its first subject).
+#[cfg(feature = "stubs")]
+#[tokio::test]
+async fn the_replay_resolves_dids_at_the_configured_stub_plc() {
+    async fn plc(axum::extract::Path(did): axum::extract::Path<String>) -> Json<Value> {
+        let pds = json!({"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
+                         "serviceEndpoint": "https://pds.example"});
+        Json(json!({"id": did, "alsoKnownAs": [], "service": [pds]}))
+    }
+    let app = axum::Router::new().route("/{did}", get(plc));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let text = format!(
+        r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/k"
+[private_labeler]
+did = "did:web:labels-private.mod.example"
+public_url = "https://labels-private.mod.example"
+signing_key_path = "/pk"
+[prism]
+did = "did:web:prism.example"
+[ui]
+oauth_key_path = "/o"
+[dev]
+stub_origins = ["http://{addr}"]
+plc_url = "http://{addr}"
+"#
+    );
+    let env = |n: &str| (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned());
+    let loaded = crate::config::load(&text, &env).unwrap();
+    let (_, resolver) = replay_clients(&loaded);
+    let doc = resolver
+        .resolve(ACCT, Freshness::Fresh)
+        .await
+        .expect("the stub PLC answers");
+    assert_eq!(doc.pds_endpoint().unwrap().as_str(), "https://pds.example/");
+}
