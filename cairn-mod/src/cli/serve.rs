@@ -558,11 +558,13 @@ where
         // the SSRF client rebuilt HTTP/1.1-only.
         media: {
             let http = upstream_http(loaded);
+            crate::media::limits::log_memory_bound(&loaded.config.media);
             crate::media::Media::new(Arc::new(crate::media::fetch::Fetcher::new(
                 pool.clone(),
                 &http,
                 Arc::new(upstream_resolver(loaded, http.clone())),
                 loaded.config.media.clone(),
+                crate::media::limits::exempt_hosts(&loaded.config.enforcement),
             )))
         },
     };

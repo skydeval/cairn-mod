@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 use url::Url;
 
-use super::fetch::{FAILURE_HEADER, Fetcher, Span, TAIL};
+use super::fetch::{Bounds, FAILURE_HEADER, Fetcher, Span, TAIL};
 use super::kind::tests::{mp4, png};
 use super::{MediaRequest, PathKind, Serve};
 use crate::clients::did::DidResolver;
@@ -47,6 +47,8 @@ pub(crate) struct Behaviour {
     pub(crate) head_span: Option<u64>,
     /// Start every non-head `206` this many bytes late.
     pub(crate) shift: u64,
+    /// After the first request, serve this body instead.
+    pub(crate) then: Option<Vec<u8>>,
 }
 
 impl Behaviour {
@@ -61,6 +63,7 @@ impl Behaviour {
             max_span: None,
             head_span: None,
             shift: 0,
+            then: None,
         }
     }
 }
@@ -128,7 +131,14 @@ async fn answer(State(st): State<Stub>, headers: HeaderMap) -> Response {
         s.max_open = s.max_open.max(s.open);
         OpenGuard(st.seen.clone())
     };
-    let b = st.b.lock().unwrap().clone();
+    let b = {
+        let mut cur = st.b.lock().unwrap();
+        let b = cur.clone();
+        if let Some(next) = cur.then.take() {
+            cur.body = next;
+        }
+        b
+    };
     if let Some(code) = b.status {
         return StatusCode::from_u16(code).unwrap().into_response();
     }
@@ -230,6 +240,7 @@ pub(crate) async fn front(serve: Arc<dyn Serve>) -> std::net::SocketAddr {
         cid: String,
         mime: Option<String>,
         decoded: Option<String>,
+        session: Option<String>,
     }
     let app = Router::new().fallback(axum::routing::get(
         move |Query(q): Query<Q>, headers: HeaderMap| {
@@ -250,7 +261,7 @@ pub(crate) async fn front(serve: Arc<dyn Serve>) -> std::net::SocketAddr {
                             .get(header::RANGE)
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_owned),
-                        session: b"session".to_vec(),
+                        session: q.session.unwrap_or_default().into_bytes(),
                         hard_end: None,
                         arrived: Instant::now(),
                     })
@@ -282,8 +293,21 @@ pub(crate) async fn fetch(
     mime: Option<&str>,
     range: Option<&str>,
 ) -> Got {
+    fetch_as(addr, cid, mime, range, "session").await
+}
+
+/// [`fetch`] for the UI session `session`.
+pub(crate) async fn fetch_as(
+    addr: std::net::SocketAddr,
+    cid: &BlobCid,
+    mime: Option<&str>,
+    range: Option<&str>,
+    session: &str,
+) -> Got {
     let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
-    url.query_pairs_mut().append_pair("cid", &cid.canonical());
+    url.query_pairs_mut()
+        .append_pair("cid", &cid.canonical())
+        .append_pair("session", session);
     if let Some(m) = mime {
         url.query_pairs_mut().append_pair("mime", m);
     }
@@ -324,16 +348,27 @@ pub(crate) async fn fetch(
 
 /// A fetcher over `sources`, no PDS (no DID document anywhere).
 pub(crate) async fn setup(pool: &PgPool, cfg: MediaConfig) -> std::net::SocketAddr {
-    front(Arc::new(Fetcher::new(
+    front(Arc::new(fetcher(pool, cfg, &[], Bounds::default()))).await
+}
+
+/// A fetcher over `cfg`'s sources, `exempt` hosts and `bounds`.
+pub(crate) fn fetcher(
+    pool: &PgPool,
+    cfg: MediaConfig,
+    exempt: &[&Stub],
+    bounds: Bounds,
+) -> Fetcher {
+    Fetcher::with_bounds(
         pool.clone(),
         &http(),
         resolver(),
         cfg,
-    )))
-    .await
+        exempt.iter().map(|s| s.addr.to_string()).collect(),
+        bounds,
+    )
 }
 
-fn video(len: usize) -> Vec<u8> {
+pub(crate) fn video(len: usize) -> Vec<u8> {
     let mut v = mp4(len);
     for (i, b) in v.iter_mut().enumerate().skip(64) {
         *b = (i % 251) as u8;

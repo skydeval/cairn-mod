@@ -8,18 +8,26 @@
 //! - [`gate`]: the routes `/ui/media/t/<token>` and
 //!   `/ui/media/public/<did>/<cid>`, their gates and the response headers;
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
-//!   tail and the check at the end, and range responses.
+//!   tail and the check at the end, and range responses;
+//! - [`image`]: the image check's block copy and its bounded send;
+//! - [`limits`]: stream slots, the image-check grant and the gauges.
 //!
 //! A request that passed its gate is a [`MediaRequest`], answered by the
 //! [`Serve`] in [`Media`].
 
 pub mod fetch;
 pub mod gate;
+pub mod image;
 pub mod kind;
+pub mod limits;
 pub mod token;
 
 #[cfg(test)]
 mod fetch_tests;
+#[cfg(test)]
+mod image_tests;
+#[cfg(test)]
+mod limits_tests;
 
 use std::sync::Arc;
 

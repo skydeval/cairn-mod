@@ -55,6 +55,7 @@
 //! only for a CID from a stored record value; fetch errors are cairn's own
 //! words (no URL, which names the CID).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,8 +69,9 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use url::Url;
 
-use super::gate::{refusal, set_headers};
+use super::gate::{busy, refusal, set_headers};
 use super::kind::{HEAD_BYTES, MediaType};
+use super::limits::{FetchHold, ImageHold, LimitConfig, Limits, StreamSlot};
 use super::{MediaRequest, Serve};
 use crate::clients::did::DidResolver;
 use crate::clients::http::{FetchError, HttpClient};
@@ -253,12 +255,76 @@ fn content_range(resp: &reqwest::Response) -> Option<ContentRange> {
         .and_then(ContentRange::parse)
 }
 
+/// The time bounds a request runs under (tests shorten them).
+#[derive(Debug, Clone, Copy)]
+pub struct Bounds {
+    /// From arrival to the status line, the queue wait included.
+    pub status_wait: Duration,
+    /// From arrival (or a re-queue or retry) to a start.
+    pub start_limit: Duration,
+    /// An image's copy must be taken within this of its status line.
+    pub image_send: Duration,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            status_wait: STATUS_WAIT,
+            start_limit: START_LIMIT,
+            image_send: super::image::IMAGE_SEND,
+        }
+    }
+}
+
+/// A request's wait for its status line.
+pub const STATUS_WAIT: Duration = Duration::from_secs(120);
+/// A request's wait to start (a stream slot or a whole grant).
+pub const START_LIMIT: Duration = Duration::from_secs(30);
+
 /// The fetcher's shared parts.
 pub(crate) struct Inner {
     pub(crate) pool: PgPool,
     pub(crate) http: HttpClient,
     pub(crate) resolver: Arc<DidResolver>,
     pub(crate) cfg: MediaConfig,
+    pub(crate) limits: Arc<Limits>,
+    pub(crate) bounds: Bounds,
+}
+
+/// What a source attempt holds when it reads a head.
+enum Held {
+    /// A stream slot alone (not known to be an image).
+    Stream(StreamSlot),
+    /// The fetch parts of a grant (the global slot and session share are
+    /// in [`Attempt::image`]).
+    Grant(FetchHold),
+}
+
+/// Why an attempt gave no answer.
+pub(crate) enum Stop {
+    /// The source failed.
+    Source(Failure),
+    /// A slot or a part of a grant was not free in time: "busy", never a
+    /// source failure.
+    Busy,
+}
+
+impl From<Failure> for Stop {
+    fn from(f: Failure) -> Self {
+        Self::Source(f)
+    }
+}
+
+/// One request across its sources.
+struct Attempt<'a> {
+    req: &'a MediaRequest,
+    /// Known to be an image ("Which path").
+    known: bool,
+    /// The global image-check slot and session share, once granted; kept
+    /// across a mismatch retry only under the slot-keeping rule.
+    image: Option<ImageHold>,
+    /// Where the start limit counts from (arrival, a re-queue, a retry).
+    start: Instant,
 }
 
 /// The production [`Serve`].
@@ -275,21 +341,47 @@ impl std::fmt::Debug for Fetcher {
 
 impl Fetcher {
     /// A fetcher on `http`'s rules (rebuilt for media), resolving authors'
-    /// PDSes with `resolver`.
+    /// PDSes with `resolver`; `exempt` are the `[[enforcement.pds]]` hosts
+    /// (no image host share).
     pub fn new(
         pool: PgPool,
         http: &HttpClient,
         resolver: Arc<DidResolver>,
         cfg: MediaConfig,
+        exempt: HashSet<String>,
     ) -> Self {
+        Self::with_bounds(pool, http, resolver, cfg, exempt, Bounds::default())
+    }
+
+    /// [`Self::new`] under `bounds`.
+    pub fn with_bounds(
+        pool: PgPool,
+        http: &HttpClient,
+        resolver: Arc<DidResolver>,
+        cfg: MediaConfig,
+        exempt: HashSet<String>,
+        bounds: Bounds,
+    ) -> Self {
+        let limits = Limits::new(LimitConfig {
+            streams: usize::try_from(cfg.max_concurrent_streams).unwrap_or(usize::MAX),
+            image_checks: usize::try_from(cfg.max_concurrent_image_checks).unwrap_or(1),
+            exempt,
+        });
         Self {
             inner: Arc::new(Inner {
                 pool,
                 http: http.for_media(),
                 resolver,
                 cfg,
+                limits,
+                bounds,
             }),
         }
+    }
+
+    /// The concurrency ledger (its counts are the gauges).
+    pub fn limits(&self) -> &Arc<Limits> {
+        &self.inner.limits
     }
 }
 
@@ -371,7 +463,7 @@ pub(crate) enum Msg {
 /// The response body fed by a relay: ends cleanly only on [`Msg::Done`]; a
 /// relay that goes away without it breaks the framing (an error ends the
 /// connection before the length or the terminating chunk).
-fn relay_body(rx: mpsc::Receiver<Msg>) -> Body {
+pub(crate) fn relay_body(rx: mpsc::Receiver<Msg>) -> Body {
     let stream = futures_util::stream::unfold((rx, false), |(mut rx, over)| async move {
         if over {
             return None;
@@ -417,6 +509,8 @@ pub(crate) struct Relay {
     /// A `206`: the body is cut off at `expect` (its span) rather than
     /// failed for running past it.
     pub(crate) cut: bool,
+    /// The stream slot the upstream holds, released when the relay ends.
+    pub(crate) slot: Option<StreamSlot>,
 }
 
 impl Relay {
@@ -441,7 +535,14 @@ impl Relay {
             checked,
             digest,
             cut: false,
+            slot: None,
         }
+    }
+
+    /// Hold `slot` for the relay's life.
+    pub(crate) fn with_slot(mut self, slot: Option<StreamSlot>) -> Self {
+        self.slot = slot;
+        self
     }
 
     /// Cut the body off at its span (a `206`).
@@ -564,27 +665,110 @@ impl Inner {
         out
     }
 
-    /// Answer a gated request.
+    /// Answer a gated request: a status line within its 120 s wait, else
+    /// `503` "busy" (every hold is dropped with the attempt).
     pub(crate) async fn serve(self: Arc<Self>, req: MediaRequest) -> Response {
-        let sources = self.sources(&req).await;
-        let known_image = req.declared.declares_image();
+        let wait = req.arrived + self.bounds.status_wait;
+        match tokio::time::timeout_at(wait, self.answer(&req)).await {
+            Ok(r) => r,
+            Err(_) => busy(),
+        }
+    }
+
+    /// Whether `subject_blob` knows the CID as an image: a proved detected
+    /// image type, or a declared `image/*` (in memory: nothing is written).
+    async fn row_says_image(&self, req: &MediaRequest) -> bool {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT detected_type, declared_mime_type FROM subject_blob WHERE did = $1 AND cid = $2",
+        )
+        .bind(&req.did)
+        .bind(req.cid.canonical())
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        row.is_some_and(|(detected, declared)| {
+            detected
+                .as_deref()
+                .and_then(MediaType::from_mime)
+                .is_some_and(MediaType::is_image)
+                || declared.is_some_and(|m| m.starts_with("image/"))
+        })
+    }
+
+    async fn answer(&self, req: &MediaRequest) -> Response {
+        let sources = self.sources(req).await;
+        let known = req.declared.declares_image() || self.row_says_image(req).await;
         let span = req
             .range
             .as_deref()
             .and_then(Span::parse)
-            .filter(|_| !known_image);
+            .filter(|_| !known);
+        let mut a = Attempt {
+            req,
+            known,
+            image: None,
+            start: req.arrived,
+        };
         let mut worst: Option<Failure> = None;
         for s in &sources {
             let r = match span {
-                Some(sp) => self.try_range(&req, s, sp).await,
-                None => self.try_whole(&req, s).await,
+                Some(sp) => self.try_range(&mut a, s, sp).await,
+                None => self.try_whole(&mut a, s).await,
             };
             match r {
                 Ok(resp) => return resp,
-                Err(f) => worst = worst.max(Some(f)),
+                Err(Stop::Busy) => return busy(),
+                Err(Stop::Source(f)) => worst = worst.max(Some(f)),
             }
         }
         worst.unwrap_or(Failure::Unavailable).refusal()
+    }
+
+    /// The start limit's deadline, within the status-line wait.
+    fn start_by(&self, a: &Attempt<'_>) -> Instant {
+        (a.start + self.bounds.start_limit).min(a.req.arrived + self.bounds.status_wait)
+    }
+
+    async fn stream_slot(&self, a: &Attempt<'_>, s: &Source) -> Result<StreamSlot, Stop> {
+        self.limits
+            .stream(&s.host, self.start_by(a))
+            .await
+            .ok_or(Stop::Busy)
+    }
+
+    /// The fetch parts of a grant for `s`. A request already holding its
+    /// global slot (a retry after a failed source) keeps it only when the
+    /// host's share and a stream slot are both free at once; otherwise it
+    /// releases it and waits for a whole new grant, holding nothing.
+    async fn image_parts(&self, a: &mut Attempt<'_>, s: &Source) -> Result<FetchHold, Stop> {
+        if a.image.is_some() {
+            if let Some(f) = self.limits.try_fetch(&s.host) {
+                return Ok(f);
+            }
+            a.image = None;
+            a.start = Instant::now();
+        }
+        let (hold, fetch) = self
+            .limits
+            .grant(&s.host, &a.req.session, self.start_by(a))
+            .await
+            .ok_or(Stop::Busy)?;
+        a.image = Some(hold);
+        Ok(fetch)
+    }
+
+    /// A whole request (no `Range`) answered `200`.
+    async fn open_whole(
+        &self,
+        req: &MediaRequest,
+        s: &Source,
+    ) -> Result<reqwest::Response, Failure> {
+        let resp = self.open(req, s, None).await?;
+        match resp.status().as_u16() {
+            200 => Ok(resp),
+            other => Err(status_failure(other)),
+        }
     }
 
     async fn open(
@@ -603,32 +787,58 @@ impl Inner {
             .map_err(|e| fetch_failed(req, s, &e))
     }
 
-    /// A whole request to `s`.
-    async fn try_whole(&self, req: &MediaRequest, s: &Source) -> Result<Response, Failure> {
-        let resp = self.open(req, s, None).await?;
-        if resp.status().as_u16() != 200 {
-            return Err(status_failure(resp.status().as_u16()));
-        }
-        self.whole_from(req, s, resp).await
+    /// A whole request to `s`: a known image takes its whole grant first;
+    /// anything else starts on a stream slot alone.
+    async fn try_whole(&self, a: &mut Attempt<'_>, s: &Source) -> Result<Response, Stop> {
+        let held = if a.known {
+            Held::Grant(self.image_parts(a, s).await?)
+        } else {
+            Held::Stream(self.stream_slot(a, s).await?)
+        };
+        let resp = self.open_whole(a.req, s).await?;
+        self.whole_from(a, s, resp, held).await
     }
 
     /// A checked whole response from an open `200`: its head chooses the
-    /// path.
+    /// path. A head showing an image on a stream slot alone closes the
+    /// upstream, releases the slot, waits for a grant (a re-queue) and makes
+    /// one whole request to the same source, whose head chooses again; a
+    /// video head under a grant releases the global slot and both shares at
+    /// once and keeps only the stream slot.
     async fn whole_from(
         &self,
-        req: &MediaRequest,
+        a: &mut Attempt<'_>,
         s: &Source,
         mut resp: reqwest::Response,
-    ) -> Result<Response, Failure> {
+        held: Held,
+    ) -> Result<Response, Stop> {
+        let req = a.req;
         let expect = declared_length(&resp);
         let (head, ended) = read_head(&mut resp).await?;
         let ty = head_type(&head).ok_or(Failure::Type)?;
-        if ty.is_image() || req.declared.declares_image() {
-            return self.image(req, s, resp, expect, head, ended).await;
-        }
+        let slot = match (ty.is_image() || a.known, held) {
+            (true, Held::Grant(fetch)) => {
+                return self
+                    .image_check(a, s, resp, expect, head, ended, fetch)
+                    .await;
+            }
+            (true, Held::Stream(slot)) => {
+                drop(resp);
+                drop(slot);
+                a.start = Instant::now();
+                let fetch = self.image_parts(a, s).await?;
+                let resp = self.open_whole(req, s).await?;
+                return Box::pin(self.whole_from(a, s, resp, Held::Grant(fetch))).await;
+            }
+            (false, Held::Stream(slot)) => Some(slot),
+            (false, Held::Grant(fetch)) => {
+                a.image = None;
+                fetch.into_stream()
+            }
+        };
         let cap = self.cfg.max_video_bytes;
         if expect.is_some_and(|n| n > cap) {
-            return Err(Failure::Cap);
+            return Err(Failure::Cap.into());
         }
         let mut out = Response::new(Body::empty());
         set_headers(out.headers_mut(), ty, req.path, &req.cid);
@@ -642,7 +852,7 @@ impl Inner {
             req,
             s,
             out,
-            Relay::new(resp, head, cap, expect, true, *req.cid.digest()),
+            Relay::new(resp, head, cap, expect, true, *req.cid.digest()).with_slot(slot),
         ))
     }
 
@@ -677,58 +887,66 @@ impl Inner {
         out
     }
 
-    /// The image path: the whole blob, checked before any byte is sent.
-    async fn image(
+    /// The image check under a grant ([`super::image`]): the whole blob
+    /// into a block copy, checked before any byte is sent. The host share
+    /// and the stream slot are released once the upstream is closed; the
+    /// global slot and session share go with the send.
+    #[allow(clippy::too_many_arguments)]
+    async fn image_check(
         &self,
-        req: &MediaRequest,
+        a: &mut Attempt<'_>,
         s: &Source,
         mut resp: reqwest::Response,
         expect: Option<u64>,
         head: Vec<u8>,
         ended: bool,
-    ) -> Result<Response, Failure> {
+        fetch: FetchHold,
+    ) -> Result<Response, Stop> {
+        let req = a.req;
         let ty = head_type(&head).ok_or(Failure::Type)?;
-        let cap = self.cfg.max_image_bytes;
-        if expect.is_some_and(|n| n > cap) {
-            return Err(Failure::Cap);
-        }
-        let mut hasher = Sha256::new();
-        hasher.update(&head);
-        let mut copy = head;
-        let over = |n: u64| n > cap || expect.is_some_and(|e| n > e);
-        if over(copy.len() as u64) {
-            return Err(Failure::Cap);
-        }
-        if !ended {
-            while let Some(c) = next_chunk(&mut resp, STALL).await? {
-                if over((copy.len() + c.len()) as u64) {
-                    return Err(Failure::Cap);
-                }
-                hasher.update(&c);
-                copy.extend_from_slice(&c);
-            }
-        }
+        let bound = super::image::Bound {
+            cap: self.cfg.max_image_bytes,
+            expect,
+            stall: STALL,
+        };
+        let Some(hold) = a.image.as_mut() else {
+            return Err(Stop::Busy);
+        };
+        let r = super::image::fetch(&mut resp, head, ended, bound, req.cid.digest(), hold).await;
         drop(resp);
-        if expect.is_some_and(|n| (copy.len() as u64) < n) {
-            return Err(Failure::Unavailable);
-        }
-        let got: [u8; 32] = hasher.finalize().into();
-        if &got != req.cid.digest() {
-            log_mismatch(req, s);
-            return Err(Failure::Mismatch);
-        }
-        let mut out = Response::new(Body::from(copy));
+        drop(fetch);
+        let copy = match r {
+            Ok(c) => c,
+            Err(Failure::Mismatch) => {
+                log_mismatch(req, s);
+                return Err(Failure::Mismatch.into());
+            }
+            Err(f) => return Err(f.into()),
+        };
+        let Some(hold) = a.image.take() else {
+            return Err(Stop::Busy);
+        };
+        let len = copy.len();
+        let mut out = Response::new(super::image::send(
+            copy,
+            hold,
+            Instant::now() + self.bounds.image_send,
+        ));
         set_headers(out.headers_mut(), ty, req.path, &req.cid);
+        out.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(len));
         Ok(out)
     }
 
     /// A range request to `s` (module docs).
     async fn try_range(
         &self,
-        req: &MediaRequest,
+        a: &mut Attempt<'_>,
         s: &Source,
         span: Span,
-    ) -> Result<Response, Failure> {
+    ) -> Result<Response, Stop> {
+        let req = a.req;
+        let slot = self.stream_slot(a, s).await?;
         let open_ended = span == Span::From(0, None);
         let head_range = if open_ended {
             span.header()
@@ -738,36 +956,41 @@ impl Inner {
         let mut resp = self.open(req, s, Some(&head_range)).await?;
         match resp.status().as_u16() {
             // The source ignores `Range`: a checked whole response from it.
-            200 => return self.whole_from(req, s, resp).await,
+            200 => return self.whole_from(a, s, resp, Held::Stream(slot)).await,
             206 => {}
-            other => return Err(status_failure(other)),
+            other => return Err(status_failure(other).into()),
         }
         let cr = content_range(&resp).ok_or(Failure::Unavailable)?;
         let total = cr.total.ok_or(Failure::Unavailable)?;
         if cr.start != 0 {
-            return Err(Failure::Unavailable);
+            return Err(Failure::Unavailable.into());
         }
         let (head, _) = read_head(&mut resp).await?;
         if (head.len() as u64) < total.min(HEAD_BYTES as u64) {
-            return Err(Failure::Unavailable);
+            return Err(Failure::Unavailable.into());
         }
         let ty = head_type(&head).ok_or(Failure::Type)?;
         if ty.is_image() {
-            // An image is never answered with a range: one whole request
-            // to the same source, whose own head chooses the path again.
+            // An image is never answered with a range: the head response is
+            // closed, its stream slot released, and after a grant one whole
+            // request goes to the same source, whose head chooses again.
             drop(resp);
-            return self.try_whole(req, s).await;
+            drop(slot);
+            a.start = Instant::now();
+            let fetch = self.image_parts(a, s).await?;
+            let resp = self.open_whole(req, s).await?;
+            return self.whole_from(a, s, resp, Held::Grant(fetch)).await;
         }
         let cap = self.cfg.max_video_bytes;
         if total > cap {
-            return Err(Failure::Cap);
+            return Err(Failure::Cap.into());
         }
         if open_ended {
             // The request's own answer: it must be the full span.
             if cr.end + 1 != total {
-                return Err(Failure::Unavailable);
+                return Err(Failure::Unavailable.into());
             }
-            return Ok(self.full_span(req, s, ty, total, resp, head));
+            return Ok(self.full_span(req, s, ty, total, resp, head, slot));
         }
         drop(resp);
         let mut resp = self.open(req, s, Some(&span.header())).await?;
@@ -780,33 +1003,34 @@ impl Inner {
                 }
                 Ok(out)
             }
-            200 if covering => self.whole_from(req, s, resp).await,
+            200 if covering => self.whole_from(a, s, resp, Held::Stream(slot)).await,
             206 => {
                 let cr = content_range(&resp).ok_or(Failure::Unavailable)?;
                 if cr.total != Some(total) {
-                    return Err(Failure::Unavailable);
+                    return Err(Failure::Unavailable.into());
                 }
                 if covering {
                     if cr.start != 0 || cr.end + 1 != total {
-                        return Err(Failure::Unavailable);
+                        return Err(Failure::Unavailable.into());
                     }
                     let (head, _) = read_head(&mut resp).await?;
                     if head_type(&head) != Some(ty) {
-                        return Err(Failure::Unavailable);
+                        return Err(Failure::Unavailable.into());
                     }
-                    return Ok(self.full_span(req, s, ty, total, resp, head));
+                    return Ok(self.full_span(req, s, ty, total, resp, head, slot));
                 }
                 let (first, last) = span.bounds(total);
                 if cr.start != first || cr.end > last {
-                    return Err(Failure::Unavailable);
+                    return Err(Failure::Unavailable.into());
                 }
-                Ok(self.partial(req, s, ty, total, cr, resp))
+                Ok(self.partial(req, s, ty, total, cr, resp, slot))
             }
-            other => Err(status_failure(other)),
+            other => Err(status_failure(other).into()),
         }
     }
 
     /// A full-span `206`, relayed and checked like a whole response.
+    #[allow(clippy::too_many_arguments)]
     fn full_span(
         &self,
         req: &MediaRequest,
@@ -815,6 +1039,7 @@ impl Inner {
         total: u64,
         resp: reqwest::Response,
         head: Vec<u8>,
+        slot: StreamSlot,
     ) -> Response {
         let mut out = Response::new(Body::empty());
         *out.status_mut() = StatusCode::PARTIAL_CONTENT;
@@ -833,11 +1058,13 @@ impl Inner {
             true,
             *req.cid.digest(),
         )
-        .cut_at_span();
+        .cut_at_span()
+        .with_slot(Some(slot));
         self.start_relay(req, s, out, relay)
     }
 
     /// A partial `206`, relayed unchecked and cut off at its span.
+    #[allow(clippy::too_many_arguments)]
     fn partial(
         &self,
         req: &MediaRequest,
@@ -846,6 +1073,7 @@ impl Inner {
         total: u64,
         cr: ContentRange,
         resp: reqwest::Response,
+        slot: StreamSlot,
     ) -> Response {
         let len = cr.end - cr.start + 1;
         let mut out = Response::new(Body::empty());
@@ -865,16 +1093,13 @@ impl Inner {
             false,
             *req.cid.digest(),
         )
-        .cut_at_span();
+        .cut_at_span()
+        .with_slot(Some(slot));
         self.start_relay(req, s, out, relay)
     }
 }
 
 fn source(index: usize, url: Url) -> Source {
-    let host = match (url.host_str(), url.port()) {
-        (Some(h), Some(p)) => format!("{h}:{p}"),
-        (Some(h), None) => h.to_owned(),
-        _ => String::new(),
-    };
+    let host = super::limits::host_key(&url);
     Source { index, url, host }
 }
