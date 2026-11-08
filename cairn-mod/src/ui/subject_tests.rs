@@ -537,3 +537,67 @@ async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
     let (s, _, _) = e.get("/ui/subject", "not-a-subject").await;
     assert_eq!(s, 400);
 }
+
+///: once the E5 re-read has stopped the
+/// screen says which limit was reached (`not_held`: prism's index does not
+/// hold the record; a CID, or no parsed answer: the index still disagrees);
+/// a new episode (the stop cleared) removes the note.
+#[sqlx::test]
+async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
+    let e = env(&pool).await;
+    let post = TestSubject::private_post(AUTHOR, "3kstopped2222");
+    let uri = post.uri().unwrap();
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, deleted_at, source, live_from_fallback)
+         VALUES ($1, $2, clock_timestamp(), 'pds', true)",
+    )
+    .bind(&uri)
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(!body.contains("The E5 re-read stopped"), "not stopped yet");
+
+    for (state, words) in [
+        (Some("not_held"), subject::REREAD_NOT_HELD),
+        (Some(CID_A), subject::REREAD_DISAGREES),
+        (None, subject::REREAD_DISAGREES),
+    ] {
+        sqlx::query(
+            "UPDATE subject_record_state
+             SET e5_reread_stopped_at = '2026-05-06T07:08:09Z', e5_state_at_stop = $2
+             WHERE uri = $1",
+        )
+        .bind(&uri)
+        .bind(state)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for path in ["/ui/subject", "/ui/subject/refresh"] {
+            let (_, _, body) = e.get(path, &uri).await;
+            assert!(
+                body.contains(&format!(
+                    "The E5 re-read stopped at 2026-05-06T07:08:09Z: {words}."
+                )),
+                "{state:?} {path}: {body}"
+            );
+        }
+    }
+    assert_eq!(
+        subject::REREAD_NOT_HELD,
+        "prism's index does not hold the record"
+    );
+    assert_eq!(
+        subject::REREAD_DISAGREES,
+        "the index still disagrees with the author's PDS"
+    );
+
+    exec(
+        &pool,
+        "UPDATE subject_record_state SET e5_reread_stopped_at = NULL, e5_state_at_stop = NULL",
+    )
+    .await;
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(!body.contains("The E5 re-read stopped"), "a new episode");
+}

@@ -62,6 +62,22 @@ use crate::xrpc::moderation::{self, Params};
 /// The events the screen lists.
 pub const EVENT_LIMIT: i64 = 100;
 
+/// The E5 re-read's limit note when it stopped on `e5_state_at_stop`
+/// `not_held`, word for word.
+pub const REREAD_NOT_HELD: &str = "prism's index does not hold the record";
+/// The limit note when it stopped on a CID (or no parsed answer), word for
+/// word.
+pub const REREAD_DISAGREES: &str = "the index still disagrees with the author's PDS";
+
+/// The limit note's line: when the re-read stopped and which limit.
+fn stopped_line(at: DateTime<Utc>, state_at_stop: Option<&str>) -> String {
+    let limit = match state_at_stop {
+        Some("not_held") => REREAD_NOT_HELD,
+        _ => REREAD_DISAGREES,
+    };
+    format!("The E5 re-read stopped at {}: {limit}.", when(at))
+}
+
 fn when(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -256,6 +272,9 @@ pub struct SubjectView {
     pub live: String,
     /// The `e5_reread_due` note is shown.
     pub reread_due: bool,
+    /// The E5 re-read's limit note once it has stopped
+    /// ([`REREAD_NOT_HELD`] or [`REREAD_DISAGREES`]), or empty.
+    pub reread_stopped: String,
     /// The history.
     pub versions: Vec<VersionLine>,
     /// The reports.
@@ -571,18 +590,23 @@ async fn record_parts(
         Option<String>,
         Option<DateTime<Utc>>,
         Option<String>,
+        Option<DateTime<Utc>>,
+        Option<String>,
     );
     let state: Option<State> = sqlx::query_as(
         "SELECT current_cid, deleted_at, e5_reread_due, takedown_capture, takedown_capture_at,
-                takedown_capture_pds
+                takedown_capture_pds, e5_reread_stopped_at, e5_state_at_stop
          FROM subject_record_state WHERE uri = $1",
     )
     .bind(uri)
     .fetch_optional(&mut *conn)
     .await?;
-    let (current, deleted_at, reread_due, capture, capture_at, capture_pds) =
+    let (current, deleted_at, reread_due, capture, capture_at, capture_pds, stopped_at, at_stop) =
         state.unwrap_or_default();
     v.reread_due = reread_due;
+    v.reread_stopped = stopped_at
+        .map(|t| stopped_line(t, at_stop.as_deref()))
+        .unwrap_or_default();
     v.live = match (&current, deleted_at) {
         (_, Some(t)) => format!("deleted (found deleted at the author's PDS at {})", when(t)),
         (Some(c), None) => format!("current version {c}"),

@@ -30,6 +30,7 @@
 <h3>What cairn captured</h3>
 <p>Live state: {{ view.live }}</p>
 {% if view.reread_due %}<p class="reread-due">prism's index has not yet been read for this post.</p>{% endif %}
+{% if !view.reread_stopped.is_empty() %}<p class="reread-stopped">{{ view.reread_stopped }}</p>{% endif %}
 {% for c in view.capture %}<p class="capture">{{ c }}</p>
 {% endfor %}
 {% if !view.reread_note.is_empty() %}<p class="reread-note">{{ view.reread_note }}</p>{% endif %}
