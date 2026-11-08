@@ -424,6 +424,49 @@ async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
         .unwrap()
         .expect("settled");
     assert_eq!(failing(&pool, &u).await, None, "arrived after the mark");
+
+    // #294: cleared by a stored-unverified row alone, the note says
+    // "(unverified)", dated by the row's arrival.
+    let arrived: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT coalesce(evidence_at, received_at) FROM hosting_event
+         WHERE kind = 'record' AND uri = $1 AND relay = $2",
+    )
+    .bind(&u)
+    .bind
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let n = note(&pool, &u).await;
+    assert_eq!(
+        n,
+        Some(Note::LastSeenViaRelay {
+            at: arrived,
+            verified: false
+        })
+    );
+    assert!(
+        n.unwrap()
+            .text()
+            .starts_with("Last seen via the relay log (unverified) at ")
+    );
+    // A failed read sets the mark again and clears the marker; a later
+    // takedown's flag (with a version answer) leaves no note either.
+    let mut c = pool.acquire().await.unwrap();
+    tr::note_read(&mut c, &u, false).await.unwrap();
+    assert!(matches!(
+        note(&pool, &u).await,
+        Some(Note::CouldNotReread { .. })
+    ));
+    tr::flag(&mut c, &u, DID, true).await.unwrap();
+    assert_eq!(note(&pool, &u).await, None, "the marker went with the read");
+    let marker: Option<i64> = sqlx::query_scalar(
+        "SELECT takedown_reread_relay_cleared FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(&u)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(marker, None);
 }
 
 /// item 15k: "the latest relay op" is by arrival. A  delete row

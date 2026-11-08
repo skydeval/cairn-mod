@@ -30,7 +30,11 @@
 //! - **Notes** ([`note`], [`Note::text`]): deleted per the author's PDS; the
 //!   relay log reports a delete not confirmed by the PDS; could not be
 //!   re-read since a time, with the "may never succeed" sentence when no
-//!   source cairn can read serves the post while the takedown stands.
+//!   source cairn can read serves the post while the takedown stands; last
+//!   seen via the relay log, when the mark was last cleared by a relay row
+//!   alone (the relay-clear marker, `takedown_reread_relay_cleared`, set by
+//!   [`relay_seen`] and cleared by [`note_read`], [`flag`] and the flag's
+//!   clearing; relay-verification).
 //!
 //! Every time written or compared here is the database clock (
 //! S13), except a verified row's signed rev time, which is the author's
@@ -87,7 +91,8 @@ async fn ensure_row(conn: &mut PgConnection, uri: &str, did: &str) -> Result<(),
 /// capture) ended with a version answer: when it did not, the failing mark
 /// is set (kept when already set). A URI already flagged keeps its schedule
 /// (a second takedown over it does not restart the re-reads); a version
-/// answer clears its failing mark, as on any path.
+/// answer clears its failing mark, as on any path. The takedown's own read
+/// clears the relay-clear marker.
 ///
 /// # Errors
 ///
@@ -109,7 +114,8 @@ pub async fn flag(
                  ELSE takedown_reread_next_at END,
              takedown_reread_failing = CASE WHEN $2 THEN NULL
                                             ELSE coalesce(takedown_reread_failing, clock_timestamp())
-                                       END
+                                       END,
+             takedown_reread_relay_cleared = NULL
          WHERE uri = $1",
     )
     .bind(uri)
@@ -130,7 +136,7 @@ pub async fn clear(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Err
     Ok(sqlx::query(
         "UPDATE subject_record_state
          SET takedown_reread_next_at = '-infinity', takedown_reread_attempts = 0,
-             takedown_reread_failing = NULL
+             takedown_reread_failing = NULL, takedown_reread_relay_cleared = NULL
          WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
     )
     .bind(uri)
@@ -153,7 +159,7 @@ pub async fn clear_account(conn: &mut PgConnection, did: &str) -> Result<u64, sq
     Ok(sqlx::query(
         "UPDATE subject_record_state s
          SET takedown_reread_next_at = '-infinity', takedown_reread_attempts = 0,
-             takedown_reread_failing = NULL
+             takedown_reread_failing = NULL, takedown_reread_relay_cleared = NULL
          WHERE s.did = $1 AND s.takedown_reread_next_at <> '-infinity'
            AND NOT EXISTS (
                SELECT 1 FROM moderation_subject_status m
@@ -206,6 +212,8 @@ pub async fn continues(
 /// URI's lock): while the URI is flagged, a read that ended with a version
 /// answer clears the failing mark (and turns a `failed` capture into
 /// `captured_late`), and one that did not sets it unless already set.
+/// Either way the last clear is no longer the relay log's alone, so the
+/// relay-clear marker is cleared.
 ///
 /// # Errors
 ///
@@ -223,7 +231,8 @@ pub async fn note_read(
              takedown_capture_at = CASE WHEN $2 AND takedown_capture = 'failed'
                                         THEN clock_timestamp() ELSE takedown_capture_at END,
              takedown_capture = CASE WHEN $2 AND takedown_capture = 'failed'
-                                     THEN 'captured_late' ELSE takedown_capture END
+                                     THEN 'captured_late' ELSE takedown_capture END,
+             takedown_reread_relay_cleared = NULL
          WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
     )
     .bind(uri)
@@ -321,9 +330,17 @@ pub const RELAY_ROW_COLUMNS: &str =
      EXISTS (SELECT 1 FROM subject_snapshot s WHERE s.uri = h.uri AND s.cid = h.cid)
          AS block_stored";
 
-async fn relay_rows(conn: &mut PgConnection, uri: &str) -> Result<Vec<RelayRow>, sqlx::Error> {
+/// A [`RelayRow`] with its `hosting_event` id.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+struct IdRow {
+    id: i64,
+    #[sqlx(flatten)]
+    row: RelayRow,
+}
+
+async fn relay_rows(conn: &mut PgConnection, uri: &str) -> Result<Vec<IdRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {RELAY_ROW_COLUMNS} FROM hosting_event h
+        "SELECT h.id, {RELAY_ROW_COLUMNS} FROM hosting_event h
          WHERE h.kind = 'record' AND h.uri = $1"
     ))
     .bind(uri)
@@ -388,8 +405,10 @@ pub fn latest_relay_op(rows: &[RelayRow]) -> Option<&RelayRow> {
 /// A relay copy of an op on `uri` was written (in the caller's
 /// transaction, under the URI's lock): while the URI is flagged with its
 /// failing mark set, a relay capture or relay deletion past the flag's
-/// floor clears it; a relay capture also turns a `failed` capture into
-/// `captured_late`.
+/// floor clears it, and the clearing row (the latest such row, as
+/// [`latest_relay_op`] orders them) is stored as the relay-clear marker for
+/// the "last seen via the relay log" note; a relay capture also turns a
+/// `failed` capture into `captured_late`.
 ///
 /// # Errors
 ///
@@ -409,16 +428,25 @@ pub async fn relay_seen(conn: &mut PgConnection, uri: &str) -> Result<(), sqlx::
         return Ok(());
     }
     let rows = relay_rows(conn, uri).await?;
-    let clears = failing.is_some_and(|f| {
-        rows.iter().any(|r| {
-            matches!(r.evidence(), Some(Evidence::Capture | Evidence::Deletion))
-                && r.passes_floor(f)
-        })
+    let cleared_by = failing.and_then(|f| {
+        rows.iter()
+            .filter(|r| {
+                matches!(
+                    r.row.evidence(),
+                    Some(Evidence::Capture | Evidence::Deletion)
+                ) && r.row.passes_floor(f)
+            })
+            .max_by(|a, b| (a.row.evidence_at, &a.row.rev).cmp(&(b.row.evidence_at, &b.row.rev)))
+            .map(|r| r.id)
     });
-    let captured = rows.iter().any(|r| r.evidence() == Some(Evidence::Capture));
+    let captured = rows
+        .iter()
+        .any(|r| r.row.evidence() == Some(Evidence::Capture));
     sqlx::query(
         "UPDATE subject_record_state SET
-             takedown_reread_failing = CASE WHEN $2 THEN NULL ELSE takedown_reread_failing END,
+             takedown_reread_failing = CASE WHEN $2::bigint IS NOT NULL THEN NULL
+                                            ELSE takedown_reread_failing END,
+             takedown_reread_relay_cleared = coalesce($2, takedown_reread_relay_cleared),
              takedown_capture_at = CASE WHEN $3 AND takedown_capture = 'failed'
                                         THEN clock_timestamp() ELSE takedown_capture_at END,
              takedown_capture = CASE WHEN $3 AND takedown_capture = 'failed'
@@ -426,7 +454,7 @@ pub async fn relay_seen(conn: &mut PgConnection, uri: &str) -> Result<(), sqlx::
          WHERE uri = $1",
     )
     .bind(uri)
-    .bind(clears)
+    .bind(cleared_by)
     .bind(captured)
     .execute(conn)
     .await?;
@@ -491,6 +519,15 @@ pub enum Note {
         /// The row is verified.
         verified: bool,
     },
+    /// The failing mark was last cleared by a relay capture or relay
+    /// deletion alone, not a version answer.
+    LastSeenViaRelay {
+        /// A stored-unverified row's arrival, or a verified row's signed
+        /// rev time (the author's clock).
+        at: DateTime<Utc>,
+        /// The row is verified.
+        verified: bool,
+    },
 }
 
 fn at(t: DateTime<Utc>) -> String {
@@ -542,7 +579,36 @@ impl Note {
                  and the takedown still covers their media.",
                 at(*t)
             ),
+            Self::LastSeenViaRelay {
+                at: t,
+                verified: false,
+            } => format!(
+                "Last seen via the relay log (unverified) at {}; the author's PDS and prism \
+                 could not be read.",
+                at(*t)
+            ),
+            Self::LastSeenViaRelay {
+                at: t,
+                verified: true,
+            } => format!(
+                "Last seen via the relay log at {} (in the author's signed repo; author's \
+                 clock); the author's PDS and prism could not be read.",
+                at(*t)
+            ),
         }
+    }
+}
+
+/// When a relay row happened, as the notes say it: a verified row's signed
+/// rev time (the author's clock), else its arrival.
+fn relay_time(row: &RelayRow) -> DateTime<Utc> {
+    if row.verified() {
+        row.signed_rev
+            .as_deref()
+            .and_then(tid_time)
+            .unwrap_or(row.evidence_at)
+    } else {
+        row.evidence_at
     }
 }
 
@@ -565,7 +631,8 @@ async fn pushed(conn: &mut PgConnection, uri: &str, did: &str) -> Result<bool, s
 
 /// The note for `uri` (by `did`, in `collection`) while it is flagged
 /// (`None` otherwise, or when no note applies): deleted per the PDS, else
-/// the relay's unconfirmed delete, else could not be re-read. The "may never
+/// the relay's unconfirmed delete, else could not be re-read, else last seen
+/// via the relay log (the mark last cleared by a relay row alone). The "may never
 /// succeed" sentence is added when `relay_reachable` is false and no source
 /// cairn reads under a takedown can serve the post: prism never can; the
 /// author's PDS only while no row may hold the takedown there; a record
@@ -583,38 +650,47 @@ pub async fn note(
     public_sources: &[PublicSource],
     relay_reachable: bool,
 ) -> Result<Option<Note>, sqlx::Error> {
-    type Times = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
-    let row: Option<Times> = sqlx::query_as(
-        "SELECT takedown_reread_failing, deleted_at FROM subject_record_state
+    type State = (Option<DateTime<Utc>>, Option<DateTime<Utc>>, Option<i64>);
+    let row: Option<State> = sqlx::query_as(
+        "SELECT takedown_reread_failing, deleted_at, takedown_reread_relay_cleared
+         FROM subject_record_state
          WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
     )
     .bind(uri)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((failing, deleted_at)) = row else {
+    let Some((failing, deleted_at, relay_cleared)) = row else {
         return Ok(None);
     };
     if let Some(at) = deleted_at {
         return Ok(Some(Note::DeletedPerPds { at }));
     }
-    let rows = relay_rows(conn, uri).await?;
-    if let Some(latest) = latest_relay_op(&rows)
+    let rows: Vec<IdRow> = relay_rows(conn, uri).await?;
+    let plain: Vec<RelayRow> = rows.iter().map(|r| r.row.clone()).collect();
+    if let Some(latest) = latest_relay_op(&plain)
         && latest.evidence() == Some(Evidence::Deletion)
     {
-        let verified = latest.verified();
-        let at = if verified {
-            latest
-                .signed_rev
-                .as_deref()
-                .and_then(tid_time)
-                .unwrap_or(latest.evidence_at)
-        } else {
-            latest.evidence_at
-        };
-        return Ok(Some(Note::RelayDeleteUnconfirmed { at, verified }));
+        return Ok(Some(Note::RelayDeleteUnconfirmed {
+            at: relay_time(latest),
+            verified: latest.verified(),
+        }));
     }
     let Some(since) = failing else {
-        return Ok(None);
+        // The last clear came from the relay log alone: the clearing row,
+        // read as it is now (a row no longer a capture or deletion, or gone,
+        // gives no note).
+        return Ok(relay_cleared
+            .and_then(|id| rows.iter().find(|r| r.id == id))
+            .filter(|r| {
+                matches!(
+                    r.row.evidence(),
+                    Some(Evidence::Capture | Evidence::Deletion)
+                )
+            })
+            .map(|r| Note::LastSeenViaRelay {
+                at: relay_time(&r.row),
+                verified: r.row.verified(),
+            }));
     };
     let may_never_succeed = !relay_reachable && {
         let pds_can = !pushed(conn, uri, did).await?;
@@ -814,6 +890,26 @@ mod tests {
         .text();
         assert!(n.contains("in the author's signed repo as of 2026-01-02T03:04:05Z"));
         assert!(!n.contains("unverified"));
+        let n = Note::LastSeenViaRelay {
+            at: t,
+            verified: false,
+        }
+        .text();
+        assert_eq!(
+            n,
+            "Last seen via the relay log (unverified) at 2026-01-02T03:04:05Z; the author's \
+             PDS and prism could not be read."
+        );
+        let n = Note::LastSeenViaRelay {
+            at: t,
+            verified: true,
+        }
+        .text();
+        assert_eq!(
+            n,
+            "Last seen via the relay log at 2026-01-02T03:04:05Z (in the author's signed \
+             repo; author's clock); the author's PDS and prism could not be read."
+        );
     }
 
     /// under "Which relay rows are evidence": the

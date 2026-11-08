@@ -116,12 +116,13 @@ async fn a_relay_capture_clears_the_mark_and_content_not_held_does_not(pool: PgP
     );
 
     let b2 = post("image B again");
+    let r2 = rev(1);
     deliver(
         &pool,
         &set,
         &resolver,
         2,
-        &rev(1),
+        &r2,
         (Action::Update, "a", Some(&b2)),
         true,
     )
@@ -130,7 +131,27 @@ async fn a_relay_capture_clears_the_mark_and_content_not_held_does_not(pool: PgP
         state(&pool, &u).await,
         (None, Some("captured_late".into()), false)
     );
-    assert_eq!(note(&pool, &u).await, None);
+    // #294: cleared by the relay row alone, the note says so, by its class.
+    let n = note(&pool, &u).await;
+    assert_eq!(
+        n,
+        Some(Note::LastSeenViaRelay {
+            at: super::chain::tid_time(&r2).unwrap(),
+            verified: true
+        })
+    );
+    let text = n.unwrap().text();
+    assert!(
+        text.contains("(in the author's signed repo; author's clock)"),
+        "{text}"
+    );
+    assert!(!text.contains("unverified"), "{text}");
+
+    // A read that ends with a version answer clears the marker: no note.
+    let mut c = pool.acquire().await.unwrap();
+    tr::note_read(&mut c, &u, true).await.unwrap();
+    drop(c);
+    assert_eq!(note(&pool, &u).await, None, "a version answer since");
 }
 
 /// A frame signed before cairn started failing to read (more than 5
