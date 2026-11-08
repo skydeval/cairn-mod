@@ -20,9 +20,11 @@
 //! - **What clears.** The marker clears only when the live state stored
 //!   after step 4 agrees with E5's. `e5_reread_due` clears on a parsed,
 //!   non-degraded answer with the marker clear; on a `RecordNotFound` it
-//!   clears when the stored state is a deletion (the two agree), stays set
-//!   while the URI holds a fallback version, and otherwise clears with the
-//!   marker kept. A `RecordNotFound` while the URI is under cairn's takedown
+//!   stays set (with the marker) while the URI holds a fallback version,
+//!   even when the stored state is a deletion (: prism's
+//!   later stale create must not bring the post back; the PDS settles it),
+//!   and otherwise clears, with the marker cleared when the stored state is
+//!   a deletion (the two agree) and kept when it is not. A `RecordNotFound` while the URI is under cairn's takedown
 //!   at prism settles nothing.
 //! - **Backoff.** Each attempt is booked with a conditional update on the
 //!   `e5_reread_next_at` and `e5_reread_last_attempt_at` it selected: the
@@ -63,7 +65,7 @@ use crate::model::snapshot::chain::{
 };
 use crate::model::snapshot::{
     LiveFact, LiveSource, LiveState, NewVersion, Provenance, SourceKind, Stored, apply_live,
-    live_state, reevaluate, store_version,
+    fallback_version_held, live_state, reevaluate, store_version,
 };
 use crate::model::subject::POST_PRIVATE;
 use crate::outbox::own_takedown::{Covered, Judgment, OwnTakedownCheck};
@@ -557,7 +559,14 @@ async fn settle(conn: &mut PgConnection, uri: &str, says: &E5Says) -> Result<(),
     let Some(stored) = live_state(conn, uri).await? else {
         return Ok(());
     };
-    let agrees = says.agrees(&stored);
+    // A `RecordNotFound` settles nothing while a fallback version is held,
+    // even when it agrees with a stored deletion.
+    let fallback_version = if *says == E5Says::NotHeld {
+        fallback_version_held(conn, uri).await?
+    } else {
+        false
+    };
+    let agrees = says.agrees(&stored) && !fallback_version;
     if stored.live_from_fallback && agrees {
         sqlx::query("UPDATE subject_record_state SET live_from_fallback = false WHERE uri = $1")
             .bind(uri)
@@ -567,16 +576,7 @@ async fn settle(conn: &mut PgConnection, uri: &str, says: &E5Says) -> Result<(),
     let marker = stored.live_from_fallback && !agrees;
     let clear = match says {
         E5Says::Current { .. } => !marker,
-        E5Says::NotHeld if agrees => true,
-        E5Says::NotHeld => {
-            let fallback_version: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM subject_snapshot WHERE uri = $1 AND e5_fallback)",
-            )
-            .bind(uri)
-            .fetch_one(&mut *conn)
-            .await?;
-            !fallback_version
-        }
+        E5Says::NotHeld => !fallback_version,
         E5Says::Nothing => false,
     };
     if clear {

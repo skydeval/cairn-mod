@@ -905,14 +905,19 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                         {
                             set_state_flags(conn, input, false, Some("not_held")).await?;
                             // "Not held" agrees with a PDS-sourced deletion:
-                            // the marker clears, on any path.
-                            sqlx::query(
-                                "UPDATE subject_record_state SET live_from_fallback = false
-                                 WHERE uri = $1 AND live_from_fallback AND deleted_at IS NOT NULL",
-                            )
-                            .bind(input.uri)
-                            .execute(&mut *conn)
-                            .await?;
+                            // the marker clears, on any path, unless a
+                            // fallback version is held (:
+                            // only the PDS settles it then).
+                            if !super::fallback_version_held(conn, input.uri).await? {
+                                sqlx::query(
+                                    "UPDATE subject_record_state SET live_from_fallback = false
+                                     WHERE uri = $1 AND live_from_fallback
+                                       AND deleted_at IS NOT NULL",
+                                )
+                                .bind(input.uri)
+                                .execute(&mut *conn)
+                                .await?;
+                            }
                         }
                     }
                     IndexAnswer::Failed(_) => {}

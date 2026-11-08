@@ -268,6 +268,76 @@ async fn two_step_drain(pool: PgPool) {
     assert!(!st(&pool).await.due);
 }
 
+/// "Created and deleted": v1 stored from the PDS as a
+/// fallback version, then the PDS reports the deletion. A `RecordNotFound`
+/// (re-read or any other path) agrees with the deletion but settles
+/// nothing while v1 is held unindexed: the marker and the flag stay. When
+/// E5 indexes the create with a later `indexed_at`, the live state stays
+/// deleted and the re-read settles it from the PDS; once E5 has served v1
+/// and then answers `RecordNotFound`, both clear.
+#[sqlx::test]
+async fn created_and_deleted_keeps_the_marker(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let v1 = pv(1);
+    fallback(&h, pds_version(&priv_uri(), &v1)).await;
+    fallback(&h, RecordAnswer::NotFound).await;
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker && s.due, "{s:?}");
+    assert!(provenance(&pool, &cid_of(&v1)).await.1, "v1 is a fallback");
+    *h.pds.answer.lock().unwrap() = Some(RecordAnswer::NotFound);
+
+    // E5 answers RecordNotFound: agrees with the deletion, keeps both.
+    let bg = background(not_found());
+    h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), 0);
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.marker && s.due,
+        "the re-read keeps the flag: {s:?}"
+    );
+    // Another path's RecordNotFound keeps the marker too.
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker && s.due, "{s:?}");
+
+    // E5 indexes the create, later: another path stores it but the live
+    // state stays deleted.
+    let later = Utc::now() + TimeDelta::minutes(1);
+    *h.index.answer.lock().unwrap() = Some(e5_at(&v1, later));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "{s:?}"
+    );
+    // The re-read settles it from the PDS.
+    *bg.answer.lock().unwrap() = Some(e5_at(&v1, later));
+    make_due(&pool).await;
+    let before = pds_calls(&h);
+    h.e5_reread_pass(&bg).await.unwrap();
+    let after = pds_calls(&h);
+    assert_eq!(after, before + 1, "settled from the PDS");
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "{s:?}"
+    );
+    assert_eq!(
+        provenance(&pool, &cid_of(&v1)).await,
+        ("author_pds".into(), false),
+        "E5 has served v1"
+    );
+
+    // E5 processes the deletion: nothing unindexed is held, both clear.
+    *bg.answer.lock().unwrap() = Some(not_found());
+    make_due(&pool).await;
+    h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), after);
+    let s = st(&pool).await;
+    assert!(s.deleted && !s.marker && !s.due, "{s:?}");
+}
+
 /// "Not yet indexed, with a fallback version": v2 stored from the PDS as a
 /// fallback version; the re-read's `RecordNotFound` keeps the flag (no PDS
 /// read); after the drain the next scheduled re-read gets v2, clears

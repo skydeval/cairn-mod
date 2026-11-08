@@ -407,6 +407,27 @@ pub async fn apply_live(
     Ok(LiveOutcome::Written)
 }
 
+/// Whether the URI holds a version flagged `e5_fallback` (one the PDS
+/// served that E5 has not served). While one is held a `RecordNotFound`
+/// agreeing with a stored deletion settles nothing: prism may not have
+/// drained the create yet, and its later stale create must not bring the
+/// post back.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn fallback_version_held(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM subject_snapshot WHERE uri = $1 AND e5_fallback)",
+    )
+    .bind(uri)
+    .fetch_one(conn)
+    .await
+}
+
 /// Whether the URI's stored live state is a deletion the author's PDS
 /// reported ( "A deletion the author's PDS reported stands against a
 /// `RecordNotFound`").
