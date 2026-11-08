@@ -107,12 +107,6 @@ pub fn run(cli: Cli) -> ExitCode {
     }
 }
 
-/// The answer of a subcommand whose implementation has not landed yet.
-pub(crate) fn not_built(name: &str) -> ExitCode {
-    eprintln!("cairn {name}: not implemented in this build");
-    ExitCode::FAILURE
-}
-
 /// Load the config file, or the exit-78 answer.
 pub(crate) fn load_config(path: &Path) -> Result<config::Loaded, ExitCode> {
     config::load_file(path).map_err(|e| {

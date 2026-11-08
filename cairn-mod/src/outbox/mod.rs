@@ -5,4 +5,5 @@ pub mod own_takedown;
 pub mod pusher;
 pub mod release;
 pub mod rename;
+pub mod restore;
 pub mod rows;

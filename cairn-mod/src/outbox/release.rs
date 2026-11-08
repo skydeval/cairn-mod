@@ -279,9 +279,14 @@ pub async fn release(
     labelers: &Labelers,
     reversal: i64,
 ) -> Result<Released, LabelError> {
-    // A first look without locks, so a waiting reversal takes none.
+    // A first look without locks, so a waiting reversal takes none. While
+    // labels are held after a restore nothing is released, and no lock is
+    // taken.
     let first = {
         let mut c = pool.acquire().await?;
+        if crate::outbox::restore::labels_held(&mut c).await? {
+            return Ok(Released::Waiting);
+        }
         entries(&mut c, reversal).await?
     };
     let Some(head) = first.first() else {

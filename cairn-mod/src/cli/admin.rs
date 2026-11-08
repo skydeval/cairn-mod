@@ -60,6 +60,30 @@ pub enum AdminCommand {
         #[arg(long)]
         force: bool,
     },
+    /// After restoring the database from a backup, before `cairn serve`
+    /// starts: hold every label write and the timed
+    /// reverser, set a new restore epoch and the 7-day restore window, make
+    /// every applied outbox row reconcile-due and freeze unconfirmed
+    /// reversals. Refuses while a timed hold is already set unless
+    /// `--again`.
+    Restored {
+        /// Run again over a database that already carries a timed hold.
+        #[arg(long)]
+        again: bool,
+    },
+    /// Release the label hold for both labelers once prism shows its replay
+    ///. The timed reverser stays held.
+    ReleaseLabels,
+    /// Release the timed reverser (and  scheduled takedowns) at the
+    /// end of the runbook. Refuses (exit 65) while labels are
+    /// held; a no-op when no timed hold is set.
+    RestoreDone,
+    /// Unfreeze a `restore_frozen` outbox row so its push runs ( step
+    /// 7); a record row also unfreezes the frozen blob rows listed under it.
+    Unfreeze {
+        /// The outbox row id.
+        row: i64,
+    },
     /// prism re-index notes.
     ReindexNote {
         /// The note command to run.
@@ -116,7 +140,15 @@ pub enum AuditCommand {
 /// Run one admin command.
 pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
     match command {
-        AdminCommand::Status => super::not_built("admin status"),
+        AdminCommand::Status => restore_command(config_path, RestoreCommand::Status),
+        AdminCommand::Restored { again } => {
+            restore_command(config_path, RestoreCommand::Restored { again })
+        }
+        AdminCommand::ReleaseLabels => restore_command(config_path, RestoreCommand::ReleaseLabels),
+        AdminCommand::RestoreDone => restore_command(config_path, RestoreCommand::RestoreDone),
+        AdminCommand::Unfreeze { row } => {
+            restore_command(config_path, RestoreCommand::Unfreeze { row })
+        }
         AdminCommand::Audit {
             command: AuditCommand::Verify,
         } => {
@@ -166,6 +198,121 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             super::runtime().block_on(reindex_note_resolve(&loaded, id, &reason))
         }
     }
+}
+
+/// The restore runbook's commands, in process (the scripted replay calls
+/// [`restore_run`] directly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreCommand {
+    /// `cairn admin status`.
+    Status,
+    /// `cairn admin restored [--again]`.
+    Restored {
+        /// `--again`.
+        again: bool,
+    },
+    /// `cairn admin release-labels`.
+    ReleaseLabels,
+    /// `cairn admin restore-done`.
+    RestoreDone,
+    /// `cairn admin unfreeze <row>`.
+    Unfreeze {
+        /// The row.
+        row: i64,
+    },
+}
+
+/// A refused restore command (a timed hold already set, labels still held,
+/// no such row).
+pub const RESTORE_REFUSED: u8 = 65;
+
+fn restore_command(config_path: &Path, command: RestoreCommand) -> ExitCode {
+    let loaded = match super::load_config(config_path) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    super::runtime().block_on(restore_run(&loaded, command))
+}
+
+/// Run one restore command against the configured database.
+pub async fn restore_run(loaded: &crate::config::Loaded, command: RestoreCommand) -> ExitCode {
+    use crate::outbox::restore::{self, RestoreDone, Restored, Unfreeze};
+
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let targets = &loaded.config.enforcement.pds;
+    let refused = |msg: &str| {
+        eprintln!("cairn admin: {msg}");
+        ExitCode::from(RESTORE_REFUSED)
+    };
+    let result = match command {
+        RestoreCommand::Status => restore::status_text(&pool, targets).await.map(|t| {
+            print!("{t}");
+            ExitCode::SUCCESS
+        }),
+        RestoreCommand::Restored { again } => {
+            restore::restored(&pool, targets, again)
+                .await
+                .map(|r| match r {
+                    Restored::Refused => refused(
+                        "restored: this database already carries a timed hold (a backup taken \
+                         during a runbook, or a second restore); pass --again",
+                    ),
+                    Restored::Done {
+                        epoch,
+                        marked,
+                        frozen,
+                    } => {
+                        println!(
+                            "restored: labels and timed reversals held; restore_epoch {epoch}; \
+                             {marked} rows reconcile-due; {frozen} rows frozen"
+                        );
+                        ExitCode::SUCCESS
+                    }
+                })
+        }
+        RestoreCommand::ReleaseLabels => restore::release_labels(&pool).await.map(|was| {
+            println!(
+                "{}",
+                if was {
+                    "release-labels: label writes released for both labelers; the timed \
+                     reverser stays held until restore-done"
+                } else {
+                    "release-labels: no label hold was set"
+                }
+            );
+            ExitCode::SUCCESS
+        }),
+        RestoreCommand::RestoreDone => restore::restore_done(&pool).await.map(|r| match r {
+            RestoreDone::LabelsHeld => {
+                refused("restore-done: labels are still held; run cairn admin release-labels first")
+            }
+            RestoreDone::NoOp => {
+                println!("restore-done: no timed hold is set; nothing to do");
+                ExitCode::SUCCESS
+            }
+            RestoreDone::Released => {
+                println!("restore-done: timed reversals released; due ones run on the next tick");
+                ExitCode::SUCCESS
+            }
+        }),
+        RestoreCommand::Unfreeze { row } => restore::unfreeze(&pool, row).await.map(|u| match u {
+            Unfreeze::NotFound => refused(&format!("unfreeze: no outbox row {row}")),
+            Unfreeze::Done { row: was, blobs } => {
+                println!(
+                    "unfreeze: row {row} {}; {blobs} blob rows unfrozen with it",
+                    if was { "unfrozen" } else { "was not frozen" }
+                );
+                ExitCode::SUCCESS
+            }
+        }),
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("cairn admin: {}", crate::db::describe_connect_error(&e));
+        ExitCode::from(exit::DATABASE)
+    })
 }
 
 /// `cairn admin reindex-note resolve <id> --reason …` (operator tier).
@@ -752,6 +899,50 @@ mod tests {
         assert_eq!(
             reindex_note_resolve(&loaded, id + 1, "x").await,
             ExitCode::from(NOTE_NOT_RESOLVED)
+        );
+    }
+
+    /// The runbook commands parse, and run in process against the database:
+    /// `restore-done` before `release-labels` exits 65; a second `restored`
+    /// exits 65 without `--again`.
+    #[sqlx::test]
+    async fn the_restore_commands_parse_and_keep_the_runbook_order(pool: sqlx::PgPool) {
+        use clap::Parser;
+        for (args, want) in [
+            (vec!["restored"], "Restored"),
+            (vec!["restored", "--again"], "Restored"),
+            (vec!["release-labels"], "ReleaseLabels"),
+            (vec!["restore-done"], "RestoreDone"),
+            (vec!["unfreeze", "12"], "Unfreeze"),
+            (vec!["status"], "Status"),
+        ] {
+            let cli = crate::cli::Cli::try_parse_from(
+                ["cairn", "admin"].into_iter().chain(args.iter().copied()),
+            )
+            .unwrap();
+            assert!(format!("{:?}", cli.command).contains(want), "{args:?}");
+        }
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        let run = |c| restore_run(&loaded, c);
+        assert_eq!(
+            run(RestoreCommand::Restored { again: false }).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(RestoreCommand::Restored { again: false }).await,
+            ExitCode::from(RESTORE_REFUSED)
+        );
+        assert_eq!(
+            run(RestoreCommand::RestoreDone).await,
+            ExitCode::from(RESTORE_REFUSED)
+        );
+        assert_eq!(run(RestoreCommand::ReleaseLabels).await, ExitCode::SUCCESS);
+        assert_eq!(run(RestoreCommand::RestoreDone).await, ExitCode::SUCCESS);
+        assert_eq!(run(RestoreCommand::RestoreDone).await, ExitCode::SUCCESS);
+        assert_eq!(run(RestoreCommand::Status).await, ExitCode::SUCCESS);
+        assert_eq!(
+            run(RestoreCommand::Unfreeze { row: 1 }).await,
+            ExitCode::from(RESTORE_REFUSED)
         );
     }
 
