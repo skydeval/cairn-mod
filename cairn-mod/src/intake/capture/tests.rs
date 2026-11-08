@@ -115,6 +115,7 @@ fn capture_intake(pool: &PgPool, sources: Vec<PublicSource>) -> CaptureIntake {
         appview: Arc::new(Appview::default()),
         resolver: Arc::new(Resolver {
             delay: Mutex::new(Duration::ZERO),
+            gone: Mutex::new(false),
         }),
         own: Arc::new(crate::testing::own_takedown_rule()),
         e5_clock: Arc::new(InstanceClock::default()),

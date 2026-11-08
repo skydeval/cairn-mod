@@ -64,7 +64,7 @@ use crate::model::scope::{self, MembershipSource, ModeView, Path, ScopeHandle};
 use crate::model::snapshot::chain::{
     self, Answer, AppviewSource, ChainInput, IndexAnswer, IndexSource, PdsReason, ReadOutcome,
 };
-use crate::model::snapshot::e5::{InstanceClock, e5_cap};
+use crate::model::snapshot::e5::{InstanceClock, e5_cap, fallback_open};
 use crate::model::snapshot::{deletion_stands, insert_report_row};
 use crate::model::subject::Subject;
 use crate::outbox::own_takedown::OwnTakedownRule;
@@ -306,14 +306,37 @@ where
         reported_cid: Option<&str>,
         deadline: Instant,
     ) -> Result<Reads, sqlx::Error> {
+        self.read_as(subject, reported_cid, deadline, true).await
+    }
+
+    /// The read of [`Self::read`], as a capture read (`capture`, L58) or as
+    /// an ordinary one (the subject-screen refresh): then the fallback is
+    /// open only as the clocks say (), E5 has the
+    /// interactive cap, and the PDS is not read beside E5 or for an answer
+    /// without a version.
+    async fn read_as(
+        &self,
+        subject: &Subject,
+        reported_cid: Option<&str>,
+        deadline: Instant,
+        capture: bool,
+    ) -> Result<Reads, sqlx::Error> {
         let did = subject.did();
         let (uri, private) = match subject.uri() {
             Some(u) => (u, subject.is_private_post()),
             None => (profile_uri(did), false),
         };
-        let stands = {
+        let (open, stands) = {
             let mut c = self.pool.acquire().await?;
-            deletion_stands(&mut c, &uri).await?
+            let open = fallback_open(
+                &mut c,
+                &self.e5_clock,
+                &uri,
+                self.config.snapshot.e5_absent,
+                capture,
+            )
+            .await?;
+            (open, deletion_stands(&mut c, &uri).await?)
         };
         let mut reads = Reads {
             uri,
@@ -332,12 +355,12 @@ where
         let mut doc = None;
         let outcome = {
             let mut input = reads.input(sources);
-            input.capture = true;
-            input.fallback_open = true;
+            input.capture = capture;
+            input.fallback_open = open;
             input.e5_absent = self.config.snapshot.e5_absent;
             input.deletion_stands = stands;
             input.deadline = Some(deadline);
-            input.e5_cap = e5_cap(true, true);
+            input.e5_cap = e5_cap(open, capture);
             let resolver = &self.resolver;
             let resolve = async {
                 let d = resolver.resolve_author(did).await;
@@ -353,7 +376,8 @@ where
                 resolve,
             )
             .await;
-            if subject.is_record()
+            if capture
+                && subject.is_record()
                 && let Some(cid) = reported_cid
             {
                 self.read_lacking_version(&input, &mut outcome, cid).await;
@@ -421,8 +445,10 @@ where
             .push(Answer::Pds(read, Some(PdsReason::Capture)));
     }
 
-    /// The subject screen's refresh: [`Self::read`]
-    /// of `subject`'s sources, then its answers applied under the URI's lock
+    /// The subject screen's refresh: an ordinary
+    /// (not capture) read of `subject`'s sources, so a failed E5 read goes
+    /// on to the author's PDS only once the fallback is open, then
+    /// its answers applied under the URI's lock
     /// as on any path (versions, live state, and, for a completed read, the
     /// re-evaluation of the URI's report rows), with the DID document kept
     /// beside them. Writes no event. A DID being purged or purged is not
@@ -442,7 +468,10 @@ where
         let pre = self
             .tracked
             .pre_add(subject.uri().as_deref(), subject.did());
-        let reads = self.read(subject, None, deadline).await.map_err(db_error)?;
+        let reads = self
+            .read_as(subject, None, deadline, false)
+            .await
+            .map_err(db_error)?;
         let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
         let r = async {
             tx.lock_uri(&reads.uri).await.map_err(tx_error)?;

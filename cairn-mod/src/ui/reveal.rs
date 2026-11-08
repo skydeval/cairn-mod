@@ -262,6 +262,12 @@ pub enum FetchRefusal {
     /// The post is under cairn's takedown: prism removed it and the PDS
     /// refuses it.
     OwnTakedown,
+    /// E5 answered without the post and the author's DID did not resolve,
+    /// so the author's PDS could not be read (#306, "An account whose
+    /// membership ended").
+    DidUnresolved,
+    /// E5 answered without the post and the author's PDS read failed.
+    PdsFailed,
     /// The read completed but no version passed the CID check.
     NoVersion,
 }
@@ -284,6 +290,16 @@ impl FetchRefusal {
                 StatusCode::NOT_FOUND,
                 "RecordTakenDown",
                 "The post is under cairn's takedown: prism removed it and the author's PDS refuses it.",
+            ),
+            Self::DidUnresolved => (
+                StatusCode::BAD_GATEWAY,
+                "RevealFetchFailed",
+                "The author's DID did not resolve, so the author's PDS could not be read.",
+            ),
+            Self::PdsFailed => (
+                StatusCode::BAD_GATEWAY,
+                "RevealFetchFailed",
+                "prism does not hold the post and the author's PDS could not be read.",
             ),
             Self::NoVersion => (
                 StatusCode::BAD_GATEWAY,
@@ -507,15 +523,32 @@ async fn reveal_held(
 }
 
 /// Why a fetch that stored no version revealed nothing.
-async fn fetch_refusal(conn: &mut PgConnection, uri: &str, applied: &Applied) -> FetchRefusal {
+async fn fetch_refusal(
+    conn: &mut PgConnection,
+    uri: &str,
+    outcome: &ReadOutcome,
+    applied: &Applied,
+) -> FetchRefusal {
     if applied.pds_own_takedown {
         return FetchRefusal::OwnTakedown;
     }
     if !applied.completed {
         return FetchRefusal::ReadFailed;
     }
-    match live_state(conn, uri).await {
-        Ok(Some(l)) if l.deleted_at.is_some() => FetchRefusal::Deleted,
+    if let Ok(Some(l)) = live_state(conn, uri).await
+        && l.deleted_at.is_some()
+    {
+        return FetchRefusal::Deleted;
+    }
+    // A completed read whose PDS read failed: E5 answered without the
+    // post, then the PDS could not be read (no host: the DID did not
+    // resolve).
+    let pds_failed = outcome.answers.iter().any(
+        |a| matches!(a, Answer::Pds(read, _) if matches!(read.outcome, RecordAnswer::Failed(_))),
+    );
+    match (pds_failed, outcome.pds_host.is_none()) {
+        (true, true) => FetchRefusal::DidUnresolved,
+        (true, false) => FetchRefusal::PdsFailed,
         _ => FetchRefusal::NoVersion,
     }
 }
@@ -582,7 +615,7 @@ async fn reveal_fetch(
         }
         if applied.stored.is_empty() {
             return Ok(Next::Refused(
-                fetch_refusal(tx.conn(), &req.uri, &applied).await,
+                fetch_refusal(tx.conn(), &req.uri, &outcome, &applied).await,
             ));
         }
         let cid = match &req.cid {

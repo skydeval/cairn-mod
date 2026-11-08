@@ -26,7 +26,7 @@ use crate::config::Mode;
 use crate::db::OrderedTx;
 use crate::db::audit::{NewEvent, append_event};
 use crate::intake::tests::{
-    AUTHOR, Index, Records, e5_version, e5_wrong_type, intake, live_cid, scoped,
+    AUTHOR, Index, Records, Resolver, e5_version, e5_wrong_type, intake, live_cid, scoped,
 };
 use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
@@ -149,6 +149,7 @@ pub(super) struct Env {
     pub(super) http: reqwest::Client,
     pub(super) index: Arc<Index>,
     pub(super) pds: Arc<Records>,
+    pub(super) resolver: Arc<Resolver>,
 }
 
 pub(super) async fn env(pool: &PgPool) -> Env {
@@ -161,6 +162,7 @@ pub(super) async fn env_with(pool: &PgPool, media: crate::media::Media) -> Env {
     let h = intake(pool, scoped(Mode::Community));
     let index = h.index.clone();
     let pds = h.pds.clone();
+    let author_resolver = h.resolver.clone();
     let route = EmitRoute {
         app: xrpc.state.clone(),
         intake: Arc::new(h),
@@ -216,6 +218,7 @@ pub(super) async fn env_with(pool: &PgPool, media: crate::media::Media) -> Env {
             .unwrap(),
         index,
         pds,
+        resolver: author_resolver,
     }
 }
 
@@ -807,6 +810,44 @@ async fn a_fetch_that_reads_no_version_offers_the_held_ones(pool: PgPool) {
     let a = e.reveal(&m, &u, &[("cid", &cid)]).await;
     assert_eq!(a.status, 200, "{}", a.body);
     assert!(a.body.contains(MARK_TEXT));
+}
+
+/// #306: a fetch that reads no version names what failed. E5 without the
+/// post and the author's DID not resolving: the DID; with the PDS failing
+/// instead: the PDS; neither says "CID check".
+#[sqlx::test]
+async fn a_failed_fetch_names_the_source_that_failed(pool: PgPool) {
+    let e = env(&pool).await;
+    event_on(&pool, AUTHOR, "").await;
+    let u = uri("3kn1");
+    let m = sign_in(&pool, TRIAGE, Role::Triage).await;
+    *e.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
+
+    *e.resolver.gone.lock().unwrap() = true;
+    let a = e.reveal(&m, &u, &[("fetch", "1")]).await;
+    assert_eq!(a.status, 502, "{}", a.body);
+    assert!(a.body.contains("RevealFetchFailed"), "{}", a.body);
+    assert!(
+        a.body
+            .contains("The author's DID did not resolve, so the author's PDS could not be read."),
+        "{}",
+        a.body
+    );
+    assert!(!a.body.contains("CID check"), "{}", a.body);
+    assert_eq!(*e.pds.get_calls.lock().unwrap(), 0, "no PDS to read");
+
+    *e.resolver.gone.lock().unwrap() = false;
+    let a = e.reveal(&m, &u, &[("fetch", "1")]).await;
+    assert_eq!(a.status, 502, "{}", a.body);
+    assert!(
+        a.body
+            .contains("prism does not hold the post and the author's PDS could not be read."),
+        "{}",
+        a.body
+    );
+    assert!(!a.body.contains("CID check"), "{}", a.body);
+    assert_eq!(*e.pds.get_calls.lock().unwrap(), 1);
+    assert_eq!(views(&pool).await.len(), 0);
 }
 
 /// The reveal panel adds the version's gated-field blob CIDs of the covered

@@ -239,9 +239,11 @@ impl AppviewSource for Appview {
     }
 }
 
-/// DID resolution: a document naming [`PDS`], an optional stall.
+/// DID resolution: a document naming [`PDS`], an optional stall; with
+/// `gone`, the DID does not resolve.
 pub(crate) struct Resolver {
     pub(crate) delay: Mutex<Duration>,
+    pub(crate) gone: Mutex<bool>,
 }
 
 pub(crate) fn author_doc(did: &str) -> DidDocument {
@@ -261,6 +263,9 @@ impl AuthorResolver for Resolver {
     async fn resolve_author(&self, did: &str) -> Option<Arc<DidDocument>> {
         let d = *self.delay.lock().unwrap();
         pause(d).await;
+        if *self.gone.lock().unwrap() {
+            return None;
+        }
         Some(Arc::new(author_doc(did)))
     }
 }
@@ -323,6 +328,7 @@ pub(crate) fn intake(pool: &PgPool, mode: ModeView) -> FakeIntake {
         appview: Arc::new(Appview::default()),
         resolver: Arc::new(Resolver {
             delay: Mutex::new(Duration::ZERO),
+            gone: Mutex::new(false),
         }),
         own: Arc::new(crate::testing::own_takedown_rule()),
         e5_clock: Arc::new(InstanceClock::default()),
@@ -822,6 +828,53 @@ async fn a_stalling_did_resolution_still_stores_e5s_version(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(docs, 0, "no document was resolved");
+}
+
+/// #305 (,): the refresh is not a capture
+/// read. In an outage under 30 minutes a failed E5 read makes no PDS call;
+/// past 30 minutes the refresh reads the PDS as the flagged fallback.
+#[sqlx::test]
+async fn a_refresh_in_an_outage_reads_the_pds_only_once_the_fallback_opens(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let uri = priv_uri();
+    let v1 = value(crate::model::subject::POST_PRIVATE, 1);
+    *h.index.answer.lock().unwrap() = Some(IndexAnswer::Failed("timeout".into()));
+    *h.pds.answer.lock().unwrap() = Some(pds_version(&uri, &v1));
+    let subject = Subject::record(&uri).unwrap();
+
+    // Both clocks clear: the failure starts the outage; no PDS call.
+    assert!(!h.refresh(&subject, deadline()).await.unwrap());
+    assert_eq!(*h.pds.get_calls.lock().unwrap(), 0, "no PDS call at once");
+    assert_eq!(versions(&pool).await, 0);
+    assert!(h.e5_clock.since().is_some(), "the instance clock is set");
+    let uri_clock: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT e5_failing_since FROM subject_record_state WHERE uri = $1")
+            .bind(&uri)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(uri_clock.is_some(), "and the URI clock");
+
+    // Same outage, still under 30 minutes: still no PDS call.
+    assert!(!h.refresh(&subject, deadline()).await.unwrap());
+    assert_eq!(*h.pds.get_calls.lock().unwrap(), 0, "none under 30 min");
+
+    // The URI clock 31 minutes old: the fallback is open.
+    sqlx::query(
+        "UPDATE subject_record_state
+         SET e5_failing_since = clock_timestamp() - interval '31 minutes' WHERE uri = $1",
+    )
+    .bind(&uri)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(h.refresh(&subject, deadline()).await.unwrap(), "completed");
+    assert_eq!(*h.pds.get_calls.lock().unwrap(), 1, "the fallback read");
+    assert_eq!(
+        version(&pool, &uri, &cid_of(&v1)).await,
+        Some(("pds".into(), "author_pds".into(), true))
+    );
+    assert!(reread_due(&pool, &uri).await);
 }
 
 /// The subject screen's refresh: a completed read stores the
