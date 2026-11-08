@@ -1087,7 +1087,12 @@ async fn decode_committed(
                         && let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
                         && let Ok(Some(r)) = crate::media::facts::row(&st.pool, &did, &cid).await
                     {
-                        m.facts = crate::media::facts::facts_line(&cid, &r);
+                        m.facts = match st.pool.acquire().await {
+                            Ok(mut conn) => super::actions::media_facts(&mut conn, &did, &cid, &r)
+                                .await
+                                .unwrap_or_else(|_| crate::media::facts::facts_line(&cid, &r)),
+                            Err(_) => crate::media::facts::facts_line(&cid, &r),
+                        };
                     }
                 }
                 (

@@ -675,7 +675,7 @@ async fn record_parts(
             if let Ok(cid) = crate::model::cid::BlobCid::parse(&m.cid)
                 && let Some(r) = crate::media::facts::row(&mut *conn, subject.did(), &cid).await?
             {
-                m.facts = crate::media::facts::facts_line(&cid, &r);
+                m.facts = super::actions::media_facts(&mut *conn, subject.did(), &cid, &r).await?;
             }
         }
         v.versions.push(VersionLine {

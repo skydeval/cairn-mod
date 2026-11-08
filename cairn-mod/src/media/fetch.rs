@@ -65,7 +65,7 @@ use axum::response::Response;
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use url::Url;
 
@@ -463,6 +463,7 @@ async fn settle(
     checked: bool,
     end: RelayEnd,
     size: u64,
+    keep: Option<Failure>,
 ) {
     let key = (req.did.clone(), req.cid.clone(), s.index);
     let public = req.path == PathKind::Public;
@@ -476,7 +477,7 @@ async fn settle(
                     &req.declared,
                     Some(ty),
                     size,
-                    None,
+                    keep,
                 )
                 .await
             } else {
@@ -1182,7 +1183,7 @@ impl Inner {
                 if !checked {
                     memory.partial_ended(&key, id);
                 }
-                settle(&pool, &memory, &req, &s, ty, checked, end, size).await;
+                settle(&pool, &memory, &req, &s, ty, checked, end, size, None).await;
             })
         };
         if !checked {
@@ -1201,7 +1202,7 @@ impl Inner {
         &self,
         a: &mut Attempt<'_>,
         s: &Source,
-        mut resp: reqwest::Response,
+        resp: reqwest::Response,
         expect: Option<u64>,
         head: Vec<u8>,
         ended: bool,
@@ -1209,35 +1210,51 @@ impl Inner {
     ) -> Result<Response, Stop> {
         let req = a.req;
         let ty = head_type(&head).ok_or(Failure::Type)?;
-        let bound = super::image::Bound {
-            cap: self.cfg.max_image_bytes,
-            expect,
-            stall: STALL,
-        };
-        let Some(hold) = a.image.as_mut() else {
-            return Err(Stop::Busy);
-        };
-        let r = super::image::fetch(&mut resp, head, ended, bound, req.cid.digest(), hold).await;
-        drop(resp);
-        drop(fetch);
-        let copy = match r {
-            Ok(c) => c,
-            Err(Failure::Mismatch) => {
-                log_mismatch(req, s);
-                return Err(Failure::Mismatch.into());
-            }
-            Err(f) => return Err(f.into()),
-        };
         let Some(hold) = a.image.take() else {
             return Err(Stop::Busy);
         };
+        let wait = req.arrived + self.bounds.status_wait;
+        let job = ImageFetch {
+            resp,
+            head,
+            ended,
+            bound: super::image::Bound {
+                cap: self.cfg.max_image_bytes,
+                expect,
+                stall: STALL,
+            },
+            hold,
+            fetch,
+            ty,
+            // The proof (a view's clears `last_failure`, unless this request
+            // proved a mismatch at an earlier source).
+            keep: a.mismatched.then_some(Failure::Mismatch),
+            deadline: req.hard_end.map_or(wait, |h| h.min(wait)),
+            req: req.clone(),
+            source: s.clone(),
+            pool: self.pool.clone(),
+            memory: self.memory.clone(),
+            limits: self.limits.clone(),
+        };
+        // The fetch runs in its own task, so a client that goes away (this
+        // request future dropped) is seen while it runs: the task then drops
+        // the copy and every hold at once and may drain the source.
+        let (done, answer) = oneshot::channel();
+        tokio::spawn(job.run(done));
+        let Ok((r, hold)) = answer.await else {
+            return Err(Stop::Busy);
+        };
+        let copy = match r {
+            Ok(c) => c,
+            Err(f) => {
+                a.image = Some(hold);
+                if f == Failure::Mismatch {
+                    log_mismatch(req, s);
+                }
+                return Err(f.into());
+            }
+        };
         let len = copy.len();
-        // The proof (a view's clears `last_failure`, unless this request
-        // proved a mismatch at an earlier source).
-        let keep = a.mismatched.then_some(Failure::Mismatch);
-        self.record(req, move |p, d, c, dd| async move {
-            facts::record_proof(&p, &d, &c, &dd, Some(ty), len, keep).await
-        });
         let send_by = Instant::now() + self.bounds.image_send;
         let send_by = req.hard_end.map_or(send_by, |h| h.min(send_by));
         let mut out = Response::new(super::image::send(copy, hold, send_by));
@@ -1405,6 +1422,112 @@ impl Inner {
         .cut_at_span()
         .with_slot(Some(slot));
         self.start_relay(req, s, ty, out, relay)
+    }
+}
+
+/// An image fetch under its grant, run in its own task ( "The image
+/// check" step 2, "Finishing the check").
+struct ImageFetch {
+    resp: reqwest::Response,
+    head: Vec<u8>,
+    ended: bool,
+    bound: super::image::Bound,
+    hold: ImageHold,
+    fetch: FetchHold,
+    /// The head's detected type.
+    ty: MediaType,
+    /// A failure the proof must not clear.
+    keep: Option<Failure>,
+    /// The request's 120 s wait, or its hard end: a drain ends then.
+    deadline: Instant,
+    req: MediaRequest,
+    source: Source,
+    pool: PgPool,
+    memory: Arc<Memory>,
+    limits: Arc<Limits>,
+}
+
+/// The checked copy (or the failure) and the request's grant, handed back.
+type ImageAnswer = (Result<super::image::ImageCopy, Failure>, ImageHold);
+
+impl ImageFetch {
+    /// Fetch and check, handing the copy and the grant back on `done`. A
+    /// client that goes away first (`done`'s receiver dropped) ends the
+    /// fetch: the copy is dropped, the image-check slot, session share, host
+    /// share and stream slot are released at once, and the source's body is
+    /// read on as a drain when a drain slot is free, hashing and keeping
+    /// nothing, until the request's wait (or hard end).
+    async fn run(self, mut done: oneshot::Sender<ImageAnswer>) {
+        let Self {
+            mut resp,
+            head,
+            ended,
+            bound,
+            mut hold,
+            fetch,
+            ty,
+            keep,
+            deadline,
+            req,
+            source,
+            pool,
+            memory,
+            limits,
+        } = self;
+        let digest = *req.cid.digest();
+        let fetched = super::image::fetch(
+            &mut resp,
+            head,
+            ended,
+            bound,
+            &digest,
+            &mut hold,
+            done.closed(),
+        )
+        .await;
+        let state = match fetched {
+            super::image::Fetched::Checked(r) => {
+                drop(resp);
+                drop(fetch);
+                if let Ok(copy) = &r
+                    && req.stored_value
+                {
+                    let len = copy.len();
+                    let (did, cid, d) = (req.did.clone(), req.cid.clone(), req.declared.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) =
+                            facts::record_proof(&pool, &did, &cid, &d, Some(ty), len, keep).await
+                        {
+                            tracing::warn!(event = "media_facts_failed", error = %crate::error::Error::from(e));
+                        }
+                    });
+                }
+                // A client gone just after the check drops the copy here.
+                let _ = done.send((r, hold));
+                return;
+            }
+            super::image::Fetched::Gone(state) => state,
+        };
+        drop(hold);
+        drop(fetch);
+        let slot = if Instant::now() < deadline {
+            limits.drain(&source.host)
+        } else {
+            None
+        };
+        let Some(_slot) = slot else {
+            tracing::info!(event = "media_client_gone", source = source.index);
+            return;
+        };
+        let end = super::image::drain(&mut resp, state, bound, &digest, deadline).await;
+        drop(resp);
+        let (end, size) = match end {
+            super::image::DrainEnd::Matched(n) => (RelayEnd::Drained(true), n),
+            super::image::DrainEnd::Mismatched => (RelayEnd::Drained(false), 0),
+            super::image::DrainEnd::Failed(f) => (RelayEnd::Failed(f), 0),
+            super::image::DrainEnd::Incomplete => (RelayEnd::DrainIncomplete, 0),
+        };
+        settle(&pool, &memory, &req, &source, ty, true, end, size, keep).await;
     }
 }
 

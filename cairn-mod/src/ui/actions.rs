@@ -199,6 +199,88 @@ fn clear_field_cids(collection: &str, block: &[u8]) -> BTreeSet<String> {
     blob_cids(&value).iter().map(|c| c.canonical()).collect()
 }
 
+/// The "taken down by cairn" words when only the restore window holds
+///, word for word.
+pub const OWN_TAKEDOWN_WINDOW: &str = "Refused by the author's PDS within 7 days of a database \
+     restore; this may be a takedown of cairn's lost in the restore (re-issue it) or the author's \
+     deletion.";
+
+/// The lead of the covering record URIs on the "taken down by cairn" line.
+pub const OWN_TAKEDOWN_COVERING: &str = "Taken down with: ";
+
+/// A media panel's facts line for `(did, cid)`'s row ( "When a fetch
+/// fails"). For `own_takedown` it is judged again from the stored rows:
+///
+/// - when no blob row of `(did, cid)` and no account row of `did` may still
+///   be applied, on any target, and the restore window is open (database
+///   clock), only the window holds: [`OWN_TAKEDOWN_WINDOW`];
+/// - otherwise the "taken down by cairn" words, followed by the covering
+///   record URIs (the `parent_uris` of the blob rows that may be applied)
+///   whose stored versions name the CID in a clear field, or anywhere in a
+///   public record, as the shared-blob list does.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) async fn media_facts(
+    conn: &mut PgConnection,
+    did: &str,
+    cid: &crate::model::cid::BlobCid,
+    row: &crate::media::facts::Row,
+) -> Result<String, sqlx::Error> {
+    use crate::media::facts::{facts_line, words};
+    let line = facts_line(cid, row);
+    if row.last_failure.as_deref() != Some("own_takedown") {
+        return Ok(line);
+    }
+    let canonical = cid.canonical();
+    let (any_row, parents, window): (bool, Vec<String>, bool) = sqlx::query_as(
+        "WITH may AS (
+             SELECT kind, parent_uris FROM enforcement_outbox
+             WHERE did = $1 AND (kind = 'account' OR (kind = 'blob' AND blob_cid = $2))
+               AND (applied OR pushed_applied OR pushed_generation < generation
+                    OR uncertain_until <> '-infinity' OR dead OR reconcile_failed))
+         SELECT EXISTS (SELECT 1 FROM may),
+                coalesce((SELECT array_agg(DISTINCT u ORDER BY u)
+                          FROM may, unnest(may.parent_uris) u WHERE may.kind = 'blob'),
+                         '{}'::text[]),
+                coalesce((SELECT (value #>> '{}')::timestamptz + interval '7 days'
+                                 > clock_timestamp()
+                          FROM service_state WHERE key = $3), false)",
+    )
+    .bind(did)
+    .bind(&canonical)
+    .bind(crate::outbox::own_takedown::RESTORE_AT_KEY)
+    .fetch_one(&mut *conn)
+    .await?;
+    let own = words("own_takedown");
+    if !any_row && window {
+        return Ok(line.replace(own, OWN_TAKEDOWN_WINDOW));
+    }
+    let mut covering = Vec::new();
+    for uri in parents {
+        let blocks: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
+                .bind(&uri)
+                .fetch_all(&mut *conn)
+                .await?;
+        let collection = split_uri(&uri).map(|(_, c, _)| c).unwrap_or_default();
+        if blocks
+            .iter()
+            .any(|b| clear_field_cids(collection, b).contains(&canonical))
+        {
+            covering.push(uri);
+        }
+    }
+    if covering.is_empty() {
+        return Ok(line);
+    }
+    Ok(line.replace(
+        own,
+        &format!("{own} {OWN_TAKEDOWN_COVERING}{}.", covering.join(", ")),
+    ))
+}
+
 /// One blob checkbox of the label and mute panels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobChoice {

@@ -11,7 +11,10 @@
 //!   read; `max_image_bytes + 1` bytes received, or a byte past the
 //!   `Content-Length`, fails it at that byte; a body short of its
 //!   `Content-Length`, or a 30 s stall, fails it too. The copy is dropped on
-//!   every failure.
+//!   every failure. A client that goes away during the fetch ends it at
+//!   once: the copy is dropped and the grant released, and the body may be
+//!   read on as a drain ([`drain`]), hashing and keeping nothing, until the
+//!   request's 120 s wait ("Finishing the check").
 //! - **Check.** The SHA-256 is compared with the CID before anything, the
 //!   status line included, is sent.
 //! - **Send.** `200` with `Content-Length`, from a task that owns the copy
@@ -107,9 +110,43 @@ pub struct Bound {
     pub stall: Duration,
 }
 
+/// How an image fetch ended.
+pub enum Fetched {
+    /// The body was read to its end (or failed): the checked copy, or why
+    /// the source failed.
+    Checked(Result<ImageCopy, Failure>),
+    /// The client went away during the fetch: the copy is dropped and its
+    /// bytes cleared; the hash state is what a drain reads on from.
+    Gone(DrainState),
+}
+
+/// What a drain of an image fetch carries on from: the hash of the bytes
+/// received so far, and their count. No byte is kept.
+pub struct DrainState {
+    hasher: Sha256,
+    received: u64,
+}
+
+/// How an image drain ended ("Finishing the check").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainEnd {
+    /// The body ended and hashed to the CID: its size.
+    Matched(u64),
+    /// The body ended and did not hash to the CID (a proved mismatch).
+    Mismatched,
+    /// The source failed (a stall, the cap, a short or overlong body).
+    Failed(Failure),
+    /// The request's wait (or hard end) came before the end of the body.
+    Incomplete,
+}
+
 /// Read `resp` to its end into a copy (its first bytes `head` already
 /// read), hashing, under `bound`, and check it against `digest`. The bytes
 /// are accounted on `hold`; a failure drops the copy and clears them.
+///
+/// `gone` resolves when the client has gone away. Between chunks it ends
+/// the fetch at once: the copy is dropped, its bytes cleared, and the hash
+/// state returned for a drain ([`drain`]).
 pub async fn fetch(
     resp: &mut reqwest::Response,
     head: Vec<u8>,
@@ -117,61 +154,126 @@ pub async fn fetch(
     bound: Bound,
     digest: &[u8; 32],
     hold: &mut ImageHold,
-) -> Result<ImageCopy, Failure> {
+    gone: impl std::future::Future<Output = ()>,
+) -> Fetched {
     let Bound { cap, expect, stall } = bound;
     if expect.is_some_and(|n| n > cap) {
-        return Err(Failure::Cap);
+        return Fetched::Checked(Err(Failure::Cap));
     }
     let over = |n: u64| n > cap || expect.is_some_and(|e| n > e);
     let mut hasher = Sha256::new();
     let mut copy = ImageCopy::new();
+    tokio::pin!(gone);
     let r = async {
         if over(head.len() as u64) {
-            return Err(Failure::Cap);
+            return Some(Err(Failure::Cap));
         }
         hasher.update(&head);
         copy.push(&head, hold);
         drop(head);
         if !ended {
             loop {
-                let chunk = match tokio::time::timeout(
-                    stall,
-                    crate::clients::http::HttpClient::chunk(resp),
-                )
-                .await
-                {
-                    Err(_) | Ok(Err(_)) => return Err(Failure::Unavailable),
+                let next =
+                    tokio::time::timeout(stall, crate::clients::http::HttpClient::chunk(resp));
+                let chunk = tokio::select! {
+                    biased;
+                    () = &mut gone => return None,
+                    c = next => c,
+                };
+                let chunk = match chunk {
+                    Err(_) | Ok(Err(_)) => return Some(Err(Failure::Unavailable)),
                     Ok(Ok(None)) => break,
                     Ok(Ok(Some(c))) => c,
                 };
                 if over(copy.len() + chunk.len() as u64) {
-                    return Err(if copy.len() + chunk.len() as u64 > cap {
+                    return Some(Err(if copy.len() + chunk.len() as u64 > cap {
                         Failure::Cap
                     } else {
                         Failure::Unavailable
-                    });
+                    }));
                 }
                 hasher.update(&chunk);
                 copy.push(&chunk, hold);
             }
         }
         if expect.is_some_and(|n| copy.len() < n) {
-            return Err(Failure::Unavailable);
+            return Some(Err(Failure::Unavailable));
         }
-        let got: [u8; 32] = hasher.finalize().into();
-        if &got != digest {
-            return Err(Failure::Mismatch);
-        }
-        Ok(())
+        Some(Ok(()))
     }
     .await;
     match r {
-        Ok(()) => Ok(copy),
-        Err(f) => {
+        Some(Ok(())) => {
+            let got: [u8; 32] = hasher.finalize().into();
+            if &got == digest {
+                Fetched::Checked(Ok(copy))
+            } else {
+                drop(copy);
+                hold.clear_bytes();
+                Fetched::Checked(Err(Failure::Mismatch))
+            }
+        }
+        Some(Err(f)) => {
             drop(copy);
             hold.clear_bytes();
-            Err(f)
+            Fetched::Checked(Err(f))
         }
+        None => {
+            let received = copy.len();
+            drop(copy);
+            hold.clear_bytes();
+            Fetched::Gone(DrainState { hasher, received })
+        }
+    }
+}
+
+/// Read the rest of `resp` from `state`, hashing and keeping nothing, under
+/// `bound` and until `deadline` (the request's 120 s wait, or its hard
+/// end), and compare the whole body's hash with `digest`.
+pub async fn drain(
+    resp: &mut reqwest::Response,
+    state: DrainState,
+    bound: Bound,
+    digest: &[u8; 32],
+    deadline: Instant,
+) -> DrainEnd {
+    let Bound { cap, expect, stall } = bound;
+    let DrainState {
+        mut hasher,
+        mut received,
+    } = state;
+    loop {
+        let soft = Instant::now() + stall;
+        let (until, hard) = if deadline <= soft {
+            (deadline, true)
+        } else {
+            (soft, false)
+        };
+        let next =
+            tokio::time::timeout_at(until, crate::clients::http::HttpClient::chunk(resp)).await;
+        let chunk = match next {
+            Err(_) if hard => return DrainEnd::Incomplete,
+            Err(_) | Ok(Err(_)) => return DrainEnd::Failed(Failure::Unavailable),
+            Ok(Ok(None)) => break,
+            Ok(Ok(Some(c))) => c,
+        };
+        received += chunk.len() as u64;
+        if received > cap {
+            return DrainEnd::Failed(Failure::Cap);
+        }
+        if expect.is_some_and(|n| received > n) {
+            return DrainEnd::Failed(Failure::Unavailable);
+        }
+        hasher.update(&chunk);
+    }
+    if expect.is_some_and(|n| received < n) {
+        return DrainEnd::Failed(Failure::Unavailable);
+    }
+    let got: [u8; 32] = hasher.finalize().into();
+    if &got == digest {
+        DrainEnd::Matched(received)
+    } else {
+        DrainEnd::Mismatched
     }
 }
 

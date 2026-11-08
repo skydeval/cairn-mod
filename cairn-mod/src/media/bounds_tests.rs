@@ -281,6 +281,111 @@ async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
     );
 }
 
+/// Start an image request and close it after `after`, mid-fetch.
+async fn close_mid_fetch(
+    addr: std::net::SocketAddr,
+    c: &BlobCid,
+    limits: &super::limits::Limits,
+    after: Duration,
+) {
+    let c2 = c.clone();
+    let req = tokio::spawn(async move { fetch(addr, &c2, Some("image/png"), None).await });
+    tokio::time::sleep(after).await;
+    let n = limits.counts();
+    assert_eq!(n.image_checks, 1, "fetching under its grant: {n:?}");
+    assert!(n.image_bytes > 0, "a copy is held: {n:?}");
+    req.abort();
+    let _ = req.await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[sqlx::test]
+async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install();
+    let p = png(1024 * 1024);
+    let c = cid_of(&p);
+    let mut wrong = p.clone();
+    wrong[900_000] ^= 1;
+    let paced = |body| Behaviour {
+        chunk: 32 * 1024,
+        delay: Duration::from_millis(40),
+        ..Behaviour::serving(body)
+    };
+    let s = stub(paced(wrong)).await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let (limits, memory) = (f.limits().clone(), f.memory().clone());
+    let addr = front(Arc::new(f)).await;
+    close_mid_fetch(addr, &c, &limits, Duration::from_millis(400)).await;
+    // The copy and every part of the grant went at once; a drain reads on.
+    let n = limits.counts();
+    assert_eq!(
+        (n.image_checks, n.image_bytes, n.streams, n.drains),
+        (0, 0, 0, 1),
+        "released at the close, draining: {n:?}"
+    );
+    assert!(
+        s.seen.lock().unwrap().open == 1,
+        "the upstream is still being read"
+    );
+    // The drain reaches the end of the body and proves the mismatch.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(limits.counts().drains, 0);
+    assert!(cap.text().contains("blob_cid_mismatch"), "{}", cap.text());
+    assert_eq!(
+        memory.failed(&(DID.to_owned(), c.clone(), 1)),
+        Some(super::fetch::Failure::Mismatch)
+    );
+    assert_eq!(
+        row(&pool, &c).await.unwrap().last_failure.as_deref(),
+        Some("cid_mismatch")
+    );
+    // A matching image's drain records the proof, as a completed check does.
+    let q = png(1024 * 1024 + 7);
+    let cq = cid_of(&q);
+    let s = stub(paced(q)).await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
+    close_mid_fetch(addr, &cq, &limits, Duration::from_millis(400)).await;
+    assert_eq!(limits.counts().drains, 1);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let r = row(&pool, &cq).await.expect("a row");
+    assert_eq!(r.byte_size, Some(1024 * 1024 + 7));
+    assert_eq!(r.sha256.as_deref(), Some(&cq.digest()[..]));
+    assert_eq!(r.detected_type.as_deref(), Some("image/png"));
+    assert!(r.last_failure.is_none());
+}
+
+#[sqlx::test]
+async fn an_image_client_that_closes_with_no_drain_slot_closes_the_upstream(pool: PgPool) {
+    let p = png(1024 * 1024);
+    let c = cid_of(&p);
+    let s = stub(Behaviour {
+        chunk: 32 * 1024,
+        delay: Duration::from_millis(40),
+        ..Behaviour::serving(p)
+    })
+    .await;
+    let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
+    let limits = f.limits().clone();
+    // Every drain slot for the host is taken.
+    let host = format!("{}", s.addr);
+    let _held: Vec<_> = (0..super::limits::DRAINS_PER_HOST)
+        .map(|_| limits.drain(&host).expect("a drain slot"))
+        .collect();
+    let addr = front(Arc::new(f)).await;
+    close_mid_fetch(addr, &c, &limits, Duration::from_millis(400)).await;
+    let n = limits.counts();
+    assert_eq!(
+        (n.image_checks, n.image_bytes, n.streams, n.drains),
+        (0, 0, 0, super::limits::DRAINS_PER_HOST),
+        "{n:?}"
+    );
+    assert_eq!(s.seen.lock().unwrap().open, 0, "the upstream was closed");
+    assert!(row(&pool, &c).await.is_none_or(|r| r.byte_size.is_none()));
+}
+
 #[sqlx::test]
 async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
     let v = video(100_000);

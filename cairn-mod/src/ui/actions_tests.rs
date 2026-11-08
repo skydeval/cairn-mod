@@ -670,6 +670,103 @@ async fn the_suspension_warning_reads_stored_checks(pool: PgPool) {
     assert!(!warns(&e, &m, "48").await);
 }
 
+///: the panel lists the covering record
+/// URIs that are clear-field or public matches, and uses the restore-window
+/// words when only the window holds.
+#[sqlx::test]
+async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPool) {
+    use super::actions::{OWN_TAKEDOWN_COVERING, OWN_TAKEDOWN_WINDOW, media_facts};
+    use crate::media::facts::{Row, words};
+    use crate::testing::fixtures::OutboxFixture;
+    let cid = blob(7);
+    let bc = crate::model::cid::BlobCid::parse(&cid).unwrap();
+    let row = Row {
+        last_failure: Some("own_takedown".into()),
+        ..Row::default()
+    };
+    let facts = |pool: PgPool| {
+        let (bc, row) = (bc.clone(), row.clone());
+        async move {
+            let mut c = pool.acquire().await.unwrap();
+            media_facts(&mut c, AUTHOR, &bc, &row).await.unwrap()
+        }
+    };
+    // A public post naming it, and a private post naming it only in its
+    // gated `embed`: both took it down.
+    let public = TestSubject::public_post(AUTHOR, "3kownpub");
+    version(
+        &public,
+        "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq",
+        &json!({"$type": "app.bsky.feed.post", "text": "", "embed": images(&cid),
+                "createdAt": "2026-01-01T00:00:00Z"}),
+        &pool,
+    )
+    .await;
+    let private = TestSubject::private_post(AUTHOR, "3kownpriv");
+    version(
+        &private,
+        "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
+        &json!({"$type": "tools.kryphocron.feed.postPrivate", "embed": images(&cid),
+                "createdAt": "2026-01-01T00:00:00Z"}),
+        &pool,
+    )
+    .await;
+    // No row and no window: the plain words, nothing listed.
+    let line = facts(pool.clone()).await;
+    assert!(line.contains(words("own_takedown")), "{line}");
+    assert!(!line.contains(OWN_TAKEDOWN_COVERING), "{line}");
+    // The restore window open, no row: the window's words.
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         VALUES ('restore_at', to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC',
+                 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let line = facts(pool.clone()).await;
+    assert!(line.contains(OWN_TAKEDOWN_WINDOW), "{line}");
+    assert!(!line.contains(words("own_takedown")), "{line}");
+    // A blob row covering both posts may be applied: the takedown words win
+    // over the window, listing only the public (clear) match.
+    let both = OutboxFixture::blob(&public, &cid).insert(&pool).await;
+    sqlx::query("UPDATE enforcement_outbox SET parent_uris = $2 WHERE id = $1")
+        .bind(both)
+        .bind(vec![public.uri().unwrap(), private.uri().unwrap()])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let line = facts(pool.clone()).await;
+    assert!(line.contains(words("own_takedown")), "{line}");
+    assert!(
+        line.contains(&format!(
+            "{OWN_TAKEDOWN_COVERING}{}.",
+            public.uri().unwrap()
+        )),
+        "{line}"
+    );
+    assert!(!line.contains(&private.uri().unwrap()), "{line}");
+    // Reversed and confirmed: no longer may be applied; the window again.
+    sqlx::query(
+        "UPDATE enforcement_outbox SET applied = false, pushed_applied = false,
+             pushed_generation = generation WHERE id = $1",
+    )
+    .bind(both)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let line = facts(pool.clone()).await;
+    assert!(line.contains(OWN_TAKEDOWN_WINDOW), "{line}");
+    // Any other kind is the plain facts line.
+    let other = Row {
+        last_failure: Some("gone".into()),
+        ..Row::default()
+    };
+    let mut c = pool.acquire().await.unwrap();
+    let line = media_facts(&mut c, AUTHOR, &bc, &other).await.unwrap();
+    assert_eq!(line, crate::media::facts::facts_line(&bc, &other));
+}
+
 /// Whether the suspension-warning partial warns for `duration`.
 async fn warns(e: &Env, cookie: &str, duration: &str) -> bool {
     let (status, body) = e
