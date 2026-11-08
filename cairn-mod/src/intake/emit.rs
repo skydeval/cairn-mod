@@ -1,0 +1,598 @@
+//! The moderator event path behind `tools.ozone.moderation.emitEvent`
+//! (,,,,,,; L36, L45, L54, L58,
+//! L60, L66, L67).
+//!
+//! [`Intake::emit`] takes an [`Event`] whose request-shape checks, role check
+//! and value checks already ran (the handler,
+//! [`crate::xrpc::emit_event`]), with the caller's `subjectBlobCids` already
+//! canonical in [`Event::blob_cids`]. It is a service-layer function: a
+//! background caller ( scheduler) calls it with its own attribution
+//! DID in `created_by`, no role check, its own [`EmitOptions`] (no cascade,
+//! the background E5 class) and tells "already taken down" apart with
+//! [`crate::model::events::is_already_taken_down`].
+//!
+//! In this order, every refusal writing no row:
+//!
+//! 1. **The label hold**: a takedown, reverseTakedown or label event
+//!    while labels are held after a restore is `503 LabelsHeldAfterRestore`,
+//!    before any read or lock;
+//! 2. **scope**: the mode read once, the subject's path
+//!    ([`scope::emit_path`]) and whether it is tracked;
+//! 3. **the lock-free pre-check**: a takedown of a taken-down subject or a
+//!    reversal of one that is not (`400 InvalidRequest`), and the
+//!    `externalId` repeat (`400 DuplicateExternalId`); both run again under
+//!    the chain-tip lock.  lock-free pre-check and 
+//!    protected-tag checks go after this step, before any external read;
+//! 4. **the reads**, with no lock held:
+//!    - a takedown resolves the subject's PDS target first (;
+//!      `503 PdsResolutionUnavailable`), then captures ( "The capture
+//!      before a takedown"): a record in the event transaction, an account's
+//!      profile and tracked records each in its own short transaction;
+//!    - any other event on an **untracked** subject, and a moderator's
+//!      report, reads the subject's sources as intake does;
+//! 5. **the event transaction**: the per-URI lock (a record event, or the
+//!    URI read), the versions read, the covered set and the caller's CIDs
+//!    (`400 RecordNotRead`, `400 BlobNotInRecord`), the event's own
+//!    `subjectBlobCids` (a record takedown's covered set or `[]`, a record
+//!    reversal's blob rows), the event and its fold.  report-row
+//!    step and  auto-tagger go right after the event, before the
+//!    takedown, label, outbox and cascade steps. Then by type:
+//!    - **takedown**: the outbox rows by target match in every mode,
+//!      the `!takedown` / `!suspend` label, the deletion of the subject's
+//!      pending negations and (a `!takedown`) its re-index checks, and the
+//!      takedown re-read flag of each captured URI that calls for one;
+//!    - **reverseTakedown**: the reversal rows, the deferred or immediate
+//!      negations of, and the re-read flags cleared;
+//!    - **label**: its labels on the subject's labeler;
+//!    - an account acknowledge or takedown with
+//!      `acknowledgeAccountSubjects`: the cascade, when
+//!      [`EmitOptions::cascade`] is set.
+//!
+//! Author notifications are written by [`write_event`] alone. A
+//! version stored here joins its URI's applied takedowns after the event
+//!. `durationInHours` 0 is permanent (,
+//! [`Event::timed_hours`]).
+
+use chrono::{DateTime, Utc};
+use tokio::time::Instant;
+
+use super::capture::{CaptureOutcome, apply_capture};
+use super::{
+    AuthorResolver, Filed, Intake, Reads, SnapshotStatus, db_error, event_error, is_tracked,
+    tx_error,
+};
+use crate::clients::did;
+use crate::clients::pds::RecordSource;
+use crate::db::OrderedTx;
+use crate::error::XrpcError;
+use crate::model::events::{
+    Event, EventType, appeal, check_external_id, check_taken_down, write_event,
+};
+use crate::model::labels::{LabelError, Labelers, emit_for_event};
+use crate::model::scope::{self, MembershipSource};
+use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
+use crate::model::snapshot::{insert_report_row, takedown_reread};
+use crate::outbox::rows::{self, CoveredSet, Takedown, TargetMatch, TargetResolver};
+use crate::outbox::{release, restore};
+use crate::relay::PreAdd;
+
+/// How one emit runs.
+#[derive(Debug)]
+pub struct EmitOptions<'a, I> {
+    /// Both labelers (each label goes to its subject's, L66).
+    pub labelers: &'a Labelers,
+    /// The request's deadline.
+    pub deadline: Instant,
+    /// How many of an account capture's E5 calls are interactive (8 for a
+    /// moderator's takedown, 0 for a background caller); the rest go
+    /// through [`Self::background`].
+    pub interactive_first: usize,
+    /// E5 with the background call class.
+    pub background: &'a I,
+    /// Run the `acknowledgeAccountSubjects` cascade when the event asks for
+    /// it (a background caller stores the flag without cascading).
+    pub cascade: bool,
+}
+
+/// An emitted event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Emitted {
+    /// The event's id.
+    pub event_id: i64,
+    /// Its `created_at`.
+    pub created_at: DateTime<Utc>,
+    /// Some outbox row's desired state changed: the pusher has work.
+    pub outbox_changed: bool,
+    /// A takedown's target match (label-only or not).
+    pub target: Option<TargetMatch>,
+    /// The `report_snapshot` row's status (a record event that read).
+    pub snapshot: Option<SnapshotStatus>,
+}
+
+/// Whether events of `kind` write labels, so the restore's label hold
+/// refuses them.
+pub fn writes_labels(kind: EventType) -> bool {
+    matches!(
+        kind,
+        EventType::Takedown | EventType::ReverseTakedown | EventType::Label
+    )
+}
+
+/// End an event transaction: commit `result`'s work and then the
+/// tracked-set entries with it, or roll it all back.
+async fn finish(
+    tx: OrderedTx,
+    result: Result<Wrote, XrpcError>,
+    pre: Vec<PreAdd>,
+) -> Result<Wrote, XrpcError> {
+    match result {
+        Ok(w) => {
+            tx.commit().await.map_err(db_error)?;
+            for p in pre {
+                p.committed();
+            }
+            Ok(w)
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+fn label_error(e: LabelError) -> XrpcError {
+    match e {
+        LabelError::Tx(t) => tx_error(t),
+        LabelError::Sign(e) => {
+            tracing::error!(event = "emit_failed", error = %e);
+            XrpcError::internal()
+        }
+    }
+}
+
+/// What one transaction wrote that the caller acts on.
+struct Wrote {
+    event_id: i64,
+    created_at: DateTime<Utc>,
+    outbox_changed: bool,
+    snapshot: Option<SnapshotStatus>,
+}
+
+impl<M, I, R, A, D> Intake<M, I, R, A, D>
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver + TargetResolver,
+{
+    /// Emit `ev` (module docs).
+    ///
+    /// # Errors
+    ///
+    /// Every refusal of the module docs, or `500`; none writes a row (an
+    /// account takedown's captures, committed before its event, excepted,
+    ///).
+    pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
+        // 1. The label hold, before any read or lock.
+        if writes_labels(ev.kind) {
+            let mut c = self.pool.acquire().await.map_err(db_error)?;
+            if restore::labels_held(&mut c).await.map_err(db_error)? {
+                return Err(restore::held_error());
+            }
+        }
+        // 2. Scope, with the mode read once.
+        let mode = self.scope.current().mode;
+        let tracked = is_tracked(&self.pool, &ev.subject)
+            .await
+            .map_err(db_error)?;
+        scope::enforce(
+            &mode,
+            scope::emit_path(ev),
+            &ev.subject,
+            tracked,
+            &*self.membership,
+        )
+        .await?;
+        // 3. The lock-free pre-check.
+        self.precheck(ev).await?;
+        // ( lock-free pre-check and  protected-tag checks
+        // run here: after every check above, before any external read.)
+
+        // 4 and 5.
+        match ev.kind {
+            EventType::Takedown => self.emit_takedown(ev, opts).await,
+            EventType::Report => self.emit_report(ev, opts).await,
+            _ => self.emit_other(ev, opts, tracked).await,
+        }
+    }
+
+    /// Step 3 (module docs), with no lock.
+    async fn precheck(&self, ev: &Event) -> Result<(), XrpcError> {
+        let mut c = self.pool.acquire().await.map_err(db_error)?;
+        if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+            let taken: bool = sqlx::query_scalar(
+                "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                                  WHERE did = $1 AND record_path = $2), false)",
+            )
+            .bind(ev.subject.did())
+            .bind(ev.subject.status_path())
+            .fetch_one(&mut *c)
+            .await
+            .map_err(db_error)?;
+            check_taken_down(ev.kind, taken)?;
+        }
+        check_external_id(&mut c, ev).await.map_err(event_error)
+    }
+
+    async fn begin(&self) -> Result<OrderedTx, XrpcError> {
+        OrderedTx::begin(&self.pool).await.map_err(db_error)
+    }
+
+    /// A takedown: target, capture, transaction.
+    async fn emit_takedown(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Emitted, XrpcError> {
+        let did = ev.subject.did();
+        let target = rows::resolve_target(
+            &self.config.enforcement.pds,
+            &*self.resolver,
+            &self.pool,
+            did,
+        )
+        .await?;
+        let wrote = match ev.subject.uri() {
+            Some(uri) => {
+                let (reads, pre) = self
+                    .capture_read(&uri, did, opts.deadline)
+                    .await
+                    .map_err(db_error)?;
+                let mut tx = self.begin().await?;
+                let r = self
+                    .record_takedown(&mut tx, ev, &reads, &target, opts)
+                    .await;
+                finish(tx, r, vec![pre]).await?
+            }
+            None => {
+                let capture = self
+                    .capture_account(did, opts.deadline, opts.interactive_first, opts.background)
+                    .await
+                    .map_err(db_error)?;
+                let uris: Vec<(String, CaptureOutcome)> = capture
+                    .uris
+                    .iter()
+                    .map(|c| (c.uri.clone(), c.outcome))
+                    .collect();
+                let mut tx = self.begin().await?;
+                let r = self
+                    .account_takedown(&mut tx, ev, &uris, &target, opts)
+                    .await;
+                finish(tx, r, capture.pre_adds).await?
+            }
+        };
+        Ok(Emitted {
+            event_id: wrote.event_id,
+            created_at: wrote.created_at,
+            outbox_changed: wrote.outbox_changed,
+            target: Some(target),
+            snapshot: wrote.snapshot,
+        })
+    }
+
+    /// A record takedown's transaction.
+    async fn record_takedown(
+        &self,
+        tx: &mut OrderedTx,
+        ev: &Event,
+        reads: &Reads,
+        target: &TargetMatch,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Wrote, XrpcError> {
+        let did = ev.subject.did();
+        tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+        // The capture writes on behalf of the takedown ( "The
+        // deleted-account purge"): a running purge stops.
+        tx.clear_purge_marks(did).await.map_err(tx_error)?;
+        let captured = apply_capture(
+            tx.conn(),
+            reads,
+            &self.config.snapshot.public_sources,
+            &*self.own,
+        )
+        .await
+        .map_err(db_error)?;
+        let covered = rows::covered_set(tx.conn(), &reads.uri)
+            .await
+            .map_err(db_error)?;
+        rows::check_caller_cids(&ev.blob_cids, &covered)?;
+        // L45: the server's list, never the caller's.
+        let mut ev = ev.clone();
+        ev.blob_cids = rows::takedown_blob_cids(target, &covered);
+        let written = write_event(tx, &ev).await.map_err(event_error)?;
+        // ( report-row step and  auto-tagger run here.)
+        if let Some(doc) = &reads.doc {
+            let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+            did::store_with_snapshot(conn, doc)
+                .await
+                .map_err(db_error)?;
+        }
+        let written_rows = rows::write_takedown_rows(
+            tx,
+            target,
+            &Takedown {
+                did,
+                uri: Some(&reads.uri),
+                record_cid: ev.subject_cid.as_deref(),
+                event_id: written.event_id,
+                suspend: false,
+                covered: &covered,
+            },
+        )
+        .await
+        .map_err(tx_error)?;
+        emit_for_event(tx, opts.labelers, &ev, &written)
+            .await
+            .map_err(label_error)?;
+        release::delete_for_takedown(tx, &ev.subject)
+            .await
+            .map_err(tx_error)?;
+        crate::reindex::delete_for_takedown(tx, &ev.subject)
+            .await
+            .map_err(tx_error)?;
+        if takedown_reread::should_flag(
+            written_rows.wrote,
+            captured.outcome == CaptureOutcome::Failed,
+        ) {
+            takedown_reread::flag(
+                tx.conn(),
+                &reads.uri,
+                did,
+                captured.outcome == CaptureOutcome::Captured,
+            )
+            .await
+            .map_err(db_error)?;
+        }
+        Ok(Wrote {
+            event_id: written.event_id,
+            created_at: written.created_at,
+            outbox_changed: !written_rows.changed.is_empty(),
+            snapshot: None,
+        })
+    }
+
+    /// An account takedown's transaction (its captures are committed).
+    async fn account_takedown(
+        &self,
+        tx: &mut OrderedTx,
+        ev: &Event,
+        captured: &[(String, CaptureOutcome)],
+        target: &TargetMatch,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Wrote, XrpcError> {
+        let did = ev.subject.did();
+        // A positive duration is a suspension (`!suspend`); 0 is permanent.
+        let suspend = ev.timed_hours().is_some();
+        let written = write_event(tx, ev).await.map_err(event_error)?;
+        // ( report-row step and  auto-tagger run here.)
+        let empty = CoveredSet::default();
+        let written_rows = rows::write_takedown_rows(
+            tx,
+            target,
+            &Takedown {
+                did,
+                uri: None,
+                record_cid: None,
+                event_id: written.event_id,
+                suspend,
+                covered: &empty,
+            },
+        )
+        .await
+        .map_err(tx_error)?;
+        emit_for_event(tx, opts.labelers, ev, &written)
+            .await
+            .map_err(label_error)?;
+        release::delete_for_takedown(tx, &ev.subject)
+            .await
+            .map_err(tx_error)?;
+        // A `!suspend` never ends or deletes a re-index check.
+        if !suspend {
+            crate::reindex::delete_for_takedown(tx, &ev.subject)
+                .await
+                .map_err(tx_error)?;
+        }
+        for (uri, outcome) in captured {
+            if takedown_reread::should_flag(written_rows.wrote, *outcome == CaptureOutcome::Failed)
+            {
+                let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+                takedown_reread::flag(conn, uri, did, *outcome == CaptureOutcome::Captured)
+                    .await
+                    .map_err(db_error)?;
+            }
+        }
+        if ev.acknowledge_account_subjects && opts.cascade {
+            appeal::acknowledge_account_subjects(tx, ev, written.event_id)
+                .await
+                .map_err(event_error)?;
+        }
+        Ok(Wrote {
+            event_id: written.event_id,
+            created_at: written.created_at,
+            outbox_changed: !written_rows.changed.is_empty(),
+            snapshot: None,
+        })
+    }
+
+    /// A moderator's `modEventReport`: read as intake does, then the
+    /// report's transaction.
+    async fn emit_report(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Emitted, XrpcError> {
+        let uri = ev.subject.uri();
+        let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
+        let reads = self
+            .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+            .await
+            .map_err(db_error)?;
+        let mut tx = self.begin().await?;
+        let r = self
+            .write_report_event(&mut tx, ev, &reads, false)
+            .await
+            .map(|f: Filed| Wrote {
+                event_id: f.event_id,
+                created_at: f.created_at,
+                outbox_changed: false,
+                snapshot: f.snapshot,
+            });
+        let wrote = finish(tx, r, vec![pre]).await?;
+        Ok(Emitted {
+            event_id: wrote.event_id,
+            created_at: wrote.created_at,
+            outbox_changed: false,
+            target: None,
+            snapshot: wrote.snapshot,
+        })
+    }
+
+    /// Every other type: a read for an untracked subject, then the
+    /// transaction.
+    async fn emit_other(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+        tracked: bool,
+    ) -> Result<Emitted, XrpcError> {
+        let (reads, pre) = if tracked {
+            (None, Vec::new())
+        } else {
+            let uri = ev.subject.uri();
+            let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
+            let reads = self
+                .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+                .await
+                .map_err(db_error)?;
+            (Some(reads), vec![pre])
+        };
+        let mut tx = self.begin().await?;
+        let r = self.other_tx(&mut tx, ev, reads.as_ref(), opts).await;
+        let wrote = finish(tx, r, pre).await?;
+        Ok(Emitted {
+            event_id: wrote.event_id,
+            created_at: wrote.created_at,
+            outbox_changed: wrote.outbox_changed,
+            target: None,
+            snapshot: wrote.snapshot,
+        })
+    }
+
+    async fn other_tx(
+        &self,
+        tx: &mut OrderedTx,
+        ev: &Event,
+        reads: Option<&Reads>,
+        opts: &EmitOptions<'_, I>,
+    ) -> Result<Wrote, XrpcError> {
+        let did = ev.subject.did();
+        let uri = ev.subject.uri();
+        let mut ev = ev.clone();
+        // The per-URI lock: the URI read (a record, or an account's
+        // profile), else a record subject's.
+        if let Some(r) = reads {
+            tx.lock_uri(&r.uri).await.map_err(tx_error)?;
+            let input = r.input(&self.config.snapshot.public_sources);
+            chain::apply_read(tx.conn(), &input, &r.outcome, true, &*self.own)
+                .await
+                .map_err(db_error)?;
+        } else if let Some(u) = &uri {
+            tx.lock_uri(u).await.map_err(tx_error)?;
+        }
+        if let Some(u) = &uri {
+            if !ev.blob_cids.is_empty() {
+                let covered = rows::covered_set(tx.conn(), u).await.map_err(db_error)?;
+                rows::check_caller_cids(&ev.blob_cids, &covered)?;
+            }
+            // A record reversal's list is its blob rows', read
+            // before the event is written.
+            if ev.kind == EventType::ReverseTakedown {
+                ev.blob_cids = rows::reversal_blob_cids(tx.conn(), did, u)
+                    .await
+                    .map_err(db_error)?;
+            }
+        }
+        let written = write_event(tx, &ev).await.map_err(event_error)?;
+        // ( report-row step and  auto-tagger run here.)
+        let mut snapshot = None;
+        if let Some(r) = reads {
+            let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+            if let Some(doc) = &r.doc {
+                did::store_with_snapshot(&mut *conn, doc)
+                    .await
+                    .map_err(db_error)?;
+            }
+            // An untracked record's event is filed with its snapshot status
+            // and retried like a report's.
+            if let Some(u) = &uri {
+                let s = insert_report_row(
+                    conn,
+                    written.event_id,
+                    u,
+                    ev.subject_cid.as_deref(),
+                    written.created_at,
+                )
+                .await
+                .map_err(db_error)?;
+                snapshot = SnapshotStatus::parse(&s);
+            }
+            rows::join_uri(tx, &r.uri, &r.did).await.map_err(tx_error)?;
+        }
+        let mut outbox_changed = false;
+        match ev.kind {
+            EventType::Label => {
+                emit_for_event(tx, opts.labelers, &ev, &written)
+                    .await
+                    .map_err(label_error)?;
+            }
+            EventType::ReverseTakedown => {
+                let reversed = rows::write_reversal_rows(tx, did, uri.as_deref())
+                    .await
+                    .map_err(tx_error)?;
+                outbox_changed = !reversed.changed.is_empty();
+                release::defer_or_negate(tx, opts.labelers, &ev, &written, &reversed.changed)
+                    .await
+                    .map_err(label_error)?;
+                let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+                match &uri {
+                    Some(u) => {
+                        takedown_reread::clear(conn, u).await.map_err(db_error)?;
+                    }
+                    None => {
+                        takedown_reread::clear_account(conn, did)
+                            .await
+                            .map_err(db_error)?;
+                    }
+                }
+            }
+            EventType::Acknowledge
+                if ev.acknowledge_account_subjects && opts.cascade && uri.is_none() =>
+            {
+                appeal::acknowledge_account_subjects(tx, &ev, written.event_id)
+                    .await
+                    .map_err(event_error)?;
+            }
+            _ => {}
+        }
+        Ok(Wrote {
+            event_id: written.event_id,
+            created_at: written.created_at,
+            outbox_changed,
+            snapshot,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

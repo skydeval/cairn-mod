@@ -39,6 +39,7 @@
 //! whole.
 
 pub mod capture;
+pub mod emit;
 pub mod wording;
 
 #[cfg(test)]
@@ -444,21 +445,6 @@ where
         report: &Report,
         reads: &Reads,
     ) -> Result<Filed, XrpcError> {
-        tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
-        let input = reads.input(&self.config.snapshot.public_sources);
-        chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
-            .await
-            .map_err(db_error)?;
-        // An author's appeal: check 3 of under the chain-tip lock,
-        // so two concurrent appeals of one subject cannot both pass.
-        if report.path == (Path::CreateReport { appeal: true }) {
-            lock_for_event(tx, report.subject.did())
-                .await
-                .map_err(event_error)?;
-            appeal::check_not_pending(tx, &report.subject)
-                .await
-                .map_err(event_error)?;
-        }
         //  parses `modTool` before any read; it is stored here, on
         // the event.
         let mut ev = Event::new(
@@ -469,20 +455,51 @@ where
         ev.subject_cid = report.cid.clone();
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = report.reason.clone();
-        let written = write_event(tx, &ev).await.map_err(event_error)?;
+        let author_appeal = report.path == (Path::CreateReport { appeal: true });
+        self.write_report_event(tx, &ev, reads, author_appeal).await
+    }
+
+    /// Step 4 for the report event `ev` (built by `createReport`, or by
+    /// `emitEvent` for a moderator's report): the URI's lock, the reads
+    /// applied, for an author's appeal (`author_appeal`) check 3
+    /// under the chain-tip lock, the event, the DID document, the
+    /// `report_snapshot` row of a record, and the URI's joins.
+    pub(crate) async fn write_report_event(
+        &self,
+        tx: &mut OrderedTx,
+        ev: &Event,
+        reads: &Reads,
+        author_appeal: bool,
+    ) -> Result<Filed, XrpcError> {
+        tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+        let input = reads.input(&self.config.snapshot.public_sources);
+        chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
+            .await
+            .map_err(db_error)?;
+        // An author's appeal: check 3 of under the chain-tip lock,
+        // so two concurrent appeals of one subject cannot both pass.
+        if author_appeal {
+            lock_for_event(tx, ev.subject.did())
+                .await
+                .map_err(event_error)?;
+            appeal::check_not_pending(tx, &ev.subject)
+                .await
+                .map_err(event_error)?;
+        }
+        let written = write_event(tx, ev).await.map_err(event_error)?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
         if let Some(doc) = &reads.doc {
             did::store_with_snapshot(conn, doc)
                 .await
                 .map_err(db_error)?;
         }
-        let snapshot = match report.subject.uri() {
+        let snapshot = match ev.subject.uri() {
             Some(uri) => {
                 let s = insert_report_row(
                     conn,
                     written.event_id,
                     &uri,
-                    report.cid.as_deref(),
+                    ev.subject_cid.as_deref(),
                     written.created_at,
                 )
                 .await

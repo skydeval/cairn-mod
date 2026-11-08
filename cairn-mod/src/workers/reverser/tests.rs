@@ -123,6 +123,37 @@ async fn active(pool: &PgPool) -> Vec<String> {
         .collect()
 }
 
+/// Decisions log : a takedown with `durationInHours` 0 is permanent, so
+/// the reverser never reverses it; and as the originator of a timed
+/// reversal it never counts as "a takedown that carried a duration".
+#[sqlx::test]
+async fn a_zero_duration_takedown_is_never_reversed(pool: PgPool) {
+    event(&pool, EventType::Takedown, MOD, Some(0), None).await;
+    assert_eq!(active(&pool).await, ["!takedown"]);
+    assert_eq!(status(&pool).await.suspend_until, None);
+    expire(&pool).await;
+    let r = reverser(&pool);
+    assert_eq!(r.pass().await.unwrap(), ReverserReport::default());
+    assert!(status(&pool).await.takendown, "still taken down");
+    assert_eq!(events(&pool).await.len(), 1);
+
+    // Under an older row with a due `suspend_until` (none can be written now),
+    // the 0-hour takedown is not taken as its originator: the orphan path.
+    sqlx::query(
+        "UPDATE moderation_subject_status SET suspend_until = clock_timestamp() - interval '1 minute'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = r.pass().await.unwrap();
+    assert_eq!((report.reversed, report.orphans), (1, 1));
+    let last = events(&pool).await.pop().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str()),
+        ("modEventReverseTakedown", SERVICE)
+    );
+}
+
 ///: a 1 h takedown and a mute on one subject, both expired, are both
 /// reversed on the next tick, each as its own originator and through the
 /// normal path (the `!suspend` negated on the public labeler); the pass

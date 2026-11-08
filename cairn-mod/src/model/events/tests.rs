@@ -195,6 +195,64 @@ fn fold_takedown() {
     assert_eq!(s.appealed, None);
 }
 
+/// Decisions log : `durationInHours` 0 (the stock UI's Permanent) is a
+/// permanent takedown, never a zero-length suspension.
+#[test]
+fn fold_a_zero_duration_takedown_is_permanent() {
+    for subject in [post(), account()] {
+        let mut zero = Event::new(EventType::Takedown, subject, MOD);
+        zero.duration_in_hours = Some(0);
+        assert_eq!(zero.timed_hours(), None);
+        let mut before = row(ReviewState::Open, None);
+        before.suspend_until = Some(t(100));
+        let s = fold(Some(&before), &zero, t(8));
+        assert!(s.takendown);
+        assert_eq!(s.suspend_until, None, "no suspend_until for 0");
+    }
+    let one = with(EventType::Takedown, |e| e.duration_in_hours = Some(1));
+    assert_eq!(one.timed_hours(), Some(1));
+    assert_eq!(
+        fold(None, &one, t(8)).suspend_until,
+        Some(t(8) + TimeDelta::hours(1))
+    );
+}
+
+/// The stored event keeps the 0 (permanent stays distinguishable from a
+/// positive duration) with no `expires_at`; a positive one gets its end.
+#[sqlx::test]
+async fn a_zero_duration_is_stored_as_permanent(pool: PgPool) {
+    for (hours, did) in [(0, "did:plc:zero"), (6, "did:plc:six")] {
+        let mut e = Event::new(EventType::Takedown, Subject::account(did).unwrap(), MOD);
+        e.duration_in_hours = Some(hours);
+        let mut tx = OrderedTx::begin(&pool).await.unwrap();
+        let w = write_event(&mut tx, &e).await.unwrap();
+        tx.commit().await.unwrap();
+        let (stored, timed, suspend): (Option<i32>, bool, bool) = sqlx::query_as(
+            "SELECT e.duration_in_hours,
+                    e.expires_at IS NOT NULL AND e.expires_at = e.created_at + interval '6 hours',
+                    s.suspend_until IS NOT NULL
+             FROM moderation_event e
+             JOIN moderation_subject_status s
+               ON s.did = e.subject_did AND s.record_path = e.subject_record_path
+             WHERE e.id = $1",
+        )
+        .bind(w.event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, Some(hours), "the stored event keeps {hours}");
+        assert_eq!(timed, hours == 6, "expires_at for {hours}");
+        assert_eq!(suspend, hours == 6, "suspend_until for {hours}");
+    }
+    let none: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_event WHERE duration_in_hours = 0 AND expires_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(none, 1);
+}
+
 #[test]
 fn fold_reverse_takedown() {
     let mut before = row(ReviewState::Escalated, Some(true));

@@ -1057,6 +1057,37 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     );
 }
 
+/// Decisions log : a later account takedown with `durationInHours` 0 wrote
+/// `!takedown` (it is permanent), so it hides the account's note as one with
+/// no duration does; a positive duration (`!suspend`) does not.
+#[sqlx::test]
+async fn a_zero_duration_account_takedown_hides_the_accounts_note(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    for (hours, hides) in [(5, false), (0, true)] {
+        exec(&pool, "DELETE FROM prism_reindex_note").await;
+        write_note(
+            &mut c,
+            AUTHOR,
+            None,
+            NoteCause::PrismNotReindexed,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        let id = EventFixture::new("modEventTakedown", &TestSubject::account(AUTHOR))
+            .insert(&pool)
+            .await;
+        exec(
+            &pool,
+            &format!("UPDATE moderation_event SET duration_in_hours = {hours} WHERE id = {id}"),
+        )
+        .await;
+        let shown = shown_notes(&mut c, AUTHOR, None).await.unwrap();
+        assert_eq!(shown.is_empty(), hides, "a {hours}-hour takedown");
+    }
+}
+
 /// #34, the advisory warning ( "Timed suspension during prism's
 /// restore"): an open check within the grace warns whatever prism answered
 /// (`restoring`, a stale `active`, or no answer at all, the `501` case),

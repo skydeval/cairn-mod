@@ -247,6 +247,109 @@ where
     A: AppviewSource,
     D: AuthorResolver,
 {
+    /// The author's PDS read for a capture: the account check (unless
+    /// `known`), then `getRecord` for an active repo, bounded by `gate`.
+    async fn gated_pds_read(
+        &self,
+        record: &RecordRef<'_>,
+        deadline: Instant,
+        gate: Option<&HostGate>,
+        known: Option<AccountRead>,
+        host: Option<Url>,
+    ) -> (Read<RecordAnswer>, Option<AccountRead>) {
+        let Some(h) = host else {
+            return (unread(None, "the author's PDS is not known"), known);
+        };
+        let _permit = match gate {
+            Some(g) => {
+                if g.limited.load(Ordering::Relaxed) {
+                    return (unread(Some(&h), "the PDS answered 429 earlier"), known);
+                }
+                let permit = chain::within(
+                    Some(deadline),
+                    None,
+                    async { g.slots.acquire().await.ok() },
+                    || None,
+                )
+                .await;
+                if permit.is_none() {
+                    return (unread(Some(&h), "over the request budget"), known);
+                }
+                permit
+            }
+            None => None,
+        };
+        if gate.is_some_and(|g| g.limited.load(Ordering::Relaxed)) {
+            return (unread(Some(&h), "the PDS answered 429 earlier"), known);
+        }
+        let acct =
+            chain::account_check(&*self.pds, &h, record.did, known.as_ref(), Some(deadline)).await;
+        let r = chain::read_after_check(&*self.pds, &h, record, &acct, Some(deadline)).await;
+        if let Some(g) = gate
+            && is_rate_limited(&r)
+        {
+            g.limited.store(true, Ordering::Relaxed);
+        }
+        (r, Some(acct))
+    }
+
+    /// The author's PDS host: `host` when given, else resolved from the
+    /// DID document (also returned) within the deadline.
+    async fn resolve_host(
+        &self,
+        host: Option<&Url>,
+        did: &str,
+        deadline: Instant,
+    ) -> (
+        Option<Url>,
+        Option<std::sync::Arc<crate::clients::did::DidDocument>>,
+    ) {
+        match host {
+            Some(h) => (Some(h.clone()), None),
+            None => {
+                let d = chain::within(
+                    Some(deadline),
+                    None,
+                    self.resolver.resolve_author(did),
+                    || None,
+                )
+                .await;
+                (d.as_ref().and_then(|d| d.pds_endpoint()), d)
+            }
+        }
+    }
+
+    /// One URI of an account capture: the read (interactive E5 for the
+    /// first `interactive_first`, else `background`), the clock note, and
+    /// its own transaction.
+    #[allow(clippy::too_many_arguments)]
+    async fn capture_one(
+        &self,
+        i: usize,
+        uri: &str,
+        did: &str,
+        deadline: Instant,
+        interactive_first: usize,
+        background: &I,
+        account: Option<&AccountRead>,
+        host: Option<&Url>,
+        gate: &HostGate,
+    ) -> (usize, Captured) {
+        let index = if i < interactive_first {
+            &*self.index
+        } else {
+            background
+        };
+        let reads = self
+            .capture_read_with(uri, did, deadline, index, account, host, Some(gate))
+            .await;
+        if let Err(e) = self.e5_clock.note(&self.pool, &reads.outcome).await {
+            tracing::warn!(event = "capture_clock_failed", error = %crate::error::Error::from(e));
+        }
+        let stored = self.store_capture(&reads).await;
+        (i, stored.unwrap_or_else(|| failed(uri)))
+    }
+
     /// The capture read of `uri` by `did` (module docs), no lock held,
     /// with `index` as the E5 client (its call class), the DID's account
     /// check `account` when already made, and `gate` bounding the PDS host.
@@ -277,62 +380,13 @@ where
             rkey,
         };
         // The author's PDS: resolved (unless given), the account check
-        // once, then `getRecord` for an active repo; bounded by the gate.
+        // once, then `getRecord` for an active repo; bounded by the gate
+        // (named methods, not closures returning futures, so the future is
+        // `Send` for a spawned caller).
         let pds_read = |known: Option<AccountRead>, host: Option<Url>| {
-            let record = &record;
-            async move {
-                let Some(h) = host else {
-                    return (unread(None, "the author's PDS is not known"), known);
-                };
-                let _permit = match gate {
-                    Some(g) => {
-                        if g.limited.load(Ordering::Relaxed) {
-                            return (unread(Some(&h), "the PDS answered 429 earlier"), known);
-                        }
-                        let permit = chain::within(
-                            Some(deadline),
-                            None,
-                            async { g.slots.acquire().await.ok() },
-                            || None,
-                        )
-                        .await;
-                        if permit.is_none() {
-                            return (unread(Some(&h), "over the request budget"), known);
-                        }
-                        permit
-                    }
-                    None => None,
-                };
-                if gate.is_some_and(|g| g.limited.load(Ordering::Relaxed)) {
-                    return (unread(Some(&h), "the PDS answered 429 earlier"), known);
-                }
-                let acct =
-                    chain::account_check(&*self.pds, &h, did, known.as_ref(), Some(deadline)).await;
-                let r =
-                    chain::read_after_check(&*self.pds, &h, record, &acct, Some(deadline)).await;
-                if let Some(g) = gate
-                    && is_rate_limited(&r)
-                {
-                    g.limited.store(true, Ordering::Relaxed);
-                }
-                (r, Some(acct))
-            }
+            self.gated_pds_read(&record, deadline, gate, known, host)
         };
-        let resolve_host = async {
-            match host {
-                Some(h) => (Some(h.clone()), None),
-                None => {
-                    let d = chain::within(
-                        Some(deadline),
-                        None,
-                        self.resolver.resolve_author(did),
-                        || None,
-                    )
-                    .await;
-                    (d.as_ref().and_then(|d| d.pds_endpoint()), d)
-                }
-            }
-        };
+        let resolve_host = self.resolve_host(host, did, deadline);
 
         let mut reads = Reads {
             uri: uri.to_owned(),
@@ -509,21 +563,23 @@ where
         let host = host.as_ref();
         let account = account.as_ref();
 
-        let tasks = uris.iter().enumerate().map(|(i, uri)| async move {
-            let index = if i < interactive_first {
-                &*self.index
-            } else {
-                background
-            };
-            let reads = self
-                .capture_read_with(uri, did, deadline, index, account, host, Some(gate))
-                .await;
-            if let Err(e) = self.e5_clock.note(&self.pool, &reads.outcome).await {
-                tracing::warn!(event = "capture_clock_failed", error = %crate::error::Error::from(e));
-            }
-            let stored = self.store_capture(&reads).await;
-            (i, stored.unwrap_or_else(|| failed(uri)))
-        });
+        // Built in a loop, not by a closure over `&uri`: a closure whose
+        // future borrows its argument is higher-ranked over that borrow, and
+        // its future then cannot be shown `Send` for a spawned caller.
+        let mut tasks = Vec::with_capacity(uris.len());
+        for (i, uri) in uris.iter().enumerate() {
+            tasks.push(self.capture_one(
+                i,
+                uri,
+                did,
+                deadline,
+                interactive_first,
+                background,
+                account,
+                host,
+                gate,
+            ));
+        }
         // At most 8 URIs in flight: so at most 8 E5 calls and 8 PDS reads.
         let mut done: Vec<(usize, Captured)> = stream::iter(tasks)
             .buffer_unordered(MAX_IN_FLIGHT)

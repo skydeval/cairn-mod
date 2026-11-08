@@ -30,7 +30,10 @@ mod write;
 mod tests;
 
 pub use self::fold::{ReviewState, Status, fold};
-pub use self::write::{EventError, Written, lock_for_event, muted_now, read_status, write_event};
+pub use self::write::{
+    ALREADY_TAKEN_DOWN, EventError, NOT_TAKEN_DOWN, Written, check_external_id, check_taken_down,
+    is_already_taken_down, lock_for_event, muted_now, read_status, write_event,
+};
 
 use crate::error::XrpcError;
 use crate::model::subject::Subject;
@@ -182,6 +185,12 @@ pub struct Event {
     /// The event a cascade event answers for (
     /// `acknowledgeAccountSubjects`), stored in `meta.triggerEventId`.
     pub trigger_event_id: Option<i64>,
+    /// A takedown's `policies`, stored in `meta.policies` and served from
+    /// there ( adds its own chained column; these stay as written).
+    pub policies: Vec<String>,
+    /// `modTool`, checked ([`mod_tool::parse`]): its canonical DAG-CBOR,
+    /// stored in `moderation_event.mod_tool`.
+    pub mod_tool: Option<Vec<u8>>,
 }
 
 impl Event {
@@ -205,7 +214,20 @@ impl Event {
             external_id: None,
             acknowledge_account_subjects: false,
             trigger_event_id: None,
+            policies: Vec::new(),
+            mod_tool: None,
         }
+    }
+
+    /// The duration that times this event out, in hours: `durationInHours`
+    /// when it is positive. `0` is **permanent** (: the
+    /// stock Ozone UI's Permanent takedown sends `0`), so a takedown or label
+    /// with `0` gets no `suspend_until`, no `exp` and no `!suspend`, exactly
+    /// as one with no duration. The stored event keeps the `0`
+    /// ([`Event::duration_in_hours`]), so permanent stays distinguishable
+    /// from a positive duration ( maps it to `accountTakedown`).
+    pub fn timed_hours(&self) -> Option<i32> {
+        self.duration_in_hours.filter(|h| *h > 0)
     }
 
     /// Whether this is an appeal report: a report whose reason is an appeal

@@ -215,7 +215,8 @@ impl Reverser {
             return Ok(None);
         }
         let (action, which) = match kind {
-            Expiry::Suspension => ("modEventTakedown", "AND duration_in_hours IS NOT NULL"),
+            // A takedown "that carried a duration": 0 is permanent.
+            Expiry::Suspension => ("modEventTakedown", "AND duration_in_hours > 0"),
             Expiry::Mute => ("modEventMute", ""),
         };
         let by: Option<String> = sqlx::query_scalar(&format!(

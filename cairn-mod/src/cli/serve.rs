@@ -46,6 +46,7 @@ use crate::config::Loaded;
 use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
 use crate::intake::Intake;
+use crate::model::label_values::LabelValues;
 use crate::model::labels::Labelers;
 use crate::model::labels::identity::{RecordedDids, check_recorded_dids};
 use crate::model::labels::sequencer::Sequencer;
@@ -64,6 +65,7 @@ use crate::workers::{POLL_INTERVAL, Worker};
 use crate::xrpc::AppState;
 use crate::xrpc::create_report::ReportRoute;
 use crate::xrpc::discovery::{self, DocCheck};
+use crate::xrpc::emit_event::EmitRoute;
 use crate::{db, process, relay, ui, xrpc};
 
 /// The upstreams `cairn serve` starts its background readers with.
@@ -379,6 +381,17 @@ where
         }
     };
 
+    // The label values a label event may create: a definitions file
+    // that does not load refuses the start.
+    let label_values = match LabelValues::load(loaded.config.labels.definitions_file.as_deref()) {
+        Ok(v) => Arc::new(v),
+        Err(e) => {
+            tracing::error!(event = "label_definitions_refused", error = %e);
+            eprintln!("cairn serve: [labels] definitions_file: {e}");
+            return ExitCode::from(exit::CONFIG);
+        }
+    };
+
     // The mode before anything is served; only the watcher changes it.
     let (mut watcher, scope) = ScopeWatcher::new(
         pool.clone(),
@@ -560,12 +573,22 @@ where
     let reports = xrpc::create_report::routes(ReportRoute {
         app: state.clone(),
         intake: intake.clone(),
+        reasons: reasons.clone(),
+    });
+    let background_e5 = upstreams.e5_background;
+    // Every event path kicks the pusher after a commit that changed rows.
+    let pusher_handle = crate::outbox::pusher::PusherHandle::new();
+    let emit = xrpc::emit_event::routes(EmitRoute {
+        app: state.clone(),
+        intake: intake.clone(),
+        background: background_e5.clone(),
         reasons,
+        label_values,
+        pusher: Some(pusher_handle.clone()),
     });
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
     let mut worker = Worker::new();
-    let background_e5 = upstreams.e5_background;
     {
         let intake = intake.clone();
         let background_e5 = background_e5.clone();
@@ -671,7 +694,7 @@ where
             Arc::new(SystemClock),
         )),
         clock: Arc::new(SystemClock),
-        handle: crate::outbox::pusher::PusherHandle::new(),
+        handle: pusher_handle,
     };
     // The negation release: every 30 s and after each pusher pass
     // that confirmed something.
@@ -698,6 +721,7 @@ where
         .router()
         .merge(xrpc::router(state.clone()))
         .merge(reports)
+        .merge(emit)
         .merge(ui::router(ui_state));
     let app = discovery::by_host(
         loaded.config.private_labeler.public_url.clone(),

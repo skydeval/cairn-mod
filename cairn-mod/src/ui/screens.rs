@@ -338,8 +338,11 @@ fn event_line(r: &EventRow) -> EventLine {
     ] {
         detail.extend(vals.iter().map(|v| format!("{sign}{v}")));
     }
-    if let Some(h) = r.duration_in_hours {
-        detail.push(format!("{h}h"));
+    match r.duration_in_hours {
+        // `durationInHours` 0 is permanent.
+        Some(0) if r.action != "modEventMute" => detail.push("permanent".to_owned()),
+        Some(h) => detail.push(format!("{h}h")),
+        None => {}
     }
     EventLine {
         id: r.id,

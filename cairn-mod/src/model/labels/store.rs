@@ -293,7 +293,8 @@ async fn negate_on(
 /// [`crate::model::events::write_event`] in the same transaction:
 ///
 /// - takedown: an account gets `!takedown` on the DID, or `!suspend` when a
-///   duration is given, with no `cid` and no `exp`; a record gets
+///   positive duration is given (0 is permanent), with no
+///   `cid` and no `exp`; a record gets
 ///   `!takedown` on the URI at the strongRef CID;
 /// - reverseTakedown: every active `!takedown` (and, for an account,
 ///   `!suspend`) row on the subject is negated at its own CID;
@@ -346,7 +347,8 @@ pub async fn emit_for_event(
     let mut out = Vec::new();
     match ev.kind {
         EventType::Takedown => {
-            let val = if !ev.subject.is_record() && ev.duration_in_hours.is_some() {
+            // `durationInHours` 0 is permanent: `!takedown`.
+            let val = if !ev.subject.is_record() && ev.timed_hours().is_some() {
                 SUSPEND
             } else {
                 TAKEDOWN
@@ -363,7 +365,7 @@ pub async fn emit_for_event(
         }
         EventType::Label => {
             let exp = ev
-                .duration_in_hours
+                .timed_hours()
                 .map(|h| label_time(now + TimeDelta::hours(i64::from(h))));
             for val in &ev.create_label_vals {
                 out.push(insert(tx, labeler, new(val, cid.clone(), exp.clone()), id).await?);

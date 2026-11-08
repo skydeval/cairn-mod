@@ -102,6 +102,27 @@ async fn account_takedown_and_suspension_labels(pool: PgPool) {
     verify(&labels[0]);
 }
 
+/// Decisions log : an account takedown with `durationInHours` 0 is the
+/// stock UI's Permanent: `!takedown`, never `!suspend`; a label event's 0
+/// sets no `exp`.
+#[sqlx::test]
+async fn a_zero_duration_is_permanent(pool: PgPool) {
+    let mut zero = on(EventType::Takedown, account(), None);
+    zero.duration_in_hours = Some(0);
+    let (_, labels) = act(&pool, &zero).await;
+    assert_eq!(labels.len(), 1);
+    let l = &labels[0].label;
+    assert_eq!(
+        (l.uri.as_str(), l.val.as_str(), &l.exp),
+        (DID, "!takedown", &None)
+    );
+    let mut label = on(EventType::Label, post(), Some("bafyreicid1"));
+    label.create_label_vals = vec!["spam".into()];
+    label.duration_in_hours = Some(0);
+    let (_, labels) = act(&pool, &label).await;
+    assert_eq!(labels[0].label.exp, None, "a 0-hour label never expires");
+}
+
 #[sqlx::test]
 async fn record_takedown_label_carries_the_strong_ref_cid(pool: PgPool) {
     let mut ev = on(EventType::Takedown, post(), Some("bafyreicid1"));

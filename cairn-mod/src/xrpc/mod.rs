@@ -22,9 +22,10 @@
 //!   [`compat`]), and the author inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
-//! `com.atproto.moderation.createReport` is its own router,
-//! [`create_report::routes`], merged onto this one by `cairn serve`, since it
-//! carries the intake's upstream clients.
+//! `com.atproto.moderation.createReport` and
+//! `tools.ozone.moderation.emitEvent` are their own routers,
+//! [`create_report::routes`] and [`emit_event::routes`], merged onto this one
+//! by `cairn serve`, since they carry the intake's upstream clients.
 //!
 //! **Auth.** A `tools.ozone.*` call carries a PDS-proxied service JWT
 //!: [`caller`] verifies it for the method's NSID and looks the issuer
@@ -34,6 +35,7 @@
 pub mod compat;
 pub mod create_report;
 pub mod discovery;
+pub mod emit_event;
 pub mod inbox;
 pub mod input;
 pub mod label;

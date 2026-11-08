@@ -113,8 +113,9 @@ fn invalid(msg: &'static str) -> XrpcError {
     XrpcError::invalid_request(msg)
 }
 
-/// The subject and, for a record, its canonical CID.
-fn parse_subject(v: &Value) -> Result<(Subject, Option<String>), XrpcError> {
+/// The subject and, for a record, its canonical CID (`createReport` and
+/// `emitEvent` share it).
+pub(crate) fn parse_subject(v: &Value) -> Result<(Subject, Option<String>), XrpcError> {
     let field = |k: &str| v.get(k).and_then(Value::as_str);
     let record = match field("$type") {
         Some(STRONG_REF) => true,

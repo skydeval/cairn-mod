@@ -352,7 +352,7 @@ pub async fn shown_notes(
                WHERE e.id > n.event_id_at_write AND e.action = 'modEventTakedown'
                  AND e.subject_did = n.subject_did
                  AND e.subject_uri IS NOT DISTINCT FROM n.subject_uri
-                 AND (n.subject_uri IS NOT NULL OR e.duration_in_hours IS NULL))
+                 AND (n.subject_uri IS NOT NULL OR coalesce(e.duration_in_hours, 0) <= 0))
          ORDER BY n.id",
     )
     .bind(did)

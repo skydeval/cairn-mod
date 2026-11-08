@@ -175,6 +175,12 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     if let Some(id) = ev.trigger_event_id {
         meta.insert("triggerEventId".into(), serde_json::Value::from(id));
     }
+    if !ev.policies.is_empty() {
+        meta.insert(
+            "policies".into(),
+            serde_json::Value::from(ev.policies.clone()),
+        );
+    }
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: if ev.subject.is_record() {
@@ -195,14 +201,18 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         comment: ev.comment.clone(),
         report_type: ev.report_type.clone(),
         duration_in_hours: ev.duration_in_hours,
-        // The end a duration sets, from the same clock read as the fold's.
-        expires_at: ev
-            .duration_in_hours
-            .map(|h| created_at + chrono::TimeDelta::hours(i64::from(h))),
+        // The end a duration sets, from the same clock read as the fold's. A
+        // takedown's or label's 0 is permanent; a mute's
+        // duration is always its end.
+        expires_at: match ev.kind {
+            EventType::Mute => ev.duration_in_hours,
+            _ => ev.timed_hours(),
+        }
+        .map(|h| created_at + chrono::TimeDelta::hours(i64::from(h))),
         external_id: ev.external_id.clone(),
         meta: serde_json::Value::Object(meta),
         created_by: ev.created_by.clone(),
-        mod_tool: None,
+        mod_tool: ev.mod_tool.clone(),
     }
 }
 
@@ -213,31 +223,63 @@ async fn check_against_state(
     ev: &Event,
     current: Option<&Status>,
 ) -> Result<(), EventError> {
-    let taken_down = current.is_some_and(|s| s.takendown);
-    match ev.kind {
-        EventType::Takedown if taken_down => {
-            return Err(XrpcError::invalid_request("the subject is already taken down").into());
-        }
+    check_taken_down(ev.kind, current.is_some_and(|s| s.takendown))?;
+    check_external_id(conn, ev).await
+}
+
+/// The refusal of a takedown on a taken-down subject, as text a
+/// background caller can tell apart ([`is_already_taken_down`]).
+pub const ALREADY_TAKEN_DOWN: &str = "the subject is already taken down";
+/// The refusal of a reverseTakedown on a subject that is not taken down.
+pub const NOT_TAKEN_DOWN: &str = "the subject is not taken down";
+
+/// Ozone's takedown-state validation: `400 InvalidRequest` for a
+/// takedown of a taken-down subject or a reversal of one that is not. Run
+/// lock-free before a request's reads and again under the chain-tip lock.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` ([`ALREADY_TAKEN_DOWN`], [`NOT_TAKEN_DOWN`]).
+pub fn check_taken_down(kind: EventType, taken_down: bool) -> Result<(), XrpcError> {
+    match kind {
+        EventType::Takedown if taken_down => Err(XrpcError::invalid_request(ALREADY_TAKEN_DOWN)),
         EventType::ReverseTakedown if !taken_down => {
-            return Err(XrpcError::invalid_request("the subject is not taken down").into());
+            Err(XrpcError::invalid_request(NOT_TAKEN_DOWN))
         }
-        _ => {}
+        _ => Ok(()),
     }
-    if let Some(external_id) = &ev.external_id {
-        let seen: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM moderation_event
-             WHERE action = $1 AND external_id = $2 AND subject_did = $3
-               AND subject_record_path = $4",
-        )
-        .bind(ev.kind.action())
-        .bind(external_id)
-        .bind(ev.subject.did())
-        .bind(ev.subject.status_path())
-        .fetch_optional(conn)
-        .await?;
-        if seen.is_some() {
-            return Err(duplicate_external_id().into());
-        }
+}
+
+/// Whether `e` is the [`ALREADY_TAKEN_DOWN`] refusal ( scheduler
+/// stores Ozone's "Account is already taken down" for it).
+pub fn is_already_taken_down(e: &XrpcError) -> bool {
+    e.body().error == "InvalidRequest" && e.body().message.as_deref() == Some(ALREADY_TAKEN_DOWN)
+}
+
+/// The lock-free `externalId` check ( pre-transaction twin of the
+/// one under the chain-tip lock): a repeat of (event type, externalId,
+/// subject) is `400 DuplicateExternalId`.
+///
+/// # Errors
+///
+/// `400 DuplicateExternalId`; a database error.
+pub async fn check_external_id(conn: &mut PgConnection, ev: &Event) -> Result<(), EventError> {
+    let Some(external_id) = &ev.external_id else {
+        return Ok(());
+    };
+    let seen: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM moderation_event
+         WHERE action = $1 AND external_id = $2 AND subject_did = $3
+           AND subject_record_path = $4",
+    )
+    .bind(ev.kind.action())
+    .bind(external_id)
+    .bind(ev.subject.did())
+    .bind(ev.subject.status_path())
+    .fetch_optional(conn)
+    .await?;
+    if seen.is_some() {
+        return Err(duplicate_external_id().into());
     }
     Ok(())
 }

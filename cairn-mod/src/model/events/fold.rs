@@ -100,7 +100,8 @@ fn hours(h: i32) -> TimeDelta {
 ///   ([`EventType::answers_appeal`]) changes it only when it is `true`, to
 ///   `false` (a stated divergence: Ozone's resolveAppeal writes `false`
 ///   unconditionally, and Ozone's acknowledge and reverseTakedown leave it).
-/// - takedown: `takendown`, `suspend_until = now + duration` or null;
+/// - takedown: `takendown`, `suspend_until = now + duration` or null (a
+///   `durationInHours` of 0 is permanent: null);
 ///   reverseTakedown clears both. Mute sets `mute_until = now + duration`;
 ///   unmute clears it.
 /// - `record_cid` keeps the first event's CID; `blob_cids` is replaced only by
@@ -182,7 +183,8 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
     match ev.kind {
         EventType::Takedown => {
             s.takendown = true;
-            s.suspend_until = ev.duration_in_hours.map(|h| now + hours(h));
+            // `durationInHours` 0 is permanent.
+            s.suspend_until = ev.timed_hours().map(|h| now + hours(h));
         }
         EventType::ReverseTakedown => {
             s.takendown = false;

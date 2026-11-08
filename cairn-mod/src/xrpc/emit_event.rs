@@ -1,0 +1,354 @@
+//! `tools.ozone.moderation.emitEvent` (,,,,;
+//! L36).
+//!
+//! In this order, each refusal writing no row:
+//!
+//! 1. the service JWT for this method and a team member;
+//! 2. the body's shape: `event` (one of the eleven  `$type`s, else
+//!    `400 UnsupportedEvent`), `subject` (a `repoRef` or `strongRef` of a
+//!    moderable collection), `subjectBlobCids`, `externalId`, `modTool`; a
+//!    `durationInHours` that is negative or too large is `400
+//!    InvalidRequest`. `createdBy` is the verified caller, never the body's;
+//!    `targetServices` is ignored ( sets it from the target match);
+//! 3. **the role**: triage+ for report, acknowledge, escalate,
+//!    comment, tag and resolveAppeal; moderator+ for label, takedown,
+//!    reverseTakedown, mute and unmute; admin for a feed generator's
+//!    takedown and reversal, and for a `!` system label on one. A role
+//!    failure is `401 AuthenticationRequired`, so it runs before the value
+//!    checks: a triage session's label naming `!takedown` is `401`;
+//! 4. the values: a label event naming `!takedown` or `!suspend` is `400
+//!    UseTakedownEvent`, a created value must be configured or a system
+//!    value, label values carry no space, comma, semicolon or quote (,
+//!   ); a report's `reportType` must be listed (`400
+//!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
+//!    label, takedown, mute or unmute; no U+0000 in any string; a
+//!    well-formed `modTool`;
+//! 5. [`Intake::emit`]: the label hold, scope, the pre-check, the reads and
+//!    the event transaction. It runs in a task the handler awaits, so a
+//!    client that disconnects does not cut it short ().
+//!
+//! After a commit whose outbox rows changed, the pusher is kicked. The
+//! answer is the stored event's `modEventView` (`subjectBlobCids` always
+//! present, `[]` when it has none).
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::AppState;
+use super::create_report::parse_subject;
+use super::input::{DEFAULT_JSON_LIMIT, read_json};
+use super::moderation::{event_rows_by_ids, event_view};
+use crate::auth::roles::{self, Capability, Role};
+use crate::clients::pds::RecordSource;
+use crate::error::XrpcError;
+use crate::intake::capture::MAX_IN_FLIGHT;
+use crate::intake::emit::EmitOptions;
+use crate::intake::{AuthorResolver, Intake};
+use crate::model::events::{Event, EventType, mod_tool};
+use crate::model::label_values::LabelValues;
+use crate::model::reasons::ReasonList;
+use crate::model::reports::{check_no_nul, check_no_nul_all};
+use crate::model::scope::MembershipSource;
+use crate::model::snapshot::chain::{AppviewSource, IndexSource};
+use crate::model::snapshot::e5::RequestBudget;
+use crate::outbox::pusher::PusherHandle;
+use crate::outbox::rows::{TargetResolver, caller_blob_cids};
+
+/// The method's NSID.
+pub const EMIT_EVENT: &str = "tools.ozone.moderation.emitEvent";
+
+/// The route's state.
+#[derive(Debug)]
+pub struct EmitRoute<M, I, R, A, D> {
+    /// The XRPC state (the verifier, the pool, both labelers).
+    pub app: AppState,
+    /// The intake (scope, reads, captures).
+    pub intake: Arc<Intake<M, I, R, A, D>>,
+    /// E5 on the background reserve, for an account capture past its first
+    /// [`MAX_IN_FLIGHT`] calls.
+    pub background: Arc<I>,
+    /// The accepted report reasons.
+    pub reasons: Arc<ReasonList>,
+    /// The configured label values.
+    pub label_values: Arc<LabelValues>,
+    /// Kicked after a commit whose outbox rows changed.
+    pub pusher: Option<PusherHandle>,
+}
+
+impl<M, I, R, A, D> Clone for EmitRoute<M, I, R, A, D> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            intake: self.intake.clone(),
+            background: self.background.clone(),
+            reasons: self.reasons.clone(),
+            label_values: self.label_values.clone(),
+            pusher: self.pusher.clone(),
+        }
+    }
+}
+
+/// The `emitEvent` route, to merge into the public origin's router.
+pub fn routes<M, I, R, A, D>(route: EmitRoute<M, I, R, A, D>) -> Router
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    Router::new()
+        .route(
+            &format!("/xrpc/{EMIT_EVENT}"),
+            post(emit_event::<M, I, R, A, D>),
+        )
+        .with_state(route)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Input {
+    event: EventInput,
+    subject: Value,
+    #[serde(default)]
+    subject_blob_cids: Vec<String>,
+    #[serde(default)]
+    mod_tool: Option<Value>,
+    #[serde(default)]
+    external_id: Option<String>,
+}
+
+/// The fields of the  event types; anything else is ignored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EventInput {
+    #[serde(rename = "$type")]
+    kind: String,
+    #[serde(default)]
+    comment: Option<String>,
+    #[serde(default)]
+    sticky: Option<bool>,
+    #[serde(default)]
+    report_type: Option<String>,
+    #[serde(default)]
+    duration_in_hours: Option<i64>,
+    #[serde(default)]
+    create_label_vals: Option<Vec<String>>,
+    #[serde(default)]
+    negate_label_vals: Option<Vec<String>>,
+    #[serde(default)]
+    add: Option<Vec<String>>,
+    #[serde(default)]
+    remove: Option<Vec<String>>,
+    #[serde(default)]
+    acknowledge_account_subjects: Option<bool>,
+    #[serde(default)]
+    policies: Option<Vec<String>>,
+}
+
+fn invalid(msg: &'static str) -> XrpcError {
+    XrpcError::invalid_request(msg)
+}
+
+fn required<T>(v: Option<T>, msg: &'static str) -> Result<T, XrpcError> {
+    v.ok_or_else(|| invalid(msg))
+}
+
+/// Step 2: the event as cairn writes it, with `created_by` the caller and
+/// the caller's raw `subjectBlobCids` left for step 4.
+fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<Value>), XrpcError> {
+    let kind = EventType::from_lexicon_type(&input.event.kind)?;
+    let (subject, cid) = parse_subject(&input.subject)?;
+    let e = input.event;
+    let mut ev = Event::new(kind, subject, created_by);
+    ev.subject_cid = cid;
+    ev.comment = e.comment;
+    ev.external_id = input.external_id;
+    match kind {
+        EventType::Report => {
+            ev.report_type = Some(required(e.report_type, "a report needs reportType")?);
+        }
+        EventType::Comment => ev.sticky = e.sticky.unwrap_or(false),
+        EventType::Takedown | EventType::Mute | EventType::Label => {
+            ev.duration_in_hours = e
+                .duration_in_hours
+                .map(|h| {
+                    i32::try_from(h)
+                        .ok()
+                        .filter(|h| *h >= 0)
+                        .ok_or_else(|| invalid("durationInHours must be between 0 and 2^31"))
+                })
+                .transpose()?;
+        }
+        _ => {}
+    }
+    match kind {
+        EventType::Takedown => {
+            ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
+            ev.policies = e.policies.unwrap_or_default();
+        }
+        EventType::Acknowledge => {
+            ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
+        }
+        EventType::Label => {
+            ev.create_label_vals = required(e.create_label_vals, "a label needs createLabelVals")?;
+            ev.negate_label_vals = required(e.negate_label_vals, "a label needs negateLabelVals")?;
+        }
+        EventType::Tag => {
+            ev.add_tags = required(e.add, "a tag event needs add")?;
+            ev.remove_tags = required(e.remove, "a tag event needs remove")?;
+        }
+        _ => {}
+    }
+    Ok((ev, input.subject_blob_cids, input.mod_tool))
+}
+
+/// Step 3.
+fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
+    match ev.kind {
+        EventType::Takedown | EventType::ReverseTakedown => {
+            roles::authorize_takedown(role, &ev.subject)
+        }
+        EventType::Label => roles::authorize_label_event(
+            role,
+            &ev.subject,
+            ev.create_label_vals.iter().map(String::as_str),
+            ev.negate_label_vals.iter().map(String::as_str),
+        ),
+        EventType::Mute | EventType::Unmute => roles::require(role, Capability::Enforce),
+        EventType::Report
+        | EventType::Acknowledge
+        | EventType::Escalate
+        | EventType::Comment
+        | EventType::Tag
+        | EventType::ResolveAppeal => roles::require(role, Capability::Triage),
+    }
+}
+
+/// Step 4.
+fn check_values(
+    ev: &mut Event,
+    raw_cids: &[String],
+    mod_tool: Option<&Value>,
+    reasons: &ReasonList,
+    labels: &LabelValues,
+) -> Result<(), XrpcError> {
+    if ev.kind == EventType::Label {
+        labels.check_event(&ev.create_label_vals, &ev.negate_label_vals)?;
+    }
+    ev.validate()?;
+    if let Some(r) = &ev.report_type {
+        check_no_nul("reportType", r)?;
+        reasons.check(r)?;
+    }
+    if let Some(c) = &ev.comment {
+        check_no_nul("comment", c)?;
+    }
+    if let Some(x) = &ev.external_id {
+        check_no_nul("externalId", x)?;
+    }
+    check_no_nul_all("createLabelVals", &ev.create_label_vals)?;
+    check_no_nul_all("negateLabelVals", &ev.negate_label_vals)?;
+    check_no_nul_all("add", &ev.add_tags)?;
+    check_no_nul_all("remove", &ev.remove_tags)?;
+    check_no_nul_all("policies", &ev.policies)?;
+    ev.blob_cids = caller_blob_cids(ev.kind, ev.subject.is_record(), raw_cids)?;
+    if let Some(t) = mod_tool {
+        ev.mod_tool = Some(mod_tool::parse(t)?.into_bytes());
+    }
+    Ok(())
+}
+
+/// Steps 1 to 4, with no read beyond the member lookup: the event to emit.
+///
+/// # Errors
+///
+/// Every refusal of steps 1–4.
+pub async fn admit_event<M, I, R, A, D>(
+    st: &EmitRoute<M, I, R, A, D>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Event, XrpcError> {
+    let caller = super::caller(&st.app, headers, EMIT_EVENT).await?;
+    let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
+    let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
+    authorize(caller.role, &ev)?;
+    check_values(
+        &mut ev,
+        &raw_cids,
+        mod_tool.as_ref(),
+        &st.reasons,
+        &st.label_values,
+    )?;
+    Ok(ev)
+}
+
+async fn emit_event<M, I, R, A, D>(
+    State(st): State<EmitRoute<M, I, R, A, D>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    match handle(st, &headers, &body).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn handle<M, I, R, A, D>(
+    st: EmitRoute<M, I, R, A, D>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    let deadline = RequestBudget::start().deadline();
+    let ev = admit_event(&st, headers, body).await?;
+    // The rest survives a client disconnect: axum drops this future, not
+    // the task.
+    let task = tokio::spawn(async move {
+        let opts = EmitOptions {
+            labelers: &st.app.labelers,
+            deadline,
+            interactive_first: MAX_IN_FLIGHT,
+            background: &*st.background,
+            cascade: true,
+        };
+        let emitted = st.intake.emit(&ev, &opts).await?;
+        if emitted.outbox_changed
+            && let Some(p) = &st.pusher
+        {
+            p.kick();
+        }
+        let rows = event_rows_by_ids(&st.app.pool, &[emitted.event_id])
+            .await
+            .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
+        rows.first().map(event_view).ok_or_else(XrpcError::internal)
+    });
+    task.await.map_err(|e| {
+        tracing::error!(event = "emit_event_task_failed", error = %e);
+        XrpcError::internal()
+    })?
+}
