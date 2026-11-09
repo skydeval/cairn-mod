@@ -9,11 +9,13 @@
 //!
 //! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`
 //!  .
+//! - [`close`]: `closeReports`, in batches.
 //!
 //! [`routes`] adds them to the public origin's router. Every handler is a
 //! report-layer call: no E1 call, no mode check, no admission.
 
 pub mod activities;
+pub mod close;
 pub mod reads;
 pub mod views;
 
@@ -47,5 +49,9 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
     .route(
         &format!("/xrpc/{}", activities::QUERY_ACTIVITIES),
         get(activities::query_activities),
+    )
+    .route(
+        &format!("/xrpc/{}", close::CLOSE_REPORTS),
+        post(close::close_reports),
     )
 }
