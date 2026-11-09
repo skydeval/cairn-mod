@@ -85,6 +85,10 @@ pub enum Capability {
     Reveal,
     /// Team management.
     TeamManagement,
+    /// Link-safety writes: `addRule`, `updateRule`, `removeRule`,
+    /// `syncSource` and the UI's add, edit, replace and remove (
+    ///). Reads are [`Self::View`].
+    SafelinkWrite,
 }
 
 impl Capability {
@@ -92,7 +96,7 @@ impl Capability {
     pub fn min_role(self) -> Role {
         match self {
             Self::View | Self::Triage | Self::Reveal => Role::Triage,
-            Self::Enforce | Self::ResolveReindexNote => Role::Moderator,
+            Self::Enforce | Self::ResolveReindexNote | Self::SafelinkWrite => Role::Moderator,
             Self::FeedGeneratorEnforce | Self::TeamManagement => Role::Admin,
         }
     }
@@ -246,6 +250,7 @@ mod tests {
             (Reveal, [200, 200, 200]),
             (Enforce, [401, 200, 200]),
             (ResolveReindexNote, [401, 200, 200]),
+            (SafelinkWrite, [401, 200, 200]),
             (FeedGeneratorEnforce, [401, 401, 200]),
             (TeamManagement, [401, 401, 200]),
         ];

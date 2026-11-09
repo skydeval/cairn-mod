@@ -15,6 +15,8 @@
 //! - [`RuleView`], [`EventView`]: `urlRule` and `event`; times in
 //!   `toISOString` form ([`time`]).
 //!
+//! - [`mod@write`]: `addRule`, `updateRule`, `removeRule` and cairn's replace.
+//!
 //! **No message quotes the input.** Every refusal names the field and
 //! the rule, never the value. Lexicon validation is hand-written per input,
 //! as `xrpc::team` does (gap, recorded on ).
@@ -23,6 +25,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 
 use crate::error::XrpcError;
+
+pub mod write;
 
 /// The longest stored `url`, in bytes.
 pub const MAX_URL_BYTES: usize = 2000;
