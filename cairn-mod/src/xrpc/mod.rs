@@ -19,7 +19,8 @@
 //! - the compat reads `tools.ozone.moderation.{getRecord, getRecords,
 //!   getRepo, getRepos, queryStatuses, queryEvents, getEvent}` and the
 //!   `app.bsky.actor.getProfile` stub ([`moderation`], redaction in
-//!   [`compat`]), and the author inbox `tools.ozone.inbox.*` ([`inbox`]);
+//!   [`compat`]), `tools.ozone.moderation.getSubjects` ([`get_subjects`]),
+//!   and the inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
 //!   (, [`report`]);
 //! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
@@ -39,6 +40,7 @@ pub mod compat;
 pub mod create_report;
 pub mod discovery;
 pub mod emit_event;
+pub mod get_subjects;
 pub mod inbox;
 pub mod input;
 pub mod label;
@@ -298,6 +300,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", moderation::GET_PROFILE),
             get(moderation::get_profile),
+        )
+        .route(
+            &format!("/xrpc/{}", get_subjects::GET_SUBJECTS),
+            get(get_subjects::get_subjects),
         )
         .merge(inbox::routes(Router::new()))
         .route("/xrpc/{nsid}", any(not_implemented))

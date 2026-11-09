@@ -1265,7 +1265,11 @@ async fn get_subjects(pool: PgPool) {
     let many: Vec<String> = (0..101).map(|i| format!("subjects=did:plc:x{i}")).collect();
     assert_eq!(e.get(GET_SUBJECTS, &many.join("&"), Some(&t)).await.0, 400);
     let (s, v) = e
-        .get(GET_SUBJECTS, "subjects=at://alice.example/app.bsky.feed.post/1", Some(&t))
+        .get(
+            GET_SUBJECTS,
+            "subjects=at://alice.example/app.bsky.feed.post/1",
+            Some(&t),
+        )
         .await;
     assert_eq!((s, v["error"].as_str()), (400, Some("InvalidRequest")));
     assert_eq!(e.get(GET_SUBJECTS, "", Some(&t)).await.0, 400);
