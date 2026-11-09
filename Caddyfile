@@ -6,8 +6,9 @@
 #   response-header timeout is left unset (no limit): a media response's
 #   status line can take up to 120 s, and a slow video source can leave
 #   over 180 s between bytes.
-# - An upstream abort must reach the browser as a broken response; the
-#   compose file pins a Caddy release on which that holds.
+# - An upstream abort must reach the browser as a broken response; it does
+#   on Caddy 2.8.4 (the compose file's pin, and the minimum release), with
+#   and without a source Content-Length, over HTTP/1.1 and HTTP/2.
 # - /ui/media/t/* is never written to an access log (log_skip, Caddy 2.8+):
 #   a response's size is a private blob's size.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
