@@ -1,15 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="mode-system scheme-sky font-hyperlegible">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="same-origin">
 <title>cairn: {% block title %}{% endblock %}</title>
-<script src="/ui/static/htmx-2.0.4.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"></script>
-</head>
+<link rel="stylesheet" href="{{ crate::ui::assets::css_href() }}">
+{% block head %}{% endblock %}</head>
 <body>
-{% block header %}{% endblock %}
-<main>
+{% block body %}<header class="top">
+<span class="brand">{% include "mark.html" %}<span>cairn</span></span>
+</header>
+<main id="main" class="narrow">
 {% block content %}{% endblock %}
 </main>
-</body>
+{% endblock %}</body>
 </html>

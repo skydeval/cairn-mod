@@ -1,11 +1,11 @@
 <section id="events-results">
 {% if rows.is_empty() %}<p class="empty">No events.</p>{% else %}
-<table>
-<thead><tr><th>Id</th><th>When</th><th>Type</th><th>Subject</th><th>By</th><th>Reason</th><th>Detail</th><th>Comment</th></tr></thead>
+<div class="scroll"><table>
+<thead><tr><th class="num">Id</th><th>When</th><th>Type</th><th>Subject</th><th>By</th><th>Reason</th><th>Detail</th><th>Comment</th></tr></thead>
 <tbody>
-{% for e in rows %}<tr class="event"><td>{{ e.id }}</td><td>{{ e.at }}</td><td>{{ e.kind }}</td><td>{{ e.subject }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}</td><td>{{ e.comment }}</td></tr>
+{% for e in rows %}<tr class="event"><td class="num">{{ e.id }}</td><td class="when">{{ e.at }}</td><td class="name">{{ e.kind }}</td><td class="text">{{ e.subject }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}</td><td class="text">{{ e.comment }}</td></tr>
 {% endfor %}</tbody>
-</table>
+</table></div>
 {% endif %}
 {% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">Next page</a>{% when None %}{% endmatch %}
 </section>

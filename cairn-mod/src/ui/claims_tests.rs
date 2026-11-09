@@ -30,9 +30,9 @@ fn claimed(html: &str) -> Vec<(String, String)> {
         .skip(1)
         .map(|row| {
             let cells: Vec<&str> = row
-                .split("<td>")
+                .split("<td")
                 .skip(1)
-                .map(|c| c.split("</td>").next().unwrap())
+                .map(|c| c.split_once('>').unwrap().1.split("</td>").next().unwrap())
                 .collect();
             (cells[0].to_owned(), cells[5].to_owned())
         })

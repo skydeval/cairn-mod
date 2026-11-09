@@ -1,16 +1,17 @@
-{% extends "base.html" %}
+{% extends "screen.html" %}
 {% block title %}queue{% endblock %}
-{% block header %}{% include "status.html" %}
-{% include "nav.html" %}{% endblock %}
+{% block nav %}{% let current = "queue" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Queue{% endblock %}
 {% block content %}
 <h1>Queue</h1>
-<form method="get" action="/ui/queue" hx-get="/ui/queue" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">
+<form method="get" action="/ui/queue" class="filters" hx-get="/ui/queue" hx-target="#queue-results" hx-swap="outerHTML" hx-push-url="true">
 <label>Collection <input name="collection" value="{{ filter.collection }}"></label>
 <label>Reason <select name="reason"><option value="">any</option>
 {% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
 {% endfor %}</select></label>
 <label>Tag <input name="tag" value="{{ filter.tag }}"></label>
-<button>Filter</button>
+<button class="secondary">Filter</button>
 </form>
 {% include "queue_rows.html" %}
 {% endblock %}

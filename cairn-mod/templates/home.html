@@ -1,5 +1,6 @@
-{% extends "base.html" %}
+{% extends "screen.html" %}
 {% block title %}home{% endblock %}
-{% block header %}{% include "status.html" %}
-{% include "nav.html" %}{% endblock %}
+{% block nav %}{% let current = "home" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}cairn · Home{% endblock %}
 {% block content %}<p>Signed in.</p>{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block head %}<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+<script src="/ui/static/htmx-2.0.4.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"></script>
+{% endblock %}
+{% block body %}<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+{% block nav %}{% endblock %}
+<main id="main">
+{% block banners %}{% endblock %}
+<p class="eyebrow">{% block eyebrow %}{% endblock %}</p>
+{% block content %}{% endblock %}
+</main>
+</div>
+{% endblock %}

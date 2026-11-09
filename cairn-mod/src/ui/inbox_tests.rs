@@ -96,9 +96,9 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
         assert!(html.contains(want), "{want}: {html}");
     }
     assert!(!html.contains(GATED), "{html}");
-    // The tab's own markup: no inline style or script (a strict CSP is
-    // coming; the layout's htmx script is the shell's).
-    let main = &html[html.find("<main>").expect("main")..];
+    // The tab's own markup: no inline style or script (the CSP refuses
+    // both; the layout's htmx script is the shell's).
+    let main = &html[html.find("<main").expect("main")..];
     for bad in ["<style", "<script", " style=", "hx-on", " onclick"] {
         assert!(!main.contains(bad), "{bad}");
     }

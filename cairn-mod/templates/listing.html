@@ -9,6 +9,6 @@
 <label>Rationale <textarea name="rationale" required maxlength="4096"></textarea></label>
 <button>{% if anchor.is_empty() %}Reveal{% else %}Reveal as context{% endif %}</button></form></li>
 {% endfor %}</ul>
-{% if !next.is_empty() %}<div hx-get="{{ next }}" hx-trigger="click" hx-swap="outerHTML"><button>More</button></div>{% endif %}
-{% if !continue_pds.is_empty() %}<div hx-get="{{ continue_pds }}" hx-trigger="click" hx-swap="outerHTML"><button>Continue with the author's PDS</button></div>{% endif %}
+{% if !next.is_empty() %}<div hx-get="{{ next }}" hx-trigger="click" hx-swap="outerHTML"><button class="secondary">More</button></div>{% endif %}
+{% if !continue_pds.is_empty() %}<div hx-get="{{ continue_pds }}" hx-trigger="click" hx-swap="outerHTML"><button class="secondary">Continue with the author's PDS</button></div>{% endif %}
 </div>

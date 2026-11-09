@@ -1,9 +1,10 @@
-{% extends "base.html" %}
+{% extends "screen.html" %}
 {% block title %}reveal{% endblock %}
-{% block header %}{% include "nav.html" %}{% endblock %}
+{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Reveal{% endblock %}
 {% block content %}
 <h1>Nothing revealed</h1>
-<p class="fetch-refused">{{ error }}: {{ why }}</p>
+<p class="fetch-refused banner bad">{{ error }}: {{ why }}</p>
 <p>No reveal was recorded. {{ uri }}</p>
 {% if held.is_empty() %}<p class="empty">cairn holds no version of this post.</p>{% else %}
 <p>The versions cairn holds can be revealed on the same basis:</p>

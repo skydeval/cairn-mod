@@ -1,8 +1,9 @@
-{% extends "base.html" %}
+{% extends "screen.html" %}
 {% block title %}reveal{% endblock %}
-{% block header %}{% include "status.html" %}
-{% include "nav.html" %}{% endblock %}
-{% macro shown(v) %}<section class="revealed">
+{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Reveal{% endblock %}
+{% macro shown(v) %}<section class="card revealed">
 <p>{{ v.uri }} · CID {{ v.cid }} · basis: {{ v.basis }} · reveal row #{{ v.view_id }}</p>
 <p class="no-notify">This reveal is recorded in the audit log. The author is not notified.</p>
 {% if !v.error.is_empty() %}<p class="reveal-error">{{ v.error }}</p>{% else %}

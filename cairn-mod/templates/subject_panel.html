@@ -1,5 +1,5 @@
 <div id="subject-panel" hx-get="{{ refresh }}" hx-trigger="{{ trigger }}" hx-swap="outerHTML">
-<section class="subject-status">
+<section class="card subject-status">
 <h2>{{ view.subject }}</h2>
 <p>{% if !view.handle.is_empty() %}{{ view.handle }} · {% endif %}{{ view.did }}</p>
 <p>Review: {{ view.review }}{% if view.takendown %} · taken down{% endif %}</p>
@@ -16,17 +16,17 @@
 {% for r in view.pds_rows %}<li>{{ r }}</li>
 {% endfor %}</ul>{% endif %}
 </section>
-{% match view.restore %}{% when Some with (r) %}<section class="restore">
+{% match view.restore %}{% when Some with (r) %}<section class="card restore">
 <h3>prism's restore state</h3>
 <p class="prism-answer">{{ r.answer }}</p>
 {% if !r.outcome.is_empty() %}<p class="outcome">Outcome: {{ r.outcome }}</p>{% endif %}
 {% if r.failing %}<p class="failing">prism's restore of this subject keeps failing on prism's side; its operator sees it on prism's Health card</p>{% endif %}
 </section>{% when None %}{% endmatch %}
-{% if !view.notes.is_empty() %}<section class="reindex-notes">
+{% if !view.notes.is_empty() %}<section class="card reindex-notes">
 <h3>Re-index notes</h3><ul>
 {% for n in view.notes %}<li class="note">#{{ n.id }} ({% if n.verified %}verified{% else %}unverified{% endif %}, {{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer `{{ n.prism_last_answer }}`{% endif %}): {{ n.text }}</li>
 {% endfor %}</ul></section>{% endif %}
-{% if view.is_record %}<section class="history">
+{% if view.is_record %}<section class="card history">
 <h3>What cairn captured</h3>
 <p>Live state: {{ view.live }}</p>
 {% if view.did_unresolved %}<p class="did-unresolved">the author's DID no longer resolves; the live state shown is the last one cairn learned</p>{% endif %}
@@ -47,7 +47,7 @@
 </article>
 {% endfor %}
 </section>
-<section class="reports">
+<section class="card reports">
 <h3>Reports</h3>
 {% if view.reports.is_empty() %}<p class="empty">No reports.</p>{% endif %}
 <ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ r.at }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}{% match r.ticket %}{% when Some with (t) %} · <a class="ticket" href="/ui/reports/{{ t.id }}">ticket {{ t.id }}</a>: <span class="ticket-status">{{ t.status }}</span>, {{ t.queue }}{% if !t.claimed_by.is_empty() %}, claimed by {{ t.claimed_by }}{% if t.former %} (former member){% endif %}{% endif %}{% when None %}{% endmatch %}
@@ -55,19 +55,19 @@
 {% for l in r.relay %}<p class="relay-after">{{ l }}</p>{% endfor %}</li>
 {% endfor %}</ul>
 </section>{% endif %}
-<section class="hosting">
+<section class="card hosting">
 <h3>Hosting log, per the relay log</h3>
 <p>The log starts when cairn began tracking this subject{% if !view.tracked_since.is_empty() %} ({{ view.tracked_since }}){% endif %}.</p>
 <ul>{% for h in view.hosting %}<li>{{ h }}</li>
 {% endfor %}</ul>
 </section>
-<section class="events">
+<section class="card events">
 <h3>Events</h3>
-<table><tbody>
-{% for e in view.events %}<tr><td>{{ e.at }}</td><td>{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}</td><td>{{ e.comment }}</td></tr>
-{% endfor %}</tbody></table>
+<div class="scroll"><table><tbody>
+{% for e in view.events %}<tr><td class="when">{{ e.at }}</td><td class="name">{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}</td><td class="text">{{ e.comment }}</td></tr>
+{% endfor %}</tbody></table></div>
 </section>
-{% if view.is_record %}<section class="views">
+{% if view.is_record %}<section class="card views">
 <h3>Reveals</h3>
 {% if view.views.is_empty() %}<p class="empty">No reveals.</p>{% endif %}
 <ul>{% for w in view.views %}<li>{{ w.at }} {{ w.by }} revealed {{ w.cid }} ({{ w.basis }}): {{ w.rationale }}</li>

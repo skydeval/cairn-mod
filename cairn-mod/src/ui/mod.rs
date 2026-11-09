@@ -16,7 +16,14 @@
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
 //! - [`safelink`]: the Configure screen's Link safety tab ();
 //! - [`service`]: the service-layer calls that need the source clients;
-//! - [`email`]: the email composer's markdown rendering and placeholders.
+//! - [`email`]: the email composer's markdown rendering and placeholders;
+//! - [`assets`]: the stylesheet, the fonts and the security headers.
+//!
+//! **Look:** the Aurora Locus admin layout: a sidebar
+//! menu beside the page (`nav.html`), the status lines as banners at the top
+//! of the page, and one stylesheet with self-hosted fonts ([`assets`]).
+//! Signed-in screens extend `screen.html`, which loads htmx; the pages
+//! before sign-in extend `base.html` alone and load no script.
 //!
 //! **Templates:** askama, compiled and type-checked with the crate, from
 //! `cairn-mod/templates/`, HTML-escaped by default. No client framework;
@@ -38,11 +45,14 @@
 //! `POST /ui/reindex-note/resolve`, `GET /ui/configure` and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
 //! `GET /ui/media/t/<token>` and `GET /ui/media/public/<did>/<cid>`
-//! ([`crate::media::gate`]), the htmx script and the Link safety copy
-//! script. Every `/ui` answer is `Cache-Control: no-store`, except the two
-//! versioned scripts.
+//! ([`crate::media::gate`]), the htmx script, the Link safety copy script,
+//! the stylesheet and the fonts. Every `/ui` answer is `Cache-Control:
+//! no-store`, except the two versioned scripts, the stylesheet and the
+//! fonts, and carries the CSP and the security headers
+//! ([`assets::security_headers`]).
 
 pub mod actions;
+pub mod assets;
 pub mod context;
 pub mod email;
 pub mod inbox;
@@ -138,9 +148,19 @@ pub struct HomeTemplate<'a> {
     pub csrf: &'a str,
 }
 
+/// A page or fragment as HTML; one that loads a script is marked for
+/// [`assets::security_headers`] (askama escapes `<` in any text it carries,
+/// so only a template's own `<script` tag matches).
 fn render(status: StatusCode, t: &impl Template) -> Response {
     match t.render() {
-        Ok(html) => (status, Html(html)).into_response(),
+        Ok(html) => {
+            let scripted = html.contains("<script");
+            let mut r = (status, Html(html)).into_response();
+            if scripted {
+                r.extensions_mut().insert(assets::Scripted);
+            }
+            r
+        }
         Err(_) => crate::error::XrpcError::internal().into_response(),
     }
 }
@@ -408,6 +428,8 @@ pub fn router(state: UiState) -> Router {
         )
         .route(safelink::COPY_SCRIPT_PATH, get(safelink::copy_script))
         .route(screens::HTMX_PATH, get(screens::htmx))
+        .route(assets::css_href(), get(assets::css))
+        .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
             "/ui/media/t/{token}",
             get(crate::media::gate::token_route).head(crate::media::gate::method_refused),
@@ -421,6 +443,7 @@ pub fn router(state: UiState) -> Router {
         .route(CALLBACK_PATH, get(callback))
         .route(CLIENT_METADATA_PATH, get(client_metadata))
         .route(JWKS_PATH, get(jwks))
+        .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)
 }
 
@@ -604,6 +627,8 @@ mod proxy_template_tests {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod assets_tests;
 #[cfg(test)]
 mod claims_tests;
 #[cfg(test)]

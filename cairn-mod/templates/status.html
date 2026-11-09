@@ -1,15 +1,15 @@
 <header id="status" class="status">
 {% match status.mode %}
 {% when Some with (m) %}
-  <p class="mode">Mode <strong>{{ m.effective }}</strong>; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}</p>
+  <p class="banner ok mode">Mode <strong>{{ m.effective }}</strong>; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}</p>
 {% when None %}
-  <p class="banner unscoped">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new subject is admitted until it is.</p>
+  <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new subject is admitted until it is.</p>
 {% endmatch %}
 {% if status.clamped %}
   <p class="banner clamped">The configured mode is wider than prism's scope: cairn runs at prism's scope.</p>
 {% endif %}
 {% if status.endpoint_mismatch %}
-  <p class="banner mismatch">prism_endpoint_mismatch: [prism] url does not match prism's #bsky_appview endpoint. Reads from prism fail until it does.</p>
+  <p class="banner mismatch bad">prism_endpoint_mismatch: [prism] url does not match prism's #bsky_appview endpoint. Reads from prism fail until it does.</p>
 {% endif %}
 {% match status.drift %}
 {% when Some with (published) %}
@@ -30,7 +30,7 @@
   </div>
 {% endif %}
 {% for (labeler, why) in status.doc_mismatch %}
-  <p class="banner doc-mismatch">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
+  <p class="banner doc-mismatch bad">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
 {% endfor %}
 {% if status.timed_held %}
   <p class="banner hold">Timed reversals are held after a restore.</p>
@@ -38,6 +38,6 @@
 {% if status.relays_off %}
   <p class="banner relays-off">The relay log is off ([relays] urls = []): later edits are covered by the daily re-reads only.</p>
 {% else if status.relays_silent %}
-  <p class="banner relays-down">No relay has delivered a frame for 5 minutes.</p>
+  <p class="banner relays-down bad">No relay has delivered a frame for 5 minutes.</p>
 {% endif %}
 </header>

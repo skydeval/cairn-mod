@@ -1,11 +1,11 @@
 <section id="reports-results">
 {% if rows.is_empty() %}<p class="empty">No reports.</p>{% else %}
-<table>
-<thead><tr><th>Report</th><th>Subject</th><th>Reason</th><th>Reporter</th><th>Status</th><th>Queue</th><th>Claimed by</th><th>Age</th></tr></thead>
+<div class="scroll"><table>
+<thead><tr><th class="num">Report</th><th>Subject</th><th>Reason</th><th>Reporter</th><th>Status</th><th>Queue</th><th>Claimed by</th><th>Age</th></tr></thead>
 <tbody>
-{% for r in rows %}<tr class="report"><td><a href="{{ r.href }}">{{ r.id }}</a></td><td>{{ r.subject }}{% if r.private %} <span class="private">private</span>{% endif %}{% if !r.fields.is_empty() %}<br><span class="clear-fields">{{ r.fields }}</span>{% endif %}</td><td>{{ r.reason }}</td><td>{{ r.reporter }}</td><td>{{ r.status }}</td><td>{{ r.queue }}</td><td>{{ r.claimed_by }}{% if r.former %} <span class="former">(former member)</span>{% endif %}</td><td>{{ r.age }}</td></tr>
+{% for r in rows %}<tr class="report"><td class="num"><a href="{{ r.href }}">{{ r.id }}</a></td><td class="text">{{ r.subject }}{% if r.private %} <span class="private">private</span>{% endif %}{% if !r.fields.is_empty() %}<br><span class="clear-fields">{{ r.fields }}</span>{% endif %}</td><td>{{ r.reason }}</td><td>{{ r.reporter }}</td><td class="state"><span class="pill{% if r.status == "escalated" %} red{% else if r.status == "closed" %}{% else if r.status == "assigned" %} info{% else %} amber{% endif %}">{{ r.status }}</span></td><td>{{ r.queue }}</td><td>{{ r.claimed_by }}{% if r.former %} <span class="former">(former member)</span>{% endif %}</td><td class="when">{{ r.age }}</td></tr>
 {% endfor %}</tbody>
-</table>
+</table></div>
 {% endif %}
 {% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}" hx-get="{{ link }}" hx-target="#reports-results" hx-swap="outerHTML" hx-push-url="true">Next page</a>{% when None %}{% endmatch %}
 </section>

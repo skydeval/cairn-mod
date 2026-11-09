@@ -167,14 +167,23 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Column `col` (0-based) of every `<tr class="{class}">` row.
+/// Column `col` (0-based) of every `<tr class="{class}">` row, the pill
+/// markup around a state or role stripped.
 fn column(html: &str, class: &str, col: usize) -> Vec<String> {
     html.split(&format!("<tr class=\"{class}\">"))
         .skip(1)
         .map(|row| {
             let cell = row.split("<td").nth(col + 1).unwrap();
             let text = cell.split_once('>').unwrap().1;
-            unescape(text.split("</td>").next().unwrap())
+            let text = text.split("</td>").next().unwrap();
+            let text = match text.strip_prefix("<span class=\"pill") {
+                Some(pill) => {
+                    let inner = pill.split_once('>').unwrap().1;
+                    inner.strip_suffix("</span>").unwrap_or(inner)
+                }
+                None => text,
+            };
+            unescape(text)
         })
         .collect()
 }
@@ -571,7 +580,9 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
     assert_eq!(after.1.as_deref(), Some(ADMIN));
     // The promoted member's next request carries the new role.
     let (_, html) = e.get("/ui/team", &triage).await;
-    assert!(html.contains(&format!("{TRIAGE} (moderator)")));
+    assert!(html.contains(&format!(
+        "<span class=\"who-name\">{TRIAGE}</span> <span class=\"pill role\">moderator</span>"
+    )));
 }
 
 #[sqlx::test]

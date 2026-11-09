@@ -1,5 +1,25 @@
-<nav>
-<a href="/ui/queue">Queue</a> <a href="/ui/reports">Reports</a> <a href="/ui/queues">Queues</a><a href="/ui/events">Events</a> <a href="/ui/team">Team</a> <a href="/ui/outbox">Outbox</a> <a href="/ui/configure">Configure</a>
-<span>Signed in as {{ did }} ({{ role }})</span>
-<form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Sign out</button></form>
+<nav class="sidebar" aria-label="cairn menu">
+<div class="brand"><span class="brand-name">{% include "mark.html" %}<span>cairn</span></span>
+<details class="who"><summary><span class="who-name">{{ did }}</span> <span class="pill role">{{ role }}</span> <span aria-hidden="true">▾</span></summary>
+<div class="who-menu">
+<form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="item" type="submit">Sign out</button></form>
+</div>
+</details>
+</div>
+<p class="sec" id="sec-moderation">Moderation</p>
+<ul aria-labelledby="sec-moderation">
+<li><a class="item" href="/ui/queue"{% if current == "queue" %} aria-current="page"{% endif %}><span>Queue</span></a></li>
+<li><a class="item" href="/ui/reports"{% if current == "reports" %} aria-current="page"{% endif %}><span>Reports</span></a></li>
+<li><a class="item" href="/ui/queues"{% if current == "queues" %} aria-current="page"{% endif %}><span>Queues</span></a></li>
+<li><a class="item" href="/ui/events"{% if current == "events" %} aria-current="page"{% endif %}><span>Events</span></a></li>
+</ul>
+<p class="sec" id="sec-team">Team</p>
+<ul aria-labelledby="sec-team">
+<li><a class="item" href="/ui/team"{% if current == "team" %} aria-current="page"{% endif %}><span>Team</span></a></li>
+</ul>
+<p class="sec" id="sec-service">Service</p>
+<ul aria-labelledby="sec-service">
+<li><a class="item" href="/ui/outbox"{% if current == "outbox" %} aria-current="page"{% endif %}><span>Outbox</span></a></li>
+<li><a class="item" href="/ui/configure"{% if current == "configure" %} aria-current="page"{% endif %}><span>Configure</span></a></li>
+</ul>
 </nav>

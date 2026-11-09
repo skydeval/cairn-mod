@@ -45,7 +45,7 @@ use crate::xrpc::team::{self, MemberUpdate};
 
 /// Where cairn serves the vendored htmx.
 pub const HTMX_PATH: &str = "/ui/static/htmx-2.0.4.min.js";
-/// Its subresource-integrity hash (`base.html` carries the same string).
+/// Its subresource-integrity hash (`screen.html` carries the same string).
 pub const HTMX_INTEGRITY: &str =
     "sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+";
 /// htmx 2.0.4, `dist/htmx.min.js`, byte for byte.
