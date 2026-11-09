@@ -457,6 +457,26 @@ fn missing_database_url_env_is_exit_78() {
 }
 
 #[test]
+fn inbox_appeal_window_is_1_to_120_months_else_exit_78() {
+    assert_eq!(ok(MINIMAL).config.inbox.appeal_window_months, 6);
+    for n in [1, 6, 120] {
+        let l = ok(&set("inbox", &format!("appeal_window_months = {n}")));
+        assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+        assert_eq!(l.config.inbox.appeal_window_months, n);
+    }
+    for bad in ["0", "121", "-1", "6.5", "\"6\""] {
+        let e = err(&set("inbox", &format!("appeal_window_months = {bad}")));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == "inbox.appeal_window_months"),
+            "{bad}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), 78, "{bad}");
+    }
+    let l = ok(&set("inbox", "other = 1"));
+    assert_eq!(set_aside_keys(&l), ["inbox.other"]);
+}
+
+#[test]
 fn signing_key_in_environment_is_a_startup_error() {
     let e = load(MINIMAL, &|n| match n {
         SIGNING_KEY_ENV => Some("key material".to_owned()),

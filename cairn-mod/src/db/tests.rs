@@ -51,6 +51,9 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "enforcement_outbox",
         "enforcement_target",
         "hosting_event",
+        "inbox_notification",
+        "inbox_notification_preference",
+        "inbox_seen",
         "jti_seen",
         "label",
         "label_negation_pending",
@@ -96,6 +99,130 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
             .await
             .unwrap();
     assert_eq!(cursors, vec![serde_json::json!({"event_id": 0})]);
+}
+
+///  schema (S3-02): the notification log's unique `source_key`, its
+/// CHECKs, the seen and preference tables, the event columns and the
+/// partial indexes.
+#[sqlx::test]
+async fn the_inbox_schema(pool: PgPool) {
+    let insert = |reason: &'static str, section: &'static str, key: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO inbox_notification
+                     (recipient_did, reason, section, target, source_key, created_at)
+                 VALUES ('did:plc:a', $1, $2, '{}', $3, clock_timestamp())",
+            )
+            .bind(reason)
+            .bind(section)
+            .bind(key)
+            .execute(&pool)
+            .await
+        }
+    };
+    insert("actionTaken", "subjects", "moderation-event:1:action")
+        .await
+        .unwrap();
+    let dup = insert("actionTaken", "subjects", "moderation-event:1:action")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        violation(dup),
+        (
+            UNIQUE_VIOLATION.to_owned(),
+            "inbox_notification_source_key_key".to_owned()
+        )
+    );
+    // ON CONFLICT DO NOTHING is the producers' form.
+    let n = sqlx::query(
+        "INSERT INTO inbox_notification
+             (recipient_did, reason, section, target, source_key, created_at)
+         VALUES ('did:plc:a', 'actionTaken', 'subjects', '{}', 'moderation-event:1:action',
+                 clock_timestamp())
+         ON CONFLICT (source_key) DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(n, 0);
+    let bad_reason = insert("labelApplied", "subjects", "k2").await.unwrap_err();
+    assert_eq!(violation(bad_reason).0, CHECK_VIOLATION);
+    let bad_section = insert("actionTaken", "account", "k3").await.unwrap_err();
+    assert_eq!(violation(bad_section).0, CHECK_VIOLATION);
+    for (reason, section) in [
+        ("reportResolved", "reports"),
+        ("reportReopened", "reports"),
+        ("actionReversed", "subjects"),
+        ("appealResolved", "subjects"),
+        ("standingChanged", "accountStatus"),
+    ] {
+        let key: &'static str = Box::leak(format!("k-{reason}").into_boxed_str());
+        insert(reason, section, key)
+            .await
+            .unwrap_or_else(|e| panic!("{reason}: {e}"));
+    }
+
+    sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'reports', clock_timestamp())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let dup = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'reports', clock_timestamp())")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(violation(dup).0, UNIQUE_VIOLATION);
+    let bad = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'x', clock_timestamp())")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(violation(bad).0, CHECK_VIOLATION);
+    sqlx::query(
+        "INSERT INTO inbox_notification_preference (did, labels) VALUES ('did:plc:a', false)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let id = insert_report_event(&pool, 1).await;
+    type Cols = (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let cols: Cols = sqlx::query_as(
+        "SELECT appeal_action_type, appeal_action_id, appeal_label, appeal_submitted_by,
+                    target_services
+             FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cols, (None, None, None, None, None), "all null by default");
+
+    let mut indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname::text FROM pg_indexes
+         WHERE indexname IN ('moderation_event_public_idx', 'report_reporter_updated_idx',
+                             'report_reporter_created_idx', 'report_appeal_subject_idx',
+                             'inbox_notification_recipient_idx', 'inbox_notification_section_idx')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    indexes.sort();
+    assert_eq!(indexes.len(), 6, "{indexes:?}");
+    let appeal_def: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'report_appeal_subject_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(appeal_def.contains("tools.ozone.report.defs#reasonAppeal"));
+    assert!(appeal_def.contains("com.atproto.moderation.defs#reasonAppeal"));
 }
 
 /// The SQL of one embedded migration.

@@ -82,6 +82,24 @@ impl Section {
         }
     }
 
+    /// An optional integer that may not be set aside: absent is `None`; a
+    /// value outside `range`, or not an integer, fails the load.
+    pub(super) fn strict_int(
+        &mut self,
+        key: &str,
+        range: RangeInclusive<i64>,
+    ) -> Result<Option<i64>, ConfigError> {
+        match self.raw(key) {
+            None => Ok(None),
+            Some(Value::Integer(n)) if range.contains(&n) => Ok(Some(n)),
+            Some(Value::Integer(n)) => Err(ConfigError::invalid(
+                self.path(key),
+                format!("{n} is outside {}..={}", range.start(), range.end()),
+            )),
+            Some(_) => Err(ConfigError::invalid(self.path(key), "expected an integer")),
+        }
+    }
+
     /// An optional integer in `range`; anything else is set aside for
     /// `default`.
     pub(super) fn opt_int(

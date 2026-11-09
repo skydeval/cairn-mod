@@ -21,6 +21,8 @@
 //!   https or whose `did` is not a DID (never set aside: dropping an
 //!   identity would make cairn read its own takedowns as deletions);
 //! - two `[[enforcement.pds]]` targets sharing an identity;
+//! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120
+//!  ;
 //! - `CAIRN_SIGNING_KEY` set in the environment.
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
@@ -149,6 +151,8 @@ pub struct Config {
     pub labels: LabelsConfig,
     /// `[assignments]`.
     pub assignments: AssignmentsConfig,
+    /// `[inbox]`.
+    pub inbox: InboxConfig,
     /// `[ui]`.
     pub ui: UiConfig,
     /// `[dev]`: read only by a build with the `stubs` feature (decisions
@@ -376,6 +380,23 @@ pub struct AssignmentsConfig {
     /// The length of a temporary report claim, `1..=1440`, default 5
     /// (Ozone's `OZONE_ASSIGNMENT_REPORT_DURATION_MS`).
     pub report_claim_minutes: u32,
+}
+
+/// `[inbox]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboxConfig {
+    /// Calendar months an appealable action stays appealable, `1..=120`,
+    /// default 6 (Ozone's `OZONE_INBOX_APPEAL_WINDOW_MONTHS`). Anything else
+    /// fails the load (exit 78).
+    pub appeal_window_months: u32,
+}
+
+impl Default for InboxConfig {
+    fn default() -> Self {
+        Self {
+            appeal_window_months: 6,
+        }
+    }
 }
 
 /// `[ui]`.

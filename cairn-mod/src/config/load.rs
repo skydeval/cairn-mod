@@ -68,6 +68,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
     let assignments = load_assignments(Section::take(&mut root, "assignments", out), out);
+    let inbox = load_inbox(Section::take(&mut root, "inbox", out), out)?;
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
@@ -96,6 +97,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             reports,
             labels,
             assignments,
+            inbox,
             ui,
             #[cfg(feature = "stubs")]
             dev,
@@ -330,6 +332,16 @@ fn load_assignments(mut s: Section, out: &mut Vec<SetAside>) -> AssignmentsConfi
     AssignmentsConfig {
         report_claim_minutes: u32::try_from(minutes).unwrap_or(5),
     }
+}
+
+/// `[inbox]`: `appeal_window_months` an integer in `1..=120`,
+/// default 6. Never set aside: anything else fails the load (exit 78).
+fn load_inbox(mut s: Section, out: &mut Vec<SetAside>) -> Result<InboxConfig, ConfigError> {
+    let months = s.strict_int("appeal_window_months", 1..=120)?.unwrap_or(6);
+    s.finish(out);
+    Ok(InboxConfig {
+        appeal_window_months: u32::try_from(months).unwrap_or(6),
+    })
 }
 
 /// The default `[hydration] fallback_appview_url`.
