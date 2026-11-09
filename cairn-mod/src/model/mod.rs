@@ -7,6 +7,7 @@ pub mod context;
 pub mod events;
 pub mod label_values;
 pub mod labels;
+pub mod queues;
 pub mod reasons;
 pub mod record;
 pub mod reports;

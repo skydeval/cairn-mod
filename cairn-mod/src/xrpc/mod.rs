@@ -20,6 +20,8 @@
 //!   getRepo, getRepos, queryStatuses, queryEvents, getEvent}` and the
 //!   `app.bsky.actor.getProfile` stub ([`moderation`], redaction in
 //!   [`compat`]), and the author inbox `tools.ozone.inbox.*` ([`inbox`]);
+//! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
+//!   (, [`report`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! `com.atproto.moderation.createReport` and
@@ -233,7 +235,7 @@ pub fn router(state: AppState) -> Router {
             auth: None,
         },
     );
-    Router::new()
+    report::routes(Router::new())
         .route("/.well-known/did.json", get(did_json))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
