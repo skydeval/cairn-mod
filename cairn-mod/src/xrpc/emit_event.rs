@@ -309,7 +309,8 @@ pub async fn admit_event<M, I, R, A, D>(
 
 /// Steps 3 and 4 for an event built by another caller of the same service
 /// layer (the UI's action panels): the role check, then the value
-/// checks, with the caller's raw `subjectBlobCids`. `ev.created_by` is the
+/// checks, with the caller's raw `subjectBlobCids`, and the `reportAction`
+/// shape check when the event carries one. `ev.created_by` is the
 /// signed-in member.
 ///
 /// # Errors
@@ -322,7 +323,13 @@ pub fn admit_parsed<M, I, R, A, D>(
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
     authorize(role, ev)?;
-    check_values(ev, raw_cids, None, &st.reasons, &st.label_values)
+    check_values(ev, raw_cids, None, &st.reasons, &st.label_values)?;
+    // : the `reportAction` shape check (the report detail's
+    // action form), as `admit_event` runs it.
+    if let Some(ra) = &ev.report_action {
+        ra.check()?;
+    }
+    Ok(())
 }
 
 /// Step 5 and the pusher kick, in a task the caller awaits (a client that

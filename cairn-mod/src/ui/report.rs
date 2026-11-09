@@ -26,6 +26,9 @@
 //!   internal-note and a public-note form (`noteActivity`), and Escalate
 //!   and Re-open (closed only), each with
 //!   an optional internal note (`createActivity`);
+//! - **the action form and No-action** for `open`, `assigned` and
+//!   `escalated` reports ([`super::report_actions`]), with the notice a
+//!   redirect after them names by code ([`notice_text`]);
 //! - **reassign queue** (`reassignQueue`; the member's visible live enabled
 //!   queues, or Unmatched), offered while the report is not closed;
 //! - **previous and next** report in the list the member came from (the
@@ -48,7 +51,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::actions::{Fields, has_private_view};
+use super::actions::{ActionPanel, ActionPanelTemplate, Fields, has_private_view};
+use super::report_actions::{
+    ReportForm, actionable, default_report_types, no_action_scope, queue_types,
+};
 use super::reports::{
     REPORTS_PATH, ReportsForm, active_members, queue_label, queue_names, visible_queues,
 };
@@ -62,6 +68,7 @@ use crate::error::{Error, XrpcError};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::store::ReportRef;
 use crate::model::reports::{ActivityType, ReportStatus, check_no_nul};
+use crate::model::subject::Subject;
 use crate::xrpc::moderation::{Params, cursor};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as, list_activity_rows};
 use crate::xrpc::report::claims::{check_claim, claim_as, unclaim_as};
@@ -93,6 +100,10 @@ pub struct DetailQuery {
     pub list: ReportsForm,
     /// The activity timeline's cursor.
     pub activities: String,
+    /// A notice code after an action or No-action ([`notice_text`]).
+    pub notice: String,
+    /// The number of reports No-action closed.
+    pub closed: String,
 }
 
 /// One activity on the timeline.
@@ -203,6 +214,17 @@ pub struct ReportDetail {
     pub back: String,
     /// The CSRF token.
     pub csrf: String,
+    /// The action form and No-action are offered (open, assigned,
+    /// escalated).
+    pub actionable: bool,
+    /// No-action's default scope (`this` or `types`).
+    pub no_action_scope: &'static str,
+    /// The default report types, comma-separated.
+    pub types: String,
+    /// The version a record event names, or empty.
+    pub cid: String,
+    /// The notice after an action or No-action, or empty.
+    pub notice: String,
 }
 
 /// The viewers line (the 30 s poll's swap target).
@@ -449,7 +471,27 @@ pub async fn gather(
         moves.retain(|m| m.id != r.queue_id);
     }
     let (prev, next) = neighbours(pool, r, &q.list, &s.did).await?;
+    let queue_types = queue_types(pool, r).await?;
+    let cid: Option<String> = match subject.as_ref().and_then(Subject::uri) {
+        Some(uri) => {
+            sqlx::query_scalar(
+                "SELECT coalesce(
+                     (SELECT current_cid FROM subject_record_state WHERE uri = $1),
+                     (SELECT cid FROM subject_snapshot WHERE uri = $1
+                      ORDER BY observed_at DESC, id DESC LIMIT 1))",
+            )
+            .bind(uri)
+            .fetch_one(pool)
+            .await?
+        }
+        None => None,
+    };
     Ok(ReportDetail {
+        actionable: actionable(&r.status),
+        no_action_scope: no_action_scope(&r.report_type, &queue_types),
+        types: default_report_types(&r.report_type, &queue_types).join(", "),
+        cid: cid.unwrap_or_default(),
+        notice: notice_text(&q.notice, &q.closed, &r.status),
         id: r.id,
         status: r.status.clone(),
         reason: r.report_type.clone(),
@@ -539,6 +581,29 @@ pub async fn report(
         Ok(c) => format!("{reveal}{c}"),
         Err(e) => return Error::from(e).into_response(),
     };
+    let actions = if detail.actionable {
+        let action_panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
+            Ok(p) => p,
+            Err(e) => return Error::from(e).into_response(),
+        };
+        let form = ReportForm {
+            path: format!("{REPORTS_PATH}/{id}/action"),
+            back: detail.back.clone(),
+            types: detail.types.clone(),
+            is_record: subject.is_record(),
+            reporter_warning: detail.public_warning.clone(),
+        };
+        let Ok(a) = (ActionPanelTemplate {
+            panel: &action_panel,
+            report: Some(&form),
+        })
+        .render() else {
+            return XrpcError::internal().into_response();
+        };
+        a
+    } else {
+        String::new()
+    };
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
@@ -554,9 +619,95 @@ pub async fn report(
             viewers: &viewers,
             panel: &panel,
             reveal: &reveal,
-            actions: "",
+            actions: &actions,
         },
     ))
+}
+
+/// The line a notice code names (the redirect after an action or
+/// No-action carries the code, never text); `closed` is the count closed,
+/// `status` the report's status now.
+pub fn notice_text(code: &str, closed: &str, status: &str) -> String {
+    let n: usize = closed.parse().unwrap_or(0);
+    let reports = |n: usize| if n == 1 { "report" } else { "reports" };
+    match code {
+        "resolved" => format!(
+            "The appeal is answered and the subject acknowledged. A resolveAppeal changes no \
+             report ticket, so this report stays {status}; close it with No-action."
+        ),
+        "resolved-account" => format!(
+            "The account-level resolveAppeal and acknowledge were sent. They answer no appeal on \
+             the reported record, which stays pending, and change no report ticket, so this \
+             report stays {status}; close it with No-action."
+        ),
+        "closed" => format!("Closed {n} {} as no-action.", reports(n)),
+        "none-closed" => "No reports were closed for this subject.".to_owned(),
+        "none-closed-types" => "No open reports matched the selected types. Choose different \
+             types or close this report only."
+            .to_owned(),
+        "skipped" => format!(
+            "Closed {n} {} as no-action. This report was not closed: closing by scope skips \
+             assigned, escalated and claimed reports and those outside the chosen types, so it \
+             stays {status}.",
+            reports(n)
+        ),
+        _ => String::new(),
+    }
+}
+
+/// The list's filters in a form's `back` field, as a query string of the
+/// list's own keys only (anything else is dropped).
+fn clean_back(back: &str) -> String {
+    let form: ReportsForm = {
+        let mut f = ReportsForm::default();
+        for (k, v) in url::form_urlencoded::parse(back.as_bytes()) {
+            let v = v.into_owned();
+            match k.as_ref() {
+                "status" => f.status = v,
+                "queue" => f.queue = v,
+                "reason" => f.reason = v,
+                "subject_type" => f.subject_type = v,
+                "collection" => f.collection = v,
+                "mine" => f.mine = v,
+                "muted" => f.muted = v,
+                "sort" => f.sort = v,
+                _ => {}
+            }
+        }
+        f
+    };
+    href("", &form.pairs()).trim_start_matches('?').to_owned()
+}
+
+/// Back to the detail of `id`, with the list's filters `back`, a notice
+/// code and the count No-action closed.
+pub(crate) fn back_with(
+    id: i64,
+    back: &str,
+    notice: Option<&str>,
+    closed: Option<usize>,
+) -> Response {
+    let mut q = clean_back(back);
+    let mut push = |k: &str, v: &str| {
+        if !q.is_empty() {
+            q.push('&');
+        }
+        q.push_str(k);
+        q.push('=');
+        q.push_str(v);
+    };
+    if let Some(n) = notice {
+        push("notice", n);
+    }
+    if let Some(c) = closed {
+        push("closed", &c.to_string());
+    }
+    let to = if q.is_empty() {
+        format!("{REPORTS_PATH}/{id}")
+    } else {
+        format!("{REPORTS_PATH}/{id}?{q}")
+    };
+    no_store(see_other(&to))
 }
 
 /// A refusal: its status, error name and message.
@@ -568,12 +719,7 @@ pub fn refusal(e: &XrpcError) -> Response {
 
 /// Back to the detail of `id`, with the list's filters `back`.
 fn back_to(id: i64, back: &str) -> Response {
-    let to = if back.is_empty() {
-        format!("{REPORTS_PATH}/{id}")
-    } else {
-        format!("{REPORTS_PATH}/{id}?{back}")
-    };
-    no_store(see_other(&to))
+    back_with(id, back, None, None)
 }
 
 /// A signed-in POST with its CSRF token checked: the session and fields.

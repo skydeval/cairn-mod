@@ -6,41 +6,49 @@
 <input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro comment_input() %}<label>Comment <textarea name="comment"></textarea></label>
 {% if !panel.comment_warning.is_empty() %}<p class="comment-warning">{{ panel.comment_warning }}</p>{% endif %}{% endmacro %}
-<form method="post" action="/ui/subject/action" class="action-acknowledge">{% call hidden("modEventAcknowledge") %}
+{% macro report_fields(status, scope) %}{% match report %}{% when Some with (rp) %}<input type="hidden" name="back" value="{{ rp.back }}">
+{% if status %}<label>Reports <select name="scope"><option value="this"{% if scope == "this" %} selected{% endif %}>this report</option><option value="all"{% if scope == "all" %} selected{% endif %}>all eligible reports on the subject</option><option value="types"{% if scope == "types" %} selected{% endif %}>reports of these types</option></select></label>
+<label>Types <input name="types" value="{{ rp.types }}"></label>
+<label>Note to the reporter <textarea name="reporter_note"></textarea></label>
+{% if !rp.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ rp.reporter_warning }}</p>{% endif %}{% endif %}
+{% if rp.is_record %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
+{% when None %}{% endmatch %}{% endmacro %}
+{% macro target() %}{% match report %}{% when Some with (rp) %}{{ rp.path }}{% when None %}/ui/subject/action{% endmatch %}{% endmacro %}
+<form method="post" action="{% call target() %}" class="action-acknowledge">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
 {% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
-<button>Acknowledge</button></form>
-<form method="post" action="/ui/subject/action" class="action-escalate">{% call hidden("modEventEscalate") %}
-{% call comment_input() %}<button>Escalate</button></form>
-<form method="post" action="/ui/subject/action" class="action-comment">{% call hidden("modEventComment") %}
+{% call report_fields(true, "this") %}<button>Acknowledge</button></form>
+<form method="post" action="{% call target() %}" class="action-escalate">{% call hidden("modEventEscalate") %}
+{% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form>
+<form method="post" action="{% call target() %}" class="action-comment">{% call hidden("modEventComment") %}
 {% call comment_input() %}
 <label><input type="checkbox" name="sticky"> Sticky</label>
-<button>Comment</button></form>
-<form method="post" action="/ui/subject/action" class="action-tag">{% call hidden("modEventTag") %}
+{% call report_fields(true, "this") %}<button>Comment</button></form>
+<form method="post" action="{% call target() %}" class="action-tag">{% call hidden("modEventTag") %}
 <label>Add tags <input name="add"></label> <label>Remove tags <input name="remove"></label>
-{% call comment_input() %}<button>Tag</button></form>
-<form method="post" action="/ui/subject/action" class="action-resolve-appeal">{% call hidden("modEventResolveAppeal") %}
-{% call comment_input() %}<button>Resolve appeal</button></form>
+{% call comment_input() %}{% call report_fields(false, "this") %}<button>Tag</button></form>
+<form method="post" action="{% call target() %}" class="action-resolve-appeal">{% call hidden("modEventResolveAppeal") %}
+{% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form>
 {% if panel.enforce %}
-<form method="post" action="/ui/subject/action" class="action-label">{% call hidden("modEventLabel") %}
+<form method="post" action="{% call target() %}" class="action-label">{% call hidden("modEventLabel") %}
 <label>Add labels <input name="create"></label> <label>Remove labels <input name="negate"></label>
 <label>Duration (hours) <input name="duration" inputmode="numeric"></label>
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
-{% call comment_input() %}<button>Label</button></form>
-<form method="post" action="/ui/subject/action" class="action-mute">{% call hidden("modEventMute") %}
+{% call comment_input() %}{% call report_fields(true, "types") %}<button>Label</button></form>
+<form method="post" action="{% call target() %}" class="action-mute">{% call hidden("modEventMute") %}
 <label>Duration (hours) <input name="duration" inputmode="numeric"></label>
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
-{% call comment_input() %}<button>Mute</button></form>
-<form method="post" action="/ui/subject/action" class="action-unmute">{% call hidden("modEventUnmute") %}
-{% call comment_input() %}<button>Unmute</button></form>
+{% call comment_input() %}{% call report_fields(false, "this") %}<button>Mute</button></form>
+<form method="post" action="{% call target() %}" class="action-unmute">{% call hidden("modEventUnmute") %}
+{% call comment_input() %}{% call report_fields(false, "this") %}<button>Unmute</button></form>
 {% endif %}
 {% if panel.can_takedown %}{% if panel.takendown %}
-<form method="post" action="/ui/subject/action" class="action-reverse">{% call hidden("modEventReverseTakedown") %}
-{% call comment_input() %}<button>Reverse takedown</button></form>
+<form method="post" action="{% call target() %}" class="action-reverse">{% call hidden("modEventReverseTakedown") %}
+{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form>
 {% else %}
-<form method="post" action="/ui/subject/action" class="action-takedown">{% call hidden("modEventTakedown") %}
+<form method="post" action="{% call target() %}" class="action-takedown">{% call hidden("modEventTakedown") %}
 {% if panel.is_record %}<p class="covers-media">{{ panel.covers_media }}</p>
 {% if !panel.covered.is_empty() %}<ul class="covered">{% for c in panel.covered %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
 {% if !panel.shared.is_empty() %}<p class="shared-blobs">{{ panel.shared }}</p>{% endif %}
@@ -49,13 +57,13 @@
 {% else %}<label>Duration (hours) <input name="duration" inputmode="numeric" hx-get="{{ panel.suspension_url }}" hx-trigger="input changed delay:300ms" hx-target="#suspension-warning" hx-swap="innerHTML"></label>
 <div id="suspension-warning"></div>
 <label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
-{% call comment_input() %}<button>Take down</button></form>
+{% call comment_input() %}{% call report_fields(true, "types") %}<button>Take down</button></form>
 {% endif %}{% endif %}
-{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
+{% if report.is_none() %}{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><button>Manual re-read</button></form>
 {% endif %}
 {% for n in panel.resolvable_notes %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="id" value="{{ n }}">
 <label>Resolve re-index note #{{ n }}: reason <input name="reason" required></label><button>Resolve</button></form>
-{% endfor %}
+{% endfor %}{% endif %}
 </section>

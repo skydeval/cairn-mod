@@ -53,6 +53,8 @@ pub(super) struct Env {
     _xrpc: Option<crate::xrpc::tests::Env>,
     pub(super) addr: SocketAddr,
     pub(super) http: reqwest::Client,
+    /// The intake's E5 fake (with the emit route).
+    index: Option<Arc<crate::intake::tests::Index>>,
 }
 
 /// A signed-in member: the cookie header and the CSRF token.
@@ -89,10 +91,11 @@ pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
         &loaded.config,
         EcKey::from_bytes(&[9u8; 32]).unwrap(),
     ));
-    let (xrpc, service, scope): (_, Option<Arc<dyn service::UiService>>, _) = if emit {
+    let (xrpc, service, scope, index): (_, Option<Arc<dyn service::UiService>>, _, _) = if emit {
         let xrpc = crate::xrpc::tests::env(pool).await;
         let h = crate::intake::tests::intake(pool, crate::intake::tests::scoped(Mode::Community));
         let scope = h.scope.clone();
+        let index = h.index.clone();
         let route = EmitRoute {
             app: xrpc.state.clone(),
             intake: Arc::new(h),
@@ -102,11 +105,11 @@ pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
             pusher: Some(PusherHandle::new()),
         };
         let service: Arc<dyn service::UiService> = Arc::new(route);
-        (Some(xrpc), Some(service), scope)
+        (Some(xrpc), Some(service), scope, Some(index))
     } else {
         let (_w, scope) =
             crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
-        (None, None, scope)
+        (None, None, scope, None)
     };
     let state = UiState {
         pool: pool.clone(),
@@ -139,12 +142,18 @@ pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
+        index,
     }
 }
 
 impl Env {
     pub(super) fn url(&self, p: &str) -> String {
         format!("http://{}{p}", self.addr)
+    }
+
+    /// The intake's E5 fake (an env with the emit route).
+    pub(super) fn index(&self) -> &crate::intake::tests::Index {
+        self.index.as_deref().expect("an env with the emit route")
     }
 
     /// GET `path`: `(status, unescaped body)`.

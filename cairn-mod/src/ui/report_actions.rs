@@ -1,0 +1,549 @@
+//! The report detail's action form and No-action (,;
+//!, L28), following the stock UI's report page
+//! (`ui/app/reports/[id], 594-767`,
+//! ).
+//!
+//! **The action form** is  action panel
+//! ([`super::actions::ActionPanelTemplate`]) posting to `POST
+//! /ui/reports/{id}/action`, with, in every report-status event's form, a
+//! scope ("this report", "all eligible reports on the subject", "reports of
+//! these types" with their types), a "note to the reporter"
+//! (`reportAction.note`), and, on a record report, "apply to the account"
+//! in every form. It is shown for `open`, `assigned` and `escalated` reports
+//! only. The event goes through the same service layer as `emitEvent`
+//! ([`super::service::UiService::emit`]), whose role, value and
+//! `reportAction` checks apply. The steps, in order, each stopping the
+//! sequence on failure and named in the refusal:
+//!
+//! 1. the event. A report-status event (acknowledge, takedown, label,
+//!    comment, escalate, reverseTakedown, resolveAppeal) on the report's own
+//!    subject carries `reportAction` as the stock UI builds it: `ids` =
+//!    this report unless the scope is "all" or "types" and the event is an
+//!    escalate or a resolveAppeal, plus `all` or `types` by the scope, and
+//!    the note. Applied to the account, the account-level event carries
+//!    none. Mute, unmute and tag are sent bare. cairn's label panel sends
+//!    one event (the current version), so the stock UI's per-CID rule (the
+//!    `reportAction` and the follow-ups on the first event only) has a
+//!    single event to apply to;
+//! 2. right after each event: after a resolveAppeal, an acknowledge on the
+//!    same subject; after an account-level event from a record report, an
+//!    automated `noteActivity` naming the event (cairn has no per-event
+//!    page, so the note names its id where the stock UI links it);
+//! 3. on an appeal report, the follow-up resolveAppeal on the appeal's
+//!    subject (the report's subject; the action's comment, or
+//!    `[RESOLVING_APPEAL]`), with its own step 2. It runs on the record
+//!    path only after a label or a reverseTakedown, on the account path
+//!    after a label, reverseTakedown, acknowledge or takedown, and never
+//!    after an escalate, a comment or a resolveAppeal sent from the form;
+//! 4. on an appeal report, on the account path only, after those, a
+//!    `closeActivity` on this report, skipped when it is already closed.
+//!
+//! A resolveAppeal sent from the form changes no ticket: the screen
+//! says so and points to No-action. On the account path its notice does not
+//! say it answered the report's appeal, which stays pending on the record
+//! (r9 N1).
+//!
+//! **No-action** (`POST /ui/reports/{id}/no-action`, for `open`, `assigned`
+//! and `escalated`): on an appeal report it first sends the resolveAppeal
+//! (the note as its comment, or `[RESOLVING_APPEAL]`) and its acknowledge;
+//! then, by its scope, a `closeActivity` on this report, or `closeReports`
+//! on the subject (with the types for "types"), reporting "no reports were
+//! closed" when none was, and saying so when this report was skipped
+//! because it is assigned, escalated or claimed. Its default scope is the
+//! stock expression (, r9 N2): "types" when the
+//! report's queue lists report types and [`default_report_types`] includes
+//! the report's own type, else "this report". Its resolveAppeal is the
+//! moderator's event: cairn's `createdBy` is always the caller, where the
+//! stock UI attributes it to the service DID (r9 N3).
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+use super::actions::build;
+use super::report::{back_with, posted};
+use super::screens::subject_text;
+use super::service::UiService;
+use super::session::Session;
+use super::subject::parse_subject;
+use super::{UiState, no_store, page};
+use crate::error::XrpcError;
+use crate::model::events::{Event, EventType};
+use crate::model::reports::action::ReportActionSpec;
+use crate::model::reports::store::ReportRef;
+use crate::model::reports::{ActivityType, ReportStatus, is_appeal};
+use crate::model::subject::Subject;
+use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
+use crate::xrpc::report::close::{CloseRequest, close_reports_as};
+use crate::xrpc::report::views::{ReportRow, report_by_id};
+
+/// The report-status event types (): the events
+/// the form sends with `reportAction`.
+pub const STATUS_EVENTS: [EventType; 7] = [
+    EventType::Acknowledge,
+    EventType::Takedown,
+    EventType::Label,
+    EventType::Comment,
+    EventType::Escalate,
+    EventType::ReverseTakedown,
+    EventType::ResolveAppeal,
+];
+
+/// The follow-up resolveAppeal's comment when the action has none
+/// ().
+pub const RESOLVING_APPEAL: &str = "[RESOLVING_APPEAL]";
+
+/// The automated note after an account-level action from a record report
+/// (), before the event's id.
+pub const ACCOUNT_LEVEL_NOTE: &str =
+    "Account-level actions were taken as a result of actioning this report.";
+
+/// What the report's forms add to  action panel; plain data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportForm {
+    /// The form target.
+    pub path: String,
+    /// The list's filters (the redirect back).
+    pub back: String,
+    /// The default types, comma-separated.
+    pub types: String,
+    /// A record report ("apply to the account").
+    pub is_record: bool,
+    /// The note-to-the-reporter warning after a reveal
+    /// ([`super::report::PUBLIC_NOTE_WARNING`]), or empty.
+    pub reporter_warning: String,
+}
+
+/// `getDefaultReportTypes` (): for an
+/// appeal report, the queue's non-appeal types plus its own; else the
+/// queue's types, or its own when the queue lists none.
+pub fn default_report_types(report_type: &str, queue_types: &[String]) -> Vec<String> {
+    if is_appeal(report_type) {
+        let mut v: Vec<String> = Vec::new();
+        for t in queue_types.iter().filter(|t| !is_appeal(t)) {
+            if !v.contains(t) {
+                v.push(t.clone());
+            }
+        }
+        if !v.iter().any(|t| t == report_type) {
+            v.push(report_type.to_owned());
+        }
+        return v;
+    }
+    if !queue_types.is_empty() {
+        return queue_types.to_vec();
+    }
+    vec![report_type.to_owned()]
+}
+
+/// No-action's default scope, the stock expression
+/// (): `types` when the queue lists report types
+/// and the default types include the report's own, else `this`.
+pub fn no_action_scope(report_type: &str, queue_types: &[String]) -> &'static str {
+    if !queue_types.is_empty()
+        && default_report_types(report_type, queue_types)
+            .iter()
+            .any(|t| t == report_type)
+    {
+        "types"
+    } else {
+        "this"
+    }
+}
+
+/// The report's queue's report types (none for an unmatched report).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn queue_types(pool: &sqlx::PgPool, r: &ReportRow) -> Result<Vec<String>, sqlx::Error> {
+    if r.queue_id <= 0 {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_scalar("SELECT report_types FROM report_queue WHERE id = $1")
+            .bind(r.queue_id)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+/// The action form is offered ().
+pub fn actionable(status: &str) -> bool {
+    matches!(
+        ReportStatus::parse(status),
+        Some(ReportStatus::Open | ReportStatus::Assigned | ReportStatus::Escalated)
+    )
+}
+
+/// A step that failed: its name and the refusal.
+struct Failed {
+    step: &'static str,
+    error: XrpcError,
+}
+
+fn failed(step: &'static str) -> impl FnOnce(XrpcError) -> Failed {
+    move |error| Failed { step, error }
+}
+
+/// The refusal of a failed step: its status, the step and the error.
+fn step_refusal(f: &Failed, done: &[&'static str]) -> Response {
+    let b = f.error.body();
+    let msg = b.message.as_deref().unwrap_or(b.error.as_ref());
+    let before = if done.is_empty() {
+        "nothing before it was sent".to_owned()
+    } else {
+        format!("already done: {}", done.join("; "))
+    };
+    no_store(page(
+        f.error.status(),
+        "refused",
+        &format!(
+            "The step \"{}\" failed ({before}): {}: {msg}",
+            f.step, b.error
+        ),
+    ))
+}
+
+/// One run of the stock UI's sequence for one report.
+struct Run<'a> {
+    st: &'a UiState,
+    s: &'a Session,
+    svc: &'a Arc<dyn UiService>,
+    r: &'a ReportRow,
+    /// The report's own subject.
+    subject: Subject,
+    /// The version a record event names, or empty.
+    cid: String,
+    /// The steps done so far.
+    done: Vec<&'static str>,
+}
+
+impl Run<'_> {
+    async fn emit(
+        &mut self,
+        step: &'static str,
+        ev: Event,
+        blobs: Vec<String>,
+    ) -> Result<i64, Failed> {
+        let id = self
+            .svc
+            .emit(self.s.role, ev, blobs)
+            .await
+            .map_err(failed(step))?;
+        self.done.push(step);
+        Ok(id)
+    }
+
+    /// The stock UI's `onSubmit`: the event, then step 2.
+    async fn submit(
+        &mut self,
+        step: &'static str,
+        ev: Event,
+        blobs: Vec<String>,
+    ) -> Result<i64, Failed> {
+        let kind = ev.kind;
+        let subject = ev.subject.clone();
+        let cid = ev.subject_cid.clone();
+        let id = self.emit(step, ev, blobs).await?;
+        if kind == EventType::ResolveAppeal {
+            let mut ack = Event::new(EventType::Acknowledge, subject.clone(), &self.s.did);
+            ack.subject_cid = cid;
+            self.emit(
+                "the acknowledge after the appeal resolution",
+                ack,
+                Vec::new(),
+            )
+            .await?;
+        }
+        if self.subject.is_record() && !subject.is_record() {
+            let req = ActivityRequest {
+                report: ReportRef::Id(self.r.id),
+                activity: ActivityType::Note,
+                internal_note: Some(format!("{ACCOUNT_LEVEL_NOTE} (event {id})")),
+                public_note: None,
+                is_automated: true,
+                meta: None,
+            };
+            create_activity_as(&self.st.pool, &req, &self.s.did)
+                .await
+                .map_err(failed("the account-level note"))?;
+            self.done.push("the account-level note");
+        }
+        Ok(id)
+    }
+
+    /// `resolveAppealForReport`: a resolveAppeal on the appeal's subject,
+    /// through [`Self::submit`].
+    async fn resolve_appeal(&mut self, comment: Option<&str>) -> Result<(), Failed> {
+        let mut ev = Event::new(EventType::ResolveAppeal, self.subject.clone(), &self.s.did);
+        if self.subject.is_record() && !self.cid.is_empty() {
+            ev.subject_cid = Some(self.cid.clone());
+        }
+        ev.comment = Some(
+            comment
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .unwrap_or(RESOLVING_APPEAL)
+                .to_owned(),
+        );
+        self.submit("the appeal resolution", ev, Vec::new()).await?;
+        Ok(())
+    }
+
+    /// A `closeActivity` on this report, skipped when it is already closed.
+    async fn close_this(&mut self, note: Option<String>) -> Result<(), Failed> {
+        let step = "closing this report";
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM report WHERE id = $1")
+            .bind(self.r.id)
+            .fetch_optional(&self.st.pool)
+            .await
+            .map_err(|e| Failed {
+                step,
+                error: crate::error::Error::from(e).to_xrpc(),
+            })?;
+        if status.as_deref() == Some("closed") {
+            return Ok(());
+        }
+        let req = ActivityRequest {
+            report: ReportRef::Id(self.r.id),
+            activity: ActivityType::Close,
+            internal_note: note,
+            public_note: None,
+            is_automated: false,
+            meta: None,
+        };
+        match create_activity_as(&self.st.pool, &req, &self.s.did).await {
+            Ok(_) => {}
+            // A concurrent close by another member.
+            Err(e) if e.body().error == "AlreadyInTargetState" => {}
+            Err(e) => return Err(Failed { step, error: e }),
+        }
+        self.done.push(step);
+        Ok(())
+    }
+}
+
+/// The report `id` and its subject, or the refusal.
+async fn report_and_subject(st: &UiState, id: i64) -> Result<(ReportRow, Subject), Response> {
+    let r = match report_by_id(&st.pool, id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return Err(no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                &format!("NotFound: Report not found: {id}"),
+            )));
+        }
+        Err(e) => return Err(crate::error::Error::from(e).into_response()),
+    };
+    match parse_subject(&subject_text(&r.did, &r.record_path)) {
+        Some(s) => Ok((r, s)),
+        None => Err(XrpcError::internal().into_response()),
+    }
+}
+
+fn no_service() -> Response {
+    no_store(page(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "refused",
+        "Events cannot be written here.",
+    ))
+}
+
+/// `POST /ui/reports/{id}/action` (CSRF): the action form.
+pub async fn action(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let (r, report_subject) = match report_and_subject(&st, id).await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let Some(svc) = st.service.clone() else {
+        return no_service();
+    };
+    let to_account = report_subject.is_record() && f.on("apply_account");
+    let subject = if to_account {
+        match Subject::account(report_subject.did()) {
+            Ok(a) => a,
+            Err(_) => return XrpcError::internal().into_response(),
+        }
+    } else {
+        report_subject.clone()
+    };
+    let cid = f.get("cid").to_owned();
+    let mut fields = f.clone().with("subject", &subject.label_uri());
+    if to_account {
+        fields = fields.with("cid", "");
+    }
+    let (mut ev, blobs) = match build(&fields, &s.did) {
+        Ok(x) => x,
+        Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+    };
+    let blobs = if to_account { Vec::new() } else { blobs };
+    let kind = ev.kind;
+    let status_event = STATUS_EVENTS.contains(&kind);
+    if status_event && !to_account {
+        let scope = f.get("scope");
+        let mut ra = ReportActionSpec::default();
+        if scope == "this" || !matches!(kind, EventType::Escalate | EventType::ResolveAppeal) {
+            ra.ids = vec![r.id];
+        }
+        if scope == "all" {
+            ra.all = true;
+        } else if scope == "types" {
+            ra.types = f.list("types");
+        }
+        ra.note = f.text("reporter_note");
+        if !(ra.ids.is_empty() && ra.types.is_empty() && !ra.all) {
+            ev.report_action = Some(ra);
+        }
+    }
+    let comment = ev.comment.clone();
+    let mut run = Run {
+        st: &st,
+        s: &s,
+        svc: &svc,
+        r: &r,
+        subject: report_subject,
+        cid,
+        done: Vec::new(),
+    };
+    let appeal = is_appeal(&r.report_type);
+    let result = async {
+        run.submit("the event", ev, blobs).await?;
+        if status_event && appeal && kind != EventType::ResolveAppeal {
+            let follow = if to_account {
+                matches!(
+                    kind,
+                    EventType::Label
+                        | EventType::ReverseTakedown
+                        | EventType::Acknowledge
+                        | EventType::Takedown
+                )
+            } else {
+                matches!(kind, EventType::Label | EventType::ReverseTakedown)
+            };
+            if follow {
+                run.resolve_appeal(comment.as_deref()).await?;
+                if to_account {
+                    run.close_this(None).await?;
+                }
+            }
+        }
+        Ok::<_, Failed>(())
+    }
+    .await;
+    if let Err(fail) = result {
+        tracing::info!(event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
+        return step_refusal(&fail, &run.done);
+    }
+    tracing::info!(event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
+    let notice = match (kind, to_account) {
+        (EventType::ResolveAppeal, false) => Some("resolved"),
+        (EventType::ResolveAppeal, true) => Some("resolved-account"),
+        _ => None,
+    };
+    back_with(id, f.get("back"), notice, None)
+}
+
+/// `POST /ui/reports/{id}/no-action` (CSRF): No-action.
+pub async fn no_action(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let (r, subject) = match report_and_subject(&st, id).await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let Some(svc) = st.service.clone() else {
+        return no_service();
+    };
+    let note = f.text("note");
+    let scope = f.get("scope").to_owned();
+    let types = f.list("types");
+    let mut run = Run {
+        st: &st,
+        s: &s,
+        svc: &svc,
+        r: &r,
+        subject: subject.clone(),
+        cid: f.get("cid").to_owned(),
+        done: Vec::new(),
+    };
+    let result = async {
+        if is_appeal(&r.report_type) {
+            run.resolve_appeal(note.as_deref()).await?;
+        }
+        if scope == "this" {
+            run.close_this(note.clone()).await?;
+            return Ok::<_, Failed>(None);
+        }
+        let path = subject.status_path();
+        let req = CloseRequest {
+            did: subject.did().to_owned(),
+            record_path: (!path.is_empty()).then_some(path),
+            include_all_owned: false,
+            report_types: if scope == "types" {
+                types.clone()
+            } else {
+                Vec::new()
+            },
+            excluded_report_types: Vec::new(),
+            internal_note: note.clone(),
+            is_automated: false,
+            meta: None,
+        };
+        if let Some(n) = &req.internal_note {
+            crate::model::reports::check_no_nul("internalNote", n)
+                .map_err(failed("closing the reports"))?;
+        }
+        let closed = close_reports_as(&st.pool, &req, &s.did)
+            .await
+            .map_err(failed("closing the reports"))?;
+        run.done.push("closing the reports");
+        Ok(Some(closed))
+    }
+    .await;
+    let closed = match result {
+        Ok(c) => c,
+        Err(fail) => {
+            tracing::info!(event = "ui_report_no_action_failed", report = id, step = fail.step, by = %s.did);
+            return step_refusal(&fail, &run.done);
+        }
+    };
+    tracing::info!(event = "ui_report_no_action", report = id, by = %s.did);
+    let back = f.get("back");
+    match closed {
+        None => back_with(id, back, None, None),
+        Some(ids) if ids.is_empty() => back_with(
+            id,
+            back,
+            Some(if scope == "types" {
+                "none-closed-types"
+            } else {
+                "none-closed"
+            }),
+            None,
+        ),
+        Some(ids) if !ids.contains(&id) => back_with(id, back, Some("skipped"), Some(ids.len())),
+        Some(ids) => back_with(id, back, Some("closed"), Some(ids.len())),
+    }
+}

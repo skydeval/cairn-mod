@@ -887,9 +887,12 @@ async fn panel_with_gated(
     if panel.blob_choices.iter().any(|b| b.gated) {
         GATED_CIDS_WARNING.clone_into(&mut panel.choice_warning);
     }
-    Ok(ActionPanelTemplate { panel: &panel }
-        .render()
-        .unwrap_or_default())
+    Ok(ActionPanelTemplate {
+        panel: &panel,
+        report: None,
+    }
+    .render()
+    .unwrap_or_default())
 }
 
 /// `POST /ui/reveal` (module docs).

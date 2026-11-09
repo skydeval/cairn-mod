@@ -5,6 +5,7 @@
 {% include "nav.html" %}{% endblock %}
 {% block content %}
 <h1>Report {{ r.id }}</h1>
+{% if !r.notice.is_empty() %}<p class="notice">{{ r.notice }}</p>{% endif %}
 <p class="report-nav"><a class="list" href="{{ r.list }}">Back to the list</a>{% if !r.prev.is_empty() %} · <a class="prev" href="{{ r.prev }}">Previous report</a>{% endif %}{% if !r.next.is_empty() %} · <a class="next" href="{{ r.next }}">Next report</a>{% endif %}</p>
 <p class="badges"><span class="badge reason">{{ r.reason }}</span> <span class="badge status">{{ r.status }}</span> <span class="badge priority">priority {{ r.priority }}</span>{% if r.muted %} <span class="badge muted">muted</span>{% endif %}{% if r.automated %} <span class="badge automated">automated</span>{% endif %} <span class="badge queue">{{ r.queue }}</span></p>
 <p class="reporter">Reported by {{ r.reporter }} at {{ r.created }}; updated {{ r.updated }}.</p>
@@ -42,6 +43,12 @@
 <label>Note <textarea name="internal_note"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
 <button>Re-open</button></form>{% endif %}
+{% if r.actionable %}<form method="post" action="/ui/reports/{{ r.id }}/no-action" class="no-action-form">{% call back() %}<input type="hidden" name="cid" value="{{ r.cid }}">
+<label>Note <textarea name="note"></textarea></label>
+{% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
+<label>Scope <select name="scope"><option value="this"{% if r.no_action_scope == "this" %} selected{% endif %}>Close this report only</option><option value="all">Close all open reports on subject</option><option value="types"{% if r.no_action_scope == "types" %} selected{% endif %}>Close reports of specific types</option></select></label>
+<label>Types <input name="types" value="{{ r.types }}"></label>
+<button>No-action</button></form>{% endif %}
 {% if r.activities.is_empty() %}<p class="empty">No activity.</p>{% endif %}
 <ol class="timeline">{% for a in r.activities %}<li class="activity">{{ a.at }} <strong>{{ a.kind }}</strong>{% if !a.change.is_empty() %} ({{ a.change }}){% endif %} by {{ a.by }}{% if a.automated %} (automated){% endif %}
 {% if !a.internal_note.is_empty() %}<p class="internal-note">Internal: {{ a.internal_note }}</p>{% endif %}

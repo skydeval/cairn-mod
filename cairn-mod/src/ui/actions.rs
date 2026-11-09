@@ -490,12 +490,16 @@ async fn record_media(
     Ok(())
 }
 
-/// The action panels (included by the Subject screen).
+/// The action panels (included by the Subject screen, and by the report
+/// detail with its report fields, ).
 #[derive(Template)]
 #[template(path = "action_panel.html")]
 pub struct ActionPanelTemplate<'a> {
     /// The panels.
     pub panel: &'a ActionPanel,
+    /// The report detail's fields and target, or `None` on the Subject
+    /// screen.
+    pub report: Option<&'a super::report_actions::ReportForm>,
 }
 
 /// A form's fields, in order (a key may repeat: `blob`).
@@ -518,6 +522,13 @@ impl Fields {
             .iter()
             .find(|(k, _)| k == name)
             .map_or("", |(_, v)| v.as_str())
+    }
+
+    /// The fields with `name` set to `value` alone.
+    pub(crate) fn with(mut self, name: &str, value: &str) -> Self {
+        self.0.retain(|(k, _)| k != name);
+        self.0.push((name.to_owned(), value.to_owned()));
+        self
     }
 
     /// The trimmed value of `name`, `None` when empty.
@@ -553,7 +564,7 @@ impl Fields {
 
 /// The panel's event, with the caller's raw blob CIDs; `Err` is a fixed
 /// message for a `400`.
-fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
+pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
     let kind = EventType::from_action(f.get("action"))
         .filter(|k| *k != EventType::Report)
         .ok_or("Unknown action.")?;

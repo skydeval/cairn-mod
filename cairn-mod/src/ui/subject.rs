@@ -1168,7 +1168,11 @@ pub async fn subject(
         Ok(p) => p,
         Err(e) => return Error::from(e).into_response(),
     };
-    let Ok(actions) = (ActionPanelTemplate { panel: &panel }).render() else {
+    let Ok(actions) = (ActionPanelTemplate {
+        panel: &panel,
+        report: None,
+    })
+    .render() else {
         return crate::error::XrpcError::internal().into_response();
     };
     let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {

@@ -7,6 +7,7 @@
 //! - [`screens`]: the Queue, Events and Team screens;
 //! - [`reports`]: the Reports screen ();
 //! - [`report`]: the report detail screen ();
+//! - [`report_actions`]: its action form and No-action;
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
@@ -25,8 +26,8 @@
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
-//! `claim`, `unclaim`, `view`, `viewers`, `activity` and `reassign`
-//! routes, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`
+//! and `no-action` routes, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
@@ -43,6 +44,7 @@ pub mod oauth;
 pub mod outbox;
 pub mod relay_words;
 pub mod report;
+pub mod report_actions;
 pub mod reports;
 pub mod reveal;
 pub mod screens;
@@ -340,6 +342,14 @@ pub fn router(state: UiState) -> Router {
             "/ui/reports/{id}/reassign",
             axum::routing::post(report::reassign),
         )
+        .route(
+            "/ui/reports/{id}/action",
+            axum::routing::post(report_actions::action),
+        )
+        .route(
+            "/ui/reports/{id}/no-action",
+            axum::routing::post(report_actions::no_action),
+        )
         .route("/ui/events", get(screens::events))
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
@@ -559,6 +569,8 @@ mod context_tests;
 mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod report_actions_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
