@@ -8,19 +8,26 @@
 //! - `GET /_stub/state`, `PUT /_stub/state` (replace), `PATCH
 //!   /_stub/state` (replace the top-level keys given);
 //! - `GET /_stub/log`: every request the stub served (method, path, query,
-//!   and the `lxm` of its bearer token when it carried one).
+//!   and the `lxm` of its bearer token when it carried one; a blob answer's
+//!   entry also its `range`, `status`, `sent` bytes and `done`/`closed`,
+//!   [`blob`]).
+//!
+//! The control routes take a state body of any size (#308: blobs over the
+//! 2 MiB default); a large blob is better given as a file path in
+//! `blobFiles` ([`blob`]).
 //!
 //! The stubs: [`prism`] (E1, E5 versions and listing; refuses a wrong
 //! `lxm` with `401 InvalidToken`; every answer checked against the
 //! committed `tools.cairn.appview.*` lexicons), [`pds`] (records, repo
 //! status, admin pushes and reads with hold/delay/`429`/`502` controls,
-//! paced `getBlob`), [`plc`], [`media`] (a `[media] sources` template
-//! host), [`relay`] (lagged replay, forged and stripped blocks, `#sync`,
+//! `getBlob` answered by [`blob`]), [`plc`], [`media`] (a `[media] sources`
+//! template host, also answered by [`blob`]), [`relay`] (lagged replay, forged and stripped blocks, `#sync`,
 //! `OutdatedCursor`, and a signed mode whose frames carry real signed
 //! commits over real MSTs), [`labels`] (a label consumer that hides, removes
 //! and restores per prism's retry table) and [`labeler`] (a test labeler that
 //! emits scripted signed labels, misrouted ones included).
 
+pub mod blob;
 pub mod labeler;
 pub mod labels;
 pub mod media;
@@ -78,6 +85,36 @@ impl Ctl {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(json!({"method": method, "path": path, "query": query, "lxm": lxm_of(headers)}));
+    }
+
+    /// Record a blob request with its `Range` header; returns the entry's
+    /// index, for [`Ctl::amend`].
+    pub fn record_blob(
+        &self,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+    ) -> usize {
+        let range = headers
+            .get(axum::http::header::RANGE)
+            .and_then(|v| v.to_str().ok());
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        log.push(json!({"method": method, "path": path, "query": query,
+                        "lxm": lxm_of(headers), "range": range}));
+        log.len() - 1
+    }
+
+    /// Change the log entry at `idx`.
+    pub fn amend(&self, idx: usize, f: impl FnOnce(&mut Value)) {
+        if let Some(e) = self
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(idx)
+        {
+            f(e);
+        }
     }
 
     /// Record a request with its bearer token's claims (`claims`, unverified)
@@ -170,6 +207,7 @@ pub fn control() -> Router<Ctl> {
             get(get_state).put(put_state).patch(patch_state),
         )
         .route("/_stub/log", get(get_log))
+        .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
 /// Serve `app` on `addr` (port 0 for any); returns the bound address.

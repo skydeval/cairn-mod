@@ -774,6 +774,149 @@ async fn the_plc_and_media_stubs_serve_their_state() {
     assert_eq!(missing.status(), 404);
 }
 
+/// #308: blob answers honour Range, send a true or declared
+/// `Content-Length`, follow per-blob scripts, pacing and cuts, read large
+/// blobs from files, and log the range and the bytes sent.
+#[tokio::test]
+async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
+    let data: Vec<u8> = (0..300_000u32)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let dir = std::env::temp_dir().join(format!("cairn-stub-blob-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("big");
+    std::fs::write(&file, &data).unwrap();
+    let ctl = Ctl::new(media::initial());
+    let base = up(media::router(ctl.clone())).await;
+    // A state body over axum's 2 MiB default is taken.
+    let big = json!({"blobs": {"did:plc:a/b64": STANDARD.encode(vec![1u8; 3 * 1024 * 1024])},
+                     "blobFiles": {"did:plc:a/f": file.to_str().unwrap()}});
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let r = http
+        .patch(format!("{base}/_stub/state"))
+        .json(&big)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let url = format!("{base}/did:plc:a/f");
+    let fetch = |range: Option<&'static str>| {
+        let mut r = http.get(&url);
+        if let Some(v) = range {
+            r = r.header("range", v);
+        }
+        r.send()
+    };
+    let whole = fetch(None).await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert!(
+        whole.headers().get("content-length").is_none(),
+        "chunked by default"
+    );
+    assert_eq!(whole.bytes().await.unwrap().as_ref(), &data[..]);
+    let r = fetch(Some("bytes=1000-1999")).await.unwrap();
+    assert_eq!(r.status(), 206);
+    assert_eq!(r.headers()["content-range"], "bytes 1000-1999/300000");
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &data[1000..2000]);
+    let r = fetch(Some("bytes=-500")).await.unwrap();
+    assert_eq!(r.headers()["content-range"], "bytes 299500-299999/300000");
+    let r = fetch(Some("bytes=400000-")).await.unwrap();
+    assert_eq!(r.status(), 416);
+    assert_eq!(r.headers()["content-range"], "bytes */300000");
+    assert_eq!(fetch(Some("bytes=0-1,5-6")).await.unwrap().status(), 200);
+
+    // A true Content-Length; scripted answers taken in order by `when`.
+    ctl.update(|s| {
+        s["blobCtl"]["did:plc:a/f"] = json!({"contentLength": true, "answers": [
+            {"when": "bytes=0-", "status": 206, "start": 0, "end": 1023},
+            {"status": 206, "start": 0, "end": 3, "total": "*"},
+            {"status": 200, "corrupt": true},
+            {"status": 302, "location": "http://127.0.0.1:1/x"},
+        ]});
+    });
+    let r = fetch(Some("bytes=0-4095")).await.unwrap();
+    assert_eq!(
+        r.headers()["content-range"],
+        "bytes 0-3/*",
+        "the first entry waits for bytes=0-"
+    );
+    assert_eq!(r.headers()["content-length"], "4");
+    let r = fetch(Some("bytes=0-")).await.unwrap();
+    assert_eq!(r.headers()["content-range"], "bytes 0-1023/300000");
+    assert_eq!(r.bytes().await.unwrap().len(), 1024);
+    let r = fetch(Some("bytes=0-4095")).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let wrong = r.bytes().await.unwrap();
+    assert_eq!(wrong.len(), 300_000);
+    assert_ne!(wrong.as_ref(), &data[..], "corrupt");
+    let r = fetch(None).await.unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()["location"], "http://127.0.0.1:1/x");
+    let r = fetch(None).await.unwrap();
+    assert_eq!(
+        r.headers()["content-length"],
+        "300000",
+        "the scripts are used up"
+    );
+
+    // A declared length short of the body: at most that many bytes are sent.
+    ctl.update(|s| s["blobCtl"]["did:plc:a/f"] = json!({"contentLength": 5000}));
+    assert_eq!(
+        fetch(None).await.unwrap().bytes().await.unwrap().len(),
+        5000
+    );
+    // A cut after N bytes, a first-byte delay and a stall.
+    ctl.update(|s| {
+        s["blobCtl"]["did:plc:a/f"] = json!({"closeAfterBytes": 100_000, "chunkBytes": 30_000,
+                                              "firstByteDelayMs": 100, "stalls": [{"at": 60_000, "ms": 150}]});
+    });
+    let started = std::time::Instant::now();
+    let r = fetch(None).await.unwrap();
+    assert!(r.bytes().await.is_err(), "the connection is cut");
+    assert!(started.elapsed() >= Duration::from_millis(250));
+    // Per-blob pacing segments.
+    ctl.update(|s| {
+        s["blobCtl"]["did:plc:a/f"] =
+            json!({"pace": [{"until": 4096, "chunkBytes": 4096, "delayMs": 0}],
+                   "chunkBytes": 100_000, "delayMs": 50, "ignoreRange": true});
+    });
+    let r = fetch(Some("bytes=0-1")).await.unwrap();
+    assert_eq!(r.status(), 200, "ignoreRange");
+    assert!(r.headers().get("accept-ranges").is_none());
+    assert_eq!(r.bytes().await.unwrap().len(), 300_000);
+
+    let log = ctl.log();
+    assert_eq!(log[1]["range"], "bytes=1000-1999");
+    assert_eq!(
+        (log[1]["status"].as_u64(), log[1]["sent"].as_u64()),
+        (Some(206), Some(1000))
+    );
+    assert_eq!(log[1]["done"], true);
+    let cut = &log[log.len() - 2];
+    assert_eq!(
+        (cut["sent"].as_u64(), cut["closed"].as_bool()),
+        (Some(100_000), Some(true))
+    );
+    // The PDS stub's getBlob answers the same way, keyed by CID.
+    let pctl = Ctl::new(pds::initial());
+    pctl.update(|s| s["blobFiles"]["bafkf"] = json!(file.to_str().unwrap()));
+    let pds = up(pds::router(pctl)).await;
+    let r = http
+        .get(format!(
+            "{pds}/xrpc/com.atproto.sync.getBlob?did=did:plc:a&cid=bafkf"
+        ))
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 206);
+    assert_eq!(r.bytes().await.unwrap().as_ref(), &data[0..2]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn the_plc_stub_serves_audit_logs_to_cairns_reader() {
     use crate::clients::did::DidResolver;

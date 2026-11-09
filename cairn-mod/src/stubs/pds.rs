@@ -14,7 +14,8 @@
 //!  "read": {"delayMs": 0, "fail": {"at://…": 502}, "liftLagMs": 0},
 //!  "lifted": {"<subject key>": <epoch ms>},
 //!  "did": "did:web:pds.example",
-//!  "blobs": {"<cid>": "<base64>"},
+//!  "blobs": {"<cid>": "<base64>"}, "blobFiles": {"<cid>": "/path"},
+//!  "blobCtl": {"<cid>": {…}},
 //!  "blobPacing": {"chunkBytes": 65536, "delayMs": 0},
 //!  "email": {…}}
 //! ```
@@ -42,7 +43,9 @@
 //! `blob:<did>:<cid>` (`repoBlobRef`). Each push takes the next status from
 //! `push.fail` (`429` with `ratelimit-reset` one second ahead, `502`, …)
 //! until it is empty, after waiting `push.delayMs`; a successful push sets
-//! the takedown. `getBlob` streams in `chunkBytes` pieces, `delayMs` apart.
+//! the takedown. `getBlob` answers as [`super::blob`] says (Range,
+//! `Content-Length`, per-blob scripts and pacing, `blobPacing` the default),
+//! after refusing a taken-down account or blob.
 //! `read.delayMs` stalls `getRepoStatus` and `getRecord`; a URI in
 //! `read.fail` makes its `getRecord` answer that status (a failing PDS for
 //! one record, the account still active). A record with `answerUri` is
@@ -63,13 +66,11 @@
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use super::{Ctl, control, param, params, xrpc_error};
@@ -422,7 +423,7 @@ async fn get_subject_status(
 }
 
 async fn get_blob(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
-    c.record(
+    let idx = c.record_blob(
         "GET",
         "/xrpc/com.atproto.sync.getBlob",
         q.as_deref(),
@@ -434,38 +435,16 @@ async fn get_blob(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuer
         return xrpc_error(400, "InvalidRequest");
     };
     if applied(&st, did) || applied(&st, &format!("blob:{did}:{cid}")) {
+        c.amend(idx, |e| e["status"] = json!(400));
         return xrpc_error(400, &answer(&st, "blob", "BlobNotFound"));
     }
-    let Some(bytes) = st["blobs"][cid]
-        .as_str()
-        .and_then(|b| STANDARD.decode(b).ok())
-    else {
-        return xrpc_error(400, "BlobNotFound");
-    };
-    paced(
-        bytes,
-        st["blobPacing"]["chunkBytes"].as_u64().unwrap_or(65536),
-        st["blobPacing"]["delayMs"].as_u64().unwrap_or(0),
-    )
-}
-
-/// `bytes` as a body streamed in `chunk` pieces, `delay_ms` apart.
-pub fn paced(bytes: Vec<u8>, chunk: u64, delay_ms: u64) -> Response {
-    let chunk = usize::try_from(chunk.max(1)).unwrap_or(65536);
-    let pieces: Vec<Bytes> = bytes.chunks(chunk).map(Bytes::copy_from_slice).collect();
-    let stream = futures_util::stream::unfold(pieces.into_iter(), move |mut it| async move {
-        let next = it.next()?;
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    match super::blob::answer(&c, idx, &st, cid, &headers, &st["blobPacing"]).await {
+        Some(r) => r,
+        None => {
+            c.amend(idx, |e| e["status"] = json!(400));
+            xrpc_error(400, "BlobNotFound")
         }
-        Some((Ok::<_, std::io::Error>(next), it))
-    });
-    let mut r = Response::new(Body::from_stream(stream));
-    r.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        "application/octet-stream".parse().expect("static"),
-    );
-    r
+    }
 }
 
 /// The PDS stub's routes.
