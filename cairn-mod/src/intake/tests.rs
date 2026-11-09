@@ -344,6 +344,7 @@ pub(crate) fn report(uri: &str, cid: Option<String>) -> Report {
         reason: Some("it is spam".to_owned()),
         created_by: REPORTER.to_owned(),
         path: Path::CreateReport { appeal: false },
+        mod_tool: None,
     }
 }
 

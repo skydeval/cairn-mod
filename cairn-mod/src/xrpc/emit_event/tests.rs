@@ -518,6 +518,22 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
             body(event("modEventMute", json!({})), account(AUTHOR)),
             (400, "InvalidRequest"),
         ),
+        (
+            "a modTool with a float",
+            &m,
+            json!({"event": event("modEventTakedown", json!({})),
+                   "subject": record(&pub_uri(), &fg_cid),
+                   "modTool": {"name": "t", "meta": {"x": 1e2}}}),
+            (400, "InvalidRequest"),
+        ),
+        (
+            "a modTool over 4 KiB",
+            &t,
+            json!({"event": event("modEventReport", json!({"reportType": SPAM})),
+                   "subject": record(&pub_uri(), &fg_cid),
+                   "modTool": {"name": "t", "meta": {"x": "y".repeat(5 * 1024)}}}),
+            (400, "InvalidRequest"),
+        ),
     ];
     for (name, who, b, want) in cases {
         let err = emit(&r, who, &b).await.unwrap_err();
@@ -587,6 +603,47 @@ async fn the_roles_that_may_act_do(pool: PgPool) {
         (state.as_str(), comment.as_deref(), tags),
         ("escalated", Some("noted"), vec!["lang:en".to_owned()])
     );
+}
+
+/// ,: an event's `modTool` is stored as canonical
+/// DAG-CBOR in `mod_tool` (never in `meta`), chained, and shown by the
+/// answer and by `getEvent`; a moderator's report keeps it too.
+#[sqlx::test]
+async fn an_events_mod_tool_is_stored_and_shown(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::Community, true);
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let tool = json!({"name": "automod", "meta": {"source": "rules", "queueId": 2}});
+    for ev in [
+        event("modEventComment", json!({"comment": "c"})),
+        event("modEventReport", json!({"reportType": SPAM})),
+    ] {
+        let mut b = body(ev, account(AUTHOR));
+        b["modTool"] = tool.clone();
+        let out = ok(&r, &t, &b).await;
+        assert_eq!(out["modTool"], tool, "the answer shows it");
+        let id = out["id"].as_i64().unwrap();
+        let (bytes, meta): (Option<Vec<u8>>, Value) =
+            sqlx::query_as("SELECT mod_tool, meta FROM moderation_event WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            bytes.as_deref(),
+            Some(mod_tool::parse(&tool).unwrap().bytes())
+        );
+        assert!(meta.get("modTool").is_none(), "never in meta: {meta}");
+        let (_, v) = e
+            .get(
+                crate::xrpc::moderation::GET_EVENT,
+                &format!("id={id}"),
+                Some(&t),
+            )
+            .await;
+        assert_eq!(v["modTool"], tool, "getEvent shows it");
+    }
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
 ///: in the stock UI, acknowledging an appealed subject with "Resolve

@@ -81,6 +81,65 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
     assert_eq!(status, "matched");
 }
 
+///  (third bullet),: a report's `modTool` is stored on
+/// its event as canonical DAG-CBOR, never in `meta`, and `getEvent` shows
+/// it.
+#[sqlx::test]
+async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let v1 = value(POST_PRIVATE, 1);
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let who = e.issuer(REPORTER);
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let tool = json!({"name": "reporter-app", "meta": {"queueId": 4, "isAutomated": true}});
+    let b = serde_json::to_vec(&json!({
+        "reasonType": REASON,
+        "subject": post_subject(&cid_of(&v1)),
+        "modTool": tool,
+    }))
+    .unwrap();
+    let out = handle(&r, &headers, &b).await.unwrap();
+    let id = out["id"].as_i64().unwrap();
+    let (bytes, meta): (Option<Vec<u8>>, Value) =
+        sqlx::query_as("SELECT mod_tool, meta FROM moderation_event WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        bytes.as_deref(),
+        Some(mod_tool::parse(&tool).unwrap().bytes()),
+        "the canonical bytes"
+    );
+    assert!(meta.get("modTool").is_none(), "never in meta: {meta}");
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let (_, v) = e
+        .get(
+            crate::xrpc::moderation::GET_EVENT,
+            &format!("id={id}"),
+            Some(&t),
+        )
+        .await;
+    assert_eq!(v["modTool"], tool);
+
+    // Without one, the column stays null.
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let out = handle(&r, &headers, &body(REASON, post_subject(&cid_of(&v1))))
+        .await
+        .unwrap();
+    let bytes: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT mod_tool FROM moderation_event WHERE id = $1")
+            .bind(out["id"].as_i64().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bytes, None);
+}
+
 #[sqlx::test]
 async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
     let e = env(&pool).await;
@@ -154,6 +213,26 @@ async fn bad_bodies_and_unlisted_reasons_write_no_rows(pool: PgPool) {
             "a NUL in the reason",
             serde_json::to_vec(&json!({
                 "reasonType": REASON, "reason": "a\u{0}b", "subject": post_subject(&cid)
+            }))
+            .unwrap(),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "a modTool with a float",
+            serde_json::to_vec(&json!({
+                "reasonType": REASON, "subject": post_subject(&cid),
+                "modTool": {"name": "t", "meta": {"x": 1.5}}
+            }))
+            .unwrap(),
+            400,
+            "InvalidRequest",
+        ),
+        (
+            "a modTool without a name",
+            serde_json::to_vec(&json!({
+                "reasonType": REASON, "subject": post_subject(&cid),
+                "modTool": {"meta": {}}
             }))
             .unwrap(),
             400,

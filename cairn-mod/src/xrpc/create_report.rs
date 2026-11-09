@@ -9,7 +9,8 @@
 //! 2. the body: `reasonType`, an optional `reason` (at most 20,000 bytes,
 //!    no NUL), and a `com.atproto.admin.defs#repoRef` or
 //!    `com.atproto.repo.strongRef` subject (a moderable collection, a record
-//!    CID);
+//!    CID), and an optional `modTool` (,: checked by
+//!    [`crate::model::events::mod_tool::parse`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
 //!    Forbidden`, check 1); then the reason against the configured
 //!    list, not via an appview lookup: `400 InvalidReasonType`. An
@@ -44,8 +45,8 @@ use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
 use crate::intake::{AuthorResolver, Intake, Report};
 use crate::model::cid::RecordCid;
-use crate::model::events::APPEAL_REASONS;
 use crate::model::events::appeal::check_reporter;
+use crate::model::events::{APPEAL_REASONS, mod_tool};
 use crate::model::reasons::ReasonList;
 use crate::model::reports::check_no_nul;
 use crate::model::scope::{MembershipSource, Path};
@@ -107,6 +108,8 @@ struct Input {
     #[serde(default)]
     reason: Option<String>,
     subject: Value,
+    #[serde(default)]
+    mod_tool: Option<Value>,
 }
 
 fn invalid(msg: &'static str) -> XrpcError {
@@ -207,6 +210,13 @@ where
         }
         check_no_nul("reason", r)?;
     }
+    // : `modTool` is checked with the body, before any read.
+    let mod_tool = input
+        .mod_tool
+        .as_ref()
+        .map(mod_tool::parse)
+        .transpose()?
+        .map(mod_tool::ModTool::into_bytes);
     // order for an appeal: the reporter is the subject's DID, then
     // the reason is listed, then (in the transaction) none is pending.
     let appeal = APPEAL_REASONS.contains(&input.reason_type.as_str());
@@ -228,6 +238,7 @@ where
         reason: input.reason,
         created_by: caller.did,
         path: Path::CreateReport { appeal },
+        mod_tool,
     };
     let filed = st.intake.file_report(&report, budget.deadline()).await?;
     let mut out = json!({

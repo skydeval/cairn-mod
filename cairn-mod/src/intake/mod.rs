@@ -143,6 +143,9 @@ pub struct Report {
     pub created_by: String,
     /// The path it takes.
     pub path: Path,
+    /// `modTool`, checked before any read: its canonical
+    /// DAG-CBOR, stored on the report event.
+    pub mod_tool: Option<Vec<u8>>,
 }
 
 /// A filed report.
@@ -525,13 +528,14 @@ where
         report: &Report,
         reads: &Reads,
     ) -> Result<Filed, XrpcError> {
-        //  parses `modTool` before any read; it is stored here, on
-        // the event.
+        // `createReport` parses `modTool` before any read; it is stored
+        // here, on the event.
         let mut ev = Event::new(
             EventType::Report,
             report.subject.clone(),
             &report.created_by,
         );
+        ev.mod_tool = report.mod_tool.clone();
         ev.subject_cid = report.cid.clone();
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = report.reason.clone();
