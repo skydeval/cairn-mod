@@ -135,16 +135,19 @@ pub struct NewActivity<'a> {
     pub created_at: DateTime<Utc>,
 }
 
-/// Insert `a` and return the stored row.
+/// Insert `a` and return the stored row. A `closeActivity` or
+/// `reopenActivity` also writes its reporter notification, in the same
+/// transaction (, S5: every closing and reopening path of the
+/// report layer comes through here).
 ///
 /// # Errors
 ///
-/// A database error.
+/// A database error, the notification's included.
 pub async fn insert_activity(
     conn: &mut PgConnection,
     a: &NewActivity<'_>,
 ) -> Result<ActivityRow, sqlx::Error> {
-    sqlx::query_as(&format!(
+    let row: ActivityRow = sqlx::query_as(&format!(
         "INSERT INTO report_activity
              (report_id, activity_type, previous_status, internal_note, public_note, meta,
               is_automated, created_by, created_at)
@@ -160,6 +163,8 @@ pub async fn insert_activity(
     .bind(a.is_automated)
     .bind(a.created_by)
     .bind(a.created_at)
-    .fetch_one(conn)
-    .await
+    .fetch_one(&mut *conn)
+    .await?;
+    crate::model::inbox::producer::after_activity(conn, &row).await?;
+    Ok(row)
 }

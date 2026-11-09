@@ -218,8 +218,8 @@ async fn batch(
             )
             .await
             .map_err(db)?;
-            //  hook: the reporter's notification for this
-            // close is written here, in this batch's transaction.
+            // The reporter's notification for this close was written with
+            // its activity, in this batch's transaction.
             closed.push(id);
         }
         Ok(Some((closed, last)))

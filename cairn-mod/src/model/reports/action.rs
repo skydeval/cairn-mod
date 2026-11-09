@@ -252,8 +252,8 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
         )
         .await
         .map_err(db)?;
-        //  hook: a closeActivity's reporter notification is
-        // written here, in the event transaction.
+        // A closeActivity's reporter notification was written with it, in
+        // the event transaction.
         updated += 1;
     }
     Ok(updated)

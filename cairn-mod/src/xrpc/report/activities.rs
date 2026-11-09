@@ -225,9 +225,8 @@ async fn write(
     )
     .await
     .map_err(db)?;
-    //  hook: after a closeActivity or a
-    // reopenActivity,  writes the reporter's notification here, in
-    // this transaction.  writes none.
+    // A closeActivity or reopenActivity wrote its reporter notification
+    // with it, in this transaction.
     Ok(row)
 }
 

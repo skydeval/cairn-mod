@@ -19,17 +19,24 @@
 //! Every notification's `created_at` is its event's. Acknowledge,
 //! escalate, comment, tag, mute on a record, resolveAppeal and report
 //! events write none.
+//!
+//! **Report-activity producer** ([`after_activity`]), after every
+//! `closeActivity` and `reopenActivity` 2b writes, in the same transaction.
+//! Escalation, routing, claims, queue moves and notes write none.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 use super::action::{action_type, reason_for};
+use super::appeal::{Ticket, outcome_of};
 use super::standing::{Standing, standing};
 use super::store::{NewNotification, insert_notification};
 use crate::model::events::{Event, EventType};
+use crate::model::reports::is_appeal;
 use crate::model::subject::Subject;
 use crate::xrpc::inbox::seen::Section;
+use crate::xrpc::report::views::ActivityRow;
 
 /// `tools.ozone.inbox.defs#subjectRef`.
 pub const SUBJECT_REF: &str = "tools.ozone.inbox.defs#subjectRef";
@@ -136,3 +143,120 @@ pub async fn after_event(
     }
     Ok(written)
 }
+
+/// The report and source event a report-activity notification reads.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct ActivityReport {
+    id: i64,
+    event_id: i64,
+    status: String,
+    report_type: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    closed_at: Option<DateTime<Utc>>,
+    action_event_ids: Option<Vec<i64>>,
+    action: String,
+    created_by: String,
+    subject_did: String,
+    subject_uri: Option<String>,
+    subject_cid: Option<String>,
+}
+
+/// The report-activity producer, after a
+/// `closeActivity` or `reopenActivity` row `activity` is written, in the
+/// same transaction. Every 2b path (`createActivity`, each `closeReports`
+/// batch, `reportAction` inside its event transaction) inserts its
+/// activities through [`crate::model::reports::store::insert_activity`],
+/// which calls this:
+///
+/// - a non-appeal report: `reportResolved` (close) or `reportReopened`
+///   (reopen) to the report event's `created_by`, `reportRef {reportId,
+///   subject, status}`;
+/// - an appeal report, close only: `appealResolved` to the report
+///   event's `created_by`, `subjectRef {subject, appealOutcome?}` with the
+///   outcome of **this** activity, snapshotted now; an appeal's reopen
+///   writes nothing;
+/// - source key `report-activity:<activityId>:<reason>`, `created_at` the
+///   activity's. Only reports whose source event is a
+///   `modEventReport`. No note text is read.
+///
+/// Returns how many notifications were written.
+///
+/// # Errors
+///
+/// A database error, which fails the transaction.
+pub async fn after_activity(
+    conn: &mut PgConnection,
+    activity: &ActivityRow,
+) -> Result<usize, sqlx::Error> {
+    let close = match activity.activity_type.as_str() {
+        "closeActivity" => true,
+        "reopenActivity" => false,
+        _ => return Ok(0),
+    };
+    let r: Option<ActivityReport> = sqlx::query_as(
+        "SELECT r.id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
+                r.closed_at, r.action_event_ids, e.action, e.created_by, e.subject_did,
+                e.subject_uri, e.subject_cid
+         FROM report r JOIN moderation_event e ON e.id = r.event_id
+         WHERE r.id = $1",
+    )
+    .bind(activity.report_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(r) = r.filter(|r| r.action == "modEventReport") else {
+        return Ok(0);
+    };
+    let subject = match &r.subject_uri {
+        Some(uri) => json!({
+            "$type": "com.atproto.repo.strongRef",
+            "uri": uri,
+            "cid": r.subject_cid.clone().unwrap_or_default(),
+        }),
+        None => json!({"$type": "com.atproto.admin.defs#repoRef", "did": r.subject_did}),
+    };
+    let (reason, section, target) = if is_appeal(&r.report_type) {
+        if !close {
+            return Ok(0);
+        }
+        let ticket = Ticket {
+            id: r.id,
+            event_id: r.event_id,
+            status: r.status.clone(),
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+            closed_at: r.closed_at,
+            action_event_ids: r.action_event_ids.clone(),
+        };
+        let mut target = json!({"$type": SUBJECT_REF, "subject": subject});
+        if let Some(o) = outcome_of(conn, &ticket, activity.meta.as_ref()).await? {
+            target["appealOutcome"] = o.as_str().into();
+        }
+        ("appealResolved", Section::Subjects, target)
+    } else {
+        let (reason, status) = if close {
+            ("reportResolved", "resolved")
+        } else {
+            ("reportReopened", "pending")
+        };
+        let target = json!({
+            "$type": REPORT_REF,
+            "reportId": r.id,
+            "subject": subject,
+            "status": status,
+        });
+        (reason, Section::Reports, target)
+    };
+    let n = NewNotification {
+        recipient: &r.created_by,
+        reason,
+        section,
+        target,
+        source_key: format!("report-activity:{}:{reason}", activity.id),
+        created_at: activity.created_at,
+    };
+    Ok(usize::from(insert_notification(conn, &n).await?))
+}
+
+#[cfg(test)]
+mod tests;
