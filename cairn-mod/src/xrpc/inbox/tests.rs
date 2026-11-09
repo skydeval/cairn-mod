@@ -45,6 +45,8 @@ fn reads() -> Vec<(&'static str, String)> {
         (GET_ACTIONED_SUBJECT, format!("subject={uri}")),
         (GET_UNREAD_COUNT, String::new()),
         (GET_ACCOUNT_STATUS, String::new()),
+        (LIST_NOTIFICATIONS, String::new()),
+        (GET_NOTIFICATION_PREFERENCES, String::new()),
     ]
 }
 
@@ -247,4 +249,522 @@ async fn standing_child() {
         .unwrap();
     assert_eq!(v["standing"], "good");
     skew::ok();
+}
+
+/// A `reports` notification for `did`, as the report-activity producer
+/// writes one.
+pub(crate) async fn report_note(pool: &PgPool, did: &str, key: &str) {
+    sqlx::query(
+        "INSERT INTO inbox_notification (recipient_did, reason, section, target, source_key, created_at)
+         VALUES ($1, 'reportResolved', 'reports',
+                 '{\"$type\": \"tools.ozone.inbox.defs#reportRef\", \"reportId\": 1}', $2,
+                 clock_timestamp())",
+    )
+    .bind(did)
+    .bind(key)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seen_rows(pool: &PgPool, did: &str) -> Vec<(String, chrono::DateTime<chrono::Utc>)> {
+    sqlx::query_as("SELECT section, seen_at FROM inbox_seen WHERE did = $1 ORDER BY section")
+        .bind(did)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// (S3-11): watermarks per section, never moved back, a future
+/// `seenAt` clamped, an echoed `createdAt` marks its notification read, and
+/// the counts equal the `unreadOnly` lists.
+#[sqlx::test]
+async fn seen_markers_and_unread_counts(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    take_down(&pool, 1).await;
+    take_down(&pool, 2).await;
+    report_note(&pool, AUTHOR, "r1").await;
+    let counts = |q: &'static str| {
+        let e = &e;
+        let author = &author;
+        async move { e.get(GET_UNREAD_COUNT, q, Some(author)).await.1 }
+    };
+    assert_eq!(
+        counts("").await["unreadCounts"],
+        json!({"total": 3, "reports": 1, "subjects": 2, "accountStatus": 0})
+    );
+    assert_eq!(
+        counts("section=subjects").await["unreadCounts"],
+        json!({"total": 2})
+    );
+    assert_eq!(
+        e.get(GET_UNREAD_COUNT, "section=x", Some(&author)).await.0,
+        400
+    );
+    let (s, v) = e
+        .post(
+            UPDATE_SEEN,
+            &json!({"sections": ["subjects"]}),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let first = v["seenAt"].as_str().unwrap().to_owned();
+    assert_eq!(
+        counts("").await["unreadCounts"],
+        json!({"total": 1, "reports": 1, "subjects": 0, "accountStatus": 0})
+    );
+    // A past seenAt does not move the watermark back.
+    let (_, v) = e
+        .post(
+            UPDATE_SEEN,
+            &json!({"sections": ["subjects"], "seenAt": "2020-01-01T00:00:00.000Z"}),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(v["seenAt"], first.as_str());
+    // A future one is clamped to the database clock's now.
+    let (_, v) = e
+        .post(
+            UPDATE_SEEN,
+            &json!({"sections": ["reports", "subjects"], "seenAt": "2999-01-01T00:00:00.000Z"}),
+            Some(&author),
+        )
+        .await;
+    let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
+    let rows = seen_rows(&pool, AUTHOR).await;
+    assert_eq!(rows.len(), 2);
+    for (_, t) in &rows {
+        assert!(*t <= now, "clamped");
+        assert_eq!(*t, time::ms(*t), "stored at ms");
+    }
+    assert_eq!(v["seenAt"], time::serve(rows[0].1.min(rows[1].1)));
+    // A new action stays unread; echoing its createdAt marks it read.
+    take_down(&pool, 3).await;
+    let (_, v) = e
+        .get(
+            LIST_NOTIFICATIONS,
+            "section=subjects&unreadOnly=true",
+            Some(&author),
+        )
+        .await;
+    let unread = v["notifications"].as_array().unwrap().clone();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0]["isRead"], false);
+    assert_eq!(counts("").await["unreadCounts"]["subjects"], unread.len());
+    let created = unread[0]["createdAt"].as_str().unwrap();
+    e.post(
+        UPDATE_SEEN,
+        &json!({"sections": ["subjects"], "seenAt": created}),
+        Some(&author),
+    )
+    .await;
+    let (_, v) = e
+        .get(LIST_NOTIFICATIONS, "section=subjects", Some(&author))
+        .await;
+    let all = v["notifications"].as_array().unwrap();
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|n| n["isRead"] == true), "{v}");
+    assert_eq!(counts("").await["unreadCounts"]["total"], 0);
+    // Filters, order and the cursor.
+    let (_, v) = e
+        .get(
+            LIST_NOTIFICATIONS,
+            "reasons=reportResolved&limit=1",
+            Some(&author),
+        )
+        .await;
+    assert_eq!(v["notifications"].as_array().map(Vec::len), Some(1));
+    assert!(v.get("cursor").is_none());
+    let (_, v) = e.get(LIST_NOTIFICATIONS, "limit=2", Some(&author)).await;
+    let page: Vec<i64> = v["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_i64().unwrap())
+        .collect();
+    assert!(page[0] > page[1], "newest first");
+    let c = v["cursor"].as_str().unwrap();
+    let (_, v) = e
+        .get(
+            LIST_NOTIFICATIONS,
+            &format!("limit=10&cursor={c}"),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(v["notifications"].as_array().map(Vec::len), Some(2));
+    // Sections: none, a bad one.
+    assert_eq!(
+        e.post(UPDATE_SEEN, &json!({"sections": []}), Some(&author))
+            .await
+            .0,
+        400
+    );
+    let (s, v) = e
+        .post(
+            UPDATE_SEEN,
+            &json!({"sections": ["subjects", "nope"]}),
+            Some(&author),
+        )
+        .await;
+    assert_eq!((s, v["message"].as_str()), (400, Some("Invalid section")));
+}
+
+///,: a preview moves no watermark and changes no preference;
+/// `updateSeen` and `put` act on the caller only; defaults, a partial put
+/// and an empty put.
+#[sqlx::test]
+async fn previews_and_preferences(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let triage = e.member("did:plc:triage", Role::Triage).await;
+    take_down(&pool, 1).await;
+    let (_, v) = e.get(GET_NOTIFICATION_PREFERENCES, "", Some(&author)).await;
+    assert_eq!(
+        v,
+        json!({"preferences": {"reports": true, "account": true, "labels": true}})
+    );
+    let (s, v) = e
+        .post(
+            PUT_NOTIFICATION_PREFERENCES,
+            &json!({"labels": false}),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(
+        v,
+        json!({"preferences": {"reports": true, "account": true, "labels": false}})
+    );
+    let (_, v) = e
+        .post(
+            PUT_NOTIFICATION_PREFERENCES,
+            &json!({"reports": false}),
+            Some(&author),
+        )
+        .await;
+    assert_eq!(
+        v["preferences"],
+        json!({"reports": false, "account": true, "labels": false})
+    );
+    assert_eq!(
+        e.get(GET_NOTIFICATION_PREFERENCES, "", Some(&author))
+            .await
+            .1["preferences"],
+        json!({"reports": false, "account": true, "labels": false})
+    );
+    assert_eq!(
+        e.post(PUT_NOTIFICATION_PREFERENCES, &json!({}), Some(&author))
+            .await
+            .0,
+        400
+    );
+    // The member's preview reads the author's; the member's own writes
+    // never touch the author's rows, whatever `did` they carry.
+    let q = format!("did={AUTHOR}");
+    assert_eq!(
+        e.get(GET_NOTIFICATION_PREFERENCES, &q, Some(&triage))
+            .await
+            .1["preferences"]["reports"],
+        false
+    );
+    let (_, v) = e.get(GET_UNREAD_COUNT, &q, Some(&triage)).await;
+    assert_eq!(v["unreadCounts"]["subjects"], 1);
+    e.post(
+        UPDATE_SEEN,
+        &json!({"sections": ["subjects"], "did": AUTHOR}),
+        Some(&triage),
+    )
+    .await;
+    e.post(
+        PUT_NOTIFICATION_PREFERENCES,
+        &json!({"account": false, "did": AUTHOR}),
+        Some(&triage),
+    )
+    .await;
+    assert!(seen_rows(&pool, AUTHOR).await.is_empty());
+    assert_eq!(seen_rows(&pool, "did:plc:triage").await.len(), 1);
+    assert_eq!(
+        e.get(GET_NOTIFICATION_PREFERENCES, "", Some(&author))
+            .await
+            .1["preferences"]["account"],
+        true
+    );
+    let (_, v) = e.get(GET_UNREAD_COUNT, "", Some(&author)).await;
+    assert_eq!(
+        v["unreadCounts"]["subjects"], 1,
+        "the preview moved nothing"
+    );
+}
+
+///: "mark all read" then a new takedown leaves it unread, and an
+/// echoed `createdAt` marks it read, with the host clock 5 minutes ahead,
+/// then behind.
+#[sqlx::test]
+async fn seen_on_a_skewed_host(pool: PgPool) {
+    let url = crate::testing::db_url(&pool).await;
+    for offset in crate::testing::skew::SKEWS {
+        sqlx::query(
+            "TRUNCATE moderation_event, moderation_subject_status, inbox_notification, inbox_seen,
+                      tracked_account CASCADE",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::testing::skew::run_skewed("xrpc::inbox::tests::seen_child", offset, &url);
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by seen_on_a_skewed_host in a child process"]
+async fn seen_child() {
+    use crate::testing::skew;
+    let Some((url, offset)) = skew::child_env() else {
+        return;
+    };
+    let pool = crate::db::connect(&url).await.unwrap();
+    skew::assert_skewed(&pool, offset).await;
+    let all = br#"{"sections": ["reports", "subjects", "accountStatus"]}"#;
+    notifications::update_seen_as(&pool, AUTHOR, all)
+        .await
+        .unwrap();
+    take_down(&pool, 1).await;
+    let (_, subjects, _) = notifications::unread_counts(&pool, AUTHOR).await.unwrap();
+    assert_eq!(subjects, 1, "a takedown after mark-all-read is unread");
+    let p = crate::xrpc::moderation::Params::parse(Some("section=subjects"));
+    let v = notifications::list(&pool, AUTHOR, &p).await.unwrap();
+    let n = &v["notifications"][0];
+    assert_eq!(n["isRead"], false);
+    let body = format!(
+        r#"{{"sections": ["subjects"], "seenAt": "{}"}}"#,
+        n["createdAt"].as_str().unwrap()
+    );
+    notifications::update_seen_as(&pool, AUTHOR, body.as_bytes())
+        .await
+        .unwrap();
+    let (_, subjects, _) = notifications::unread_counts(&pool, AUTHOR).await.unwrap();
+    assert_eq!(subjects, 0, "the echoed createdAt marks it read");
+    skew::ok();
+}
+
+/// A label row on `uri` by the public labeler, expiring at `exp`.
+async fn label_row(
+    pool: &PgPool,
+    uri: &str,
+    val: &str,
+    exp: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    let now = crate::xrpc::compat::db_now(pool).await.unwrap();
+    let mut f = crate::testing::LabelFixture::new("did:web:mod.example", uri, val, now);
+    if let Some(t) = exp {
+        f = f.expires(t);
+    }
+    f.insert(pool).await;
+}
+
+fn by_uri(v: &Value) -> std::collections::HashMap<String, Value> {
+    v["subjects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let k = s["subject"]["uri"]
+                .as_str()
+                .or(s["subject"]["did"].as_str())
+                .unwrap()
+                .to_owned();
+            (k, s.clone())
+        })
+        .collect()
+}
+
+/// (S3-12): a takedown, a label and a 48-hour suspension list with
+/// their action types and enforcement; a negation lists as `labelRemoved`
+/// and stamps `reversedAt`; `actionView.expiresAt` equals the
+/// enforcement's; a reported-only subject is not listed.
+#[sqlx::test]
+async fn the_author_inbox(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    take_down(&pool, 1).await;
+    let p2 = post(2).uri().unwrap();
+    crate::xrpc::compat_tests::label_event(&e, &p2, Some("bafyreipost2"), &["spam"], &[]).await;
+    let mut suspend = Event::new(EventType::Takedown, account(), MOD);
+    suspend.duration_in_hours = Some(48);
+    suspend.target_services = Some("appview".into());
+    write(&pool, &suspend).await;
+    let mut report = Event::new(EventType::Report, post(3), "did:plc:someone");
+    report.report_type = Some("tools.ozone.report.defs#reasonMisleadingSpam".into());
+    write(&pool, &report).await;
+    let (_, v) = e.get(LIST_ACTIONED_SUBJECTS, "", Some(&author)).await;
+    let m = by_uri(&v);
+    assert_eq!(m.len(), 3, "{v}");
+    let p1 = &m[&post(1).uri().unwrap()];
+    assert_eq!(p1["latestAction"]["type"], "contentRemoved");
+    assert_eq!(
+        p1["enforcement"],
+        json!({"state": "removed", "scope": "network"})
+    );
+    assert_eq!(
+        p1["appeal"],
+        json!({"state": "none", "appealableUntil": p1["appeal"]["appealableUntil"]})
+    );
+    assert_eq!(p1["availableActions"], json!(["appeal"]));
+    assert_eq!(p1["isRead"], false);
+    let l = &m[&p2];
+    assert_eq!(l["latestAction"]["type"], "labelApplied");
+    assert_eq!(l["latestAction"]["labels"], json!(["spam"]));
+    assert_eq!(
+        l["enforcement"],
+        json!({"state": "labeled", "scope": "app", "labels": ["spam"]})
+    );
+    let a = &m[AUTHOR];
+    assert_eq!(a["latestAction"]["type"], "accountSuspended");
+    assert_eq!(a["latestAction"]["scope"], "app");
+    assert_eq!(a["enforcement"]["state"], "suspended");
+    assert_eq!(a["enforcement"]["scope"], "app");
+    assert_eq!(
+        a["latestAction"]["expiresAt"],
+        a["enforcement"]["expiresAt"]
+    );
+    assert!(a["enforcement"]["expiresAt"].is_string());
+    // The negation.
+    crate::xrpc::compat_tests::label_event(&e, &p2, Some("bafyreipost2"), &[], &["spam"]).await;
+    let q = format!(
+        "subject={}",
+        url::form_urlencoded::byte_serialize(p2.as_bytes()).collect::<String>()
+    );
+    let (_, d) = e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+    let acts = d["actions"].as_array().unwrap();
+    assert_eq!(acts.len(), 2);
+    assert_eq!(acts[0]["type"], "labelRemoved");
+    assert_eq!(acts[1]["type"], "labelApplied");
+    assert_eq!(acts[1]["reversedAt"], acts[0]["createdAt"]);
+    assert_eq!(d["enforcement"], json!({"state": "none"}));
+    assert!(d.get("latestAction").is_none() && d.get("actionCount").is_none());
+    let (_, v) = e.get(LIST_ACTIONED_SUBJECTS, "", Some(&author)).await;
+    assert_eq!(by_uri(&v)[&p2]["actionCount"], 2);
+    // A seen watermark marks the list read.
+    e.post(
+        UPDATE_SEEN,
+        &json!({"sections": ["subjects"]}),
+        Some(&author),
+    )
+    .await;
+    let (_, v) = e
+        .get(LIST_ACTIONED_SUBJECTS, "filter=unread", Some(&author))
+        .await;
+    assert_eq!(v["subjects"], json!([]));
+    let (_, v) = e.get(LIST_ACTIONED_SUBJECTS, "", Some(&author)).await;
+    assert!(
+        v["subjects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["isRead"] == true)
+    );
+}
+
+///: a permanent label re-applied at the same CID with a duration
+/// lapses when that ends; a later permanent one shows again (the latest
+/// row per `(uri, cid, val)`).
+#[sqlx::test]
+async fn a_relabel_with_a_duration_lapses(pool: PgPool) {
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let p = post(1).uri().unwrap();
+    crate::xrpc::compat_tests::label_event(&e, &p, None, &["spam"], &[]).await;
+    let q = format!(
+        "subject={}",
+        url::form_urlencoded::byte_serialize(p.as_bytes()).collect::<String>()
+    );
+    let state =
+        || async { e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await.1["enforcement"].clone() };
+    assert_eq!(state().await["labels"], serde_json::json!(["spam"]));
+    // Re-applied with a duration that has ended (a back-dated fixture).
+    let ended = crate::xrpc::compat::db_now(&pool).await.unwrap() - chrono::TimeDelta::hours(1);
+    label_row(&pool, &p, "spam", Some(ended)).await;
+    assert_eq!(state().await, serde_json::json!({"state": "none"}));
+    label_row(&pool, &p, "spam", None).await;
+    assert_eq!(state().await["labels"], serde_json::json!(["spam"]));
+}
+
+/// The `pending` and `resolved` filters follow the ticket; keyset
+/// paging never skips or repeats subjects with equal `updatedAt`.
+#[sqlx::test]
+async fn filters_and_paging(pool: PgPool) {
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    for n in 1..=4 {
+        take_down(&pool, n).await;
+    }
+    let mut f = crate::testing::fixtures::ReportFixture::new(
+        &crate::testing::TestSubject::public_post(AUTHOR, "1"),
+    );
+    f.reporter = AUTHOR.into();
+    f = f.reason("tools.ozone.report.defs#reasonAppeal");
+    let (t1, _) = f.insert(&pool).await;
+    let mut f = crate::testing::fixtures::ReportFixture::new(
+        &crate::testing::TestSubject::public_post(AUTHOR, "2"),
+    );
+    f.reporter = AUTHOR.into();
+    f = f
+        .reason("com.atproto.moderation.defs#reasonAppeal")
+        .status("closed");
+    f.insert(&pool).await;
+    let uris = |v: &Value| -> Vec<String> {
+        v["subjects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["subject"]["uri"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, v) = e
+        .get(LIST_ACTIONED_SUBJECTS, "filter=pending", Some(&author))
+        .await;
+    assert_eq!(uris(&v), [post(1).uri().unwrap()]);
+    let (_, v) = e
+        .get(LIST_ACTIONED_SUBJECTS, "filter=resolved", Some(&author))
+        .await;
+    assert_eq!(uris(&v), [post(2).uri().unwrap()]);
+    assert_eq!(
+        by_uri(&v)[&post(2).uri().unwrap()]["appeal"]["state"],
+        "resolved"
+    );
+    assert!(t1 > 0);
+    // Equal updatedAt everywhere: paging by id alone.
+    sqlx::query("UPDATE moderation_event SET created_at = '2026-01-01T00:00:00Z'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE moderation_subject_status SET updated_at = '2026-01-01T00:00:00Z'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE report SET created_at = '2026-01-01T00:00:00Z', updated_at = '2026-01-01T00:00:00Z', closed_at = CASE WHEN closed_at IS NULL THEN NULL ELSE '2026-01-01T00:00:00Z'::timestamptz END").execute(&pool).await.unwrap();
+    for dir in ["desc", "asc"] {
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let q = match &cursor {
+                Some(c) => format!("limit=1&sortDirection={dir}&cursor={c}"),
+                None => format!("limit=1&sortDirection={dir}"),
+            };
+            let (_, v) = e.get(LIST_ACTIONED_SUBJECTS, &q, Some(&author)).await;
+            seen.extend(uris(&v));
+            match v["cursor"].as_str() {
+                Some(c) => cursor = Some(c.to_owned()),
+                None => break,
+            }
+        }
+        let mut sorted = seen.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!((seen.len(), sorted.len()), (4, 4), "{dir}: {seen:?}");
+    }
 }

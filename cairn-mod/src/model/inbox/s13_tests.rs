@@ -7,14 +7,16 @@
 //! `db::pipeline_tests`; the fold, `model::events::tests`; the report clock
 //! and every 2b writer, `db::report_lock_tests` and the 2b endpoint tests;
 //! the router, `model::reports::router::tests`; the reverser,
-//! `workers::reverser::tests`; standing, `xrpc::inbox::tests`). This module
-//! holds what spans them:
+//! `workers::reverser::tests`; standing and seen markers,
+//! `xrpc::inbox::tests`;  link-safety writers,
+//! `db::safelink::tests`, `model::safelink::{write, sync}::tests`). This
+//! module holds what spans them:
 //!
 //! - (a) and (b), with a transaction holding the chain-tip lock;
 //! - the event / report-close ordering and the duration ends on a host
 //!   whose clock is 5 minutes ahead, then behind, the database's;
-//! - a source lint: no process-clock stamping in the event, report-layer
-//!   and inbox modules (the  process-clock pair, PDS send times and
+//! - a source lint: no process-clock stamping in the event, report-layer,
+//!   inbox and link-safety modules (the  process-clock pair, PDS send times and
 //!   `pushed_confirmed_at`, live outside them; a metric gauge is allowed).
 
 use std::path::Path;
@@ -259,7 +261,7 @@ async fn skewed_child() {
 
 /// The modules whose stored and compared times must come from the database
 /// clock, relative to `src/`.
-const CLOCKED: [&str; 12] = [
+const CLOCKED: [&str; 17] = [
     "model/events.rs",
     "model/events",
     "model/reports.rs",
@@ -272,6 +274,12 @@ const CLOCKED: [&str; 12] = [
     "workers/reverser.rs",
     "db/txn.rs",
     "db/audit.rs",
+    //  writers (link safety), on the same clock.
+    "model/safelink.rs",
+    "model/safelink",
+    "db/safelink.rs",
+    "xrpc/safelink.rs",
+    "xrpc/safelink",
 ];
 
 /// Process-clock reads allowed in them, by file and line text: none stamps

@@ -839,6 +839,12 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
 async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
+    // A label-only takedown ( S11).
+    sqlx::query("UPDATE moderation_event SET target_services = 'appview' WHERE id = $1")
+        .bind(s.events[3])
+        .execute(&pool)
+        .await
+        .unwrap();
     let author = e.issuer(AUTHOR);
     let other = e.issuer("did:plc:other");
     let (_, v) = e
@@ -895,18 +901,12 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
         .get(inbox::GET_ACTIONED_SUBJECT, &reported_only, Some(&author))
         .await;
     assert_eq!(status, 400);
-    // A PDS push was written: the takedown's scope is network.
-    sqlx::query(
-        "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied,
-             created_at, updated_at)
-         VALUES ('record', 'did:web:pds.example', 'https://pds.example', $1, $2, 'r', true,
-             clock_timestamp(), clock_timestamp())",
-    )
-    .bind(AUTHOR)
-    .bind(s.encoded.uri())
-    .execute(&pool)
-    .await
-    .unwrap();
+    // A takedown that wrote a PDS push (target_services null): network.
+    sqlx::query("UPDATE moderation_event SET target_services = NULL WHERE id = $1")
+        .bind(s.events[3])
+        .execute(&pool)
+        .await
+        .unwrap();
     let (_, v) = e.get(inbox::GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
     assert_eq!(v["actions"][0]["scope"], "network");
     assert_eq!(v["enforcement"]["scope"], "network");

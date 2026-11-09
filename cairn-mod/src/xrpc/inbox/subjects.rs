@@ -1,42 +1,45 @@
-//! The actioned-author inbox: `tools.ozone.inbox.
-//! listActionedSubjects`, `getActionedSubject` and `getUnreadCount`, each
-//! scoped to the caller as author. Any authenticated DID may call them,
-//! member or not.
+//! The author inbox (,; `ozone/inbox/subjects.ts`,
+//! `views.ts`, `subject-batch.ts`, `history.ts`):
+//! `tools.ozone.inbox.listActionedSubjects` and `getActionedSubject`.
+//! It supersedes  partial form.
 //!
-//!  rebuilds these endpoints to Ozone's full shape (,
-//!,).  builds the part needs, in that shape so slice
-//! 3 extends it rather than replacing it:
+//! - **Whose subjects:** status rows `(did, record_path)` with `did` the
+//!   viewer that have at least one public event on exactly that subject
+//!   other than a reverseTakedown. A subject only reported, acknowledged or
+//!   commented on is not listed.
+//! - **`subjectView`** ([`Subject::base_view`]): `src`, `subject` (`strongRef` with the
+//!   status row's `record_cid`, or `repoRef`), `createdAt` (the first public
+//!   non-reversal event), `updatedAt` (the latest of the newest public event
+//!   reversals included, the status row's `updated_at`, and the appeal
+//!   ticket's `updated_at`, appeal time and resolution time), `isRead`
+//!   (`updatedAt` at or before the `subjects` watermark, at ms), the
+//!   `enforcement`, `appeal`, `availableActions` (S6,
+//!   [`crate::model::inbox::appeal`]), and in the list `latestAction` and
+//!   `actionCount`.
+//! - **Actions** ([`actions`]): each public event as an `actionView`; a
+//!   takedown's `scope` from its own `target_services` (S11: `app` when set
+//!   and lacking `pds`, else `network`); a label's `scope: app` and its
+//!   values without `!takedown`/`!suspend`; `expiresAt` only for a positive
+//!   `durationInHours`. Reversals are not listed: a reverseTakedown
+//!   stamps the newest open takedown, a negated value the newest earlier
+//!   open application of that value (a several-value action takes the
+//!   latest). The list pairs within the newest 50 public events; the detail
+//!   over the whole history.
+//! - **Enforcement:** `takendown` / `suspended` / `removed` / `labeled` /
+//!   `none` by precedence; active labels are the latest row per `(uri, cid,
+//!   val)` in the subject's labeler (L66, [`crate::model::labels::active_rows`]),
+//!   not negated and unexpired, minus `!takedown`/`!suspend`. A private
+//!   post's values go to its author and a member's preview only, which is
+//!   who reads this endpoint. `scope` is `app` for `labeled`, else the
+//!   newest unreversed takedown's.
+//! - **The list** ([`list_page`]): filters `all`, `pending` (the ticket is
+//!   not closed), `resolved` (it is), `unread`; sort `updatedAt` (computed)
+//!   or `createdAt`, either direction, tie-break the status row id; keyset
+//!   paging in SQL over a per-subject `LATERAL` aggregate of the viewer's
+//!   status rows (bounded by one DID).
 //!
-//! - **Whose subjects:** status rows whose DID is the caller with at least
-//!   one public action other than a reversal: a takedown, or a label event
-//!  . A subject only reported, acknowledged or commented on
-//!   is not listed.
-//! - **`subjectView`:** `src`, `subject` (`repoRef`, or `strongRef` with the
-//!   status row's first CID), `enforcement`, `isRead`, `createdAt` (the
-//!   first action), `updatedAt` (the newest public event, reversals
-//!   included, or the status row's `updated_at` if later), `latestAction`,
-//!   `actionCount`.  has no seen markers, so nothing is read (Ozone
-//!   with no watermark); no appeal tickets, so no `appeal` or
-//!   `availableActions`, and the `pending` and `resolved` filters match
-//!   nothing.
-//! - **`actionView`:** `{id, type, createdAt, expiresAt?, scope, labels?,
-//!   reversedAt?}`; never a comment or any moderator note (
-//!   #55). A reverseTakedown is not listed; it stamps `reversedAt` on the
-//!   newest open takedown. A label removal is listed (`labelRemoved`) and
-//!   stamps `reversedAt` on the newest earlier action that applied that
-//!   value.
-//! - **Scope**: `network` when the subject has an
-//!   enforcement outbox row (a PDS push was written), else `app`.
-//! - **No `record`** in `getActionedSubject` for any subject in 
-//!   ( requires it absent for private-tier subjects;
-//!    decides the public ones).
-//! - **`getUnreadCount`:** the caller's `inbox_notification` rows (no
-//!   watermark yet), all in `subjects`.
-//! - A `did` parameter is a member's preview ([`super::access`]).
-//!
-//! Read-time "now" (running suspensions, label expiry) is one database
-//! clock read per request ( S13). Nothing here writes a row or
-//! calls out.
+//! Read-time "now" is one database clock read per request. Nothing
+//! here writes a row or calls out.
 
 use std::collections::HashMap;
 
@@ -45,14 +48,18 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 
-use super::{Dids, GET_UNREAD_COUNT, access, cursor, internal};
+use super::seen::{Section, watermarks};
+use super::time::{is_read, ms_sql, serve};
+use super::{Dids, access, cursor, internal};
 use crate::error::{Error, XrpcError};
+use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
+use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState, INBOX_APPEAL_REASON};
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
 use crate::xrpc::AppState;
-use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time};
+use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri};
 use crate::xrpc::moderation::Params;
 
 /// `tools.ozone.inbox.listActionedSubjects`.
@@ -60,30 +67,73 @@ pub const LIST_ACTIONED_SUBJECTS: &str = "tools.ozone.inbox.listActionedSubjects
 /// `tools.ozone.inbox.getActionedSubject`.
 pub const GET_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.getActionedSubject";
 
+/// The public events a list item pairs within ().
+pub const LIST_EVENTS: i64 = 50;
+
 /// Label values never shown as labels (they are the takedown itself).
 const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
 
+/// What a subject view is read against.
+#[derive(Debug, Clone, Copy)]
+pub struct Ctx<'a> {
+    /// Both labelers (`src` is the public one).
+    pub labelers: Dids<'a>,
+    /// `[inbox] appeal_window_months`.
+    pub window_months: u32,
+    /// Whether `tools.ozone.report.defs#reasonAppeal` is a configured reason.
+    pub reason_listed: bool,
+    /// The request's one database clock read.
+    pub now: DateTime<Utc>,
+}
+
+impl<'a> Ctx<'a> {
+    /// The context of `st` at `now`.
+    pub fn of(st: &'a AppState, now: DateTime<Utc>) -> Self {
+        Self {
+            labelers: Dids::of(st),
+            window_months: st.config.inbox.appeal_window_months,
+            reason_listed: st.reasons.accepts(INBOX_APPEAL_REASON),
+            now,
+        }
+    }
+}
+
 /// One public event on a subject.
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct PublicEvent {
-    id: i64,
-    action: String,
-    create_label_vals: Vec<String>,
-    negate_label_vals: Vec<String>,
-    duration_in_hours: Option<i32>,
-    created_at: DateTime<Utc>,
+pub struct PublicEvent {
+    /// The event id.
+    pub id: i64,
+    /// Its short action name.
+    pub action: String,
+    /// Created label values.
+    pub create_label_vals: Vec<String>,
+    /// Negated label values.
+    pub negate_label_vals: Vec<String>,
+    /// `durationInHours`.
+    pub duration_in_hours: Option<i32>,
+    /// `target_services` (a takedown's).
+    pub target_services: Option<String>,
+    /// Its time.
+    pub created_at: DateTime<Utc>,
 }
 
 /// One listed action, before it is a view.
-#[derive(Debug, Clone)]
-struct Action {
-    id: i64,
-    kind: &'static str,
-    created_at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
-    labels: Vec<String>,
-    is_takedown: bool,
-    reversed_at: Option<DateTime<Utc>>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    /// The event id.
+    pub id: i64,
+    /// The public action type.
+    pub kind: &'static str,
+    /// Its time.
+    pub created_at: DateTime<Utc>,
+    /// A timed takedown's end.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// A label action's values.
+    pub labels: Vec<String>,
+    /// A takedown's scope; `None` for every other action.
+    pub takedown_scope: Option<&'static str>,
+    /// When it was reversed.
+    pub reversed_at: Option<DateTime<Utc>>,
 }
 
 fn visible(vals: &[String]) -> Vec<String> {
@@ -93,35 +143,27 @@ fn visible(vals: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The listed actions of a subject from its public events, oldest first,
-/// with reversals paired.
-fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
+/// A takedown's scope from its `target_services`.
+pub fn takedown_scope(target_services: Option<&str>) -> &'static str {
+    match target_services {
+        Some(t) if !t.split(',').any(|s| s.trim() == "pds") => "app",
+        _ => "network",
+    }
+}
+
+/// The listed actions of a subject from its public events (oldest first),
+/// with reversals paired (module docs).
+pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
     let mut out: Vec<Action> = Vec::new();
     // Per label value: the index of the newest open application.
     let mut open_label: HashMap<String, usize> = HashMap::new();
     for e in events {
         match e.action.as_str() {
-            "modEventTakedown" => out.push(Action {
-                id: e.id,
-                kind: match (account, e.duration_in_hours) {
-                    (false, _) => "contentRemoved",
-                    (true, Some(d)) if d > 0 => "accountSuspended",
-                    (true, _) => "accountTakedown",
-                },
-                created_at: e.created_at,
-                expires_at: e
-                    .duration_in_hours
-                    .filter(|d| *d > 0)
-                    .map(|d| e.created_at + TimeDelta::hours(i64::from(d))),
-                labels: Vec::new(),
-                is_takedown: true,
-                reversed_at: None,
-            }),
             "modEventReverseTakedown" => {
                 if let Some(a) = out
                     .iter_mut()
                     .rev()
-                    .find(|a| a.is_takedown && a.reversed_at.is_none())
+                    .find(|a| a.takedown_scope.is_some() && a.reversed_at.is_none())
                 {
                     a.reversed_at = Some(e.created_at);
                 }
@@ -136,146 +178,202 @@ fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
                             Some(a.reversed_at.map_or(e.created_at, |t| t.max(e.created_at)));
                     }
                 }
+                // Shown values only: an event naming only `!takedown` or
+                // `!suspend` is the takedown's own and is not listed.
                 let (kind, labels) = if !created.is_empty() {
+                    for v in &created {
+                        open_label.insert(v.clone(), out.len());
+                    }
                     ("labelApplied", created)
                 } else if !negated.is_empty() {
                     ("labelRemoved", negated)
                 } else {
                     continue;
                 };
-                if kind == "labelApplied" {
-                    for v in &labels {
-                        open_label.insert(v.clone(), out.len());
-                    }
-                }
                 out.push(Action {
                     id: e.id,
                     kind,
                     created_at: e.created_at,
                     expires_at: None,
                     labels,
-                    is_takedown: false,
+                    takedown_scope: None,
                     reversed_at: None,
                 });
             }
-            _ => {}
+            other => {
+                let Some(kind) = action_type(other, !account, e.duration_in_hours, &[], &[]) else {
+                    continue;
+                };
+                let takedown = other == "modEventTakedown";
+                out.push(Action {
+                    id: e.id,
+                    kind,
+                    created_at: e.created_at,
+                    expires_at: takedown
+                        .then_some(e.duration_in_hours)
+                        .flatten()
+                        .filter(|d| *d > 0)
+                        .map(|d| e.created_at + TimeDelta::hours(i64::from(d))),
+                    labels: Vec::new(),
+                    takedown_scope: takedown.then(|| takedown_scope(e.target_services.as_deref())),
+                    reversed_at: None,
+                });
+            }
         }
     }
     out
 }
 
-fn action_view(a: &Action, takedown_scope: &str) -> Value {
-    let mut v = json!({"id": a.id, "type": a.kind, "createdAt": time(a.created_at)});
-    if a.is_takedown {
-        v["scope"] = takedown_scope.into();
-    } else {
+/// An `actionView`.
+pub fn action_view(a: &Action) -> Value {
+    let mut v = json!({"id": a.id, "type": a.kind, "createdAt": serve(a.created_at)});
+    if let Some(s) = a.takedown_scope {
+        v["scope"] = s.into();
+    } else if a.kind.starts_with("label") {
         v["scope"] = "app".into();
         v["labels"] = json!(a.labels);
     }
     if let Some(t) = a.expires_at {
-        v["expiresAt"] = time(t).into();
+        v["expiresAt"] = serve(t).into();
     }
     if let Some(t) = a.reversed_at {
-        v["reversedAt"] = time(t).into();
+        v["reversedAt"] = serve(t).into();
     }
     v
 }
 
 /// What the inbox computes for one subject.
-struct Subject {
-    status: StatusRow,
-    actions: Vec<Action>,
-    newest_event: DateTime<Utc>,
-    takedown_scope: &'static str,
-    enforcement: Value,
+#[derive(Debug, Clone)]
+pub struct Subject {
+    /// The status row.
+    pub status: StatusRow,
+    /// The listed actions, oldest first.
+    pub actions: Vec<Action>,
+    /// The first listed action's time.
+    pub created_at: DateTime<Utc>,
+    /// The newest public event's time, reversals included.
+    pub newest_event: DateTime<Utc>,
+    /// The `enforcementView`.
+    pub enforcement: Value,
+    /// The appeal state.
+    pub appeal: AppealState,
 }
 
 impl Subject {
-    fn created_at(&self) -> DateTime<Utc> {
-        self.actions
-            .first()
-            .map_or(self.status.created_at, |a| a.created_at)
+    /// `updatedAt` (module docs).
+    pub fn updated_at(&self) -> DateTime<Utc> {
+        let t = self.appeal.ticket.as_ref();
+        [
+            Some(self.newest_event),
+            Some(self.status.updated_at),
+            t.map(|t| t.updated_at),
+            self.appeal.appealed_at(),
+            t.and_then(|t| t.closed_at),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(self.status.updated_at)
     }
 
-    fn updated_at(&self) -> DateTime<Utc> {
-        self.newest_event.max(self.status.updated_at)
-    }
-
-    fn base_view(&self, src: &str) -> Value {
+    /// The view's common fields, `isRead` against `watermark`, the subject
+    /// with `cid` in place of the status row's when given.
+    pub fn base_view(
+        &self,
+        src: &str,
+        watermark: Option<DateTime<Utc>>,
+        cid: Option<&str>,
+    ) -> Value {
         let s = &self.status;
         json!({
             "src": src,
-            "subject": compat::subject_ref(&s.did, &s.record_path, s.record_cid.as_deref()),
+            "subject": compat::subject_ref(&s.did, &s.record_path, cid.or(s.record_cid.as_deref())),
             "enforcement": self.enforcement,
-            "isRead": false,
-            "createdAt": time(self.created_at()),
-            "updatedAt": time(self.updated_at()),
+            "appeal": appeal::appeal_view(&self.appeal),
+            "availableActions": self.appeal.available_actions(),
+            "isRead": is_read(self.updated_at(), watermark),
+            "createdAt": serve(self.created_at),
+            "updatedAt": serve(self.updated_at()),
         })
     }
 
-    fn list_view(&self, src: &str) -> Value {
-        let mut v = self.base_view(src);
+    /// The list's `subjectView`.
+    pub fn list_view(&self, src: &str, watermark: Option<DateTime<Utc>>) -> Value {
+        let mut v = self.base_view(src, watermark, None);
         if let Some(a) = self.actions.last() {
-            v["latestAction"] = action_view(a, self.takedown_scope);
+            v["latestAction"] = action_view(a);
         }
         v["actionCount"] = self.actions.len().into();
         v
     }
 }
 
-/// Load and compute one subject; `None` when it has no listed action.
-async fn load_subject(
+/// The subject's public events, oldest first: the newest `limit` of them,
+/// or all with `None`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn public_events(
     pool: &PgPool,
-    labelers: Dids<'_>,
-    status: StatusRow,
-    now: DateTime<Utc>,
-) -> Result<Option<Subject>, sqlx::Error> {
-    let events: Vec<PublicEvent> = sqlx::query_as(
-        "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours, created_at
+    did: &str,
+    record_path: &str,
+    limit: Option<i64>,
+) -> Result<Vec<PublicEvent>, sqlx::Error> {
+    let mut events: Vec<PublicEvent> = sqlx::query_as(&format!(
+        "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours,
+                target_services, created_at
          FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2
-           AND action IN ('modEventTakedown', 'modEventReverseTakedown', 'modEventLabel')
-         ORDER BY created_at, id",
-    )
-    .bind(&status.did)
-    .bind(&status.record_path)
+         WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
+         ORDER BY created_at DESC, id DESC LIMIT $3"
+    ))
+    .bind(did)
+    .bind(record_path)
+    .bind(limit.unwrap_or(i64::MAX))
     .fetch_all(pool)
     .await?;
+    events.reverse();
+    Ok(events)
+}
+
+/// The number of listed actions over the whole history (`actionCount` is
+/// exact).
+async fn action_count(pool: &PgPool, did: &str, record_path: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM moderation_event
+         WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
+           AND action <> 'modEventReverseTakedown'
+           AND (action <> 'modEventLabel'
+                OR EXISTS (SELECT 1 FROM unnest(create_label_vals || negate_label_vals) v
+                           WHERE btrim(v) <> '' AND v NOT IN ('!takedown', '!suspend')))"
+    ))
+    .bind(did)
+    .bind(record_path)
+    .fetch_one(pool)
+    .await
+}
+
+/// The subject's `enforcementView`.
+async fn enforcement(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    status: &StatusRow,
+    acts: &[Action],
+) -> Result<Value, sqlx::Error> {
     let account = status.record_path.is_empty();
-    let acts = actions(&events, account);
-    if acts.is_empty() {
-        return Ok(None);
-    }
-    let newest_event = events.last().map_or(status.updated_at, |e| e.created_at);
-    let pushed: bool = if account {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'account' AND did = $1)",
-        )
-        .bind(&status.did)
-        .fetch_one(pool)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM enforcement_outbox WHERE kind = 'record' AND uri = $1)",
-        )
-        .bind(format!("at://{}/{}", status.did, status.record_path))
-        .fetch_one(pool)
-        .await?
-    };
-    let takedown_scope = if pushed { "network" } else { "app" };
     let label_uri = if account {
         status.did.clone()
     } else {
         format!("at://{}/{}", status.did, status.record_path)
     };
-    // The subject's labeler's rows: a private post's labels are
-    // the private labeler's. Values only, never label objects.
+    // The subject's labeler's rows: a private post's labels are the
+    // private labeler's. Values only.
     let src = match kind_for_uri(&label_uri) {
-        LabelerKind::Public => labelers.public,
-        LabelerKind::Private => labelers.private,
+        LabelerKind::Public => ctx.labelers.public,
+        LabelerKind::Private => ctx.labelers.private,
     };
     let mut conn = pool.acquire().await?;
-    let mut labels: Vec<String> = active_rows(&mut conn, src, &label_uri, &[], Some(now))
+    let mut labels: Vec<String> = active_rows(&mut conn, src, &label_uri, &[], Some(ctx.now))
         .await?
         .into_iter()
         .map(|(_, v)| v)
@@ -283,7 +381,7 @@ async fn load_subject(
         .collect();
     labels.sort();
     labels.dedup();
-    let running = status.suspend_until.filter(|t| *t > now);
+    let running = status.suspend_until.filter(|t| *t > ctx.now);
     let state = if account && status.takendown && running.is_none() {
         "takendown"
     } else if account && running.is_some() {
@@ -295,111 +393,192 @@ async fn load_subject(
     } else {
         "none"
     };
-    let mut enforcement = json!({"state": state});
+    let takedown = acts
+        .iter()
+        .rev()
+        .find(|a| a.takedown_scope.is_some() && a.reversed_at.is_none())
+        .and_then(|a| a.takedown_scope)
+        .unwrap_or("network");
+    let mut e = json!({"state": state});
     match state {
-        "labeled" => enforcement["scope"] = "app".into(),
+        "labeled" => e["scope"] = "app".into(),
         "none" => {}
-        _ => enforcement["scope"] = takedown_scope.into(),
+        _ => e["scope"] = takedown.into(),
     }
     if !labels.is_empty() {
-        enforcement["labels"] = json!(labels);
+        e["labels"] = json!(labels);
     }
     if let Some(t) = running {
-        enforcement["expiresAt"] = time(t).into();
+        e["expiresAt"] = serve(t).into();
     }
+    Ok(e)
+}
+
+/// Load and compute one subject from `events` (oldest first); `None` when
+/// it has no listed action.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn load_subject(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    status: StatusRow,
+    events: &[PublicEvent],
+) -> Result<Option<Subject>, sqlx::Error> {
+    let acts = actions(events, status.record_path.is_empty());
+    let Some(first) = acts.first() else {
+        return Ok(None);
+    };
+    let created_at = first.created_at;
+    let newest_event = events.last().map_or(status.updated_at, |e| e.created_at);
+    let enforcement = enforcement(pool, ctx, &status, &acts).await?;
+    let mut conn = pool.acquire().await?;
+    let appeal = appeal::derive(
+        &mut conn,
+        &status.did,
+        &status.record_path,
+        ctx.window_months,
+        ctx.reason_listed,
+        ctx.now,
+    )
+    .await?;
     Ok(Some(Subject {
         status,
         actions: acts,
+        created_at,
         newest_event,
-        takedown_scope,
         enforcement,
+        appeal,
     }))
 }
 
-/// The viewer whose inbox is read: the caller, or a member's `did` preview.
-async fn author(
-    st: &AppState,
-    headers: &HeaderMap,
-    nsid: &str,
-    p: &Params,
-) -> Result<String, Response> {
-    access::viewer(st, headers, nsid, p)
-        .await
-        .map(|v| v.did)
-        .map_err(IntoResponse::into_response)
+/// The SQL of the viewer's actioned subjects with their sort values: `id`,
+/// `created` (first public non-reversal event), `updated` (module docs) and
+/// `ticket_status`.
+fn listed_sql() -> String {
+    format!(
+        "SELECT s.id, x.created,
+                GREATEST(x.newest, s.updated_at, t.updated_at,
+                         CASE WHEN t.id IS NOT NULL THEN coalesce(s.last_appealed_at, t.created_at) END,
+                         t.closed_at) AS updated,
+                t.status AS ticket_status
+         FROM moderation_subject_status s
+         JOIN LATERAL (
+             SELECT min(e.created_at) FILTER (WHERE e.action <> 'modEventReverseTakedown') AS created,
+                    max(e.created_at) AS newest
+             FROM moderation_event e
+             WHERE e.subject_did = s.did AND e.subject_record_path = s.record_path
+               AND e.action IN {PUBLIC_EVENTS_SQL}
+         ) x ON x.created IS NOT NULL
+         LEFT JOIN LATERAL (
+             SELECT r.id, r.status, r.created_at, r.updated_at, r.closed_at FROM report r
+             WHERE r.did = s.did AND r.record_path = s.record_path AND r.{APPEAL_REPORT_SQL}
+             ORDER BY (r.status = 'closed'), CASE WHEN r.status <> 'closed' THEN r.id END DESC,
+                      r.closed_at DESC NULLS FIRST, r.id DESC
+             LIMIT 1
+         ) t ON true
+         WHERE s.did = "
+    )
 }
 
-/// The `listActionedSubjects` answer for `viewer`.
+#[derive(sqlx::FromRow)]
+struct Listed {
+    id: i64,
+    created: DateTime<Utc>,
+    updated: DateTime<Utc>,
+}
+
+/// The `listActionedSubjects` answer for `did`.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn list_page(
     pool: &PgPool,
-    labelers: Dids<'_>,
-    viewer: &str,
+    ctx: &Ctx<'_>,
+    did: &str,
     p: &Params,
-    now: DateTime<Utc>,
 ) -> Result<Value, Error> {
     let limit = p.limit(50, 100)?;
     let filter = p.one("filter").unwrap_or("all");
     if !matches!(filter, "all" | "pending" | "resolved" | "unread") {
         return Err(XrpcError::invalid_request("Invalid filter").into());
     }
-    let by_created = match p.one("sortField").unwrap_or("updatedAt") {
-        "updatedAt" => false,
-        "createdAt" => true,
+    let col = match p.one("sortField").unwrap_or("updatedAt") {
+        "updatedAt" => "updated",
+        "createdAt" => "created",
         _ => return Err(XrpcError::invalid_request("Invalid sortField").into()),
     };
-    let asc = p.one("sortDirection") == Some("asc");
+    let asc = match p.one("sortDirection").unwrap_or("desc") {
+        "desc" => false,
+        "asc" => true,
+        _ => return Err(XrpcError::invalid_request("Invalid sortDirection").into()),
+    };
     let after = p.one("cursor").map(cursor::decode).transpose()?;
-    //  has no appeal tickets: nothing is pending or resolved.
-    if matches!(filter, "pending" | "resolved") {
-        return Ok(json!({"subjects": []}));
+    let w = watermarks(pool, did).await?.get(Section::Subjects);
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT q.id, q.created, q.updated FROM ({}",
+        listed_sql()
+    ));
+    qb.push_bind(did.to_owned()).push(") q WHERE true");
+    match filter {
+        "pending" => {
+            qb.push(" AND q.ticket_status IS NOT NULL AND q.ticket_status <> 'closed'");
+        }
+        "resolved" => {
+            qb.push(" AND q.ticket_status = 'closed'");
+        }
+        "unread" => {
+            if let Some(w) = w {
+                qb.push(format!(" AND {} > ", ms_sql("q.updated")))
+                    .push_bind(w);
+            }
+        }
+        _ => {}
     }
-    let rows: Vec<StatusRow> = sqlx::query_as(&format!(
-        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.did = $1 ORDER BY s.id"
-    ))
-    .bind(viewer)
-    .fetch_all(pool)
-    .await?;
-    let mut subjects = Vec::new();
-    for row in rows {
-        if let Some(s) = load_subject(pool, labelers, row, now).await? {
-            subjects.push(s);
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    if let Some((t, id)) = after {
+        qb.push(format!(" AND (q.{col}, q.id) {cmp} ("))
+            .push_bind(t)
+            .push(", ")
+            .push_bind(id)
+            .push(")");
+    }
+    qb.push(format!(" ORDER BY q.{col} {dir}, q.id {dir} LIMIT "))
+        .push_bind(limit + 1);
+    let mut rows: Vec<Listed> = qb.build_query_as().fetch_all(pool).await?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let mut subjects = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let status: StatusRow = sqlx::query_as(&format!(
+            "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.id = $1"
+        ))
+        .bind(r.id)
+        .fetch_one(pool)
+        .await?;
+        let events =
+            public_events(pool, &status.did, &status.record_path, Some(LIST_EVENTS)).await?;
+        let (did, path) = (status.did.clone(), status.record_path.clone());
+        if let Some(mut s) = load_subject(pool, ctx, status, &events).await? {
+            // The list's own values: the first action over the whole history.
+            s.created_at = r.created;
+            let mut v = s.list_view(ctx.labelers.public, w);
+            v["actionCount"] = action_count(pool, &did, &path).await?.into();
+            v["updatedAt"] = serve(r.updated).into();
+            v["isRead"] = is_read(r.updated, w).into();
+            subjects.push(v);
         }
     }
-    let key = |s: &Subject| {
-        (
-            if by_created {
-                s.created_at()
-            } else {
-                s.updated_at()
-            },
-            s.status.id,
-        )
-    };
-    subjects.sort_by_key(key);
-    if !asc {
-        subjects.reverse();
-    }
-    if let Some((t, id)) = after {
-        subjects.retain(|s| {
-            if asc {
-                key(s) > (t, id)
-            } else {
-                key(s) < (t, id)
-            }
-        });
-    }
-    let more = subjects.len() > limit as usize;
-    subjects.truncate(limit as usize);
-    let mut body = json!({
-        "subjects": subjects.iter().map(|s| s.list_view(labelers.public)).collect::<Vec<_>>()
-    });
-    if more && let Some(last) = subjects.last() {
-        let (t, id) = key(last);
-        body["cursor"] = cursor::encode(t, id).into();
+    let mut body = json!({"subjects": subjects});
+    if more && let Some(last) = rows.last() {
+        let t = if col == "updated" {
+            last.updated
+        } else {
+            last.created
+        };
+        body["cursor"] = cursor::encode(t, last.id).into();
     }
     Ok(body)
 }
@@ -411,43 +590,34 @@ pub async fn list_actioned_subjects(
     RawQuery(q): RawQuery,
 ) -> Response {
     let p = Params::parse(q.as_deref());
-    let viewer = match author(&st, &headers, LIST_ACTIONED_SUBJECTS, &p).await {
+    let v = match access::viewer(&st, &headers, LIST_ACTIONED_SUBJECTS, &p).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(e) => return e.into_response(),
     };
     let now = match compat::db_now(&st.pool).await {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match list_page(&st.pool, Dids::of(&st), &viewer, &p, now).await {
+    match list_page(&st.pool, &Ctx::of(&st, now), &v.did, &p).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
 }
 
-/// The `getActionedSubject` answer for `viewer`.
+/// `400 NotFound` for a subject that is not the viewer's or has no action.
+pub fn not_found() -> XrpcError {
+    XrpcError::bad_request(
+        "NotFound",
+        "No subject was found, or the authenticated account does not own the subject",
+    )
+}
+
+/// Parse `getActionedSubject`'s `subject` for `viewer`: `(did, record_path)`.
 ///
 /// # Errors
 ///
-/// `400 NotFound` for a subject that is not the viewer's or has no action;
-/// a bad parameter; a database error.
-pub async fn detail(
-    pool: &PgPool,
-    labelers: Dids<'_>,
-    viewer: &str,
-    p: &Params,
-    now: DateTime<Utc>,
-) -> Result<Value, Error> {
-    let not_found = || {
-        XrpcError::bad_request(
-            "NotFound",
-            "No subject was found, or the authenticated account does not own the subject",
-        )
-    };
-    let limit = p.limit(50, 100)? as usize;
-    let subject = p
-        .one("subject")
-        .ok_or_else(|| XrpcError::invalid_request("subject is required"))?;
+/// `400 NotFound` (another account's subject, a malformed one).
+pub fn parse_own_subject(subject: &str, viewer: &str) -> Result<(String, String), XrpcError> {
     let (did, path) = if subject.starts_with("did:") {
         (subject.to_owned(), String::new())
     } else {
@@ -455,14 +625,50 @@ pub async fn detail(
         (d.to_owned(), format!("{c}/{r}"))
     };
     if did != viewer {
-        return Err(not_found().into());
+        return Err(not_found());
     }
-    let status = compat::status_row(pool, &did, &path)
+    Ok((did, path))
+}
+
+/// The whole history of `(did, path)`'s subject, computed; `None` when it
+/// has no status row or no listed action.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn full_subject(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    did: &str,
+    path: &str,
+) -> Result<Option<Subject>, sqlx::Error> {
+    let Some(status) = compat::status_row(pool, did, path).await? else {
+        return Ok(None);
+    };
+    let events = public_events(pool, did, path, None).await?;
+    load_subject(pool, ctx, status, &events).await
+}
+
+/// The `getActionedSubject` answer for `viewer`.
+///
+/// # Errors
+///
+/// `400 NotFound`; a bad parameter; a database error.
+pub async fn detail(
+    pool: &PgPool,
+    ctx: &Ctx<'_>,
+    viewer: &str,
+    p: &Params,
+) -> Result<Value, Error> {
+    let limit = p.limit(50, 100)? as usize;
+    let subject = p
+        .one("subject")
+        .ok_or_else(|| XrpcError::invalid_request("subject is required"))?;
+    let (did, path) = parse_own_subject(subject, viewer)?;
+    let s = full_subject(pool, ctx, &did, &path)
         .await?
         .ok_or_else(not_found)?;
-    let s = load_subject(pool, labelers, status, now)
-        .await?
-        .ok_or_else(not_found)?;
+    let w = watermarks(pool, viewer).await?.get(Section::Subjects);
     // Newest first; the cursor is `<createdAt>::<id>` of the last one sent.
     let mut page: Vec<&Action> = s.actions.iter().rev().collect();
     if let Some(c) = p.one("cursor") {
@@ -471,12 +677,8 @@ pub async fn detail(
     }
     let more = page.len() > limit;
     page.truncate(limit);
-    let mut v = s.base_view(labelers.public);
-    v["actions"] = json!(
-        page.iter()
-            .map(|a| action_view(a, s.takedown_scope))
-            .collect::<Vec<_>>()
-    );
+    let mut v = s.base_view(ctx.labelers.public, w, None);
+    v["actions"] = json!(page.iter().map(|a| action_view(a)).collect::<Vec<_>>());
     if more && let Some(last) = page.last() {
         v["cursor"] = cursor::encode(last.created_at, last.id).into();
     }
@@ -490,70 +692,18 @@ pub async fn get_actioned_subject(
     RawQuery(q): RawQuery,
 ) -> Response {
     let p = Params::parse(q.as_deref());
-    let viewer = match author(&st, &headers, GET_ACTIONED_SUBJECT, &p).await {
+    let v = match access::viewer(&st, &headers, GET_ACTIONED_SUBJECT, &p).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(e) => return e.into_response(),
     };
     let now = match compat::db_now(&st.pool).await {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match detail(&st.pool, Dids::of(&st), &viewer, &p, now).await {
+    match detail(&st.pool, &Ctx::of(&st, now), &v.did, &p).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
-}
-
-/// `GET /xrpc/tools.ozone.inbox.getUnreadCount`.
-pub async fn get_unread_count(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Response {
-    let p = Params::parse(q.as_deref());
-    let viewer = match author(&st, &headers, GET_UNREAD_COUNT, &p).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let section = p.one("section");
-    if !matches!(
-        section,
-        None | Some("reports" | "subjects" | "accountStatus")
-    ) {
-        return XrpcError::invalid_request("Invalid section").into_response();
-    }
-    // Interim (S3-08): every notification of the section counts; S3-11
-    // rebuilds this against the seen watermarks.
-    let rows: Vec<(String, i64)> = match sqlx::query_as(
-        "SELECT section, count(*) FROM inbox_notification WHERE recipient_did = $1
-         GROUP BY section",
-    )
-    .bind(&viewer)
-    .fetch_all(&st.pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => return internal(e),
-    };
-    let n = |s: &str| rows.iter().find(|(k, _)| k == s).map_or(0, |(_, c)| *c);
-    let (reports, subjects, account) = (n("reports"), n("subjects"), n("accountStatus").min(1));
-    let counts = match section {
-        None => json!({
-            "total": reports + subjects + account,
-            "reports": reports,
-            "subjects": subjects,
-            "accountStatus": account,
-        }),
-        Some(s) => {
-            let c = match s {
-                "reports" => reports,
-                "subjects" => subjects,
-                _ => account,
-            };
-            json!({"total": c})
-        }
-    };
-    axum::Json(json!({"unreadCounts": counts})).into_response()
 }
 
 #[cfg(test)]
@@ -567,19 +717,24 @@ mod tests {
             create_label_vals: create.iter().map(|s| (*s).to_owned()).collect(),
             negate_label_vals: negate.iter().map(|s| (*s).to_owned()).collect(),
             duration_in_hours: d,
+            target_services: None,
             created_at: DateTime::from_timestamp(1_700_000_000 + id * 60, 0).unwrap(),
         }
     }
 
     #[test]
-    fn reversals_pair_with_the_newest_open_action_and_are_not_listed() {
+    fn reversals_pair_per_value_and_are_not_listed() {
+        let mut label_only = ev(3, "modEventTakedown", &[], &[], Some(24));
+        label_only.target_services = Some("appview".into());
         let events = [
             ev(1, "modEventTakedown", &[], &[], None),
             ev(2, "modEventReverseTakedown", &[], &[], None),
-            ev(3, "modEventTakedown", &[], &[], Some(24)),
+            label_only,
             ev(4, "modEventLabel", &["spam", "rude"], &[], None),
             ev(5, "modEventLabel", &[], &["spam"], None),
             ev(6, "modEventLabel", &["!takedown"], &[], None),
+            ev(7, "modEventLabel", &[], &["rude"], None),
+            ev(8, "modEventTakedown", &[], &[], Some(0)),
         ];
         let a = actions(&events, true);
         let kinds: Vec<_> = a.iter().map(|x| (x.id, x.kind)).collect();
@@ -590,17 +745,28 @@ mod tests {
                 (3, "accountSuspended"),
                 (4, "labelApplied"),
                 (5, "labelRemoved"),
+                (7, "labelRemoved"),
+                (8, "accountTakedown"),
             ]
         );
         assert_eq!(a[0].reversed_at, Some(events[1].created_at));
+        assert_eq!(a[0].takedown_scope, Some("network"));
+        assert_eq!(a[1].takedown_scope, Some("app"));
         assert_eq!(a[1].reversed_at, None);
         assert_eq!(
             a[1].expires_at,
             Some(events[2].created_at + TimeDelta::hours(24))
         );
-        assert_eq!(a[2].reversed_at, Some(events[4].created_at));
+        // A two-value action takes the later of its values' negations.
+        assert_eq!(a[2].reversed_at, Some(events[6].created_at));
         assert_eq!(a[3].labels, ["spam"]);
+        assert_eq!(a[5].expires_at, None, "0 hours is permanent");
         let record = actions(&events[..1], false);
         assert_eq!(record[0].kind, "contentRemoved");
+        assert_eq!(takedown_scope(Some("appview,pds")), "network");
+        let v = action_view(&a[1]);
+        assert_eq!(v["scope"], "app");
+        assert!(v.get("labels").is_none());
+        assert_eq!(action_view(&a[2])["labels"], json!(["spam", "rude"]));
     }
 }

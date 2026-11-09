@@ -16,6 +16,7 @@
 
 pub mod access;
 pub mod cursor;
+pub mod notifications;
 pub mod seen;
 pub mod status;
 pub mod subjects;
@@ -26,7 +27,7 @@ mod tests;
 
 use axum::Router;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use super::AppState;
 use crate::error::Error;
@@ -89,7 +90,23 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
     )
     .route(
         &format!("/xrpc/{GET_UNREAD_COUNT}"),
-        get(subjects::get_unread_count),
+        get(notifications::get_unread_count),
+    )
+    .route(
+        &format!("/xrpc/{LIST_NOTIFICATIONS}"),
+        get(notifications::list_notifications),
+    )
+    .route(
+        &format!("/xrpc/{UPDATE_SEEN}"),
+        post(notifications::update_seen),
+    )
+    .route(
+        &format!("/xrpc/{GET_NOTIFICATION_PREFERENCES}"),
+        get(notifications::get_notification_preferences),
+    )
+    .route(
+        &format!("/xrpc/{PUT_NOTIFICATION_PREFERENCES}"),
+        post(notifications::put_notification_preferences),
     )
     .route(
         &format!("/xrpc/{GET_ACCOUNT_STATUS}"),

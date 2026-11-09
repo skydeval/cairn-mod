@@ -443,6 +443,7 @@ pub struct LabelFixture {
     val: String,
     neg: bool,
     cts: chrono::DateTime<chrono::Utc>,
+    exp: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl LabelFixture {
@@ -455,7 +456,14 @@ impl LabelFixture {
             val: val.to_owned(),
             neg: false,
             cts,
+            exp: None,
         }
+    }
+
+    /// Give it an expiry.
+    pub fn expires(mut self, exp: chrono::DateTime<chrono::Utc>) -> Self {
+        self.exp = Some(exp);
+        self
     }
 
     /// Make it a negation.
@@ -467,9 +475,9 @@ impl LabelFixture {
     /// Insert the row (next `seq` of its labeler) and return its id.
     pub async fn insert(self, pool: &PgPool) -> i64 {
         sqlx::query_scalar(
-            "INSERT INTO label (src, seq, uri, val, neg, cts, sig)
+            "INSERT INTO label (src, seq, uri, val, neg, cts, exp, sig)
              VALUES ($1, (SELECT coalesce(max(seq), 0) + 1 FROM label WHERE src = $1),
-                     $2, $3, $4, $5, '\\x00')
+                     $2, $3, $4, $5, $6, '\\x00')
              RETURNING id",
         )
         .bind(&self.src)
@@ -477,6 +485,7 @@ impl LabelFixture {
         .bind(&self.val)
         .bind(self.neg)
         .bind(crate::model::labels::label_time(self.cts))
+        .bind(self.exp.map(crate::model::labels::label_time))
         .fetch_one(pool)
         .await
         .expect("insert label fixture")

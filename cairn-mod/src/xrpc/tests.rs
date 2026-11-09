@@ -45,6 +45,7 @@ pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
             .await
             .unwrap(),
         doc_check: Arc::default(),
+        reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

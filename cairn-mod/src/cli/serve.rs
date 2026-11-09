@@ -488,6 +488,7 @@ where
         )),
         sequencer,
         doc_check: doc_check.clone(),
+        reasons: reasons.clone(),
     };
 
     let listener = match tokio::net::TcpListener::bind(listen).await {
