@@ -17,6 +17,7 @@
 pub mod access;
 pub mod cursor;
 pub mod seen;
+pub mod status;
 pub mod subjects;
 pub mod time;
 
@@ -89,5 +90,9 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
     .route(
         &format!("/xrpc/{GET_UNREAD_COUNT}"),
         get(subjects::get_unread_count),
+    )
+    .route(
+        &format!("/xrpc/{GET_ACCOUNT_STATUS}"),
+        get(status::get_account_status),
     )
 }

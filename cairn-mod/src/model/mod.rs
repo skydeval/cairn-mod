@@ -5,6 +5,7 @@
 pub mod cid;
 pub mod context;
 pub mod events;
+pub mod inbox;
 pub mod label_values;
 pub mod labels;
 pub mod queues;

@@ -1,0 +1,65 @@
+//! `tools.ozone.inbox.getAccountStatus`.
+//!
+//! `{src, standing, updatedAt, expiresAt?}`: `updatedAt` the account status
+//! row's `updated_at`, or the Unix epoch with no row; `expiresAt` the
+//! running suspension's end. Standing is judged on one database clock read
+//!. The `did` preview applies ([`super::access`]).
+
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::{GET_ACCOUNT_STATUS, access, internal, time};
+use crate::model::inbox::standing::{account_state, derive};
+use crate::xrpc::AppState;
+use crate::xrpc::moderation::Params;
+
+/// The answer for `did` at `now`, with `src` the service DID.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn account_status(
+    pool: &PgPool,
+    src: &str,
+    did: &str,
+    now: DateTime<Utc>,
+) -> Result<Value, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let row = account_state(&mut conn, did).await?;
+    let standing = derive(row.as_ref(), now);
+    let updated = row.as_ref().map_or(DateTime::UNIX_EPOCH, |r| r.updated_at);
+    let mut v = json!({
+        "src": src,
+        "standing": standing.as_str(),
+        "updatedAt": time::serve(updated),
+    });
+    if let Some(t) = row.as_ref().and_then(|r| r.running_suspension(now)) {
+        v["expiresAt"] = time::serve(t).into();
+    }
+    Ok(v)
+}
+
+/// `GET /xrpc/tools.ozone.inbox.getAccountStatus`.
+pub async fn get_account_status(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    let p = Params::parse(q.as_deref());
+    let v = match access::viewer(&st, &headers, GET_ACCOUNT_STATUS, &p).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let now = match crate::xrpc::compat::db_now(&st.pool).await {
+        Ok(n) => n,
+        Err(e) => return internal(e),
+    };
+    match account_status(&st.pool, st.config.service.did.as_str(), &v.did, now).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}

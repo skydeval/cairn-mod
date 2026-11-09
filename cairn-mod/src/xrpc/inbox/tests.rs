@@ -44,6 +44,7 @@ fn reads() -> Vec<(&'static str, String)> {
         (LIST_ACTIONED_SUBJECTS, String::new()),
         (GET_ACTIONED_SUBJECT, format!("subject={uri}")),
         (GET_UNREAD_COUNT, String::new()),
+        (GET_ACCOUNT_STATUS, String::new()),
     ]
 }
 
@@ -138,4 +139,112 @@ async fn reads_write_nothing(pool: PgPool) {
         .filter(|(t, _)| t != "jti_seen")
         .collect();
     assert_eq!(after, before);
+}
+
+pub(crate) fn account() -> Subject {
+    Subject::account(AUTHOR).unwrap()
+}
+
+/// `getAccountStatus` (S3-06): each standing from the account row, the
+/// epoch with no row, `expiresAt` during a running suspension only.
+#[sqlx::test]
+async fn account_status(pool: PgPool) {
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let get = || async { e.get(GET_ACCOUNT_STATUS, "", Some(&author)).await.1 };
+    let v = get().await;
+    assert_eq!(v["standing"], "good");
+    assert_eq!(v["updatedAt"], "1970-01-01T00:00:00.000Z");
+    assert_eq!(v["src"], "did:web:mod.example");
+    assert!(v.get("expiresAt").is_none());
+    // A record takedown leaves the account in good standing.
+    take_down(&pool, 1).await;
+    assert_eq!(get().await["standing"], "good");
+    let mut mute = Event::new(EventType::Mute, account(), MOD);
+    mute.duration_in_hours = Some(1);
+    write(&pool, &mute).await;
+    let v = get().await;
+    assert_eq!(v["standing"], "warning");
+    assert_ne!(v["updatedAt"], "1970-01-01T00:00:00.000Z");
+    let mut suspend = Event::new(EventType::Takedown, account(), MOD);
+    suspend.duration_in_hours = Some(48);
+    write(&pool, &suspend).await;
+    let v = get().await;
+    assert_eq!(v["standing"], "atRisk");
+    let until: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT suspend_until FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(v["expiresAt"], time::serve(until));
+    // Past suspend_until, still taken down until the reverser runs.
+    sqlx::query(
+        "UPDATE moderation_subject_status SET suspend_until = clock_timestamp() - interval '1 minute'
+         WHERE did = $1 AND record_path = ''",
+    )
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let v = get().await;
+    assert_eq!(v["standing"], "atRisk");
+    assert!(v.get("expiresAt").is_none());
+    write(
+        &pool,
+        &Event::new(EventType::ReverseTakedown, account(), MOD),
+    )
+    .await;
+    write(&pool, &Event::new(EventType::Unmute, account(), MOD)).await;
+    assert_eq!(get().await["standing"], "good");
+}
+
+/// Expiry on the database clock with the host clock skewed.
+#[sqlx::test]
+async fn standing_on_a_skewed_host(pool: PgPool) {
+    let url = crate::testing::db_url(&pool).await;
+    for offset in crate::testing::skew::SKEWS {
+        sqlx::query("TRUNCATE moderation_subject_status")
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::testing::skew::run_skewed("xrpc::inbox::tests::standing_child", offset, &url);
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by standing_on_a_skewed_host in a child process"]
+async fn standing_child() {
+    use crate::testing::skew;
+    let Some((url, offset)) = skew::child_env() else {
+        return;
+    };
+    let pool = crate::db::connect(&url).await.unwrap();
+    skew::assert_skewed(&pool, offset).await;
+    // Ends two minutes away on the database clock: inside the skew either
+    // way, so the host clock would read each one wrong.
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, review_state, takendown, suspend_until, mute_until,
+              created_at, updated_at)
+         VALUES ('did:plc:susp', '', 'none', false, clock_timestamp() + interval '2 minutes',
+                 NULL, clock_timestamp(), clock_timestamp()),
+                ('did:plc:muted', '', 'none', false, NULL,
+                 clock_timestamp() - interval '2 minutes', clock_timestamp(), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
+    let v = status::account_status(&pool, "did:web:x", "did:plc:susp", now)
+        .await
+        .unwrap();
+    assert_eq!(v["standing"], "atRisk");
+    assert!(v.get("expiresAt").is_some());
+    let v = status::account_status(&pool, "did:web:x", "did:plc:muted", now)
+        .await
+        .unwrap();
+    assert_eq!(v["standing"], "good");
+    skew::ok();
 }
