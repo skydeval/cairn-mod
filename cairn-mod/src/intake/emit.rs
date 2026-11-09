@@ -66,7 +66,7 @@ use crate::clients::pds::RecordSource;
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::events::{
-    Event, EventType, appeal, check_external_id, check_taken_down, write_event,
+    Event, EventType, TARGET_APPVIEW, appeal, check_external_id, check_taken_down, write_event,
 };
 use crate::model::labels::{LabelError, Labelers, emit_for_event};
 use crate::model::scope::{self, MembershipSource};
@@ -107,6 +107,15 @@ pub struct Emitted {
     pub target: Option<TargetMatch>,
     /// The `report_snapshot` row's status (a record event that read).
     pub snapshot: Option<SnapshotStatus>,
+}
+
+/// A takedown's `target_services` from its target match ( S11,;
+/// L67): `None` (`network`) when it writes or updates an enforcement outbox
+/// row (a designated PDS target matched, in any mode), else
+/// [`TARGET_APPVIEW`] (label-only: prism enforces it). Every takedown writer
+/// reaches it through [`Intake::emit`].
+pub fn target_services(target: &TargetMatch) -> Option<String> {
+    (!target.writes_rows()).then(|| TARGET_APPVIEW.to_owned())
 }
 
 /// Whether events of `kind` write labels, so the restore's label hold
@@ -260,6 +269,12 @@ where
             did,
         )
         .await?;
+        //  S11: where the takedown is
+        // enforced, decided from the match before the event row is inserted
+        // and never patched after; any caller `targetServices` is ignored.
+        let mut ev = ev.clone();
+        ev.target_services = target_services(&target);
+        let ev = &ev;
         let wrote = match ev.subject.uri() {
             Some(uri) => {
                 let (reads, pre) = self

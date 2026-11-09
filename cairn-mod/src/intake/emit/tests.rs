@@ -37,6 +37,80 @@ fn labelers() -> Labelers {
     )
 }
 
+///  S11 (S3-04): a takedown's `target_services` is decided from the
+/// target match before the insert, in every mode: `appview` with no
+/// target or no match, null when a target matched and rows were written.
+/// Any caller value is ignored, and the chained content holds it at insert.
+#[sqlx::test]
+async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
+    use crate::config::{Did, NormalizedUrl, PdsIdentity, PdsTarget};
+    let background = Index::default();
+    let labelers = labelers();
+    let opts = EmitOptions {
+        labelers: &labelers,
+        deadline: Instant::now() + std::time::Duration::from_secs(10),
+        interactive_first: 0,
+        background: &background,
+        cascade: false,
+    };
+    let stored = |id: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT target_services FROM moderation_event WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let target = |url: &str| PdsTarget {
+        current: PdsIdentity {
+            url: NormalizedUrl::https(url).unwrap(),
+            did: Did::parse("did:web:pds.example").unwrap(),
+        },
+        previous: Vec::new(),
+    };
+    let account = |n: u32| Subject::account(&format!("did:plc:author{n}")).unwrap();
+    for (n, mode, targets, want) in [
+        (1, Mode::Community, vec![], Some("appview")),
+        (
+            2,
+            Mode::Full,
+            vec![target("https://other.example")],
+            Some("appview"),
+        ),
+        (3, Mode::Full, vec![target(crate::intake::tests::PDS)], None),
+        (
+            4,
+            Mode::Community,
+            vec![target(crate::intake::tests::PDS)],
+            None,
+        ),
+    ] {
+        let mut h = intake(&pool, scoped(mode));
+        let mut config = (*h.config).clone();
+        config.enforcement.pds = targets;
+        h.config = Arc::new(config);
+        let mut ev = Event::new(EventType::Takedown, account(n), SCHEDULER);
+        // A caller value never reaches the row (the handler drops it; the
+        // builder overwrites it).
+        ev.target_services = Some("pds".to_owned());
+        let done = h.emit(&ev, &opts).await.unwrap();
+        assert_eq!(stored(done.event_id).await.as_deref(), want, "case {n}");
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM enforcement_outbox WHERE did = $1")
+                .bind(format!("did:plc:author{n}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows > 0, want.is_none(), "case {n}: rows iff network");
+    }
+    // The chained content is final at insert: the chain verifies.
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
 /// A scheduled account takedown: stored with its flag but not cascaded,
 /// attributed to the DID passed in, its capture on the background class
 /// only; a second one is the distinguishable refusal and writes nothing.
