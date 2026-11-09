@@ -15,7 +15,8 @@
 //! - [`RuleView`], [`EventView`]: `urlRule` and `event`; times in
 //!   `toISOString` form ([`time`]).
 //!
-//! - [`mod@write`]: `addRule`, `updateRule`, `removeRule` and cairn's replace.
+//! - `addRule`, `updateRule`, `removeRule` and cairn's replace are in
+//!   [`mod@write`], and `syncSource` is in [`sync`].
 //!
 //! **No message quotes the input.** Every refusal names the field and
 //! the rule, never the value. Lexicon validation is hand-written per input,
@@ -26,6 +27,7 @@ use serde::Serialize;
 
 use crate::error::XrpcError;
 
+pub mod sync;
 pub mod write;
 
 /// The longest stored `url`, in bytes.
