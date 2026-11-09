@@ -22,6 +22,7 @@
 //!   [`compat`]), and the author inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
 //!   (, [`report`]);
+//! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! `com.atproto.moderation.createReport` and
@@ -43,6 +44,7 @@ pub mod input;
 pub mod label;
 pub mod moderation;
 pub mod report;
+pub mod safelink;
 pub mod server;
 pub mod team;
 
@@ -235,7 +237,7 @@ pub fn router(state: AppState) -> Router {
             auth: None,
         },
     );
-    report::routes(Router::new())
+    safelink::routes(report::routes(Router::new()))
         .route("/.well-known/did.json", get(did_json))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
