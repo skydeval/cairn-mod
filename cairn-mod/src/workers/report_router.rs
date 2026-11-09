@@ -29,7 +29,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use crate::db::TxError;
-use crate::model::reports::router::{BatchOutcome, run_batch};
+use crate::model::reports::router::{BatchOutcome, SKIPPED_METRIC, run_batch};
 
 /// The router's fixed interval.
 pub const TICK: Duration = Duration::from_secs(60);
@@ -53,6 +53,12 @@ fn note_success() {
     metrics::gauge!(LAST_SUCCESS_GAUGE).set(secs);
 }
 
+/// Register [`SKIPPED_METRIC`] at 0, so `/metrics` carries it before the
+/// first skip (a counter is otherwise only rendered once incremented).
+pub fn register_metrics() {
+    metrics::counter!(SKIPPED_METRIC).increment(0);
+}
+
 impl ReportRouter {
     /// One batch; sets the gauge when it succeeded.
     ///
@@ -67,6 +73,7 @@ impl ReportRouter {
 
     /// Run [`Self::tick`] every [`TICK`], forever (the first at once).
     pub async fn run(self) {
+        register_metrics();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

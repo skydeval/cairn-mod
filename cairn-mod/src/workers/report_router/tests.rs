@@ -202,3 +202,16 @@ async fn batches_serialize_on_the_cursor_row(pool: PgPool) {
     let d = waiting.await.unwrap();
     assert_eq!(d.inserted, 1);
 }
+
+/// `/metrics` carries the skipped counter at 0 before any skip.
+#[test]
+fn the_skipped_counter_is_rendered_at_zero() {
+    let (recorder, m) = crate::telemetry::metrics::Metrics::unregistered();
+    assert!(!m.render().contains(SKIPPED_METRIC));
+    metrics::with_local_recorder(&recorder, register_metrics);
+    let body = m.render();
+    assert!(
+        body.lines().any(|l| l == format!("{SKIPPED_METRIC} 0")),
+        "{body}"
+    );
+}
