@@ -11,9 +11,9 @@
 //!   handle or display name), `disabled` and `roles` (role tokens), ordered
 //!   by DID with the last DID as the cursor;
 //! - `listOnlineMembers`: enabled members other than the service DID whose
-//!   latest event is within the last 5 minutes (Ozone's default window),
-//!   latest first, `lastActive` that event's time; cairn has no report
-//!   activity table, so events alone count;
+//!   latest event or latest non-automated report activity (,
+//!  ) is within the last 5 minutes (Ozone's default window), latest
+//!   first, `lastActive` the later of the two;
 //! - `addMember`: `400 MemberAlreadyExists` for any existing row (a disabled
 //!   one included); `updateMember`: `400 MemberNotFound`, and the service DID
 //!   itself cannot be updated. `lastUpdatedBy` is the caller's DID. The
@@ -206,14 +206,22 @@ pub async fn list_online_members(
         Err(e) => return e.into_response(),
     };
     let rows: Result<Vec<(String, DateTime<Utc>)>, _> = sqlx::query_as(
-        "SELECT m.did, e.at FROM member m
+        // The later of the member's latest event and latest non-automated
+        // report activity in the window, on one
+        // database clock read.
+        "WITH now AS (SELECT clock_timestamp() - make_interval(secs => $2) AS since)
+         SELECT m.did, greatest(e.at, a.at) AS at FROM member m
+         CROSS JOIN now
          CROSS JOIN LATERAL (
              SELECT max(created_at) AS at FROM moderation_event
-             WHERE created_by = m.did
-               AND created_at >= clock_timestamp() - make_interval(secs => $2)
+             WHERE created_by = m.did AND created_at >= now.since
          ) e
-         WHERE NOT m.disabled AND m.did <> $1 AND e.at IS NOT NULL
-         ORDER BY e.at DESC, m.did LIMIT $3",
+         CROSS JOIN LATERAL (
+             SELECT max(created_at) AS at FROM report_activity
+             WHERE created_by = m.did AND NOT is_automated AND created_at >= now.since
+         ) a
+         WHERE NOT m.disabled AND m.did <> $1 AND greatest(e.at, a.at) IS NOT NULL
+         ORDER BY 2 DESC, m.did LIMIT $3",
     )
     .bind(st.config.service.did.as_str())
     .bind(ONLINE_WINDOW_SECS as f64)

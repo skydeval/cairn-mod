@@ -2,6 +2,8 @@
 //! read back from the rows: what a frame, a check or a purge transaction
 //! wrote, and what it left alone.
 
+mod ticket;
+
 use std::sync::Mutex;
 
 use serde_json::json;

@@ -85,6 +85,14 @@ fn defaults_round_trip() {
     assert_eq!(c.database.url.0, "postgres://u:secretpw@db/cairn");
     assert_eq!(c.prism.url, None);
     assert_eq!(c.prism.restore_grace_hours, 25);
+    assert_eq!(c.assignments.report_claim_minutes, 5);
+    assert_eq!(
+        ok(&set("assignments", "report_claim_minutes = 1440"))
+            .config
+            .assignments
+            .report_claim_minutes,
+        1440
+    );
     assert_eq!(c.relays.urls, default_relays());
     assert_eq!(
         c.relays
@@ -469,6 +477,18 @@ fn set_aside_cases() {
         check: fn(&Config) -> bool,
     }
     let cases = vec![
+        Case {
+            name: "report_claim_minutes zero",
+            text: set("assignments", "report_claim_minutes = 0"),
+            key: "assignments.report_claim_minutes",
+            check: |c| c.assignments.report_claim_minutes == 5,
+        },
+        Case {
+            name: "report_claim_minutes above a day",
+            text: set("assignments", "report_claim_minutes = 1441"),
+            key: "assignments.report_claim_minutes",
+            check: |c| c.assignments.report_claim_minutes == 5,
+        },
         Case {
             name: "reversal_settle_secs below 30",
             text: set("enforcement", "reversal_settle_secs = 29"),

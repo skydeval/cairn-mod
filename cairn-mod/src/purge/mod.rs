@@ -104,8 +104,13 @@ pub fn snapshot_purged() -> XrpcError {
 
 /// Whether an open case holds `did`'s purge: a status row of the account
 /// or any of its records whose review state is `open` or `escalated`, or
-/// that is `appealed`. The one hold check, used by the daily pass and by
-/// each purge transaction's re-read ( adds its ticket hold here).
+/// that is `appealed`; or a report ticket of the DID someone is visibly
+/// working: `escalated` or
+/// `assigned`, or with an active permanent claim (a `moderator_assignment`
+/// with its `report_id` and a null `end_at`). An untouched `open` or
+/// `queued` ticket adds nothing. The one hold check, used by the daily pass
+/// and by each purge transaction's re-read. Report, activity, claim and
+/// queue rows are never purged.
 ///
 /// # Errors
 ///
@@ -114,7 +119,12 @@ pub async fn held<'e>(conn: impl sqlx::PgExecutor<'e>, did: &str) -> Result<bool
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
                         WHERE did = $1
-                          AND (review_state IN ('open', 'escalated') OR appealed IS TRUE))",
+                          AND (review_state IN ('open', 'escalated') OR appealed IS TRUE))
+             OR EXISTS (SELECT 1 FROM report r
+                        WHERE r.did = $1 AND r.status <> 'closed'
+                          AND (r.status IN ('escalated', 'assigned')
+                               OR EXISTS (SELECT 1 FROM moderator_assignment ma
+                                          WHERE ma.report_id = r.id AND ma.end_at IS NULL)))",
     )
     .bind(did)
     .fetch_one(conn)

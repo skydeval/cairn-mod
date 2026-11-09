@@ -67,6 +67,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out, rules)?;
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
+    let assignments = load_assignments(Section::take(&mut root, "assignments", out), out);
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
@@ -94,6 +95,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             enforcement,
             reports,
             labels,
+            assignments,
             ui,
             #[cfg(feature = "stubs")]
             dev,
@@ -317,6 +319,16 @@ fn load_retention(mut s: Section, out: &mut Vec<SetAside>) -> RetentionConfig {
     s.finish(out);
     RetentionConfig {
         deleted_account_days: u32::try_from(days).unwrap_or(90),
+    }
+}
+
+/// `[assignments]`: `report_claim_minutes` in `1..=1440`,
+/// default 5; out of range is set aside.
+fn load_assignments(mut s: Section, out: &mut Vec<SetAside>) -> AssignmentsConfig {
+    let minutes = s.opt_int("report_claim_minutes", 1..=1440, 5, out);
+    s.finish(out);
+    AssignmentsConfig {
+        report_claim_minutes: u32::try_from(minutes).unwrap_or(5),
     }
 }
 

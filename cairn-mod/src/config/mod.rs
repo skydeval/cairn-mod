@@ -147,6 +147,8 @@ pub struct Config {
     pub reports: ReportsConfig,
     /// `[labels]`.
     pub labels: LabelsConfig,
+    /// `[assignments]`.
+    pub assignments: AssignmentsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
     /// `[dev]`: read only by a build with the `stubs` feature (decisions
@@ -366,6 +368,14 @@ pub struct ReportsConfig {
 pub struct LabelsConfig {
     /// Optional label definitions file.
     pub definitions_file: Option<PathBuf>,
+}
+
+/// `[assignments]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssignmentsConfig {
+    /// The length of a temporary report claim, `1..=1440`, default 5
+    /// (Ozone's `OZONE_ASSIGNMENT_REPORT_DURATION_MS`).
+    pub report_claim_minutes: u32,
 }
 
 /// `[ui]`.
