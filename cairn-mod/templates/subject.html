@@ -4,7 +4,9 @@
 {% include "nav.html" %}{% endblock %}
 {% block content %}
 <h1>Subject</h1>
+{% if !inbox_link.is_empty() %}<nav class="tabs"><ul><li><a href="{{ subject_link }}" aria-current="page">Subject</a></li><li><a href="{{ inbox_link }}">Inbox preview</a></li></ul></nav>{% endif %}
 {% include "subject_panel.html" %}
 {{ reveal|safe }}
 {{ actions|safe }}
+{{ appeal|safe }}
 {% endblock %}

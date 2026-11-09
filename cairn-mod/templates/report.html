@@ -9,6 +9,7 @@
 <p class="report-nav"><a class="list" href="{{ r.list }}">Back to the list</a>{% if !r.prev.is_empty() %} · <a class="prev" href="{{ r.prev }}">Previous report</a>{% endif %}{% if !r.next.is_empty() %} · <a class="next" href="{{ r.next }}">Next report</a>{% endif %}</p>
 <p class="badges"><span class="badge reason">{{ r.reason }}</span> <span class="badge status">{{ r.status }}</span> <span class="badge priority">priority {{ r.priority }}</span>{% if r.muted %} <span class="badge muted">muted</span>{% endif %}{% if r.automated %} <span class="badge automated">automated</span>{% endif %} <span class="badge queue">{{ r.queue }}</span></p>
 <p class="reporter">Reported by {{ r.reporter }} at {{ r.created }}; updated {{ r.updated }}.</p>
+{% if !r.sees.is_empty() %}<p class="reporter-sees">{{ r.sees }}</p>{% endif %}
 {% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}
 {% if !r.action_note.is_empty() %}<p class="action-note">Note sent with the linked action: {{ r.action_note }}</p>{% endif %}
 {% if !r.actions.is_empty() %}<p class="linked-actions">Linked actions: {% for a in r.actions %}#{{ a }}{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}

@@ -103,15 +103,20 @@ pub struct PanelConfig {
     /// `[assignments] report_claim_minutes` (the report screen's viewer
     /// claims, ).
     pub report_claim_minutes: u32,
+    /// `[inbox] appeal_window_months` (the inbox preview's appeal state,
+    /// ).
+    pub appeal_window_months: u32,
 }
 
 impl Default for PanelConfig {
-    /// No targets, the default 25-hour grace and 5-minute claims.
+    /// No targets, the default 25-hour grace, 5-minute claims and 6-month
+    /// appeal window.
     fn default() -> Self {
         Self {
             targets: Vec::new(),
             restore_grace: TimeDelta::hours(25),
             report_claim_minutes: 5,
+            appeal_window_months: 6,
         }
     }
 }
@@ -123,6 +128,7 @@ impl PanelConfig {
             targets: c.enforcement.pds.clone(),
             restore_grace: TimeDelta::hours(i64::from(c.prism.restore_grace_hours)),
             report_claim_minutes: c.assignments.report_claim_minutes,
+            appeal_window_months: c.inbox.appeal_window_months,
         }
     }
 }

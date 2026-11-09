@@ -312,6 +312,6 @@ pub fn router(state: AppState) -> Router {
 }
 
 #[cfg(test)]
-mod compat_tests;
+pub(crate) mod compat_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -95,6 +95,19 @@ pub trait UiService: Send + Sync + 'static {
     fn list_pds<'a>(&'a self, _did: &'a str, _cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
         Box::pin(async { PdsListing::Failed("no listing source".into()) })
     }
+
+    /// An inbox appeal by the signed-in member `member` with the
+    /// `appealActionedSubject` body `body`, exactly as
+    /// the XRPC method runs it for an active member
+    /// ([`crate::xrpc::inbox::appeal::appeal_as`]). A service without source
+    /// clients cannot file one.
+    fn inbox_appeal<'a>(
+        &'a self,
+        _member: &'a str,
+        _body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -194,6 +207,22 @@ where
                 },
                 Err(f) => PdsListing::Failed(f.to_string()),
             }
+        })
+    }
+
+    fn inbox_appeal<'a>(
+        &'a self,
+        member: &'a str,
+        body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), XrpcError>> {
+        Box::pin(async move {
+            let route = crate::xrpc::inbox::appeal::AppealRoute {
+                app: self.app.clone(),
+                intake: self.intake.clone(),
+            };
+            crate::xrpc::inbox::appeal::appeal_as(&route, member, true, &body)
+                .await
+                .map(|_| ())
         })
     }
 }

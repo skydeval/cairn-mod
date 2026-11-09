@@ -55,6 +55,8 @@ pub(super) struct Env {
     pub(super) http: reqwest::Client,
     /// The intake's E5 fake (with the emit route).
     index: Option<Arc<crate::intake::tests::Index>>,
+    /// The intake's E1 fake (with the emit route).
+    pub(super) e1: Option<Arc<crate::intake::tests::E1>>,
 }
 
 /// A signed-in member: the cookie header and the CSRF token.
@@ -100,29 +102,32 @@ async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
         &loaded.config,
         EcKey::from_bytes(&[9u8; 32]).unwrap(),
     ));
-    let (xrpc, service, scope, index): (_, Option<Arc<dyn service::UiService>>, _, _) = if emit {
-        let xrpc = crate::xrpc::tests::env(pool).await;
-        let h = crate::intake::tests::intake(pool, crate::intake::tests::scoped(Mode::Community));
-        let scope = h.scope.clone();
-        let index = h.index.clone();
-        let route = EmitRoute {
-            app: xrpc.state.clone(),
-            intake: Arc::new(h),
-            background: Arc::new(crate::intake::tests::Index::default()),
-            reasons: Arc::new(ReasonList::default_list()),
-            label_values: Arc::new(LabelValues::default_set()),
-            pusher: Some(PusherHandle::new()),
+    let (xrpc, service, scope, index, e1): (_, Option<Arc<dyn service::UiService>>, _, _, _) =
+        if emit {
+            let xrpc = crate::xrpc::tests::env(pool).await;
+            let h =
+                crate::intake::tests::intake(pool, crate::intake::tests::scoped(Mode::Community));
+            let scope = h.scope.clone();
+            let index = h.index.clone();
+            let e1 = h.membership.clone();
+            let route = EmitRoute {
+                app: xrpc.state.clone(),
+                intake: Arc::new(h),
+                background: Arc::new(crate::intake::tests::Index::default()),
+                reasons: Arc::new(ReasonList::default_list()),
+                label_values: Arc::new(LabelValues::default_set()),
+                pusher: Some(PusherHandle::new()),
+            };
+            let service: Arc<dyn service::UiService> = Arc::new(route);
+            (Some(xrpc), Some(service), scope, Some(index), Some(e1))
+        } else if let Some(m) = mode {
+            let scope = crate::model::scope::ScopeHandle::fixed(crate::intake::tests::scoped(m));
+            (None, None, scope, None, None)
+        } else {
+            let (_w, scope) =
+                crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
+            (None, None, scope, None, None)
         };
-        let service: Arc<dyn service::UiService> = Arc::new(route);
-        (Some(xrpc), Some(service), scope, Some(index))
-    } else if let Some(m) = mode {
-        let scope = crate::model::scope::ScopeHandle::fixed(crate::intake::tests::scoped(m));
-        (None, None, scope, None)
-    } else {
-        let (_w, scope) =
-            crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
-        (None, None, scope, None)
-    };
     let state = UiState {
         pool: pool.clone(),
         flows: Flows::new(client, http, resolver),
@@ -155,6 +160,7 @@ async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
             .build()
             .unwrap(),
         index,
+        e1,
     }
 }
 

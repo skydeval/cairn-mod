@@ -1160,6 +1160,14 @@ pub struct SubjectTemplate<'a> {
     /// Private posts section ([`super::context::section_for`]), rendered, or
     /// empty.
     pub reveal: &'a str,
+    /// An account's inbox preview tab ([`super::inbox::inbox_link`]), or
+    /// empty for a record.
+    pub inbox_link: &'a str,
+    /// This screen's link (the tabs' other half).
+    pub subject_link: &'a str,
+    /// The appeal-on-behalf form ([`super::inbox::form_for`]), rendered, or
+    /// empty when the subject has no appealable action.
+    pub appeal: &'a str,
 }
 
 /// The screen's query.
@@ -1243,6 +1251,29 @@ pub async fn subject(
         Err(e) => return Error::from(e).into_response(),
     };
     let refresh = refresh_url(&view.subject);
+    let subject_link = {
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        q.append_pair("subject", &view.subject);
+        format!("/ui/subject?{}", q.finish())
+    };
+    let inbox_link = if subject.is_record() {
+        String::new()
+    } else {
+        super::inbox::inbox_link(subject.did())
+    };
+    let appeal = match super::inbox::form_for(&st.pool, &s.did, &subject, &subject_link).await {
+        Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
+            form: &form,
+            csrf: &s.csrf,
+        })
+        .render()
+        {
+            Ok(a) => a,
+            Err(_) => return crate::error::XrpcError::internal().into_response(),
+        },
+        Ok(None) => String::new(),
+        Err(e) => return Error::from(e).into_response(),
+    };
     no_store(render(
         StatusCode::OK,
         &SubjectTemplate {
@@ -1255,6 +1286,9 @@ pub async fn subject(
             trigger: TRIGGER_OPEN,
             actions: &actions,
             reveal: &reveal,
+            inbox_link: &inbox_link,
+            subject_link: &subject_link,
+            appeal: &appeal,
         },
     ))
 }

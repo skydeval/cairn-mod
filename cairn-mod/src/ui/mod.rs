@@ -45,6 +45,7 @@
 pub mod actions;
 pub mod context;
 pub mod email;
+pub mod inbox;
 pub mod oauth;
 pub mod outbox;
 pub mod queues;
@@ -369,6 +370,8 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/team/role", axum::routing::post(screens::set_role))
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
+        .route(inbox::INBOX_PATH, get(inbox::inbox))
+        .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
         .route(
@@ -606,6 +609,8 @@ mod claims_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod inbox_tests;
+#[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
@@ -613,6 +618,8 @@ mod outbox_tests;
 mod queues_tests;
 #[cfg(test)]
 mod report_actions_tests;
+#[cfg(test)]
+mod report_sees_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]

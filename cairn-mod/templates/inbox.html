@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% macro opt(name, cur) %}<option value="{{ name }}"{% if cur == name %} selected{% endif %}>{{ name }}</option>{% endmacro %}
+{% block title %}inbox preview{% endblock %}
+{% block header %}{% include "status.html" %}
+{% include "nav.html" %}{% endblock %}
+{% block content %}
+<h1>Account {{ v.did }}</h1>
+<nav class="tabs"><ul><li><a href="{{ v.subject_link }}">Subject</a></li><li><a href="{{ v.inbox_link }}" aria-current="page">Inbox preview</a></li></ul></nav>
+<p class="preview-note">What this account sees in its inbox. Opening this tab marks nothing read.</p>
+{% if !v.notice.is_empty() %}<p class="notice">{{ v.notice }}</p>{% endif %}
+<section class="inbox-standing">
+<h2>Standing</h2>
+<p class="standing">{{ v.standing }}{% if !v.standing_expires.is_empty() %} until {{ v.standing_expires }}{% endif %} (updated {{ v.standing_updated }})</p>
+</section>
+<section class="inbox-subjects">
+<h2>Actioned subjects</h2>
+<form method="get" action="/ui/inbox" class="subjects-filter"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="section" value="{{ v.section }}"><input type="hidden" name="reason" value="{{ v.reason }}">
+<label>Show <select name="filter">{% call opt("all", v.filter) %}{% call opt("pending", v.filter) %}{% call opt("resolved", v.filter) %}{% call opt("unread", v.filter) %}</select></label>
+<label>Sort by <select name="sort">{% call opt("updatedAt", v.sort) %}{% call opt("createdAt", v.sort) %}</select></label>
+<label>Direction <select name="direction">{% call opt("desc", v.direction) %}{% call opt("asc", v.direction) %}</select></label>
+<button>Apply</button></form>
+{% if v.subjects.is_empty() %}<p class="empty">No actioned subjects.</p>{% endif %}
+{% for s in v.subjects %}<details class="actioned-subject">
+<summary><a href="{{ s.link }}">{{ s.subject }}</a>: {{ s.latest }} · {{ s.enforcement }} · appeal {{ s.appeal }}{% if !s.read %} · unread{% endif %}</summary>
+{% if s.private %}<p class="private-note">A private post: its clear fields, from cairn's newest stored snapshot. Reveal on the subject screen.</p>
+{% if s.clear.is_empty() %}<p class="empty">No stored snapshot.</p>{% else %}<dl class="clear-fields">{% for f in s.clear %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>{% endif %}{% endif %}
+<p class="enforcement">Enforcement: {{ s.enforcement }}{% if !s.labels.is_empty() %}; labels {{ s.labels }}{% endif %}</p>
+<p class="appeal-state">Appeal: {{ s.appeal }}{% if !s.appealable_until.is_empty() %}; appealable until {{ s.appealable_until }}{% endif %}{% if !s.outcome.is_empty() %}; outcome {{ s.outcome }}{% endif %}</p>
+{% if !s.reports.is_empty() %}<p class="reports-summary">{{ s.reports }}</p>{% endif %}
+<table class="action-history"><thead><tr><th>Action</th><th>When</th><th>Labels</th><th>Scope</th><th>Expires</th><th>Reversed</th></tr></thead><tbody>
+{% for a in s.actions %}<tr><td>{{ a.kind }}</td><td>{{ a.at }}</td><td>{{ a.labels }}</td><td>{{ a.scope }}</td><td>{{ a.expires }}</td><td>{{ a.reversed }}</td></tr>
+{% endfor %}</tbody></table>
+{% match s.form %}{% when Some with (form) %}{% include "appeal_form.html" %}{% when None %}{% endmatch %}
+</details>
+{% endfor %}
+</section>
+<section class="inbox-reports">
+<h2>Reports filed</h2>
+{% if v.filed.is_empty() %}<p class="empty">No reports filed.</p>{% endif %}
+{% for r in v.filed %}<details class="filed-report">
+<summary><a href="/ui/reports/{{ r.id }}">Report {{ r.id }}</a>: {{ r.reason_type }} on {{ r.subject }} · {{ r.status }}</summary>
+<p>Filed {{ r.created }}.</p>
+{% if !r.resolution.is_empty() %}<p class="resolution">Resolution: {{ r.resolution }}</p>{% endif %}
+</details>
+{% endfor %}
+</section>
+<section class="inbox-notifications">
+<h2>Notifications</h2>
+<p class="unread-counts">Unread: reports {{ v.unread_reports }}, subjects {{ v.unread_subjects }}, account status {{ v.unread_account }}</p>
+<form method="get" action="/ui/inbox" class="notifications-filter"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="filter" value="{{ v.filter }}"><input type="hidden" name="sort" value="{{ v.sort }}"><input type="hidden" name="direction" value="{{ v.direction }}">
+<label>Section <select name="section"><option value="">all</option>{% call opt("reports", v.section) %}{% call opt("subjects", v.section) %}{% call opt("accountStatus", v.section) %}</select></label>
+<label>Reason <select name="reason"><option value="">all</option>{% call opt("reportResolved", v.reason) %}{% call opt("reportReopened", v.reason) %}{% call opt("actionTaken", v.reason) %}{% call opt("actionReversed", v.reason) %}{% call opt("appealResolved", v.reason) %}{% call opt("standingChanged", v.reason) %}</select></label>
+<label><input type="checkbox" name="unread" value="true"{% if v.unread %} checked{% endif %}> Unread only</label>
+<button>Apply</button></form>
+{% if v.notifications.is_empty() %}<p class="empty">No notifications.</p>{% else %}<table class="notifications"><thead><tr><th>Reason</th><th>About</th><th>When</th><th>Read</th></tr></thead><tbody>
+{% for n in v.notifications %}<tr><td>{{ n.reason }}</td><td>{{ n.target }}</td><td>{{ n.at }}</td><td>{% if n.read %}read{% else %}unread{% endif %}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+</section>
+<section class="inbox-preferences">
+<h2>Preferences</h2>
+<dl class="preferences"><dt>Reports</dt><dd>{% if v.pref_reports %}on{% else %}off{% endif %}</dd><dt>Account</dt><dd>{% if v.pref_account %}on{% else %}off{% endif %}</dd><dt>Labels</dt><dd>{% if v.pref_labels %}on{% else %}off{% endif %}</dd></dl>
+</section>
+{% endblock %}

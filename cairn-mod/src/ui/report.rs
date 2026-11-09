@@ -225,6 +225,77 @@ pub struct ReportDetail {
     pub cid: String,
     /// The notice after an action or No-action, or empty.
     pub notice: String,
+    /// The "What the reporter sees" line ([`reporter_sees`]).
+    pub sees: String,
+}
+
+/// The "What the reporter sees" line, from and
+/// derivations: the reporter's `pending`/`resolved` and, resolved,
+/// the `resolution` outcome and public action; for an appeal report, what
+/// the author sees when it is the subject's current ticket, else that it is
+/// an earlier one; for an appeal filed by someone other than the author
+/// (a moderator's `emitEvent` appeal), where its notification goes. No note
+/// text is read.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reporter_sees(pool: &PgPool, src: &str, r: &ReportRow) -> Result<String, Error> {
+    use crate::model::inbox::appeal::{closing_activity, outcome_of, ticket};
+    if crate::model::reports::is_appeal(&r.report_type) {
+        let mut c = pool.acquire().await?;
+        let current = ticket(&mut c, &r.did, &r.record_path).await?;
+        let mut line = match current {
+            Some(t) if t.id == r.id && t.is_closed() => {
+                let outcome = match closing_activity(&mut c, t.id).await? {
+                    Some((_, meta)) => outcome_of(&mut c, &t, meta.as_ref()).await?,
+                    None => None,
+                };
+                format!(
+                    "What the author sees: resolved ({}).",
+                    outcome.map_or("unknown", |o| o.as_str())
+                )
+            }
+            Some(t) if t.id == r.id => "What the author sees: pending.".to_owned(),
+            _ => "An earlier appeal ticket, not the subject's current one; the author's inbox \
+                  shows the current ticket."
+                .to_owned(),
+        };
+        if r.reporter_did != r.did {
+            line.push_str(&format!(
+                " Its notification goes to the filing moderator, {}.",
+                r.reporter_did
+            ));
+        }
+        return Ok(line);
+    }
+    let p = Params::from_pairs(vec![("id".to_owned(), r.id.to_string())]);
+    let v = match crate::xrpc::inbox::reports::get(pool, src, &r.reporter_did, &p).await {
+        Ok(v) => v,
+        Err(Error::Xrpc(_)) => {
+            return Ok("The reporter's inbox does not list this report.".to_owned());
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(res) = v.get("resolution") else {
+        return Ok(format!(
+            "What the reporter sees: {}.",
+            v["report"]["status"].as_str().unwrap_or("pending")
+        ));
+    };
+    let mut line = format!(
+        "What the reporter sees: resolved, {}",
+        res["outcome"].as_str().unwrap_or("other")
+    );
+    if let Some(a) = res["actionTaken"].as_str() {
+        line.push_str(&format!(" ({a}"));
+        if let Some(s) = res["scope"].as_str() {
+            line.push_str(&format!(", scope {s}"));
+        }
+        line.push(')');
+    }
+    line.push('.');
+    Ok(line)
 }
 
 /// The viewers line (the 30 s poll's swap target).
@@ -487,6 +558,7 @@ pub async fn gather(
         None => None,
     };
     Ok(ReportDetail {
+        sees: reporter_sees(pool, &st.service_did, r).await?,
         actionable: actionable(&r.status),
         no_action_scope: no_action_scope(&r.report_type, &queue_types),
         types: default_report_types(&r.report_type, &queue_types).join(", "),
