@@ -22,7 +22,9 @@
 //!   ); a report's `reportType` must be listed (`400
 //!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
 //!    label, takedown, mute or unmute; no U+0000 in any string; a
-//!    well-formed `modTool`;
+//!    well-formed `modTool`; a well-formed `reportAction`
+//!   , parsed with
+//!    the body;
 //! 5. [`Intake::emit`]: the label hold, scope, the pre-check, the reads and
 //!    the event transaction. It runs in a task the handler awaits, so a
 //!    client that disconnects does not cut it short ().
@@ -31,6 +33,8 @@
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
 //! present, `[]` when it has none).
 
+#[cfg(test)]
+mod report_action_tests;
 #[cfg(test)]
 mod tests;
 
@@ -127,6 +131,8 @@ struct Input {
     mod_tool: Option<Value>,
     #[serde(default)]
     external_id: Option<String>,
+    #[serde(default)]
+    report_action: Option<Value>,
 }
 
 /// The fields of the  event types; anything else is ignored.
@@ -282,6 +288,7 @@ pub async fn admit_event<M, I, R, A, D>(
 ) -> Result<Event, XrpcError> {
     let caller = super::caller(&st.app, headers, EMIT_EVENT).await?;
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
+    let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
     authorize(caller.role, &ev)?;
     check_values(
@@ -291,6 +298,12 @@ pub async fn admit_event<M, I, R, A, D>(
         &st.reasons,
         &st.label_values,
     )?;
+    // : the `reportAction` shape check, with the value checks.
+    ev.report_action = raw_action
+        .as_ref()
+        .filter(|v| !v.is_null())
+        .map(crate::model::reports::action::parse)
+        .transpose()?;
     Ok(ev)
 }
 

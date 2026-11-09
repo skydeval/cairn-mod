@@ -191,6 +191,10 @@ pub struct Event {
     /// `modTool`, checked ([`mod_tool::parse`]): its canonical DAG-CBOR,
     /// stored in `moderation_event.mod_tool`.
     pub mod_tool: Option<Vec<u8>>,
+    /// `reportAction`: the reports this event acts on. The
+    /// timed reverser's, the cascade's and the router's events never carry
+    /// one.
+    pub report_action: Option<crate::model::reports::action::ReportActionSpec>,
 }
 
 impl Event {
@@ -216,6 +220,7 @@ impl Event {
             trigger_event_id: None,
             policies: Vec::new(),
             mod_tool: None,
+            report_action: None,
         }
     }
 

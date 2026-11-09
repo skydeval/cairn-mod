@@ -150,6 +150,19 @@ fn label_error(e: LabelError) -> XrpcError {
     }
 }
 
+///  report-row step: `reportAction`'s reports, locked
+/// after the chain-tip lock and before any label or outbox row; an `ids`
+/// error fails the whole transaction.
+pub(crate) async fn report_action(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    event_id: i64,
+) -> Result<(), XrpcError> {
+    crate::model::reports::action::apply(tx, ev, event_id)
+        .await
+        .map(|_| ())
+}
+
 /// What one transaction wrote that the caller acts on.
 struct Wrote {
     event_id: i64,
@@ -222,6 +235,10 @@ where
             .map_err(db_error)?;
             check_taken_down(ev.kind, taken)?;
         }
+        // : `reportAction`'s lock-free `ids` check, after
+        // every check before it and before the external-id check (the
+        // stated ordering difference) and any external read.
+        crate::model::reports::action::precheck(&self.pool, ev).await?;
         check_external_id(&mut c, ev).await.map_err(event_error)
     }
 
@@ -311,7 +328,8 @@ where
         let mut ev = ev.clone();
         ev.blob_cids = rows::takedown_blob_cids(target, &covered);
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        // ( report-row step and  auto-tagger run here.)
+        //  report-row step ( auto-tagger goes here too).
+        report_action(tx, &ev, written.event_id).await?;
         if let Some(doc) = &reads.doc {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
             did::store_with_snapshot(conn, doc)
@@ -375,7 +393,8 @@ where
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
         let suspend = ev.timed_hours().is_some();
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        // ( report-row step and  auto-tagger run here.)
+        //  report-row step ( auto-tagger goes here too).
+        report_action(tx, ev, written.event_id).await?;
         let empty = CoveredSet::default();
         let written_rows = rows::write_takedown_rows(
             tx,
@@ -521,7 +540,8 @@ where
             .await
             .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        // ( report-row step and  auto-tagger run here.)
+        //  report-row step ( auto-tagger goes here too).
+        report_action(tx, &ev, written.event_id).await?;
         let mut snapshot = None;
         if let Some(r) = reads {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;

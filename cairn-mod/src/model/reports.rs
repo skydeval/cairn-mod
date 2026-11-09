@@ -21,6 +21,7 @@
 #[cfg(test)]
 mod tests;
 
+pub mod action;
 pub mod router;
 pub mod store;
 

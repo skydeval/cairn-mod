@@ -571,6 +571,9 @@ where
                 .map_err(event_error)?;
         }
         let written = write_event(tx, ev).await.map_err(event_error)?;
+        // A moderator's report may carry `reportAction`; a
+        // report event changes no report, but its `ids` are checked.
+        emit::report_action(tx, ev, written.event_id).await?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
         if let Some(doc) = &reads.doc {
             did::store_with_snapshot(conn, doc)
