@@ -1,0 +1,776 @@
+//! The report detail screen, over
+//! the same service layer as the report XRPC methods.
+//!
+//! `GET /ui/reports/{id}`, every role; a report in a queue hidden from the
+//! member by strict access is "not found", as `getReport` answers. The
+//! screen shows:
+//!
+//! - **header badges**: reason, status, priority (empty until ),
+//!   muted, automated, queue; the reporter and the reporter's comment;
+//! - **the subject panel**: the subject screen's panels
+//!   ([`super::subject::SubjectPanelTemplate`], refreshed as there), its
+//!   reveal forms and Context or Private posts section, unchanged. A report
+//!   always has its report event on the subject, so a private record is
+//!   revealable by the record basis and an account's private posts by the
+//!   account basis; strict access never decides it;
+//! - **claim / unclaim**: a permanent claim for oneself (an admin may pick
+//!   an active member), `report.assignModerator`'s checks and transaction;
+//!   unclaim on any active permanent claim, anyone's
+//!   (`report.unassignModerator`); a claim by a DID that is no longer an
+//!   active member is marked "claimed by a former member";
+//! - **viewers**: other members' active temporary claims, polled every 30 s
+//!   (`GET …/viewers`). Once the page has loaded, an htmx `POST …/view`
+//!   with the CSRF token makes the viewer's own temporary claim (never the
+//!   `GET`); any failure of it shows nothing;
+//! - **the activity timeline** (`listActivities`, newest first) with an
+//!   internal-note and a public-note form (`noteActivity`), and Escalate
+//!   and Re-open (closed only), each with
+//!   an optional internal note (`createActivity`);
+//! - **reassign queue** (`reassignQueue`; the member's visible live enabled
+//!   queues, or Unmatched), offered while the report is not closed;
+//! - **previous and next** report in the list the member came from (the
+//!   list's filters ride on the query string).
+//!
+//! **Note warnings.** Once the member has revealed on the subject
+//! (the comment warning's own check, [`super::actions::has_private_view`]),
+//! the internal-note inputs and the routing comment carry [`NOTE_WARNING`]
+//! and the public-note input [`PUBLIC_NOTE_WARNING`]. No filter.
+//!
+//! Every state-changing form carries the CSRF token; a written change
+//! redirects back to the screen, a refusal answers its status with the
+//! service layer's error name and message.
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use sqlx::PgPool;
+
+use super::actions::{Fields, has_private_view};
+use super::reports::{
+    REPORTS_PATH, ReportsForm, active_members, queue_label, queue_names, visible_queues,
+};
+use super::screens::{failed, href, subject_text, when};
+use super::session::Session;
+use super::status::StatusView;
+use super::subject::{SubjectPanelTemplate, TRIGGER_OPEN, parse_subject, refresh_url, view_for};
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::Role;
+use crate::error::{Error, XrpcError};
+use crate::model::queues::QueueAccess;
+use crate::model::reports::store::ReportRef;
+use crate::model::reports::{ActivityType, ReportStatus, check_no_nul};
+use crate::xrpc::moderation::{Params, cursor};
+use crate::xrpc::report::activities::{ActivityRequest, create_activity_as, list_activity_rows};
+use crate::xrpc::report::claims::{check_claim, claim_as, unclaim_as};
+use crate::xrpc::report::moves::reassign_as;
+use crate::xrpc::report::reads::query_report_rows;
+use crate::xrpc::report::views::{ActivityRow, ReportRow, report_by_id};
+
+/// The note warning on internal notes and routing comments after a
+/// reveal on the subject, word for word.
+pub const NOTE_WARNING: &str = "Stored and visible to all team members, triage included.";
+/// The public-note and note-to-the-reporter warning, word for
+/// word.
+pub const PUBLIC_NOTE_WARNING: &str = "Stored and visible to all team members, triage included. \
+     The reporter may be shown this note; do not quote private content.";
+/// The claim mark for a DID that is no longer an active member.
+pub const CLAIMED_BY_FORMER: &str = "claimed by a former member";
+/// The viewers line's poll, as the stock UI's interval.
+pub const VIEWERS_TRIGGER: &str = "every 30s";
+/// Activities the timeline shows per page.
+pub const ACTIVITY_PAGE: i64 = 50;
+
+/// The detail's query: the list's filters (for previous and next) and the
+/// timeline's page cursor.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DetailQuery {
+    /// The list's filters.
+    #[serde(flatten)]
+    pub list: ReportsForm,
+    /// The activity timeline's cursor.
+    pub activities: String,
+}
+
+/// One activity on the timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityLine {
+    /// The activity id.
+    pub id: i64,
+    /// When.
+    pub at: String,
+    /// The short type (`note`, `close`, …).
+    pub kind: String,
+    /// "open → closed", or empty for a note.
+    pub change: String,
+    /// The creator.
+    pub by: String,
+    /// Automated.
+    pub automated: bool,
+    /// The internal note, or empty.
+    pub internal_note: String,
+    /// The public note, or empty.
+    pub public_note: String,
+    /// The meta as JSON, or empty.
+    pub meta: String,
+}
+
+/// A member an admin may claim the report for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberOption {
+    /// The DID.
+    pub did: String,
+    /// The handle, or empty.
+    pub handle: String,
+}
+
+/// A queue the report may be moved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveOption {
+    /// The id (`-1`: Unmatched).
+    pub id: i32,
+    /// The name.
+    pub name: String,
+}
+
+/// Everything the detail shows; plain data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportDetail {
+    /// The report id.
+    pub id: i64,
+    /// The status.
+    pub status: String,
+    /// The reason token.
+    pub reason: String,
+    /// The priority (empty until ).
+    pub priority: String,
+    /// Muted at creation.
+    pub muted: bool,
+    /// From automated tooling.
+    pub automated: bool,
+    /// The queue as a row shows it.
+    pub queue: String,
+    /// The reporter.
+    pub reporter: String,
+    /// The reporter's comment, or empty.
+    pub comment: String,
+    /// The DID or at-URI.
+    pub subject: String,
+    /// When reported.
+    pub created: String,
+    /// Last updated.
+    pub updated: String,
+    /// The note sent with a linked action, or empty.
+    pub action_note: String,
+    /// The linked action event ids.
+    pub actions: Vec<i64>,
+    /// The active permanent claim's DID, or empty.
+    pub claimed_by: String,
+    /// That DID is no longer an active member.
+    pub claimed_by_former: bool,
+    /// The member is an admin (the claim's member select).
+    pub admin: bool,
+    /// The members an admin may claim for.
+    pub members: Vec<MemberOption>,
+    /// The other members' active temporary claims.
+    pub viewers: Vec<String>,
+    /// Escalate is offered.
+    pub can_escalate: bool,
+    /// Re-open is offered.
+    pub can_reopen: bool,
+    /// Reassign is offered (not closed).
+    pub can_move: bool,
+    /// The queues it may move to.
+    pub moves: Vec<MoveOption>,
+    /// The timeline, newest first.
+    pub activities: Vec<ActivityLine>,
+    /// The timeline's next page, or empty.
+    pub older: String,
+    /// [`NOTE_WARNING`] after a reveal, or empty.
+    pub note_warning: String,
+    /// [`PUBLIC_NOTE_WARNING`] after a reveal, or empty.
+    pub public_warning: String,
+    /// The previous report in the list, or empty.
+    pub prev: String,
+    /// The next report in the list, or empty.
+    pub next: String,
+    /// The list's link.
+    pub list: String,
+    /// The list's filters as a query string (carried by every form).
+    pub back: String,
+    /// The CSRF token.
+    pub csrf: String,
+}
+
+/// The viewers line (the 30 s poll's swap target).
+#[derive(Template)]
+#[template(path = "report_viewers.html")]
+pub struct ViewersTemplate<'a> {
+    /// The report.
+    pub id: i64,
+    /// The other members' temporary claims.
+    pub viewers: &'a [String],
+    /// The poll.
+    pub trigger: &'a str,
+}
+
+/// The report detail screen.
+#[derive(Template)]
+#[template(path = "report.html")]
+pub struct ReportTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token (sign-out form).
+    pub csrf: &'a str,
+    /// The detail.
+    pub r: &'a ReportDetail,
+    /// The viewers line, rendered.
+    pub viewers: &'a str,
+    /// The subject panel, rendered.
+    pub panel: &'a str,
+    /// The reveal forms and Context section, rendered, or empty.
+    pub reveal: &'a str,
+    /// The action form, rendered, or empty.
+    pub actions: &'a str,
+}
+
+/// The active permanent claim's DID on report `id`.
+async fn permanent_claim(pool: &PgPool, id: i64) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT did FROM moderator_assignment
+         WHERE report_id = $1 AND end_at IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// The other members' active temporary claims on report `id` (the
+/// database clock).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn viewers(pool: &PgPool, id: i64, me: &str) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT did FROM moderator_assignment
+         WHERE report_id = $1 AND did <> $2
+           AND end_at IS NOT NULL AND end_at > clock_timestamp()
+         ORDER BY did",
+    )
+    .bind(id)
+    .bind(me)
+    .fetch_all(pool)
+    .await
+}
+
+fn short(activity_type: &str) -> String {
+    activity_type
+        .strip_suffix("Activity")
+        .unwrap_or(activity_type)
+        .to_owned()
+}
+
+/// A timeline line.
+pub fn activity_line(a: &ActivityRow) -> ActivityLine {
+    let kind = ActivityType::from_stored(&a.activity_type);
+    let target = match kind {
+        Some(ActivityType::Unassignment) => a
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("nextStatus"))
+            .and_then(|n| n.as_str())
+            .map(str::to_owned),
+        Some(k) => k.target().map(|t| t.as_str().to_owned()),
+        None => None,
+    };
+    let change = match (&a.previous_status, target) {
+        (Some(p), Some(t)) => format!("{p} → {t}"),
+        _ => String::new(),
+    };
+    ActivityLine {
+        id: a.id,
+        at: when(Some(a.created_at)),
+        kind: short(&a.activity_type),
+        change,
+        by: a.created_by.clone(),
+        automated: a.is_automated,
+        internal_note: a.internal_note.clone().unwrap_or_default(),
+        public_note: a.public_note.clone().unwrap_or_default(),
+        meta: a
+            .meta
+            .as_ref()
+            .filter(|m| !m.is_null())
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+    }
+}
+
+/// The detail link of report `id` with the list's filters.
+pub fn detail_link(id: i64, list: &ReportsForm) -> String {
+    list.link(&format!("{REPORTS_PATH}/{id}"))
+}
+
+/// The report before and after `r` in the list `list` selects for `me`:
+/// `(previous, next)` ids, by the list's sort, `id` breaking ties.
+///
+/// # Errors
+///
+/// A bad filter or a database error.
+pub async fn neighbours(
+    pool: &PgPool,
+    r: &ReportRow,
+    list: &ReportsForm,
+    me: &str,
+) -> Result<(Option<i64>, Option<i64>), Error> {
+    let at = if list.by_updated() {
+        r.updated_at
+    } else {
+        r.created_at
+    };
+    let c = cursor(Some(at), r.id);
+    let one = |asc: bool| {
+        let mut p = list.filters(me);
+        p.push(("limit".to_owned(), "1".to_owned()));
+        p.push(("cursor".to_owned(), c.clone()));
+        if asc {
+            p.push(("sortDirection".to_owned(), "asc".to_owned()));
+        }
+        Params::from_pairs(p)
+    };
+    let (before, _) = query_report_rows(pool, &one(true)).await?;
+    let (after, _) = query_report_rows(pool, &one(false)).await?;
+    Ok((before.first().map(|x| x.id), after.first().map(|x| x.id)))
+}
+
+/// The report `id` the member may see: `None` when it is missing or in a
+/// queue strict access hides from them (`getReport`'s `NotFound`).
+async fn visible_report(
+    pool: &PgPool,
+    s: &Session,
+    id: i64,
+) -> Result<Option<(ReportRow, QueueAccess)>, Error> {
+    let report = report_by_id(pool, id).await?;
+    let access = QueueAccess::for_caller(pool, &s.did, s.role).await?;
+    Ok(report
+        .filter(|r| access.can_access(r.queue_id))
+        .map(|r| (r, access)))
+}
+
+fn not_found(id: i64) -> Response {
+    no_store(page(
+        StatusCode::BAD_REQUEST,
+        "refused",
+        &format!("NotFound: Report not found: {id}"),
+    ))
+}
+
+/// Gather the detail of `r` for session `s`.
+///
+/// # Errors
+///
+/// A bad filter or a database error.
+pub async fn gather(
+    st: &UiState,
+    s: &Session,
+    r: &ReportRow,
+    access: &QueueAccess,
+    q: &DetailQuery,
+) -> Result<ReportDetail, Error> {
+    let pool = &st.pool;
+    let status = ReportStatus::parse(&r.status);
+    let names = queue_names(pool, &[r.queue_id]).await?;
+    let claimed = permanent_claim(pool, r.id).await?;
+    let former = match &claimed {
+        Some(d) => !active_members(pool, std::slice::from_ref(d))
+            .await?
+            .contains(d),
+        None => false,
+    };
+    let admin = s.role == Role::Admin;
+    let members = if admin {
+        crate::xrpc::team::all_members(pool)
+            .await?
+            .into_iter()
+            .filter(|m| !m.disabled && m.did != st.service_did)
+            .map(|m| MemberOption {
+                did: m.did,
+                handle: m.handle.unwrap_or_default(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut ap = vec![
+        ("reportId".to_owned(), r.id.to_string()),
+        ("limit".to_owned(), ACTIVITY_PAGE.to_string()),
+    ];
+    if !q.activities.is_empty() {
+        ap.push(("cursor".to_owned(), q.activities.clone()));
+    }
+    let (acts, older) = list_activity_rows(pool, &Params::from_pairs(ap)).await?;
+    let back = href("", &q.list.pairs()).trim_start_matches('?').to_owned();
+    let older = older
+        .map(|c| {
+            let mut pairs = q.list.pairs();
+            pairs.push(("activities", &c));
+            href(&format!("{REPORTS_PATH}/{}", r.id), &pairs)
+        })
+        .unwrap_or_default();
+    let subject = parse_subject(&subject_text(&r.did, &r.record_path));
+    let revealed = match &subject {
+        Some(sub) => {
+            let mut conn = pool.acquire().await?;
+            has_private_view(&mut conn, &s.did, sub).await?
+        }
+        None => false,
+    };
+    let mut moves = Vec::new();
+    if status != Some(ReportStatus::Closed) {
+        moves.push(MoveOption {
+            id: -1,
+            name: "Unmatched".to_owned(),
+        });
+        for qr in visible_queues(pool, access).await? {
+            if qr.enabled && qr.id != r.queue_id {
+                moves.push(MoveOption {
+                    id: qr.id,
+                    name: qr.name,
+                });
+            }
+        }
+        moves.retain(|m| m.id != r.queue_id);
+    }
+    let (prev, next) = neighbours(pool, r, &q.list, &s.did).await?;
+    Ok(ReportDetail {
+        id: r.id,
+        status: r.status.clone(),
+        reason: r.report_type.clone(),
+        priority: r.priority_level.clone().unwrap_or_default(),
+        muted: r.is_muted,
+        automated: r.is_automated,
+        queue: queue_label(&names, r.queue_id),
+        reporter: r.reporter_did.clone(),
+        comment: r.comment.clone().unwrap_or_default(),
+        subject: subject_text(&r.did, &r.record_path),
+        created: when(Some(r.created_at)),
+        updated: when(Some(r.updated_at)),
+        action_note: r.action_note.clone().unwrap_or_default(),
+        actions: r.action_event_ids.clone().unwrap_or_default(),
+        claimed_by: claimed.unwrap_or_default(),
+        claimed_by_former: former,
+        admin,
+        members,
+        viewers: viewers(pool, r.id, &s.did).await?,
+        can_escalate: matches!(status, Some(ReportStatus::Open | ReportStatus::Assigned)),
+        can_reopen: status == Some(ReportStatus::Closed),
+        can_move: status != Some(ReportStatus::Closed),
+        moves,
+        activities: acts.iter().map(activity_line).collect(),
+        older,
+        note_warning: if revealed { NOTE_WARNING } else { "" }.to_owned(),
+        public_warning: if revealed { PUBLIC_NOTE_WARNING } else { "" }.to_owned(),
+        prev: prev.map(|i| detail_link(i, &q.list)).unwrap_or_default(),
+        next: next.map(|i| detail_link(i, &q.list)).unwrap_or_default(),
+        list: q.list.link(REPORTS_PATH),
+        back,
+        csrf: s.csrf.clone(),
+    })
+}
+
+/// `GET /ui/reports/{id}`.
+pub async fn report(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(q): Query<DetailQuery>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (r, access) = match visible_report(&st.pool, &s, id).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return not_found(id),
+        Err(e) => return e.into_response(),
+    };
+    let detail = match gather(&st, &s, &r, &access, &q).await {
+        Ok(d) => d,
+        Err(e) => return failed(e),
+    };
+    let Some(subject) = parse_subject(&detail.subject) else {
+        return XrpcError::internal().into_response();
+    };
+    let view = match view_for(&st, &subject).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let refresh = refresh_url(&view.subject);
+    let rendered = (|| -> Result<(String, String), askama::Error> {
+        let panel = SubjectPanelTemplate {
+            view: &view,
+            refresh: &refresh,
+            trigger: TRIGGER_OPEN,
+        }
+        .render()?;
+        let viewers = ViewersTemplate {
+            id,
+            viewers: &detail.viewers,
+            trigger: VIEWERS_TRIGGER,
+        }
+        .render()?;
+        Ok((panel, viewers))
+    })();
+    let Ok((panel, viewers)) = rendered else {
+        return XrpcError::internal().into_response();
+    };
+    let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {
+        Ok(r) => r,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
+        Ok(c) => format!("{reveal}{c}"),
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &ReportTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            r: &detail,
+            viewers: &viewers,
+            panel: &panel,
+            reveal: &reveal,
+            actions: "",
+        },
+    ))
+}
+
+/// A refusal: its status, error name and message.
+pub fn refusal(e: &XrpcError) -> Response {
+    let b = e.body();
+    let msg = b.message.as_deref().unwrap_or(b.error.as_ref());
+    no_store(page(e.status(), "refused", &format!("{}: {msg}", b.error)))
+}
+
+/// Back to the detail of `id`, with the list's filters `back`.
+fn back_to(id: i64, back: &str) -> Response {
+    let to = if back.is_empty() {
+        format!("{REPORTS_PATH}/{id}")
+    } else {
+        format!("{REPORTS_PATH}/{id}?{back}")
+    };
+    no_store(see_other(&to))
+}
+
+/// A signed-in POST with its CSRF token checked: the session and fields.
+pub(crate) async fn posted(
+    st: &UiState,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<(Session, Fields), Response> {
+    let s = signed_in(&st.pool, headers).await?;
+    if let Some(r) = csrf_refusal(&s, headers, csrf_field(body).as_deref()) {
+        return Err(r);
+    }
+    Ok((s, Fields::parse(body)))
+}
+
+/// `POST /ui/reports/{id}/claim` (CSRF): a permanent claim for the member,
+/// or, for an admin, for the member chosen (`did`).
+pub async fn claim(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let r = async {
+        let c = check_claim(&st.pool, &s.did, s.role, id, f.text("did"), None, true).await?;
+        claim_as(&st.pool, &c, &s.did, st.panel.report_claim_minutes).await
+    }
+    .await;
+    match r {
+        Ok(_) => {
+            tracing::info!(event = "ui_report_claimed", report = id, by = %s.did);
+            back_to(id, f.get("back"))
+        }
+        Err(e) => refusal(&e),
+    }
+}
+
+/// `POST /ui/reports/{id}/unclaim` (CSRF): end the active claim, anyone's.
+pub async fn unclaim(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    match unclaim_as(&st.pool, id, &s.did).await {
+        Ok(_) => {
+            tracing::info!(event = "ui_report_unclaimed", report = id, by = %s.did);
+            back_to(id, f.get("back"))
+        }
+        Err(e) => refusal(&e),
+    }
+}
+
+/// `POST /ui/reports/{id}/view` (CSRF, htmx after the page loads): the
+/// viewer's temporary claim. Any failure of the claim itself answers `204`
+/// as a success does, so the page shows nothing (as the stock UI's
+/// `.catch(() => {})`).
+pub async fn view(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, _) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let r = async {
+        let c = check_claim(&st.pool, &s.did, s.role, id, None, None, false).await?;
+        claim_as(&st.pool, &c, &s.did, st.panel.report_claim_minutes).await
+    }
+    .await;
+    if let Err(e) = r {
+        tracing::debug!(event = "ui_report_view_claim_failed", report = id, error = %e.body().error);
+    }
+    no_store(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `GET /ui/reports/{id}/viewers`: the viewers line (the 30 s poll).
+pub async fn viewers_partial(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match viewers(&st.pool, id, &s.did).await {
+        Ok(v) => no_store(render(
+            StatusCode::OK,
+            &ViewersTemplate {
+                id,
+                viewers: &v,
+                trigger: VIEWERS_TRIGGER,
+            },
+        )),
+        Err(e) => Error::from(e).into_response(),
+    }
+}
+
+/// `POST /ui/reports/{id}/activity` (CSRF): `kind` `note` (with
+/// `internal_note` and/or `public_note`), `escalate` or `reopen` (with an
+/// optional `internal_note`), through `createActivity`'s checks and
+/// transaction.
+pub async fn activity(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let activity = match f.get("kind") {
+        "note" => ActivityType::Note,
+        "escalate" => ActivityType::Escalation,
+        "reopen" => ActivityType::Reopen,
+        _ => {
+            return no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                "Unknown activity.",
+            ));
+        }
+    };
+    let internal_note = f.text("internal_note");
+    let public_note = if activity == ActivityType::Note {
+        f.text("public_note")
+    } else {
+        None
+    };
+    if activity == ActivityType::Note && internal_note.is_none() && public_note.is_none() {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "A note needs text.",
+        ));
+    }
+    let checked = internal_note
+        .as_deref()
+        .map_or(Ok(()), |n| check_no_nul("internalNote", n))
+        .and_then(|()| {
+            public_note
+                .as_deref()
+                .map_or(Ok(()), |n| check_no_nul("publicNote", n))
+        });
+    if let Err(e) = checked {
+        return refusal(&e);
+    }
+    let req = ActivityRequest {
+        report: ReportRef::Id(id),
+        activity,
+        internal_note,
+        public_note,
+        is_automated: false,
+        meta: None,
+    };
+    match create_activity_as(&st.pool, &req, &s.did).await {
+        Ok(_) => {
+            tracing::info!(event = "ui_report_activity", report = id, activity = activity.as_str(), by = %s.did);
+            back_to(id, f.get("back"))
+        }
+        Err(e) => refusal(&e),
+    }
+}
+
+/// `POST /ui/reports/{id}/reassign` (CSRF): `queue` (an id or `-1`) and an
+/// optional `comment`, through `reassignQueue`'s checks and transaction.
+pub async fn reassign(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let Ok(to) = f.get("queue").parse::<i32>() else {
+        return no_store(page(StatusCode::BAD_REQUEST, "refused", "Choose a queue."));
+    };
+    let comment = f.text("comment");
+    match reassign_as(&st.pool, id, to, comment.as_deref(), &s.did).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_report_reassigned", report = id, to, by = %s.did);
+            back_to(id, f.get("back"))
+        }
+        Err(e) => refusal(&e),
+    }
+}

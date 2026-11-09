@@ -135,7 +135,7 @@ async fn env(pool: &PgPool, panel: PanelConfig) -> Env {
 fn with_targets() -> PanelConfig {
     PanelConfig {
         targets: vec![target(PDS)],
-        restore_grace: TimeDelta::hours(25),
+        ..PanelConfig::default()
     }
 }
 

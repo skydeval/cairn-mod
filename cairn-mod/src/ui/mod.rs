@@ -6,6 +6,7 @@
 //! - [`status`]: the status header every signed-in screen carries;
 //! - [`screens`]: the Queue, Events and Team screens;
 //! - [`reports`]: the Reports screen ();
+//! - [`report`]: the report detail screen ();
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
@@ -23,7 +24,9 @@
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
-//! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
+//! `claim`, `unclaim`, `view`, `viewers`, `activity` and `reassign`
+//! routes, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
@@ -39,6 +42,7 @@ pub mod email;
 pub mod oauth;
 pub mod outbox;
 pub mod relay_words;
+pub mod report;
 pub mod reports;
 pub mod reveal;
 pub mod screens;
@@ -320,6 +324,22 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
         .route(reports::REPORTS_PATH, get(reports::reports))
+        .route("/ui/reports/{id}", get(report::report))
+        .route("/ui/reports/{id}/claim", axum::routing::post(report::claim))
+        .route(
+            "/ui/reports/{id}/unclaim",
+            axum::routing::post(report::unclaim),
+        )
+        .route("/ui/reports/{id}/view", axum::routing::post(report::view))
+        .route("/ui/reports/{id}/viewers", get(report::viewers_partial))
+        .route(
+            "/ui/reports/{id}/activity",
+            axum::routing::post(report::activity),
+        )
+        .route(
+            "/ui/reports/{id}/reassign",
+            axum::routing::post(report::reassign),
+        )
         .route("/ui/events", get(screens::events))
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
@@ -539,6 +559,8 @@ mod context_tests;
 mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod report_tests;
 #[cfg(test)]
 mod reports_tests;
 #[cfg(test)]

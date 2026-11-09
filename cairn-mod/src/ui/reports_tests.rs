@@ -58,7 +58,6 @@ pub(super) struct Env {
 /// A signed-in member: the cookie header and the CSRF token.
 pub(super) struct Who {
     pub(super) cookie: String,
-    #[allow(dead_code)]
     pub(super) csrf: String,
 }
 
@@ -176,7 +175,6 @@ impl Env {
     }
 
     /// POST `form` to `path`: `(status, location, unescaped body)`.
-    #[allow(dead_code)]
     pub(super) async fn post(
         &self,
         path: &str,

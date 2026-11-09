@@ -100,14 +100,18 @@ pub struct PanelConfig {
     pub targets: Vec<PdsTarget>,
     /// `[prism] restore_grace_hours`.
     pub restore_grace: TimeDelta,
+    /// `[assignments] report_claim_minutes` (the report screen's viewer
+    /// claims, ).
+    pub report_claim_minutes: u32,
 }
 
 impl Default for PanelConfig {
-    /// No targets, and the default 25-hour grace.
+    /// No targets, the default 25-hour grace and 5-minute claims.
     fn default() -> Self {
         Self {
             targets: Vec::new(),
             restore_grace: TimeDelta::hours(25),
+            report_claim_minutes: 5,
         }
     }
 }
@@ -118,6 +122,7 @@ impl PanelConfig {
         Self {
             targets: c.enforcement.pds.clone(),
             restore_grace: TimeDelta::hours(i64::from(c.prism.restore_grace_hours)),
+            report_claim_minutes: c.assignments.report_claim_minutes,
         }
     }
 }
@@ -493,11 +498,13 @@ pub struct ActionPanelTemplate<'a> {
     pub panel: &'a ActionPanel,
 }
 
-/// The form's fields, in order (a key may repeat: `blob`).
-struct Fields(Vec<(String, String)>);
+/// A form's fields, in order (a key may repeat: `blob`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fields(Vec<(String, String)>);
 
 impl Fields {
-    fn parse(body: &[u8]) -> Self {
+    /// The fields of a form body.
+    pub(crate) fn parse(body: &[u8]) -> Self {
         Self(
             url::form_urlencoded::parse(body)
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -505,14 +512,22 @@ impl Fields {
         )
     }
 
-    fn get(&self, name: &str) -> &str {
+    /// The first value of `name`, or empty.
+    pub(crate) fn get(&self, name: &str) -> &str {
         self.0
             .iter()
             .find(|(k, _)| k == name)
             .map_or("", |(_, v)| v.as_str())
     }
 
-    fn all(&self, name: &str) -> Vec<String> {
+    /// The trimmed value of `name`, `None` when empty.
+    pub(crate) fn text(&self, name: &str) -> Option<String> {
+        let v = self.get(name).trim();
+        (!v.is_empty()).then(|| v.to_owned())
+    }
+
+    /// Every non-empty value of `name`.
+    pub(crate) fn all(&self, name: &str) -> Vec<String> {
         self.0
             .iter()
             .filter(|(k, v)| k == name && !v.is_empty())
@@ -520,11 +535,13 @@ impl Fields {
             .collect()
     }
 
-    fn on(&self, name: &str) -> bool {
+    /// A checkbox.
+    pub(crate) fn on(&self, name: &str) -> bool {
         matches!(self.get(name), "on" | "true" | "1")
     }
 
-    fn list(&self, name: &str) -> Vec<String> {
+    /// The comma-separated values of `name`.
+    pub(crate) fn list(&self, name: &str) -> Vec<String> {
         self.get(name)
             .split(',')
             .map(str::trim)
