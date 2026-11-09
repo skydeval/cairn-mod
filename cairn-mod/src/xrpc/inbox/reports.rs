@@ -1,0 +1,329 @@
+//! The reporter inbox (,; `ozone/inbox/reports.ts`;
+//! S1, S8): `tools.ozone.inbox.listReports` and
+//! `getReport`.
+//!
+//! - **Whose reports:** `report` rows whose source event's `created_by` and
+//!   whose `reporter_did` are the viewer, and that are not appeal reports
+//!   (S8, both tokens). A moderator's own `emitEvent` report counts.
+//! - **`reportView`:** `src`, `id`, `isRead` (`updated_at` at or before the
+//!   `reports` watermark, at ms), `reasonType`, `reason` (the viewer's own
+//!   comment from the report event, when non-empty), `subject` (the report
+//!   event's, with its reported CID), `status` (`resolved` when closed, else
+//!   `pending`), `createdAt`, `updatedAt`; when closed and the closing
+//!   activity (the highest-id `closeActivity`) has a numeric
+//!   `meta.actionEventId` naming a public event, `lastActionTaken` and
+//!   `scope` from that event alone, never a nearby one.
+//! - **`getReport`:** `{report, resolution?}`; `report` without `isRead`,
+//!   `lastActionTaken` and `scope`, plus `record` ([`super::record`]);
+//!   `resolution` when closed with a `closed_at`: `outcome` `actionTaken`
+//!   (a linked public action), `noAction` (no numeric `actionEventId`, or it
+//!   names an acknowledge), else `other`; `actionTaken`, `scope`,
+//!   `resolvedAt`. Another's id is `400 NotFound`.
+//!
+//! Reads only public columns: never a note, `action_note`, `mod_tool`, a
+//! moderator's comment or another reporter. No label value reaches a
+//! reporter: the action type is all they learn.
+
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+
+use super::seen::{Section, watermarks};
+use super::subjects::takedown_scope;
+use super::time::{is_read, ms_sql, serve};
+use super::{GET_REPORT, LIST_REPORTS, access, cursor, internal, record};
+use crate::error::{Error, XrpcError};
+use crate::model::inbox::action::action_type;
+use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
+use crate::xrpc::AppState;
+use crate::xrpc::moderation::Params;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Row {
+    id: i64,
+    status: String,
+    report_type: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    closed_at: Option<DateTime<Utc>>,
+    comment: Option<String>,
+    subject_did: String,
+    subject_uri: Option<String>,
+    subject_cid: Option<String>,
+}
+
+const COLUMNS: &str = "r.id, r.status, r.report_type, r.created_at, r.updated_at, r.closed_at, \
+     e.comment, e.subject_did, e.subject_uri, e.subject_cid";
+
+fn whose() -> String {
+    format!(
+        "FROM report r JOIN moderation_event e ON e.id = r.event_id
+         WHERE NOT (r.{APPEAL_REPORT_SQL}) AND r.reporter_did = $1 AND e.created_by = $1"
+    )
+}
+
+/// What a closed report's closing activity (its highest-id
+/// `closeActivity`) links through its numeric `meta.actionEventId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Link {
+    /// No linked event.
+    None,
+    /// A linked id that names no event.
+    Missing,
+    /// A linked event: its action and, when public, its type and scope.
+    Event {
+        action: String,
+        public: Option<(&'static str, Option<&'static str>)>,
+    },
+}
+
+async fn link(pool: &PgPool, r: &Row) -> Result<Link, sqlx::Error> {
+    if r.status != "closed" {
+        return Ok(Link::None);
+    }
+    let mut c = pool.acquire().await?;
+    let Some((_, meta)) = closing_activity(&mut c, r.id).await? else {
+        return Ok(Link::None);
+    };
+    let Some(id) = action_event_id(meta.as_ref()) else {
+        return Ok(Link::None);
+    };
+    type Ev = (
+        String,
+        String,
+        Option<i32>,
+        Vec<String>,
+        Vec<String>,
+        Option<String>,
+    );
+    let ev: Option<Ev> = sqlx::query_as(
+        "SELECT action, subject_record_path, duration_in_hours, create_label_vals,
+                negate_label_vals, target_services
+         FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *c)
+    .await?;
+    let Some((action, path, duration, create, negate, targets)) = ev else {
+        return Ok(Link::Missing);
+    };
+    let record = !path.is_empty();
+    let public = action_type(&action, record, duration, &create, &negate).map(|t| {
+        let scope = match action.as_str() {
+            "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
+            "modEventLabel" => Some("app"),
+            _ => None,
+        };
+        (t, scope)
+    });
+    Ok(Link::Event { action, public })
+}
+
+fn subject(r: &Row) -> Value {
+    match &r.subject_uri {
+        Some(uri) => json!({
+            "$type": "com.atproto.repo.strongRef",
+            "uri": uri,
+            "cid": r.subject_cid.clone().unwrap_or_default(),
+        }),
+        None => json!({"$type": "com.atproto.admin.defs#repoRef", "did": r.subject_did}),
+    }
+}
+
+fn base(src: &str, r: &Row) -> Value {
+    let mut v = json!({
+        "src": src,
+        "id": r.id,
+        "reasonType": r.report_type,
+        "subject": subject(r),
+        "status": if r.status == "closed" { "resolved" } else { "pending" },
+        "createdAt": serve(r.created_at),
+        "updatedAt": serve(r.updated_at),
+    });
+    if let Some(c) = r.comment.as_deref().filter(|c| !c.is_empty()) {
+        v["reason"] = c.into();
+    }
+    v
+}
+
+/// The `listReports` answer for `did`.
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn list(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Value, Error> {
+    let limit = p.limit(50, 100)?;
+    let filter = p.one("filter").unwrap_or("all");
+    if !matches!(filter, "all" | "pending" | "resolved" | "unread") {
+        return Err(XrpcError::invalid_request("Invalid filter").into());
+    }
+    let col = match p.one("sortField").unwrap_or("updatedAt") {
+        "updatedAt" => "updated_at",
+        "createdAt" => "created_at",
+        _ => return Err(XrpcError::invalid_request("Invalid sortField").into()),
+    };
+    let asc = match p.one("sortDirection").unwrap_or("desc") {
+        "desc" => false,
+        "asc" => true,
+        _ => return Err(XrpcError::invalid_request("Invalid sortDirection").into()),
+    };
+    let after = p.one("cursor").map(cursor::decode).transpose()?;
+    let w = watermarks(pool, did).await?.get(Section::Reports);
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {COLUMNS} FROM report r JOIN moderation_event e ON e.id = r.event_id
+         WHERE NOT (r.{APPEAL_REPORT_SQL}) AND e.created_by = r.reporter_did
+           AND r.reporter_did = "
+    ));
+    qb.push_bind(did.to_owned());
+    match filter {
+        "pending" => {
+            qb.push(" AND r.status <> 'closed'");
+        }
+        "resolved" => {
+            qb.push(" AND r.status = 'closed'");
+        }
+        "unread" => {
+            if let Some(w) = w {
+                qb.push(format!(" AND {} > ", ms_sql("r.updated_at")))
+                    .push_bind(w);
+            }
+        }
+        _ => {}
+    }
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    if let Some((t, id)) = after {
+        qb.push(format!(" AND (r.{col}, r.id) {cmp} ("))
+            .push_bind(t)
+            .push(", ")
+            .push_bind(id)
+            .push(")");
+    }
+    qb.push(format!(" ORDER BY r.{col} {dir}, r.id {dir} LIMIT "))
+        .push_bind(limit + 1);
+    let mut rows: Vec<Row> = qb.build_query_as().fetch_all(pool).await?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    let mut reports = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let mut v = base(src, r);
+        v["isRead"] = is_read(r.updated_at, w).into();
+        if let Link::Event {
+            public: Some((t, scope)),
+            action,
+        } = link(pool, r).await?
+        {
+            v["lastActionTaken"] = t.into();
+            if action != "modEventReverseTakedown"
+                && let Some(s) = scope
+            {
+                v["scope"] = s.into();
+            }
+        }
+        reports.push(v);
+    }
+    let mut body = json!({"reports": reports});
+    if more && let Some(last) = rows.last() {
+        let t = if col == "updated_at" {
+            last.updated_at
+        } else {
+            last.created_at
+        };
+        body["cursor"] = cursor::encode(t, last.id).into();
+    }
+    Ok(body)
+}
+
+/// `400 NotFound` for a report that is not the viewer's.
+pub fn not_found() -> XrpcError {
+    XrpcError::bad_request(
+        "NotFound",
+        "No report was found, or the authenticated account did not submit it",
+    )
+}
+
+/// The `getReport` answer for `did`.
+///
+/// # Errors
+///
+/// `400 NotFound`; a bad parameter; a database error.
+pub async fn get(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Value, Error> {
+    let id = p
+        .int("id")?
+        .ok_or_else(|| XrpcError::invalid_request("id is required"))?;
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} {} AND r.id = $2", whose()))
+        .bind(did)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    let r = row.ok_or_else(not_found)?;
+    let mut report = base(src, &r);
+    if let Some(uri) = &r.subject_uri
+        && let Some(rec) = record::record(pool, uri, r.subject_cid.as_deref()).await?
+    {
+        report["record"] = rec;
+    }
+    let mut body = json!({"report": report});
+    if r.status == "closed"
+        && let Some(closed) = r.closed_at
+    {
+        let mut res = json!({"resolvedAt": serve(closed)});
+        match link(pool, &r).await? {
+            Link::None => res["outcome"] = "noAction".into(),
+            Link::Event { action, .. } if action == "modEventAcknowledge" => {
+                res["outcome"] = "noAction".into();
+            }
+            Link::Event {
+                public: Some((t, scope)),
+                action,
+            } => {
+                res["outcome"] = "actionTaken".into();
+                res["actionTaken"] = t.into();
+                if action != "modEventReverseTakedown"
+                    && let Some(s) = scope
+                {
+                    res["scope"] = s.into();
+                }
+            }
+            Link::Event { public: None, .. } | Link::Missing => res["outcome"] = "other".into(),
+        }
+        body["resolution"] = res;
+    }
+    Ok(body)
+}
+
+/// `GET /xrpc/tools.ozone.inbox.listReports`.
+pub async fn list_reports(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    let p = Params::parse(q.as_deref());
+    let v = match access::viewer(&st, &headers, LIST_REPORTS, &p).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match list(&st.pool, st.config.service.did.as_str(), &v.did, &p).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /xrpc/tools.ozone.inbox.getReport`.
+pub async fn get_report(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+) -> Response {
+    let p = Params::parse(q.as_deref());
+    let v = match access::viewer(&st, &headers, GET_REPORT, &p).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match get(&st.pool, st.config.service.did.as_str(), &v.did, &p).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}

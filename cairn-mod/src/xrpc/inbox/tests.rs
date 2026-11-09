@@ -47,6 +47,7 @@ fn reads() -> Vec<(&'static str, String)> {
         (GET_ACCOUNT_STATUS, String::new()),
         (LIST_NOTIFICATIONS, String::new()),
         (GET_NOTIFICATION_PREFERENCES, String::new()),
+        (LIST_REPORTS, String::new()),
     ]
 }
 
@@ -965,4 +966,309 @@ async fn reports_summary_and_history_paging(pool: PgPool) {
         ids.windows(2).all(|w| w[0] > w[1]),
         "newest first, no repeats"
     );
+}
+
+const REPORTER: &str = "did:plc:inboxreporter";
+const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
+
+/// A report by `by` on `s`, with the reporter's comment `comment`.
+pub(crate) async fn filed(
+    pool: &PgPool,
+    s: &crate::testing::TestSubject,
+    by: &str,
+    reason: &str,
+    comment: Option<&str>,
+) -> i64 {
+    let mut f = crate::testing::fixtures::ReportFixture::new(s).reason(reason);
+    f.reporter = by.into();
+    let (id, ev) = f.insert(pool).await;
+    sqlx::query("UPDATE moderation_event SET comment = $2 WHERE id = $1")
+        .bind(ev)
+        .bind(comment)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+/// `ev` with its `reportAction`, in one event transaction.
+pub(crate) async fn act(pool: &PgPool, ev: &Event) -> i64 {
+    let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
+    if let Some(u) = ev.subject.uri() {
+        tx.lock_uri(&u).await.unwrap();
+    }
+    let w = write_event(&mut tx, ev).await.unwrap();
+    crate::model::reports::action::apply(&mut tx, ev, w.event_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    w.event_id
+}
+
+pub(crate) fn on(
+    ids: Vec<i64>,
+    note: Option<&str>,
+) -> Option<crate::model::reports::action::ReportActionSpec> {
+    Some(crate::model::reports::action::ReportActionSpec {
+        ids,
+        note: note.map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+pub(crate) async fn activity(
+    pool: &PgPool,
+    id: i64,
+    a: crate::model::reports::ActivityType,
+    public: Option<&str>,
+) {
+    let req = crate::xrpc::report::activities::ActivityRequest {
+        report: crate::model::reports::store::ReportRef::Id(id),
+        activity: a,
+        internal_note: Some("INTERNAL-NOTE-MARKER".into()),
+        public_note: public.map(str::to_owned),
+        is_automated: false,
+        meta: None,
+    };
+    crate::xrpc::report::activities::create_activity_as(pool, &req, MOD)
+        .await
+        .unwrap();
+}
+
+/// (S3-14): pending, then resolved by a linked takedown with its
+/// action and scope, reopened, closed with no action; a moderator's own
+/// report is in the moderator's list; another's id is `NotFound`.
+#[sqlx::test]
+async fn reporter_outcomes(pool: PgPool) {
+    use crate::model::reports::ActivityType;
+    use serde_json::json;
+    let e = env(&pool).await;
+    let r = e.issuer(REPORTER);
+    let s = crate::testing::TestSubject::public_post(AUTHOR, "1");
+    let id = filed(&pool, &s, REPORTER, SPAM, Some("my words")).await;
+    let (_, v) = e.get(LIST_REPORTS, "", Some(&r)).await;
+    let item = &v["reports"][0];
+    assert_eq!(item["status"], "pending");
+    assert_eq!(item["isRead"], false);
+    assert_eq!(item["reason"], "my words");
+    assert_eq!(item["src"], "did:web:mod.example");
+    assert!(item.get("lastActionTaken").is_none());
+    assert_eq!(
+        e.get(GET_UNREAD_COUNT, "", Some(&r)).await.1["unreadCounts"]["reports"],
+        0
+    );
+    let mut td = Event::new(EventType::Takedown, post(1), MOD);
+    td.report_action = on(vec![id], None);
+    act(&pool, &td).await;
+    let (_, v) = e.get(LIST_REPORTS, "", Some(&r)).await;
+    let item = &v["reports"][0];
+    assert_eq!(item["status"], "resolved");
+    assert_eq!(item["lastActionTaken"], "contentRemoved");
+    assert_eq!(item["scope"], "network");
+    assert_eq!(
+        e.get(GET_UNREAD_COUNT, "", Some(&r)).await.1["unreadCounts"]["reports"],
+        1
+    );
+    let (_, g) = e.get(GET_REPORT, &format!("id={id}"), Some(&r)).await;
+    assert_eq!(g["resolution"]["outcome"], "actionTaken");
+    assert_eq!(g["resolution"]["actionTaken"], "contentRemoved");
+    assert!(g["report"].get("isRead").is_none() && g["report"].get("lastActionTaken").is_none());
+    activity(&pool, id, ActivityType::Reopen, None).await;
+    let (_, g) = e.get(GET_REPORT, &format!("id={id}"), Some(&r)).await;
+    assert_eq!(g["report"]["status"], "pending");
+    assert!(g.get("resolution").is_none());
+    activity(&pool, id, ActivityType::Close, None).await;
+    let (_, g) = e.get(GET_REPORT, &format!("id={id}"), Some(&r)).await;
+    assert_eq!(g["resolution"]["outcome"], "noAction");
+    assert!(g["resolution"].get("actionTaken").is_none());
+    let (_, v) = e.get(LIST_NOTIFICATIONS, "section=reports", Some(&r)).await;
+    let reasons: Vec<&str> = v["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        ["reportResolved", "reportReopened", "reportResolved"]
+    );
+    // A moderator's own report.
+    let m = e.member(MOD, Role::Moderator).await;
+    let mine = filed(
+        &pool,
+        &crate::testing::TestSubject::public_post(AUTHOR, "2"),
+        MOD,
+        SPAM,
+        None,
+    )
+    .await;
+    let (_, v) = e.get(LIST_REPORTS, "", Some(&m)).await;
+    assert_eq!(v["reports"][0]["id"], mine);
+    let (s404, v) = e.get(GET_REPORT, &format!("id={mine}"), Some(&r)).await;
+    assert_eq!((s404, v["error"].clone()), (400, json!("NotFound")));
+    // Filters.
+    let (_, v) = e.get(LIST_REPORTS, "filter=pending", Some(&r)).await;
+    assert_eq!(v["reports"], json!([]));
+    let (_, v) = e.get(LIST_REPORTS, "filter=resolved", Some(&r)).await;
+    assert_eq!(v["reports"][0]["id"], id);
+}
+
+/// and: no note, no other reporter, no
+/// moderator comment and no label value of a private post reaches the
+/// reporter; a legacy-token appeal is not listed; the closing race picks the
+/// highest-id close.
+#[sqlx::test]
+async fn reporter_privacy(pool: PgPool) {
+    use crate::model::reports::ActivityType;
+    let e = env(&pool).await;
+    let r = e.issuer(REPORTER);
+    let s = crate::testing::TestSubject::private_post(AUTHOR, "p");
+    let mine = filed(&pool, &s, REPORTER, SPAM, Some("my words")).await;
+    filed(
+        &pool,
+        &s,
+        "did:plc:secondreporter",
+        SPAM,
+        Some("SECOND-REPORTER-MARKER"),
+    )
+    .await;
+    filed(
+        &pool,
+        &crate::testing::TestSubject::public_post(REPORTER, "x"),
+        REPORTER,
+        "com.atproto.moderation.defs#reasonAppeal",
+        None,
+    )
+    .await;
+    activity(&pool, mine, ActivityType::Note, Some("PUBLIC-NOTE-MARKER")).await;
+    let uri = s.uri().unwrap();
+    let mut label = Event::new(EventType::Label, Subject::record(&uri).unwrap(), MOD);
+    label.create_label_vals = vec!["PRIVLABELVALUE".into()];
+    label.comment = Some("MODERATOR-COMMENT-MARKER".into());
+    label.report_action = on(vec![mine], Some("ACTION-NOTE-MARKER"));
+    act(&pool, &label).await;
+    let q = format!("id={mine}");
+    let mut text = String::new();
+    for (nsid, q) in [
+        (LIST_REPORTS, ""),
+        (GET_REPORT, q.as_str()),
+        (LIST_NOTIFICATIONS, ""),
+    ] {
+        let (s, v) = e.get(nsid, q, Some(&r)).await;
+        assert_eq!(s, 200, "{nsid} {v}");
+        text.push_str(&v.to_string());
+    }
+    for marker in ["MARKER", "did:plc:secondreporter", "PRIVLABELVALUE", MOD] {
+        assert!(!text.contains(marker), "{marker} in {text}");
+    }
+    let (_, v) = e.get(LIST_REPORTS, "", Some(&r)).await;
+    let reports = v["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1, "the appeal is not listed: {v}");
+    assert_eq!(reports[0]["lastActionTaken"], "labelApplied");
+    assert_eq!(reports[0]["scope"], "app");
+    let (_, g) = e.get(GET_REPORT, &q, Some(&r)).await;
+    assert!(
+        g["report"].get("record").is_none(),
+        "no record of a private post"
+    );
+    // Closing race: the highest-id close decides, whatever its time.
+    activity(&pool, mine, ActivityType::Reopen, None).await;
+    let mut rev = Event::new(EventType::Label, Subject::record(&uri).unwrap(), MOD);
+    rev.negate_label_vals = vec!["PRIVLABELVALUE".into()];
+    rev.report_action = on(vec![mine], None);
+    act(&pool, &rev).await;
+    sqlx::query(
+        "UPDATE report_activity SET created_at = created_at - interval '1 hour'
+         WHERE id = (SELECT max(id) FROM report_activity WHERE report_id = $1)",
+    )
+    .bind(mine)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, g) = e.get(GET_REPORT, &q, Some(&r)).await;
+    assert_eq!(g["resolution"]["actionTaken"], "labelRemoved");
+}
+
+///: a permanent claim moves the report's `updatedAt`, so it reads
+/// unread, with no notification.
+#[sqlx::test]
+async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let r = e.issuer(REPORTER);
+    e.member(MOD, Role::Moderator).await;
+    let id = filed(
+        &pool,
+        &crate::testing::TestSubject::public_post(AUTHOR, "1"),
+        REPORTER,
+        SPAM,
+        None,
+    )
+    .await;
+    e.post(UPDATE_SEEN, &json!({"sections": ["reports"]}), Some(&r))
+        .await;
+    let (_, v) = e.get(LIST_REPORTS, "filter=unread", Some(&r)).await;
+    assert_eq!(v["reports"], json!([]));
+    let c = crate::xrpc::report::claims::Claim {
+        report_id: id,
+        did: MOD.into(),
+        queue_id: None,
+        permanent: true,
+    };
+    crate::xrpc::report::claims::claim_as(&pool, &c, MOD, 5)
+        .await
+        .unwrap();
+    let (_, v) = e.get(LIST_REPORTS, "filter=unread", Some(&r)).await;
+    assert_eq!(v["reports"][0]["id"], id);
+    assert_eq!(v["reports"][0]["isRead"], false);
+    let (_, v) = e.get(GET_UNREAD_COUNT, "", Some(&r)).await;
+    assert_eq!(v["unreadCounts"]["total"], 0, "no notification");
+}
+
+///, (S3-15): `getSubjects` answers in request order with 2b's
+/// redacted `subjectView`, a subject cairn holds nothing for included; the
+/// 100 cap and malformed subjects are `400`; a non-member is `401`.
+#[sqlx::test]
+async fn get_subjects(pool: PgPool) {
+    use crate::xrpc::get_subjects::GET_SUBJECTS;
+    let e = env(&pool).await;
+    let t = e.member("did:plc:triage", Role::Triage).await;
+    let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/p");
+    stored(
+        &pool,
+        &private,
+        &serde_json::json!({"$type": "tools.kryphocron.feed.postPrivate",
+                            "text": "GETSUBJECTS-PRIVATE-TEXT",
+                            "createdAt": "2026-01-01T00:00:00Z"}),
+        true,
+    )
+    .await;
+    take_down(&pool, 1).await;
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let q = format!(
+        "subjects={}&subjects={}&subjects={}",
+        enc(&private),
+        enc("did:plc:nobody"),
+        enc(&post(1).uri().unwrap())
+    );
+    let (s, v) = e.get(GET_SUBJECTS, &q, Some(&t)).await;
+    assert_eq!(s, 200, "{v}");
+    let items = v["subjects"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["subject"], private.as_str());
+    assert_eq!(items[0]["type"], "record");
+    assert_eq!(items[1]["subject"], "did:plc:nobody");
+    assert_eq!(items[1]["type"], "account");
+    assert_eq!(items[2]["status"]["takendown"], true);
+    let text = v.to_string();
+    assert!(!text.contains("GETSUBJECTS-PRIVATE-TEXT"), "{text}");
+    let many: Vec<String> = (0..101).map(|i| format!("subjects=did:plc:x{i}")).collect();
+    assert_eq!(e.get(GET_SUBJECTS, &many.join("&"), Some(&t)).await.0, 400);
+    let (s, v) = e
+        .get(GET_SUBJECTS, "subjects=at://alice.example/app.bsky.feed.post/1", Some(&t))
+        .await;
+    assert_eq!((s, v["error"].as_str()), (400, Some("InvalidRequest")));
+    assert_eq!(e.get(GET_SUBJECTS, "", Some(&t)).await.0, 400);
+    let outsider = e.issuer("did:plc:outsider");
+    assert_eq!(e.get(GET_SUBJECTS, &q, Some(&outsider)).await.0, 401);
 }

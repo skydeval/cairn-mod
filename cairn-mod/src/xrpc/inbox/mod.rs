@@ -18,6 +18,7 @@ pub mod access;
 pub mod cursor;
 pub mod notifications;
 pub mod record;
+pub mod reports;
 pub mod seen;
 pub mod status;
 pub mod subjects;
@@ -109,6 +110,8 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
         &format!("/xrpc/{PUT_NOTIFICATION_PREFERENCES}"),
         post(notifications::put_notification_preferences),
     )
+    .route(&format!("/xrpc/{LIST_REPORTS}"), get(reports::list_reports))
+    .route(&format!("/xrpc/{GET_REPORT}"), get(reports::get_report))
     .route(
         &format!("/xrpc/{GET_ACCOUNT_STATUS}"),
         get(status::get_account_status),
