@@ -9,6 +9,7 @@
 //! never stops the others.
 
 pub mod e5_reread;
+pub mod report_router;
 pub mod reverser;
 pub mod snapshot;
 pub mod takedown_reread;

@@ -1,0 +1,204 @@
+//! The router worker and the drain (,,,,
+//! scaled down).
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+
+use super::*;
+use crate::db::OrderedTx;
+use crate::db::audit::{self, NewEvent};
+use crate::testing::fixtures::{EventFixture, TestSubject};
+
+const SERVICE: &str = "did:web:mod.example";
+const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
+
+fn router(pool: &PgPool) -> ReportRouter {
+    ReportRouter {
+        pool: pool.clone(),
+        service_did: SERVICE.to_owned(),
+    }
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+async fn cursor(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (value->>'event_id')::bigint FROM service_state WHERE key = 'report_router_cursor'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Every report event has exactly one ticket, with its event's time.
+async fn one_ticket_per_event(pool: &PgPool) {
+    let bad: i64 = count(
+        pool,
+        "SELECT count(*) FROM moderation_event e
+         WHERE e.action = 'modEventReport'
+           AND (SELECT count(*) FROM report r
+                WHERE r.event_id = e.id AND r.created_at = e.created_at) <> 1",
+    )
+    .await;
+    assert_eq!(bad, 0, "an event without exactly one ticket");
+    assert_eq!(
+        count(pool, "SELECT count(*) FROM report").await,
+        count(
+            pool,
+            "SELECT count(*) FROM moderation_event WHERE action = 'modEventReport'"
+        )
+        .await
+    );
+}
+
+///: a report is materialized by the next tick, `open` with
+/// `queue_id = -1` when no queue exists.
+#[sqlx::test]
+async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
+    let ev = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
+        .report_type(SPAM)
+        .insert(&pool)
+        .await;
+    let out = router(&pool).tick().await.unwrap();
+    assert_eq!((out.inserted, out.cursor), (1, ev));
+    let (status, queue): (String, i32) =
+        sqlx::query_as("SELECT status, queue_id FROM report WHERE event_id = $1")
+            .bind(ev)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), queue), ("open", -1));
+    // A second tick (a restart) adds nothing.
+    assert_eq!(router(&pool).tick().await.unwrap().inserted, 0);
+    one_ticket_per_event(&pool).await;
+}
+
+///,: the drain materializes a backlog of old reports in batches of
+/// 100 with their original `created_at` (not in id order), leaves the
+/// cursor at the highest report event id, and is idempotent.
+#[sqlx::test]
+async fn drain_materializes_a_backlog(pool: PgPool) {
+    let mut last = 0;
+    for i in 0..250 {
+        let subject = TestSubject::private_post("did:plc:a", &i.to_string());
+        last = EventFixture::new("modEventReport", &subject)
+            .report_type(SPAM)
+            .insert(&pool)
+            .await;
+        // Old times, not monotone in id.
+        sqlx::query(
+            "UPDATE moderation_event
+             SET created_at = created_at - make_interval(days => 30 - ($2 % 7))
+             WHERE id = $1",
+        )
+        .bind(last)
+        .bind(i)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // A later non-report event is not a report.
+    EventFixture::new("modEventComment", &TestSubject::account("did:plc:a"))
+        .insert(&pool)
+        .await;
+    let d = drain(&pool, SERVICE).await.unwrap();
+    assert_eq!(
+        d,
+        Drained {
+            batches: 3,
+            inserted: 250,
+            skipped: 0,
+            cursor: last,
+        }
+    );
+    assert_eq!(cursor(&pool).await, last);
+    one_ticket_per_event(&pool).await;
+    let again = drain(&pool, SERVICE).await.unwrap();
+    assert_eq!((again.batches, again.inserted, again.cursor), (0, 0, last));
+}
+
+/// The id-after-lock invariant the router relies on: writers that append
+/// report events through the chain-tip lock, some holding their transaction
+/// open, while the router runs; afterwards every event has one ticket and
+/// nothing was skipped.
+#[sqlx::test]
+async fn concurrent_writers_and_the_router_miss_nothing(pool: PgPool) {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r = router(&pool);
+    let flag = done.clone();
+    let routing = tokio::spawn(async move {
+        let mut skipped = 0;
+        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            skipped += r.tick().await.unwrap().skipped;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        skipped
+    });
+    let mut writers = Vec::new();
+    for w in 0..6 {
+        let pool = pool.clone();
+        writers.push(tokio::spawn(async move {
+            for n in 0..25 {
+                let mut tx = OrderedTx::begin(&pool).await.unwrap();
+                tx.lock_chain_tip().await.unwrap();
+                audit::append_event(
+                    &mut tx,
+                    &NewEvent {
+                        action: "modEventReport".into(),
+                        subject_type: "account".into(),
+                        subject_did: format!("did:plc:w{w}"),
+                        report_type: Some(SPAM.into()),
+                        created_by: "did:plc:reporter".into(),
+                        meta: serde_json::json!({}),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                if n % 5 == 0 {
+                    // Hold the drawn id uncommitted while the router runs.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                tx.commit().await.unwrap();
+            }
+        }));
+    }
+    for w in writers {
+        w.await.unwrap();
+    }
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let skipped = routing.await.unwrap();
+    let rest = drain(&pool, SERVICE).await.unwrap();
+    assert_eq!(skipped + rest.skipped, 0);
+    assert_eq!(count(&pool, "SELECT count(*) FROM report").await, 150);
+    one_ticket_per_event(&pool).await;
+    let max: i64 = count(
+        &pool,
+        "SELECT max(id) FROM moderation_event WHERE action = 'modEventReport'",
+    )
+    .await;
+    assert_eq!(cursor(&pool).await, max);
+}
+
+/// The drain and a running router serialize on the cursor row: while one
+/// transaction holds it, a batch waits.
+#[sqlx::test]
+async fn batches_serialize_on_the_cursor_row(pool: PgPool) {
+    EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
+        .report_type(SPAM)
+        .insert(&pool)
+        .await;
+    let mut held = OrderedTx::begin(&pool).await.unwrap();
+    held.lock_router_cursor().await.unwrap();
+    let p = pool.clone();
+    let waiting = tokio::spawn(async move { drain(&p, SERVICE).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "the drain waits for the cursor row");
+    assert_eq!(count(&pool, "SELECT count(*) FROM report").await, 0);
+    held.commit().await.unwrap();
+    let d = waiting.await.unwrap();
+    assert_eq!(d.inserted, 1);
+}

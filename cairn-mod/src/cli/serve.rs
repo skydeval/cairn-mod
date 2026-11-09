@@ -760,6 +760,15 @@ where
         }
         .run(),
     );
+    // The queue router, in every mode and while unscoped:
+    // one batch of report events every 60 s.
+    let router_task = tokio::spawn(
+        crate::workers::report_router::ReportRouter {
+            pool: pool.clone(),
+            service_did: loaded.config.service.did.as_str().to_owned(),
+        }
+        .run(),
+    );
     let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
@@ -800,6 +809,7 @@ where
     pusher_task.abort();
     release_task.abort();
     reverser_task.abort();
+    router_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

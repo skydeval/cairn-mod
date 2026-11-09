@@ -151,15 +151,29 @@ async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    match db::migrate(&pool).await {
-        Ok(()) => {
-            tracing::info!(event = "migrations_applied");
+    if let Err(e) = db::migrate(&pool).await {
+        // A migration error names the migration, never a row value.
+        tracing::error!(event = "migration_failed", error = %e);
+        eprintln!("cairn migrate: {e}");
+        return ExitCode::from(exit::DATABASE);
+    }
+    tracing::info!(event = "migrations_applied");
+    // : materialize every report event not yet a ticket, with
+    // the router's own batches, so `serve` starts with no backlog.
+    match crate::workers::report_router::drain(&pool, loaded.config.service.did.as_str()).await {
+        Ok(d) => {
+            tracing::info!(
+                event = "report_backfill_done",
+                batches = d.batches,
+                inserted = d.inserted,
+                skipped = d.skipped,
+                cursor = d.cursor
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            // A migration error names the migration, never a row value.
-            tracing::error!(event = "migration_failed", error = %e);
-            eprintln!("cairn migrate: {e}");
+            tracing::error!(event = "report_backfill_failed", error = %e);
+            eprintln!("cairn migrate: report backfill failed: {e}");
             ExitCode::from(exit::DATABASE)
         }
     }
@@ -290,6 +304,52 @@ oauth_key_path = "/etc/cairn/oauth.key"
             .await
             .unwrap();
         assert_eq!(applied, db::MIGRATOR.iter().count() as i64);
+    }
+
+    /// ,: `cairn migrate` materializes the report events
+    /// it finds, with their original times, leaves the cursor at the highest
+    /// report event id, and is idempotent.
+    #[sqlx::test(migrations = false)]
+    async fn migrate_materializes_existing_reports(pool: sqlx::PgPool) {
+        use crate::testing::fixtures::{EventFixture, TestSubject};
+        let loaded = config_for(&pool).await;
+        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+        let mut last = 0;
+        for i in 0..120 {
+            last = EventFixture::new(
+                "modEventReport",
+                &TestSubject::private_post("did:plc:a", &i.to_string()),
+            )
+            .report_type("tools.ozone.report.defs#reasonMisleadingSpam")
+            .insert(&pool)
+            .await;
+        }
+        sqlx::query(
+            "UPDATE moderation_event SET created_at = created_at - interval '40 days'
+             WHERE id % 2 = 0",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+            let (n, same): (i64, bool) = sqlx::query_as(
+                "SELECT count(*), bool_and(r.created_at = e.created_at)
+                 FROM report r JOIN moderation_event e ON e.id = r.event_id",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!((n, same), (120, true));
+            let cursor: i64 = sqlx::query_scalar(
+                "SELECT (value->>'event_id')::bigint FROM service_state
+                 WHERE key = 'report_router_cursor'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(cursor, last);
+        }
     }
 
     #[tokio::test]
