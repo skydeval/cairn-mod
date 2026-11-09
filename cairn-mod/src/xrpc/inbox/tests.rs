@@ -768,3 +768,201 @@ async fn filters_and_paging(pool: PgPool) {
         assert_eq!((seen.len(), sorted.len()), (4, 4), "{dir}: {seen:?}");
     }
 }
+
+/// A stored version of `uri` and its live state (`current` or not).
+pub(crate) async fn stored(pool: &PgPool, uri: &str, value: &Value, current: bool) -> String {
+    use crate::model::record::{encode_block, value_from_json};
+    let b = encode_block(&value_from_json(value).unwrap()).unwrap();
+    let cid = crate::model::cid::RecordCid::of_block(&b).canonical();
+    let (did, c, r) = crate::xrpc::compat::split_uri(uri).unwrap();
+    let s = crate::testing::TestSubject::record(did, c, r);
+    crate::testing::VersionFixture::new(&s, &cid)
+        .value(b)
+        .from_pds()
+        .insert(pool)
+        .await;
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, current_cid) VALUES ($1, $2, $3)
+         ON CONFLICT (uri) DO UPDATE SET current_cid = EXCLUDED.current_cid",
+    )
+    .bind(uri)
+    .bind(did)
+    .bind(current.then_some(cid.clone()))
+    .execute(pool)
+    .await
+    .unwrap();
+    cid
+}
+
+pub(crate) fn subject_q(uri: &str) -> String {
+    format!(
+        "subject={}",
+        url::form_urlencoded::byte_serialize(uri.as_bytes()).collect::<String>()
+    )
+}
+
+///, (S3-13): `record` is the stored current version of a public
+/// record, omitted once it is edited or deleted, and never served for a
+/// private post (text or encoded), to the author or a member's preview.
+#[sqlx::test]
+async fn the_record_field(pool: PgPool) {
+    use serde_json::json;
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let public = post(1).uri().unwrap();
+    let v1 = json!({"$type": "app.bsky.feed.post", "text": "PUBLIC-TEXT", "createdAt": "2026-01-01T00:00:00Z"});
+    let cid = stored(&pool, &public, &v1, true).await;
+    let mut td = Event::new(EventType::Takedown, post(1), MOD);
+    td.subject_cid = Some(cid.clone());
+    write(&pool, &td).await;
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&public), Some(&author))
+        .await;
+    assert_eq!(v["record"], v1);
+    // Edited: a new current version, so the stored one is not served.
+    let v2 = json!({"$type": "app.bsky.feed.post", "text": "EDITED", "createdAt": "2026-01-02T00:00:00Z"});
+    stored(&pool, &public, &v2, true).await;
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&public), Some(&author))
+        .await;
+    assert!(v.get("record").is_none(), "{v}");
+    // Current again, then deleted.
+    sqlx::query("UPDATE subject_record_state SET current_cid = $2 WHERE uri = $1")
+        .bind(&public)
+        .bind(&cid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&public), Some(&author))
+        .await;
+    assert!(v.get("record").is_some());
+    sqlx::query(
+        "UPDATE subject_record_state SET current_cid = NULL, deleted_at = clock_timestamp()
+         WHERE uri = $1",
+    )
+    .bind(&public)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&public), Some(&author))
+        .await;
+    assert!(v.get("record").is_none());
+    // Private posts, text form and encoded: no record key for anyone.
+    for (rkey, value) in [
+        (
+            "p1",
+            json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "PRIVATE-TEXT", "createdAt": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            "p2",
+            json!({"$type": "tools.kryphocron.feed.postPrivate", "encodedContent": {"$bytes": "UFJJVkFURS1CWVRFUw"}, "encodedContentCodec": "laquna/0.2", "createdAt": "2026-01-01T00:00:00Z"}),
+        ),
+    ] {
+        let uri = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/{rkey}");
+        let cid = stored(&pool, &uri, &value, true).await;
+        let mut td = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);
+        td.subject_cid = Some(cid);
+        write(&pool, &td).await;
+        for (who, q) in [
+            (&author, subject_q(&uri)),
+            (&triage, format!("{}&did={AUTHOR}", subject_q(&uri))),
+        ] {
+            let (s, v) = e.get(GET_ACTIONED_SUBJECT, &q, Some(who)).await;
+            assert_eq!(s, 200, "{v}");
+            assert!(v.get("record").is_none(), "{v}");
+            let text = v.to_string();
+            assert!(
+                !text.contains("PRIVATE-TEXT") && !text.contains("UFJJVkFURS1CWVRFUw"),
+                "{text}"
+            );
+            assert_eq!(v["actions"][0]["type"], "contentRemoved");
+        }
+    }
+}
+
+/// summary (S3-13): reason types and days only; omitted when never
+/// reported; appeals excluded. And a 60-event history pages newest first,
+/// with reversals paired across pages.
+#[sqlx::test]
+async fn reports_summary_and_history_paging(pool: PgPool) {
+    let e = env(&pool).await;
+    let author = e.issuer(AUTHOR);
+    take_down(&pool, 1).await;
+    let uri = post(1).uri().unwrap();
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&uri), Some(&author))
+        .await;
+    assert!(v.get("reports").is_none(), "never reported");
+    let s = crate::testing::TestSubject::public_post(AUTHOR, "1");
+    for (reason, by) in [
+        ("tools.ozone.report.defs#reasonMisleadingSpam", "did:plc:r1"),
+        ("tools.ozone.report.defs#reasonMisleadingSpam", "did:plc:r2"),
+        ("tools.ozone.report.defs#reasonRudeness", "did:plc:r3"),
+        ("tools.ozone.report.defs#reasonAppeal", AUTHOR),
+    ] {
+        let mut f = crate::testing::fixtures::ReportFixture::new(&s).reason(reason);
+        f.reporter = by.into();
+        f.insert(&pool).await;
+    }
+    let (_, v) = e
+        .get(GET_ACTIONED_SUBJECT, &subject_q(&uri), Some(&author))
+        .await;
+    let r = &v["reports"];
+    let types: Vec<&str> = r["reasonTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "tools.ozone.report.defs#reasonMisleadingSpam",
+            "tools.ozone.report.defs#reasonRudeness"
+        ]
+    );
+    assert!(
+        r["firstReportedOn"]
+            .as_str()
+            .unwrap()
+            .ends_with("T00:00:00.000Z")
+    );
+    assert_eq!(
+        r.as_object().unwrap().len(),
+        3,
+        "no ids, counts or reporters: {r}"
+    );
+    assert!(!v.to_string().contains("did:plc:r1"));
+    // History: 29 more reversal/takedown pairs after the first takedown.
+    let mut rev = Event::new(EventType::ReverseTakedown, post(1), MOD);
+    rev.subject_cid = Some("bafyreipost1".into());
+    for _ in 0..29 {
+        write(&pool, &rev).await;
+        take_down(&pool, 1).await;
+    }
+    let mut got = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let q = match &cursor {
+            Some(c) => format!("{}&limit=7&cursor={c}", subject_q(&uri)),
+            None => format!("{}&limit=7", subject_q(&uri)),
+        };
+        let (_, v) = e.get(GET_ACTIONED_SUBJECT, &q, Some(&author)).await;
+        got.extend(v["actions"].as_array().unwrap().clone());
+        match v["cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(got.len(), 30, "30 takedowns; reversals are not listed");
+    assert!(got[0].get("reversedAt").is_none(), "the newest is in force");
+    assert!(got[1..].iter().all(|a| a.get("reversedAt").is_some()));
+    let ids: Vec<i64> = got.iter().map(|a| a["id"].as_i64().unwrap()).collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] > w[1]),
+        "newest first, no repeats"
+    );
+}

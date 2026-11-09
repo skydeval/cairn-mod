@@ -17,6 +17,7 @@
 pub mod access;
 pub mod cursor;
 pub mod notifications;
+pub mod record;
 pub mod seen;
 pub mod status;
 pub mod subjects;

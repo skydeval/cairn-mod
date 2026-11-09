@@ -682,7 +682,54 @@ pub async fn detail(
     if more && let Some(last) = page.last() {
         v["cursor"] = cursor::encode(last.created_at, last.id).into();
     }
+    if !path.is_empty() {
+        let uri = format!("at://{did}/{path}");
+        if let Some(r) = super::record::record(pool, &uri, s.status.record_cid.as_deref()).await? {
+            v["record"] = r;
+        }
+    }
+    if let Some(r) = reports_summary(pool, &did, &path).await? {
+        v["reports"] = r;
+    }
     Ok(v)
+}
+
+/// The `reportsSummary` of the subject's non-appeal reports (,
+/// ): distinct reason types and the first and last
+/// report days, truncated to midnight UTC; `None` when never reported. No
+/// ids, counts or reporters.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reports_summary(
+    pool: &PgPool,
+    did: &str,
+    path: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    type Row = (
+        Option<Vec<String>>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
+    let (types, first, last): Row = sqlx::query_as(&format!(
+        "SELECT array_agg(DISTINCT report_type ORDER BY report_type),
+                date_trunc('day', min(created_at), 'UTC'),
+                date_trunc('day', max(created_at), 'UTC')
+         FROM report WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})"
+    ))
+    .bind(did)
+    .bind(path)
+    .fetch_one(pool)
+    .await?;
+    Ok(match (types, first, last) {
+        (Some(t), Some(f), Some(l)) => Some(json!({
+            "reasonTypes": t,
+            "firstReportedOn": serve(f),
+            "lastReportedOn": serve(l),
+        })),
+        _ => None,
+    })
 }
 
 /// `GET /xrpc/tools.ozone.inbox.getActionedSubject`.
