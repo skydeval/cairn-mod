@@ -8,6 +8,7 @@
 //! - [`reports`]: the Reports screen ();
 //! - [`report`]: the report detail screen ();
 //! - [`report_actions`]: its action form and No-action;
+//! - [`queues`]: the Queues screen ();
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
@@ -27,7 +28,8 @@
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`
-//! and `no-action` routes, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! and `no-action` routes, `GET /ui/queues` with its `create`, `update`,
+//! `delete`, `route`, `join` and `leave` posts, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
@@ -42,6 +44,7 @@ pub mod context;
 pub mod email;
 pub mod oauth;
 pub mod outbox;
+pub mod queues;
 pub mod relay_words;
 pub mod report;
 pub mod report_actions;
@@ -350,6 +353,13 @@ pub fn router(state: UiState) -> Router {
             "/ui/reports/{id}/no-action",
             axum::routing::post(report_actions::no_action),
         )
+        .route(queues::QUEUES_PATH, get(queues::queues))
+        .route("/ui/queues/create", axum::routing::post(queues::create))
+        .route("/ui/queues/update", axum::routing::post(queues::update))
+        .route("/ui/queues/delete", axum::routing::post(queues::delete))
+        .route("/ui/queues/route", axum::routing::post(queues::route))
+        .route("/ui/queues/join", axum::routing::post(queues::join))
+        .route("/ui/queues/leave", axum::routing::post(queues::leave))
         .route("/ui/events", get(screens::events))
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
@@ -569,6 +579,8 @@ mod context_tests;
 mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod queues_tests;
 #[cfg(test)]
 mod report_actions_tests;
 #[cfg(test)]

@@ -77,6 +77,15 @@ pub(super) async fn signed_in_as(pool: &PgPool, did: &str, role: Role) -> Who {
 /// The UI; with `emit`, over the real `emitEvent` route (intake fakes, as
 /// the action panels' tests).
 pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
+    env_with(pool, emit, None).await
+}
+
+/// The UI without the emit route, its header and screens reading `mode`.
+pub(super) async fn env_in(pool: &PgPool, mode: Mode) -> Env {
+    env_with(pool, false, Some(mode)).await
+}
+
+async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let http = HttpClient::with_policy(FetchPolicy {
         allow_http: true,
@@ -106,6 +115,9 @@ pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
         };
         let service: Arc<dyn service::UiService> = Arc::new(route);
         (Some(xrpc), Some(service), scope, Some(index))
+    } else if let Some(m) = mode {
+        let scope = crate::model::scope::ScopeHandle::fixed(crate::intake::tests::scoped(m));
+        (None, None, scope, None)
     } else {
         let (_w, scope) =
             crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
