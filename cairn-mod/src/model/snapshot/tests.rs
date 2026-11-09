@@ -217,6 +217,129 @@ async fn e5_clears_the_fallback_flag_and_intake_relabels_a_reveal_fetch(pool: Pg
     assert_eq!(row(&pool, &uri, &cid2).await.0, "prism_index");
 }
 
+/// An E5 version, with prism's `indexedAt` as every E5 store has.
+fn e5v<'a>(uri: &'a str, v: &'a serde_json::Value) -> NewVersion<'a> {
+    NewVersion {
+        indexed_at: Some(Utc::now()),
+        ..nv(uri, v, SourceKind::PrismIndex, Provenance::Index)
+    }
+}
+
+/// A version the author's PDS served, unflagged by its caller.
+fn pds<'a>(uri: &'a str, v: &'a serde_json::Value) -> NewVersion<'a> {
+    nv(uri, v, SourceKind::Pds, Provenance::AuthorPds)
+}
+
+/// Decisions log : every `author_pds` store of a `postPrivate`
+/// whose CID E5 has not served flags it, on insert and on a later store,
+/// whatever the caller says; E5 serving the CID clears it for good.
+#[sqlx::test]
+async fn an_author_pds_store_of_a_private_post_flags_it_until_e5_serves_it(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+
+    // The ordinary "E5 has no record" read (unflagged by its caller).
+    let v1 = value(PP, 21);
+    store_version(&mut c, pds(&uri, &v1)).await.unwrap();
+    assert!(row(&pool, &uri, &cid_of(&v1)).await.2, "flagged on insert");
+
+    // A relay capture is unflagged; a later PDS store of the same CID (a
+    // relay follow-up read) raises it and flags it.
+    let v2 = value(PP, 22);
+    store_version(
+        &mut c,
+        NewVersion {
+            source_relay: Some("wss://relay.example"),
+            ..nv(&uri, &v2, SourceKind::Relay, Provenance::SourceAsserted)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v2)).await.2);
+    store_version(&mut c, pds(&uri, &v2)).await.unwrap();
+    let r = row(&pool, &uri, &cid_of(&v2)).await;
+    assert_eq!(
+        (r.0.as_str(), r.1.as_str(), r.2),
+        ("relay", "author_pds", true)
+    );
+
+    // E5 serves v2: the flag clears, and a later PDS store keeps it clear.
+    store_version(&mut c, e5v(&uri, &v2)).await.unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v2)).await.2);
+    store_version(
+        &mut c,
+        NewVersion {
+            e5_fallback: true,
+            ..pds(&uri, &v2)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !row(&pool, &uri, &cid_of(&v2)).await.2,
+        "E5 has served it: never flagged again"
+    );
+
+    // E5 first: a PDS store of the CID is not flagged.
+    let v3 = value(PP, 23);
+    store_version(&mut c, e5v(&uri, &v3)).await.unwrap();
+    store_version(&mut c, pds(&uri, &v3)).await.unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v3)).await.2);
+
+    // A PDS version taken as asserted (an account row of cairn's) is not
+    // an `author_pds` store.
+    let v4 = value(PP, 24);
+    store_version(
+        &mut c,
+        nv(&uri, &v4, SourceKind::Pds, Provenance::SourceAsserted),
+    )
+    .await
+    .unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v4)).await.2);
+
+    // fallback_version_held sees v1 (never served).
+    assert!(fallback_version_held(&mut c, &uri).await.unwrap());
+}
+
+/// A public `app.bsky.feed.post` is unaffected: the first store's
+/// flag is kept, a later store does not raise it, E5 clears it.
+#[sqlx::test]
+async fn a_public_posts_flag_is_still_its_first_stores(pool: PgPool) {
+    let mut c = pool.acquire().await.unwrap();
+    let uri = pub_uri("app.bsky.feed.post");
+    let v1 = value("app.bsky.feed.post", 31);
+    store_version(&mut c, pds(&uri, &v1)).await.unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v1)).await.2, "unflagged insert");
+    store_version(
+        &mut c,
+        NewVersion {
+            e5_fallback: true,
+            ..pds(&uri, &v1)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v1)).await.2, "never raised");
+
+    let v2 = value("app.bsky.feed.post", 32);
+    store_version(
+        &mut c,
+        NewVersion {
+            e5_fallback: true,
+            ..pds(&uri, &v2)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        row(&pool, &uri, &cid_of(&v2)).await.2,
+        "an L57 read flags it"
+    );
+    store_version(&mut c, e5v(&uri, &v2)).await.unwrap();
+    assert!(!row(&pool, &uri, &cid_of(&v2)).await.2, "E5 clears it");
+    assert!(!fallback_version_held(&mut c, &uri).await.unwrap());
+}
+
 use crate::testing::log_capture::Capture;
 
 #[sqlx::test]
@@ -842,8 +965,8 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     let r = row(&pool, &uri, &cid_of(&v)).await;
     assert_eq!(
         (r.0.as_str(), r.1.as_str(), r.2),
-        ("pds", "author_pds", false),
-        "not a fallback version"
+        ("pds", "author_pds", true),
+        "not the fallback, but flagged: E5 has not served it"
     );
     assert!(
         state(&pool, &uri).await.live_from_fallback,

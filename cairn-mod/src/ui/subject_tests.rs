@@ -249,7 +249,12 @@ async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
             body.contains("tools.kryphocron.graph.list/3kaud"),
             "audienceList is clear"
         );
-        assert!(body.contains("fallback version"));
+        assert!(body.contains("from the author's PDS; not (yet) in prism's index"));
+        assert_eq!(
+            body.matches("not (yet) in prism's index").count(),
+            1,
+            "only the flagged version"
+        );
         assert_eq!(body.matches("<strong>reported</strong>").count(), 1);
     }
 }

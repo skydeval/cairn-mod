@@ -132,7 +132,9 @@ pub struct VersionLine {
     pub provenance: String,
     /// When cairn observed it.
     pub observed_at: String,
-    /// A fallback version.
+    /// Flagged `e5_fallback`: from the author's PDS and not (yet) in prism's
+    /// index (L33, L57, L60, and any `author_pds` version of a `postPrivate`
+    /// E5 has not served).
     pub fallback: bool,
     /// The relay it came from, for a relay capture.
     pub relay: String,

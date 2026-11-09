@@ -223,7 +223,9 @@ async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((provenance.as_str(), flagged), ("author_pds", false));
+    // Flagged: E5 has not served it, though no
+    // fallback episode runs.
+    assert_eq!((provenance.as_str(), flagged), ("author_pds", true));
     assert_eq!(note(&h, &uri, false).await, None, "no note once re-read");
 
     LabelFixture::new(TEST_PRIVATE_LABELER, &uri, TAKEDOWN, Utc::now())

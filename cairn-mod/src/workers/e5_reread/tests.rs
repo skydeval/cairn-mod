@@ -371,12 +371,13 @@ async fn not_yet_indexed_with_a_fallback_version(pool: PgPool) {
     assert_eq!(pds_calls(&h), 0, "agreement needs no PDS read");
 }
 
-/// "Not yet indexed, no fallback version": the PDS state came only from the
-/// ordinary "E5 has no record" read: a `RecordNotFound` re-read clears the
-/// flag and keeps the marker; when E5 later indexes a stale state, a refresh
-/// leaves the live state as the PDS said and sets the flag again.
+/// "Not yet indexed" after the ordinary "E5 has no record" read: its PDS
+/// version is flagged too, so a `RecordNotFound`
+/// re-read keeps both the flag and the marker (no PDS read); when E5 later
+/// indexes a stale state, a refresh leaves the live state as the PDS said
+/// and brings the re-read forward.
 #[sqlx::test]
-async fn not_yet_indexed_without_a_fallback_version(pool: PgPool) {
+async fn not_yet_indexed_after_an_e5_no_record_read(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
     *h.index.answer.lock().unwrap() = Some(not_found());
@@ -384,8 +385,10 @@ async fn not_yet_indexed_without_a_fallback_version(pool: PgPool) {
     h.reread(&priv_uri(), AUTHOR).await.unwrap();
     assert_eq!(
         provenance(&pool, &cid_of(&v1)).await,
-        ("author_pds".into(), false)
+        ("author_pds".into(), true)
     );
+    let s = st(&pool).await;
+    assert!(s.marker && !s.due, "no episode from this read: {s:?}");
     // An episode running for it (another path saw a disagreement).
     {
         let mut c = pool.acquire().await.unwrap();
@@ -394,10 +397,12 @@ async fn not_yet_indexed_without_a_fallback_version(pool: PgPool) {
             .unwrap();
     }
     make_due(&pool).await;
+    let before = pds_calls(&h);
     let bg = background(not_found());
     h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), before);
     let s = st(&pool).await;
-    assert!(!s.due && s.marker, "{s:?}");
+    assert!(s.due && s.marker, "{s:?}");
     assert_eq!(s.current.as_deref(), Some(cid_of(&v1).as_str()));
 
     // E5 indexes it late, with a stale state: a refresh keeps the PDS state
@@ -408,6 +413,99 @@ async fn not_yet_indexed_without_a_fallback_version(pool: PgPool) {
     assert!(s.due && s.marker, "{s:?}");
     assert_eq!(s.current.as_deref(), Some(cid_of(&v1).as_str()));
     assert!(s.next_in.unwrap() <= 300.0, "{s:?}");
+}
+
+///, : an "E5 has no record" read stores v1
+/// from the PDS; the PDS then records the deletion; E5 answers
+/// `RecordNotFound`; prism drains the create late. The post stays deleted:
+/// v1 is flagged although no fallback stored it, so the `RecordNotFound`
+/// keeps the marker, the late create is held, and the re-read settles it
+/// from the PDS. Once E5 has served v1 and answers `RecordNotFound`, both
+/// clear.
+#[sqlx::test]
+async fn deleted_after_an_e5_no_record_read_stays_deleted(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let v1 = pv(1);
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    *h.pds.answer.lock().unwrap() = Some(pds_version(&priv_uri(), &v1));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    assert_eq!(
+        provenance(&pool, &cid_of(&v1)).await,
+        ("author_pds".into(), true),
+        "flagged: E5 has not served v1"
+    );
+
+    // The PDS records the deletion (still the "no record" path).
+    *h.pds.answer.lock().unwrap() = Some(RecordAnswer::NotFound);
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker && !s.due, "{s:?}");
+
+    // E5 answers RecordNotFound again: it agrees with the deletion, but v1
+    // is held unindexed, so the marker stays.
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker, "the marker is kept: {s:?}");
+
+    // prism drains the create late: held, the post stays deleted, and a
+    // re-read is due.
+    let later = Utc::now() + TimeDelta::minutes(1);
+    *h.index.answer.lock().unwrap() = Some(e5_at(&v1, later));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "stays deleted: {s:?}"
+    );
+    assert_eq!(
+        provenance(&pool, &cid_of(&v1)).await,
+        ("author_pds".into(), false),
+        "E5 has served v1"
+    );
+
+    // The re-read settles it from the PDS: still deleted.
+    let bg = background(e5_at(&v1, later));
+    make_due(&pool).await;
+    let before = pds_calls(&h);
+    h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), before + 1, "settled from the PDS");
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "{s:?}"
+    );
+
+    // E5 processes the deletion: nothing unindexed is held, both clear.
+    *bg.answer.lock().unwrap() = Some(not_found());
+    make_due(&pool).await;
+    h.e5_reread_pass(&bg).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && !s.marker && !s.due, "{s:?}");
+
+    // A later PDS read of v1 does not flag it again.
+    let mut c = pool.acquire().await.unwrap();
+    let uri = priv_uri();
+    store_version(
+        &mut c,
+        NewVersion {
+            uri: &uri,
+            did: AUTHOR,
+            given_cid: None,
+            value: &v1,
+            source: SourceKind::Pds,
+            provenance: Provenance::AuthorPds,
+            e5_fallback: false,
+            source_relay: None,
+            indexed_at: None,
+            intake: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        provenance(&pool, &cid_of(&v1)).await,
+        ("author_pds".into(), false)
+    );
 }
 
 /// "Lasting disagreement": E5 never processes the deletion. The PDS checks

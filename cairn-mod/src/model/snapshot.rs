@@ -5,8 +5,10 @@
 //! - [`store_version`]: one `subject_snapshot` row per `(uri, cid)`, CID
 //!   recomputed (a mismatch is dropped and logged `snapshot_cid_unverified`),
 //!   the first writer's source kept except a `reveal_fetch` row relabelled by
-//!   intake, provenance only raised, `e5_fallback` cleared when E5 serves the
-//!   version. The value is never replaced, and no function here deletes a
+//!   intake, provenance only raised, `e5_fallback` set on every
+//!   `author_pds` store of a `postPrivate` whose CID E5 has not served (on
+//!   insert and on a later store) and cleared when E5
+//!   serves the version. The value is never replaced, and no function here deletes a
 //!   version. A `(uri, cid)` a relay frame proved (a `relay_proof` row, or
 //!   a verified hosting row when the proof was too large to keep) is stored
 //!   with `commit_proof = verified`, whatever the path ( "Commit
@@ -110,11 +112,15 @@ pub struct NewVersion<'a> {
     pub source: SourceKind,
     /// Its provenance.
     pub provenance: Provenance,
-    /// The PDS served it and E5 has not.
+    /// The PDS served it and E5 has not. An `author_pds`
+    /// version of a `postPrivate` is flagged whatever this says, unless E5
+    /// has served its CID ([`store_version`]).
     pub e5_fallback: bool,
     /// The relay, for a relay version.
     pub source_relay: Option<&'a str>,
-    /// prism's `indexedAt`, for an E5 version.
+    /// prism's `indexedAt`, for an E5 version. Kept on a row a non-E5 source
+    /// stored first, too: a row with `indexed_at` (or `index` provenance) is
+    /// one E5 has served.
     pub indexed_at: Option<DateTime<Utc>>,
     /// The write is intake's (it relabels a `reveal_fetch` row).
     pub intake: bool,
@@ -137,6 +143,16 @@ pub enum Stored {
 }
 
 /// Store one version (see the module docs).
+///
+/// **`e5_fallback`.** An `author_pds` store of a
+/// `postPrivate` flags the row unless E5 has served its CID (the row has
+/// `index` provenance or an `indexed_at`), on insert and on a later store
+/// alike, whatever path stores it (the ordinary "E5 has no record" read, a
+/// relay follow-up read, a PDS read raising a relay capture's row). So
+/// [`fallback_version_held`] covers every PDS version prism may not have
+/// drained yet, and prism's late stale create cannot un-delete the post. An
+/// E5 store clears the flag and records its `indexed_at` on the row. Other
+/// stores keep the first store's flag.
 ///
 /// # Errors
 ///
@@ -164,18 +180,29 @@ pub async fn store_version(
         }
     };
     let cid = checked.cid.canonical();
+    let private_pds = v.provenance == Provenance::AuthorPds
+        && v.uri.split('/').nth(3) == Some(crate::model::subject::POST_PRIVATE);
     let (inserted,): (bool,) = sqlx::query_as(
         "INSERT INTO subject_snapshot
              (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
               source_relay, fetched_at, indexed_at, observed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), $10,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8 OR $12, $9, clock_timestamp(), $10,
                  coalesce($10, clock_timestamp()))
          ON CONFLICT (uri, cid) DO UPDATE SET
              provenance = CASE
                  WHEN subject_snapshot.provenance = 'source_asserted'
                      THEN EXCLUDED.provenance
                  ELSE subject_snapshot.provenance END,
-             e5_fallback = subject_snapshot.e5_fallback AND EXCLUDED.provenance <> 'index',
+             e5_fallback = CASE
+                 WHEN EXCLUDED.provenance = 'index' THEN false
+                 WHEN $12 AND subject_snapshot.provenance <> 'index'
+                      AND subject_snapshot.indexed_at IS NULL
+                     THEN true
+                 ELSE subject_snapshot.e5_fallback END,
+             indexed_at = CASE
+                 WHEN EXCLUDED.provenance = 'index'
+                     THEN coalesce(subject_snapshot.indexed_at, EXCLUDED.indexed_at)
+                 ELSE subject_snapshot.indexed_at END,
              source = CASE
                  WHEN subject_snapshot.source = 'reveal_fetch' AND $11
                       AND EXCLUDED.source <> 'reveal_fetch' AND EXCLUDED.source <> 'relay'
@@ -194,6 +221,7 @@ pub async fn store_version(
     .bind(v.source_relay)
     .bind(v.indexed_at)
     .bind(v.intake)
+    .bind(private_pds)
     .fetch_one(&mut *conn)
     .await?;
     // The version's clear-field blobs get their `subject_blob` row (declared
