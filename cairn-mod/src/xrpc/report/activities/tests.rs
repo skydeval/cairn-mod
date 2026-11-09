@@ -151,9 +151,13 @@ async fn the_activity_sequence(pool: PgPool) {
     assert_eq!(rows, want);
     assert_eq!(status_row(&pool, "did:plc:a").await, before, "R2");
     assert_eq!(
-        count(&pool, "SELECT count(*) FROM author_notification").await,
+        count(
+            &pool,
+            "SELECT count(*) FROM inbox_notification WHERE section <> 'reports'"
+        )
+        .await,
         0,
-        "L5"
+        "L5: no author notification"
     );
 }
 

@@ -47,7 +47,6 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     .unwrap();
     tables.sort();
     let mut want = vec![
-        "author_notification",
         "enforcement_outbox",
         "enforcement_target",
         "hosting_event",

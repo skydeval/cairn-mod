@@ -382,7 +382,7 @@ pub(crate) async fn rows(pool: &PgPool) -> Vec<(&'static str, i64)> {
         "subject_record_state",
         "stored_did_document",
         "tracked_account",
-        "author_notification",
+        "inbox_notification",
     ] {
         let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {t}"))
             .fetch_one(pool)

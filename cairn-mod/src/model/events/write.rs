@@ -12,8 +12,9 @@
 //! then reads the one clock (the event's `created_at`,  S13), reads the
 //! subject's status row, runs the checks that need it (takedown on a
 //! taken-down subject, reverse on one that is not, `externalId`), appends the
-//! event at the audit-chain tip, upserts the folded status row, and writes
-//! the author's notification row.
+//! event at the audit-chain tip, upserts the folded status row, and runs
+//!  moderation-event producer (`inbox_notification`, ,
+//! replacing  `author_notification`; T2, T3).
 //!
 //! A record event's caller takes the per-URI lock (step 1) and stores its
 //! versions before calling this. Labels and outbox rows are written by the
@@ -29,6 +30,7 @@ use super::{Event, EventType};
 use crate::db::audit::{self, NewEvent};
 use crate::db::txn::{LockOrderError, OrderedTx, RowLock, Step, TxError};
 use crate::error::XrpcError;
+use crate::model::inbox::producer;
 use crate::model::subject::Subject;
 
 /// An event written.
@@ -40,7 +42,7 @@ pub struct Written {
     pub created_at: DateTime<Utc>,
     /// The folded status row, as stored.
     pub status: Status,
-    /// Whether an `author_notification` row was written.
+    /// Whether an inbox notification (action or standing) was written.
     pub notified: bool,
 }
 
@@ -332,25 +334,26 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     };
     debug_assert_eq!(appended.created_at, now);
 
-    let status = fold(current.as_ref(), ev, now);
+    //  producer, step 1: standing before the fold, under the
+    // chain-tip lock, at the event's clock read.
     let conn = tx.after_chain_tip()?;
+    let before = producer::standing_before(conn, ev, now).await?;
+
+    let status = fold(current.as_ref(), ev, now);
     upsert_status(conn, &status).await?;
 
-    let notified = ev.notifies_author();
-    if notified {
-        sqlx::query(
-            "INSERT INTO author_notification
-                 (author_did, subject_did, subject_uri, event_id, event_type, created_at)
-             VALUES ($1, $1, $2, $3, $4, $5)",
-        )
-        .bind(did)
-        .bind(ev.subject.uri())
-        .bind(appended.id)
-        .bind(ev.kind.action())
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
-    }
+    // Steps 2 and 3: the action and standing notifications, in this
+    // transaction; an insert error fails it.
+    let notified = producer::after_event(
+        conn,
+        ev,
+        appended.id,
+        now,
+        before,
+        status.record_cid.as_deref(),
+    )
+    .await?
+        > 0;
 
     Ok(Written {
         event_id: appended.id,

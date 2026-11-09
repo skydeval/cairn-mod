@@ -911,13 +911,16 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
     assert_eq!(v["actions"][0]["scope"], "network");
     assert_eq!(v["enforcement"]["scope"], "network");
     // Unread count: the caller's notification rows.
+    sqlx::query("DELETE FROM inbox_notification")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
-        "INSERT INTO author_notification (author_did, subject_did, subject_uri, event_id, event_type, created_at)
-         VALUES ($1, $1, $2, $3, 'modEventTakedown', clock_timestamp())",
+        "INSERT INTO inbox_notification (recipient_did, reason, section, target, source_key, created_at)
+         VALUES ($1, 'actionTaken', 'subjects', '{}', $2, clock_timestamp())",
     )
     .bind(AUTHOR)
-    .bind(s.encoded.uri())
-    .bind(s.events[3])
+    .bind(format!("moderation-event:{}:action", s.events[3]))
     .execute(&pool)
     .await
     .unwrap();

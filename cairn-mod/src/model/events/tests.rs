@@ -636,7 +636,7 @@ async fn takedown_and_reverse_validity(pool: PgPool) {
         ),
         before
     );
-    assert_eq!(count(&pool, "author_notification").await, 1);
+    assert_eq!(count(&pool, "inbox_notification").await, 1);
     write(&pool, &ev(EventType::ReverseTakedown)).await.unwrap();
     write(&pool, &ev(EventType::Takedown)).await.unwrap();
     assert!(audit::verify(&pool).await.unwrap().is_clean());
@@ -685,49 +685,233 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     assert_eq!(count(&pool, "moderation_event").await, 4);
 }
 
-#[sqlx::test]
-async fn author_notifications(pool: PgPool) {
-    write(&pool, &ev(EventType::Comment)).await.unwrap();
-    let neg = with(EventType::Label, |e| {
-        e.negate_label_vals = vec!["spam".into()]
-    });
-    assert!(!write(&pool, &neg).await.unwrap().notified);
-    assert_eq!(count(&pool, "author_notification").await, 0);
+/// The notifications written since the last call, oldest first: `(reason,
+/// section, target, source_key, created_at)`.
+async fn notifications_after(
+    pool: &PgPool,
+    after: i64,
+) -> Vec<(String, String, serde_json::Value, String, DateTime<Utc>)> {
+    sqlx::query_as(
+        "SELECT reason, section, target, source_key, created_at FROM inbox_notification
+         WHERE id > $1 AND recipient_did = $2 ORDER BY id",
+    )
+    .bind(after)
+    .bind(DID)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
 
+async fn last_notification(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM inbox_notification")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+///  (S3-08): the moderation-event producer's notifications,
+/// one per event write, in the event's transaction at its time.
+#[sqlx::test]
+async fn the_moderation_event_producer(pool: PgPool) {
+    use serde_json::json;
+    // (event, [(reason, section, target fields)]).
+    let strong = json!({"$type": "com.atproto.repo.strongRef",
+                        "uri": post().uri().unwrap(), "cid": "bafyreicid1"});
+    let repo = json!({"$type": "com.atproto.admin.defs#repoRef", "did": DID});
+    let suspend = Event {
+        duration_in_hours: Some(48),
+        ..Event::new(EventType::Takedown, account(), MOD)
+    };
+    let zero = Event {
+        duration_in_hours: Some(0),
+        ..Event::new(EventType::Takedown, account(), MOD)
+    };
+    let mute = Event {
+        duration_in_hours: Some(1),
+        ..Event::new(EventType::Mute, account(), MOD)
+    };
+    let record_mute = with(EventType::Mute, |e| e.duration_in_hours = Some(1));
     let label = with(EventType::Label, |e| {
         e.create_label_vals = vec!["spam".into()]
     });
-    let w1 = write(&pool, &label).await.unwrap();
-    let w2 = write(&pool, &ev(EventType::Takedown)).await.unwrap();
-    let w3 = write(&pool, &ev(EventType::ReverseTakedown)).await.unwrap();
-    let w4 = write(&pool, &Event::new(EventType::Takedown, account(), MOD))
+    let negation = with(EventType::Label, |e| {
+        e.negate_label_vals = vec!["spam".into()]
+    });
+    let mut report = ev(EventType::Report);
+    report.report_type = Some(SPAM.into());
+    let cases: Vec<(Event, Vec<(&str, &str, serde_json::Value)>)> = vec![
+        (ev(EventType::Comment), vec![]),
+        (ev(EventType::Acknowledge), vec![]),
+        (ev(EventType::Escalate), vec![]),
+        (
+            with(EventType::Tag, |e| e.add_tags = vec!["t".into()]),
+            vec![],
+        ),
+        (record_mute, vec![]),
+        (ev(EventType::ResolveAppeal), vec![]),
+        (report, vec![]),
+        (
+            label,
+            vec![(
+                "actionTaken",
+                "subjects",
+                json!({"subject": strong, "actionType": "labelApplied"}),
+            )],
+        ),
+        (
+            negation,
+            vec![(
+                "actionReversed",
+                "subjects",
+                json!({"subject": strong, "actionType": "labelRemoved"}),
+            )],
+        ),
+        (
+            ev(EventType::Takedown),
+            vec![(
+                "actionTaken",
+                "subjects",
+                json!({"subject": strong, "actionType": "contentRemoved"}),
+            )],
+        ),
+        (
+            ev(EventType::ReverseTakedown),
+            vec![(
+                "actionReversed",
+                "subjects",
+                json!({"subject": strong, "actionType": "contentRestored"}),
+            )],
+        ),
+        (
+            suspend,
+            vec![
+                (
+                    "actionTaken",
+                    "subjects",
+                    json!({"subject": repo, "actionType": "accountSuspended"}),
+                ),
+                (
+                    "standingChanged",
+                    "accountStatus",
+                    json!({"standing": "atRisk", "previousStanding": "good"}),
+                ),
+            ],
+        ),
+        (
+            Event::new(EventType::ReverseTakedown, account(), MOD),
+            vec![
+                (
+                    "actionReversed",
+                    "subjects",
+                    json!({"subject": repo, "actionType": "accountRestored"}),
+                ),
+                (
+                    "standingChanged",
+                    "accountStatus",
+                    json!({"standing": "good", "previousStanding": "atRisk"}),
+                ),
+            ],
+        ),
+        (
+            mute,
+            vec![(
+                "standingChanged",
+                "accountStatus",
+                json!({"standing": "warning", "previousStanding": "good"}),
+            )],
+        ),
+        (
+            Event::new(EventType::Unmute, account(), MOD),
+            vec![(
+                "standingChanged",
+                "accountStatus",
+                json!({"standing": "good", "previousStanding": "warning"}),
+            )],
+        ),
+        (
+            zero,
+            vec![
+                (
+                    "actionTaken",
+                    "subjects",
+                    json!({"subject": repo, "actionType": "accountTakedown"}),
+                ),
+                (
+                    "standingChanged",
+                    "accountStatus",
+                    json!({"standing": "atRisk", "previousStanding": "good"}),
+                ),
+            ],
+        ),
+    ];
+    for (i, (e, want)) in cases.into_iter().enumerate() {
+        let after = last_notification(&pool).await;
+        let w = write(&pool, &e).await.unwrap();
+        let got = notifications_after(&pool, after).await;
+        assert_eq!(got.len(), want.len(), "case {i} {:?}: {got:?}", e.kind);
+        assert_eq!(w.notified, !want.is_empty(), "case {i}");
+        for (g, (reason, section, fields)) in got.iter().zip(&want) {
+            assert_eq!(
+                (g.0.as_str(), g.1.as_str()),
+                (*reason, *section),
+                "case {i}"
+            );
+            assert_eq!(g.4, w.created_at, "case {i}: the event's time");
+            let (ty, key) = if *reason == "standingChanged" {
+                ("tools.ozone.inbox.defs#standingRef", "standing")
+            } else {
+                assert_eq!(g.2["actionId"], w.event_id, "case {i}");
+                ("tools.ozone.inbox.defs#subjectRef", "action")
+            };
+            assert_eq!(g.2["$type"], ty, "case {i}");
+            assert_eq!(g.3, format!("moderation-event:{}:{key}", w.event_id));
+            for (k, v) in fields.as_object().unwrap() {
+                assert_eq!(&g.2[k], v, "case {i} {k}");
+            }
+        }
+    }
+    // Replaying a written event id writes nothing new (source_key).
+    let total = count(&pool, "inbox_notification").await;
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM moderation_event")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    for w in [&w1, &w2, &w3, &w4] {
-        assert!(w.notified);
-    }
-    let rows: Vec<(String, String, Option<String>, i64, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT author_did, subject_did, subject_uri, event_id, event_type, created_at
-         FROM author_notification ORDER BY id",
+    let mut c = pool.acquire().await.unwrap();
+    let again = crate::model::inbox::producer::after_event(
+        &mut c,
+        &Event::new(EventType::Takedown, account(), MOD),
+        id,
+        t(0),
+        Some(crate::model::inbox::standing::Standing::Good),
+        None,
     )
-    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(rows.len(), 4);
-    let expect = [
-        (&w1, "modEventLabel", post().uri()),
-        (&w2, "modEventTakedown", post().uri()),
-        (&w3, "modEventReverseTakedown", post().uri()),
-        (&w4, "modEventTakedown", None),
-    ];
-    for (r, (w, kind, uri)) in rows.iter().zip(expect) {
-        assert_eq!(r.0, DID);
-        assert_eq!(r.1, DID);
-        assert_eq!(r.2, uri);
-        assert_eq!(r.3, w.event_id);
-        assert_eq!(r.4, kind);
-        assert_eq!(r.5, w.created_at);
+    assert_eq!(again, 0);
+    assert_eq!(count(&pool, "inbox_notification").await, total);
+}
+
+/// : an injected notification failure rolls back the
+/// event, its fold, the tracked row and the chain.
+#[sqlx::test]
+async fn a_failed_notification_fails_the_event(pool: PgPool) {
+    let did = "did:plc:failnotify";
+    crate::model::inbox::store::fail_for(did);
+    let e = Event::new(EventType::Takedown, Subject::account(did).unwrap(), MOD);
+    let err = write(&pool, &e).await.unwrap_err();
+    assert!(matches!(err, EventError::Tx(_)), "{err:?}");
+    for t in [
+        "moderation_event",
+        "moderation_subject_status",
+        "tracked_account",
+        "inbox_notification",
+    ] {
+        assert_eq!(count(&pool, t).await, 0, "{t}");
     }
+    // A comment writes no notification, so it is not affected.
+    let c = Event::new(EventType::Comment, Subject::account(did).unwrap(), MOD);
+    write(&pool, &c).await.unwrap();
+    assert!(audit::verify(&pool).await.unwrap().is_clean());
 }
 
 /// Fault injection: a failure at the last statement of the write (the
@@ -748,7 +932,7 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
     .await
     .unwrap();
     for (table, kind) in [
-        ("author_notification", EventType::Takedown),
+        ("inbox_notification", EventType::Takedown),
         ("moderation_subject_status", EventType::Escalate),
     ] {
         let trigger = format!(
@@ -772,7 +956,7 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
             base,
             "{table}"
         );
-        assert_eq!(count(&pool, "author_notification").await, 0);
+        assert_eq!(count(&pool, "inbox_notification").await, 0);
         let fresh: i64 =
             sqlx::query_scalar("SELECT count(*) FROM tracked_account WHERE did = 'did:plc:fresh'")
                 .fetch_one(&pool)
@@ -788,7 +972,7 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
     }
     // With the faults gone the same writes succeed.
     write(&pool, &ev(EventType::Takedown)).await.unwrap();
-    assert_eq!(count(&pool, "author_notification").await, 1);
+    assert_eq!(count(&pool, "inbox_notification").await, 1);
 }
 
 #[sqlx::test]
@@ -862,10 +1046,12 @@ async fn check_one_clock(pool: &PgPool) {
             .unwrap();
     assert_eq!(rows[0], (td.created_at, s.suspend_until));
     assert_eq!(rows[1], (mute.created_at, s.mute_until));
-    let notified: DateTime<Utc> = sqlx::query_scalar("SELECT created_at FROM author_notification")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let notified: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT created_at FROM inbox_notification WHERE source_key LIKE '%:action'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(notified, td.created_at);
 
     // Read-time mute expiry on the database clock: an unexpired mute reads
@@ -945,7 +1131,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
 async fn one_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, author_notification, tracked_account CASCADE")
+        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, inbox_notification, tracked_account CASCADE")
             .execute(&pool)
             .await
             .unwrap();

@@ -30,7 +30,7 @@
 //! - **No `record`** in `getActionedSubject` for any subject in 
 //!   ( requires it absent for private-tier subjects;
 //!    decides the public ones).
-//! - **`getUnreadCount`:** the caller's `author_notification` rows (no
+//! - **`getUnreadCount`:** the caller's `inbox_notification` rows (no
 //!   watermark yet), all in `subjects`.
 //! - A `did` parameter is a member's preview ([`super::access`]).
 //!
@@ -522,23 +522,35 @@ pub async fn get_unread_count(
     ) {
         return XrpcError::invalid_request("Invalid section").into_response();
     }
-    let subjects: i64 =
-        match sqlx::query_scalar("SELECT count(*) FROM author_notification WHERE author_did = $1")
-            .bind(&viewer)
-            .fetch_one(&st.pool)
-            .await
-        {
-            Ok(n) => n,
-            Err(e) => return internal(e),
-        };
+    // Interim (S3-08): every notification of the section counts; S3-11
+    // rebuilds this against the seen watermarks.
+    let rows: Vec<(String, i64)> = match sqlx::query_as(
+        "SELECT section, count(*) FROM inbox_notification WHERE recipient_did = $1
+         GROUP BY section",
+    )
+    .bind(&viewer)
+    .fetch_all(&st.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
+    let n = |s: &str| rows.iter().find(|(k, _)| k == s).map_or(0, |(_, c)| *c);
+    let (reports, subjects, account) = (n("reports"), n("subjects"), n("accountStatus").min(1));
     let counts = match section {
-        None => json!({"total": subjects, "reports": 0, "subjects": subjects, "accountStatus": 0}),
-        Some("subjects") => json!({"total": subjects, "subjects": subjects}),
-        Some(other) => {
-            let mut m = serde_json::Map::new();
-            m.insert("total".into(), 0.into());
-            m.insert(other.to_owned(), 0.into());
-            Value::Object(m)
+        None => json!({
+            "total": reports + subjects + account,
+            "reports": reports,
+            "subjects": subjects,
+            "accountStatus": account,
+        }),
+        Some(s) => {
+            let c = match s {
+                "reports" => reports,
+                "subjects" => subjects,
+                _ => account,
+            };
+            json!({"total": c})
         }
     };
     axum::Json(json!({"unreadCounts": counts})).into_response()

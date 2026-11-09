@@ -9,8 +9,8 @@
 //! - [`fold()`]: the pure status fold, Ozone's rules with cairn's stated
 //!   divergences.
 //! - [`write_event`]: the event-write step inside an [`crate::db::OrderedTx`]
-//!   (event row and audit link, fold, `tracked_account`, the author
-//!   notification of).
+//!   (event row and audit link, fold, `tracked_account`, and 
+//!   inbox notifications, [`crate::model::inbox::producer`]).
 //! - [`mod_tool`]: the `modTool` check and its stored form.
 //! - [`appeal`]: the appeal checks and the `acknowledgeAccountSubjects`
 //!   cascade.
@@ -270,17 +270,6 @@ impl Event {
                 .report_type
                 .as_deref()
                 .is_some_and(|r| APPEAL_REASONS.contains(&r))
-    }
-
-    /// Whether the write notifies the subject's author: a takedown, a
-    /// reverseTakedown, or a label event that creates a value (a
-    /// negation-only label event does not).
-    pub fn notifies_author(&self) -> bool {
-        match self.kind {
-            EventType::Takedown | EventType::ReverseTakedown => true,
-            EventType::Label => !self.create_label_vals.is_empty(),
-            _ => false,
-        }
     }
 
     /// The checks that need no stored state: label values (create and

@@ -479,7 +479,7 @@ async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
     // Nothing decoded at rest or in the logs; the author is not notified.
     assert_no_marker_at_rest(&pool, &log).await;
     assert_eq!(
-        count(&pool, "SELECT count(*) FROM author_notification").await,
+        count(&pool, "SELECT count(*) FROM inbox_notification").await,
         0
     );
     // A second reveal is a second row: no "reveal once, see forever".

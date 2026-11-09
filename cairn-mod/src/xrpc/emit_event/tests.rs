@@ -300,7 +300,7 @@ async fn a_record_takedown_and_its_reversal(pool: PgPool) {
         1
     );
     assert_eq!(
-        count(&pool, "SELECT count(*) FROM author_notification").await,
+        count(&pool, "SELECT count(*) FROM inbox_notification").await,
         1
     );
 
@@ -697,7 +697,7 @@ async fn the_stock_ui_acknowledge_and_resolve_appeal_pair(pool: PgPool) {
         "no labels"
     );
     assert_eq!(
-        count(&pool, "SELECT count(*) FROM author_notification").await,
+        count(&pool, "SELECT count(*) FROM inbox_notification").await,
         0,
         "no notifications"
     );

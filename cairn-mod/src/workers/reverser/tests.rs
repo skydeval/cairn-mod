@@ -416,7 +416,7 @@ async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
 async fn expiry_follows_the_database_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, author_notification, tracked_account, label CASCADE")
+        sqlx::query("TRUNCATE moderation_event, moderation_subject_status, inbox_notification, tracked_account, label CASCADE")
             .execute(&pool)
             .await
             .unwrap();

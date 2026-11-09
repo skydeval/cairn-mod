@@ -1,0 +1,89 @@
+//! The notification log's one writer.
+//!
+//! [`insert_notification`] runs in the transaction of the event or activity
+//! that causes it, after that path's rows, `ON CONFLICT (source_key) DO
+//! NOTHING`. An insert error is returned, never swallowed: the caller's
+//! transaction fails with it (a stated divergence from Ozone's savepoint).
+//!
+//! **Failure injection**: a test, or a `stubs` build
+//! with `CAIRN_STUB_FAIL_NOTIFICATIONS_FOR` set, can make the insert fail for
+//! one recipient DID (`fail_for`), so a check can prove the whole
+//! transaction rolls back. Keyed by DID so parallel tests never see another
+//! test's failure.
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use crate::xrpc::inbox::seen::Section;
+
+/// A notification to write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewNotification<'a> {
+    /// The recipient.
+    pub recipient: &'a str,
+    /// The reason.
+    pub reason: &'static str,
+    /// Its section.
+    pub section: Section,
+    /// The target, as served (`$type` included).
+    pub target: Value,
+    /// The unique source key.
+    pub source_key: String,
+    /// Its event's or activity's time.
+    pub created_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+static FAIL_FOR: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Make every insert for `recipient` fail (tests only).
+#[cfg(test)]
+pub fn fail_for(recipient: &str) {
+    FAIL_FOR.lock().unwrap().push(recipient.to_owned());
+}
+
+fn injected(recipient: &str) -> bool {
+    #[cfg(test)]
+    if FAIL_FOR.lock().unwrap().iter().any(|d| d == recipient) {
+        return true;
+    }
+    #[cfg(feature = "stubs")]
+    if std::env::var("CAIRN_STUB_FAIL_NOTIFICATIONS_FOR").is_ok_and(|d| d == recipient) {
+        return true;
+    }
+    let _ = recipient;
+    false
+}
+
+/// Insert `n`; `Ok(false)` when its source key was already written.
+///
+/// # Errors
+///
+/// A database error (or an injected one), which fails the caller's
+/// transaction.
+pub async fn insert_notification(
+    conn: &mut PgConnection,
+    n: &NewNotification<'_>,
+) -> Result<bool, sqlx::Error> {
+    if injected(n.recipient) {
+        return Err(sqlx::Error::Protocol(
+            "injected inbox_notification failure".into(),
+        ));
+    }
+    let done = sqlx::query(
+        "INSERT INTO inbox_notification
+             (recipient_did, reason, section, target, source_key, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (source_key) DO NOTHING",
+    )
+    .bind(n.recipient)
+    .bind(n.reason)
+    .bind(n.section.as_str())
+    .bind(&n.target)
+    .bind(&n.source_key)
+    .bind(n.created_at)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}

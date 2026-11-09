@@ -303,7 +303,7 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
             .unwrap();
     assert_eq!(closed_events, 1, "the closed post gets no event");
     let side: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM author_notification) + (SELECT count(*) FROM label)",
+        "SELECT (SELECT count(*) FROM inbox_notification) + (SELECT count(*) FROM label)",
     )
     .fetch_one(&pool)
     .await
