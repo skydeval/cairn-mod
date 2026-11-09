@@ -13,11 +13,15 @@
 //!   "Effect").
 //! - [`check_caller_meta`] and [`check_no_nul`]: the input bounds of and
 //!  
+//! - [`router`]: the queue router's batch, the one part with
+//!   I/O.
 //!
 //! Error messages name fields, never the value that failed.
 
 #[cfg(test)]
 mod tests;
+
+pub mod router;
 
 use serde_json::{Map, Value};
 

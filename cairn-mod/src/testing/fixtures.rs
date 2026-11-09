@@ -70,6 +70,8 @@ pub struct EventFixture {
     created_by: String,
     comment: Option<String>,
     report_type: Option<String>,
+    duration_in_hours: Option<i32>,
+    mod_tool: Option<Vec<u8>>,
 }
 
 impl EventFixture {
@@ -82,7 +84,21 @@ impl EventFixture {
             created_by: "did:plc:testmoderator".to_owned(),
             comment: None,
             report_type: None,
+            duration_in_hours: None,
+            mod_tool: None,
         }
+    }
+
+    /// Set `durationInHours`.
+    pub fn duration(mut self, hours: i32) -> Self {
+        self.duration_in_hours = Some(hours);
+        self
+    }
+
+    /// Set the stored `modTool` bytes.
+    pub fn mod_tool(mut self, bytes: Vec<u8>) -> Self {
+        self.mod_tool = Some(bytes);
+        self
     }
 
     /// Set the subject CID.
@@ -119,9 +135,9 @@ impl EventFixture {
         sqlx::query_scalar(
             "INSERT INTO moderation_event
                  (action, subject_type, subject_did, subject_record_path, subject_uri,
-                  subject_cid, comment, report_type, created_by, created_at,
-                  chain_seq, prev_hash, hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(),
+                  subject_cid, comment, report_type, created_by, duration_in_hours, mod_tool,
+                  created_at, chain_seq, prev_hash, hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(),
                      (SELECT 1 + greatest(
                           (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
                           (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
@@ -137,9 +153,110 @@ impl EventFixture {
         .bind(&self.comment)
         .bind(&self.report_type)
         .bind(&self.created_by)
+        .bind(self.duration_in_hours)
+        .bind(&self.mod_tool)
         .fetch_one(pool)
         .await
         .expect("insert event fixture")
+    }
+}
+
+/// A raw `report` row with its `modEventReport` event.
+#[derive(Debug, Clone)]
+pub struct ReportFixture {
+    /// The subject.
+    pub subject: TestSubject,
+    /// The status.
+    pub status: &'static str,
+    /// A queue id, or `-1`.
+    pub queue_id: i32,
+    /// The reason.
+    pub report_type: String,
+    /// Muted.
+    pub is_muted: bool,
+    /// The permanent assignee.
+    pub assigned_to: Option<String>,
+    /// The reporter.
+    pub reporter: String,
+    /// `created_at` (and the event's); now when `None`.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// `updated_at`; `created_at` when `None`.
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl ReportFixture {
+    /// An `open`, unrouted report on `subject` with a spam reason.
+    pub fn new(subject: &TestSubject) -> Self {
+        Self {
+            subject: subject.clone(),
+            status: "open",
+            queue_id: -1,
+            report_type: "tools.ozone.report.defs#reasonMisleadingSpam".to_owned(),
+            is_muted: false,
+            assigned_to: None,
+            reporter: "did:plc:reporter".to_owned(),
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    /// Set the status.
+    pub fn status(mut self, status: &'static str) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// Set the queue.
+    pub fn queue(mut self, id: i32) -> Self {
+        self.queue_id = id;
+        self
+    }
+
+    /// Set the reason.
+    pub fn reason(mut self, reason: &str) -> Self {
+        self.report_type = reason.to_owned();
+        self
+    }
+
+    /// Insert the event and the report; returns `(report id, event id)`.
+    pub async fn insert(&self, pool: &PgPool) -> (i64, i64) {
+        let ev = EventFixture::new("modEventReport", &self.subject)
+            .report_type(&self.report_type)
+            .by(&self.reporter)
+            .insert(pool)
+            .await;
+        let id = sqlx::query_scalar(
+            "INSERT INTO report
+                 (event_id, queue_id, queued_at, is_muted, status, report_type, did, record_path,
+                  reporter_did, created_at, updated_at, assigned_to, assigned_at)
+             SELECT $1, $2, CASE WHEN $2 > 0 THEN t.c END, $3, $4, $5, $6, $7, $8, t.c,
+                    coalesce($10, t.c), $11, CASE WHEN $11::text IS NULL THEN NULL ELSE t.c END
+             FROM (SELECT coalesce($9, clock_timestamp()) AS c) t
+             RETURNING id",
+        )
+        .bind(ev)
+        .bind(self.queue_id)
+        .bind(self.is_muted)
+        .bind(self.status)
+        .bind(&self.report_type)
+        .bind(&self.subject.did)
+        .bind(&self.subject.record_path)
+        .bind(&self.reporter)
+        .bind(self.created_at)
+        .bind(self.updated_at)
+        .bind(&self.assigned_to)
+        .fetch_one(pool)
+        .await
+        .expect("insert report fixture");
+        sqlx::query(
+            "UPDATE moderation_event SET created_at = r.created_at
+             FROM report r WHERE r.id = $1 AND moderation_event.id = r.event_id",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("align the event's time");
+        (id, ev)
     }
 }
 
