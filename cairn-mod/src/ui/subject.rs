@@ -13,7 +13,9 @@
 //!   and the `e5_reread_due` note; for a private post each version
 //!   shows its clear fields only, marked encoder-asserted, the gated
 //!   fields never reaching the page; the live state (current, changed,
-//!   deleted); the reports with their snapshot status in words; the
+//!   deleted); the reports with their snapshot status in words and
+//!   their ticket's status, queue and permanent assignee, linking to the
+//!   report detail; the
 //!   capture before a takedown and the takedown re-read note;
 //! - prism's restore state as the re-index check last read it, its outcome,
 //!   the failing-restore line and the re-index notes;
@@ -200,6 +202,23 @@ pub struct ReportLine {
     pub changed: bool,
     /// The relay log's evidence after the report (a `not_found` row).
     pub relay: Vec<String>,
+    /// Its report ticket, once the router has made it.
+    pub ticket: Option<TicketLine>,
+}
+
+/// A report's ticket as the subject screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketLine {
+    /// The report id (its detail is `/ui/reports/{id}`).
+    pub id: i64,
+    /// The ticket status.
+    pub status: String,
+    /// The queue's name, "Unmatched", or `#id`.
+    pub queue: String,
+    /// The permanent assignee, or empty.
+    pub claimed_by: String,
+    /// The assignee is no longer an active member.
+    pub former: bool,
 }
 
 /// prism's restore state, as the re-index check last read it.
@@ -637,7 +656,8 @@ async fn record_parts(
         (None, None) => "not yet read".to_owned(),
     };
 
-    // Reports and the versions they name.
+    // Reports, the versions they name, and their tickets:
+    // one joined read.
     type Report = (
         i64,
         DateTime<Utc>,
@@ -646,12 +666,24 @@ async fn record_parts(
         Option<String>,
         Option<String>,
         bool,
+        Option<i64>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+        bool,
     );
     let reports: Vec<Report> = sqlx::query_as(
         "SELECT e.id, e.created_at, e.created_by, e.report_type, r.reported_cid, r.status,
-                coalesce(r.next_attempt_at = 'infinity', false)
+                coalesce(r.next_attempt_at = 'infinity', false),
+                t.id, t.status, t.queue_id,
+                q.name || CASE WHEN q.deleted_at IS NULL THEN '' ELSE ' (deleted)' END,
+                t.assigned_to, m.did IS NOT NULL
          FROM moderation_event e
          LEFT JOIN report_snapshot r ON r.event_id = e.id
+         LEFT JOIN report t ON t.event_id = e.id
+         LEFT JOIN report_queue q ON q.id = t.queue_id
+         LEFT JOIN member m ON m.did = t.assigned_to AND NOT m.disabled
          WHERE e.action = 'modEventReport' AND e.subject_did = $1 AND e.subject_uri = $2
          ORDER BY e.id DESC",
     )
@@ -660,7 +692,33 @@ async fn record_parts(
     .fetch_all(&mut *conn)
     .await?;
     let mut reported = Vec::new();
-    for (id, at, by, reason, cid, status, retry_ended) in reports {
+    for (
+        id,
+        at,
+        by,
+        reason,
+        cid,
+        status,
+        retry_ended,
+        ticket_id,
+        ticket_status,
+        queue_id,
+        queue_name,
+        claimed_by,
+        active,
+    ) in reports
+    {
+        let ticket = ticket_id.map(|tid| TicketLine {
+            id: tid,
+            status: ticket_status.unwrap_or_default(),
+            queue: match (queue_id, queue_name) {
+                (Some(q), _) if q < 0 => "Unmatched".to_owned(),
+                (_, Some(n)) => n,
+                (q, None) => format!("#{}", q.unwrap_or_default()),
+            },
+            former: claimed_by.is_some() && !active,
+            claimed_by: claimed_by.unwrap_or_default(),
+        });
         let parsed = status.as_deref().and_then(SnapshotStatus::parse);
         let words = parsed
             .and_then(|s| {
@@ -693,6 +751,7 @@ async fn record_parts(
             words,
             changed,
             relay,
+            ticket,
         });
     }
 

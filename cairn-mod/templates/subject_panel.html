@@ -50,7 +50,7 @@
 <section class="reports">
 <h3>Reports</h3>
 {% if view.reports.is_empty() %}<p class="empty">No reports.</p>{% endif %}
-<ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ r.at }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}
+<ul>{% for r in view.reports %}<li class="report">#{{ r.id }} {{ r.at }} by {{ r.by }}: {{ r.reason }}{% if !r.cid.is_empty() %} (CID {{ r.cid }}){% endif %}{% if !r.status.is_empty() %} · {{ r.status }}{% endif %}{% if r.changed %} · changed since{% endif %}{% match r.ticket %}{% when Some with (t) %} · <a class="ticket" href="/ui/reports/{{ t.id }}">ticket {{ t.id }}</a>: <span class="ticket-status">{{ t.status }}</span>, {{ t.queue }}{% if !t.claimed_by.is_empty() %}, claimed by {{ t.claimed_by }}{% if t.former %} (former member){% endif %}{% endif %}{% when None %}{% endmatch %}
 {% if !r.words.is_empty() %}<p class="status-words">{{ r.words }}</p>{% endif %}
 {% for l in r.relay %}<p class="relay-after">{{ l }}</p>{% endfor %}</li>
 {% endfor %}</ul>

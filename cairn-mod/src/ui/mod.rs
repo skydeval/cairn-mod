@@ -574,6 +574,8 @@ mod proxy_template_tests {
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
+mod claims_tests;
+#[cfg(test)]
 mod context_tests;
 #[cfg(test)]
 mod media_tests;

@@ -8,7 +8,10 @@
 //!   Filters: `collection`, `reason` (a report reason token: the subject
 //!   has a `modEventReport` with it, joined from the report events since
 //!   the status row carries no reason), `tag` (`&&` = and, as
-//!   `queryStatuses`). 50 per page, keyset cursor.
+//!   `queryStatuses`). 50 per page, keyset cursor. Each row also shows
+//!   "claimed by": the permanent assignees of the subject's non-closed
+//!   report tickets, a former member's marked, read for the
+//!   whole page in one query ([`claims_by_subject`]).
 //! - **Events** (`GET /ui/events`, every role): the global event log, newest
 //!   first. Filters: `subject` (a DID also matches its records' events),
 //!   `type`, `by`, `reason`, `label` (added), `tag` (added), `comment`.
@@ -21,6 +24,8 @@
 //! (`HX-Request`: the section alone); without script they are plain GETs.
 //! htmx is vendored, served by cairn at [`HTMX_PATH`] and loaded with its
 //! integrity hash.
+
+use std::collections::HashMap;
 
 use askama::Template;
 use axum::body::Bytes;
@@ -165,6 +170,59 @@ pub struct QueueLine {
     pub last_reported: String,
     /// Tags, comma-separated.
     pub tags: String,
+    /// The permanent assignees of its non-closed report tickets
+    ///, a former member's marked, comma-separated.
+    pub claimed_by: String,
+}
+
+/// The permanent assignees of the non-closed report tickets (`open`,
+/// `queued`, `assigned`, `escalated`) of each subject in `subjects`
+/// (`(did, record_path)`), in one read: each assignee with whether it is
+/// still an active member, by DID.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn claims_by_subject(
+    pool: &sqlx::PgPool,
+    subjects: &[(String, String)],
+) -> Result<HashMap<(String, String), Vec<(String, bool)>>, sqlx::Error> {
+    let (dids, paths): (Vec<String>, Vec<String>) = subjects.iter().cloned().unzip();
+    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT DISTINCT r.did, r.record_path, r.assigned_to, m.did IS NOT NULL
+         FROM unnest($1::text[], $2::text[]) AS k(did, path)
+         JOIN report r ON r.did = k.did AND r.record_path = k.path
+         LEFT JOIN member m ON m.did = r.assigned_to AND NOT m.disabled
+         WHERE r.status <> 'closed' AND r.assigned_to IS NOT NULL
+         ORDER BY r.did, r.record_path, r.assigned_to",
+    )
+    .bind(dids)
+    .bind(paths)
+    .fetch_all(pool)
+    .await?;
+    let mut out: HashMap<(String, String), Vec<(String, bool)>> = HashMap::new();
+    for (did, path, by, active) in rows {
+        out.entry((did, path)).or_default().push((by, active));
+    }
+    Ok(out)
+}
+
+/// A subject's claims as the queue row shows them.
+fn claimed_text(claims: Option<&Vec<(String, bool)>>) -> String {
+    claims
+        .map(|c| {
+            c.iter()
+                .map(|(did, active)| {
+                    if *active {
+                        did.clone()
+                    } else {
+                        format!("{did} (former member)")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 /// The queue's results section (the htmx swap target).
@@ -236,6 +294,14 @@ pub async fn queue(
             Ok(r) => r,
             Err(e) => return failed(e),
         };
+    let keys: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (r.did.clone(), r.record_path.clone()))
+        .collect();
+    let claims = match claims_by_subject(&st.pool, &keys).await {
+        Ok(c) => c,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let lines: Vec<QueueLine> = rows
         .iter()
         .map(|r| QueueLine {
@@ -244,6 +310,7 @@ pub async fn queue(
             state: r.review_state.clone(),
             last_reported: when(r.last_reported_at),
             tags: r.tags.join(", "),
+            claimed_by: claimed_text(claims.get(&(r.did.clone(), r.record_path.clone()))),
         })
         .collect();
     let next = next.map(|c| {
