@@ -601,3 +601,47 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
     let (_, _, body) = e.get("/ui/subject", &uri).await;
     assert!(!body.contains("The E5 re-read stopped"), "a new episode");
 }
+
+///: while the last read
+/// could not reach the author's PDS because the DID did not resolve, the
+/// screen says so beside the live state; a read that reached a PDS clears
+/// the mark and the note.
+#[sqlx::test]
+async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
+    let e = env(&pool).await;
+    let post = TestSubject::private_post(AUTHOR, "3kunresolved2");
+    let uri = post.uri().unwrap();
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did, current_cid, source)
+         VALUES ($1, $2, $3, 'pds')",
+    )
+    .bind(&uri)
+    .bind(AUTHOR)
+    .bind(CID_A)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(!body.contains(subject::DID_UNRESOLVED), "resolves: {body}");
+    exec(
+        &pool,
+        "UPDATE subject_record_state SET pds_unresolved_at = clock_timestamp()",
+    )
+    .await;
+    for path in ["/ui/subject", "/ui/subject/refresh"] {
+        let (_, _, body) = e.get(path, &uri).await;
+        assert!(body.contains(subject::DID_UNRESOLVED), "{path}: {body}");
+        assert!(body.contains(&format!("current version {CID_A}")), "{path}");
+    }
+    assert_eq!(
+        subject::DID_UNRESOLVED,
+        "the author's DID no longer resolves; the live state shown is the last one cairn learned"
+    );
+    exec(
+        &pool,
+        "UPDATE subject_record_state SET pds_unresolved_at = NULL",
+    )
+    .await;
+    let (_, _, body) = e.get("/ui/subject", &uri).await;
+    assert!(!body.contains(subject::DID_UNRESOLVED), "cleared");
+}

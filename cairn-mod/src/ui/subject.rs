@@ -65,6 +65,10 @@ pub const EVENT_LIMIT: i64 = 100;
 /// The E5 re-read's limit note when it stopped on `e5_state_at_stop`
 /// `not_held`, word for word.
 pub const REREAD_NOT_HELD: &str = "prism's index does not hold the record";
+/// The note while the author's DID does not resolve ( "An account whose
+/// membership ended"), word for word.
+pub const DID_UNRESOLVED: &str =
+    "the author's DID no longer resolves; the live state shown is the last one cairn learned";
 /// The limit note when it stopped on a CID (or no parsed answer), word for
 /// word.
 pub const REREAD_DISAGREES: &str = "the index still disagrees with the author's PDS";
@@ -272,6 +276,10 @@ pub struct SubjectView {
     pub live: String,
     /// The `e5_reread_due` note is shown.
     pub reread_due: bool,
+    /// The last read could not reach the author's PDS because the DID did
+    /// not resolve ([`DID_UNRESOLVED`], "An account whose membership
+    /// ended").
+    pub did_unresolved: bool,
     /// The E5 re-read's limit note once it has stopped
     /// ([`REREAD_NOT_HELD`] or [`REREAD_DISAGREES`]), or empty.
     pub reread_stopped: String,
@@ -592,18 +600,29 @@ async fn record_parts(
         Option<String>,
         Option<DateTime<Utc>>,
         Option<String>,
+        Option<DateTime<Utc>>,
     );
     let state: Option<State> = sqlx::query_as(
         "SELECT current_cid, deleted_at, e5_reread_due, takedown_capture, takedown_capture_at,
-                takedown_capture_pds, e5_reread_stopped_at, e5_state_at_stop
+                takedown_capture_pds, e5_reread_stopped_at, e5_state_at_stop, pds_unresolved_at
          FROM subject_record_state WHERE uri = $1",
     )
     .bind(uri)
     .fetch_optional(&mut *conn)
     .await?;
-    let (current, deleted_at, reread_due, capture, capture_at, capture_pds, stopped_at, at_stop) =
-        state.unwrap_or_default();
+    let (
+        current,
+        deleted_at,
+        reread_due,
+        capture,
+        capture_at,
+        capture_pds,
+        stopped_at,
+        at_stop,
+        unresolved_at,
+    ) = state.unwrap_or_default();
     v.reread_due = reread_due;
+    v.did_unresolved = unresolved_at.is_some();
     v.reread_stopped = stopped_at
         .map(|t| stopped_line(t, at_stop.as_deref()))
         .unwrap_or_default();

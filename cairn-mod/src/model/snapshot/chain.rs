@@ -1084,7 +1084,33 @@ pub async fn apply_read<O: OwnTakedownCheck>(
     // A takedown re-read's failing mark, on every path: a version
     // answer is a version some source served that passed the CID check.
     super::takedown_reread::note_read(conn, input.uri, !applied.stored.is_empty()).await?;
+    note_did_resolution(conn, input.uri, outcome).await?;
     Ok(applied)
+}
+
+///: a read that tried the
+/// author's PDS with no host (the DID did not resolve) stamps
+/// `pds_unresolved_at` for the subject screen's note, kept from the first
+/// such read; a read that reached a PDS host clears it. A read that did not
+/// try the PDS changes nothing.
+async fn note_did_resolution(
+    conn: &mut PgConnection,
+    uri: &str,
+    outcome: &ReadOutcome,
+) -> Result<(), sqlx::Error> {
+    if !outcome.answers.iter().any(|a| matches!(a, Answer::Pds(..))) {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE subject_record_state
+         SET pds_unresolved_at = CASE WHEN $2 THEN coalesce(pds_unresolved_at, clock_timestamp()) END
+         WHERE uri = $1 AND (pds_unresolved_at IS NULL) = $2",
+    )
+    .bind(uri)
+    .bind(outcome.pds_host.is_none())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// `e5_served_at`: E5 answered with a version or a `live` field for the URI

@@ -851,6 +851,70 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     );
 }
 
+/// #307,: a read whose author's
+/// DID did not resolve (no PDS host) is a failed PDS read that keeps the
+/// live state and stamps `pds_unresolved_at`; a read that reaches the PDS
+/// clears it; a read that never tries the PDS leaves it.
+#[sqlx::test]
+async fn a_did_that_no_longer_resolves_is_marked_until_a_pds_read(pool: PgPool) {
+    let f = Fixture::new();
+    let uri = priv_uri();
+    let v = value(PP, 7);
+    f.records
+        .answers
+        .lock()
+        .unwrap()
+        .insert(PDS.into(), version(&uri, &v));
+    let unresolved = |pool: PgPool, uri: String| async move {
+        sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+            "SELECT pds_unresolved_at FROM subject_record_state WHERE uri = $1",
+        )
+        .bind(&uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let not_found = || IndexAnswer::NotFound { degraded: false };
+    f.index.answers.lock().unwrap().push_back(not_found());
+    f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert_eq!(unresolved(pool.clone(), uri.clone()).await, None);
+
+    f.index.answers.lock().unwrap().push_back(not_found());
+    let gone = ChainInput {
+        pds_host: None,
+        ..f.input(&uri, PP, true)
+    };
+    let (o, a) = f.run(&pool, &gone).await;
+    assert!(a.stored.is_empty() && o.pds_host.is_none());
+    let first = unresolved(pool.clone(), uri.clone()).await;
+    assert!(first.is_some(), "marked");
+    assert_eq!(
+        state(&pool, &uri).await.current_cid,
+        Some(cid_of(&v)),
+        "the live state stays as last learned"
+    );
+    f.index.answers.lock().unwrap().push_back(not_found());
+    f.run(&pool, &gone).await;
+    assert_eq!(
+        unresolved(pool.clone(), uri.clone()).await,
+        first,
+        "kept from the first"
+    );
+
+    // E5 serving the version: the PDS is not read, so the mark stays.
+    f.index
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(index_version(&v, true));
+    f.run(&pool, &gone).await;
+    assert_eq!(unresolved(pool.clone(), uri.clone()).await, first);
+
+    f.index.answers.lock().unwrap().push_back(not_found());
+    f.run(&pool, &f.input(&uri, PP, true)).await;
+    assert_eq!(unresolved(pool.clone(), uri.clone()).await, None, "cleared");
+}
+
 /// #281,: with the account taken down or
 /// deactivated at its PDS, `getRecord` is never sent (so the version the
 /// PDS would pass through from its appview is never stored), the read is
