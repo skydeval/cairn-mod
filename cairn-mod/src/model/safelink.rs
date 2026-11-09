@@ -16,7 +16,8 @@
 //!   `toISOString` form ([`time`]).
 //!
 //! - `addRule`, `updateRule`, `removeRule` and cairn's replace are in
-//!   [`mod@write`], and `syncSource` is in [`sync`].
+//!   [`mod@write`], `syncSource` is in [`sync`], and `queryRules` and
+//!   `queryEvents` are in [`read`].
 //!
 //! **No message quotes the input.** Every refusal names the field and
 //! the rule, never the value. Lexicon validation is hand-written per input,
@@ -27,6 +28,7 @@ use serde::Serialize;
 
 use crate::error::XrpcError;
 
+pub mod read;
 pub mod sync;
 pub mod write;
 
