@@ -296,18 +296,7 @@ pub fn router(state: AppState) -> Router {
             &format!("/xrpc/{}", moderation::GET_PROFILE),
             get(moderation::get_profile),
         )
-        .route(
-            &format!("/xrpc/{}", inbox::LIST_ACTIONED_SUBJECTS),
-            get(inbox::list_actioned_subjects),
-        )
-        .route(
-            &format!("/xrpc/{}", inbox::GET_ACTIONED_SUBJECT),
-            get(inbox::get_actioned_subject),
-        )
-        .route(
-            &format!("/xrpc/{}", inbox::GET_UNREAD_COUNT),
-            get(inbox::get_unread_count),
-        )
+        .merge(inbox::routes(Router::new()))
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)
         .merge(labels)

@@ -2,7 +2,7 @@
 //!
 //! `admin ⊃ moderator ⊃ triage`, as in Ozone. A caller's role is its row in
 //! `member` (a `disabled` row is no role). Non-members may call only
-//! `com.atproto.moderation.createReport` and the three inbox methods
+//! `com.atproto.moderation.createReport` and the inbox methods
 //! ([`NON_MEMBER_METHODS`]). A role failure answers `401
 //! AuthenticationRequired` and writes no rows.
 //!
@@ -22,12 +22,21 @@ use crate::model::subject::Subject;
 /// The feed-generator collection.
 pub const FEED_GENERATOR: &str = "app.bsky.feed.generator";
 
-/// The methods a caller who is not a member may call.
-pub const NON_MEMBER_METHODS: [&str; 4] = [
+/// The methods a caller who is not a member may call: `createReport`
+/// and every inbox method.
+pub const NON_MEMBER_METHODS: [&str; 12] = [
     "com.atproto.moderation.createReport",
     "tools.ozone.inbox.listActionedSubjects",
     "tools.ozone.inbox.getActionedSubject",
     "tools.ozone.inbox.getUnreadCount",
+    "tools.ozone.inbox.listNotifications",
+    "tools.ozone.inbox.updateSeen",
+    "tools.ozone.inbox.getNotificationPreferences",
+    "tools.ozone.inbox.putNotificationPreferences",
+    "tools.ozone.inbox.getAccountStatus",
+    "tools.ozone.inbox.listReports",
+    "tools.ozone.inbox.getReport",
+    "tools.ozone.inbox.appealActionedSubject",
 ];
 
 /// A team role, ordered from least to most capable.
@@ -272,7 +281,8 @@ mod tests {
         for m in [
             "tools.ozone.moderation.emitEvent",
             "tools.ozone.moderation.queryStatuses",
-            "tools.ozone.inbox.appealActionedSubject",
+            "tools.ozone.moderation.getSubjects",
+            "tools.ozone.inbox.unknownMethod",
             "com.atproto.moderation.createReportX",
         ] {
             assert!(!non_member_may_call(m), "{m}");

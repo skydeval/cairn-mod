@@ -116,7 +116,7 @@ fn enc(s: &str) -> String {
 
 /// A fingerprint of every table's content: equal before and after means
 /// nothing was written.
-async fn fingerprint(pool: &PgPool) -> Vec<(String, Option<String>)> {
+pub(crate) async fn fingerprint(pool: &PgPool) -> Vec<(String, Option<String>)> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
          WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
@@ -320,8 +320,16 @@ async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
         let (status, _) = raw(&e, nsid, &q, &t).await;
         assert!(status == 200 || status == 400, "{nsid}: {status}");
     }
-    for nsid in [inbox::LIST_ACTIONED_SUBJECTS, inbox::GET_UNREAD_COUNT] {
-        assert_eq!(raw(&e, nsid, "", &author).await.0, 200);
+    let detail = format!("subject={}", enc(&s.encoded.uri().unwrap()));
+    for (nsid, q) in [
+        (inbox::LIST_ACTIONED_SUBJECTS, ""),
+        (inbox::GET_UNREAD_COUNT, ""),
+        (inbox::GET_ACTIONED_SUBJECT, detail.as_str()),
+    ] {
+        assert_eq!(raw(&e, nsid, q, &author).await.0, 200, "{nsid}");
+        // A member's preview of the author reads only.
+        let preview = format!("did={AUTHOR}&{q}");
+        assert_eq!(raw(&e, nsid, &preview, &t).await.0, 200, "{nsid} preview");
     }
     assert_eq!(
         fingerprint(&pool).await,

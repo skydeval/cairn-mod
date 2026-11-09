@@ -32,8 +32,7 @@
 //!    decides the public ones).
 //! - **`getUnreadCount`:** the caller's `author_notification` rows (no
 //!   watermark yet), all in `subjects`.
-//! - A `did` parameter naming anyone but the caller is `403 Forbidden`
-//!   (previews are ).
+//! - A `did` parameter is a member's preview ([`super::access`]).
 //!
 //! Read-time "now" (running suspensions, label expiry) is one database
 //! clock read per request ( S13). Nothing here writes a row or
@@ -48,38 +47,18 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time};
-use super::moderation::{Params, cursor, parse_cursor};
-use super::{AppState, caller};
+use super::{Dids, GET_UNREAD_COUNT, access, cursor, internal};
 use crate::error::{Error, XrpcError};
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
-
-/// Both labelers' DIDs: the public one is also the service DID every view
-/// names as `src`.
-#[derive(Debug, Clone, Copy)]
-pub struct Dids<'a> {
-    /// The public labeler (the service DID).
-    pub public: &'a str,
-    /// The private labeler.
-    pub private: &'a str,
-}
-
-impl<'a> Dids<'a> {
-    fn of(st: &'a AppState) -> Self {
-        Self {
-            public: st.config.service.did.as_str(),
-            private: st.config.private_labeler.did.as_str(),
-        }
-    }
-}
+use crate::xrpc::AppState;
+use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time};
+use crate::xrpc::moderation::Params;
 
 /// `tools.ozone.inbox.listActionedSubjects`.
 pub const LIST_ACTIONED_SUBJECTS: &str = "tools.ozone.inbox.listActionedSubjects";
 /// `tools.ozone.inbox.getActionedSubject`.
 pub const GET_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.getActionedSubject";
-/// `tools.ozone.inbox.getUnreadCount`.
-pub const GET_UNREAD_COUNT: &str = "tools.ozone.inbox.getUnreadCount";
 
 /// Label values never shown as labels (they are the takedown itself).
 const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
@@ -337,30 +316,17 @@ async fn load_subject(
     }))
 }
 
-/// The caller, admitted, and refusing a `did` preview of anyone else.
+/// The viewer whose inbox is read: the caller, or a member's `did` preview.
 async fn author(
     st: &AppState,
     headers: &HeaderMap,
     nsid: &str,
     p: &Params,
 ) -> Result<String, Response> {
-    let c = caller(st, headers, nsid)
+    access::viewer(st, headers, nsid, p)
         .await
-        .map_err(IntoResponse::into_response)?;
-    if p.one("did").is_some_and(|d| d != c.did) {
-        return Err(XrpcError::new(
-            axum::http::StatusCode::FORBIDDEN,
-            "Forbidden",
-            Some("Unauthorized"),
-        )
-        .into_response());
-    }
-    Ok(c.did)
-}
-
-fn internal(e: impl Into<Error>) -> Response {
-    let e: Error = e.into();
-    e.into_response()
+        .map(|v| v.did)
+        .map_err(IntoResponse::into_response)
 }
 
 /// The `listActionedSubjects` answer for `viewer`.
@@ -386,7 +352,7 @@ pub async fn list_page(
         _ => return Err(XrpcError::invalid_request("Invalid sortField").into()),
     };
     let asc = p.one("sortDirection") == Some("asc");
-    let after = p.one("cursor").map(parse_cursor).transpose()?;
+    let after = p.one("cursor").map(cursor::decode).transpose()?;
     //  has no appeal tickets: nothing is pending or resolved.
     if matches!(filter, "pending" | "resolved") {
         return Ok(json!({"subjects": []}));
@@ -418,7 +384,6 @@ pub async fn list_page(
         subjects.reverse();
     }
     if let Some((t, id)) = after {
-        let t = t.ok_or_else(|| XrpcError::invalid_request("Invalid cursor"))?;
         subjects.retain(|s| {
             if asc {
                 key(s) > (t, id)
@@ -434,7 +399,7 @@ pub async fn list_page(
     });
     if more && let Some(last) = subjects.last() {
         let (t, id) = key(last);
-        body["cursor"] = cursor(Some(t), id).into();
+        body["cursor"] = cursor::encode(t, id).into();
     }
     Ok(body)
 }
@@ -501,8 +466,7 @@ pub async fn detail(
     // Newest first; the cursor is `<createdAt>::<id>` of the last one sent.
     let mut page: Vec<&Action> = s.actions.iter().rev().collect();
     if let Some(c) = p.one("cursor") {
-        let (t, id) = parse_cursor(c)?;
-        let t = t.ok_or_else(|| XrpcError::invalid_request("Invalid cursor"))?;
+        let (t, id) = cursor::decode(c)?;
         page.retain(|a| (a.created_at, a.id) < (t, id));
     }
     let more = page.len() > limit;
@@ -514,7 +478,7 @@ pub async fn detail(
             .collect::<Vec<_>>()
     );
     if more && let Some(last) = page.last() {
-        v["cursor"] = cursor(Some(last.created_at), last.id).into();
+        v["cursor"] = cursor::encode(last.created_at, last.id).into();
     }
     Ok(v)
 }
