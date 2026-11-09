@@ -195,6 +195,31 @@ pub struct Event {
     /// timed reverser's, the cascade's and the router's events never carry
     /// one.
     pub report_action: Option<crate::model::reports::action::ReportActionSpec>,
+    /// A takedown's `target_services`: set by the
+    /// server from the target match before the event is inserted, never
+    /// from caller input. `None` is `network` (an outbox row is written);
+    /// [`TARGET_APPVIEW`] a label-only takedown.
+    pub target_services: Option<String>,
+    /// An inbox appeal's columns.
+    pub appeal: Option<AppealColumns>,
+}
+
+/// `target_services` of a label-only takedown ( S11): prism, an
+/// appview, enforces it.
+pub const TARGET_APPVIEW: &str = "appview";
+
+/// The appeal columns an inbox appeal's `modEventReport` stores (
+/// step 9).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppealColumns {
+    /// The input reference's full `$type`, when an `action` was given.
+    pub action_type: Option<String>,
+    /// `actionRef.id`.
+    pub action_id: Option<i64>,
+    /// `labelRef.val`.
+    pub label: Option<String>,
+    /// The member who filed it, when not the subject DID.
+    pub submitted_by: Option<String>,
 }
 
 impl Event {
@@ -221,6 +246,8 @@ impl Event {
             policies: Vec::new(),
             mod_tool: None,
             report_action: None,
+            target_services: None,
+            appeal: None,
         }
     }
 

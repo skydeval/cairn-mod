@@ -213,6 +213,15 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         meta: serde_json::Value::Object(meta),
         created_by: ev.created_by.clone(),
         mod_tool: ev.mod_tool.clone(),
+        appeal_action_type: ev.appeal.as_ref().and_then(|a| a.action_type.clone()),
+        appeal_action_id: ev.appeal.as_ref().and_then(|a| a.action_id),
+        appeal_label: ev.appeal.as_ref().and_then(|a| a.label.clone()),
+        appeal_submitted_by: ev.appeal.as_ref().and_then(|a| a.submitted_by.clone()),
+        // Only a takedown records where it was enforced ( S11).
+        target_services: match ev.kind {
+            EventType::Takedown => ev.target_services.clone(),
+            _ => None,
+        },
     }
 }
 

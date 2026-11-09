@@ -701,13 +701,25 @@ pub struct EventRow {
     pub subject_handle: Option<String>,
     /// `modTool`, canonical DAG-CBOR.
     pub mod_tool: Option<Vec<u8>>,
+    /// An inbox appeal's action reference `$type`.
+    pub appeal_action_type: Option<String>,
+    /// An inbox appeal's `actionRef.id`.
+    pub appeal_action_id: Option<i64>,
+    /// An inbox appeal's `labelRef.val`.
+    pub appeal_label: Option<String>,
+    /// The member who filed an inbox appeal on the author's behalf.
+    pub appeal_submitted_by: Option<String>,
+    /// A takedown's `target_services` ( S11).
+    pub target_services: Option<String>,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
      coalesce(e.subject_cid, s.record_cid) AS subject_cid, e.subject_blob_cids, \
      e.create_label_vals, e.negate_label_vals, e.added_tags, e.removed_tags, e.comment, \
      e.report_type, e.duration_in_hours, e.meta, e.created_by, e.created_at, \
-     m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool";
+     m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool, \
+     e.appeal_action_type, e.appeal_action_id, e.appeal_label, e.appeal_submitted_by, \
+     e.target_services";
 
 const EVENT_FROM: &str = "moderation_event e \
      LEFT JOIN moderation_subject_status s \
@@ -726,6 +738,19 @@ pub fn event_object(r: &EventRow) -> Value {
         "modEventReport" => {
             ev["reportType"] = r.report_type.clone().unwrap_or_default().into();
             ev["isReporterMuted"] = false.into();
+            // : an inbox appeal's columns, each when set.
+            if let Some(v) = &r.appeal_submitted_by {
+                ev["appealSubmittedBy"] = v.clone().into();
+            }
+            if let Some(v) = &r.appeal_action_type {
+                ev["appealActionType"] = v.clone().into();
+            }
+            if let Some(v) = r.appeal_action_id {
+                ev["appealActionId"] = v.into();
+            }
+            if let Some(v) = &r.appeal_label {
+                ev["appealLabel"] = v.clone().into();
+            }
         }
         "modEventTakedown" => {
             if let Some(d) = r.duration_in_hours {
@@ -736,6 +761,10 @@ pub fn event_object(r: &EventRow) -> Value {
             }
             if let Some(p) = r.meta.get("policies").filter(|p| p.is_array()) {
                 ev["policies"] = p.clone();
+            }
+            // : where the takedown was enforced, when set.
+            if let Some(t) = &r.target_services {
+                ev["targetServices"] = json!([t]);
             }
         }
         "modEventAcknowledge" => {

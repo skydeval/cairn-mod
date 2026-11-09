@@ -70,6 +70,17 @@ pub struct NewEvent {
     /// [`crate::model::events::mod_tool::parse`]; `None` when the caller sent
     /// none.
     pub mod_tool: Option<Vec<u8>>,
+    /// An inbox appeal's action reference `$type`.
+    pub appeal_action_type: Option<String>,
+    /// An inbox appeal's `actionRef.id`.
+    pub appeal_action_id: Option<i64>,
+    /// An inbox appeal's `labelRef.val`.
+    pub appeal_label: Option<String>,
+    /// The member who filed an inbox appeal on the author's behalf.
+    pub appeal_submitted_by: Option<String>,
+    /// Where a takedown was enforced ( S11): `None` is `network`
+    /// (an outbox row was written), `appview` a label-only takedown.
+    pub target_services: Option<String>,
 }
 
 /// A new `private_view` row.
@@ -152,6 +163,28 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
     // : the stored bytes as a byte string, only when set, so
     // every row written before it hashes as it did.
     put_opt(&mut m, "modTool", e.mod_tool.clone().map(LexValue::Bytes));
+    // : each only when set, as `modTool`.
+    put_opt(
+        &mut m,
+        "appeal_action_type",
+        e.appeal_action_type.as_deref().map(s),
+    );
+    put_opt(
+        &mut m,
+        "appeal_action_id",
+        e.appeal_action_id.map(LexValue::Integer),
+    );
+    put_opt(&mut m, "appeal_label", e.appeal_label.as_deref().map(s));
+    put_opt(
+        &mut m,
+        "appeal_submitted_by",
+        e.appeal_submitted_by.as_deref().map(s),
+    );
+    put_opt(
+        &mut m,
+        "target_services",
+        e.target_services.as_deref().map(s),
+    );
     LexValue::Map(m)
 }
 
@@ -223,9 +256,11 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
              (action, subject_type, subject_did, subject_record_path, subject_uri, subject_cid,
               subject_blob_cids, create_label_vals, negate_label_vals, added_tags, removed_tags,
               comment, report_type, duration_in_hours, expires_at, external_id, meta,
-              created_by, created_at, chain_seq, prev_hash, hash, mod_tool)
+              created_by, created_at, chain_seq, prev_hash, hash, mod_tool,
+              appeal_action_type, appeal_action_id, appeal_label, appeal_submitted_by,
+              target_services)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21, $22, $23)
+                 $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
          RETURNING id",
     )
     .bind(&e.action)
@@ -251,6 +286,11 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&prev[..])
     .bind(&hash[..])
     .bind(&e.mod_tool)
+    .bind(&e.appeal_action_type)
+    .bind(e.appeal_action_id)
+    .bind(&e.appeal_label)
+    .bind(&e.appeal_submitted_by)
+    .bind(&e.target_services)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -381,14 +421,15 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     expires_at, external_id, meta, created_by, created_at,
                     NULL::text AS moderator_did, NULL::text AS v_subject_uri, NULL::text AS cid,
                     NULL::text AS basis, NULL::text AS anchor_uri, NULL::text AS relation,
-                    NULL::text AS rationale, mod_tool
+                    NULL::text AS rationale, mod_tool, appeal_action_type, appeal_action_id,
+                    appeal_label, appeal_submitted_by, target_services
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                     NULL, NULL, NULL, NULL, NULL, NULL, created_at,
                     moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
-                    NULL::bytea
+                    NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -427,6 +468,11 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     meta: row.try_get("meta")?,
                     created_by: row.try_get("created_by")?,
                     mod_tool: row.try_get("mod_tool")?,
+                    appeal_action_type: row.try_get("appeal_action_type")?,
+                    appeal_action_id: row.try_get("appeal_action_id")?,
+                    appeal_label: row.try_get("appeal_label")?,
+                    appeal_submitted_by: row.try_get("appeal_submitted_by")?,
+                    target_services: row.try_get("target_services")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {
@@ -494,9 +540,144 @@ mod tests {
                 meta: serde_json::json!({"sticky": true, "n": 3}),
                 created_by: "did:plc:mod".into(),
                 mod_tool: None,
+                ..NewEvent::default()
             },
             t,
         )
+    }
+
+    async fn write(pool: &PgPool, ev: &crate::model::events::Event) -> i64 {
+        let mut tx = OrderedTx::begin(pool).await.unwrap();
+        if let Some(uri) = ev.subject.uri() {
+            tx.lock_uri(&uri).await.unwrap();
+        }
+        let w = crate::model::events::write_event(&mut tx, ev)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        w.event_id
+    }
+
+    ///   (S3-03): rows with the new columns verify, an
+    /// edit of a stored `appeal_action_id` or `target_services` is reported,
+    /// and `modEventView` carries the fields only when set.
+    #[sqlx::test]
+    async fn slice_3_columns_chain_and_view(pool: PgPool) {
+        use crate::model::events::{AppealColumns, Event, EventType, TARGET_APPVIEW};
+        use crate::model::subject::Subject;
+        let account = Subject::account("did:plc:author").unwrap();
+        let plain = write(
+            &pool,
+            &Event::new(EventType::Takedown, account.clone(), "did:plc:mod"),
+        )
+        .await;
+        let mut label_only = Event::new(
+            EventType::Takedown,
+            Subject::record("at://did:plc:author/app.bsky.feed.post/1").unwrap(),
+            "did:plc:mod",
+        );
+        label_only.target_services = Some(TARGET_APPVIEW.to_owned());
+        let label_only = write(&pool, &label_only).await;
+        let mut appeal = Event::new(EventType::Report, account.clone(), "did:plc:author");
+        appeal.report_type = Some("tools.ozone.report.defs#reasonAppeal".into());
+        appeal.appeal = Some(AppealColumns {
+            action_type: Some("tools.ozone.inbox.appealActionedSubject#actionRef".into()),
+            action_id: Some(plain),
+            label: None,
+            submitted_by: Some("did:plc:member".into()),
+        });
+        let appeal = write(&pool, &appeal).await;
+        // A non-takedown never stores target_services, whatever it carries.
+        let mut ack = Event::new(EventType::Acknowledge, account, "did:plc:mod");
+        ack.target_services = Some(TARGET_APPVIEW.to_owned());
+        let ack = write(&pool, &ack).await;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT target_services FROM moderation_event WHERE id = $1")
+                .bind(ack)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, None);
+        assert!(verify(&pool).await.unwrap().is_clean());
+
+        let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[plain, label_only, appeal])
+            .await
+            .unwrap();
+        let views: Vec<serde_json::Value> = rows
+            .iter()
+            .map(crate::xrpc::moderation::event_view)
+            .collect();
+        assert!(views[0]["event"].get("targetServices").is_none());
+        assert_eq!(
+            views[1]["event"]["targetServices"],
+            serde_json::json!(["appview"])
+        );
+        let e = &views[2]["event"];
+        assert_eq!(e["appealActionId"], plain);
+        assert_eq!(
+            e["appealActionType"],
+            "tools.ozone.inbox.appealActionedSubject#actionRef"
+        );
+        assert_eq!(e["appealSubmittedBy"], "did:plc:member");
+        assert!(e.get("appealLabel").is_none());
+
+        for (sql, id) in [
+            (
+                "UPDATE moderation_event SET appeal_action_id = appeal_action_id + 1 WHERE id = $1",
+                appeal,
+            ),
+            (
+                "UPDATE moderation_event SET target_services = NULL WHERE id = $1",
+                label_only,
+            ),
+        ] {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+            let report = verify(&pool).await.unwrap();
+            assert!(
+                report
+                    .broken
+                    .iter()
+                    .any(|b| b.id == id && b.fault == LinkFault::HashMismatch),
+                "{sql}: {report:?}"
+            );
+        }
+    }
+
+    ///  five columns: each is in the content only when set, so a
+    /// row without them hashes as before (the pinned hashes below), and each
+    /// value changes the hash.
+    #[test]
+    fn slice_3_columns_are_in_the_content_only_when_set() {
+        let (e, t) = full_event();
+        let base = link_hash(&GENESIS, &event_content(&e, t));
+        type Set = fn(&mut NewEvent);
+        let variants: [(&str, Set); 5] = [
+            ("appeal_action_type", |e| {
+                e.appeal_action_type =
+                    Some("tools.ozone.inbox.appealActionedSubject#actionRef".into());
+            }),
+            ("appeal_action_id", |e| e.appeal_action_id = Some(7)),
+            ("appeal_label", |e| e.appeal_label = Some("spam".into())),
+            ("appeal_submitted_by", |e| {
+                e.appeal_submitted_by = Some("did:plc:member".into());
+            }),
+            ("target_services", |e| {
+                e.target_services = Some("appview".into());
+            }),
+        ];
+        for (key, set) in variants {
+            let LexValue::Map(m) = event_content(&e, t) else {
+                panic!("a map")
+            };
+            assert!(!m.contains_key(key), "{key} absent when null");
+            let mut with = e.clone();
+            set(&mut with);
+            let LexValue::Map(m) = event_content(&with, t) else {
+                panic!("a map")
+            };
+            assert!(m.contains_key(key), "{key} present when set");
+            assert_ne!(link_hash(&GENESIS, &event_content(&with, t)), base, "{key}");
+        }
     }
 
     #[test]
