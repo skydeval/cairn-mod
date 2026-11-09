@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}link safety rule{% endblock %}
+{% block header %}{% include "status.html" %}
+{% include "nav.html" %}{% endblock %}
+{% block content %}
+{% include "safelink_style.html" %}
+<h1>Configure</h1>
+<nav class="tabs"><span class="tab current">Link safety</span></nav>
+<nav class="views"><a href="/ui/configure/safelink">Rules</a> <a href="/ui/configure/safelink/events">Events</a></nav>
+<h2>Rule</h2>
+<dl class="rule-detail"><dt>URL or domain</dt><dd><code class="rule-url" id="rule-url">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url">Copy</button></dd>
+<dt>Pattern</dt><dd>{{ r.pattern_label }}</dd>
+<dt>Action</dt><dd class="action action-{{ r.action }}">{{ r.action_label }}</dd>
+<dt>Reason</dt><dd>{{ r.reason_label }}</dd>
+<dt>Source</dt><dd class="source">{{ r.source }}</dd>
+<dt>Author</dt><dd>{{ r.created_by }}</dd>
+<dt>Created</dt><dd>{{ r.created_at }}</dd>
+<dt>Updated</dt><dd>{{ r.updated_at }}</dd>
+<dt>Comment</dt><dd class="comment">{{ r.comment }}</dd></dl>
+<form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button>Events</button></form>
+{% if edit %}<section class="edit">
+<h2>{% if r.default_source %}Edit{% else %}Edit (replace){% endif %}</h2>
+<p class="sharing-note">{{ sharing_note }}</p>
+{% if r.default_source %}<p class="clears-note">{{ clears_note }}</p>{% else %}<p class="replace-note">{{ replace_note }}</p>{% endif %}
+<form method="post" action="/ui/configure/safelink/rules/{{ r.id }}/edit" class="edit-form">{% call csrf_input() %}
+<label>Action <select name="action">{% for c in actions %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
+<label>Reason <select name="reason">{% for c in reasons %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}</select></label>
+<label>Comment <textarea name="comment">{{ r.comment }}</textarea></label>
+<button>{% if r.default_source %}Save{% else %}Replace{% endif %}</button></form>
+</section>
+<section class="remove">
+<h2>Remove</h2>
+<p class="sharing-note">{{ sharing_note }}</p>
+{% if !r.default_source %}<p class="resync-note">{{ resync_note }}</p>{% endif %}
+<form method="post" action="/ui/configure/safelink/rules/{{ r.id }}/remove" class="remove-form">{% call csrf_input() %}
+<label>Comment (optional) <textarea name="comment"></textarea></label>
+<button>Remove</button></form>
+</section>{% endif %}
+<script src="{{ copy_path }}" integrity="{{ copy_integrity }}"></script>
+{% endblock %}

@@ -14,6 +14,7 @@
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
 //! - [`context`]: the Context section and the Private posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`safelink`]: the Configure screen's Link safety tab ();
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders.
 //!
@@ -34,10 +35,12 @@
 //! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
-//! `POST /ui/reindex-note/resolve`, the media routes `GET /ui/media/t/<token>`
-//! and `GET /ui/media/public/<did>/<cid>` ([`crate::media::gate`]) and the
-//! htmx script. Every `/ui` answer is `Cache-Control: no-store`,
-//! except the versioned htmx script.
+//! `POST /ui/reindex-note/resolve`, `GET /ui/configure` and the Link safety
+//! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
+//! `GET /ui/media/t/<token>` and `GET /ui/media/public/<did>/<cid>`
+//! ([`crate::media::gate`]), the htmx script and the Link safety copy
+//! script. Every `/ui` answer is `Cache-Control: no-store`, except the two
+//! versioned scripts.
 
 pub mod actions;
 pub mod context;
@@ -50,6 +53,7 @@ pub mod report;
 pub mod report_actions;
 pub mod reports;
 pub mod reveal;
+pub mod safelink;
 pub mod screens;
 pub mod service;
 pub mod session;
@@ -376,6 +380,30 @@ pub fn router(state: UiState) -> Router {
         .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
+        .route(safelink::CONFIGURE_PATH, get(safelink::configure))
+        .route(safelink::SAFELINK_PATH, get(safelink::rules_page))
+        .route(
+            safelink::RULES_PATH,
+            axum::routing::post(safelink::rules_filtered),
+        )
+        .route(
+            safelink::EVENTS_PATH,
+            get(safelink::events_page).post(safelink::events_filtered),
+        )
+        .route(safelink::ADD_PATH, axum::routing::post(safelink::add))
+        .route(
+            "/ui/configure/safelink/rules/{id}",
+            get(safelink::rule_page),
+        )
+        .route(
+            "/ui/configure/safelink/rules/{id}/edit",
+            axum::routing::post(safelink::edit),
+        )
+        .route(
+            "/ui/configure/safelink/rules/{id}/remove",
+            axum::routing::post(safelink::remove),
+        )
+        .route(safelink::COPY_SCRIPT_PATH, get(safelink::copy_script))
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route(
             "/ui/media/t/{token}",
