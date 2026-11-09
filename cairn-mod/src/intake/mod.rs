@@ -522,6 +522,134 @@ where
         }
     }
 
+    /// An inbox appeal of `plan`, checked by
+    /// [`crate::model::inbox::inbox_appeal::check`]: the scope row of the
+    /// author's own appeal (`createReport` appeal on a tracked subject) or
+    /// of one filed on the author's behalf (`emitEvent` `modEventReport`),
+    /// the reads, then one event transaction: the URI's lock and versions,
+    /// the chain-tip lock, step 9's checks, the `modEventReport` with
+    /// `created_by` the subject DID and the appeal columns, its fold, the
+    /// immediate ticket and the URI's joins. No notification is written.
+    ///
+    /// # Errors
+    ///
+    /// The scope refusals (`400 SubjectOutOfScope`, `503
+    /// MembershipUnavailable`), step 9's `403`s, or `500`. None writes a row.
+    pub async fn file_inbox_appeal(
+        &self,
+        plan: &crate::model::inbox::inbox_appeal::AppealPlan,
+        reason: Option<String>,
+        mod_tool: Option<Vec<u8>>,
+        window_months: u32,
+        service_did: &str,
+        deadline: Instant,
+    ) -> Result<Filed, XrpcError> {
+        use crate::model::inbox::appeal::INBOX_APPEAL_REASON;
+        use crate::model::inbox::inbox_appeal::{insert_ticket, under_lock};
+        let is_automated = crate::model::reports::router::parse_mod_tool(
+            mod_tool
+                .as_deref()
+                .and_then(crate::model::events::mod_tool::decode)
+                .as_ref(),
+        )
+        .is_automated;
+        let report = Report {
+            subject: plan.subject.clone(),
+            cid: plan.cid.clone(),
+            reason_type: INBOX_APPEAL_REASON.to_owned(),
+            reason,
+            created_by: plan.subject.did().to_owned(),
+            path: if plan.on_behalf {
+                Path::ModeratorReport
+            } else {
+                Path::CreateReport { appeal: true }
+            },
+            mod_tool,
+        };
+        let mode = self.scope.current().mode;
+        self.check_scope(&mode, &report).await?;
+        let uri = report.subject.uri();
+        let pre = self.tracked.pre_add(uri.as_deref(), report.subject.did());
+        let reads = self
+            .read(&report.subject, report.cid.as_deref(), deadline)
+            .await
+            .map_err(db_error)?;
+        let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
+        let r = async {
+            tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+            let input = reads.input(&self.config.snapshot.public_sources);
+            chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
+                .await
+                .map_err(db_error)?;
+            lock_for_event(&mut tx, report.subject.did())
+                .await
+                .map_err(event_error)?;
+            under_lock(&mut tx, plan, window_months).await?;
+            let mut ev = Event::new(
+                EventType::Report,
+                report.subject.clone(),
+                &report.created_by,
+            );
+            ev.subject_cid = report.cid.clone();
+            ev.report_type = Some(report.reason_type.clone());
+            ev.comment = report.reason.clone();
+            ev.mod_tool = report.mod_tool.clone();
+            ev.appeal = Some(plan.columns());
+            let written = write_event(&mut tx, &ev).await.map_err(event_error)?;
+            insert_ticket(
+                &mut tx,
+                plan,
+                written.event_id,
+                written.created_at,
+                is_automated,
+                service_did,
+            )
+            .await
+            .map_err(db_error)?;
+            let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+            if let Some(doc) = &reads.doc {
+                did::store_with_snapshot(conn, doc)
+                    .await
+                    .map_err(db_error)?;
+            }
+            let snapshot = match ev.subject.uri() {
+                Some(uri) => {
+                    let s = insert_report_row(
+                        conn,
+                        written.event_id,
+                        &uri,
+                        ev.subject_cid.as_deref(),
+                        written.created_at,
+                    )
+                    .await
+                    .map_err(db_error)?;
+                    SnapshotStatus::parse(&s)
+                }
+                None => None,
+            };
+            crate::outbox::rows::join_uri(&mut tx, &reads.uri, &reads.did)
+                .await
+                .map_err(tx_error)?;
+            Ok::<_, XrpcError>(Filed {
+                event_id: written.event_id,
+                created_at: written.created_at,
+                snapshot,
+            })
+        }
+        .await;
+        match r {
+            Ok(filed) => {
+                tx.commit().await.map_err(db_error)?;
+                pre.committed();
+                Ok(filed)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn write_report(
         &self,
         tx: &mut OrderedTx,

@@ -9,6 +9,7 @@
 
 pub mod action;
 pub mod appeal;
+pub mod inbox_appeal;
 pub mod producer;
 pub mod standing;
 pub mod store;

@@ -15,6 +15,7 @@
 //! Unknown query parameters are ignored, as 2b does.
 
 pub mod access;
+pub mod appeal;
 pub mod cursor;
 pub mod notifications;
 pub mod record;

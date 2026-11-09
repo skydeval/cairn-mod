@@ -347,6 +347,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "url",
  "webpki-roots",
  "zeroize",

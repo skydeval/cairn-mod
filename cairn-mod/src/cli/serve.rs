@@ -599,6 +599,11 @@ where
         intake: intake.clone(),
         reasons: reasons.clone(),
     });
+    // Inbox appeals run the same intake.
+    let appeals = xrpc::inbox::appeal::routes(xrpc::inbox::appeal::AppealRoute {
+        app: state.clone(),
+        intake: intake.clone(),
+    });
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
@@ -777,6 +782,7 @@ where
         .router()
         .merge(xrpc::router(state.clone()))
         .merge(reports)
+        .merge(appeals)
         .merge(emit)
         .merge(ui::router(ui_state));
     let app = discovery::by_host(

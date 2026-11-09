@@ -1,0 +1,712 @@
+//! Inbox appeals, `tools.ozone.inbox.appealActionedSubject` (;
+//! `ozone/api/inbox/appealActionedSubject.ts`, `ozone/inbox/appeal.ts`;
+//! S6, S7, D5, D6, L24, L28): the checks, the queue and the rows. The
+//! handler is [`crate::xrpc::inbox::appeal`].
+//!
+//! **Input** ([`AppealInput::parse`]): `subject` (`repoRef` or
+//! `strongRef`); `action`, a closed union of `#actionRef {id}`, `#labelRef
+//! {val}` and `#takedownRef {}` (any other `$type` is `400 InvalidRequest`);
+//! `reason` (at most 2000 graphemes and 20,000 bytes); `labelRef.val` at
+//! most 128 bytes; U+0000 refused in either; `modTool` as 2b stores it. All
+//! before any transaction, writing nothing.
+//!
+//! **Checks**, in order, each refusing with no row ([`check`]): (1) the
+//! `tools.ozone.report.defs#reasonAppeal` token is a configured reason; (2)
+//! the subject parses and its collection is moderable; (3) the action
+//! resolves (an `actionRef`'s event; a `labelRef`'s newest label event on
+//! the subject creating `val`, never `!takedown`/`!suspend`; a
+//! `takedownRef`'s newest takedown, only while in force: the status row
+//! `takendown` and no later reversal), an unresolved reference being `403
+//! NotAppealable`; (4) a non-member must be the event's subject DID,
+//! the event must be appealable, and its window open (`403
+//! AppealWindowExpired`); (5) the subjects agree, and a non-member is the
+//! subject's DID; (6) the subject has a status row and a public action;
+//! (7) the queue ([`select_queue`], outside any transaction); (7a) a
+//! lock-free pre-check of step 9's eligibility.
+//!
+//! **Under the chain-tip lock** ([`under_lock`]): a `takedownRef`'s
+//! takedown is re-checked in force; Ozone's ticket history
+//! ([`super::appeal::Eligibility::exhausted`]) and  pending flags
+//! decide `403 AlreadyAppealed`. Then the caller writes the
+//! `modEventReport` with the appeal columns, and [`insert_ticket`] the
+//! report row at once: queue and status from step 7, `action_event_ids`
+//! the resolved event, `created_at`/`updated_at` the event's, `queued_at` a
+//! clock read, and 2b's routing note.
+
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use super::action::PUBLIC_EVENTS_SQL;
+use super::appeal::{
+    APPEAL_REPORT_SQL, INBOX_APPEAL_REASON, candidates, eligibility, flag_pending,
+    latest_appealable_after, window_open,
+};
+use crate::db::OrderedTx;
+use crate::error::XrpcError;
+use crate::model::events::{AppealColumns, mod_tool};
+use crate::model::reasons::ReasonList;
+use crate::model::reports::check_no_nul;
+use crate::model::reports::router::{
+    Assignment, enabled_queues, insert_routing_note, load_account_tags, resolve_assignment,
+};
+use crate::model::subject::{Subject, SubjectError};
+
+/// The lexicon of the method, the prefix of its action `$type`s.
+pub const NSID: &str = "tools.ozone.inbox.appealActionedSubject";
+
+/// The lexicon's grapheme bound on `reason` (`maxGraphemes`).
+pub const MAX_REASON_GRAPHEMES: usize = 2000;
+/// The lexicon's byte bound on `reason`.
+pub const MAX_REASON_BYTES: usize = 20_000;
+/// The bound on `labelRef.val`: `com.atproto.label.defs#label.val`'s.
+pub const MAX_LABEL_BYTES: usize = 128;
+
+/// `403 NotAppealable`.
+pub fn not_appealable() -> XrpcError {
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "NotAppealable",
+        Some("The subject cannot be appealed"),
+    )
+}
+
+/// `403 AppealWindowExpired`.
+pub fn window_expired() -> XrpcError {
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "AppealWindowExpired",
+        Some("The appeal window for this action has closed"),
+    )
+}
+
+/// `403 AlreadyAppealed`, with Ozone's two messages.
+pub fn already_appealed(active: bool) -> XrpcError {
+    XrpcError::new(
+        StatusCode::FORBIDDEN,
+        "AlreadyAppealed",
+        Some(if active {
+            "Awaiting decision on previous appeal"
+        } else {
+            "No new appealable action since the previous appeal"
+        }),
+    )
+}
+
+/// The action reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionRef {
+    /// `#actionRef {id}`.
+    Action(i64),
+    /// `#labelRef {val}`.
+    Label(String),
+    /// `#takedownRef {}`.
+    Takedown,
+}
+
+impl ActionRef {
+    /// The full input `$type`, stored in `appeal_action_type`.
+    pub fn lexicon_type(&self) -> String {
+        let name = match self {
+            Self::Action(_) => "actionRef",
+            Self::Label(_) => "labelRef",
+            Self::Takedown => "takedownRef",
+        };
+        format!("{NSID}#{name}")
+    }
+}
+
+/// A checked input.
+#[derive(Debug, Clone)]
+pub struct AppealInput {
+    /// The input subject and its CID; `None` for a well-formed subject
+    /// outside the moderable collections (step 2 refuses it).
+    pub subject: Option<(Subject, Option<String>)>,
+    /// The action reference.
+    pub action: Option<ActionRef>,
+    /// The caller's reason.
+    pub reason: Option<String>,
+    /// `modTool`'s stored bytes.
+    pub mod_tool: Option<Vec<u8>>,
+}
+
+impl AppealInput {
+    /// The input checks (module docs).
+    ///
+    /// # Errors
+    ///
+    /// `400 InvalidRequest`.
+    pub fn parse(body: &Value) -> Result<Self, XrpcError> {
+        let bad = |m: &'static str| XrpcError::invalid_request(m);
+        let o = body
+            .as_object()
+            .ok_or_else(|| bad("the body must be an object"))?;
+        let subject_v = o.get("subject").ok_or_else(|| bad("subject is required"))?;
+        let subject = match crate::xrpc::create_report::parse_subject(subject_v) {
+            Ok(s) => Some(s),
+            Err(e) if e.body().error == "UnknownCollection" => None,
+            Err(e) => return Err(e),
+        };
+        let action = match o.get("action") {
+            None | Some(Value::Null) => None,
+            Some(a) => Some(parse_action(a)?),
+        };
+        let reason = match o.get("reason") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(r)) => {
+                if r.len() > MAX_REASON_BYTES
+                    || unicode_segmentation::UnicodeSegmentation::graphemes(r.as_str(), true)
+                        .count()
+                        > MAX_REASON_GRAPHEMES
+                {
+                    return Err(bad("reason is too long"));
+                }
+                check_no_nul("reason", r)?;
+                Some(r.clone())
+            }
+            Some(_) => return Err(bad("reason must be a string")),
+        };
+        let mod_tool = match o.get("modTool") {
+            None | Some(Value::Null) => None,
+            Some(t) => Some(mod_tool::parse(t)?.into_bytes()),
+        };
+        Ok(Self {
+            subject,
+            action,
+            reason,
+            mod_tool,
+        })
+    }
+}
+
+fn parse_action(a: &Value) -> Result<ActionRef, XrpcError> {
+    let bad = |m: &'static str| XrpcError::invalid_request(m);
+    let ty = a
+        .get("$type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("action.$type is required"))?;
+    let name = ty
+        .strip_prefix(NSID)
+        .unwrap_or(ty)
+        .strip_prefix('#')
+        .ok_or_else(|| bad("action has an unknown $type"))?;
+    match name {
+        "actionRef" => {
+            let id = a
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|i| *i >= 1)
+                .ok_or_else(|| bad("actionRef.id must be a positive integer"))?;
+            Ok(ActionRef::Action(id))
+        }
+        "labelRef" => {
+            let val = a
+                .get("val")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| bad("labelRef.val is required"))?;
+            if val.len() > MAX_LABEL_BYTES {
+                return Err(bad("labelRef.val is too long"));
+            }
+            check_no_nul("labelRef.val", val)?;
+            Ok(ActionRef::Label(val.to_owned()))
+        }
+        "takedownRef" => Ok(ActionRef::Takedown),
+        _ => Err(bad("action has an unknown $type")),
+    }
+}
+
+/// The resolved event of step 3.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Resolved {
+    /// The event id.
+    pub id: i64,
+    /// Its short action name.
+    pub action: String,
+    /// Its subject DID.
+    pub subject_did: String,
+    /// Its record path.
+    pub subject_record_path: String,
+    /// Its subject CID.
+    pub subject_cid: Option<String>,
+    /// Its created values.
+    pub create_label_vals: Vec<String>,
+    /// Its time.
+    pub created_at: DateTime<Utc>,
+}
+
+impl Resolved {
+    /// Whether it is appealable.
+    pub fn appealable(&self) -> bool {
+        self.action == "modEventTakedown"
+            || (self.action == "modEventLabel"
+                && self.create_label_vals.iter().any(|v| !v.trim().is_empty()))
+    }
+}
+
+const RESOLVED: &str = "SELECT id, action, subject_did, subject_record_path, subject_cid, \
+     create_label_vals, created_at FROM moderation_event";
+
+/// Whether takedown `id` on `(did, path)` is still in force: the status row
+/// is `takendown` and no reverseTakedown on the subject has a higher id.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn in_force(
+    conn: &mut PgConnection,
+    did: &str,
+    path: &str,
+    id: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                          WHERE did = $1 AND record_path = $2), false)
+            AND NOT EXISTS (SELECT 1 FROM moderation_event
+                            WHERE subject_did = $1 AND subject_record_path = $2
+                              AND action = 'modEventReverseTakedown' AND id > $3)",
+    )
+    .bind(did)
+    .bind(path)
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Step 3: resolve `action` on the input subject `(did, path)`. "Newest" is
+/// the highest id: ids are drawn under the chain-tip lock, so they follow
+/// the one database clock's order.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn resolve(
+    conn: &mut PgConnection,
+    action: &ActionRef,
+    did: &str,
+    path: &str,
+) -> Result<Option<Resolved>, sqlx::Error> {
+    match action {
+        ActionRef::Action(id) => {
+            sqlx::query_as(&format!("{RESOLVED} WHERE id = $1"))
+                .bind(id)
+                .fetch_optional(conn)
+                .await
+        }
+        ActionRef::Label(v) if v == "!takedown" || v == "!suspend" => Ok(None),
+        ActionRef::Label(v) => {
+            sqlx::query_as(&format!(
+                "{RESOLVED} WHERE subject_did = $1 AND subject_record_path = $2
+                   AND action = 'modEventLabel' AND $3 = ANY(create_label_vals)
+                 ORDER BY id DESC LIMIT 1"
+            ))
+            .bind(did)
+            .bind(path)
+            .bind(v)
+            .fetch_optional(conn)
+            .await
+        }
+        ActionRef::Takedown => {
+            let t: Option<Resolved> = sqlx::query_as(&format!(
+                "{RESOLVED} WHERE subject_did = $1 AND subject_record_path = $2
+                   AND action = 'modEventTakedown'
+                 ORDER BY id DESC LIMIT 1"
+            ))
+            .bind(did)
+            .bind(path)
+            .fetch_optional(&mut *conn)
+            .await?;
+            match t {
+                Some(t) if in_force(conn, did, path, t.id).await? => Ok(Some(t)),
+                _ => Ok(None),
+            }
+        }
+    }
+}
+
+/// What the checks decided: the appeal to file.
+#[derive(Debug, Clone)]
+pub struct AppealPlan {
+    /// The appealed subject.
+    pub subject: Subject,
+    /// Its CID (the resolved event's, else the input's).
+    pub cid: Option<String>,
+    /// The resolved event.
+    pub resolved: Option<Resolved>,
+    /// The action reference given.
+    pub action: Option<ActionRef>,
+    /// The caller.
+    pub caller: String,
+    /// Whether the caller files on the author's behalf.
+    pub on_behalf: bool,
+    /// The queue.
+    pub assignment: Assignment,
+}
+
+impl AppealPlan {
+    /// The event's appeal columns.
+    pub fn columns(&self) -> AppealColumns {
+        AppealColumns {
+            action_type: self.action.as_ref().map(ActionRef::lexicon_type),
+            action_id: match &self.action {
+                Some(ActionRef::Action(id)) => Some(*id),
+                _ => None,
+            },
+            label: match &self.action {
+                Some(ActionRef::Label(v)) => Some(v.clone()),
+                _ => None,
+            },
+            submitted_by: self.on_behalf.then(|| self.caller.clone()),
+        }
+    }
+}
+
+fn subject_of(did: &str, path: &str) -> Result<Subject, XrpcError> {
+    if path.is_empty() {
+        Subject::account(did)
+    } else {
+        Subject::record(&format!("at://{did}/{path}"))
+    }
+    .map_err(|_: SubjectError| not_appealable())
+}
+
+/// Steps 1–7a (module docs). `member` is whether the caller is an active
+/// member; `now` the request's database clock read.
+///
+/// # Errors
+///
+/// `403 NotAppealable`, `403 AppealWindowExpired`, `403 AlreadyAppealed`,
+/// `400` input errors, or `500`. None writes a row.
+pub async fn check(
+    pool: &sqlx::PgPool,
+    input: &AppealInput,
+    caller: &str,
+    member: bool,
+    reasons: &ReasonList,
+    window_months: u32,
+    now: DateTime<Utc>,
+) -> Result<AppealPlan, XrpcError> {
+    let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
+    // 1. L24: the token the inbox files is a configured reason.
+    if !reasons.accepts(INBOX_APPEAL_REASON) {
+        return Err(not_appealable());
+    }
+    // 2. The subject, in a moderable collection.
+    let (input_subject, input_cid) = input.subject.clone().ok_or_else(not_appealable)?;
+    let mut c = pool.acquire().await.map_err(db)?;
+    let (in_did, in_path) = (input_subject.did().to_owned(), input_subject.status_path());
+    // 3. Resolve.
+    let resolved = match &input.action {
+        Some(a) => Some(
+            resolve(&mut c, a, &in_did, &in_path)
+                .await
+                .map_err(db)?
+                .ok_or_else(not_appealable)?,
+        ),
+        None => None,
+    };
+    // 4. The resolved event.
+    if let Some(r) = &resolved {
+        if !member && r.subject_did != caller {
+            return Err(not_appealable());
+        }
+        if !r.appealable() {
+            return Err(not_appealable());
+        }
+        if !window_open(r.created_at, window_months, now) {
+            return Err(window_expired());
+        }
+    }
+    // 5. The appealed subject.
+    let (subject, cid) = match &resolved {
+        Some(r) => {
+            if (r.subject_did.as_str(), r.subject_record_path.as_str())
+                != (in_did.as_str(), in_path.as_str())
+            {
+                return Err(not_appealable());
+            }
+            (
+                subject_of(&r.subject_did, &r.subject_record_path)?,
+                r.subject_cid.clone().or(input_cid),
+            )
+        }
+        None => (input_subject, input_cid),
+    };
+    if !member && subject.did() != caller {
+        return Err(not_appealable());
+    }
+    // 6. S7: a status row and a public action.
+    let actioned: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                        WHERE did = $1 AND record_path = $2)
+            AND EXISTS (SELECT 1 FROM moderation_event
+                        WHERE subject_did = $1 AND subject_record_path = $2
+                          AND action IN {PUBLIC_EVENTS_SQL})"
+    ))
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(db)?;
+    if !actioned {
+        return Err(not_appealable());
+    }
+    // 7. The queue, outside any transaction.
+    let assignment = select_queue(&mut c, &subject, resolved.as_ref(), input.action.as_ref())
+        .await
+        .map_err(db)?;
+    // 7a. The lock-free pre-check of step 9's eligibility.
+    eligible(
+        &mut c,
+        &subject,
+        resolved.as_ref().map(|r| r.created_at),
+        window_months,
+        now,
+    )
+    .await?;
+    Ok(AppealPlan {
+        on_behalf: caller != subject.did(),
+        subject,
+        cid,
+        resolved,
+        action: input.action.clone(),
+        caller: caller.to_owned(),
+        assignment,
+    })
+}
+
+/// Step 9's eligibility on `conn` (lock-free in step 7a, under the
+/// chain-tip lock in step 9): Ozone's ticket history for the resolved
+/// action's time, or with no action the newest appealable event after the
+/// last close still in its window; then  pending flags.
+///
+/// # Errors
+///
+/// `403 AlreadyAppealed`, or `500`.
+pub async fn eligible(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    action_at: Option<DateTime<Utc>>,
+    window_months: u32,
+    now: DateTime<Utc>,
+) -> Result<(), XrpcError> {
+    let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
+    let (did, path) = (subject.did(), subject.status_path());
+    let (open, closed) = candidates(conn, did, &path).await.map_err(db)?;
+    let e = eligibility(open.as_ref(), closed.as_ref());
+    let mut at = action_at;
+    if at.is_none()
+        && !e.has_active
+        && let Some(last) = e.last_closed_at
+    {
+        at = latest_appealable_after(conn, did, &path, last)
+            .await
+            .map_err(db)?
+            .filter(|t| window_open(*t, window_months, now));
+    }
+    if e.exhausted(at) {
+        return Err(already_appealed(e.has_active));
+    }
+    if flag_pending(conn, did, &path).await.map_err(db)? {
+        return Err(already_appealed(true));
+    }
+    Ok(())
+}
+
+/// Step 7 (module docs; ).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn select_queue(
+    conn: &mut PgConnection,
+    subject: &Subject,
+    resolved: Option<&Resolved>,
+    action: Option<&ActionRef>,
+) -> Result<Assignment, sqlx::Error> {
+    let (did, path) = (subject.did(), subject.status_path());
+    if let Some(r) = resolved {
+        let queues: Vec<i32> = sqlx::query_scalar(&format!(
+            "SELECT queue_id FROM report
+             WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})
+               AND $3 = ANY(action_event_ids)"
+        ))
+        .bind(did)
+        .bind(&path)
+        .bind(r.id)
+        .fetch_all(&mut *conn)
+        .await?;
+        if let Some(first) = queues.first()
+            && *first > 0
+            && queues.iter().all(|q| q == first)
+        {
+            return Ok(Assignment {
+                queue_id: *first,
+                routing_note: None,
+            });
+        }
+    }
+    let queues = enabled_queues(&mut *conn).await?;
+    if let Some(ActionRef::Label(val)) = action {
+        let mut matching = queues
+            .iter()
+            .filter(|q| q.recommended_labels.iter().any(|l| l == val));
+        if let (Some(q), None) = (matching.next(), matching.next()) {
+            return Ok(Assignment {
+                queue_id: q.id,
+                routing_note: None,
+            });
+        }
+    }
+    // 2b's matcher: the subject DID's account tags as both the reporter's
+    // and the account's, also on behalf (Ozone passes the subject DID).
+    let tags = load_account_tags(&mut *conn, &queues, &[did]).await?;
+    let none = Vec::new();
+    let mine = tags.get(did).unwrap_or(&none);
+    let collection = subject.record_path().map(|p| p.collection().to_owned());
+    Ok(resolve_assignment(
+        if subject.is_record() {
+            "record"
+        } else {
+            "account"
+        },
+        collection.as_deref(),
+        INBOX_APPEAL_REASON,
+        &queues,
+        None,
+        mine,
+        mine,
+    ))
+}
+
+/// Step 9 under the chain-tip lock (module docs).
+///
+/// # Errors
+///
+/// `403 NotAppealable` (a `takedownRef`'s takedown no longer in force),
+/// `403 AlreadyAppealed`, or `500`.
+pub async fn under_lock(
+    tx: &mut OrderedTx,
+    plan: &AppealPlan,
+    window_months: u32,
+) -> Result<(), XrpcError> {
+    let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
+    let now = tx.db_now().await.map_err(db)?;
+    let conn = tx
+        .after_chain_tip()
+        .map_err(|e| crate::intake::tx_error(e.into()))?;
+    if let (Some(ActionRef::Takedown), Some(r)) = (&plan.action, &plan.resolved)
+        && !in_force(conn, &r.subject_did, &r.subject_record_path, r.id)
+            .await
+            .map_err(db)?
+    {
+        return Err(not_appealable());
+    }
+    eligible(
+        conn,
+        &plan.subject,
+        plan.resolved.as_ref().map(|r| r.created_at),
+        window_months,
+        now,
+    )
+    .await
+}
+
+/// The immediate ticket (module docs) for the appeal event `event_id` at
+/// `created_at`; `is_automated` from its `modTool` (`parseModTool`); the
+/// routing note by `service_did`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn insert_ticket(
+    tx: &mut OrderedTx,
+    plan: &AppealPlan,
+    event_id: i64,
+    created_at: DateTime<Utc>,
+    is_automated: bool,
+    service_did: &str,
+) -> Result<i64, sqlx::Error> {
+    let queued = plan.assignment.queued();
+    let queued_at: Option<DateTime<Utc>> = if queued {
+        Some(
+            sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(tx.conn())
+                .await?,
+        )
+    } else {
+        None
+    };
+    let account = Subject::account(plan.subject.did())
+        .map_err(|e| sqlx::Error::Protocol(format!("appeal subject: {e}")))?;
+    let is_muted = crate::model::events::muted_now(tx.conn(), &account).await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO report
+             (event_id, queue_id, queued_at, action_event_ids, is_muted, is_automated, status,
+              report_type, did, record_path, reporter_did, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $11, $6, $7, $8, $9, $8, $10, $10)
+         RETURNING id",
+    )
+    .bind(event_id)
+    .bind(plan.assignment.queue_id)
+    .bind(queued_at)
+    .bind(plan.resolved.as_ref().map(|r| vec![r.id]))
+    .bind(is_muted)
+    .bind(if queued { "queued" } else { "open" })
+    .bind(INBOX_APPEAL_REASON)
+    .bind(plan.subject.did())
+    .bind(plan.subject.status_path())
+    .bind(created_at)
+    .bind(is_automated)
+    .fetch_one(tx.conn())
+    .await?;
+    if let Some(note) = &plan.assignment.routing_note {
+        insert_routing_note(tx.conn(), id, note, created_at, service_did).await?;
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_checks() {
+        use serde_json::json;
+        let subject = json!({"$type": "com.atproto.admin.defs#repoRef", "did": "did:plc:a"});
+        let ok = AppealInput::parse(&json!({
+            "subject": subject,
+            "action": {"$type": format!("{NSID}#actionRef"), "id": 7},
+            "reason": "please",
+        }))
+        .unwrap();
+        assert_eq!(ok.action, Some(ActionRef::Action(7)));
+        // Graphemes, not chars: 1000 five-char family emoji are 1000.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}".repeat(1000);
+        assert!(AppealInput::parse(&json!({"subject": subject, "reason": family})).is_ok());
+        assert_eq!(
+            ActionRef::Label("x".into()).lexicon_type(),
+            format!("{NSID}#labelRef")
+        );
+        for bad in [
+            json!({"subject": subject, "action": {"$type": format!("{NSID}#otherRef")}}),
+            json!({"subject": subject, "action": {"$type": format!("{NSID}#actionRef"), "id": 0}}),
+            json!({"subject": subject, "action": {"$type": format!("{NSID}#labelRef"), "val": "x".repeat(129)}}),
+            json!({"subject": subject, "action": {"$type": format!("{NSID}#labelRef"), "val": "a\u{0}"}}),
+            json!({"subject": subject, "reason": "r\u{0}"}),
+            json!({"subject": subject, "reason": "é".repeat(2001)}),
+            json!({"action": {"$type": format!("{NSID}#takedownRef")}}),
+        ] {
+            let e = AppealInput::parse(&bad).unwrap_err();
+            assert_eq!(e.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        // A collection outside the moderable set reaches step 2's refusal.
+        let other = AppealInput::parse(&json!({"subject": {
+            "$type": "com.atproto.repo.strongRef",
+            "uri": "at://did:plc:a/com.example.thing/1",
+            "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}))
+        .unwrap();
+        assert!(other.subject.is_none());
+    }
+}

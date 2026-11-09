@@ -176,7 +176,7 @@ pub(crate) fn find_matching_queue<'a>(
 
 /// Where a report goes (`ResolvedAssignment`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Assignment {
+pub struct Assignment {
     /// A queue id, or `-1`.
     pub queue_id: i32,
     /// The routing note of a match by tag criteria.
