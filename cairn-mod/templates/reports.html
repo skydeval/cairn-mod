@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}reports{% endblock %}
+{% block header %}{% include "status.html" %}
+{% include "nav.html" %}{% endblock %}
+{% block content %}
+<h1>Reports</h1>
+<nav class="tabs">{% for t in tabs %}<a class="tab{% if t.current %} current{% endif %}" href="{{ t.href }}">{{ t.status }}</a> {% endfor %}</nav>
+<form method="get" action="/ui/reports" hx-get="/ui/reports" hx-target="#reports-results" hx-swap="outerHTML" hx-push-url="true">
+<input type="hidden" name="status" value="{{ filter.status() }}">
+<label>Queue <select name="queue"><option value="">any</option><option value="-1"{% if filter.queue == "-1" %} selected{% endif %}>Unmatched</option>
+{% for q in queues %}<option class="queue-option" value="{{ q.id }}"{% if q.selected %} selected{% endif %}>{{ q.name }}</option>
+{% endfor %}</select></label>
+<label>Reason <select name="reason"><option value="">any</option>
+{% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
+{% endfor %}</select></label>
+<label>Subject type <select name="subject_type"><option value="">any</option><option value="account"{% if filter.subject_type == "account" %} selected{% endif %}>account</option><option value="record"{% if filter.subject_type == "record" %} selected{% endif %}>record</option></select></label>
+<label>Collection <input name="collection" value="{{ filter.collection }}"></label>
+<label><input type="checkbox" name="mine"{% if filter.mine_on() %} checked{% endif %}> Assigned to me</label>
+<label><input type="checkbox" name="muted"{% if filter.muted_on() %} checked{% endif %}> Show muted</label>
+<label>Sort <select name="sort"><option value="createdAt">created</option><option value="updatedAt"{% if filter.by_updated() %} selected{% endif %}>updated</option></select></label>
+<button>Filter</button>
+</form>
+{% include "reports_rows.html" %}
+{% endblock %}

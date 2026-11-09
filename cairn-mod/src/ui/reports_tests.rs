@@ -1,0 +1,597 @@
+//! The Reports screen: each filter against rows that must and must
+//! not match, the status tabs, paging and the htmx swap, no gated field in
+//! any response, strict queues hidden from the selector, the former-member
+//! mark, and the sign-in redirect. The shared env serves the report
+//! detail's tests too.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use chrono::{Duration, SubsecRound, Utc};
+use serde_json::json;
+use sqlx::PgPool;
+use url::Url;
+
+use super::oauth::{Client, EcKey};
+use super::*;
+use crate::auth::roles::{Role, add_member};
+use crate::clients::did::DidResolver;
+use crate::clients::http::{FetchPolicy, HttpClient};
+use crate::clock::ManualClock;
+use crate::config::Mode;
+use crate::model::label_values::LabelValues;
+use crate::model::reasons::ReasonList;
+use crate::model::record::{encode_block, value_from_json};
+use crate::outbox::pusher::PusherHandle;
+use crate::testing::config_with;
+use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
+use crate::xrpc::emit_event::EmitRoute;
+
+pub(super) const ADMIN: &str = "did:plc:reportsadmin";
+pub(super) const MODERATOR: &str = "did:plc:reportsmoderator";
+pub(super) const TRIAGE: &str = "did:plc:reportstriage";
+pub(super) const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
+pub(super) const RUDE: &str = "tools.ozone.report.defs#reasonRude";
+pub(super) const SECRET_TEXT: &str = "SECRET-REPORT-WORDS";
+const CID_A: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
+
+#[derive(Debug)]
+struct NoE1;
+
+impl crate::model::scope::MembershipSource for NoE1 {
+    async fn memberships(
+        &self,
+        _dids: &[String],
+        _caller: crate::model::scope::E1Caller,
+    ) -> Result<crate::model::scope::Memberships, crate::model::scope::E1Failed> {
+        Err(crate::model::scope::E1Failed)
+    }
+}
+
+pub(super) struct Env {
+    /// Kept for the PLC stub's life (with the emit route).
+    _xrpc: Option<crate::xrpc::tests::Env>,
+    pub(super) addr: SocketAddr,
+    pub(super) http: reqwest::Client,
+}
+
+/// A signed-in member: the cookie header and the CSRF token.
+pub(super) struct Who {
+    pub(super) cookie: String,
+    #[allow(dead_code)]
+    pub(super) csrf: String,
+}
+
+pub(super) async fn signed_in_as(pool: &PgPool, did: &str, role: Role) -> Who {
+    if roles::lookup(pool, did).await.unwrap().is_none() {
+        add_member(pool, did, role).await.unwrap();
+    }
+    let token = session::create(pool, did).await.unwrap();
+    Who {
+        cookie: format!("{}={token}", session::COOKIE),
+        csrf: session::csrf_of(&token),
+    }
+}
+
+/// The UI; with `emit`, over the real `emitEvent` route (intake fakes, as
+/// the action panels' tests).
+pub(super) async fn env(pool: &PgPool, emit: bool) -> Env {
+    let loaded = config_with("postgres://u@h/d", "/k", "");
+    let http = HttpClient::with_policy(FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    });
+    let resolver = DidResolver::with(
+        http.clone(),
+        Url::parse("http://127.0.0.1:9").unwrap(),
+        Arc::new(ManualClock::at(Utc::now())),
+    );
+    let client = Arc::new(Client::new(
+        &loaded.config,
+        EcKey::from_bytes(&[9u8; 32]).unwrap(),
+    ));
+    let (xrpc, service, scope): (_, Option<Arc<dyn service::UiService>>, _) = if emit {
+        let xrpc = crate::xrpc::tests::env(pool).await;
+        let h = crate::intake::tests::intake(pool, crate::intake::tests::scoped(Mode::Community));
+        let scope = h.scope.clone();
+        let route = EmitRoute {
+            app: xrpc.state.clone(),
+            intake: Arc::new(h),
+            background: Arc::new(crate::intake::tests::Index::default()),
+            reasons: Arc::new(ReasonList::default_list()),
+            label_values: Arc::new(LabelValues::default_set()),
+            pusher: Some(PusherHandle::new()),
+        };
+        let service: Arc<dyn service::UiService> = Arc::new(route);
+        (Some(xrpc), Some(service), scope)
+    } else {
+        let (_w, scope) =
+            crate::model::scope::ScopeWatcher::new(pool.clone(), Arc::new(NoE1), None);
+        (None, None, scope)
+    };
+    let state = UiState {
+        pool: pool.clone(),
+        flows: Flows::new(client, http, resolver),
+        status: StatusSources {
+            scope,
+            prism: None,
+            relays: Arc::new(crate::relay::RelayStatus::new(false)),
+            started: tokio::time::Instant::now(),
+            doc_check: None,
+        },
+        reasons: Arc::new(ReasonList::default_list()),
+        service_did: loaded.config.service.did.as_str().to_owned(),
+        private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
+        public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
+        service,
+        refresh_gate: Arc::default(),
+        panel: Arc::default(),
+        media: crate::media::Media::default(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router(state)).await;
+    });
+    Env {
+        _xrpc: xrpc,
+        addr,
+        http: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+    }
+}
+
+impl Env {
+    pub(super) fn url(&self, p: &str) -> String {
+        format!("http://{}{p}", self.addr)
+    }
+
+    /// GET `path`: `(status, unescaped body)`.
+    pub(super) async fn get(&self, path: &str, who: &Who) -> (u16, String) {
+        let r = self
+            .http
+            .get(self.url(path))
+            .header("cookie", &who.cookie)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        (status, unescape(&r.text().await.unwrap()))
+    }
+
+    /// An htmx GET of `path`.
+    pub(super) async fn swap(&self, path: &str, who: &Who) -> (u16, String) {
+        let r = self
+            .http
+            .get(self.url(path))
+            .header("cookie", &who.cookie)
+            .header("hx-request", "true")
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        (status, unescape(&r.text().await.unwrap()))
+    }
+
+    /// POST `form` to `path`: `(status, location, unescaped body)`.
+    #[allow(dead_code)]
+    pub(super) async fn post(
+        &self,
+        path: &str,
+        who: &Who,
+        form: &[(&str, &str)],
+    ) -> (u16, String, String) {
+        let r = self
+            .http
+            .post(self.url(path))
+            .header("cookie", &who.cookie)
+            .form(form)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let loc = r
+            .headers()
+            .get("location")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (status, loc, unescape(&r.text().await.unwrap()))
+    }
+}
+
+pub(super) fn unescape(s: &str) -> String {
+    s.replace("&#x2f;", "/")
+        .replace("&#x27;", "'")
+        .replace("&#x60;", "`")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+pub(super) fn cbor(v: serde_json::Value) -> Vec<u8> {
+    encode_block(&value_from_json(&v).unwrap()).unwrap()
+}
+
+/// The text of cell `col` (0-based) of every `<tr class="report">` row, tags
+/// stripped.
+fn column(html: &str, col: usize) -> Vec<String> {
+    html.split("<tr class=\"report\">")
+        .skip(1)
+        .map(|row| {
+            let cell = row.split("<td").nth(col + 1).unwrap();
+            let text = cell.split_once('>').unwrap().1;
+            strip_tags(text.split("</td>").next().unwrap())
+        })
+        .collect()
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn ids(html: &str) -> Vec<i64> {
+    let mut v: Vec<i64> = column(html, 0).iter().map(|s| s.parse().unwrap()).collect();
+    v.sort_unstable();
+    v
+}
+
+fn next_link(html: &str) -> Option<String> {
+    html.split("class=\"next\" href=\"")
+        .nth(1)
+        .map(|s| s.split('"').next().unwrap().to_owned())
+}
+
+pub(super) async fn queue(pool: &PgPool, name: &str, strict: bool) -> i32 {
+    sqlx::query_scalar(
+        "INSERT INTO report_queue
+             (name, subject_types, report_types, recommended_policies, recommended_labels,
+              created_by, created_at, updated_at, enabled, strict_access)
+         VALUES ($1, '{account,record}', $2, '{}', '{}', 'did:plc:admin', clock_timestamp(),
+                 clock_timestamp(), true, $3)
+         RETURNING id",
+    )
+    .bind(name)
+    .bind(vec![SPAM])
+    .bind(strict)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let q = queue(&pool, "Spam queue", false).await;
+    let base = Utc::now().trunc_subsecs(0) - Duration::hours(10);
+    let at = |h: i64| Some(base + Duration::hours(h));
+    let post = TestSubject::public_post("did:plc:a", "1");
+    let private = TestSubject::private_post("did:plc:b", "2");
+    let acct = TestSubject::account("did:plc:c");
+    let (p1, _) = ReportFixture {
+        created_at: at(0),
+        ..ReportFixture::new(&post)
+    }
+    .insert(&pool)
+    .await;
+    let (p2, _) = ReportFixture {
+        created_at: at(1),
+        ..ReportFixture::new(&private).reason(RUDE)
+    }
+    .insert(&pool)
+    .await;
+    let (a1, _) = ReportFixture {
+        created_at: at(2),
+        updated_at: at(9),
+        ..ReportFixture::new(&acct)
+    }
+    .insert(&pool)
+    .await;
+    let (queued, _) = ReportFixture {
+        created_at: at(3),
+        ..ReportFixture::new(&post).status("queued").queue(q)
+    }
+    .insert(&pool)
+    .await;
+    let (mine, _) = ReportFixture {
+        created_at: at(4),
+        assigned_to: Some(TRIAGE.to_owned()),
+        ..ReportFixture::new(&post).status("assigned")
+    }
+    .insert(&pool)
+    .await;
+    let (theirs, _) = ReportFixture {
+        created_at: at(5),
+        assigned_to: Some(MODERATOR.to_owned()),
+        ..ReportFixture::new(&acct).status("assigned")
+    }
+    .insert(&pool)
+    .await;
+    let (muted, _) = ReportFixture {
+        created_at: at(6),
+        is_muted: true,
+        ..ReportFixture::new(&post)
+    }
+    .insert(&pool)
+    .await;
+    let (closed, _) = ReportFixture {
+        created_at: at(7),
+        ..ReportFixture::new(&acct).status("closed")
+    }
+    .insert(&pool)
+    .await;
+    let (escalated, _) = ReportFixture {
+        created_at: at(8),
+        ..ReportFixture::new(&private).status("escalated")
+    }
+    .insert(&pool)
+    .await;
+
+    let list = |q: String| {
+        let (e, t) = (&e, &t);
+        async move {
+            let (status, html) = e.get(&format!("/ui/reports{q}"), t).await;
+            assert_eq!(status, 200, "{q}: {html}");
+            ids(&html)
+        }
+    };
+    let s = |v: &[i64]| {
+        let mut v = v.to_vec();
+        v.sort_unstable();
+        v
+    };
+    // The default tab is open; muted reports are left out.
+    assert_eq!(list(String::new()).await, s(&[p1, p2, a1]));
+    assert_eq!(list("?status=queued".into()).await, [queued]);
+    assert_eq!(list("?status=assigned".into()).await, s(&[mine, theirs]));
+    assert_eq!(list("?status=escalated".into()).await, [escalated]);
+    assert_eq!(list("?status=closed".into()).await, [closed]);
+    assert_eq!(list(format!("?status=queued&queue={q}")).await, [queued]);
+    assert!(list(format!("?queue={q}")).await.is_empty());
+    assert_eq!(list("?queue=-1".into()).await, s(&[p1, p2, a1]));
+    assert_eq!(
+        list(format!("?reason={}", RUDE.replace('#', "%23"))).await,
+        [p2]
+    );
+    assert_eq!(list("?subject_type=account".into()).await, [a1]);
+    assert_eq!(list("?subject_type=record".into()).await, s(&[p1, p2]));
+    assert_eq!(
+        list("?collection=tools.kryphocron.feed.postPrivate".into()).await,
+        [p2]
+    );
+    assert_eq!(list("?status=assigned&mine=on".into()).await, [mine]);
+    assert_eq!(list("?muted=on".into()).await, [muted]);
+    assert!(
+        list("?subject_type=account&reason=tools.ozone.report.defs%23reasonRude".into())
+            .await
+            .is_empty(),
+        "filters combine"
+    );
+    // Sort: created (default) or updated, newest first.
+    let (_, html) = e.get("/ui/reports", &t).await;
+    let order: Vec<String> = column(&html, 0);
+    assert_eq!(order, [a1, p2, p1].map(|i| i.to_string()));
+    let (_, html) = e.get("/ui/reports?sort=updatedAt", &t).await;
+    assert_eq!(column(&html, 0)[0], a1.to_string(), "updated last");
+    // The row's columns.
+    let (_, html) = e.get("/ui/reports?status=queued", &t).await;
+    assert_eq!(column(&html, 1), [post.uri_or_did()]);
+    assert_eq!(column(&html, 2), [SPAM]);
+    assert_eq!(column(&html, 3), ["did:plc:reporter"]);
+    assert_eq!(column(&html, 4), ["queued"]);
+    assert_eq!(column(&html, 5), ["Spam queue"]);
+    assert_eq!(column(&html, 7), ["7h"]);
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert_eq!(column(&html, 5), ["Unmatched"; 3]);
+    // Each row links to its detail with the list's filters.
+    let (_, html) = e.get("/ui/reports?status=assigned&mine=on", &t).await;
+    assert!(
+        html.contains(&format!(
+            "href=\"/ui/reports/{mine}?status=assigned&mine=on\""
+        )),
+        "{html}"
+    );
+    // Tabs keep the other filters; the form keeps them too.
+    let (_, html) = e.get("/ui/reports?subject_type=account", &t).await;
+    assert!(html.contains("href=\"/ui/reports?status=closed&subject_type=account\""));
+    assert!(html.contains("value=\"account\" selected"));
+    // A bad filter is the member's error.
+    let (status, _) = e.get("/ui/reports?status=open&cursor=junk", &t).await;
+    assert_eq!(status, 400);
+    let (status, _) = e.get("/ui/reports?queue=x", &t).await;
+    assert_eq!(status, 400);
+    // Signed out: to the sign-in page.
+    let r = e.http.get(e.url("/ui/reports")).send().await.unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/ui/login");
+}
+
+#[sqlx::test]
+async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let post = TestSubject::public_post("did:plc:bulk", "1");
+    let base = Utc::now().trunc_subsecs(0) - Duration::hours(2);
+    let mut made = Vec::new();
+    for i in 0..53 {
+        let (id, _) = ReportFixture {
+            // Some share a time: the id breaks the tie.
+            created_at: Some(base + Duration::minutes(i / 2)),
+            ..ReportFixture::new(&post)
+        }
+        .insert(&pool)
+        .await;
+        made.push(id);
+    }
+    // A closed one the open tab must keep off both pages.
+    ReportFixture::new(&post)
+        .status("closed")
+        .insert(&pool)
+        .await;
+    let (status, page1) = e.get("/ui/reports?subject_type=record", &t).await;
+    assert_eq!(status, 200);
+    assert!(page1.contains("<header"));
+    let first = column(&page1, 0);
+    assert_eq!(first.len(), 50);
+    let next = next_link(&page1).expect("a next link");
+    assert!(
+        next.starts_with("/ui/reports?subject_type=record&cursor="),
+        "{next}"
+    );
+    let (status, page2) = e.swap(&next, &t).await;
+    assert_eq!(status, 200);
+    assert!(
+        page2.starts_with("<section id=\"reports-results\">"),
+        "{page2}"
+    );
+    assert!(!page2.contains("<header"));
+    assert_eq!(next_link(&page2), None);
+    let mut all: Vec<i64> = first
+        .into_iter()
+        .chain(column(&page2, 0))
+        .map(|s| s.parse().unwrap())
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all, made, "no row twice, none lost");
+}
+
+/// R5,: a row shows a record's clear fields only; a private post's
+/// gated fields never reach any response, and it is marked private.
+#[sqlx::test]
+async fn no_gated_field_reaches_the_list(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let private = TestSubject::private_post("did:plc:author", "3kpriv");
+    let public = TestSubject::public_post("did:plc:author", "3kpub");
+    VersionFixture::new(&private, CID_A)
+        .value(cbor(json!({
+            "$type": "tools.kryphocron.feed.postPrivate",
+            "text": SECRET_TEXT,
+            "facets": [{"secret": SECRET_TEXT}],
+            "embed": {"$type": "app.bsky.embed.external", "external": {"uri": "https://leak.example", "title": SECRET_TEXT, "description": ""}},
+            "createdAt": "2026-01-02T00:00:00Z"
+        })))
+        .insert(&pool)
+        .await;
+    VersionFixture::new(&public, CID_A)
+        .value(cbor(json!({
+            "$type": "app.bsky.feed.post",
+            "text": "public words",
+            "createdAt": "2026-01-03T00:00:00Z"
+        })))
+        .insert(&pool)
+        .await;
+    ReportFixture::new(&private).insert(&pool).await;
+    ReportFixture::new(&public).insert(&pool).await;
+    for path in ["/ui/reports", "/ui/reports?subject_type=record"] {
+        for (status, html) in [e.get(path, &t).await, e.swap(path, &t).await] {
+            assert_eq!(status, 200);
+            for secret in [SECRET_TEXT, "leak.example"] {
+                assert!(!html.contains(secret), "{path} leaks {secret}");
+            }
+            assert!(html.contains("2026-01-02T00:00:00Z"), "the clear createdAt");
+            assert_eq!(html.matches("class=\"private\">private<").count(), 1);
+            assert!(html.contains("text: public words"), "a public post's text");
+        }
+    }
+}
+
+///: a strict queue is left out of a triage member's selector and
+/// choosing it is `QueueNotFound`; a member of it and an admin see it.
+#[sqlx::test]
+async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let open = queue(&pool, "Open queue", false).await;
+    let strict = queue(&pool, "Strict queue", true).await;
+    let post = TestSubject::public_post("did:plc:a", "1");
+    let (in_strict, _) = ReportFixture::new(&post)
+        .status("queued")
+        .queue(strict)
+        .insert(&pool)
+        .await;
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert!(html.contains("Open queue"));
+    assert!(!html.contains("Strict queue"), "hidden from triage");
+    assert!(html.contains("Unmatched"));
+    let (status, html) = e
+        .get(&format!("/ui/reports?status=queued&queue={strict}"), &t)
+        .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("Queue not found"));
+    let (status, _) = e.get(&format!("/ui/reports?queue={open}"), &t).await;
+    assert_eq!(status, 200);
+    // As queryReports without a queueId: the report is still listed.
+    let (_, html) = e.get("/ui/reports?status=queued", &t).await;
+    assert_eq!(ids(&html), [in_strict]);
+    // An admin sees and filters by it.
+    let (_, html) = e.get("/ui/reports", &a).await;
+    assert!(html.contains("Strict queue"));
+    let (status, html) = e
+        .get(&format!("/ui/reports?status=queued&queue={strict}"), &a)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&html), [in_strict]);
+    // A member of the strict queue sees it too.
+    sqlx::query(
+        "INSERT INTO moderator_assignment (did, queue_id, start_at)
+         VALUES ($1, $2, clock_timestamp() - interval '1 minute')",
+    )
+    .bind(TRIAGE)
+    .bind(strict)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert!(html.contains("Strict queue"));
+}
+
+/// D3: a permanent assignee who is no longer an active member is marked.
+#[sqlx::test]
+async fn a_former_members_claim_is_marked(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    add_member(&pool, "did:plc:leaver", Role::Moderator)
+        .await
+        .unwrap();
+    let post = TestSubject::public_post("did:plc:a", "1");
+    for who in [MODERATOR, "did:plc:leaver", "did:plc:nevermember"] {
+        ReportFixture {
+            assigned_to: Some(who.to_owned()),
+            ..ReportFixture::new(&post).status("assigned")
+        }
+        .insert(&pool)
+        .await;
+    }
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:leaver'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, html) = e.get("/ui/reports?status=assigned", &t).await;
+    let mut claimed = column(&html, 6);
+    claimed.sort();
+    assert_eq!(
+        claimed,
+        [
+            "did:plc:leaver (former member)",
+            "did:plc:nevermember (former member)",
+            MODERATOR,
+        ]
+    );
+}

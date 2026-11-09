@@ -62,14 +62,14 @@ pub async fn htmx() -> Response {
         .into_response()
 }
 
-fn when(t: Option<DateTime<Utc>>) -> String {
+pub(crate) fn when(t: Option<DateTime<Utc>>) -> String {
     t.map_or_else(
         || "never".to_owned(),
         |t| t.to_rfc3339_opts(SecondsFormat::Secs, true),
     )
 }
 
-fn subject_text(did: &str, record_path: &str) -> String {
+pub(crate) fn subject_text(did: &str, record_path: &str) -> String {
     if record_path.is_empty() {
         did.to_owned()
     } else {
@@ -79,7 +79,7 @@ fn subject_text(did: &str, record_path: &str) -> String {
 
 /// A filter error is the member's to fix (`400` page); anything else is
 /// cairn's (`500`, logged).
-fn failed(e: Error) -> Response {
+pub(crate) fn failed(e: Error) -> Response {
     match &e {
         Error::Xrpc(x) if x.status() == StatusCode::BAD_REQUEST => no_store(page(
             StatusCode::BAD_REQUEST,
@@ -92,12 +92,12 @@ fn failed(e: Error) -> Response {
 
 /// Whether the request is an htmx swap (answer the results section alone).
 /// A history restore wants the whole page.
-fn is_swap(headers: &HeaderMap) -> bool {
+pub(crate) fn is_swap(headers: &HeaderMap) -> bool {
     headers.contains_key("hx-request") && !headers.contains_key("hx-history-restore-request")
 }
 
 /// `path?k=v&…` with the non-empty pairs.
-fn href(path: &str, pairs: &[(&str, &str)]) -> String {
+pub(crate) fn href(path: &str, pairs: &[(&str, &str)]) -> String {
     let mut s = url::form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs.iter().filter(|(_, v)| !v.is_empty()) {
         s.append_pair(k, v);
@@ -121,7 +121,7 @@ pub struct ReasonOption {
     pub selected: bool,
 }
 
-fn reason_options(st: &UiState, current: &str) -> Vec<ReasonOption> {
+pub(crate) fn reason_options(st: &UiState, current: &str) -> Vec<ReasonOption> {
     st.reasons
         .reasons
         .iter()

@@ -321,7 +321,10 @@ pub struct GatherCtx<'a> {
 /// Words for a stored version's clear fields: the decoded value, a private
 /// post's (or any encoded record's) through the compat serializer, so the
 /// gated fields never reach the page.
-fn version_fields(collection: &str, block: &[u8]) -> Option<(Vec<FieldLine>, Vec<String>)> {
+pub(crate) fn version_fields(
+    collection: &str,
+    block: &[u8],
+) -> Option<(Vec<FieldLine>, Vec<String>)> {
     let value = value_to_json(&decode_block(block).ok()?);
     let mut shown = compat::compat_value(collection, value);
     let map = shown.as_object_mut()?;
@@ -1108,13 +1111,13 @@ pub struct SubjectQuery {
     pub subject: String,
 }
 
-fn refresh_url(subject: &str) -> String {
+pub(crate) fn refresh_url(subject: &str) -> String {
     let mut s = url::form_urlencoded::Serializer::new(String::new());
     s.append_pair("subject", subject);
     format!("/ui/subject/refresh?{}", s.finish())
 }
 
-async fn view_for(st: &UiState, subject: &Subject) -> Result<SubjectView, Error> {
+pub(crate) async fn view_for(st: &UiState, subject: &Subject) -> Result<SubjectView, Error> {
     let mut conn = st.pool.acquire().await?;
     let ctx = GatherCtx {
         private_labeler: &st.private_labeler_did,
