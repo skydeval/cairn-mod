@@ -22,6 +22,7 @@
 mod tests;
 
 pub mod router;
+pub mod store;
 
 use serde_json::{Map, Value};
 

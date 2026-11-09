@@ -1,0 +1,165 @@
+//! The report rows' writes shared by every report-layer path (
+//!,): a status change on a locked report and the activity row.
+//!
+//! Callers lock the report row first (`OrderedTx::lock_report_rows`) and
+//! stamp every time with the transaction's report clock
+//! (`OrderedTx::report_now`).
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use super::{ActivityType, ClosedAtChange, ReportStatus, Transition, closed_at_change};
+use crate::xrpc::report::views::{ACTIVITY_COLUMNS, ActivityRow};
+
+/// The SQL test, on `report r`, for a report a bulk close may take
+/// (`closeReports`, and `reportAction`'s `all`/`types` on a closing event):
+/// not `closed`, `assigned` or `escalated`, and no permanent claim
+/// (Ozone's `protectActiveReview`, ).
+pub const BULK_ELIGIBLE: &str = "r.status NOT IN ('closed', 'assigned', 'escalated') \
+     AND NOT EXISTS (SELECT 1 FROM moderator_assignment ma \
+                     WHERE ma.report_id = r.id AND ma.end_at IS NULL)";
+
+/// A locked report's current state.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ReportState {
+    /// The report id.
+    pub id: i64,
+    /// The stored status.
+    pub status: String,
+    /// The reason.
+    pub report_type: String,
+    /// The subject DID.
+    pub did: String,
+    /// A queue id, or `-1`.
+    pub queue_id: i32,
+}
+
+impl ReportState {
+    /// The status, parsed (the CHECK constraint keeps it valid).
+    pub fn status(&self) -> ReportStatus {
+        ReportStatus::parse(&self.status).unwrap_or(ReportStatus::Open)
+    }
+}
+
+/// The state of report `id` (read under the caller's lock).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn report_state(
+    conn: &mut PgConnection,
+    id: i64,
+) -> Result<Option<ReportState>, sqlx::Error> {
+    sqlx::query_as("SELECT id, status, report_type, did, queue_id FROM report WHERE id = $1")
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+}
+
+/// The report id and subject DID for a `reportId` or an `eventId`, read
+/// without a lock (neither ever changes).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn find_report(
+    conn: &mut PgConnection,
+    by: ReportRef,
+) -> Result<Option<(i64, String)>, sqlx::Error> {
+    let (sql, key) = match by {
+        ReportRef::Id(id) => ("SELECT id, did FROM report WHERE id = $1", id),
+        ReportRef::Event(ev) => ("SELECT id, did FROM report WHERE event_id = $1", ev),
+    };
+    sqlx::query_as(sql).bind(key).fetch_optional(conn).await
+}
+
+/// How a caller names a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportRef {
+    /// `reportId`.
+    Id(i64),
+    /// `eventId`: the report materialized from that event.
+    Event(i64),
+}
+
+/// Write `t` on report `id`: `status`, `updated_at = now`, and `closed_at`
+/// by [`closed_at_change`] (`by_event` for a `reportAction`).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn apply_transition(
+    conn: &mut PgConnection,
+    id: i64,
+    t: &Transition,
+    now: DateTime<Utc>,
+    by_event: bool,
+) -> Result<(), sqlx::Error> {
+    let closed = match closed_at_change(t.to, by_event) {
+        ClosedAtChange::Set => "$3",
+        ClosedAtChange::Clear => "NULL",
+        ClosedAtChange::Keep => "closed_at",
+    };
+    sqlx::query(&format!(
+        "UPDATE report SET status = $2, updated_at = $3, closed_at = {closed} WHERE id = $1"
+    ))
+    .bind(id)
+    .bind(t.to.as_str())
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// An activity row to write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewActivity<'a> {
+    /// The report.
+    pub report_id: i64,
+    /// Its type.
+    pub activity: ActivityType,
+    /// The status before (null for a note).
+    pub previous_status: Option<ReportStatus>,
+    /// The internal note.
+    pub internal_note: Option<&'a str>,
+    /// The public note.
+    pub public_note: Option<&'a str>,
+    /// The `meta` (already built by the meta rules).
+    pub meta: Option<Value>,
+    /// Automated.
+    pub is_automated: bool,
+    /// The creator.
+    pub created_by: &'a str,
+    /// The transaction's report time.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Insert `a` and return the stored row.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn insert_activity(
+    conn: &mut PgConnection,
+    a: &NewActivity<'_>,
+) -> Result<ActivityRow, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "INSERT INTO report_activity
+             (report_id, activity_type, previous_status, internal_note, public_note, meta,
+              is_automated, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING {ACTIVITY_COLUMNS}"
+    ))
+    .bind(a.report_id)
+    .bind(a.activity.as_str())
+    .bind(a.previous_status.map(ReportStatus::as_str))
+    .bind(a.internal_note)
+    .bind(a.public_note)
+    .bind(&a.meta)
+    .bind(a.is_automated)
+    .bind(a.created_by)
+    .bind(a.created_at)
+    .fetch_one(conn)
+    .await
+}

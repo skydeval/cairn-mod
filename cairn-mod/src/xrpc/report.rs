@@ -7,14 +7,18 @@
 //! - [`reads`]: `queryReports`, `getReport`, `getLatestReport` (,
 //!  ).
 //!
+//! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`
+//!  .
+//!
 //! [`routes`] adds them to the public origin's router. Every handler is a
 //! report-layer call: no E1 call, no mode check, no admission.
 
+pub mod activities;
 pub mod reads;
 pub mod views;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use super::AppState;
 
@@ -31,5 +35,17 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
     .route(
         &format!("/xrpc/{}", reads::GET_LATEST_REPORT),
         get(reads::get_latest_report),
+    )
+    .route(
+        &format!("/xrpc/{}", activities::CREATE_ACTIVITY),
+        post(activities::create_activity),
+    )
+    .route(
+        &format!("/xrpc/{}", activities::LIST_ACTIVITIES),
+        get(activities::list_activities),
+    )
+    .route(
+        &format!("/xrpc/{}", activities::QUERY_ACTIVITIES),
+        get(activities::query_activities),
     )
 }
