@@ -108,6 +108,9 @@ pub struct PanelConfig {
     pub appeal_window_months: u32,
     /// `[inbox] policy_default_url`.
     pub policy_default_url: String,
+    /// `[stats] reporter_window_days` (the account screen's reporter
+    /// stats, ).
+    pub reporter_window_days: u32,
     /// `[strikes] suspension`.
     pub thresholds: crate::model::strikes::Thresholds,
 }
@@ -122,6 +125,7 @@ impl Default for PanelConfig {
             report_claim_minutes: 5,
             appeal_window_months: 6,
             policy_default_url: crate::config::DEFAULT_POLICY_URL.to_owned(),
+            reporter_window_days: 180,
             thresholds: crate::model::strikes::Thresholds::default(),
         }
     }
@@ -136,6 +140,7 @@ impl PanelConfig {
             report_claim_minutes: c.assignments.report_claim_minutes,
             appeal_window_months: c.inbox.appeal_window_months,
             policy_default_url: c.inbox.policy_default_url.as_str().to_owned(),
+            reporter_window_days: c.stats.reporter_window_days,
             thresholds: c.strikes.suspension.clone(),
         }
     }

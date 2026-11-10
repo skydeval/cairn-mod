@@ -1170,6 +1170,10 @@ pub struct SubjectTemplate<'a> {
     /// The appeal-on-behalf form ([`super::inbox::form_for`]), rendered, or
     /// empty when the subject has no appealable action.
     pub appeal: &'a str,
+    /// An account's reporter stats and timeline panels
+    ///, rendered, or
+    /// empty for a record.
+    pub account_stats: &'a str,
 }
 
 /// The screen's query.
@@ -1283,6 +1287,14 @@ pub async fn subject(
         Ok(None) => String::new(),
         Err(e) => return Error::from(e).into_response(),
     };
+    let account_stats = if subject.is_record() {
+        String::new()
+    } else {
+        match super::analytics::account_panels(&st, subject.did()).await {
+            Ok(a) => a,
+            Err(e) => return e.into_response(),
+        }
+    };
     no_store(render(
         StatusCode::OK,
         &SubjectTemplate {
@@ -1295,6 +1307,7 @@ pub async fn subject(
             trigger: TRIGGER_OPEN,
             actions: &actions,
             reveal: &reveal,
+            account_stats: &account_stats,
             standing_link: &if subject.is_record() {
                 String::new()
             } else {

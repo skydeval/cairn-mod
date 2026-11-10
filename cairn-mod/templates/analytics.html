@@ -1,0 +1,49 @@
+{% extends "screen.html" %}
+{% block title %}analytics{% endblock %}
+{% block nav %}{% let current = "analytics" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Analytics{% endblock %}
+{% block content %}
+<h1>Analytics</h1>
+<p class="muted">{{ data.window_label }}{% if !data.updated.is_empty() %} · <span class="updated">{{ data.updated }}</span>{% endif %}</p>
+<nav class="tabs periods" aria-label="Period">{% for p in data.periods %}<a href="{{ p.href }}"{% if p.current %} aria-current="page"{% endif %}>{{ p.name }}</a>{% endfor %}</nav>
+<nav class="tabs" aria-label="Analytics">{% for t in data.tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.name }}</a>{% endfor %}</nav>
+{% if data.tab == "overview" %}
+{% if data.no_data %}<p class="empty">No data for this period.</p>{% endif %}
+<section class="card overview">
+{% for c in data.cards %}<div class="stat"><span class="l">{{ c.label }}</span><span class="n">{{ c.value }}</span></div>
+{% endfor %}<p class="muted">Pending and past-target figures are as of now. <a href="/ui/analytics/detail?group=aggregate">Details</a></p>
+</section>
+{% if let Some(c) = data.chart %}<section class="card chart-card">
+<h2>Daily inbound, closed and pending</h2>
+<svg class="chart" viewBox="0 0 {{ c.width }} {{ c.height }}" preserveAspectRatio="none" role="img" aria-label="Daily inbound, closed and pending; the largest value is {{ c.max }}">{% for b in c.bars %}<rect class="{{ b.class }}" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}"><title>{{ b.title }}</title></rect>{% endfor %}</svg>
+<p class="legend">{% for s in c.series %}<span class="key {{ s.0 }}">{{ s.1 }}</span> {% endfor %}</p>
+</section>{% endif %}
+{% else if data.tab == "categories" %}
+<div class="scroll"><table class="categories">
+<thead><tr><th>Category</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Pending</th><th class="num">Avg handling</th><th class="num">Avg resolution</th><th class="num">Target met</th><th></th></tr></thead>
+<tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.inbound }}</td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.action_rate }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.pending }}</td><td class="num">{{ l.avg_handling }}</td><td class="num">{{ l.avg_resolution }}</td><td class="num">{{ l.met_rate }}</td><td></td></tr>
+{% endfor %}{% if let Some(o) = data.other %}<tr class="other-reasons"><td class="name">{{ o.name }}</td><td class="num">{{ o.inbound }}</td><td class="num">{{ o.closed }}</td><td class="num">{{ o.actioned }}</td><td class="num">{{ o.action_rate }}</td><td class="num">{{ o.escalated }}</td><td class="num">{{ o.pending }}</td><td class="num">{{ o.avg_handling }}</td><td class="num">{{ o.avg_resolution }}</td><td class="num">{{ o.met_rate }}</td><td class="note">{{ o.note }}</td></tr>{% endif %}</tbody>
+</table></div>
+<p class="muted">Other reasons: every reason outside the nine groups, counted as all reports minus the nine groups, on the days whose figures were computed together. Durations and averages cannot be derived that way.</p>
+{% else if data.tab == "moderators" %}
+<div class="scroll"><table class="moderators">
+<thead><tr><th>Member</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Escalated</th><th class="num">Avg handling</th></tr></thead>
+<tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.avg_handling }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+<p class="muted">By each report's current permanent assignee.</p>
+{% else %}
+<div class="scroll"><table class="queues">
+<thead><tr><th>Queue</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Avg resolution</th></tr></thead>
+<tbody>{% for l in data.lines %}<tr><td class="name"><a href="{{ l.href }}">{{ l.name }}</a></td><td class="num">{{ l.inbound }}</td><td class="num">{{ l.closed }}</td><td class="num">{{ l.actioned }}</td><td class="num">{{ l.action_rate }}</td><td class="num">{{ l.escalated }}</td><td class="num">{{ l.avg_resolution }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+<h2>Queue aging</h2>
+<div class="scroll"><table class="aging">
+<thead><tr><th>Queue</th><th class="num">Pending now</th><th class="num">Past target</th></tr></thead>
+<tbody>{% for l in data.lines %}<tr><td class="name">{{ l.name }}</td><td class="num">{{ l.pending }}</td><td class="num">{{ l.overdue }}</td></tr>
+{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endblock %}

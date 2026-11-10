@@ -77,6 +77,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "report_activity",
         "report_queue",
         "report_snapshot",
+        "report_stat",
         "safelink_event",
         "safelink_rule",
         "service_state",
@@ -387,8 +388,10 @@ async fn the_slice_4_schema(pool: PgPool) {
 /// content is as written (P8; `audit::tests` pins the hashes).
 #[sqlx::test(migrations = false)]
 async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
-    let last = MIGRATOR.iter().map(|m| m.version).max().unwrap();
-    assert_eq!(last, 15);
+    // The  migration, applied over the ones before it (later slices'
+    // migrations follow it).
+    let last = 15;
+    assert!(MIGRATOR.iter().any(|m| m.version == last));
     for m in MIGRATOR.iter().filter(|m| m.version < last) {
         sqlx::raw_sql(&migration_sql(m.version))
             .execute(&pool)
@@ -1644,4 +1647,46 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
     .execute(&pool)
     .await
     .expect("an abandoned note with prism's answer");
+}
+
+///  schema (S7-02): `report_stat` is unique per (date, group_key),
+/// no column defaults to a time, `finalized` defaults to false, and the
+/// stats indexes exist.
+#[sqlx::test]
+async fn the_slice_7_schema(pool: PgPool) {
+    let insert = "INSERT INTO report_stat (date, group_key, computed_at)
+                  VALUES ('2026-01-01', 'null|null|null', clock_timestamp())";
+    sqlx::query(insert).execute(&pool).await.unwrap();
+    let e = sqlx::query(insert).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        e.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some("23505")
+    );
+    let finalized: bool = sqlx::query_scalar("SELECT finalized FROM report_stat")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!finalized);
+    let time_defaults: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_name = 'report_stat' AND column_default IS NOT NULL
+           AND column_name <> 'finalized' AND column_name <> 'id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(time_defaults, 0);
+    for idx in [
+        "report_stat_history_idx",
+        "report_closed_at_idx",
+        "report_created_at_idx",
+        "report_activity_type_created_idx",
+    ] {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_indexes WHERE indexname = $1")
+            .bind(idx)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "{idx}");
+    }
 }

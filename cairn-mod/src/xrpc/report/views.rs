@@ -193,17 +193,20 @@ pub const ASSIGNMENT_COLUMNS: &str = "id, did, report_id, queue_id, start_at, en
 
 /// Which `stats` a `queueView` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueStats {
+pub enum QueueStats<'a> {
     /// Ozone's placeholder (): every view outside
     /// `listQueues` (`reportView.queue`, `createQueue`, `updateQueue`,
     /// assignment views).
     Placeholder,
-    /// `{}`: `listQueues` until  computes stats.
+    /// `{}`.
     Empty,
+    /// `listQueues`: the queue's row for today through
+    /// `viewQueueStats`, `{}` without one.
+    Live(Option<&'a crate::stats::view::StatRow>),
 }
 
 /// `tools.ozone.queue.defs#queueView`.
-pub fn queue_view(q: &QueueRow, stats: QueueStats) -> Value {
+pub fn queue_view(q: &QueueRow, stats: QueueStats<'_>) -> Value {
     let mut v = json!({
         "id": q.id,
         "name": q.name,
@@ -227,6 +230,7 @@ pub fn queue_view(q: &QueueRow, stats: QueueStats) -> Value {
                 "actionRate": 0,
             }),
             QueueStats::Empty => json!({}),
+            QueueStats::Live(row) => crate::stats::view::queue_stats(row),
         },
     });
     if let Some(c) = &q.collection {

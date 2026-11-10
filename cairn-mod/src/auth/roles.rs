@@ -98,15 +98,24 @@ pub enum Capability {
     /// `syncSource` and the UI's add, edit, replace and remove (
     ///). Reads are [`Self::View`].
     SafelinkWrite,
+    /// Live and historical stats, queue stats, reporter stats and the
+    /// account timeline.
+    ViewStats,
+    /// Moderator-scoped stats.
+    ModeratorStats,
+    /// `refreshStats` and the UI's recompute form.
+    RefreshStats,
 }
 
 impl Capability {
     /// The least role that has this capability.
     pub fn min_role(self) -> Role {
         match self {
-            Self::View | Self::Triage | Self::Reveal => Role::Triage,
-            Self::Enforce | Self::ResolveReindexNote | Self::SafelinkWrite => Role::Moderator,
-            Self::FeedGeneratorEnforce | Self::TeamManagement => Role::Admin,
+            Self::View | Self::Triage | Self::Reveal | Self::ViewStats => Role::Triage,
+            Self::Enforce | Self::ResolveReindexNote | Self::SafelinkWrite | Self::RefreshStats => {
+                Role::Moderator
+            }
+            Self::FeedGeneratorEnforce | Self::TeamManagement | Self::ModeratorStats => Role::Admin,
         }
     }
 }
@@ -260,8 +269,11 @@ mod tests {
             (Enforce, [401, 200, 200]),
             (ResolveReindexNote, [401, 200, 200]),
             (SafelinkWrite, [401, 200, 200]),
+            (ViewStats, [200, 200, 200]),
+            (RefreshStats, [401, 200, 200]),
             (FeedGeneratorEnforce, [401, 401, 200]),
             (TeamManagement, [401, 401, 200]),
+            (ModeratorStats, [401, 401, 200]),
         ];
         for (cap, want) in table {
             let got =

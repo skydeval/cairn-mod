@@ -6,7 +6,8 @@
 //! - `listQueues` (triage+): live queues the caller can see,
 //!   filtered by `enabled`, `subjectType`, `collection` (an NSID, else `400
 //!   InvalidRequest`) and `reportTypes` (any overlap), ascending by
-//!   `(created_at, id)`, `stats: {}` until .
+//!   `(created_at, id)`; each queue's `stats` is its row for today, read
+//!   for the page in one query, `{}` without one.
 //! - `createQueue` (moderator+, `401`; `strictAccess` needs an admin,
 //!   `401`): subject types among `account`, `record`, `message`,
 //!   `conversation` (`400 InvalidSubjectType`); a `collection` needs
@@ -265,9 +266,14 @@ pub async fn list_queues(
     let r = async {
         let access = QueueAccess::for_caller(&st.pool, &did, role).await?;
         let (rows, next) = list_queue_rows(&st.pool, &p, &access).await?;
+        let ids: Vec<i32> = rows.iter().map(|q| q.id).collect();
+        let stats = crate::stats::read::queues_today(&st.pool, &ids).await?;
         let queues: Vec<Value> = rows
             .iter()
-            .map(|q| queue_view(q, QueueStats::Empty))
+            .map(|q| {
+                let row = stats.iter().find(|s| s.group.queue_id == Some(q.id));
+                queue_view(q, QueueStats::Live(row))
+            })
             .collect();
         let mut body = json!({"queues": queues});
         if let Some(c) = next {

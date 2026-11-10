@@ -1,0 +1,37 @@
+{% extends "screen.html" %}
+{% block title %}analytics detail{% endblock %}
+{% block nav %}{% let current = "analytics" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% if !notice.is_empty() %}<p class="banner ok">{{ notice }}</p>{% endif %}{% endblock %}
+{% block eyebrow %}Moderation · Analytics · Detail{% endblock %}
+{% block content %}
+<h1>{{ group_name }}</h1>
+<p class="muted">{{ start }} to {{ end }}{% if !updated.is_empty() %} · <span class="updated">{{ updated }}</span>{% endif %} · <a href="/ui/analytics">Overview</a></p>
+{% if !backlog.is_empty() %}<p class="backlog">{{ backlog }}</p>{% endif %}
+<form method="get" action="/ui/analytics/detail" class="filters">
+{% for f in group_fields %}<input type="hidden" name="{{ f.0 }}" value="{{ f.1 }}">{% endfor %}<input type="hidden" name="view" value="{{ view }}">
+<label>From <input name="start" value="{{ start }}"></label>
+<label>to <input name="end" value="{{ end }}"></label>
+<button class="secondary">Show</button>
+</form>
+<nav class="tabs" aria-label="View">{% for v in views %}<a href="{{ v.href }}"{% if v.current %} aria-current="page"{% endif %}>{{ v.name }}</a>{% endfor %}</nav>
+<section class="card chart-card">
+<svg class="chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" preserveAspectRatio="none" role="img" aria-label="Daily figures; the largest value is {{ chart.max }}">{% for b in chart.bars %}<rect class="{{ b.class }}" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}"><title>{{ b.title }}</title></rect>{% endfor %}</svg>
+<p class="legend">{% for s in chart.series %}<span class="key {{ s.0 }}">{{ s.1 }}</span> {% endfor %}</p>
+</section>
+{% if days.is_empty() %}<p class="empty">No data for this range.</p>{% else %}
+<div class="scroll"><table class="days">
+{% if view == "targets" %}<thead><tr><th>Day</th><th class="num">Met</th><th class="num">Missed</th><th class="num">Met rate</th><th class="num">Past target (pending)</th></tr></thead>
+<tbody>{% for d in days %}<tr><td class="when">{{ d.date }}</td><td class="num">{{ d.met }}</td><td class="num">{{ d.missed }}</td><td class="num">{{ d.met_rate }}</td><td class="num">{{ d.overdue }}</td></tr>
+{% endfor %}</tbody>{% else %}<thead><tr><th>Day</th><th class="num">Inbound</th><th class="num">Closed</th><th class="num">Actioned</th><th class="num">Action rate</th><th class="num">Escalated</th><th class="num">Pending</th><th class="num">Avg handling</th></tr></thead>
+<tbody>{% for d in days %}<tr><td class="when">{{ d.date }}</td><td class="num">{{ d.inbound }}</td><td class="num">{{ d.closed }}</td><td class="num">{{ d.actioned }}</td><td class="num">{{ d.action_rate }}</td><td class="num">{{ d.escalated }}</td><td class="num">{{ d.pending }}</td><td class="num">{{ d.avg_handling }}</td></tr>
+{% endfor %}</tbody>{% endif %}
+</table></div>{% endif %}
+{% if can_refresh %}<section class="card refresh">
+<h2>Recompute stats</h2>
+<p class="muted">Recomputes each day of the range from the reports (at most 31 days per request{% if !refresh_queue.is_empty() %}, this queue only{% endif %}). A recompute never marks a day final.</p>
+<form method="post" action="/ui/analytics/refresh" class="stack refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ group_query }}"><input type="hidden" name="queue" value="{{ refresh_queue }}">
+<label>From <input name="start" value="{{ start }}" required></label>
+<label>To <input name="end" value="{{ end }}" required></label>
+<button>Recompute</button></form>
+</section>{% endif %}
+{% endblock %}

@@ -1,0 +1,22 @@
+<section class="card reporter-stats">
+<h2>Reporter stats</h2>
+<p class="muted">Reports this account filed in the last {{ window }} days; appeals are not counted.</p>
+{% if let Some(r) = reporter %}<div class="fact"><span class="l">Reports on accounts</span><span class="v">{{ r.account_report_count }}</span></div>
+<div class="fact"><span class="l">Reports on records</span><span class="v">{{ r.record_report_count }}</span></div>
+<div class="fact"><span class="l">Accounts reported</span><span class="v">{{ r.reported_account_count }}</span></div>
+<div class="fact"><span class="l">Records reported</span><span class="v">{{ r.reported_record_count }}</span></div>
+<div class="fact"><span class="l">Accounts taken down</span><span class="v">{{ r.takendown_account_count }}</span></div>
+<div class="fact"><span class="l">Records taken down</span><span class="v">{{ r.takendown_record_count }}</span></div>
+<div class="fact"><span class="l">Accounts labeled</span><span class="v">{{ r.labeled_account_count }}</span></div>
+<div class="fact"><span class="l">Records labeled</span><span class="v">{{ r.labeled_record_count }}</span></div>
+{% else %}<p class="empty">No reports in the last {{ window }} days.</p>{% endif %}
+</section>
+<section class="card account-timeline">
+<h2>Timeline</h2>
+{% if plc_failed %}<p class="notice">PLC history unavailable.</p>{% endif %}
+{% if timeline.is_empty() %}<p class="empty">No events.</p>{% else %}<div class="scroll"><table class="timeline">
+<thead><tr><th>Day</th><th>Event</th><th>On</th><th class="num">Count</th></tr></thead>
+<tbody>{% for t in timeline %}<tr><td class="when">{{ t.day }}</td><td>{{ t.event }}</td><td>{{ t.on }}</td><td class="num">{{ t.count }}</td></tr>
+{% endfor %}</tbody>
+</table></div>{% endif %}
+</section>
