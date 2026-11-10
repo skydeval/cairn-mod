@@ -552,6 +552,93 @@ async fn a_capture_transaction_stops_a_running_purge(pool: PgPool) {
     );
 }
 
+const SNAPS: &str = "SELECT count(*) FROM subject_snapshot WHERE did = $1";
+
+/// #333: a reactivation while the purge runs. The `#account`
+/// `active = true` frame owes a check and writes nothing else; the check,
+/// run beside the held purge, finds the repo active and clears
+/// `purging_at`, so the rest of the purge writes nothing.
+#[sqlx::test]
+async fn a_reactivation_during_the_purge_stops_it(pool: PgPool) {
+    seed(&pool).await;
+    confirmed_ago(&pool, 2).await;
+    let hosting = count(&pool, "SELECT count(*) FROM hosting_event WHERE did = $1").await;
+    // Hold the last URI's lock, as a slow writer would.
+    let mut blocker = OrderedTx::begin(&pool).await.unwrap();
+    blocker.lock_uri(&uri("b")).await.unwrap();
+    let purge = {
+        let pool = pool.clone();
+        tokio::spawn(async move { purge_one(&pool, &Fake::new(Answer::RepoGone), DID).await })
+    };
+    // Wait until the purge has started and is held on `b`.
+    for _ in 0..200 {
+        if marks(&pool).await.2 && count(&pool, SNAPS).await == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        count(&pool, SNAPS).await,
+        1,
+        "the profile and `a` purged, `b` held"
+    );
+    // The repo is active again and the relay says so.
+    assert!(
+        !apply_account(&pool, RELAY, &frame("account", None, Some(true)))
+            .await
+            .unwrap(),
+        "a purging DID's frame writes no hosting row"
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM hosting_event WHERE did = $1").await,
+        hosting - 2,
+        "only the purge's own deletes changed hosting rows"
+    );
+    assert_eq!(
+        run_checks(&pool, &Fake::new(Answer::Active)).await.unwrap(),
+        1,
+        "the owed check runs while the purge is held"
+    );
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+    blocker.commit().await.unwrap();
+    assert_eq!(purge.await.unwrap().unwrap(), Purge::Stopped);
+    assert_eq!(count(&pool, SNAPS).await, 1, "`b` kept");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM subject_blob WHERE did = $1").await,
+        1,
+        "the account's rows kept"
+    );
+    assert_eq!(marks(&pool).await, (false, false, false, false));
+    // A frame now writes again.
+    assert!(
+        apply_account(&pool, RELAY, &frame("account", None, Some(true)))
+            .await
+            .unwrap()
+    );
+}
+
+/// #333: with the stubs still confirming, the frame's check during the
+/// purge changes nothing, and the purge completes.
+#[sqlx::test]
+async fn a_confirming_check_during_the_purge_lets_it_finish(pool: PgPool) {
+    seed(&pool).await;
+    let mark = start(&pool).await;
+    assert!(purge_uri(&pool, DID, &uri("a"), mark).await.unwrap());
+    apply_account(&pool, RELAY, &frame("identity", None, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        run_checks(&pool, &Fake::new(Answer::RepoGone))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(marks(&pool).await, (true, true, true, false));
+    assert!(purge_uri(&pool, DID, &uri("b"), mark).await.unwrap());
+    assert!(purge_account(&pool, DID, mark).await.unwrap());
+    assert_eq!(marks(&pool).await, (true, true, false, true));
+}
+
 #[sqlx::test]
 async fn after_the_purge_non_event_writers_write_nothing(pool: PgPool) {
     seed(&pool).await;

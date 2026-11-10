@@ -31,6 +31,9 @@
 //!   path other than an event transaction writes nothing for the DID: each
 //!   checks [`marked`] after its per-URI lock, and the writers that take no
 //!   per-URI lock take the row with [`OrderedTx::lock_tracked_unpurged`].
+//!   The one exception is the check an `#account` / `#identity` frame owes
+//!   while `purging_at` is set: it is still noted, and [`run_checks`] runs in
+//!   a task of its own, so a reactivation seen mid-purge stops the purge.
 //!   Event transactions clear both marks (`lock_for_event`), and an account
 //!   takedown's capture transactions do too
 //!   ([`OrderedTx::clear_purge_marks`]).
@@ -131,9 +134,12 @@ pub async fn held<'e>(conn: impl sqlx::PgExecutor<'e>, did: &str) -> Result<bool
     .await
 }
 
-/// Note an `#account` / `#identity` frame of a tracked DID that is not
-/// being purged, in the consumer's transaction (which holds the row `FOR
-/// UPDATE`), at `now` (its clock read).
+/// Note an `#account` / `#identity` frame of a tracked DID that was not
+/// purged, in the consumer's transaction (which holds the row `FOR
+/// UPDATE`), at `now` (its clock read). For a DID being purged this is the
+/// frame's only write: the check it owes runs beside the purge
+/// ([`run_checks`] has its own task), so a reactivation found mid-purge
+/// clears `purging_at` and stops it.
 ///
 /// # Errors
 ///
