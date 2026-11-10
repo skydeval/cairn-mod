@@ -22,7 +22,8 @@
 //! - [`compose`]: the email composer and the Communication section (slice
 //!   6), every post under `/ui/email/`;
 //! - [`communication`]: the message templates screen ();
-//! - [`assets`]: the stylesheet, the fonts and the security headers.
+//! - [`assets`]: the stylesheet, the fonts and the security headers;
+//! - [`appearance`]: the Appearance screen and the theme on every page.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -61,6 +62,7 @@
 
 pub mod actions;
 pub mod analytics;
+pub mod appearance;
 pub mod assets;
 pub mod automated;
 pub mod communication;
@@ -524,6 +526,11 @@ pub fn router(state: UiState) -> Router {
         .route(CALLBACK_PATH, get(callback))
         .route(CLIENT_METADATA_PATH, get(client_metadata))
         .route(JWKS_PATH, get(jwks))
+        .route(
+            appearance::APPEARANCE_PATH,
+            get(appearance::appearance).post(appearance::save),
+        )
+        .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)
 }

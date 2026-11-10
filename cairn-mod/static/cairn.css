@@ -5,8 +5,8 @@
    colour, font and size is a token in the blocks up to "Top bar", so the look
    is changed here and nowhere else. The page says which look with classes on
    <html> (mode-system|light|dark, scheme-<name>, font-<name>); cairn sends
-   mode-system scheme-sky font-hyperlegible. No external files, no inline
-   styles. */
+   the member's choice from the Appearance screen, by default mode-system
+   scheme-sky font-hyperlegible. No external files, no inline styles. */
 
 /* The colour schemes. Each names its accent in a light (-l) and a dark (-d)
    form, as a colour and as "r, g, b" for the tints; the mode blocks below
@@ -667,3 +667,77 @@ tr.other-reasons td { font-style: italic; }
    scrolling block; the composer's fixed warning. */
 pre.email-content { max-height: 18rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
 p.email-warning { color: var(--warn); font-size: 0.86rem; margin: 0.35rem 0; }
+
+/* Appearance: the member's choice of mode, scheme and font, kept in
+   the cairn_theme cookie and written on <html>. Radio choices, each scheme
+   with a swatch of its accent in the mode in use: a scheme class on the
+   swatch sets its own accent, in the light form or, as the page is dark,
+   the dark one (these rules follow the token blocks; keep them in step). */
+.swatch {
+  --accent: var(--s-accent-l);
+  display: inline-block;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 1px solid var(--line-strong);
+  flex: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.mode-light) .swatch { --accent: var(--s-accent-d); }
+}
+html.mode-dark .swatch { --accent: var(--s-accent-d); }
+.layout main fieldset.choices { display: flex; flex-wrap: wrap; gap: 0.6rem 1.5rem; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0.75rem 1rem 0.9rem; margin: 0 0 1rem; min-width: 0; }
+.layout main fieldset.choices legend { font-weight: 600; font-size: 0.92rem; color: var(--fg-strong); padding: 0 0.35rem; }
+.layout main fieldset.choices label.choice { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0; font-size: 0.92rem; font-weight: 400; color: var(--fg); cursor: pointer; }
+.layout main fieldset.choices label.choice > input { display: inline-block; margin: 0; accent-color: var(--accent); }
+
+/* IBM Plex, the third font choice: IBM's own Latin1 files, so other
+   characters fall back to the next font in the stack. The font classes come
+   after :root, which has the same specificity. */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/ui/static/fonts/ibm-plex-sans-1.1.0-400.woff2) format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/ui/static/fonts/ibm-plex-sans-1.1.0-600.woff2) format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/ui/static/fonts/ibm-plex-sans-1.1.0-700.woff2) format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/ui/static/fonts/ibm-plex-mono-2.5.0-400.woff2) format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/ui/static/fonts/ibm-plex-mono-2.5.0-600.woff2) format("woff2");
+  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
+}
+.font-plex {
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Code", "Liberation Mono", Menlo, Consolas, monospace;
+}
+/* Appearance draws each font's label in that font. */
+.font-sample { font-family: var(--font-sans); }
