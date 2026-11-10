@@ -859,6 +859,24 @@ enum Change<'a> {
     Removed,
 }
 
+/// Why an item plans no write, for the report: only a key cairn
+/// holds a rule for is "already held".
+fn nothing_to_write(take: Take, change: &Change<'_>, held: bool, lists_now: bool) -> &'static str {
+    let none_held = !held;
+    match (take, change) {
+        (Take::Leave, _) => "nothing written",
+        (Take::Feed, Change::AddedOrChanged(..)) if none_held && lists_now => {
+            "cairn holds no rule for it; the feed lists it, so its next sync adds it"
+        }
+        (Take::Feed, Change::AddedOrChanged(..)) if none_held => {
+            "cairn holds no rule for it and no feed lists it now; nothing is added"
+        }
+        (_, Change::Removed) if none_held => "cairn already holds no rule for it",
+        (Take::Feed, Change::Removed) => "left to the feed's next sync",
+        _ => "cairn already holds it",
+    }
+}
+
 fn feed_lists(keys: &[FeedKey], key: &Key, action: Option<&str>) -> bool {
     keys.iter().any(|l| {
         l.pattern == key.0
@@ -1179,7 +1197,12 @@ pub fn plan(input: &LinkInput, facts: &LinkFacts) -> LinkPlan {
             Take::Restore => "restored as ozone/default (the default)",
         };
         if writes.is_empty() {
-            report.push(r(format!("{label}: {what}: {who}: cairn already holds it")));
+            let lists_now = input
+                .feeds
+                .iter()
+                .any(|f| feed_lists(&f.lists_now, k, None));
+            let why = nothing_to_write(take, change, !current.is_empty(), lists_now);
+            report.push(r(format!("{label}: {what}: {who}: {why}")));
             continue;
         }
         steps.push(Step::new(

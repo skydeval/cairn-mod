@@ -72,6 +72,29 @@ pub struct Counted {
     pub count: i32,
     /// Its `strikeExpiresAt`.
     pub expires_at: Option<DateTime<Utc>>,
+    /// Where it came from, for the report.
+    pub origin: Origin,
+}
+
+/// Where a strike event in cairn's history came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The restored backup (made before `restore_at`).
+    Backup,
+    /// An earlier run of the replay (it carries the replay's comment).
+    EarlierRun,
+    /// Another event made since the restore.
+    SinceRestore,
+}
+
+impl Origin {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Backup => "in the backup",
+            Self::EarlierRun => "sent by an earlier run",
+            Self::SinceRestore => "made since the restore",
+        }
+    }
 }
 
 /// Two expiries are the same instant (to the second: the records may give
@@ -106,16 +129,18 @@ impl Strike {
 /// Each DID's strike groups.
 pub type Groups = BTreeMap<String, Vec<Strike>>;
 
-fn take(hist: &[Counted], used: &mut [bool], count: i32, exp: Option<DateTime<Utc>>) -> bool {
-    match (0..hist.len())
-        .find(|&i| !used[i] && hist[i].count == count && same_expiry(hist[i].expires_at, exp))
-    {
-        Some(i) => {
-            used[i] = true;
-            true
-        }
-        None => false,
-    }
+/// Take the first unused history event with this count and expiry: where it
+/// came from, if one matches.
+fn take(
+    hist: &[Counted],
+    used: &mut [bool],
+    count: i32,
+    exp: Option<DateTime<Utc>>,
+) -> Option<Origin> {
+    let i = (0..hist.len())
+        .find(|&i| !used[i] && hist[i].count == count && same_expiry(hist[i].expires_at, exp))?;
+    used[i] = true;
+    Some(hist[i].origin)
 }
 
 /// Each DID's strike groups still to attach (one per distinct expiry, in
@@ -159,13 +184,14 @@ pub fn groups(
         let u = used
             .entry(r.did.clone())
             .or_insert_with(|| vec![false; hist.len()]);
-        if take(hist, u, r.count, exp) {
+        if let Some(origin) = take(hist, u, r.count, exp) {
             report.push(format!(
-                "strikes: {}: {} strike(s){} are already in cairn's strike history (in the \
-                 backup); not attached again",
+                "strikes: {}: {} strike(s){} are already in cairn's strike history ({}); not \
+                 attached again",
                 r.did,
                 r.count,
-                exp_text(exp)
+                exp_text(exp),
+                origin.words()
             ));
             continue;
         }
@@ -219,11 +245,12 @@ pub fn groups(
                 ));
                 return false;
             }
-            if take(hist, u, g.count, g.expires_at) {
+            if let Some(origin) = take(hist, u, g.count, g.expires_at) {
                 report.push(format!(
-                    "strikes: {did}: {} already carried by an event in cairn (sent by an earlier \
-                     run); not attached again",
-                    g.describe()
+                    "strikes: {did}: {} already carried by an event in cairn ({}); not attached \
+                     again",
+                    g.describe(),
+                    origin.words()
                 ));
                 return false;
             }

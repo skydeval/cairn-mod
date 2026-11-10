@@ -11,9 +11,10 @@
 //! `queryEvents`, `listScheduledActions`, `tools.ozone.safelink.*`). The
 //! database is read only for the runbook's position ([`replay_gate`]), the
 //! one clock every remaining duration is measured from, the restore
-//! epoch, and the queue router's position; the one in-process write is the
-//! optional statistics refresh, which writes only `report_stat` (
-//! M6). The operator-tier commands of the other steps (`restored`,
+//! epoch and time (`restore_at`, which bounds the history a re-run reads for
+//! the replay's own earlier events), and the queue router's position; the
+//! one in-process write is the optional statistics refresh, which writes
+//! only `report_stat` ( M6). The operator-tier commands of the other steps (`restored`,
 //! `release-labels`, `unfreeze`, `restore-done`) stay as they are.
 //!
 //! **Input.** The team's records ([`TeamRecords`]: each subject acted on
@@ -70,7 +71,7 @@ use crate::outbox::rows::match_target;
 
 use link_safety::{CairnEvent, CairnRule, LinkExec, LinkFacts, LinkInput, LinkPlan, Write};
 use scheduled::{ScheduleRecord, Times};
-use strikes::{Counted, Strike, StrikeRecord};
+use strikes::{Counted, Origin, Strike, StrikeRecord};
 
 #[cfg(test)]
 mod integration;
@@ -268,6 +269,12 @@ pub struct Current {
     /// suspension: its latest account takedown with a duration's
     /// `suspensionStart` marker, else that takedown's time (`queryEvents`).
     pub suspension_start: Option<DateTime<Utc>>,
+    /// cairn's history since the restore (`restore_at`) holds the replay's
+    /// own reversal of it (a `modEventReverseTakedown` with
+    /// [`REPLAY_COMMENT`]): an earlier run already took it down and
+    /// reversed it, so its reversal has its row (`queryEvents`; read only
+    /// for a subject taken down after the backup and not taken down now).
+    pub replay_reversed: bool,
 }
 
 /// What [`plan`] needs of one subject.
@@ -464,13 +471,16 @@ impl Ctx<'_> {
     }
 
     /// The takedowns pass re-takes down a reversed subject so its reversal
-    /// has a row to push.
+    /// has a row to push, once: not when an earlier run already sent the
+    /// replay's reversal of it. A run stopped between the two finds
+    /// it taken down and the reversals pass finishes it.
     fn retaken(&self, i: usize) -> bool {
         let f = &self.facts[i];
         self.finals[i].is_none()
             && f.on_target
             && f.record.taken_down_after_backup
             && f.current.takedown.is_none()
+            && !f.current.replay_reversed
     }
 
     fn hours(&self, end: End) -> Option<u32> {
@@ -1206,7 +1216,35 @@ impl CairnApi {
             labels,
             cid: view.get("cid").and_then(Value::as_str).map(str::to_owned),
             suspension_start,
+            replay_reversed: false,
         })
+    }
+
+    /// Whether cairn's history since `since` (the restore's `restore_at`)
+    /// holds the replay's own reversal of `subject`: a
+    /// `modEventReverseTakedown` carrying [`REPLAY_COMMENT`], by whichever
+    /// moderator ran the replay.
+    ///
+    /// # Errors
+    ///
+    /// A failed read.
+    pub async fn replay_reversed(
+        &self,
+        subject: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, CallError> {
+        let types = format!("{DEFS}#modEventReverseTakedown");
+        let after = crate::xrpc::compat::time(since);
+        let events = self
+            .events(&[
+                ("subject", subject),
+                ("types", &types),
+                ("createdAfter", &after),
+            ])
+            .await?;
+        Ok(events
+            .iter()
+            .any(|e| e.pointer("/event/comment").and_then(Value::as_str) == Some(REPLAY_COMMENT)))
     }
 
     /// The start `S` of `did`'s continuous suspension, as  time
@@ -1237,12 +1275,18 @@ impl CairnApi {
     }
 
     /// `did`'s strike history in cairn: every event with strike fields on
-    /// the account or any of its records.
+    /// the account or any of its records, each with where it came from (an
+    /// earlier run of the replay, by its comment; another event made since
+    /// `restore_at`; else the backup).
     ///
     /// # Errors
     ///
     /// A failed read.
-    pub async fn strike_history(&self, did: &str) -> Result<Vec<Counted>, CallError> {
+    pub async fn strike_history(
+        &self,
+        did: &str,
+        restore_at: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Counted>, CallError> {
         let events = self
             .events(&[
                 ("subject", did),
@@ -1262,7 +1306,25 @@ impl CairnApi {
                     .and_then(Value::as_str)
                     .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                     .map(|s| s.with_timezone(&Utc));
-                Some(Counted { count, expires_at })
+                let created_at = e
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|s| s.with_timezone(&Utc));
+                let origin = if e.pointer("/event/comment").and_then(Value::as_str)
+                    == Some(REPLAY_COMMENT)
+                {
+                    Origin::EarlierRun
+                } else if restore_at.zip(created_at).is_some_and(|(r, c)| c >= r) {
+                    Origin::SinceRestore
+                } else {
+                    Origin::Backup
+                };
+                Some(Counted {
+                    count,
+                    expires_at,
+                    origin,
+                })
             })
             .collect())
     }
@@ -1592,11 +1654,22 @@ pub async fn gather(
     refresh_stats_from: Option<NaiveDate>,
 ) -> Result<Plan, InputError> {
     let mut input = Input::default();
+    let restore_at = restore_at(pool).await?;
     for record in &files.records.subjects {
-        let current = api
+        let mut current = api
             .current(&record.subject)
             .await
             .map_err(|e| InputError(format!("{}: {e}", record.subject)))?;
+        // Only a subject the takedowns pass could re-take down needs it.
+        if let Some(since) = restore_at
+            && record.taken_down_after_backup
+            && current.takedown.is_none()
+        {
+            current.replay_reversed = api
+                .replay_reversed(&record.subject, since)
+                .await
+                .map_err(|e| InputError(format!("{}: {e}", record.subject)))?;
+        }
         let did = did_of(&record.subject).to_owned();
         let on_target = targets
             .on_target(&did)
@@ -1619,7 +1692,7 @@ pub async fn gather(
         .collect();
     for did in dids {
         let h = api
-            .strike_history(did)
+            .strike_history(did, restore_at)
             .await
             .map_err(|e| InputError(format!("{did}: {e}")))?;
         input.strike_history.insert(did.to_owned(), h);
@@ -1663,6 +1736,18 @@ pub async fn gather(
         });
     }
     plan_with(&input, now)
+}
+
+/// When `cairn admin restored` ran (`service_state.restore_at`), if it has.
+async fn restore_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, InputError> {
+    let at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "SELECT (value #>> '{}')::timestamptz FROM service_state WHERE key = $1",
+    )
+    .bind(crate::outbox::own_takedown::RESTORE_AT_KEY)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| InputError(crate::db::describe_connect_error(&e)))?;
+    Ok(at.flatten())
 }
 
 async fn current_epoch(pool: &PgPool) -> Result<String, InputError> {
@@ -1819,8 +1904,8 @@ pub async fn record_restore(pool: &PgPool, link: &LinkInput, log: &Path) -> Resu
 
 /// Execute `plan` with everything the run reads in place: cairn's XRPC as
 /// the moderator, the database for the statistics refresh, the link-safety
-/// ledger. The number of steps sent, or how many were and why the next
-/// failed.
+/// ledger. The number of steps sent (a link-safety item the guard left is
+/// not one), or how many steps came before the one that failed and why.
 ///
 /// # Errors
 ///
@@ -1864,9 +1949,7 @@ pub async fn run_plan(
                 .unwrap_or_default(),
         ),
     };
-    execute_with(&exec, plan, &cids)
-        .await
-        .map(|()| plan.steps.len())
+    execute_with(&exec, plan, &cids).await
 }
 
 /// The link step's guard facts, from the input (M does not depend on the
@@ -1932,54 +2015,75 @@ pub async fn execute(
         link: None,
         own: Mutex::new(BTreeSet::new()),
     };
-    execute_with(&exec, plan, cids).await
+    execute_with(&exec, plan, cids).await.map(|_| ())
 }
 
-/// [`execute`] with the database and the link-safety facts.
+/// [`execute`] with the database and the link-safety facts: the number of
+/// steps sent. A link-safety item the guard left at its re-check is printed
+/// as left and not counted.
 ///
 /// # Errors
 ///
-/// The first failed step.
+/// The first failed step: how many steps came before it, and why.
 pub async fn execute_with(
     exec: &Exec<'_>,
     plan: &Plan,
     cids: &BTreeMap<&str, Option<&str>>,
-) -> Result<(), (usize, CallError)> {
+) -> Result<usize, (usize, CallError)> {
+    let mut sent = 0;
     for (i, s) in plan.steps.iter().enumerate() {
         let r = match &s.action {
-            Action::CancelSchedule { comment } => {
-                schedule_call(
-                    exec.api,
-                    CANCEL_SCHEDULED_ACTIONS,
-                    &json!({"subjects": [s.subject], "comment": comment}),
-                )
-                .await
-            }
-            Action::Schedule(sch) => {
-                schedule_call(
-                    exec.api,
-                    SCHEDULE_ACTION,
-                    &sch.body(&s.subject, &exec.api.moderator.did),
-                )
-                .await
-            }
+            Action::CancelSchedule { comment } => schedule_call(
+                exec.api,
+                CANCEL_SCHEDULED_ACTIONS,
+                &json!({"subjects": [s.subject], "comment": comment}),
+            )
+            .await
+            .map(|()| Sent::Written),
+            Action::Schedule(sch) => schedule_call(
+                exec.api,
+                SCHEDULE_ACTION,
+                &sch.body(&s.subject, &exec.api.moderator.did),
+            )
+            .await
+            .map(|()| Sent::Written),
             Action::Link(item) => link_item(exec, item).await,
             Action::RefreshStats { start, end } => match exec.pool {
                 Some(pool) => crate::stats::refresh::refresh(pool, *start, *end, &[])
                     .await
-                    .map(|_| ())
+                    .map(|_| Sent::Written)
                     .map_err(|e| CallError(format!("refreshStats {start}..{end}: {e}"))),
                 None => Err(CallError("refreshStats needs the database".into())),
             },
             _ => {
                 let cid = cids.get(s.subject.as_str()).copied().flatten();
-                exec.api.emit(s, cid).await
+                exec.api.emit(s, cid).await.map(|()| Sent::Written)
             }
         };
-        r.map_err(|e| (i, e))?;
-        println!("sent {:>4}. {}", i + 1, s.describe());
+        match r.map_err(|e| (i, e))? {
+            Sent::Written => {
+                sent += 1;
+                println!("sent {:>4}. {}", i + 1, s.describe());
+            }
+            Sent::Left => println!(
+                "left {:>4}. [{}] {}: nothing sent: a newer decision landed since the plan \
+                 (guard)",
+                i + 1,
+                s.stage.as_str(),
+                s.subject
+            ),
+        }
     }
-    Ok(())
+    Ok(sent)
+}
+
+/// What one step did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// Its writes were sent.
+    Written,
+    /// The guard's re-check left it: nothing was sent.
+    Left,
 }
 
 /// `scheduleAction` or `cancelScheduledActions`: `200` with nothing failed.
@@ -1992,8 +2096,9 @@ async fn schedule_call(api: &CairnApi, nsid: &str, body: &Value) -> Result<(), C
 }
 
 /// One link-safety item: the guard again over every event since M, then
-/// its writes, each id recorded in the ledger.
-async fn link_item(exec: &Exec<'_>, item: &link_safety::Item) -> Result<(), CallError> {
+/// its writes, each id recorded in the ledger. [`Sent::Left`] when the
+/// guard leaves it: nothing is written.
+async fn link_item(exec: &Exec<'_>, item: &link_safety::Item) -> Result<Sent, CallError> {
     let Some(lx) = exec.link else {
         return Err(CallError("link safety needs its input".into()));
     };
@@ -2001,11 +2106,7 @@ async fn link_item(exec: &Exec<'_>, item: &link_safety::Item) -> Result<(), Call
     let events = exec.api.safelink_events(lx.m).await?;
     let own = exec.own.lock().map(|o| o.clone()).unwrap_or_default();
     if link_safety::guarded(&events, &key, &own, &lx.feed_accounts, lx.m) {
-        println!(
-            "left {} {}: a newer decision landed since the plan (guard)",
-            item.pattern, item.key
-        );
-        return Ok(());
+        return Ok(Sent::Left);
     }
     let last = events.iter().map(|e| e.id).max().unwrap_or(lx.m);
     let did = exec.api.moderator.did.clone();
@@ -2074,7 +2175,7 @@ async fn link_item(exec: &Exec<'_>, item: &link_safety::Item) -> Result<(), Call
             }
         }
     }
-    Ok(())
+    Ok(Sent::Written)
 }
 
 /// One write, its id recorded; a lost response is recovered from the
