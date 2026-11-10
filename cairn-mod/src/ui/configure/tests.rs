@@ -1,0 +1,221 @@
+//! The Configure tabs.
+
+use sqlx::PgPool;
+
+use super::*;
+use crate::ui::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, signed_in_as};
+
+async fn option(pool: &PgPool, key: &str) -> Option<(Value, Option<String>)> {
+    sqlx::query_as("SELECT value, manager_role FROM setting WHERE key = $1 AND scope = 'instance'")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+/// A policy saved here round-trips with `managerRole` admin, keyed by
+/// `nameToKey`; a comma in a name is refused; a moderator sees no edit
+/// controls and a forged POST is `401`.
+#[sqlx::test]
+async fn policies_tab(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let (s, loc, _) = e
+        .post(
+            "/ui/configure/policies",
+            &a,
+            &[
+                ("csrf", a.csrf.as_str()),
+                ("name", "Anti Harassment"),
+                ("description", "Harassment of members"),
+                ("url", "https://rules.example/h"),
+                ("severities", "sev-1 | minor | default | pds\nsev-2 | major"),
+            ],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/configure/policies"));
+    let (v, role) = option(&pool, settings::POLICY_LIST).await.unwrap();
+    assert_eq!(role.as_deref(), Some(ROLE_ADMIN));
+    let p = &v["anti-harassment"];
+    assert_eq!(p["name"], "Anti Harassment");
+    assert_eq!(p["severityLevels"]["sev-1"]["isDefault"], true);
+    assert_eq!(
+        p["severityLevels"]["sev-1"]["targetServices"],
+        json!(["pds"])
+    );
+    let (s, _, body) = e
+        .post(
+            "/ui/configure/policies",
+            &a,
+            &[
+                ("csrf", a.csrf.as_str()),
+                ("name", "A, B"),
+                ("description", "d"),
+            ],
+        )
+        .await;
+    assert_eq!(s, 400);
+    assert!(body.contains("comma"));
+    let (s, body) = e.get("/ui/configure/policies", &m).await;
+    assert_eq!(s, 200);
+    assert!(body.contains("Anti Harassment"));
+    assert!(
+        !body.contains("Add or replace a policy"),
+        "no edit controls"
+    );
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/policies",
+            &m,
+            &[
+                ("csrf", m.csrf.as_str()),
+                ("name", "X"),
+                ("description", "d"),
+            ],
+        )
+        .await;
+    assert_eq!(s, 401);
+    // A list written elsewhere with a comma name is shown to moderators.
+    sqlx::query(
+        "UPDATE setting SET value = value || '{\"odd\": {\"name\": \"A, B\", \"description\": \"d\"}}'
+         WHERE key = $1",
+    )
+    .bind(settings::POLICY_LIST)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, body) = e.get("/ui/configure/policies", &m).await;
+    assert!(body.contains("A, B"));
+}
+
+/// Protected tags and severity levels save as Ozone's shapes; the
+/// thresholds tab is read-only for everyone.
+#[sqlx::test]
+async fn tags_severity_and_thresholds(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/protected-tags",
+            &a,
+            &[
+                ("csrf", a.csrf.as_str()),
+                ("tag", "vip"),
+                ("roles", ROLE_ADMIN),
+                ("moderators", "did:plc:m1, did:plc:m2"),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303);
+    let (v, _) = option(&pool, settings::PROTECTED_TAGS).await.unwrap();
+    assert_eq!(
+        v,
+        json!({"vip": {"roles": [ROLE_ADMIN], "moderators": ["did:plc:m1", "did:plc:m2"]}})
+    );
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/severity-levels",
+            &a,
+            &[
+                ("csrf", a.csrf.as_str()),
+                ("level", "sev-2"),
+                ("strike_count", "2"),
+                ("expiry_days", "30"),
+                ("needs_takedown", "on"),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303);
+    let (v, _) = option(&pool, settings::SEVERITY_LEVELS).await.unwrap();
+    assert_eq!(
+        v,
+        json!({"sev-2": {"strikeCount": 2, "expiryInDays": 30, "needsTakedown": true}})
+    );
+    let (s, _, _) = e
+        .post("/ui/configure/thresholds", &a, &[("csrf", a.csrf.as_str())])
+        .await;
+    assert_eq!(s, 401, "read-only");
+    let (s, body) = e.get("/ui/configure/thresholds", &a).await;
+    assert_eq!(s, 200);
+    assert!(body.contains("[strikes] suspension"));
+}
+
+/// Removing a mapped level through the form succeeds (the mapping is
+/// rewritten first); a set filled with duplicates shows each value once;
+/// triage sees no Sets tab and a forged POST is `401`.
+#[sqlx::test]
+async fn priority_levels_and_sets(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let c = a.csrf.as_str();
+    for form in [
+        vec![
+            ("csrf", c),
+            ("op", "level"),
+            ("level", "high"),
+            ("name", "High"),
+            ("target", "60"),
+            ("score", "90"),
+        ],
+        vec![
+            ("csrf", c),
+            ("op", "map"),
+            ("reason", "com.atproto.moderation.defs#reasonSpam"),
+            ("level", "high"),
+        ],
+        vec![("csrf", c), ("op", "remove"), ("key", "high")],
+    ] {
+        let (s, _, body) = e.post("/ui/configure/priority-levels", &a, &form).await;
+        assert_eq!(s, 303, "{form:?}: {body}");
+    }
+    let (levels, _) = option(&pool, settings::PRIORITY_LEVELS).await.unwrap();
+    let (mapping, _) = option(&pool, settings::REPORT_PRIORITY_LEVELS)
+        .await
+        .unwrap();
+    assert_eq!((levels, mapping), (json!({}), json!({})));
+    // Sets, by a moderator.
+    let mc = m.csrf.as_str();
+    let (s, loc, _) = e
+        .post(
+            "/ui/configure/sets",
+            &m,
+            &[("csrf", mc), ("op", "create"), ("name", "blocked")],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/configure/sets?set=blocked"));
+    e.post(
+        "/ui/configure/sets",
+        &m,
+        &[
+            ("csrf", mc),
+            ("op", "add"),
+            ("name", "blocked"),
+            ("values", "a\nb, a\nc"),
+        ],
+    )
+    .await;
+    let (_, body) = e.get("/ui/configure/sets?set=blocked", &m).await;
+    assert_eq!(body.matches("<code>a</code>").count(), 1);
+    assert!(body.contains("<code>c</code>"));
+    let (s, _) = e.get("/ui/configure/sets", &t).await;
+    assert_eq!(s, 403, "no Sets tab for triage");
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/sets",
+            &t,
+            &[("csrf", t.csrf.as_str()), ("op", "create"), ("name", "xyz")],
+        )
+        .await;
+    assert_eq!(s, 401);
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/sets",
+            &m,
+            &[("csrf", mc), ("op", "delete"), ("name", "blocked")],
+        )
+        .await;
+    assert_eq!(s, 303);
+}

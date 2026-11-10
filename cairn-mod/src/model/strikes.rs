@@ -136,6 +136,74 @@ pub async fn load_thresholds(conn: &mut sqlx::PgConnection) -> Result<Thresholds
         .unwrap_or_default())
 }
 
+/// `account_strike`'s row for one DID.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AccountStrike {
+    /// The first strike event's time.
+    pub first_strike_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last strike event's time.
+    pub last_strike_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Active strikes (as of the last recompute).
+    pub active_strike_count: i64,
+    /// All strikes.
+    pub total_strike_count: i64,
+}
+
+/// `did`'s `account_strike` row, if any.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn account_strike(
+    conn: &mut sqlx::PgConnection,
+    did: &str,
+) -> Result<Option<AccountStrike>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT first_strike_at, last_strike_at, active_strike_count, total_strike_count
+         FROM account_strike WHERE did = $1",
+    )
+    .bind(did)
+    .fetch_optional(conn)
+    .await
+}
+
+/// The recompute: over every
+/// event of `did` (record and account subjects pooled) with a non-zero
+/// `strike_count`, the total, the active sum (no expiry, or one later than
+/// `now`, the caller's one clock read), and the first and last times, summed
+/// in `bigint`; upserted on `did`. With no such event nothing is written.
+///
+/// # Errors
+///
+/// A database error, which fails the caller's transaction.
+pub async fn recompute(
+    conn: &mut sqlx::PgConnection,
+    did: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO account_strike
+             (did, first_strike_at, last_strike_at, active_strike_count, total_strike_count)
+         SELECT $1, min(created_at), max(created_at),
+                coalesce(sum(strike_count::bigint)
+                         FILTER (WHERE strike_expires_at IS NULL OR strike_expires_at > $2), 0),
+                coalesce(sum(strike_count::bigint), 0)
+         FROM moderation_event
+         WHERE subject_did = $1 AND strike_count <> 0
+         HAVING count(*) > 0
+         ON CONFLICT (did) DO UPDATE SET
+             first_strike_at = EXCLUDED.first_strike_at,
+             last_strike_at = EXCLUDED.last_strike_at,
+             active_strike_count = EXCLUDED.active_strike_count,
+             total_strike_count = EXCLUDED.total_strike_count",
+    )
+    .bind(did)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

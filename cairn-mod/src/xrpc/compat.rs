@@ -172,17 +172,33 @@ pub struct StatusRow {
     pub updated_at: DateTime<Utc>,
     /// The handle kept with the subject's snapshots.
     pub handle: Option<String>,
+    /// A reporter mute's end.
+    pub mute_reporting_until: Option<DateTime<Utc>>,
+    /// The subject priority score.
+    pub priority_score: i32,
+    /// The DID's `account_strike` active count, when it has a row (
+    ///).
+    pub active_strike_count: Option<i64>,
+    /// Its total count.
+    pub total_strike_count: Option<i64>,
+    /// Its first strike.
+    pub first_strike_at: Option<DateTime<Utc>>,
+    /// Its last strike.
+    pub last_strike_at: Option<DateTime<Utc>>,
 }
 
 /// The [`StatusRow`] columns, over [`STATUS_FROM`].
 pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.blob_cids, \
      s.review_state, s.comment, s.mute_until, s.suspend_until, s.last_reviewed_by, \
      s.last_reviewed_at, s.last_reported_at, s.last_appealed_at, s.takendown, s.appealed, \
-     s.tags, s.created_at, s.updated_at, d.handle";
+     s.tags, s.created_at, s.updated_at, d.handle, s.mute_reporting_until, s.priority_score, \
+     ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at";
 
-/// The status table with the stored handle.
-pub const STATUS_FROM: &str =
-    "moderation_subject_status s LEFT JOIN stored_did_document d ON d.did = s.did";
+/// The status table with the stored handle and the DID's strike totals
+/// (joined on DID only, on record and account rows alike, as Ozone).
+pub const STATUS_FROM: &str = "moderation_subject_status s \
+     LEFT JOIN stored_did_document d ON d.did = s.did \
+     LEFT JOIN account_strike ast ON ast.did = s.did";
 
 /// `subjectStatusView`.
 pub fn status_view(r: &StatusRow) -> Value {
@@ -219,6 +235,21 @@ pub fn status_view(r: &StatusRow) -> Value {
     opt("lastReportedAt", r.last_reported_at.map(|t| time(t).into()));
     opt("lastAppealedAt", r.last_appealed_at.map(|t| time(t).into()));
     opt("appealed", r.appealed.map(Value::Bool));
+    // .
+    v["priorityScore"] = r.priority_score.into();
+    if let Some(t) = r.mute_reporting_until {
+        v["muteReportingUntil"] = time(t).into();
+    }
+    if let (Some(active), Some(total)) = (r.active_strike_count, r.total_strike_count) {
+        let mut s = json!({"activeStrikeCount": active, "totalStrikeCount": total});
+        if let Some(t) = r.first_strike_at {
+            s["firstStrikeAt"] = time(t).into();
+        }
+        if let Some(t) = r.last_strike_at {
+            s["lastStrikeAt"] = time(t).into();
+        }
+        v["accountStrike"] = s;
+    }
     v
 }
 

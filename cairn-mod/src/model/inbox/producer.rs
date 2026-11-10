@@ -5,7 +5,8 @@
 //! for every event written through the common event path, after the fold:
 //!
 //! 1. **standing before** ([`standing_applies`]): for a takedown or
-//!    reverseTakedown on any subject, and a mute or unmute on an account, the
+//!    reverseTakedown on any subject, and a mute, unmute, reporter mute or
+//!    reporter unmute on an account (), the
 //!    subject DID's standing is read before the fold, under the chain-tip
 //!    lock the transaction holds, at the event's own clock read;
 //! 2. **action**: with a public action type ([`super::action::action_type`]),
@@ -62,7 +63,11 @@ pub fn subject_union(subject: &Subject, cid: Option<&str>) -> Value {
 pub fn standing_applies(ev: &Event) -> bool {
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => true,
-        EventType::Mute | EventType::Unmute => !ev.subject.is_record(),
+        // : reporter mute and unmute on an account too.
+        EventType::Mute
+        | EventType::Unmute
+        | EventType::MuteReporter
+        | EventType::UnmuteReporter => !ev.subject.is_record(),
         _ => false,
     }
 }

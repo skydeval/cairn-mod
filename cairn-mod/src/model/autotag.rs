@@ -1,0 +1,422 @@
+//! The auto-taggers.
+//!
+//! [`run`] is the tag-service step in the event transaction of
+//! `createReport` and of every `emitEvent` type, after the triggering fold
+//! and 2b's `reportAction` step: the initial `report:` tag of a report, then
+//! the language tagger (`lang:`) and the embed tagger (`embed:`), each only
+//! when the subject's status row exists and has no tag with its prefix;
+//! tags already present are dropped, and what remains is one `modEventTag`
+//! by the service DID with no comment or duration, through the common event
+//! path (it may create the status row). It passes no protected-tag check and
+//! writes no notification.
+//!
+//! **What a tagger reads.** The record taggers read cairn's stored
+//! snapshot (the event's CID, else the URI's current version), always
+//! through [`crate::xrpc::compat::compat_value`], so a private-tier value
+//! reaches them with its gated fields (`text`, `facets`, `embed`,
+//! `encodedContent`) removed: nothing here can read or decode them. The
+//! account language comes from an author feed fetched before the
+//! transaction ([`Feed`]); no network call is made inside it.
+
+use std::sync::OnceLock;
+
+use serde_json::Value;
+use sqlx::PgConnection;
+
+use crate::db::OrderedTx;
+use crate::model::events::{Event, EventError, EventType, read_status, write_event};
+use crate::model::record::{decode_block, value_to_json};
+use crate::xrpc::compat::{compat_value, split_uri};
+
+/// The `lang:` prefix.
+pub const LANG: &str = "lang:";
+/// The `embed:` prefix.
+pub const EMBED: &str = "embed:";
+/// The `report:` prefix.
+pub const REPORT: &str = "report:";
+
+/// The reason prefixes removed from a `report:` tag, in order: Ozone's two
+/// (`ozone/tag-service/util.ts`), then cairn's own lexicon's.
+const REASON_PREFIXES: [&str; 3] = [
+    "com.atproto.moderation.defs#reason",
+    "tools.ozone.report.defs#reason",
+    "tools.cairn.report.defs#reason",
+];
+
+/// `getTagForReport`: each prefix's first occurrence removed, then each
+/// lowercase letter followed by an uppercase one split by `-`, lowercased.
+pub fn report_tag(reason: &str) -> String {
+    let mut s = reason.to_owned();
+    for p in REASON_PREFIXES {
+        if let Some(i) = s.find(p) {
+            s.replace_range(i..i + p.len(), "");
+        }
+    }
+    let mut out = String::with_capacity(s.len() + 4);
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        out.push(c);
+        // JavaScript's /([a-z])([A-Z])/g: pairs do not overlap.
+        if c.is_ascii_lowercase() && chars.get(i + 1).is_some_and(char::is_ascii_uppercase) {
+            out.push('-');
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    format!("{REPORT}{}", out.to_lowercase())
+}
+
+/// Ozone's ISO 639-3 → 639-1 table (`ozone/tag-service/language-data.ts`),
+/// copied verbatim and read as it is.
+const LANGUAGE_DATA: &str = include_str!("language-data.ts");
+
+fn code_table() -> &'static Vec<(String, String)> {
+    static TABLE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut rest = LANGUAGE_DATA;
+        while let Some(i) = rest.find("code3: '") {
+            rest = &rest[i + 8..];
+            let Some(end) = rest.find('\'') else { break };
+            let code3 = rest[..end].to_owned();
+            let Some(j) = rest.find("code2: '") else {
+                break;
+            };
+            let after = &rest[j + 8..];
+            let Some(end2) = after.find('\'') else { break };
+            out.push((code3, after[..end2].to_owned()));
+            rest = after;
+        }
+        out
+    })
+}
+
+/// `code3ToCode2`: a 3-letter code's table `code2` when it is non-empty,
+/// else the code itself; any other code unchanged. Quirks kept: a `code2`
+/// of `' '` gives `' '`; a code not in the table (`cmn`) is kept.
+pub fn code3_to_code2(lang: &str) -> String {
+    if lang.chars().count() == 3
+        && let Some((_, c2)) = code_table().iter().find(|(c3, _)| c3 == lang)
+        && !c2.is_empty()
+    {
+        return c2.clone();
+    }
+    lang.to_owned()
+}
+
+/// The top language detected in `text`. No detector is built in
+/// yet, so this answers none and a record without `langs`
+/// is tagged `lang:und`, as Ozone's tagger is when detection gives nothing.
+pub fn detect(text: &str) -> Option<String> {
+    let _ = text;
+    None
+}
+
+fn str_prop<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+/// The text the language tagger detects from (`getTextFromRecord`), by the
+/// value's `$type`: a list's description or name, a generator's or
+/// profile's description or display name, a post's text; trimmed.
+pub fn text_of(v: &Value) -> Option<String> {
+    fn non_empty(s: Option<&str>) -> Option<&str> {
+        s.filter(|s| !s.is_empty())
+    }
+    let t = match str_prop(v, "$type") {
+        Some("app.bsky.graph.list") => {
+            non_empty(str_prop(v, "description")).or_else(|| str_prop(v, "name"))
+        }
+        Some("app.bsky.feed.generator" | "app.bsky.actor.profile") => {
+            non_empty(str_prop(v, "description")).or_else(|| str_prop(v, "displayName"))
+        }
+        Some("app.bsky.feed.post") => str_prop(v, "text"),
+        _ => None,
+    }?;
+    Some(t.trim().to_owned())
+}
+
+/// A record's languages: its `langs` (each before the first `-`) when
+/// non-empty, else the detected language of its text.
+pub fn record_langs(v: &Value) -> Vec<String> {
+    let langs: Vec<String> = v
+        .get("langs")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|l| l.split('-').next().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !langs.is_empty() {
+        return langs;
+    }
+    text_of(v)
+        .filter(|t| !t.is_empty())
+        .and_then(|t| detect(&t))
+        .into_iter()
+        .collect()
+}
+
+/// The embed tag of an `app.bsky.feed.post` value (`embed-tagger.ts`): from
+/// `embed.$type` (a `recordWithMedia` read through its `media`); a value that
+/// is not a post gives nothing.
+pub fn embed_tags(v: &Value) -> Vec<String> {
+    if str_prop(v, "$type") != Some("app.bsky.feed.post") || !v["text"].is_string() {
+        return Vec::new();
+    }
+    let Some(embed) = v.get("embed") else {
+        return Vec::new();
+    };
+    let content = if str_prop(embed, "$type") == Some("app.bsky.embed.recordWithMedia") {
+        embed.get("media").unwrap_or(&Value::Null)
+    } else {
+        embed
+    };
+    match str_prop(content, "$type") {
+        Some("app.bsky.embed.images") => vec![format!("{EMBED}image")],
+        Some("app.bsky.embed.video") => vec![format!("{EMBED}video")],
+        Some("app.bsky.embed.external") => vec![format!("{EMBED}external")],
+        _ => Vec::new(),
+    }
+}
+
+/// The author feed's languages, fetched before the transaction:
+/// each item's post `langs`. `None` when it was not fetched or the fetch
+/// failed, which gives no `lang:` tag for an account or profile.
+pub type Feed = Option<Vec<Vec<String>>>;
+
+/// The stored value of the event's subject record, redacted.
+async fn stored_value(conn: &mut PgConnection, ev: &Event) -> Result<Option<Value>, sqlx::Error> {
+    let Some(uri) = ev.subject.uri() else {
+        return Ok(None);
+    };
+    let collection = split_uri(&uri)
+        .map(|(_, c, _)| c.to_owned())
+        .unwrap_or_default();
+    let mut block: Option<Vec<u8>> = None;
+    if let Some(cid) = &ev.subject_cid {
+        block = sqlx::query_scalar(
+            "SELECT value_cbor FROM subject_snapshot WHERE uri = $1 AND cid = $2",
+        )
+        .bind(&uri)
+        .bind(cid)
+        .fetch_optional(&mut *conn)
+        .await?;
+    }
+    if block.is_none() {
+        block = crate::model::snapshot::current_version(&mut *conn, &uri)
+            .await?
+            .map(|v| v.value_cbor);
+    }
+    Ok(block
+        .and_then(|b| decode_block(&b).ok())
+        .map(|v| compat_value(&collection, value_to_json(&v))))
+}
+
+/// Whether the subject is an account or its `app.bsky.actor.profile/self`.
+pub fn feed_subject(ev: &Event) -> bool {
+    match ev.subject.uri() {
+        None => true,
+        Some(u) => u.ends_with("/app.bsky.actor.profile/self"),
+    }
+}
+
+/// The tags the taggers would add for `ev` against the folded status row's
+/// `tags` (`None`: no row), before dropping those present.
+async fn build(
+    conn: &mut PgConnection,
+    ev: &Event,
+    tags: Option<&[String]>,
+    report_tags_disabled: bool,
+    feed: &Feed,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut out = Vec::new();
+    if ev.kind == EventType::Report
+        && !report_tags_disabled
+        && let Some(r) = &ev.report_type
+    {
+        out.push(report_tag(r));
+    }
+    let Some(tags) = tags else {
+        return Ok(out);
+    };
+    let lacks = |p: &str| !tags.iter().any(|t| t.starts_with(p));
+    let lang_applies = lacks(LANG);
+    let embed_applies = lacks(EMBED)
+        && ev
+            .subject
+            .record_path()
+            .is_some_and(|r| r.collection() == "app.bsky.feed.post");
+    if !lang_applies && !embed_applies {
+        return Ok(out);
+    }
+    let value = if ev.subject.is_record() {
+        stored_value(conn, ev).await?
+    } else {
+        None
+    };
+    if lang_applies {
+        let mut langs: Vec<String> = Vec::new();
+        let mut feed_ok = true;
+        if feed_subject(ev) {
+            match feed {
+                Some(items) => {
+                    for l in items.iter().flatten() {
+                        langs.push(l.split('-').next().unwrap_or_default().to_owned());
+                    }
+                }
+                // No prefetched feed: no `lang:` tag (Ozone's failure).
+                None => feed_ok = false,
+            }
+        }
+        if feed_ok {
+            if let Some(v) = &value {
+                langs.extend(record_langs(v));
+            }
+            let mut seen: Vec<String> = Vec::new();
+            for l in langs {
+                if !seen.contains(&l) {
+                    seen.push(l);
+                }
+            }
+            if seen.is_empty() {
+                out.push(format!("{LANG}und"));
+            } else {
+                out.extend(seen.into_iter().map(|l| format!("{LANG}{l}")));
+            }
+        }
+    }
+    if embed_applies && let Some(v) = &value {
+        out.extend(embed_tags(v));
+    }
+    Ok(out)
+}
+
+/// The tag-service step for `ev` in `tx` (module docs), by `service_did`.
+/// Returns the tag event's id, if one was written.
+///
+/// # Errors
+///
+/// A database error or a refused write, which fails the triggering
+/// transaction.
+pub async fn run(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    service_did: &str,
+    report_tags_disabled: bool,
+    feed: &Feed,
+) -> Result<Option<i64>, EventError> {
+    let conn = tx.after_chain_tip()?;
+    let status = read_status(conn, &ev.subject).await?;
+    let present: Vec<String> = status.as_ref().map(|s| s.tags.clone()).unwrap_or_default();
+    let tags = build(
+        conn,
+        ev,
+        status.as_ref().map(|s| s.tags.as_slice()),
+        report_tags_disabled,
+        feed,
+    )
+    .await?;
+    let mut add: Vec<String> = Vec::new();
+    for t in tags {
+        if !present.contains(&t) && !add.contains(&t) {
+            add.push(t);
+        }
+    }
+    if add.is_empty() {
+        return Ok(None);
+    }
+    let mut tag = Event::new(EventType::Tag, ev.subject.clone(), service_did);
+    tag.subject_cid.clone_from(&ev.subject_cid);
+    tag.add_tags = add;
+    Ok(Some(write_event(tx, &tag).await?.event_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn report_tags() {
+        for (reason, tag) in [
+            ("com.atproto.moderation.defs#reasonSpam", "report:spam"),
+            (
+                "tools.ozone.report.defs#reasonViolenceThreats",
+                "report:violence-threats",
+            ),
+            (
+                "tools.ozone.report.defs#reasonChildSafetyCSAM",
+                "report:child-safety-csam",
+            ),
+            ("tools.ozone.report.defs#reasonAppeal", "report:appeal"),
+            ("com.atproto.moderation.defs#reasonAppeal", "report:appeal"),
+            (
+                "tools.cairn.report.defs#reasonAntiblackHarassment",
+                "report:antiblack-harassment",
+            ),
+            ("customToken", "report:custom-token"),
+        ] {
+            assert_eq!(report_tag(reason), tag, "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_language_table_keeps_ozones_quirks() {
+        assert_eq!(code3_to_code2("eng"), "en");
+        assert_eq!(code3_to_code2("zul"), "zu");
+        assert_eq!(code3_to_code2("znd"), " ", "a ' ' code2");
+        assert_eq!(
+            code3_to_code2("ace"),
+            "ace",
+            "an empty code2 keeps the code"
+        );
+        assert_eq!(code3_to_code2("cmn"), "cmn", "not in the table");
+        assert_eq!(code3_to_code2("en"), "en");
+        assert!(code_table().len() > 400);
+    }
+
+    #[test]
+    fn record_languages_and_embeds() {
+        let post = json!({"$type": "app.bsky.feed.post", "text": "hi", "langs": ["en-US", "ja"],
+                          "embed": {"$type": "app.bsky.embed.images", "images": []}});
+        assert_eq!(record_langs(&post), ["en", "ja"]);
+        assert_eq!(embed_tags(&post), ["embed:image"]);
+        let rwm = json!({"$type": "app.bsky.feed.post", "text": "",
+            "embed": {"$type": "app.bsky.embed.recordWithMedia",
+                      "media": {"$type": "app.bsky.embed.video"}}});
+        assert_eq!(embed_tags(&rwm), ["embed:video"]);
+        let quote = json!({"$type": "app.bsky.feed.post", "text": "",
+            "embed": {"$type": "app.bsky.embed.record"}});
+        assert!(embed_tags(&quote).is_empty());
+        let undetected = json!({"$type": "app.bsky.feed.post", "text": "words"});
+        assert!(
+            record_langs(&undetected).is_empty(),
+            "no detector yet"
+        );
+        // A redacted private post has no text or embed: nothing to read.
+        let private = compat_value(
+            "tools.kryphocron.feed.postPrivate",
+            json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "secret words here",
+                   "embed": {"$type": "app.bsky.embed.images"}, "langs": ["ja"]}),
+        );
+        assert!(private.get("text").is_none() && private.get("embed").is_none());
+        assert_eq!(record_langs(&private), ["ja"]);
+        assert!(embed_tags(&private).is_empty());
+        let bare = compat_value(
+            "tools.kryphocron.feed.postPrivate",
+            json!({"$type": "tools.kryphocron.feed.postPrivate", "text": "words words words"}),
+        );
+        assert!(
+            record_langs(&bare).is_empty(),
+            "never detected from a private post"
+        );
+    }
+}

@@ -1,0 +1,30 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}standing{% endblock %}
+{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Subject{% endblock %}
+{% block content %}
+<h1>Subject</h1>
+<nav class="tabs" aria-label="Account views"><a href="{{ subject_link }}">Subject</a><a href="{{ inbox_link }}">Inbox preview</a><a href="#" aria-current="page">Standing</a></nav>
+<section class="card standing">
+<h2>Standing <span class="pill standing-{{ standing }}">{{ standing }}</span></h2>
+<p class="fact"><code>{{ account }}</code></p>
+<ul class="terms">{% for t in terms %}<li>{{ t }}</li>{% endfor %}</ul>
+{% if strike.is_empty() %}<p class="muted">No strikes recorded.</p>{% else %}
+<dl class="facts">{% for (k, v) in strike %}<div class="fact"><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl>{% endif %}
+</section>
+<section class="card">
+<h2>Reporter mute</h2>
+{% if reporter_muted_until.is_empty() %}<p>Reporting is not muted.</p>{% else %}<p>Reporting muted until {{ reporter_muted_until }}.</p>{% endif %}
+{% if enforce %}<form method="post" action="{{ action_path }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventMuteReporter">
+<label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
+<label>Comment <input name="comment"></label>
+<button class="danger">Mute reporter</button></form>
+{% if !reporter_muted_until.is_empty() %}<form method="post" action="{{ action_path }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventUnmuteReporter"><button class="secondary">Unmute reporter</button></form>{% endif %}{% endif %}
+</section>
+<h2>Strike history</h2>
+{% if history.is_empty() %}<p class="empty">No strike events.</p>{% else %}
+<div class="scroll"><table class="strikes"><thead><tr><th>When</th><th>Subject</th><th>Event</th><th>Policies</th><th>Severity</th><th>Strikes</th><th>Expires</th></tr></thead>
+<tbody>{% for h in history %}<tr><td class="when">{{ h.at }}</td><td><code>{{ h.subject }}</code></td><td>{{ h.action }}</td><td>{{ h.policies }}</td><td>{{ h.severity }}</td><td class="num">{{ h.count }}</td><td class="when">{{ h.expires }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% endblock %}

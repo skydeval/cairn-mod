@@ -153,6 +153,16 @@ pub struct QueueForm {
     pub reason: String,
     /// A tag (`a&&b` = both).
     pub tag: String,
+    /// Tags to exclude, comma-separated.
+    pub exclude: String,
+    /// The minimum priority score ().
+    pub min_priority: String,
+    /// The minimum active strikes ().
+    pub min_strikes: String,
+    /// `priority`: sort by priority score, highest first ().
+    pub sort: String,
+    /// `on`: muted subjects and muted reporters only ().
+    pub muted: String,
     /// The page cursor.
     pub cursor: String,
 }
@@ -173,6 +183,12 @@ pub struct QueueLine {
     /// The permanent assignees of its non-closed report tickets
     ///, a former member's marked, comma-separated.
     pub claimed_by: String,
+    /// The priority score ().
+    pub priority: i32,
+    /// Muted, or its reporting muted ().
+    pub muted: bool,
+    /// The DID's active strikes, when it has any recorded ().
+    pub strikes: String,
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
@@ -275,11 +291,30 @@ pub async fn queue(
     for (k, v) in [
         ("collections", &f.collection),
         ("tags", &f.tag),
+        ("minPriorityScore", &f.min_priority),
+        ("minStrikeCount", &f.min_strikes),
         ("cursor", &f.cursor),
     ] {
-        if !v.is_empty() {
-            p.push((k.to_owned(), v.clone()));
+        if !v.trim().is_empty() {
+            p.push((k.to_owned(), v.trim().to_owned()));
         }
+    }
+    // : the same `queryStatuses` parameters as XRPC.
+    for t in f
+        .exclude
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        p.push(("excludeTags".to_owned(), t.to_owned()));
+    }
+    if f.sort == "priority" {
+        p.push(("sortField".to_owned(), "priorityScore".to_owned()));
+        p.push(("sortDirection".to_owned(), "desc".to_owned()));
+    }
+    if f.muted == "on" {
+        p.push(("onlyMuted".to_owned(), "true".to_owned()));
+        p.push(("includeMuted".to_owned(), "true".to_owned()));
     }
     let extra = QueueFilter {
         review_states: QUEUE_STATES.to_vec(),
@@ -311,6 +346,13 @@ pub async fn queue(
             last_reported: when(r.last_reported_at),
             tags: r.tags.join(", "),
             claimed_by: claimed_text(claims.get(&(r.did.clone(), r.record_path.clone()))),
+            priority: r.priority_score,
+            muted: r.mute_until.is_some_and(|t| t > now)
+                || r.mute_reporting_until.is_some_and(|t| t > now),
+            strikes: r
+                .active_strike_count
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
         })
         .collect();
     let next = next.map(|c| {
@@ -320,6 +362,11 @@ pub async fn queue(
                 ("collection", &f.collection),
                 ("reason", &f.reason),
                 ("tag", &f.tag),
+                ("exclude", &f.exclude),
+                ("min_priority", &f.min_priority),
+                ("min_strikes", &f.min_strikes),
+                ("sort", &f.sort),
+                ("muted", &f.muted),
                 ("cursor", &c),
             ],
         )

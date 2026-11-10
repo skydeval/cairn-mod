@@ -48,6 +48,7 @@ pub mod moderation;
 pub mod report;
 pub mod safelink;
 pub mod server;
+pub mod set;
 pub mod setting;
 pub mod team;
 
@@ -262,6 +263,15 @@ pub fn router(state: AppState) -> Router {
             &format!("/xrpc/{}", setting::REMOVE_OPTIONS),
             post(setting::remove_options),
         )
+        .route(&format!("/xrpc/{}", set::QUERY_SETS), get(set::query_sets))
+        .route(&format!("/xrpc/{}", set::GET_VALUES), get(set::get_values))
+        .route(&format!("/xrpc/{}", set::UPSERT_SET), post(set::upsert_set))
+        .route(&format!("/xrpc/{}", set::ADD_VALUES), post(set::add_values))
+        .route(
+            &format!("/xrpc/{}", set::DELETE_VALUES),
+            post(set::delete_values),
+        )
+        .route(&format!("/xrpc/{}", set::DELETE_SET), post(set::delete_set))
         .route(
             &format!("/xrpc/{}", team::LIST_MEMBERS),
             get(team::list_members),

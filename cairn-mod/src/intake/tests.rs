@@ -898,7 +898,8 @@ async fn a_refresh_is_a_completed_read_that_writes_no_event(pool: PgPool) {
             .await
             .unwrap()
     };
-    assert_eq!(events(pool.clone()).await, 1);
+    // The report and its `report:` auto-tag event.
+    assert_eq!(events(pool.clone()).await, 2);
 
     *h.index.answer.lock().unwrap() = Some(e5_version(&v1));
     let subject = Subject::record(&uri).unwrap();
@@ -911,7 +912,7 @@ async fn a_refresh_is_a_completed_read_that_writes_no_event(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(status, "matched", "the refresh re-evaluated the row");
-    assert_eq!(events(pool.clone()).await, 1, "no event written");
+    assert_eq!(events(pool.clone()).await, 2, "no event written");
 
     let calls = *h.index.calls.lock().unwrap();
     sqlx::query(

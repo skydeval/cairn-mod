@@ -133,7 +133,7 @@ where
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
-            let emitted = emit_event::run_emit(self.clone(), ev, deadline).await?;
+            let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
             Ok(emitted.event_id)
         })
     }

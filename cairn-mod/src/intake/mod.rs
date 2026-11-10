@@ -702,6 +702,9 @@ where
         // A moderator's report may carry `reportAction`; a
         // report event changes no report, but its `ids` are checked.
         emit::report_action(tx, ev, written.event_id).await?;
+        //  auto-tagger: `createReport` and a moderator's
+        // report (an inbox appeal does not run it).
+        emit::autotag(tx, ev, &self.config).await?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
         if let Some(doc) = &reads.doc {
             did::store_with_snapshot(conn, doc)

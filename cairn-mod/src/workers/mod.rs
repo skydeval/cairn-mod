@@ -12,6 +12,7 @@ pub mod e5_reread;
 pub mod report_router;
 pub mod reverser;
 pub mod snapshot;
+pub mod strike_expiry;
 pub mod takedown_reread;
 
 use std::future::Future;

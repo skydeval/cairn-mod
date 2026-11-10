@@ -1163,6 +1163,8 @@ pub struct SubjectTemplate<'a> {
     /// An account's inbox preview tab ([`super::inbox::inbox_link`]), or
     /// empty for a record.
     pub inbox_link: &'a str,
+    /// An account's Standing tab, or empty for a record.
+    pub standing_link: &'a str,
     /// This screen's link (the tabs' other half).
     pub subject_link: &'a str,
     /// The appeal-on-behalf form ([`super::inbox::form_for`]), rendered, or
@@ -1176,6 +1178,13 @@ pub struct SubjectTemplate<'a> {
 pub struct SubjectQuery {
     /// A DID or an at-URI.
     pub subject: String,
+}
+
+/// An account's Standing tab.
+pub fn standing_link(did: &str) -> String {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("did", did);
+    format!("{}?{}", super::standing::STANDING_PATH, s.finish())
 }
 
 pub(crate) fn refresh_url(subject: &str) -> String {
@@ -1286,6 +1295,11 @@ pub async fn subject(
             trigger: TRIGGER_OPEN,
             actions: &actions,
             reveal: &reveal,
+            standing_link: &if subject.is_record() {
+                String::new()
+            } else {
+                standing_link(subject.did())
+            },
             inbox_link: &inbox_link,
             subject_link: &subject_link,
             appeal: &appeal,

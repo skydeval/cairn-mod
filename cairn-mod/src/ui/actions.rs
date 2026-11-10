@@ -106,17 +106,23 @@ pub struct PanelConfig {
     /// `[inbox] appeal_window_months` (the inbox preview's appeal state,
     /// ).
     pub appeal_window_months: u32,
+    /// `[inbox] policy_default_url`.
+    pub policy_default_url: String,
+    /// `[strikes] suspension`.
+    pub thresholds: crate::model::strikes::Thresholds,
 }
 
 impl Default for PanelConfig {
     /// No targets, the default 25-hour grace, 5-minute claims and 6-month
-    /// appeal window.
+    /// appeal window, Ozone's default policy link and no thresholds.
     fn default() -> Self {
         Self {
             targets: Vec::new(),
             restore_grace: TimeDelta::hours(25),
             report_claim_minutes: 5,
             appeal_window_months: 6,
+            policy_default_url: crate::config::DEFAULT_POLICY_URL.to_owned(),
+            thresholds: crate::model::strikes::Thresholds::default(),
         }
     }
 }
@@ -129,6 +135,8 @@ impl PanelConfig {
             restore_grace: TimeDelta::hours(i64::from(c.prism.restore_grace_hours)),
             report_claim_minutes: c.assignments.report_claim_minutes,
             appeal_window_months: c.inbox.appeal_window_months,
+            policy_default_url: c.inbox.policy_default_url.as_str().to_owned(),
+            thresholds: c.strikes.suspension.clone(),
         }
     }
 }
@@ -345,6 +353,11 @@ pub struct ActionPanel {
     /// The manual re-read is offered (moderator+, a record whose E5
     /// re-read has stopped or one of whose reports' retry has ended).
     pub manual_reread: bool,
+    /// The instance policy names, for the takedown's policy picker (
+    ///; required when non-empty).
+    pub policies: Vec<String>,
+    /// The instance severity levels, for the severity picker.
+    pub severities: Vec<String>,
 }
 
 impl ActionPanel {
@@ -416,6 +429,28 @@ impl ActionPanel {
         if p.blob_choices.iter().any(|c| c.gated) {
             GATED_CIDS_WARNING.clone_into(&mut p.choice_warning);
         }
+        // : the pickers, from the instance settings. The
+        // service DID owns them; they are read by key.
+        let read = |key: &'static str| async move {
+            let v: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT value FROM setting WHERE scope = 'instance' AND key = $1",
+            )
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(v.and_then(|v| v.as_object().cloned()).unwrap_or_default())
+        };
+        p.policies = read(crate::model::settings::POLICY_LIST)
+            .await?
+            .values()
+            .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        p.severities = read(crate::model::settings::SEVERITY_LEVELS)
+            .await?
+            .keys()
+            .cloned()
+            .collect();
         Ok(p)
     }
 }
@@ -597,6 +632,27 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
                 );
             }
         }
+        // : a tag's and a reporter mute's duration in hours (a
+        // tag's 0 is none; a reporter mute's 0 is Ozone's 24 hours, Q1); a
+        // priority score 0–100.
+        EventType::Tag | EventType::MuteReporter => {
+            let d = f.get("duration").trim();
+            if !d.is_empty() {
+                let h = d
+                    .parse::<i32>()
+                    .map_err(|_| "The duration must be a whole number of hours.")?;
+                ev.duration_in_hours =
+                    Some(h).filter(|h| kind == EventType::MuteReporter || *h != 0);
+            }
+        }
+        EventType::PriorityScore => {
+            ev.priority_score = Some(
+                f.get("score")
+                    .trim()
+                    .parse::<i32>()
+                    .map_err(|_| "The score must be a whole number from 0 to 100.")?,
+            );
+        }
         _ => {}
     }
     match kind {
@@ -653,11 +709,29 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         q.append_pair("subject", &ev.subject.label_uri());
         format!("/ui/subject?{}", q.finish())
     };
+    let mut ev = ev;
+    let follow = match super::strikes::prepare(&st, &f, &mut ev).await {
+        Ok(Ok(x)) => x,
+        Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+        Err(e) => return e.into_response(),
+    };
     let action = ev.kind.action();
-    match svc.emit(s.role, ev, blobs).await {
+    match svc.emit(s.role, ev.clone(), blobs).await {
         Ok(id) => {
             tracing::info!(event = "ui_event_emitted", id, action, by = %s.did);
-            no_store(see_other(&back))
+            let emitter = super::strikes::UiEmitter {
+                svc: svc.as_ref(),
+                role: s.role,
+            };
+            match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
+                Ok(steps) if steps.lines.is_empty() => no_store(see_other(&back)),
+                Ok(steps) => {
+                    let mut msg = format!("Event {id} written. ");
+                    msg.push_str(&steps.lines.join(" "));
+                    no_store(page(StatusCode::OK, "done", &msg))
+                }
+                Err(e) => Error::from(e).into_response(),
+            }
         }
         Err(e) => {
             tracing::info!(event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);

@@ -775,6 +775,16 @@ where
         }
         .run(),
     );
+    // : the configured strike thresholds, kept where
+    // every event writer reads standing, then the hourly strike-expiry
+    // worker (held with the timed reverser during a restore).
+    if let Err(e) =
+        crate::model::strikes::store_thresholds(&pool, &loaded.config.strikes.suspension).await
+    {
+        tracing::warn!(event = "strike_thresholds_store_failed", error = %crate::error::Error::from(e));
+    }
+    let strike_task =
+        tokio::spawn(crate::workers::strike_expiry::StrikeExpiry { pool: pool.clone() }.run());
     let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
@@ -817,6 +827,7 @@ where
     release_task.abort();
     reverser_task.abort();
     router_task.abort();
+    strike_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

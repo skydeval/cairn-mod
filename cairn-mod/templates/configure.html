@@ -1,0 +1,69 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}configure{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Configure{% endblock %}
+{% block content %}
+<h1>Configure</h1>
+<nav class="tabs" aria-label="Configure"><a href="/ui/configure/safelink">Link safety</a>{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+{% if !edit && tab != "thresholds" %}<p class="muted">Read only: {% if tab == "sets" %}moderators and admins{% else %}admins{% endif %} edit this tab.</p>{% endif %}
+{% if tab == "thresholds" %}<p class="muted">The configured <code>[strikes] suspension</code>: <code>{{ thresholds_raw }}</code>. Standing reads the second count as the warning threshold and the third as at-risk; the action panel applies them. Change it in the configuration file.</p>{% endif %}
+{% if rows.is_empty() %}<p class="empty">Nothing configured.</p>{% else %}
+<div class="scroll"><table class="settings"><thead><tr>{% for h in heads %}<th>{{ h }}</th>{% endfor %}{% if edit && tab != "sets" %}<th></th>{% endif %}{% if tab == "sets" %}<th></th>{% endif %}</tr></thead>
+<tbody>{% for r in rows %}<tr>{% for c in r.cells %}<td>{{ c }}</td>{% endfor %}
+{% if tab == "sets" %}<td class="actions"><a href="{{ r.href }}">Values</a></td>{% else if edit %}<td class="actions"><form method="post" action="/ui/configure/{{ tab }}" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="remove"><input type="hidden" name="key" value="{{ r.key }}"><button class="danger">Remove</button></form></td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if !rows2.is_empty() %}<h2>Report reasons</h2>
+<div class="scroll"><table class="settings"><thead><tr>{% for h in heads2 %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+<tbody>{% for r in rows2 %}<tr>{% for c in r.cells %}<td>{{ c }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if edit %}
+{% if tab == "policies" %}<section class="card"><h2>Add or replace a policy</h2>
+<form method="post" action="/ui/configure/policies" class="stack">{% call csrf_input() %}
+<label>Name (no commas; its key is the name lowercased, spaces as dashes) <input name="name" required></label>
+<label>Description <textarea name="description" required></textarea></label>
+<label>URL <input name="url"></label>
+<label>Severity levels, one per line: <code>level | description | default | target services</code> <textarea name="severities"></textarea></label>
+<button>Save</button></form></section>{% endif %}
+{% if tab == "protected-tags" %}<section class="card"><h2>Add or replace a protected tag</h2>
+<form method="post" action="/ui/configure/protected-tags" class="stack">{% call csrf_input() %}
+<label>Tag <input name="tag" required></label>
+<fieldset><legend>Roles</legend><label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleAdmin"> admin</label> <label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleModerator"> moderator</label> <label><input type="checkbox" name="roles" value="tools.ozone.team.defs#roleTriage"> triage</label></fieldset>
+<label>Moderators (DIDs, comma-separated) <input name="moderators"></label>
+<button>Save</button></form></section>{% endif %}
+{% if tab == "severity-levels" %}<section class="card"><h2>Add or replace a severity level</h2>
+<form method="post" action="/ui/configure/severity-levels" class="stack">{% call csrf_input() %}
+<label>Level <input name="level" required></label>
+<label>Strike count <input name="strike_count" inputmode="numeric"></label>
+<label>First-occurrence strike count <input name="first_count" inputmode="numeric"></label>
+<label>Strike on occurrence <input name="on_occurrence" inputmode="numeric"></label>
+<label>Expiry (days) <input name="expiry_days" inputmode="numeric"></label>
+<label><input type="checkbox" name="needs_takedown"> Needs takedown</label>
+<button>Save</button></form></section>{% endif %}
+{% if tab == "priority-levels" %}<section class="card"><h2>Add or replace a priority level</h2>
+<form method="post" action="/ui/configure/priority-levels" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="level">
+<label>Level id <input name="level" required></label>
+<label>Name <input name="name" required></label>
+<label>Target resolution (minutes) <input name="target" inputmode="numeric" required></label>
+<label>Score (0–100) <input name="score" inputmode="numeric" required></label>
+<button>Save</button></form></section>
+<section class="card"><h2>Map a report reason</h2>
+<form method="post" action="/ui/configure/priority-levels" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="map">
+<label>Report reason <input name="reason" required></label>
+<label>Level id (empty: remove the mapping) <input name="level"></label>
+<button>Save</button></form></section>{% endif %}
+{% if tab == "sets" %}<section class="card"><h2>Create a set</h2>
+<form method="post" action="/ui/configure/sets" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="create">
+<label>Name <input name="name" required></label>
+<label>Description <input name="description"></label>
+<button>Create</button></form></section>{% endif %}
+{% endif %}
+{% if !set_name.is_empty() %}<section class="card"><h2>{{ set_name }}</h2>
+{% if set_values.is_empty() %}<p class="empty">No values.</p>{% else %}<ul class="values">{% for v in set_values %}<li><code>{{ v }}</code></li>{% endfor %}</ul>{% endif %}
+{% if !next.is_empty() %}<p><a href="{{ next }}">Next page</a></p>{% endif %}
+{% if edit %}<form method="post" action="/ui/configure/sets" class="stack">{% call csrf_input() %}<input type="hidden" name="name" value="{{ set_name }}">
+<label>Values (one per line or comma-separated) <textarea name="values"></textarea></label>
+<div class="row"><button name="op" value="add">Add</button> <button name="op" value="remove" class="secondary">Remove</button></div></form>
+<form method="post" action="/ui/configure/sets" class="inline">{% call csrf_input() %}<input type="hidden" name="name" value="{{ set_name }}"><input type="hidden" name="op" value="delete"><button class="danger">Delete set</button></form>{% endif %}
+</section>{% endif %}
+{% endblock %}

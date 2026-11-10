@@ -5,7 +5,7 @@
 {% block eyebrow %}Moderation · Subject{% endblock %}
 {% block content %}
 <h1>Subject</h1>
-{% if !inbox_link.is_empty() %}<nav class="tabs" aria-label="Account views"><a href="{{ subject_link }}" aria-current="page">Subject</a><a href="{{ inbox_link }}">Inbox preview</a></nav>{% endif %}
+{% if !inbox_link.is_empty() %}<nav class="tabs" aria-label="Account views"><a href="{{ subject_link }}" aria-current="page">Subject</a><a href="{{ inbox_link }}">Inbox preview</a><a href="{{ standing_link }}">Standing</a></nav>{% endif %}
 {% include "subject_panel.html" %}
 {{ reveal|safe }}
 {{ actions|safe }}

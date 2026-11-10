@@ -401,6 +401,7 @@ impl InboxView {
             window_months: st.panel.appeal_window_months,
             reason_listed: st.reasons.accepts(INBOX_APPEAL_REASON),
             now,
+            policy_default_url: &st.panel.policy_default_url,
         };
         let back = inbox_link(did);
         let mut v = Self {

@@ -2,9 +2,9 @@
 <p class="muted">Open and escalated subjects, last reported first. Muted subjects are hidden.</p>
 {% if rows.is_empty() %}<p class="empty">Nothing in the queue.</p>{% else %}
 <div class="scroll"><table>
-<thead><tr><th>Subject</th><th>Handle</th><th>Review</th><th>Last reported</th><th>Tags</th><th>Claimed by</th></tr></thead>
+<thead><tr><th>Subject</th><th>Handle</th><th>Review</th><th>Last reported</th><th>Tags</th><th>Claimed by</th><th>Priority</th><th>Strikes</th><th>Muted</th></tr></thead>
 <tbody>
-{% for r in rows %}<tr class="subject"><td class="text">{{ r.subject }}</td><td>{{ r.handle }}</td><td class="state"><span class="pill{% if r.state == "escalated" %} red{% else %} amber{% endif %}">{{ r.state }}</span></td><td class="when">{{ r.last_reported }}</td><td>{{ r.tags }}</td><td>{{ r.claimed_by }}</td></tr>
+{% for r in rows %}<tr class="subject"><td class="text">{{ r.subject }}</td><td>{{ r.handle }}</td><td class="state"><span class="pill{% if r.state == "escalated" %} red{% else %} amber{% endif %}">{{ r.state }}</span></td><td class="when">{{ r.last_reported }}</td><td>{{ r.tags }}</td><td>{{ r.claimed_by }}</td><td class="num">{% if r.priority > 0 %}<span class="pill">{{ r.priority }}</span>{% endif %}</td><td class="num">{{ r.strikes }}</td><td>{% if r.muted %}<span class="pill">muted</span>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table></div>
 {% endif %}

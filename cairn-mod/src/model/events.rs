@@ -33,7 +33,7 @@ mod tests;
 pub use self::fold::{ReviewState, Status, fold};
 pub use self::write::{
     ALREADY_TAKEN_DOWN, EventError, NOT_TAKEN_DOWN, Written, check_external_id, check_taken_down,
-    is_already_taken_down, lock_for_event, muted_now, read_status, write_event,
+    is_already_taken_down, lock_for_event, muted_now, read_status, reporting_muted, write_event,
 };
 
 use chrono::{DateTime, Utc};

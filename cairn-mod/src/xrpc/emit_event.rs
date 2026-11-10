@@ -284,10 +284,12 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
             ev.negate_label_vals.iter().map(String::as_str),
         ),
         EventType::Mute | EventType::Unmute => roles::require(role, Capability::Enforce),
-        //  types are accepted once their own rules are built.
-        EventType::PriorityScore | EventType::MuteReporter | EventType::UnmuteReporter => Err(
-            XrpcError::bad_request("UnsupportedEvent", "this event type is not supported"),
-        ),
+        // : reporter mute and unmute need moderator+ (a stated
+        // tightening of Ozone, as  mute); a priority score triage+.
+        EventType::MuteReporter | EventType::UnmuteReporter => {
+            roles::require(role, Capability::Enforce)
+        }
+        EventType::PriorityScore => roles::require(role, Capability::Triage),
         EventType::Report
         | EventType::Acknowledge
         | EventType::Escalate
@@ -307,6 +309,12 @@ fn check_values(
 ) -> Result<(), XrpcError> {
     if ev.kind == EventType::Label {
         labels.check_event(&ev.create_label_vals, &ev.negate_label_vals)?;
+    }
+    // .
+    if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter)
+        && ev.subject.is_record()
+    {
+        return Err(invalid("Subject must be a repo when muting reporter"));
     }
     ev.validate()?;
     if let Some(r) = &ev.report_type {
@@ -340,12 +348,12 @@ pub async fn admit_event<M, I, R, A, D>(
     st: &EmitRoute<M, I, R, A, D>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<Event, XrpcError> {
+) -> Result<(Event, Role), XrpcError> {
     let caller = super::caller(&st.app, headers, EMIT_EVENT).await?;
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
-    authorize(caller.role, &ev)?;
+    let role = authorize(caller.role, &ev)?;
     check_values(
         &mut ev,
         &raw_cids,
@@ -359,7 +367,7 @@ pub async fn admit_event<M, I, R, A, D>(
         .filter(|v| !v.is_null())
         .map(crate::model::reports::action::parse)
         .transpose()?;
-    Ok(ev)
+    Ok((ev, role))
 }
 
 /// Steps 3 and 4 for an event built by another caller of the same service
@@ -396,6 +404,7 @@ pub fn admit_parsed<M, I, R, A, D>(
 pub async fn run_emit<M, I, R, A, D>(
     st: EmitRoute<M, I, R, A, D>,
     ev: Event,
+    role: Role,
     deadline: tokio::time::Instant,
 ) -> Result<crate::intake::emit::Emitted, XrpcError>
 where
@@ -412,6 +421,7 @@ where
             interactive_first: MAX_IN_FLIGHT,
             background: &*st.background,
             cascade: true,
+            caller: Some(role),
         };
         let emitted = st.intake.emit(&ev, &opts).await?;
         if emitted.outbox_changed
@@ -458,11 +468,11 @@ where
     D: AuthorResolver + TargetResolver + 'static,
 {
     let deadline = RequestBudget::start().deadline();
-    let ev = admit_event(&st, headers, body).await?;
+    let (ev, role) = admit_event(&st, headers, body).await?;
     // The rest survives a client disconnect: axum drops this future, not
     // the task.
     let pool = st.app.pool.clone();
-    let emitted = run_emit(st, ev, deadline).await?;
+    let emitted = run_emit(st, ev, role, deadline).await?;
     let rows = event_rows_by_ids(&pool, &[emitted.event_id])
         .await
         .map_err(|e| crate::error::Error::from(e).to_xrpc())?;

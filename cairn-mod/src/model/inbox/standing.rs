@@ -10,8 +10,9 @@
 //!   or strikes reach the second threshold);
 //! - else `good`.
 //!
-//! Until  there are no strikes, which is Ozone with an empty
-//! `strikeSuspension` config (both thresholds infinite). A suspension past
+//! : the strike count is the stored `active_strike_count`
+//! against the configured thresholds' second (warning) and third (at-risk)
+//! counts. A suspension past
 //! `suspend_until` keeps `takendown` until the timed reverser runs, so it
 //! reads `atRisk` until then.
 
@@ -49,6 +50,8 @@ pub struct AccountState {
     pub suspend_until: Option<DateTime<Utc>>,
     /// The mute's end.
     pub mute_until: Option<DateTime<Utc>>,
+    /// A reporter mute's end ().
+    pub mute_reporting_until: Option<DateTime<Utc>>,
     /// The row's `updated_at`.
     pub updated_at: DateTime<Utc>,
 }
@@ -60,19 +63,50 @@ impl AccountState {
     }
 }
 
-/// The standing of an account whose status row is `row` (`None`: no row).
-///  strike and reporter-mute terms are empty here.
-pub fn derive(row: Option<&AccountState>, now: DateTime<Utc>) -> Standing {
-    let Some(r) = row else {
-        return Standing::Good;
-    };
-    if r.takendown || r.running_suspension(now).is_some() {
-        Standing::AtRisk
-    } else if r.mute_until.is_some_and(|t| t > now) {
+/// The strike terms of standing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StrikeTerms {
+    /// The stored `active_strike_count` (0 with no row).
+    pub count: i64,
+    /// The warning threshold (`None`: infinite).
+    pub warning: Option<u64>,
+    /// The at-risk threshold (`None`: infinite).
+    pub at_risk: Option<u64>,
+    /// `last_strike_at`.
+    pub last_strike_at: Option<DateTime<Utc>>,
+}
+
+impl StrikeTerms {
+    fn reaches(self, threshold: Option<u64>) -> bool {
+        threshold.is_some_and(|t| u64::try_from(self.count).is_ok_and(|c| c >= t))
+    }
+}
+
+/// The standing of an account whose status row is `row` (`None`: no row),
+/// with its strike terms.
+pub fn derive(row: Option<&AccountState>, strikes: StrikeTerms, now: DateTime<Utc>) -> Standing {
+    let taken = row.is_some_and(|r| r.takendown || r.running_suspension(now).is_some());
+    if taken || strikes.reaches(strikes.at_risk) {
+        return Standing::AtRisk;
+    }
+    let muted = row.is_some_and(|r| {
+        r.mute_until.is_some_and(|t| t > now) || r.mute_reporting_until.is_some_and(|t| t > now)
+    });
+    if muted || strikes.reaches(strikes.warning) {
         Standing::Warning
     } else {
         Standing::Good
     }
+}
+
+/// `updatedAt`: the later of the row's `updated_at` and
+/// `last_strike_at`, else the Unix epoch.
+pub fn updated_at(row: Option<&AccountState>, strikes: StrikeTerms) -> DateTime<Utc> {
+    [row.map(|r| r.updated_at), strikes.last_strike_at]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 /// `did`'s account status row, on `conn` (a pool connection for an
@@ -86,12 +120,29 @@ pub async fn account_state(
     did: &str,
 ) -> Result<Option<AccountState>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT takendown, suspend_until, mute_until, updated_at
+        "SELECT takendown, suspend_until, mute_until, mute_reporting_until, updated_at
          FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
     )
     .bind(did)
     .fetch_optional(conn)
     .await
+}
+
+/// `did`'s strike terms: its stored count and the instance thresholds
+/// (P12, [`crate::model::strikes::load_thresholds`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn strike_terms(conn: &mut PgConnection, did: &str) -> Result<StrikeTerms, sqlx::Error> {
+    let t = crate::model::strikes::load_thresholds(&mut *conn).await?;
+    let row = crate::model::strikes::account_strike(&mut *conn, did).await?;
+    Ok(StrikeTerms {
+        count: row.as_ref().map_or(0, |r| r.active_strike_count),
+        warning: t.warning(),
+        at_risk: t.at_risk(),
+        last_strike_at: row.and_then(|r| r.last_strike_at),
+    })
 }
 
 /// `did`'s standing at `now`.
@@ -104,7 +155,9 @@ pub async fn standing(
     did: &str,
     now: DateTime<Utc>,
 ) -> Result<Standing, sqlx::Error> {
-    Ok(derive(account_state(conn, did).await?.as_ref(), now))
+    let row = account_state(&mut *conn, did).await?;
+    let strikes = strike_terms(conn, did).await?;
+    Ok(derive(row.as_ref(), strikes, now))
 }
 
 #[cfg(test)]
@@ -119,8 +172,39 @@ mod tests {
             takendown,
             suspend_until: suspend.map(|h| now + TimeDelta::hours(h)),
             mute_until: mute.map(|h| now + TimeDelta::hours(h)),
+            mute_reporting_until: None,
             updated_at: now,
         }
+    }
+
+    fn derive(row: Option<&AccountState>, now: DateTime<Utc>) -> Standing {
+        super::derive(row, StrikeTerms::default(), now)
+    }
+
+    ///  : `"3:24,6:72,9:Infinity"` (warning 6, at-risk 9),
+    /// a reporter mute reads warning, and `updatedAt` takes the last strike.
+    #[test]
+    fn strikes_and_reporter_mute() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let terms = |count| StrikeTerms {
+            count,
+            warning: Some(6),
+            at_risk: Some(9),
+            last_strike_at: Some(now + TimeDelta::hours(1)),
+        };
+        assert_eq!(super::derive(None, terms(5), now), Standing::Good);
+        assert_eq!(super::derive(None, terms(6), now), Standing::Warning);
+        assert_eq!(super::derive(None, terms(9), now), Standing::AtRisk);
+        let mut r = row(false, None, None);
+        r.mute_reporting_until = Some(now + TimeDelta::hours(2));
+        assert_eq!(derive(Some(&r), now), Standing::Warning);
+        r.mute_reporting_until = Some(now - TimeDelta::hours(2));
+        assert_eq!(derive(Some(&r), now), Standing::Good);
+        assert_eq!(updated_at(Some(&r), terms(1)), now + TimeDelta::hours(1));
+        assert_eq!(
+            updated_at(None, StrikeTerms::default()),
+            DateTime::UNIX_EPOCH
+        );
     }
 
     #[test]

@@ -640,7 +640,14 @@ pub async fn insert_ticket(
     };
     let account = Subject::account(plan.subject.did())
         .map_err(|e| sqlx::Error::Protocol(format!("appeal subject: {e}")))?;
-    let is_muted = crate::model::events::muted_now(tx.conn(), &account).await?;
+    // : the event's reporter flag, or 2b's subject mute.
+    let reporter_muted: Option<bool> =
+        sqlx::query_scalar("SELECT reporter_muted FROM moderation_event WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(tx.conn())
+            .await?;
+    let is_muted = reporter_muted == Some(true)
+        || crate::model::events::muted_now(tx.conn(), &account).await?;
     // : the report priority, from the settings read now.
     let pair = crate::model::settings::priority_pair(tx.conn(), service_did).await?;
     let level = pair.resolve(INBOX_APPEAL_REASON);

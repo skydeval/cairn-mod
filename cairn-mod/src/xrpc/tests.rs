@@ -429,7 +429,10 @@ fn get_config_pds_url_is_never_empty() {
 #[sqlx::test]
 async fn unlisted_methods_answer_501(pool: PgPool) {
     let e = env(&pool).await;
-    for nsid in ["tools.ozone.set.querySets", "com.example.anything"] {
+    for nsid in [
+        "tools.ozone.verification.listVerifications",
+        "com.example.anything",
+    ] {
         let (status, body) = e.get(nsid, "", None).await;
         assert_eq!(status, 501, "{nsid}");
         assert_eq!(body["error"], "MethodNotImplemented");

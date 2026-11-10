@@ -77,7 +77,8 @@ impl From<XrpcError> for EventError {
 
 const STATUS_COLUMNS: &str = "did, record_path, record_cid, blob_cids, review_state, comment, \
      mute_until, suspend_until, last_reviewed_by, last_reviewed_at, last_reported_at, \
-     last_appealed_at, takendown, appealed, tags, created_at, updated_at";
+     last_appealed_at, takendown, appealed, tags, created_at, updated_at, mute_reporting_until, \
+     priority_score";
 
 #[derive(sqlx::FromRow)]
 struct StatusRow {
@@ -98,6 +99,8 @@ struct StatusRow {
     tags: Vec<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    mute_reporting_until: Option<DateTime<Utc>>,
+    priority_score: i32,
 }
 
 fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
@@ -121,7 +124,32 @@ fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
         tags: r.tags,
         created_at: r.created_at,
         updated_at: r.updated_at,
+        mute_reporting_until: r.mute_reporting_until,
+        priority_score: r.priority_score,
     })
+}
+
+/// Whether `did`'s reporting is muted at `now`: its account
+/// row's `mute_reporting_until` is later.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reporting_muted(
+    conn: &mut PgConnection,
+    did: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let muted: Option<bool> = sqlx::query_scalar(
+        "SELECT mute_reporting_until > $2 FROM moderation_subject_status
+         WHERE did = $1 AND record_path = ''",
+    )
+    .bind(did)
+    .bind(now)
+    .fetch_optional(conn)
+    .await?
+    .flatten();
+    Ok(muted.unwrap_or(false))
 }
 
 /// Read a subject's status row.
@@ -335,6 +363,22 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     let conn = tx.after_chain_tip()?;
     let current = read_status(conn, &ev.subject).await?;
     check_against_state(conn, ev, current.as_ref()).await?;
+    // : a report by a reporter whose reporting is muted at
+    // this transaction's clock read is written flagged and changes no
+    // status row.
+    let flagged;
+    let ev = if ev.kind == EventType::Report
+        && !ev.reporter_muted
+        && reporting_muted(conn, &ev.created_by, now).await?
+    {
+        flagged = Event {
+            reporter_muted: true,
+            ..ev.clone()
+        };
+        &flagged
+    } else {
+        ev
+    };
 
     let appended = match audit::append_event(tx, &new_event(ev, now)).await {
         Ok(a) => a,
@@ -350,8 +394,21 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     let conn = tx.after_chain_tip()?;
     let before = producer::standing_before(conn, ev, now).await?;
 
-    let status = fold(current.as_ref(), ev, now);
-    upsert_status(conn, &status).await?;
+    let status = if ev.reporter_muted {
+        // Nothing folds; the row (if any) is as it was.
+        current.clone().unwrap_or_else(|| fold(None, ev, now))
+    } else {
+        let status = fold(current.as_ref(), ev, now);
+        upsert_status(conn, &status).await?;
+        status
+    };
+    // : a tag event's expiring-tag rows.
+    crate::model::expiring_tags::apply(conn, ev, appended.id, now).await?;
+    // : an event that stored a strike count recomputes the
+    // DID's totals before standing is read again.
+    if ev.kind.carries_strikes() && ev.strike_count.is_some() {
+        crate::model::strikes::recompute(conn, ev.subject.did(), now).await?;
+    }
 
     // Steps 2 and 3: the action and standing notifications, in this
     // transaction; an insert error fails it.
@@ -423,8 +480,11 @@ fn is_external_id_conflict(e: &sqlx::Error) -> bool {
 async fn upsert_status(conn: &mut PgConnection, s: &Status) -> Result<(), sqlx::Error> {
     sqlx::query(&format!(
         "INSERT INTO moderation_subject_status ({STATUS_COLUMNS})
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                 $18, $19)
          ON CONFLICT (did, record_path) DO UPDATE SET
+             mute_reporting_until = EXCLUDED.mute_reporting_until,
+             priority_score = EXCLUDED.priority_score,
              record_cid = EXCLUDED.record_cid,
              blob_cids = EXCLUDED.blob_cids,
              review_state = EXCLUDED.review_state,
@@ -457,6 +517,8 @@ async fn upsert_status(conn: &mut PgConnection, s: &Status) -> Result<(), sqlx::
     .bind(&s.tags)
     .bind(s.created_at)
     .bind(s.updated_at)
+    .bind(s.mute_reporting_until)
+    .bind(s.priority_score)
     .execute(conn)
     .await?;
     Ok(())

@@ -76,6 +76,10 @@ pub struct Status {
     pub appealed: Option<bool>,
     /// Tags, deduplicated, in first-added order.
     pub tags: Vec<String>,
+    /// A reporter mute's end.
+    pub mute_reporting_until: Option<DateTime<Utc>>,
+    /// The subject priority score, 0–100.
+    pub priority_score: i32,
     /// When the row was created.
     pub created_at: DateTime<Utc>,
     /// When the row last changed.
@@ -107,8 +111,12 @@ fn hours(h: i32) -> TimeDelta {
 /// - `record_cid` keeps the first event's CID; `blob_cids` is replaced only by
 ///   a non-empty list; tags are `dedupe(current ++ add) − remove`; a sticky
 ///   comment is set by a sticky comment event and never cleared by another.
+/// - : muteReporter sets `mute_reporting_until = now + (duration, or
+///   24 when 0 or absent)`, unmuteReporter clears it; priorityScore sets
+///   `priority_score`;
 /// - `last_reviewed_by/at` for acknowledge, escalate, takedown,
-///   reverseTakedown, mute, unmute and comment; `last_reported_at` for a
+///   reverseTakedown, mute, unmute, comment, muteReporter and
+///   unmuteReporter; `last_reported_at` for a
 ///   (non-appeal) report; `last_appealed_at` for an appeal report.
 pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status {
     let mut s = current.cloned().unwrap_or_else(|| Status {
@@ -127,6 +135,8 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         takendown: false,
         appealed: None,
         tags: Vec::new(),
+        mute_reporting_until: None,
+        priority_score: 0,
         created_at: now,
         updated_at: now,
     });
@@ -178,6 +188,8 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
             | EventType::Mute
             | EventType::Unmute
             | EventType::Comment
+            | EventType::MuteReporter
+            | EventType::UnmuteReporter
     ) {
         s.last_reviewed_by = Some(ev.created_by.clone());
         s.last_reviewed_at = Some(now);
@@ -210,6 +222,15 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
             }
             s.tags.retain(|t| !ev.remove_tags.contains(t));
         }
+        // : a falsy duration is Ozone's 24 hours; a
+        // negative one ends in the past.
+        EventType::MuteReporter => {
+            let h = ev.duration_in_hours.filter(|h| *h != 0).unwrap_or(24);
+            s.mute_reporting_until = Some(now + hours(h));
+        }
+        EventType::UnmuteReporter => s.mute_reporting_until = None,
+        // .
+        EventType::PriorityScore => s.priority_score = ev.priority_score.unwrap_or(0),
         _ => {}
     }
 

@@ -84,6 +84,8 @@ pub struct Ctx<'a> {
     pub reason_listed: bool,
     /// The request's one database clock read.
     pub now: DateTime<Utc>,
+    /// `[inbox] policy_default_url`.
+    pub policy_default_url: &'a str,
 }
 
 impl<'a> Ctx<'a> {
@@ -94,6 +96,7 @@ impl<'a> Ctx<'a> {
             window_months: st.config.inbox.appeal_window_months,
             reason_listed: st.reasons.accepts(INBOX_APPEAL_REASON),
             now,
+            policy_default_url: st.config.inbox.policy_default_url.as_str(),
         }
     }
 }
@@ -115,10 +118,13 @@ pub struct PublicEvent {
     pub target_services: Option<String>,
     /// Its time.
     pub created_at: DateTime<Utc>,
+    /// A takedown's stored policies string `J`.
+    #[sqlx(default)]
+    pub policies: Option<String>,
 }
 
 /// One listed action, before it is a view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     /// The event id.
     pub id: i64,
@@ -134,6 +140,11 @@ pub struct Action {
     pub takedown_scope: Option<&'static str>,
     /// When it was reversed.
     pub reversed_at: Option<DateTime<Utc>>,
+    /// A takedown's stored policies string `J`, resolved into
+    /// [`Self::policies`] against the instance list.
+    pub policies_joined: Option<String>,
+    /// A takedown's resolved `policyView`s (empty: omitted).
+    pub policies: Vec<Value>,
 }
 
 fn visible(vals: &[String]) -> Vec<String> {
@@ -198,6 +209,8 @@ pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
                     labels,
                     takedown_scope: None,
                     reversed_at: None,
+                    policies_joined: None,
+                    policies: Vec::new(),
                 });
             }
             other => {
@@ -217,6 +230,8 @@ pub fn actions(events: &[PublicEvent], account: bool) -> Vec<Action> {
                     labels: Vec::new(),
                     takedown_scope: takedown.then(|| takedown_scope(e.target_services.as_deref())),
                     reversed_at: None,
+                    policies_joined: if takedown { e.policies.clone() } else { None },
+                    policies: Vec::new(),
                 });
             }
         }
@@ -238,6 +253,9 @@ pub fn action_view(a: &Action) -> Value {
     }
     if let Some(t) = a.reversed_at {
         v["reversedAt"] = serve(t).into();
+    }
+    if !a.policies.is_empty() {
+        v["policies"] = json!(a.policies);
     }
     v
 }
@@ -322,7 +340,7 @@ pub async fn public_events(
 ) -> Result<Vec<PublicEvent>, sqlx::Error> {
     let mut events: Vec<PublicEvent> = sqlx::query_as(&format!(
         "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours,
-                target_services, created_at
+                target_services, created_at, policies
          FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
          ORDER BY created_at DESC, id DESC LIMIT $3"
@@ -426,7 +444,20 @@ pub async fn load_subject(
     status: StatusRow,
     events: &[PublicEvent],
 ) -> Result<Option<Subject>, sqlx::Error> {
-    let acts = actions(events, status.record_path.is_empty());
+    let mut acts = actions(events, status.record_path.is_empty());
+    // : a takedown's policies, resolved against the
+    // instance list; strings that resolve to nothing are not served.
+    if acts.iter().any(|a| a.policies_joined.is_some()) {
+        let mut conn = pool.acquire().await?;
+        let list = crate::model::settings::policy_list(&mut conn, ctx.labelers.public).await?;
+        for a in &mut acts {
+            a.policies = crate::model::inbox::policies::policy_views(
+                &list,
+                a.policies_joined.as_deref(),
+                ctx.policy_default_url,
+            );
+        }
+    }
     let Some(first) = acts.first() else {
         return Ok(None);
     };
@@ -765,6 +796,7 @@ mod tests {
             negate_label_vals: negate.iter().map(|s| (*s).to_owned()).collect(),
             duration_in_hours: d,
             target_services: None,
+            policies: None,
             created_at: DateTime::from_timestamp(1_700_000_000 + id * 60, 0).unwrap(),
         }
     }

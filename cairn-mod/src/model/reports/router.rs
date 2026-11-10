@@ -482,7 +482,9 @@ async fn read_events(
     sqlx::query_as(
         "SELECT e.id, e.created_by, e.subject_type, e.subject_did, e.subject_record_path,
                 e.subject_uri, e.report_type, e.mod_tool, e.created_at,
-                coalesce((
+                -- : a muted reporter's report, from the
+                -- event's own flag, or 2b's subject-mute derivation.
+                coalesce(e.reporter_muted, false) OR coalesce((
                     SELECT m.action = 'modEventMute'
                            AND m.created_at
                                + make_interval(hours => coalesce(m.duration_in_hours, 0))

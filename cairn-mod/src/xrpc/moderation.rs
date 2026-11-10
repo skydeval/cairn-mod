@@ -19,16 +19,18 @@
 //! `includeMuted`, `onlyMuted`, `tags` (`&&` = and), `excludeTags`,
 //! `lastReviewedBy`, `reportedAfter`/`Before`, `reviewedAfter`/`Before`,
 //! `comment`, `ignoreSubjects`, `queueCount`/`queueIndex`/`queueSeed`,
-//! `sortField` (`lastReportedAt`, `lastReviewedAt`; the count and priority
-//! sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
+//! `sortField` (`lastReportedAt`, `lastReviewedAt`, `priorityScore`; the
+//! count sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
 //! `cursor`. The stats minimums, hosting and age-assurance filters are
 //! accepted and ignored ( keeps none of those facts). `queryEvents`
 //! supports `subject` (+ `includeAllUserRecords`), `subjectType`,
 //! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
 //! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
 //! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
-//! `cursor`; `withStrike` matches nothing ( has no strikes);
-//! `policies`, `modTool`, `batchId` and `ageAssuranceState` are ignored.
+//! `cursor`,  `withStrike` and `policies` and its
+//! `queryStatuses` `minPriorityScore`, `minStrikeCount`, `sortField:
+//! priorityScore` and the reporter half of `onlyMuted`; `modTool`,
+//! `batchId` and `ageAssuranceState` are ignored.
 //!
 //! **Read-time "now"** (mute hiding) is one read of the database clock per
 //! request ( S13).
@@ -573,7 +575,22 @@ pub async fn query_status_rows(
             .push(")");
     }
     if p.bool("onlyMuted")?.unwrap_or(false) {
-        qb.push(" AND s.mute_until > ").push_bind(now);
+        // : a subject mute or a reporter mute.
+        qb.push(" AND (s.mute_until > ")
+            .push_bind(now)
+            .push(" OR s.mute_reporting_until > ")
+            .push_bind(now)
+            .push(")");
+    }
+    // .
+    if let Some(n) = p.int("minPriorityScore")? {
+        if !(0..=100).contains(&n) {
+            return Err(XrpcError::invalid_request("minPriorityScore must be 0 to 100").into());
+        }
+        qb.push(" AND s.priority_score >= ").push_bind(n);
+    }
+    if let Some(n) = p.int("minStrikeCount")? {
+        qb.push(" AND ast.active_strike_count >= ").push_bind(n);
     }
     if let Some(by) = p.one("lastReviewedBy") {
         qb.push(" AND s.last_reviewed_by = ")
@@ -583,11 +600,24 @@ pub async fn query_status_rows(
         qb.push(" AND s.comment ILIKE ")
             .push_bind(format!("%{}%", like_escape(c)));
     }
-    let tags = p.all("tags");
-    if !tags.is_empty() {
+    // : each item split on `&&`, parts trimmed and empty
+    // ones dropped, an item with no parts dropped; OR across items, AND
+    // within one.
+    let groups: Vec<Vec<String>> = p
+        .all("tags")
+        .iter()
+        .map(|t| {
+            t.split("&&")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect();
+    if !groups.is_empty() {
         qb.push(" AND (false");
-        for t in tags {
-            let all: Vec<String> = t.split("&&").map(|x| x.trim().to_owned()).collect();
+        for all in groups {
             qb.push(" OR s.tags @> ").push_bind(all);
         }
         qb.push(")");
@@ -596,12 +626,39 @@ pub async fn query_status_rows(
     if !exclude.is_empty() {
         qb.push(" AND NOT (s.tags && ").push_bind(exclude).push(")");
     }
+    let asc = p.one("sortDirection") == Some("asc");
+    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
+    // : `priorityScore` sorts on `(priority_score, id)`, a
+    // keyset cursor `<score>::<id>`.
+    if p.one("sortField") == Some("priorityScore") {
+        if let Some(c) = p.one("cursor") {
+            let bad = || XrpcError::invalid_request("Malformed cursor");
+            let (score, id) = c.split_once("::").ok_or_else(bad)?;
+            let score: i32 = score.parse().map_err(|_| bad())?;
+            let id: i64 = id.parse().map_err(|_| bad())?;
+            qb.push(format!(" AND (s.priority_score, s.id) {cmp} ("))
+                .push_bind(score)
+                .push(", ")
+                .push_bind(id)
+                .push(")");
+        }
+        qb.push(format!(
+            " ORDER BY s.priority_score {dir}, s.id {dir} LIMIT "
+        ))
+        .push_bind(limit);
+        let rows: Vec<StatusRow> = qb.build_query_as().fetch_all(pool).await?;
+        let next = (rows.len() as i64 == limit)
+            .then(|| {
+                rows.last()
+                    .map(|r| format!("{}::{}", r.priority_score, r.id))
+            })
+            .flatten();
+        return Ok((rows, next));
+    }
     let col = match p.one("sortField") {
         Some("lastReviewedAt") => "s.last_reviewed_at",
         _ => "s.last_reported_at",
     };
-    let asc = p.one("sortDirection") == Some("asc");
-    let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
     if let Some(c) = p.one("cursor") {
         match parse_cursor(c)? {
             (Some(t), id) => {
@@ -1019,9 +1076,21 @@ pub async fn query_event_rows(
             .push_bind(reasons)
             .push(")");
     }
-    //  has no strikes: an event with one never exists.
+    // : `withStrike` present, whatever its value (Ozone's
+    // `false` behaves as `true`, Q6), keeps strike events; `policies` keeps
+    // events whose stored `J` contains one of them, case-insensitively.
     if p.one("withStrike").is_some() {
-        qb.push(" AND false");
+        qb.push(" AND e.strike_count IS NOT NULL");
+    }
+    let policies = p.all("policies");
+    if !policies.is_empty() {
+        let patterns: Vec<String> = policies
+            .iter()
+            .map(|x| format!("%{}%", like_escape(x)))
+            .collect();
+        qb.push(" AND e.policies ILIKE ANY(")
+            .push_bind(patterns)
+            .push(")");
     }
     let asc = p.one("sortDirection") == Some("asc");
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };

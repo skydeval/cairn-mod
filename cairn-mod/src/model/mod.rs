@@ -2,18 +2,22 @@
 //! it. Nothing here makes a network call; upstream reads come in through the
 //! traits the [`crate::clients`] implement.
 
+pub mod autotag;
 pub mod cid;
 pub mod context;
 pub mod events;
+pub mod expiring_tags;
 pub mod inbox;
 pub mod label_values;
 pub mod labels;
+pub mod protected_tags;
 pub mod queues;
 pub mod reasons;
 pub mod record;
 pub mod reports;
 pub mod safelink;
 pub mod scope;
+pub mod sets;
 pub mod settings;
 pub mod snapshot;
 pub mod strikes;

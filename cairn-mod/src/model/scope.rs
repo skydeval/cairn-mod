@@ -389,7 +389,10 @@ pub enum Path {
 pub fn emit_path(ev: &Event) -> Path {
     match ev.kind {
         EventType::Report => Path::ModeratorReport,
-        EventType::Takedown | EventType::Mute => Path::Punitive,
+        // : a reporter mute is punitive (its second, log-based
+        // basis is the caller's, `intake::emit`); a priority score is
+        // bookkeeping and a reporter unmute restorative.
+        EventType::Takedown | EventType::Mute | EventType::MuteReporter => Path::Punitive,
         EventType::Label if !ev.create_label_vals.is_empty() => Path::Punitive,
         _ => Path::Restorative,
     }

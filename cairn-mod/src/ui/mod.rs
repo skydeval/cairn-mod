@@ -53,6 +53,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod configure;
 pub mod context;
 pub mod email;
 pub mod inbox;
@@ -68,7 +69,9 @@ pub mod safelink;
 pub mod screens;
 pub mod service;
 pub mod session;
+pub mod standing;
 pub mod status;
+pub mod strikes;
 pub mod subject;
 
 use std::sync::Arc;
@@ -391,6 +394,7 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
         .route(inbox::INBOX_PATH, get(inbox::inbox))
+        .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
@@ -427,6 +431,10 @@ pub fn router(state: UiState) -> Router {
             axum::routing::post(safelink::remove),
         )
         .route(safelink::COPY_SCRIPT_PATH, get(safelink::copy_script))
+        .route(
+            "/ui/configure/{tab}",
+            get(configure::tab).post(configure::post),
+        )
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))

@@ -15,6 +15,10 @@
 //! - `mute_until < now`: `modEventUnmute` the same way, `created_by` the
 //!   moderator of the latest mute.
 //!
+//! Then  tag-expiry pass ([`crate::model::expiring_tags`]): the
+//! due `expiring_tag` rows, one event transaction per `(did, record_path,
+//! created_by)` group, as the original tagger.
+//!
 //! With no originating event the reversal is the service DID's, logged
 //! `scheduled_reversal_orphan`; an expired value is never left in place. The
 //! reverser acts as the service: no role is checked.
@@ -88,6 +92,8 @@ pub struct ReverserReport {
     pub unmuted: usize,
     /// Of those, with no originating event (the service DID's).
     pub orphans: usize,
+    /// Tag-expiry reversals written.
+    pub tags_expired: usize,
 }
 
 /// Why one expiry was not written (logged; it stays due).
@@ -176,6 +182,20 @@ impl Reverser {
                         error = %e
                     ),
                 }
+            }
+        }
+        // : the tag-expiry pass, in the same held
+        // minute, after the suspension and mute passes.
+        for g in crate::model::expiring_tags::due_groups(&self.pool).await? {
+            match crate::model::expiring_tags::expire_group(&self.pool, &g).await {
+                Ok(Some(_)) => report.tags_expired += 1,
+                Ok(None) => {}
+                Err(e) => tracing::warn!(
+                    event = "tag_expiry_failed",
+                    did = %g.did,
+                    path = %g.record_path,
+                    error = %e
+                ),
             }
         }
         if report.reversed > 0

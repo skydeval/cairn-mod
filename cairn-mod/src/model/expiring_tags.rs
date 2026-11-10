@@ -1,0 +1,194 @@
+//! Expiring tags (; ,
+//! `ozone/mod-service/expiring-tags.ts`, `ozone/daemon/event-reverser.ts`).
+//!
+//! - [`apply`]: in every tag event's transaction, after the fold: the
+//!   subject's `expiring_tag` rows for tags in `add` or `remove` are deleted,
+//!   and with a non-zero duration one row per added tag not removed is
+//!   inserted, expiring at the event's `created_at` plus the hours;
+//! - [`expire_group`]: the timed reverser's tag-expiry pass, one group
+//!   `(did, record_path, created_by)` per event transaction.
+
+use chrono::{DateTime, TimeDelta, Utc};
+use sqlx::{PgConnection, PgPool};
+
+use crate::db::OrderedTx;
+use crate::model::events::{
+    Event, EventError, EventType, lock_for_event, read_status, write_event,
+};
+use crate::model::subject::Subject;
+
+/// The tag-expiry reversal's comment (Ozone's).
+pub const COMMENT: &str = "[SCHEDULED_REVERSAL] Reverting temporary tags as originally scheduled";
+
+/// The most due rows one pass reads.
+pub const BATCH: i64 = 1000;
+
+/// The expiring-tag step of tag event `ev` (written as `event_id` at
+/// `created_at`), inside its transaction.
+///
+/// # Errors
+///
+/// A database error, which fails the event transaction.
+pub async fn apply(
+    conn: &mut PgConnection,
+    ev: &Event,
+    event_id: i64,
+    created_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    if ev.kind != EventType::Tag {
+        return Ok(());
+    }
+    let touched: Vec<String> = ev.add_tags.iter().chain(&ev.remove_tags).cloned().collect();
+    if !touched.is_empty() {
+        sqlx::query(
+            "DELETE FROM expiring_tag WHERE did = $1 AND record_path = $2 AND tag = ANY($3)",
+        )
+        .bind(ev.subject.did())
+        .bind(ev.subject.status_path())
+        .bind(&touched)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let Some(hours) = ev.duration_in_hours.filter(|h| *h != 0) else {
+        return Ok(());
+    };
+    let expires = created_at + TimeDelta::hours(i64::from(hours));
+    let mut seen = Vec::new();
+    for tag in ev.add_tags.iter().filter(|t| !ev.remove_tags.contains(t)) {
+        if seen.contains(&tag) {
+            continue;
+        }
+        seen.push(tag);
+        sqlx::query(
+            "INSERT INTO expiring_tag (event_id, did, record_path, tag, expires_at, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(event_id)
+        .bind(ev.subject.did())
+        .bind(ev.subject.status_path())
+        .bind(tag)
+        .bind(expires)
+        .bind(&ev.created_by)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// One group of due rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The subject DID.
+    pub did: String,
+    /// `''` or `collection/rkey`.
+    pub record_path: String,
+    /// The original tagger.
+    pub created_by: String,
+    /// The rows selected.
+    pub ids: Vec<i64>,
+}
+
+/// Step 1 of: up to [`BATCH`] rows due on the database clock, by
+/// `expires_at`, grouped by `(did, record_path, created_by)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn due_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, did, record_path, created_by FROM expiring_tag
+         WHERE expires_at <= clock_timestamp() ORDER BY expires_at, id LIMIT $1",
+    )
+    .bind(BATCH)
+    .fetch_all(pool)
+    .await?;
+    let mut groups: Vec<Group> = Vec::new();
+    for (id, did, record_path, created_by) in rows {
+        match groups
+            .iter_mut()
+            .find(|g| g.did == did && g.record_path == record_path && g.created_by == created_by)
+        {
+            Some(g) => g.ids.push(id),
+            None => groups.push(Group {
+                did,
+                record_path,
+                created_by,
+                ids: vec![id],
+            }),
+        }
+    }
+    Ok(groups)
+}
+
+/// Step 2 of for one group: in  lock order (per-URI,
+/// `tracked_account`, chain-tip), then the one clock read, the re-read of
+/// the selected rows still due, their deletion, and the removal of the tags
+/// still on the subject as one `modEventTag` by the original tagger. No
+/// role, protected-tag or scope check. Returns the event id, if one was
+/// written.
+///
+/// # Errors
+///
+/// A refused or failed write; the transaction is rolled back.
+pub async fn expire_group(pool: &PgPool, g: &Group) -> Result<Option<i64>, EventError> {
+    let subject = if g.record_path.is_empty() {
+        Subject::account(&g.did)
+    } else {
+        Subject::record(&format!("at://{}/{}", g.did, g.record_path))
+    };
+    let Ok(subject) = subject else {
+        // Not a subject cairn could write: drop the rows.
+        sqlx::query("DELETE FROM expiring_tag WHERE id = ANY($1)")
+            .bind(&g.ids)
+            .execute(pool)
+            .await?;
+        return Ok(None);
+    };
+    let mut tx = OrderedTx::begin(pool).await.map_err(EventError::from)?;
+    if let Some(uri) = subject.uri() {
+        tx.lock_uri(&uri).await?;
+    }
+    lock_for_event(&mut tx, &g.did).await?;
+    let now = tx.db_now().await?;
+    let conn = tx.after_chain_tip()?;
+    let due: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, tag FROM expiring_tag WHERE id = ANY($1) AND expires_at <= $2")
+            .bind(&g.ids)
+            .bind(now)
+            .fetch_all(&mut *conn)
+            .await?;
+    if due.is_empty() {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let status = read_status(conn, &subject).await?;
+    let mut kept: Vec<String> = Vec::new();
+    for (_, tag) in &due {
+        if status.as_ref().is_some_and(|s| s.tags.contains(tag)) && !kept.contains(tag) {
+            kept.push(tag.clone());
+        }
+    }
+    let ids: Vec<i64> = due.iter().map(|(id, _)| *id).collect();
+    sqlx::query("DELETE FROM expiring_tag WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *conn)
+        .await?;
+    let mut written = None;
+    if !kept.is_empty() {
+        let mut ev = Event::new(EventType::Tag, subject.clone(), &g.created_by);
+        ev.subject_cid = status.as_ref().and_then(|s| s.record_cid.clone());
+        ev.remove_tags = kept;
+        ev.comment = Some(COMMENT.to_owned());
+        written = Some(write_event(&mut tx, &ev).await?.event_id);
+    }
+    tx.commit().await?;
+    if let Some(id) = written {
+        tracing::info!(
+            event = "tag_expired",
+            did = %g.did,
+            path = %g.record_path,
+            event_id = id
+        );
+    }
+    Ok(written)
+}

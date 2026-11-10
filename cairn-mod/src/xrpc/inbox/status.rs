@@ -1,7 +1,8 @@
 //! `tools.ozone.inbox.getAccountStatus`.
 //!
-//! `{src, standing, updatedAt, expiresAt?}`: `updatedAt` the account status
-//! row's `updated_at`, or the Unix epoch with no row; `expiresAt` the
+//! `{src, standing, updatedAt, expiresAt?}`: `updatedAt` the later of the
+//! account status row's `updated_at` and the last strike,
+//! or the Unix epoch with neither; `expiresAt` the
 //! running suspension's end. Standing is judged on one database clock read
 //!. The `did` preview applies ([`super::access`]).
 
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{GET_ACCOUNT_STATUS, access, internal, time};
-use crate::model::inbox::standing::{account_state, derive};
+use crate::model::inbox::standing::{account_state, derive, strike_terms, updated_at};
 use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
@@ -30,8 +31,9 @@ pub async fn account_status(
 ) -> Result<Value, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     let row = account_state(&mut conn, did).await?;
-    let standing = derive(row.as_ref(), now);
-    let updated = row.as_ref().map_or(DateTime::UNIX_EPOCH, |r| r.updated_at);
+    let strikes = strike_terms(&mut conn, did).await?;
+    let standing = derive(row.as_ref(), strikes, now);
+    let updated = updated_at(row.as_ref(), strikes);
     let mut v = json!({
         "src": src,
         "standing": standing.as_str(),

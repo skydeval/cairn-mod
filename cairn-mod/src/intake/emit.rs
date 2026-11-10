@@ -92,6 +92,27 @@ pub struct EmitOptions<'a, I> {
     /// Run the `acknowledgeAccountSubjects` cascade when the event asks for
     /// it (a background caller stores the flag without cascading).
     pub cascade: bool,
+    /// The caller-sent event's member role (the XRPC method and the UI's
+    /// panels):  protected-tag checks run for it. `None`
+    /// for a background caller, which passes them.
+    pub caller: Option<crate::auth::roles::Role>,
+}
+
+/// Whether `did` has filed a report in cairn's log (,
+/// ): a `modEventReport` it created. Read from the log,
+/// with no E1 call.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn has_reported(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM moderation_event
+                        WHERE action = 'modEventReport' AND created_by = $1)",
+    )
+    .bind(did)
+    .fetch_one(pool)
+    .await
 }
 
 /// An emitted event.
@@ -172,6 +193,27 @@ pub(crate) async fn report_action(
         .map(|_| ())
 }
 
+///  tag-service step: the `report:`, `lang:` and `embed:`
+/// auto-tags as one service-DID tag event, in this transaction. No author
+/// feed is fetched yet, so an account or profile gets no
+/// `lang:` tag (Ozone's failed-fetch case).
+pub(crate) async fn autotag(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    config: &crate::config::Config,
+) -> Result<(), XrpcError> {
+    crate::model::autotag::run(
+        tx,
+        ev,
+        config.service.did.as_str(),
+        config.tags.report_tags_disabled,
+        &None,
+    )
+    .await
+    .map(|_| ())
+    .map_err(event_error)
+}
+
 /// What one transaction wrote that the caller acts on.
 struct Wrote {
     event_id: i64,
@@ -208,18 +250,44 @@ where
         let tracked = is_tracked(&self.pool, &ev.subject)
             .await
             .map_err(db_error)?;
-        scope::enforce(
-            &mode,
-            scope::emit_path(ev),
-            &ev.subject,
-            tracked,
-            &*self.membership,
-        )
-        .await?;
+        // : a reporter mute is also
+        // admitted, in every mode and while unscoped, on a DID that has
+        // filed a report in cairn's log; the log is read first, so E1 is
+        // called only when it finds none. An untracked unmute is admitted
+        // the same way.
+        let reporter_basis = match ev.kind {
+            EventType::MuteReporter => true,
+            EventType::UnmuteReporter => !tracked,
+            _ => false,
+        } && has_reported(&self.pool, ev.subject.did())
+            .await
+            .map_err(db_error)?;
+        if !reporter_basis {
+            scope::enforce(
+                &mode,
+                scope::emit_path(ev),
+                &ev.subject,
+                tracked,
+                &*self.membership,
+            )
+            .await?;
+        }
         // 3. The lock-free pre-check.
         self.precheck(ev).await?;
-        // ( lock-free pre-check and  protected-tag checks
-        // run here: after every check above, before any external read.)
+        //  protected-tag checks, on a caller-sent event
+        // only: after every check above, before any external read.
+        if let Some(role) = opts.caller {
+            let mut c = self.pool.acquire().await.map_err(db_error)?;
+            crate::model::protected_tags::check(
+                &mut c,
+                self.config.service.did.as_str(),
+                role,
+                &ev.created_by,
+                ev,
+            )
+            .await
+            .map_err(|e| e.to_xrpc())?;
+        }
 
         // 4 and 5.
         match ev.kind {
@@ -249,6 +317,10 @@ where
         // stated ordering difference) and any external read.
         crate::model::reports::action::precheck(&self.pool, ev).await?;
         check_external_id(&mut c, ev).await.map_err(event_error)
+    }
+
+    async fn autotag(&self, tx: &mut OrderedTx, ev: &Event) -> Result<(), XrpcError> {
+        autotag(tx, ev, &self.config).await
     }
 
     async fn begin(&self) -> Result<OrderedTx, XrpcError> {
@@ -343,8 +415,9 @@ where
         let mut ev = ev.clone();
         ev.blob_cids = rows::takedown_blob_cids(target, &covered);
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step ( auto-tagger goes here too).
+        //  report-row step, then  auto-tagger.
         report_action(tx, &ev, written.event_id).await?;
+        self.autotag(tx, &ev).await?;
         if let Some(doc) = &reads.doc {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
             did::store_with_snapshot(conn, doc)
@@ -408,8 +481,9 @@ where
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
         let suspend = ev.timed_hours().is_some();
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        //  report-row step ( auto-tagger goes here too).
+        //  report-row step, then  auto-tagger.
         report_action(tx, ev, written.event_id).await?;
+        self.autotag(tx, ev).await?;
         let empty = CoveredSet::default();
         let written_rows = rows::write_takedown_rows(
             tx,
@@ -555,8 +629,9 @@ where
             .await
             .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step ( auto-tagger goes here too).
+        //  report-row step, then  auto-tagger.
         report_action(tx, &ev, written.event_id).await?;
+        self.autotag(tx, &ev).await?;
         let mut snapshot = None;
         if let Some(r) = reads {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;

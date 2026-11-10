@@ -461,6 +461,8 @@ async fn an_account_path_takedown_answers_the_record_appeal(pool: PgPool) {
         [
             ("modEventTakedown".to_owned(), String::new()),
             ("modEventResolveAppeal".to_owned(), path.clone()),
+            // : the record's `lang:` auto-tag, by the service.
+            ("modEventTag".to_owned(), path.clone()),
             ("modEventAcknowledge".to_owned(), path.clone()),
         ]
     );
