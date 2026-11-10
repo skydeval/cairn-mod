@@ -43,11 +43,17 @@
 //! deferral's pass time and the latest reason are kept in memory
 //! ([`deferral`]) for the scheduled-actions screen, never stored.
 //!
-//! **The email.** After the takedown commits, a row whose
-//! `emailSubject` and `emailContent` are both non-empty goes to the
-//! [`ScheduledEmail`] seam;  provides the sending implementation.
-//! Until then [`SkipEmail`] logs `scheduled_action_email_skipped` and writes
-//! no `modEventEmail`.
+//! **The email.** After the takedown commits, a row
+//! whose `emailSubject` and `emailContent` are both non-empty is sent
+//! through the route's send path ([`EmitRoute::mailer`]) with the
+//! scheduler's slot wait ([`SCHEDULER_WAIT`]), in no transaction; then its
+//! `modEventEmail` is written in its own transaction through the common
+//! event path ([`EmitOptions::scheduled`] on the email: no second send, no
+//! scope step, no auto-tagger), with the row's `created_by` and `modTool`
+//! and Ozone's comment ([`EMAIL_DELIVERED`], [`EMAIL_FAILED`]). The send
+//! runs inside the pass, so later due rows wait behind it, as in Ozone. A
+//! failed email transaction logs `scheduled_action_email_lost`, and
+//! `email_sent_unrecorded` when the email was delivered.
 //!
 //! **One clock.** `T` and every stamp are database clock reads; the
 //! process clock only paces (the 10 s answer age, the 5 s E1 wait, the 30 s
@@ -58,17 +64,17 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::auth::roles::Role;
 use crate::clients::pds::RecordSource;
+use crate::communication::send::{EmailRequest, SCHEDULER_WAIT};
 use crate::error::XrpcError;
 use crate::intake::AuthorResolver;
 use crate::intake::emit::EmitOptions;
-use crate::model::events::is_already_taken_down;
+use crate::model::events::{Event, EventType, is_already_taken_down};
 use crate::model::scheduled::{self, COLUMNS, NOT_DUE, NOT_PENDING, Row, UNKNOWN_ERROR};
 use crate::model::scope::{
     E1Caller, MEMBERSHIP_BUDGET, MemberStatus, MembershipSource, ModeView, checks_membership,
@@ -224,7 +230,13 @@ fn clear_deferral(pool: &PgPool, id: i64) {
         .remove(&key(pool, id));
 }
 
-/// What the email seam gets for a fired row.
+/// The scheduler's email comment when delivered (Ozone's `join('.')`,
+/// ; ).
+pub const EMAIL_DELIVERED: &str = "Communication attached to scheduled action.";
+/// The same when not delivered.
+pub const EMAIL_FAILED: &str = "Communication attached to scheduled action.Email delivery failed";
+
+/// A fired row's email.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredEmail {
     /// The `scheduled_action` row.
@@ -241,31 +253,6 @@ pub struct FiredEmail {
     pub content: String,
     /// The row's `modTool` bytes.
     pub mod_tool: Option<Vec<u8>>,
-}
-
-/// The scheduled email's send, after the takedown committed and
-/// outside every transaction.  implements it with its send path and
-/// `modEventEmail`.
-pub trait ScheduledEmail: Send + Sync + 'static {
-    /// Send `email`.
-    fn send<'a>(&'a self, email: &'a FiredEmail) -> BoxFuture<'a, ()>;
-}
-
-/// The seam before : logs `scheduled_action_email_skipped`, writes
-/// nothing.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SkipEmail;
-
-impl ScheduledEmail for SkipEmail {
-    fn send<'a>(&'a self, email: &'a FiredEmail) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            tracing::info!(
-                event = "scheduled_action_email_skipped",
-                id = email.row_id,
-                did = %email.did
-            );
-        })
-    }
 }
 
 /// What a pass did.
@@ -312,8 +299,6 @@ pub struct Scheduler<M, I, R, A, D> {
     /// The event path: the intake, both labelers, E5 on the background
     /// class, the pusher.
     pub route: EmitRoute<M, I, R, A, D>,
-    /// The email seam.
-    pub email: Arc<dyn ScheduledEmail>,
     /// The randomized gate's source (tests fix it).
     pub draw: fn() -> f64,
     /// E5 for the fire's capture: every call on the background reserve,
@@ -329,13 +314,12 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
-    /// A scheduler over `route`, skipping email, with the system draw and
-    /// the route's background E5.
+    /// A scheduler over `route` (its send path sends the rows' emails), with
+    /// the system draw and the route's background E5.
     pub fn new(route: EmitRoute<M, I, R, A, D>) -> Self {
         Self {
             background: route.background.clone(),
             route,
-            email: Arc::new(SkipEmail),
             draw,
         }
     }
@@ -345,13 +329,6 @@ where
     #[must_use]
     pub fn with_background(mut self, background: Arc<I>) -> Self {
         self.background = background;
-        self
-    }
-
-    /// The same with `email` as the scheduled email's send ().
-    #[must_use]
-    pub fn with_email(mut self, email: Arc<dyn ScheduledEmail>) -> Self {
-        self.email = email;
         self
     }
 
@@ -578,11 +555,90 @@ where
                         content: action.email_content.clone().unwrap_or_default(),
                         mod_tool: row.mod_tool.clone(),
                     };
-                    self.email.send(&email).await;
+                    self.send_email(&email).await;
                 }
                 Ok(Fire::Fired(emitted.event_id))
             }
             Err(e) => Ok(self.refused(&e).await),
+        }
+    }
+
+    /// A fired row's email: the send, outside every
+    /// transaction, then its `modEventEmail` in its own transaction. Neither
+    /// changes the row's outcome: the takedown stands whatever happens here.
+    async fn send_email(&self, email: &FiredEmail) {
+        let (delivered, host) = match &self.route.mailer {
+            Some(m) => {
+                let sent = m
+                    .send(EmailRequest {
+                        recipient_did: &email.did,
+                        subject: &email.subject,
+                        content: &email.content,
+                        wait: SCHEDULER_WAIT,
+                        resolved: None,
+                    })
+                    .await;
+                (sent.outcome.is_delivered(), sent.host)
+            }
+            // `cairn serve` always gives the route a send path; without one
+            // nothing is sent, and the event records that.
+            None => {
+                tracing::error!(event = "email_sender_missing", did = %email.did);
+                (false, None)
+            }
+        };
+        let lost = |error: &str| {
+            tracing::error!(
+                event = "scheduled_action_email_lost",
+                id = email.row_id,
+                did = %email.did,
+                error = error,
+            );
+            if delivered {
+                tracing::error!(
+                    event = "email_sent_unrecorded",
+                    did = %email.did,
+                    host = host.as_deref().unwrap_or(""),
+                    error = error,
+                );
+            }
+        };
+        let Ok(subject) = Subject::account(&email.did) else {
+            lost("InvalidSubject");
+            return;
+        };
+        let mut ev = Event::new(EventType::Email, subject, &email.created_by);
+        ev.email_subject_line = Some(email.subject.clone());
+        ev.email_content = Some(email.content.clone());
+        ev.email_is_delivered = delivered;
+        ev.comment = Some(
+            if delivered {
+                EMAIL_DELIVERED
+            } else {
+                EMAIL_FAILED
+            }
+            .to_owned(),
+        );
+        ev.mod_tool.clone_from(&email.mod_tool);
+        let opts = EmitOptions {
+            labelers: &self.route.app.labelers,
+            deadline: RequestBudget::start().deadline(),
+            interactive_first: 0,
+            background: &*self.background,
+            cascade: false,
+            caller: None,
+            scheduled: Some(email.row_id),
+            mailer: None,
+        };
+        match self.route.intake.emit(&ev, &opts).await {
+            Ok(emitted) => {
+                if emitted.outbox_changed
+                    && let Some(p) = &self.route.pusher
+                {
+                    p.kick();
+                }
+            }
+            Err(e) => lost(e.body().error.as_ref()),
         }
     }
 

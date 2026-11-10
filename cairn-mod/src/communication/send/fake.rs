@@ -18,6 +18,8 @@ pub struct SentMail {
     pub subject: String,
     /// The content.
     pub content: String,
+    /// The slot wait the caller asked for.
+    pub wait: Duration,
 }
 
 /// A hook run when a send starts (e.g. an E1 fake flipping a member out).
@@ -69,6 +71,7 @@ impl Mailer for FakeMailer {
                 did: req.recipient_did.to_owned(),
                 subject: req.subject.to_owned(),
                 content: req.content.to_owned(),
+                wait: req.wait,
             });
             let hook = self.on_send.lock().unwrap().clone();
             if let Some(h) = hook {

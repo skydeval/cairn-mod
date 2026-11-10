@@ -37,6 +37,26 @@
 //! `strikeExpiresAt` measured from the execution time. Scheduled needs every
 //! selected subject to be an account. The comment carries L23's warning when
 //! the member revealed private content of a listed subject.
+//!
+//! **Email**, moderator+ only, for
+//! account subjects only: the form's Email button posts to [`EMAIL_PATH`],
+//! under `/ui/email/` (one of [`super::LONG_READ_ROUTES`]), one chunk of at
+//! most [`EMAIL_CHUNK`] per post, its emails sent at once (the send path's
+//! slots queue them, ), the next chunk carried as above. Each is
+//! its own service-layer `modEventEmail` with only `subjectLine`, `content`
+//! and `comment` (no strike fields, `policies` or `reportAction`), under
+//! [`EMAIL_WARNING`]. Per recipient, every `{{handle}}` is replaced,
+//! case-insensitively, with that account's handle, taken as `getRepos` takes
+//! it ([`recipient_handle`]: the stored identity, else an identity
+//! resolution that writes no row), then the markdown is rendered. Empty
+//! content refuses the submit ([`NO_CONTENT`]); an account whose content
+//! needs a handle it has none for is refused ([`NO_HANDLE`]); a record
+//! subject is refused ([`EMAIL_REPO_ONLY`]). Each row says delivered, not
+//! delivered, not attempted (`busy`, with **Send again**: that account alone,
+//! posted the same way) or refused. A chunk's handle lookups run at once
+//! beside nothing else, so they add at most one resolution's bound (about 5
+//! s) to whole-request bound (about 146 s): about 151 s, under the
+//! 200 s proxy timeout.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -49,6 +69,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::actions::{COMMENT_WARNING, Fields, build, has_private_view};
+use super::compose::{EMAIL_WARNING, may_email};
+use super::email::fill_handle_and_render;
 use super::status::StatusView;
 use super::subject::parse_subject;
 use super::{
@@ -56,8 +78,9 @@ use super::{
     signed_in,
 };
 use crate::auth::roles::{Capability, Role, require};
+use crate::communication::send::{NotDelivered, Outcome as SendOutcome};
 use crate::error::{Error, XrpcError};
-use crate::model::events::{EventType, mod_tool};
+use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
 use crate::model::scheduled::schedule::Request;
 use crate::model::scheduled::{RawAction, Scheduling, TAKEDOWN_TYPE, TakedownAction};
 use crate::xrpc::compat::time;
@@ -74,6 +97,15 @@ pub const CLEAR_PATH: &str = "/ui/workspace/clear";
 pub const BATCH_PATH: &str = "/ui/workspace/batch";
 /// Submit one chunk (CSRF), under a long-read route.
 pub const SUBMIT_PATH: &str = "/ui/workspace/run/submit";
+/// Submit one email chunk (CSRF), under `/ui/email/`.
+pub const EMAIL_PATH: &str = "/ui/email/workspace";
+/// Accounts per email chunk, sent at once (the stock UI's 25).
+pub const EMAIL_CHUNK: usize = 25;
+/// Empty content refuses the whole submit (the stock UI's words).
+pub const NO_CONTENT: &str = "Email content is required for email events";
+/// An account with no handle for a `{{handle}}` (the stock UI's words).
+pub const NO_HANDLE: &str =
+    "Email content has template placeholder but no handle account data found";
 /// The workspace's `modTool.name`.
 pub const TOOL: &str = "cairn-ui/workspace";
 /// Subjects per chunk (the stock UI's) for every type but the enforcing
@@ -351,6 +383,10 @@ pub struct WorkspaceTemplate<'a> {
     pub enforce: bool,
     /// Every listed subject is an account (Scheduled is offered).
     pub all_accounts: bool,
+    /// The member may send email.
+    pub email: bool,
+    /// [`EMAIL_WARNING`].
+    pub email_warning: &'a str,
     /// The paths.
     pub paths: Paths,
 }
@@ -368,6 +404,8 @@ pub struct Paths {
     pub batch: &'static str,
     /// [`SUBMIT_PATH`].
     pub submit: &'static str,
+    /// [`EMAIL_PATH`].
+    pub email: &'static str,
 }
 
 const PATHS: Paths = Paths {
@@ -376,6 +414,7 @@ const PATHS: Paths = Paths {
     clear: CLEAR_PATH,
     batch: BATCH_PATH,
     submit: SUBMIT_PATH,
+    email: EMAIL_PATH,
 };
 
 async fn instance_names(pool: &PgPool, key: &str, by_name: bool) -> Result<Vec<String>, Error> {
@@ -479,6 +518,8 @@ pub async fn screen(
                 comment_warning: if warn { COMMENT_WARNING } else { "" },
                 enforce: require(Some(s.role), Capability::Enforce).is_ok(),
                 all_accounts,
+                email: may_email(s.role),
+                email_warning: EMAIL_WARNING,
                 paths: PATHS,
             },
         )))
@@ -577,6 +618,20 @@ pub struct Outcome {
     pub ok: bool,
     /// The event id, or the refusal.
     pub text: String,
+    /// An email not attempted (`busy`): Send again's fields, that account
+    /// alone; else empty.
+    pub resend: Vec<(String, String)>,
+}
+
+impl Outcome {
+    fn new(subject: String, ok: bool, text: String) -> Self {
+        Self {
+            subject,
+            ok,
+            text,
+            resend: Vec::new(),
+        }
+    }
 }
 
 /// A chunk's results.
@@ -740,12 +795,14 @@ async fn run_chunk(
                     .succeeded
                     .iter()
                     .map(|s| Outcome {
+                        resend: Vec::new(),
                         subject: s.clone(),
                         ok: true,
                         text: "scheduled".to_owned(),
                     })
                     .collect();
                 v.extend(out.failed.iter().map(|x| Outcome {
+                    resend: Vec::new(),
                     subject: x.subject.clone(),
                     ok: false,
                     text: match &x.error_code {
@@ -758,6 +815,7 @@ async fn run_chunk(
             Err(e) => chunk
                 .iter()
                 .map(|s| Outcome {
+                    resend: Vec::new(),
                     subject: s.clone(),
                     ok: false,
                     text: refusal_text(&e),
@@ -779,6 +837,7 @@ async fn run_chunk(
                 Ok(x) => x,
                 Err(m) => {
                     return Ok(Outcome {
+                        resend: Vec::new(),
                         subject,
                         ok: false,
                         text: m.to_owned(),
@@ -788,6 +847,7 @@ async fn run_chunk(
             if ev.kind == EventType::Takedown && mode == "suspension" && ev.timed_hours().is_none()
             {
                 return Ok(Outcome {
+                    resend: Vec::new(),
                     subject,
                     ok: false,
                     text: "A suspension needs a duration in hours.".to_owned(),
@@ -797,6 +857,7 @@ async fn run_chunk(
                 Ok(_) => {}
                 Err(m) => {
                     return Ok(Outcome {
+                        resend: Vec::new(),
                         subject,
                         ok: false,
                         text: m.to_owned(),
@@ -806,11 +867,13 @@ async fn run_chunk(
             ev.mod_tool = tool(batch, size, ev.mod_tool.as_deref());
             Ok::<_, Error>(match svc.emit(role, ev, blobs).await {
                 Ok(id) => Outcome {
+                    resend: Vec::new(),
                     subject,
                     ok: true,
                     text: format!("event {id}"),
                 },
                 Err(e) => Outcome {
+                    resend: Vec::new(),
                     subject,
                     ok: false,
                     text: refusal_text(&e),
@@ -823,12 +886,140 @@ async fn run_chunk(
     Ok(Ok(outcomes.into_iter().collect::<Result<Vec<_>, _>>()?))
 }
 
+/// Whether `content` holds a `{{handle}}`, matched case-insensitively (a
+/// cairn choice, to match the case-insensitive replacement, ).
+pub fn needs_handle(content: &str) -> bool {
+    content.to_ascii_lowercase().contains("{{handle}}")
+}
+
+/// `did`'s handle where `getRepos` takes it: the stored
+/// identity when cairn has one (its handle, which may be none), else an
+/// identity resolution through the service layer. Writes no row.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn recipient_handle(st: &UiState, did: &str) -> Result<Option<String>, Error> {
+    if let Some((handle, _)) = crate::xrpc::compat::stored_identity(&st.pool, did).await? {
+        return Ok(handle.filter(|h| !h.is_empty()));
+    }
+    Ok(match &st.service {
+        Some(svc) => svc.resolve_handle(did).await,
+        None => None,
+    })
+}
+
+/// The fields that post `subject` alone with the same email (Send again).
+fn resend_fields(f: &Fields, size: usize, subject: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = f
+        .pairs()
+        .iter()
+        .filter(|(k, _)| k != "subject" && k != "total")
+        .cloned()
+        .collect();
+    v.push(("total".to_owned(), size.to_string()));
+    v.push(("subject".to_owned(), subject.to_owned()));
+    v
+}
+
+/// Run one email chunk: every account's email at once, each
+/// its own service-layer `modEventEmail`.
+async fn run_email_chunk(
+    st: &UiState,
+    svc: &dyn super::service::UiService,
+    (role, member): (Role, &str),
+    f: &Fields,
+    chunk: &[String],
+    b: Batch<'_>,
+) -> Result<Vec<Outcome>, Error> {
+    let subject_line = f.get("subject_line");
+    let content = f.get("content");
+    let comment = f.text("comment");
+    let needs = needs_handle(content);
+    let outcomes = futures_util::stream::iter(chunk.iter().cloned())
+        .map(|subject| {
+            let comment = comment.clone();
+            async move {
+                let Some(account) = parse_subject(&subject) else {
+                    return Ok(Outcome::new(
+                        subject,
+                        false,
+                        "Not a DID or a record at-URI.".to_owned(),
+                    ));
+                };
+                if account.is_record() {
+                    return Ok(Outcome::new(subject, false, EMAIL_REPO_ONLY.to_owned()));
+                }
+                let handle = if needs {
+                    match recipient_handle(st, account.did()).await? {
+                        Some(h) => h,
+                        None => return Ok(Outcome::new(subject, false, NO_HANDLE.to_owned())),
+                    }
+                } else {
+                    String::new()
+                };
+                let mut ev = Event::new(EventType::Email, account, member);
+                ev.email_subject_line = Some(subject_line.to_owned());
+                ev.email_content = Some(fill_handle_and_render(content, &handle));
+                ev.comment = comment;
+                ev.mod_tool = tool(b.id, b.size, None);
+                Ok::<_, Error>(match svc.emit_email(role, ev).await {
+                    Ok((id, sent)) => match sent {
+                        Some(SendOutcome::Delivered) => {
+                            Outcome::new(subject, true, format!("delivered (event {id})"))
+                        }
+                        Some(SendOutcome::NotDelivered(NotDelivered::Busy)) => {
+                            let mut o = Outcome::new(
+                                subject.clone(),
+                                false,
+                                format!("not attempted: cairn was too busy to send (event {id})"),
+                            );
+                            o.resend = resend_fields(f, b.size, &subject);
+                            o
+                        }
+                        _ => Outcome::new(subject, false, format!("not delivered (event {id})")),
+                    },
+                    Err(e) => {
+                        Outcome::new(subject, false, format!("refused: {}", refusal_text(&e)))
+                    }
+                })
+            }
+        })
+        .buffered(EMAIL_CHUNK)
+        .collect::<Vec<_>>()
+        .await;
+    outcomes.into_iter().collect()
+}
+
 /// `POST /ui/workspace/run/submit` (CSRF): one chunk of the selected
 /// `subject`s with the form's fields; `total` carries the batch size across
 /// chunks.
 pub async fn submit(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    submit_chunk(st, headers, body, false).await
+}
+
+/// `POST /ui/email/workspace` (CSRF): one email chunk of the selected
+/// `subject`s, as [`submit`].
+pub async fn email_submit(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    submit_chunk(st, headers, body, true).await
+}
+
+async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool) -> Response {
     member_post!(st, headers, body, s);
     let f = Fields::parse(&body);
+    if email {
+        if !may_email(s.role) {
+            tracing::info!(event = "ui_email_refused", did = %s.did, role = s.role.as_str());
+            return no_store(page(
+                StatusCode::FORBIDDEN,
+                "refused",
+                "Only a moderator or admin can send email.",
+            ));
+        }
+        if f.get("content").trim().is_empty() {
+            return no_store(page(StatusCode::BAD_REQUEST, "refused", NO_CONTENT));
+        }
+    }
     let selected = f.all("subject");
     if selected.is_empty() {
         return no_store(page(
@@ -849,19 +1040,28 @@ pub async fn submit(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         .parse::<usize>()
         .unwrap_or(selected.len())
         .max(selected.len());
-    let size_of = chunk_size(f.get("action"), f.get("mode"));
+    let size_of = if email {
+        EMAIL_CHUNK
+    } else {
+        chunk_size(f.get("action"), f.get("mode"))
+    };
     let (chunk, rest) = selected.split_at(selected.len().min(size_of));
     let r = async {
         let batch = batch_id(&st.pool, &s.did).await?;
         let b = Batch { id: &batch, size };
-        let outcomes = match run_chunk(&st, svc.as_ref(), (s.role, &s.did), &f, chunk, b).await? {
-            Ok(o) => o,
-            Err(m) => return Ok(no_store(page(StatusCode::BAD_REQUEST, "refused", m))),
+        let who = (s.role, s.did.as_str());
+        let outcomes = if email {
+            run_email_chunk(&st, svc.as_ref(), who, &f, chunk, b).await?
+        } else {
+            match run_chunk(&st, svc.as_ref(), who, &f, chunk, b).await? {
+                Ok(o) => o,
+                Err(m) => return Ok(no_store(page(StatusCode::BAD_REQUEST, "refused", m))),
+            }
         };
         tracing::info!(
             event = "ui_workspace_chunk",
             by = %s.did,
-            action = f.get("action"),
+            action = if email { "modEventEmail" } else { f.get("action") },
             subjects = chunk.len(),
             succeeded = outcomes.iter().filter(|o| o.ok).count(),
             remaining = rest.len()
@@ -883,7 +1083,7 @@ pub async fn submit(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             outcomes: &outcomes,
             next,
             remaining: rest.len(),
-            submit: SUBMIT_PATH,
+            submit: if email { EMAIL_PATH } else { SUBMIT_PATH },
             fragment: is_swap(&headers),
         };
         Ok::<_, Error>(no_store(if t.fragment {

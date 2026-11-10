@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::Role;
+use crate::communication::send::fake::FakeMailer;
 use crate::config::Mode;
 use crate::intake::tests::{AUTHOR, scoped};
 use crate::model::labels::active_rows;
@@ -68,7 +69,6 @@ fn scheduler(
 > {
     Scheduler {
         route: r.clone(),
-        email: Arc::new(SkipEmail),
         draw: || 0.999,
         background: r.background.clone(),
     }
@@ -110,6 +110,121 @@ async fn labels(pool: &PgPool, src: &str, did: &str) -> Vec<String> {
         .collect()
 }
 
+async fn tag_events(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventTag'",
+    )
+    .await
+}
+
+/// The scheduler's email event: creator, comment, subject line, content,
+/// isDelivered, modTool, strike count, severity, policies, id.
+type EmailRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<Vec<u8>>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+async fn scheduled_email(pool: &PgPool) -> EmailRow {
+    sqlx::query_as(
+        "SELECT created_by, comment, email_subject_line, email_content, email_is_delivered,
+                mod_tool, strike_count, severity_level, policies, id
+         FROM moderation_event WHERE action = 'modEventEmail'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A scheduled takedown with an email, due now, in community mode.
+async fn emailing(pool: &PgPool) -> (Route, Arc<FakeMailer>, i64) {
+    let e = env(pool).await;
+    e.member(MODERATOR, Role::Moderator).await;
+    let mut r = route(e.state.clone(), pool, scoped(Mode::Community));
+    let mailer = Arc::new(FakeMailer::default());
+    r.mailer = Some(mailer.clone());
+    let id = sched(
+        &r,
+        AUTHOR,
+        json!({"comment": "why", "emailSubject": "s", "emailContent": "c"}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
+    (r, mailer, id)
+}
+
+///  's other comment: a send that is not delivered
+/// is recorded "Communication attached to scheduled action.Email delivery
+/// failed" with `isDelivered` false; the takedown stands; nothing is sent
+/// twice; the chain verifies.
+#[sqlx::test]
+async fn a_scheduled_email_not_delivered(pool: PgPool) {
+    let (r, mailer, id) = emailing(&pool).await;
+    mailer.answer(crate::communication::send::Outcome::NotDelivered(
+        crate::communication::send::NotDelivered::NotSent,
+    ));
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(row(&pool, id).await.status, "executed");
+    assert_eq!(mailer.sends().len(), 1, "one send");
+    let email = scheduled_email(&pool).await;
+    assert_eq!(email.1.as_deref(), Some(EMAIL_FAILED));
+    assert_eq!(email.4, Some(false));
+    assert_eq!(email.3.as_deref(), Some("c"), "the content is stored");
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+    // The next pass sends nothing more.
+    scheduler(&r).pass().await.unwrap();
+    assert_eq!(mailer.sends().len(), 1);
+}
+
+///  / : when the email's transaction
+/// fails after a delivered send, the takedown stands, no email event is
+/// written, and `scheduled_action_email_lost` and `email_sent_unrecorded`
+/// are logged without the text.
+#[sqlx::test]
+async fn a_lost_scheduled_email_is_logged(pool: PgPool) {
+    let (r, mailer, id) = emailing(&pool).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_email() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_email BEFORE INSERT ON moderation_event
+             FOR EACH ROW WHEN (NEW.action = 'modEventEmail') EXECUTE FUNCTION refuse_email();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let cap = Capture::default();
+    let _g = cap.install();
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(
+        row(&pool, id).await.status,
+        "executed",
+        "the takedown stands"
+    );
+    assert_eq!(mailer.sends().len(), 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM moderation_event WHERE action = 'modEventEmail'"
+        )
+        .await,
+        0
+    );
+    let log = cap.text();
+    assert!(log.contains("scheduled_action_email_lost"), "{log}");
+    assert!(log.contains("email_sent_unrecorded"), "{log}");
+    assert!(!log.contains("scheduled_action_email_skipped"));
+}
+
 async fn takedowns(pool: &PgPool) -> i64 {
     count(
         pool,
@@ -123,12 +238,14 @@ async fn takedowns(pool: &PgPool) -> i64 {
 /// fields; the row executed with its event; a permanent `!takedown` on the
 /// public labeler, no `suspend_until`; the author notified; the tag still
 /// there; `acknowledgeAccountSubjects` stored, not cascaded; a strike
-/// recompute; the email skipped and logged.
+/// recompute; the email sent and recorded.
 #[sqlx::test]
 async fn an_exact_fire(pool: PgPool) {
     let e = env(&pool).await;
     e.member(MODERATOR, Role::Moderator).await;
-    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let mut r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let mailer = Arc::new(FakeMailer::default());
+    r.mailer = Some(mailer.clone());
     let id = sched(
         &r,
         AUTHOR,
@@ -157,6 +274,7 @@ async fn an_exact_fire(pool: PgPool) {
         .unwrap();
     tx.commit().await.unwrap();
 
+    let tags_before = tag_events(&pool).await;
     let cap = Capture::default();
     let _g = cap.install();
     let interactive_before = *r.intake.index.calls.lock().unwrap();
@@ -237,16 +355,49 @@ async fn an_exact_fire(pool: PgPool) {
         .await,
         1
     );
-    assert!(cap.text().contains("scheduled_action_email_skipped"));
+    assert!(!cap.text().contains("scheduled_action_email_skipped"));
     assert_eq!(
         count(
             &pool,
             "SELECT count(*) FROM moderation_event WHERE action NOT IN \
-             ('modEventTakedown', 'scheduleTakedownEvent', 'modEventTag', 'modEventReport')"
+             ('modEventTakedown', 'scheduleTakedownEvent', 'modEventTag', 'modEventReport', \
+              'modEventEmail')"
         )
         .await,
         0,
-        "no email event before "
+        "the takedown and its email only"
+    );
+    // The email: one send with the scheduler's slot wait,
+    // after the takedown, then its event by the row's creator.
+    let sends = mailer.sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!(
+        (
+            sends[0].did.as_str(),
+            sends[0].subject.as_str(),
+            sends[0].content.as_str()
+        ),
+        (AUTHOR, "s", "c")
+    );
+    assert_eq!(sends[0].wait, crate::communication::send::SCHEDULER_WAIT);
+    let email = scheduled_email(&pool).await;
+    assert_eq!(email.0, MODERATOR);
+    assert_eq!(email.1.as_deref(), Some(EMAIL_DELIVERED));
+    assert_eq!(
+        (email.2.as_deref(), email.3.as_deref(), email.4),
+        (Some("s"), Some("c"), Some(true))
+    );
+    assert_eq!(email.5, r1.mod_tool, "the row's modTool");
+    assert_eq!(
+        (email.6, email.7, email.8),
+        (None, None, None),
+        "no strike fields or policies"
+    );
+    assert!(email.9 > event_id, "after the takedown");
+    assert_eq!(
+        tag_events(&pool).await,
+        tags_before,
+        "no auto-tagger at the fire or the email"
     );
     // The E1 check was a background call.
     let calls = r.intake.membership.calls.lock().unwrap().clone();

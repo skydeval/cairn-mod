@@ -455,6 +455,11 @@ pub fn router(state: UiState) -> Router {
             workspace::SUBMIT_PATH,
             axum::routing::post(workspace::submit),
         )
+        // : the workspace's email chunks, under `/ui/email/`.
+        .route(
+            workspace::EMAIL_PATH,
+            axum::routing::post(workspace::email_submit),
+        )
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
         .route("/ui/subject", get(subject::subject))

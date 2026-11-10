@@ -105,7 +105,14 @@ pub struct EmitOptions<'a, I> {
     /// scope per row on the background E1 class), the auto-tagger is not
     /// run, and the event transaction takes the row after the chain-tip lock
     /// ([`crate::model::scheduled::claim_for_fire`]) and marks it executed
-    /// with the takedown. `None` for every other caller.
+    /// with the takedown.
+    ///
+    /// On a `modEventEmail`, the scheduler writing row `id`'s email after
+    /// the fire committed: the email was already sent, so
+    /// there is no send (the event's `isDelivered` is the send's outcome, as
+    /// given), no feed prefetch, no scope step or re-check and no
+    /// auto-tagger; the event takes the common path otherwise. `None` for
+    /// every other caller.
     pub scheduled: Option<i64>,
     /// : the send path a `modEventEmail` with `content` sends
     /// through. `None` (a caller that sends no email) refuses such an
@@ -694,14 +701,23 @@ where
         };
         let mut ev = ev.clone();
         let mut sent = None;
+        // : the scheduler's email was sent before this call; it
+        // runs no auto-tagger, so it fetches no feed either.
+        let scheduler = opts.scheduled.is_some();
         // Step 5's last part:  author-feed prefetch, started now and
         // run beside the send; it cannot refuse the request (a failed one is
         // no feed), and one not done 10 s after the send ends is dropped
         // (no `lang:` tag), so the transaction makes no network call.
         let fetch_ev = ev.clone();
-        let mut feed_fut = Box::pin(async move { self.feed_for(&fetch_ev).await.ok().flatten() });
+        let mut feed_fut = Box::pin(async move {
+            if scheduler {
+                None
+            } else {
+                self.feed_for(&fetch_ev).await.ok().flatten()
+            }
+        });
         let mut feed: Option<Feed> = None;
-        if ev.sends_email() {
+        if ev.sends_email() && !scheduler {
             let Some(mailer) = opts.mailer else {
                 tracing::error!(event = "email_sender_missing", did = ev.subject.did());
                 return Err(XrpcError::internal());
@@ -736,7 +752,7 @@ where
             // 1's request budget. It only refuses, never widens: the subject
             // keeps step 4's tracked state.
             let used_scope = scope::emit_path(&ev) == scope::Path::Punitive || !tracked;
-            if used_scope && scoped_at.elapsed() > EMAIL_RECHECK_AFTER {
+            if !scheduler && used_scope && scoped_at.elapsed() > EMAIL_RECHECK_AFTER {
                 let mode = self.scope.current().mode;
                 scope::enforce(
                     &mode,
@@ -812,9 +828,12 @@ where
             .await
             .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger.
+        //  report-row step, then  auto-tagger,
+        // which the scheduler's email does not run.
         report_action(tx, &ev, written.event_id).await?;
-        self.autotag(tx, &ev, feed).await?;
+        if opts.scheduled.is_none() {
+            self.autotag(tx, &ev, feed).await?;
+        }
         let mut snapshot = None;
         if let Some(r) = reads {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;

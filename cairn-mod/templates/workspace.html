@@ -43,6 +43,13 @@
 {% if !severities.is_empty() %}<label>Severity <select name="severity"><option value="">none</option>{% for v in severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}
 </fieldset>{% endif %}
 <button>Run on the selected subjects</button>
+{% if email %}<fieldset class="workspace-email"><legend>Email</legend>
+<p class="email-warning">{{ email_warning }}</p>
+<p class="hint">Accounts only, 25 per post. Each account's <code>&#123;&#123;handle&#125;&#125;</code> is filled with its own handle. Only the subject line, the content and the comment above are sent: no strikes, policies or reports.</p>
+<label>Subject line <input name="subject_line"></label>
+<label>Content (markdown) <textarea name="content" rows="6"></textarea></label>
+<button class="secondary" formaction="{{ paths.email }}" hx-post="{{ paths.email }}">Email the selected accounts</button>
+</fieldset>{% endif %}
 </form>
 {% for i in items %}<form id="rm-{{ loop.index }}" method="post" action="{{ paths.remove }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ i.subject }}"></form>
 {% endfor %}

@@ -59,6 +59,14 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { Err(XrpcError::internal()) })
     }
 
+    /// : `did`'s handle from an identity resolution (the DID
+    /// document's `alsoKnownAs`), for an account cairn stores no identity
+    /// for, as `getRepos` falls back to one. The resolver's in-memory cache
+    /// only: no row is written. A service without a resolver knows none.
+    fn resolve_handle<'a>(&'a self, _did: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
     /// A moderator's manual re-read of the record `uri` by `did`
     /// ([`Intake::manual_reread`]): a new E5 re-read episode where
     /// "When the re-read stops" starts one, then a completed read like any
@@ -171,6 +179,18 @@ where
             emit_event::admit_parsed(self, Some(role), &mut ev, &[])?;
             let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
             Ok((emitted.event_id, emitted.email))
+        })
+    }
+
+    fn resolve_handle<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.app
+                .auth
+                .resolver()
+                .resolve(did, crate::clients::did::Freshness::Cached)
+                .await
+                .ok()
+                .and_then(|d| d.handle().map(str::to_owned))
         })
     }
 

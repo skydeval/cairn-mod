@@ -35,6 +35,7 @@ struct Env {
     addr: std::net::SocketAddr,
     http: reqwest::Client,
     mailer: Arc<FakeMailer>,
+    ui: UiState,
 }
 
 async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
@@ -106,6 +107,7 @@ async fn env_with(pool: &PgPool, panel: PanelConfig) -> Env {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let ui = state.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, router(state)).await;
     });
@@ -122,6 +124,7 @@ async fn env_with(pool: &PgPool, panel: PanelConfig) -> Env {
             .build()
             .unwrap(),
         mailer,
+        ui,
     }
 }
 
@@ -172,7 +175,12 @@ async fn emails(pool: &PgPool) -> i64 {
 /// prefix of the shipped proxy templates (#68, T3).
 #[test]
 fn every_email_post_is_a_long_read_route() {
-    for p in [COMPOSE_PATH, STAGE_PATH, SEND_PATH] {
+    for p in [
+        COMPOSE_PATH,
+        STAGE_PATH,
+        SEND_PATH,
+        crate::ui::workspace::EMAIL_PATH,
+    ] {
         assert!(
             LONG_READ_ROUTES
                 .iter()
@@ -700,4 +708,248 @@ async fn the_automated_strike_email(pool: PgPool) {
     let page = unescape(&page);
     assert!(page.contains(CANT_EMAIL), "{page}");
     assert!(!page.contains("auto-email-slot"));
+}
+
+// ---- The workspace's email ----
+
+/// A stored identity for `did` with `handle`.
+async fn stored(pool: &PgPool, did: &str, handle: &str) {
+    let doc = crate::clients::did::DidDocument {
+        also_known_as: vec![format!("at://{handle}")],
+        ..author_doc(did)
+    };
+    let mut c = pool.acquire().await.unwrap();
+    did::store_with_snapshot(&mut c, &doc).await.unwrap();
+}
+
+/// The PLC stub serves `did`'s document with `handle`; cairn stores none.
+fn resolvable(e: &Env, did: &str, handle: &str) {
+    let doc = crate::clients::did::DidDocument {
+        also_known_as: vec![format!("at://{handle}")],
+        ..author_doc(did)
+    };
+    e._xrpc.plc.script(
+        "GET",
+        &format!("/{did}"),
+        [crate::testing::Reply::json(
+            200,
+            &serde_json::to_value(&doc).unwrap(),
+        )],
+    );
+}
+
+async fn ws_post(e: &Env, cookie: &str, form: &[(String, String)]) -> (u16, String) {
+    let refs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    e.post(cookie, crate::ui::workspace::EMAIL_PATH, &refs)
+        .await
+}
+
+fn ws_form(csrf: &str, content: &str, subjects: &[String]) -> Vec<(String, String)> {
+    let mut f: Vec<(String, String)> = [
+        ("csrf", csrf),
+        ("action", "modEventComment"),
+        ("comment", "note"),
+        ("subject_line", "Notice"),
+        ("content", content),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+    .collect();
+    for s in subjects {
+        f.push(("subject".to_owned(), s.clone()));
+    }
+    f
+}
+
+#[test]
+fn a_handle_placeholder_is_found_case_insensitively() {
+    use crate::ui::workspace::needs_handle;
+    assert!(needs_handle("Hi {{handle}}"));
+    assert!(needs_handle("Hi {{HanDle}}"));
+    assert!(!needs_handle("Hi {{ handle }}"));
+    assert!(!needs_handle("Hi handle"));
+}
+
+/// : the workspace's email posts one chunk of 25 at a
+/// time under `/ui/email/`, the next carried in the answer; every account
+/// gets its own `{{handle}}` (any case), from the stored identity or, for an
+/// account cairn stores none for, an identity resolution; an account with
+/// neither is refused, as is a record subject; each email carries only the
+/// subject line, the content and the comment, with the workspace `modTool`.
+#[sqlx::test]
+async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
+    use crate::ui::workspace::{EMAIL_PATH, NO_HANDLE, TOOL, set_batch_id};
+    let e = env(&pool, &["pds.example"]).await;
+    let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    set_batch_id(&pool, MODERATOR, "mail-batch").await.unwrap();
+    let mut subjects: Vec<String> = Vec::new();
+    for i in 0..24 {
+        let did = format!("did:plc:wsmail{i:02}");
+        stored(&pool, &did, &format!("h{i}.example")).await;
+        subjects.push(did);
+    }
+    resolvable(&e, "did:plc:wsresolved", "resolved.example");
+    subjects.push("did:plc:wsresolved".to_owned());
+    // The second chunk.
+    subjects.push("did:plc:wsnohandle".to_owned());
+    subjects.push("at://did:plc:wsmail00/app.bsky.feed.post/1".to_owned());
+    stored(&pool, "did:plc:wsmail24", "h24.example").await;
+    subjects.push("did:plc:wsmail24".to_owned());
+
+    let (s, body) = ws_post(&e, &m, &ws_form(&csrf, "Hi {{HANDLE}}!", &subjects)).await;
+    assert_eq!(s, 200, "{body}");
+    let body = unescape(&body);
+    assert!(body.contains("25 of 25 done"), "{body}");
+    assert!(body.contains("3 more selected"), "{body}");
+    assert!(body.contains(&format!("action=\"{EMAIL_PATH}\"")), "{body}");
+    assert!(body.contains("name=\"total\" value=\"28\""), "{body}");
+    let sends = e.mailer.sends();
+    assert_eq!(sends.len(), 25, "no post exceeds one chunk");
+    for send in &sends {
+        let want = match send.did.as_str() {
+            "did:plc:wsresolved" => "resolved.example".to_owned(),
+            d => format!(
+                "h{}.example",
+                d.trim_start_matches("did:plc:wsmail")
+                    .parse::<u32>()
+                    .unwrap()
+            ),
+        };
+        assert_eq!(send.content, format!("<p>Hi {want}!</p>\n"), "{}", send.did);
+        assert_eq!(send.subject, "Notice");
+        assert_eq!(send.wait, crate::communication::send::INTERACTIVE_WAIT);
+    }
+    type Row = (
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT strike_count, severity_level, policies, comment, mod_tool_name, mod_tool_batch_id
+             FROM moderation_event WHERE action = 'modEventEmail'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 25);
+    for r in &rows {
+        assert_eq!(
+            r,
+            &(
+                None,
+                None,
+                None,
+                Some("note".to_owned()),
+                Some(TOOL.to_owned()),
+                Some("mail-batch".to_owned())
+            )
+        );
+    }
+
+    // The next chunk, as the answer carries it.
+    let mut next = ws_form(&csrf, "Hi {{HANDLE}}!", &subjects[25..]);
+    next.push(("total".to_owned(), "28".to_owned()));
+    let (s, body) = ws_post(&e, &m, &next).await;
+    assert_eq!(s, 200, "{body}");
+    let body = unescape(&body);
+    assert!(body.contains("1 of 3 done"), "{body}");
+    assert!(!body.contains("more selected"));
+    assert!(body.contains(NO_HANDLE), "{body}");
+    assert!(
+        body.contains(crate::model::events::EMAIL_REPO_ONLY),
+        "{body}"
+    );
+    assert_eq!(e.mailer.sends().len(), 26);
+    assert_eq!(emails(&pool).await, 26, "a refused account writes nothing");
+}
+
+///: empty content refuses the whole submit, triage cannot email, and a
+/// `busy` account says not attempted with Send again, which posts that
+/// account alone; the screen offers the Email button to moderators only.
+#[sqlx::test]
+async fn the_workspace_email_refusals_and_send_again(pool: PgPool) {
+    use crate::ui::workspace::{EMAIL_PATH, NO_CONTENT, WORKSPACE_PATH, add};
+    let e = env(&pool, &["pds.example"]).await;
+    let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let (t, tcsrf) = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let one = [AUTHOR.to_owned()];
+    let (s, body) = ws_post(&e, &m, &ws_form(&csrf, "  \n", &one)).await;
+    assert_eq!(s, 400);
+    assert!(body.contains(NO_CONTENT), "{body}");
+    let (s, _) = ws_post(&e, &t, &ws_form(&tcsrf, "Hi", &one)).await;
+    assert_eq!(s, 403);
+    assert!(e.mailer.sends().is_empty());
+    assert_eq!(emails(&pool).await, 0);
+
+    e.mailer.answer(Outcome::NotDelivered(NotDelivered::Busy));
+    let (s, body) = ws_post(&e, &m, &ws_form(&csrf, "Hi", &one)).await;
+    assert_eq!(s, 200, "{body}");
+    let body = unescape(&body);
+    assert!(body.contains("not attempted"), "{body}");
+    assert!(body.contains("Send again"), "{body}");
+    assert!(
+        body.contains(&format!("name=\"subject\" value=\"{AUTHOR}\"")),
+        "{body}"
+    );
+    assert!(body.contains("name=\"total\" value=\"1\""), "{body}");
+    let mut again = ws_form(&csrf, "Hi", &[]);
+    again.push(("total".to_owned(), "1".to_owned()));
+    again.push(("subject".to_owned(), AUTHOR.to_owned()));
+    let (s, body) = ws_post(&e, &m, &again).await;
+    assert_eq!(s, 200, "{body}");
+    assert!(body.contains("delivered (event"), "{body}");
+    assert_eq!(e.mailer.sends().len(), 2);
+
+    add(&pool, MODERATOR, AUTHOR).await.unwrap();
+    add(&pool, TRIAGE, AUTHOR).await.unwrap();
+    let (_, page) = e.get(&m, WORKSPACE_PATH, &[]).await;
+    let page = unescape(&page);
+    assert!(
+        page.contains(&format!("formaction=\"{EMAIL_PATH}\"")),
+        "{page}"
+    );
+    assert!(page.contains(EMAIL_WARNING));
+    let (_, page) = e.get(&t, WORKSPACE_PATH, &[]).await;
+    assert!(!page.contains(EMAIL_PATH));
+}
+
+/// N5: the per-recipient handle lookup writes no row, whether it
+/// reads the stored identity or resolves the DID.
+#[sqlx::test]
+async fn the_handle_lookup_writes_no_rows(pool: PgPool) {
+    use crate::ui::workspace::recipient_handle;
+    let e = env(&pool, &["pds.example"]).await;
+    resolvable(&e, "did:plc:wslookup", "lookup.example");
+    let rows = |pool: PgPool| async move {
+        let n: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM stored_did_document),
+                    (SELECT count(*) FROM tracked_account),
+                    (SELECT count(*) FROM moderation_event)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        n
+    };
+    let before = rows(pool.clone()).await;
+    assert_eq!(
+        recipient_handle(&e.ui, "did:plc:wslookup")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("lookup.example")
+    );
+    assert_eq!(
+        recipient_handle(&e.ui, AUTHOR).await.unwrap().as_deref(),
+        Some("author.example"),
+        "the stored identity"
+    );
+    assert_eq!(
+        recipient_handle(&e.ui, "did:plc:wsnobody").await.unwrap(),
+        None
+    );
+    assert_eq!(rows(pool.clone()).await, before);
 }
