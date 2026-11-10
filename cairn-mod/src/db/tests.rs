@@ -47,6 +47,11 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     .unwrap();
     tables.sort();
     let mut want = vec![
+        "account_strike",
+        "expiring_tag",
+        "set_detail",
+        "set_value",
+        "setting",
         "enforcement_outbox",
         "enforcement_target",
         "hosting_event",
@@ -222,6 +227,206 @@ async fn the_inbox_schema(pool: PgPool) {
     .unwrap();
     assert!(appeal_def.contains("tools.ozone.report.defs#reasonAppeal"));
     assert!(appeal_def.contains("com.atproto.moderation.defs#reasonAppeal"));
+}
+
+///  schema (S4-01): the unique `(did, scope, key)` setting, the
+/// unique set name and `(set_id, value)`, the CHECKs on scope and
+/// `manager_role`, the three new event types, the new columns null by
+/// default and the strike-expiry cursor row.
+#[sqlx::test]
+async fn the_slice_4_schema(pool: PgPool) {
+    let setting = |scope: &'static str, role: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO setting (key, did, value, manager_role, scope, created_by,
+                                      last_updated_by, created_at, updated_at)
+                 VALUES ('tools.ozone.setting.k', 'did:web:svc', '{}', $1, $2, 'did:web:svc',
+                         'did:web:svc', clock_timestamp(), clock_timestamp())",
+            )
+            .bind(role)
+            .bind(scope)
+            .execute(&pool)
+            .await
+        }
+    };
+    setting("instance", Some("tools.ozone.team.defs#roleAdmin"))
+        .await
+        .unwrap();
+    let dup = setting("instance", None).await.unwrap_err();
+    assert_eq!(
+        violation(dup),
+        (
+            UNIQUE_VIOLATION.to_owned(),
+            "setting_did_scope_key_key".to_owned()
+        )
+    );
+    setting("personal", None).await.unwrap();
+    assert_eq!(
+        violation(setting("global", None).await.unwrap_err()).0,
+        CHECK_VIOLATION
+    );
+    sqlx::query("DELETE FROM setting")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        violation(setting("instance", Some("roleAdmin")).await.unwrap_err()).0,
+        CHECK_VIOLATION
+    );
+
+    let set_id: i32 = sqlx::query_scalar(
+        "INSERT INTO set_detail (name, created_at, updated_at)
+         VALUES ('s1', clock_timestamp(), clock_timestamp()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let dup = sqlx::query(
+        "INSERT INTO set_detail (name, created_at, updated_at)
+         VALUES ('s1', clock_timestamp(), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        violation(dup),
+        (
+            UNIQUE_VIOLATION.to_owned(),
+            "set_detail_name_key".to_owned()
+        )
+    );
+    let value = || {
+        sqlx::query(
+            "INSERT INTO set_value (set_id, value, created_at) VALUES ($1, 'v', clock_timestamp())",
+        )
+        .bind(set_id)
+        .execute(&pool)
+    };
+    value().await.unwrap();
+    assert_eq!(
+        violation(value().await.unwrap_err()),
+        (
+            UNIQUE_VIOLATION.to_owned(),
+            "set_value_set_id_value_key".to_owned()
+        )
+    );
+
+    let id = insert_report_event(&pool, 1).await;
+    type Cols = (
+        Option<String>,
+        Option<i32>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<String>,
+        Option<i32>,
+        Option<bool>,
+    );
+    let cols: Cols = sqlx::query_as(
+        "SELECT severity_level, strike_count, strike_expires_at, policies, priority_score,
+                reporter_muted
+         FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cols, (None, None, None, None, None, None));
+    for (seq, action) in [
+        (2, "modEventPriorityScore"),
+        (3, "modEventMuteReporter"),
+        (4, "modEventUnmuteReporter"),
+    ] {
+        sqlx::query(
+            "INSERT INTO moderation_event
+                 (action, subject_type, subject_did, created_by, created_at, chain_seq,
+                  prev_hash, hash)
+             VALUES ($1, 'account', 'did:plc:a', 'did:plc:m', clock_timestamp(), $2,
+                     decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
+        )
+        .bind(action)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("{action}: {e}"));
+    }
+    let bad = sqlx::query(
+        "INSERT INTO moderation_event
+             (action, subject_type, subject_did, created_by, created_at, chain_seq,
+              prev_hash, hash)
+         VALUES ('modEventNope', 'account', 'did:plc:a', 'did:plc:m', clock_timestamp(), 9,
+                 decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(violation(bad).0, CHECK_VIOLATION);
+
+    let cursor: serde_json::Value =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = 'strike_expiry_cursor'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(cursor.is_null());
+    let mut indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname::text FROM pg_indexes
+         WHERE indexname IN ('moderation_event_strike_idx', 'moderation_event_strike_expiry_idx',
+                             'moderation_event_reporter_idx',
+                             'moderation_subject_status_priority_idx',
+                             'account_strike_active_idx', 'expiring_tag_expires_idx',
+                             'expiring_tag_subject_idx', 'set_value_order_idx')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    indexes.sort();
+    assert_eq!(indexes.len(), 8, "{indexes:?}");
+}
+
+/// The  migration over a database at  schema holding rows:
+/// each row keeps its hash and has the new columns null, so its chain
+/// content is as written (P8; `audit::tests` pins the hashes).
+#[sqlx::test(migrations = false)]
+async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
+    let last = MIGRATOR.iter().map(|m| m.version).max().unwrap();
+    assert_eq!(last, 15);
+    for m in MIGRATOR.iter().filter(|m| m.version < last) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let id = insert_report_event(&pool, 1).await;
+    sqlx::query(
+        "INSERT INTO moderation_subject_status (did, record_path, review_state, created_at,
+                                               updated_at)
+         VALUES ('did:plc:a', '', 'open', clock_timestamp(), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before: Vec<u8> = sqlx::query_scalar("SELECT hash FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration_sql(last))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (after, strike, muted): (Vec<u8>, Option<i32>, Option<bool>) = sqlx::query_as(
+        "SELECT hash, strike_count, reporter_muted FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((after, strike, muted), (before, None, None));
+    let (score, until): (i32, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT priority_score, mute_reporting_until FROM moderation_subject_status",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((score, until), (0, None));
 }
 
 /// The SQL of one embedded migration.
