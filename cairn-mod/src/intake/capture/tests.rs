@@ -105,11 +105,7 @@ fn capture_intake(pool: &PgPool, sources: Vec<PublicSource>) -> CaptureIntake {
         pool: pool.clone(),
         config: Arc::new(config),
         scope: ScopeHandle::fixed(scoped(Mode::Community)),
-        membership: Arc::new(E1 {
-            member: Mutex::new(true),
-            fail: Mutex::new(false),
-            delay: Mutex::new(Duration::ZERO),
-        }),
+        membership: Arc::new(E1::new()),
         index: Arc::new(Index::default()),
         pds: Arc::new(Pds::default()),
         appview: Arc::new(Appview::default()),

@@ -169,6 +169,26 @@ struct EventInput {
     strike_expires_at: Option<String>,
     #[serde(default)]
     score: Option<i64>,
+    #[serde(default)]
+    execute_at: Option<String>,
+    #[serde(default)]
+    execute_after: Option<String>,
+    #[serde(default)]
+    execute_until: Option<String>,
+}
+
+/// : an optional datetime field at whole milliseconds; one
+/// that is not a datetime is `400 InvalidRequest`.
+fn parse_time(
+    v: Option<&str>,
+    msg: &'static str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, XrpcError> {
+    v.map(|t| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .map(|t| crate::model::events::truncate_ms(t.with_timezone(&chrono::Utc)))
+            .map_err(|_| invalid(msg))
+    })
+    .transpose()
 }
 
 /// : the strike fields of a takedown or reversal. A count
@@ -266,6 +286,20 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
             ev.add_tags = required(e.add, "a tag event needs add")?;
             ev.remove_tags = required(e.remove, "a tag event needs remove")?;
         }
+        // : logged only; it schedules nothing.
+        EventType::ScheduleTakedown => {
+            ev.schedule = crate::model::events::ScheduleTimes {
+                execute_at: parse_time(e.execute_at.as_deref(), "executeAt must be a datetime")?,
+                execute_after: parse_time(
+                    e.execute_after.as_deref(),
+                    "executeAfter must be a datetime",
+                )?,
+                execute_until: parse_time(
+                    e.execute_until.as_deref(),
+                    "executeUntil must be a datetime",
+                )?,
+            };
+        }
         _ => {}
     }
     Ok((ev, input.subject_blob_cids, input.mod_tool))
@@ -295,7 +329,10 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
         | EventType::Escalate
         | EventType::Comment
         | EventType::Tag
-        | EventType::ResolveAppeal => roles::require(role, Capability::Triage),
+        | EventType::ResolveAppeal
+        // : logged only, triage+ as in Ozone.
+        | EventType::ScheduleTakedown
+        | EventType::CancelScheduledTakedown => roles::require(role, Capability::Triage),
     }
 }
 
@@ -422,6 +459,7 @@ where
             background: &*st.background,
             cascade: true,
             caller: Some(role),
+            scheduled: None,
         };
         let emitted = st.intake.emit(&ev, &opts).await?;
         if emitted.outbox_changed

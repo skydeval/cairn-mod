@@ -29,6 +29,7 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::db::{OrderedTx, TxError};
@@ -47,6 +48,32 @@ pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
 pub const COMMENT: &str = "[SCHEDULED_REVERSAL] Reverting action as originally scheduled";
 /// The most expiries of each kind one pass handles.
 pub const BATCH: i64 = 100;
+
+/// How long from `now` to the next whole minute (at least 1 ms), and that
+/// minute, for the minute-aligned workers.
+pub fn until_next_minute(now: DateTime<Utc>) -> (Duration, DateTime<Utc>) {
+    let into = now.timestamp_millis().rem_euclid(60_000);
+    let wait = u64::try_from(60_000 - into).unwrap_or(60_000).max(1);
+    let minute =
+        DateTime::from_timestamp_millis(now.timestamp_millis() - into + 60_000).unwrap_or(now);
+    (Duration::from_millis(wait), minute)
+}
+
+/// Sleep until the database clock's next whole minute and return it; when
+/// the clock cannot be read, sleep [`TICK`] and return `None`.
+pub async fn next_minute(pool: &PgPool) -> Option<DateTime<Utc>> {
+    match crate::xrpc::compat::db_now(pool).await {
+        Ok(now) => {
+            let (wait, minute) = until_next_minute(now);
+            tokio::time::sleep(wait).await;
+            Some(minute)
+        }
+        Err(_) => {
+            tokio::time::sleep(TICK).await;
+            None
+        }
+    }
+}
 
 /// Whether the restore's timed hold is set.
 ///
@@ -289,6 +316,24 @@ impl Reverser {
             event_id = written.event_id
         );
         Ok(Some(orphan))
+    }
+
+    /// Run [`Reverser::pass`] once a minute, aligned to the database clock's
+    /// minute, forever, publishing on `marks` the minute of each pass once
+    /// it has finished (: the scheduler's pass for a minute
+    /// waits, at most 30 s, for that minute's reversal pass). A pacing
+    /// signal only: nothing is stamped from it.
+    pub async fn run_marked(self, marks: tokio::sync::watch::Sender<Option<DateTime<Utc>>>) {
+        loop {
+            let minute = next_minute(&self.pool).await;
+            if let Err(e) = self.pass().await {
+                tracing::warn!(
+                    event = "scheduled_reversal_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+            marks.send_replace(minute);
+        }
     }
 
     /// Run [`Reverser::pass`] every [`TICK`], forever.

@@ -108,6 +108,18 @@ pub trait UiService: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(), XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
+
+    /// : an admitted `scheduleAction` by the signed-in member
+    /// `member` (moderator+, checked by the caller), exactly as the XRPC
+    /// method runs it ([`crate::xrpc::scheduled::run_schedule`]). A service
+    /// without source clients cannot schedule.
+    fn schedule<'a>(
+        &'a self,
+        _member: &'a str,
+        _req: crate::model::scheduled::schedule::Request,
+    ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -224,6 +236,14 @@ where
                 .await
                 .map(|_| ())
         })
+    }
+
+    fn schedule<'a>(
+        &'a self,
+        member: &'a str,
+        req: crate::model::scheduled::schedule::Request,
+    ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
+        Box::pin(crate::xrpc::scheduled::run_schedule(self, member, req))
     }
 }
 

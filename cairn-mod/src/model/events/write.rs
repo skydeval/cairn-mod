@@ -263,6 +263,19 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .priority_score
             .filter(|_| ev.kind == EventType::PriorityScore),
         reporter_muted: (ev.kind == EventType::Report && ev.reporter_muted).then_some(true),
+        // : a scheduleTakedownEvent's times, each when given.
+        execute_at: ev
+            .schedule
+            .execute_at
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
+        execute_after: ev
+            .schedule
+            .execute_after
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
+        execute_until: ev
+            .schedule
+            .execute_until
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
     }
 }
 

@@ -249,6 +249,8 @@ pub struct QueueRowsTemplate<'a> {
     pub rows: &'a [QueueLine],
     /// The next page's link.
     pub next: Option<String>,
+    /// The CSRF token ( Add to workspace).
+    pub csrf: &'a str,
 }
 
 /// The Queue screen.
@@ -374,7 +376,11 @@ pub async fn queue(
     if is_swap(&headers) {
         return no_store(render(
             StatusCode::OK,
-            &QueueRowsTemplate { rows: &lines, next },
+            &QueueRowsTemplate {
+                rows: &lines,
+                next,
+                csrf: &s.csrf,
+            },
         ));
     }
     let status = match StatusView::gather(&st.pool, &st.status).await {
@@ -417,8 +423,29 @@ pub struct EventsForm {
     pub tag: String,
     /// Comment text (`a||b` = either).
     pub comment: String,
+    /// : a batch id.
+    pub batch: String,
+    /// : a `modTool` name.
+    pub tool: String,
     /// The page cursor.
     pub cursor: String,
+}
+
+/// : the batch page of an event whose `modTool.meta.batchId`
+/// is a non-empty string (as the stock UI's `ReportBatchLink`), else empty.
+pub fn batch_link(mod_tool: Option<&[u8]>) -> String {
+    mod_tool
+        .and_then(crate::model::events::mod_tool::decode)
+        .and_then(|v| {
+            v.pointer("/meta/batchId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|b| !b.is_empty())
+                .map(|b| {
+                    let enc: String = url::form_urlencoded::byte_serialize(b.as_bytes()).collect();
+                    format!("/ui/events/batch/{}", enc.replace('+', "%20"))
+                })
+        })
+        .unwrap_or_default()
 }
 
 /// One event line.
@@ -440,6 +467,8 @@ pub struct EventLine {
     pub detail: String,
     /// The comment, or empty.
     pub comment: String,
+    /// : its batch page, or empty.
+    pub batch: String,
 }
 
 /// An event row as the screens list it.
@@ -475,6 +504,7 @@ pub fn event_line(r: &EventRow) -> EventLine {
         reason: r.report_type.clone().unwrap_or_default(),
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
+        batch: batch_link(r.mod_tool.as_deref()),
     }
 }
 
@@ -495,6 +525,8 @@ pub struct EventsRowsTemplate<'a> {
     pub rows: &'a [EventLine],
     /// The next page's link.
     pub next: Option<String>,
+    /// The CSRF token ( Add to workspace).
+    pub csrf: &'a str,
 }
 
 /// The Events screen.
@@ -519,6 +551,8 @@ pub struct EventsTemplate<'a> {
     pub rows: &'a [EventLine],
     /// The next page's link.
     pub next: Option<String>,
+    /// : the batch page's id, or empty on the Events screen.
+    pub batch_page: &'a str,
 }
 
 /// `GET /ui/events`.
@@ -527,7 +561,28 @@ pub async fn events(
     headers: HeaderMap,
     Query(f): Query<EventsForm>,
 ) -> Response {
-    let s = match signed_in(&st.pool, &headers).await {
+    events_screen(&st, &headers, f, "").await
+}
+
+/// `GET /ui/events/batch/<batchId>`: the Events screen
+/// filtered by `batchId`.
+pub async fn batch_events(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    axum::extract::Path(batch): axum::extract::Path<String>,
+    Query(mut f): Query<EventsForm>,
+) -> Response {
+    f.batch.clone_from(&batch);
+    events_screen(&st, &headers, f, &batch).await
+}
+
+async fn events_screen(
+    st: &UiState,
+    headers: &HeaderMap,
+    f: EventsForm,
+    batch_page: &str,
+) -> Response {
+    let s = match signed_in(&st.pool, headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -540,6 +595,8 @@ pub async fn events(
         ("addedLabels", &f.label),
         ("addedTags", &f.tag),
         ("comment", &f.comment),
+        ("batchId", &f.batch),
+        ("modTool", &f.tool),
         ("cursor", &f.cursor),
     ] {
         if !v.is_empty() {
@@ -565,14 +622,20 @@ pub async fn events(
                 ("label", &f.label),
                 ("tag", &f.tag),
                 ("comment", &f.comment),
+                ("batch", &f.batch),
+                ("tool", &f.tool),
                 ("cursor", &c),
             ],
         )
     });
-    if is_swap(&headers) {
+    if is_swap(headers) {
         return no_store(render(
             StatusCode::OK,
-            &EventsRowsTemplate { rows: &lines, next },
+            &EventsRowsTemplate {
+                rows: &lines,
+                next,
+                csrf: &s.csrf,
+            },
         ));
     }
     let status = match StatusView::gather(&st.pool, &st.status).await {
@@ -595,9 +658,10 @@ pub async fn events(
             csrf: &s.csrf,
             filter: &f,
             types,
-            reasons: reason_options(&st, &f.reason),
+            reasons: reason_options(st, &f.reason),
             rows: &lines,
             next,
+            batch_page,
         },
     ))
 }

@@ -261,7 +261,12 @@ async fn skewed_child() {
 
 /// The modules whose stored and compared times must come from the database
 /// clock, relative to `src/`.
-const CLOCKED: [&str; 17] = [
+const CLOCKED: [&str; 21] = [
+    //  scheduled actions and scheduler, on the same clock.
+    "model/scheduled.rs",
+    "model/scheduled",
+    "workers/scheduler.rs",
+    "xrpc/scheduled.rs",
     "model/events.rs",
     "model/events",
     "model/reports.rs",

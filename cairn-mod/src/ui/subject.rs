@@ -1265,6 +1265,13 @@ pub async fn subject(
         q.append_pair("subject", &view.subject);
         format!("/ui/subject?{}", q.finish())
     };
+    // : the pending schedule and Add to workspace,
+    // above the action panels.
+    let actions =
+        match super::scheduled::subject_section(&st.pool, &s, &subject, &subject_link).await {
+            Ok(x) => format!("{x}{actions}"),
+            Err(e) => return e.into_response(),
+        };
     let inbox_link = if subject.is_record() {
         String::new()
     } else {

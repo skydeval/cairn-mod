@@ -1,0 +1,763 @@
+//! The scheduler, ported from
+//! Ozone's `ScheduledActionProcessor`: its own worker, in every mode, held
+//! with the timed reverser after a restore.
+//!
+//! **The tick.** Once a minute, aligned to the database clock's
+//! minute, the next pass scheduled when one ends (passes never overlap). A
+//! pass ([`Scheduler::pass`]): nothing while `timed_reversals_held_after_
+//! restore` is set (A8: no source read, no write); after waiting at most 30
+//! s for the timed reverser's pass of the same minute ([`Scheduler::run`]),
+//! one `SELECT clock_timestamp()` read `T`, the pending rows due at `T`
+//! (bound into the select, by id), the randomized gate drawn for each
+//! randomized row up front ([`gate`]), then the rest fired one at a time in
+//! id order.
+//!
+//! **Firing one row.** Pre-checks, unlocked, in order: the labels
+//! hold (it stops the whole pass, N4); the row still `pending` (else skip);
+//! the account taken down (then the takedown checks run under the event
+//! locks at once: a row whose account is still taken down fails "Account is
+//! already taken down"; one reversed in between goes on); protected tags as
+//! Ozone's daemon evaluates them (the row's creator, as an admin); scope,
+//! with the effective mode read for this row: in a membership-checking
+//! mode, E1 for the DID, batched with the next 99 rows' DIDs on the
+//! background class, an answer used only while at most 10 s old
+//! ([`E1_ANSWER_AGE`]: "≤ 10 s at capture start", not "as fresh as an
+//! `emitEvent`'s", since the capture's budget follows, N1). Then the fire
+//! itself is  account takedown, [`crate::intake::Intake::emit`]
+//! with [`EmitOptions::scheduled`]: the PDS target (`503
+//! PdsResolutionUnavailable` leaves it pending), the capture before a
+//! takedown with every E5 call on the background class and an `emitEvent`
+//! account takedown's budget, started when the capture starts, and the event
+//! transaction, which takes the row `FOR UPDATE` after the chain-tip lock,
+//! re-checks it under the lock and marks it `executed` with the takedown
+//!. The scheduler acts as the service: `created_by` is the row's, no
+//! role is checked.
+//!
+//! **Failure and deferral.** A refusal marks the row `failed`
+//! in its own short transaction ([`crate::model::scheduled::mark_failed`]);
+//! an unexpected error stores "Unknown error" and logs
+//! `scheduled_action_failed`. The labels hold, E1 unavailable, unscoped, PDS
+//! resolution unavailable, a database connection loss and a due test that
+//! fails at the after-lock clock read leave the row `pending`, logged
+//! `scheduled_action_deferred` at most once per row per hour; the first
+//! deferral's pass time and the latest reason are kept in memory
+//! ([`deferral`]) for the scheduled-actions screen, never stored.
+//!
+//! **The email.** After the takedown commits, a row whose
+//! `emailSubject` and `emailContent` are both non-empty goes to the
+//! [`ScheduledEmail`] seam;  provides the sending implementation.
+//! Until then [`SkipEmail`] logs `scheduled_action_email_skipped` and writes
+//! no `modEventEmail`.
+//!
+//! **One clock.** `T` and every stamp are database clock reads; the
+//! process clock only paces (the 10 s answer age, the 5 s E1 wait, the 30 s
+//! reverser wait, the hourly log).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use futures_util::future::BoxFuture;
+use sqlx::PgPool;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::auth::roles::Role;
+use crate::clients::pds::RecordSource;
+use crate::error::XrpcError;
+use crate::intake::AuthorResolver;
+use crate::intake::emit::EmitOptions;
+use crate::model::events::is_already_taken_down;
+use crate::model::scheduled::{self, COLUMNS, NOT_DUE, NOT_PENDING, Row, UNKNOWN_ERROR};
+use crate::model::scope::{
+    E1Caller, MEMBERSHIP_BUDGET, MemberStatus, MembershipSource, ModeView, checks_membership,
+};
+use crate::model::snapshot::chain::{AppviewSource, IndexSource};
+use crate::model::snapshot::e5::RequestBudget;
+use crate::model::subject::Subject;
+use crate::outbox::restore;
+use crate::outbox::rows::TargetResolver;
+use crate::workers::reverser::{next_minute, timed_hold};
+use crate::xrpc::emit_event::EmitRoute;
+
+/// How long a batched E1 answer is used ( request budget,
+/// pre-check 5).
+pub const E1_ANSWER_AGE: Duration = Duration::from_secs(10);
+/// How many DIDs one batched E1 call asks for: this row's and the next 99.
+pub const E1_BATCH: usize = 100;
+/// The longest wait for the timed reverser's pass of the same minute.
+pub const REVERSER_WAIT: Duration = Duration::from_secs(30);
+/// A deferred row is logged at most this often.
+pub const DEFERRAL_LOG_EVERY: Duration = Duration::from_secs(3600);
+/// A window row with no `executeUntil` closes this long after
+/// `executeAfter` ().
+pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
+
+/// The fail message for a taken-down account ().
+pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
+/// The fail message for a departed member.
+pub const OUT_OF_SCOPE: &str = "SubjectOutOfScope: the account is not a member of the community";
+
+/// Ozone's gate for a randomized row at `t`, with `draw` uniform in
+/// `[0, 1)`: `until` is `execute_until`, or `execute_after + 30 s`; before
+/// `execute_after` never; at or after `until` always; between, with
+/// probability `0.1 · p`, `p` the share of the window passed.
+pub fn gate(
+    t: DateTime<Utc>,
+    execute_after: DateTime<Utc>,
+    execute_until: Option<DateTime<Utc>>,
+    draw: f64,
+) -> bool {
+    let until = execute_until.unwrap_or(execute_after + DEFAULT_WINDOW);
+    if t < execute_after {
+        return false;
+    }
+    if t >= until {
+        return true;
+    }
+    let span = (until - execute_after).num_milliseconds();
+    let p = if span <= 0 {
+        1.0
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let p = (t - execute_after).num_milliseconds() as f64 / span as f64;
+        p.min(1.0)
+    };
+    // Ozone skips when `random() > p * 0.1`.
+    draw <= p * 0.1
+}
+
+/// One uniform draw in `[0, 1)` from the operating system's generator.
+pub fn draw() -> f64 {
+    let b = proto_blue::crypto::random_bytes(8);
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&b[..8]);
+    #[allow(clippy::cast_precision_loss)]
+    let x = (u64::from_le_bytes(a) >> 11) as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let scale = (1u64 << 53) as f64;
+    x / scale
+}
+
+/// A deferred row, in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deferral {
+    /// The pass time `T` of the first deferral (a database clock read).
+    pub since: DateTime<Utc>,
+    /// The latest reason.
+    pub reason: String,
+}
+
+#[derive(Debug)]
+struct Entry {
+    deferral: Deferral,
+    logged: Instant,
+}
+
+/// A row's key in the registry: its database's name and its id.
+type Key = (String, i64);
+
+/// The deferrals of this process's scheduler (one instance per database,
+/// L42), by database and row id.
+fn registry() -> &'static Mutex<HashMap<Key, Entry>> {
+    static R: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn key(pool: &PgPool, id: i64) -> Key {
+    (
+        pool.connect_options()
+            .get_database()
+            .unwrap_or_default()
+            .to_owned(),
+        id,
+    )
+}
+
+/// The scheduler's deferral of row `id` in `pool`'s database, if it is
+/// deferred now.
+pub fn deferral(pool: &PgPool, id: i64) -> Option<Deferral> {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key(pool, id))
+        .map(|e| e.deferral.clone())
+}
+
+/// Note a deferral of `id` at pass time `t`; returns whether to log it (the
+/// first time, then at most once an hour).
+fn note_deferral(pool: &PgPool, id: i64, t: DateTime<Utc>, reason: &str) -> bool {
+    let mut r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let id = key(pool, id);
+    match r.get_mut(&id) {
+        Some(e) => {
+            reason.clone_into(&mut e.deferral.reason);
+            if now.duration_since(e.logged) >= DEFERRAL_LOG_EVERY {
+                e.logged = now;
+                true
+            } else {
+                false
+            }
+        }
+        None => {
+            r.insert(
+                id,
+                Entry {
+                    deferral: Deferral {
+                        since: t,
+                        reason: reason.to_owned(),
+                    },
+                    logged: now,
+                },
+            );
+            true
+        }
+    }
+}
+
+fn clear_deferral(pool: &PgPool, id: i64) {
+    registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&key(pool, id));
+}
+
+/// What the email seam gets for a fired row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiredEmail {
+    /// The `scheduled_action` row.
+    pub row_id: i64,
+    /// The fired takedown's event id.
+    pub event_id: i64,
+    /// The account.
+    pub did: String,
+    /// The row's creator (the email event's `created_by`).
+    pub created_by: String,
+    /// `emailSubject`.
+    pub subject: String,
+    /// `emailContent`.
+    pub content: String,
+    /// The row's `modTool` bytes.
+    pub mod_tool: Option<Vec<u8>>,
+}
+
+/// The scheduled email's send, after the takedown committed and
+/// outside every transaction.  implements it with its send path and
+/// `modEventEmail`.
+pub trait ScheduledEmail: Send + Sync + 'static {
+    /// Send `email`.
+    fn send<'a>(&'a self, email: &'a FiredEmail) -> BoxFuture<'a, ()>;
+}
+
+/// The seam before : logs `scheduled_action_email_skipped`, writes
+/// nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SkipEmail;
+
+impl ScheduledEmail for SkipEmail {
+    fn send<'a>(&'a self, email: &'a FiredEmail) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            tracing::info!(
+                event = "scheduled_action_email_skipped",
+                id = email.row_id,
+                did = %email.did
+            );
+        })
+    }
+}
+
+/// What a pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassReport {
+    /// The timed hold was set: nothing ran.
+    pub held: bool,
+    /// The labels hold stopped the pass.
+    pub stopped: bool,
+    /// The pass time `T`.
+    pub at: Option<DateTime<Utc>>,
+    /// Rows due at `T`.
+    pub due: usize,
+    /// Rows the randomized gate held back.
+    pub gated: usize,
+    /// Rows fired, with their takedown ids.
+    pub fired: Vec<(i64, i64)>,
+    /// Rows failed, with their reasons.
+    pub failed: Vec<(i64, String)>,
+    /// Rows skipped (no longer pending).
+    pub skipped: Vec<i64>,
+    /// Rows left pending, with their reasons.
+    pub deferred: Vec<(i64, String)>,
+}
+
+/// One row's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fire {
+    Fired(i64),
+    Failed(String),
+    Skipped,
+    Deferred(String),
+    Stop(String),
+}
+
+/// A batched membership answer.
+struct Answer {
+    at: Instant,
+    statuses: HashMap<String, MemberStatus>,
+}
+
+/// The scheduler.
+pub struct Scheduler<M, I, R, A, D> {
+    /// The event path: the intake, both labelers, E5 on the background
+    /// class, the pusher.
+    pub route: EmitRoute<M, I, R, A, D>,
+    /// The email seam.
+    pub email: Arc<dyn ScheduledEmail>,
+    /// The randomized gate's source (tests fix it).
+    pub draw: fn() -> f64,
+    /// E5 for the fire's capture: every call on the background reserve,
+    /// never waiting ([`crate::clients::prism::CallClass::BackgroundNow`]).
+    pub background: Arc<I>,
+}
+
+impl<M, I, R, A, D> Scheduler<M, I, R, A, D>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
+    /// A scheduler over `route`, skipping email, with the system draw and
+    /// the route's background E5.
+    pub fn new(route: EmitRoute<M, I, R, A, D>) -> Self {
+        Self {
+            background: route.background.clone(),
+            route,
+            email: Arc::new(SkipEmail),
+            draw,
+        }
+    }
+
+    /// The same with `background` as the capture's E5 (`cairn serve` gives
+    /// it the never-waiting class).
+    #[must_use]
+    pub fn with_background(mut self, background: Arc<I>) -> Self {
+        self.background = background;
+        self
+    }
+
+    /// The same with `email` as the scheduled email's send ().
+    #[must_use]
+    pub fn with_email(mut self, email: Arc<dyn ScheduledEmail>) -> Self {
+        self.email = email;
+        self
+    }
+
+    fn pool(&self) -> &PgPool {
+        &self.route.intake.pool
+    }
+
+    /// One pass (module docs), without the reverser wait.
+    ///
+    /// # Errors
+    ///
+    /// A database error reading the hold, the clock or the due rows; one
+    /// row's failure is handled and listed.
+    pub async fn pass(&self) -> Result<PassReport, sqlx::Error> {
+        let mut report = PassReport::default();
+        if timed_hold(self.pool()).await? {
+            report.held = true;
+            return Ok(report);
+        }
+        let t: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(self.pool())
+            .await?;
+        report.at = Some(t);
+        let due: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM scheduled_action
+             WHERE status = 'pending' AND (execute_at <= $1 OR execute_after <= $1)
+             ORDER BY id"
+        ))
+        .bind(t)
+        .fetch_all(self.pool())
+        .await?;
+        report.due = due.len();
+        // The gates, all up front, one draw per row per pass.
+        let rows: Vec<Row> = due
+            .into_iter()
+            .filter(|r| match (r.randomize_execution, r.execute_after) {
+                (true, Some(after)) => gate(t, after, r.execute_until, (self.draw)()),
+                _ => true,
+            })
+            .collect();
+        report.gated = report.due - rows.len();
+        let mut answer: Option<Answer> = None;
+        for (i, row) in rows.iter().enumerate() {
+            #[cfg(feature = "stubs")]
+            pause_point().await;
+            let ahead: Vec<String> = rows[i..]
+                .iter()
+                .take(E1_BATCH)
+                .map(|r| r.did.clone())
+                .collect();
+            let outcome = self.fire(row, &ahead, &mut answer).await;
+            let pool = self.pool();
+            match outcome {
+                Fire::Fired(event_id) => {
+                    clear_deferral(pool, row.id);
+                    tracing::info!(event = "scheduled_action_executed", id = row.id, did = %row.did, event_id);
+                    report.fired.push((row.id, event_id));
+                }
+                Fire::Failed(reason) => {
+                    clear_deferral(pool, row.id);
+                    match scheduled::mark_failed(pool, row.id, &reason).await {
+                        Ok(_) => {
+                            tracing::info!(event = "scheduled_action_marked_failed", id = row.id, did = %row.did, reason = %reason);
+                        }
+                        Err(e) => {
+                            tracing::warn!(event = "scheduled_action_deferred", id = row.id, reason = "failure mark", error = %e);
+                        }
+                    }
+                    report.failed.push((row.id, reason));
+                }
+                Fire::Skipped => {
+                    clear_deferral(pool, row.id);
+                    report.skipped.push(row.id);
+                }
+                Fire::Deferred(reason) => {
+                    if note_deferral(pool, row.id, t, &reason) {
+                        tracing::warn!(event = "scheduled_action_deferred", id = row.id, did = %row.did, reason = %reason);
+                    }
+                    report.deferred.push((row.id, reason));
+                }
+                Fire::Stop(reason) => {
+                    if note_deferral(pool, row.id, t, &reason) {
+                        tracing::warn!(event = "scheduled_action_deferred", id = row.id, did = %row.did, reason = %reason);
+                    }
+                    report.deferred.push((row.id, reason));
+                    report.stopped = true;
+                    break;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Fire `row`. `ahead` is this row's DID and the next ones',
+    /// for a batched E1 call.
+    async fn fire(&self, row: &Row, ahead: &[String], answer: &mut Option<Answer>) -> Fire {
+        match self.try_fire(row, ahead, answer).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::error!(event = "scheduled_action_failed", id = row.id, error = %e);
+                if self.database_reachable().await {
+                    Fire::Failed(UNKNOWN_ERROR.to_owned())
+                } else {
+                    Fire::Deferred("the database is unavailable".to_owned())
+                }
+            }
+        }
+    }
+
+    async fn database_reachable(&self) -> bool {
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(self.pool()),
+            )
+            .await,
+            Ok(Ok(1))
+        )
+    }
+
+    async fn try_fire(
+        &self,
+        row: &Row,
+        ahead: &[String],
+        answer: &mut Option<Answer>,
+    ) -> Result<Fire, crate::error::Error> {
+        let pool = self.pool();
+        let Ok(subject) = Subject::account(&row.did) else {
+            return Ok(Fire::Failed(UNKNOWN_ERROR.to_owned()));
+        };
+        // 1. The labels hold: stop the pass.
+        {
+            let mut c = pool.acquire().await?;
+            if restore::labels_held(&mut c).await? {
+                return Ok(Fire::Stop("labels are held after a restore".to_owned()));
+            }
+        }
+        // 2. Still pending.
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM scheduled_action WHERE id = $1")
+                .bind(row.id)
+                .fetch_optional(pool)
+                .await?;
+        if status.as_deref() != Some("pending") {
+            return Ok(Fire::Skipped);
+        }
+        // 3. Taken down: confirm under the event locks at once.
+        let taken: bool = sqlx::query_scalar(
+            "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                              WHERE did = $1 AND record_path = ''), false)",
+        )
+        .bind(&row.did)
+        .fetch_one(pool)
+        .await?;
+        // Reversed in between (`None`): go on from pre-check 4.
+        if taken && let Some(f) = self.confirm_taken_down(row).await? {
+            return Ok(f);
+        }
+        // 4. Protected tags, as the daemon: the creator, as an admin.
+        {
+            let mut c = pool.acquire().await?;
+            let service = self.route.intake.config.service.did.as_str();
+            let tags = crate::model::settings::protected_tags(&mut c, service).await?;
+            if !tags.is_empty() {
+                let subject_tags: Option<Vec<String>> = sqlx::query_scalar(
+                    "SELECT tags FROM moderation_subject_status
+                     WHERE did = $1 AND record_path = ''",
+                )
+                .bind(&row.did)
+                .fetch_optional(&mut *c)
+                .await?;
+                if let Err(e) = crate::model::protected_tags::assert_protected_action(
+                    &tags,
+                    &subject_tags.unwrap_or_default(),
+                    Role::Admin,
+                    &row.created_by,
+                ) {
+                    return Ok(Fire::Failed(message(&e)));
+                }
+            }
+        }
+        // 5. Scope, the mode read for this row.
+        let mode = self.route.intake.scope.current().mode;
+        match &mode {
+            ModeView::Unscoped => return Ok(Fire::Deferred("ScopeUnavailable".to_owned())),
+            ModeView::Scoped { effective, .. } if checks_membership(*effective) => {
+                match self.membership(&row.did, ahead, answer).await {
+                    Some(s) if s.is_member() => {}
+                    Some(_) => return Ok(Fire::Failed(OUT_OF_SCOPE.to_owned())),
+                    None => return Ok(Fire::Deferred("MembershipUnavailable".to_owned())),
+                }
+            }
+            ModeView::Scoped { .. } => {}
+        }
+        // 6 and the fire:  account takedown.
+        let action = row.takedown();
+        let ev = action.takedown_event(subject, &row.created_by);
+        let opts = EmitOptions {
+            labelers: &self.route.app.labelers,
+            deadline: RequestBudget::start().deadline(),
+            interactive_first: 0,
+            background: &*self.background,
+            cascade: false,
+            caller: None,
+            scheduled: Some(row.id),
+        };
+        match self.route.intake.emit(&ev, &opts).await {
+            Ok(emitted) => {
+                if emitted.outbox_changed
+                    && let Some(p) = &self.route.pusher
+                {
+                    p.kick();
+                }
+                if action.has_email() {
+                    let email = FiredEmail {
+                        row_id: row.id,
+                        event_id: emitted.event_id,
+                        did: row.did.clone(),
+                        created_by: row.created_by.clone(),
+                        subject: action.email_subject.clone().unwrap_or_default(),
+                        content: action.email_content.clone().unwrap_or_default(),
+                        mod_tool: row.mod_tool.clone(),
+                    };
+                    self.email.send(&email).await;
+                }
+                Ok(Fire::Fired(emitted.event_id))
+            }
+            Err(e) => Ok(self.refused(&e).await),
+        }
+    }
+
+    /// What a refusal of the fire's takedown means for the row.
+    async fn refused(&self, e: &XrpcError) -> Fire {
+        let name = e.body().error.as_ref();
+        if name == NOT_PENDING {
+            return Fire::Skipped;
+        }
+        if name == NOT_DUE {
+            return Fire::Deferred("not due at the fire's clock read".to_owned());
+        }
+        if is_already_taken_down(e) {
+            return Fire::Failed(ALREADY_TAKEN_DOWN.to_owned());
+        }
+        if name == restore::HELD_ERROR {
+            return Fire::Stop("labels are held after a restore".to_owned());
+        }
+        match e.status().as_u16() {
+            503 => Fire::Deferred(name.to_owned()),
+            500..=599 => {
+                if self.database_reachable().await {
+                    tracing::error!(event = "scheduled_action_failed", error = %e);
+                    Fire::Failed(UNKNOWN_ERROR.to_owned())
+                } else {
+                    Fire::Deferred("the database is unavailable".to_owned())
+                }
+            }
+            _ => Fire::Failed(message(e)),
+        }
+    }
+
+    /// Pre-check 3's confirmation: the event path's locks, the row, the
+    /// clock, the flag re-read. `Some` when the row is settled (no longer
+    /// pending: skip; still taken down: fail), `None` when the account was
+    /// reversed in between. Writes nothing.
+    async fn confirm_taken_down(&self, row: &Row) -> Result<Option<Fire>, crate::error::Error> {
+        let mut tx = crate::db::OrderedTx::begin(self.pool()).await?;
+        crate::model::events::lock_for_event(&mut tx, &row.did)
+            .await
+            .map_err(|e| match e {
+                crate::model::events::EventError::Refused(x) => crate::error::Error::Xrpc(x),
+                crate::model::events::EventError::Tx(t) => tx_db(t),
+            })?;
+        let status = tx.lock_scheduled_action(row.id).await.map_err(tx_db)?;
+        tx.db_now().await?;
+        if status.as_deref() != Some("pending") {
+            tx.rollback().await?;
+            return Ok(Some(Fire::Skipped));
+        }
+        let taken: bool = sqlx::query_scalar(
+            "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                              WHERE did = $1 AND record_path = ''), false)",
+        )
+        .bind(&row.did)
+        .fetch_one(tx.conn())
+        .await?;
+        tx.rollback().await?;
+        Ok(taken.then(|| Fire::Failed(ALREADY_TAKEN_DOWN.to_owned())))
+    }
+
+    /// `did`'s membership: from the batched answer while it is at most
+    /// [`E1_ANSWER_AGE`] old and holds the DID, else a fresh batched
+    /// background call for `ahead` that waits at most 5 s. `None`: E1
+    /// unavailable.
+    async fn membership(
+        &self,
+        did: &str,
+        ahead: &[String],
+        answer: &mut Option<Answer>,
+    ) -> Option<MemberStatus> {
+        if let Some(a) = answer.as_ref()
+            && a.at.elapsed() <= E1_ANSWER_AGE
+            && let Some(s) = a.statuses.get(did)
+        {
+            return Some(*s);
+        }
+        let mut dids = ahead.to_vec();
+        if !dids.iter().any(|d| d == did) {
+            dids.insert(0, did.to_owned());
+        }
+        dids.sort();
+        dids.dedup();
+        let asked = Instant::now();
+        let got = tokio::time::timeout(
+            MEMBERSHIP_BUDGET,
+            self.route
+                .intake
+                .membership
+                .memberships(&dids, E1Caller::Background),
+        )
+        .await;
+        match got {
+            Ok(Ok(m)) => {
+                let s = m.statuses.get(did).copied();
+                *answer = Some(Answer {
+                    at: asked,
+                    statuses: m.statuses,
+                });
+                s
+            }
+            _ => {
+                *answer = None;
+                None
+            }
+        }
+    }
+
+    /// Run a pass every minute, forever (module docs). `reverser` carries
+    /// the timed reverser's finished minutes.
+    pub async fn run(self, mut reverser: Option<watch::Receiver<Option<DateTime<Utc>>>>) {
+        loop {
+            let minute = next_minute(self.pool()).await;
+            if let (Some(rx), Some(m)) = (reverser.as_mut(), minute) {
+                wait_for_reverser(rx, m, REVERSER_WAIT).await;
+            }
+            if let Err(e) = self.pass().await {
+                tracing::warn!(
+                    event = "scheduled_action_pass_failed",
+                    error = %crate::error::Error::from(e)
+                );
+            }
+        }
+    }
+}
+
+/// Wait, at most `max`, until `marks` shows the timed reverser's pass for
+/// `minute` finished; whether it did. The reverser never waits on
+/// the scheduler.
+pub async fn wait_for_reverser(
+    marks: &mut watch::Receiver<Option<DateTime<Utc>>>,
+    minute: DateTime<Utc>,
+    max: Duration,
+) -> bool {
+    tokio::time::timeout(
+        max,
+        marks.wait_for(|done| done.is_some_and(|d| d >= minute)),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok())
+}
+
+fn message(e: &XrpcError) -> String {
+    e.body()
+        .message
+        .as_deref()
+        .unwrap_or(e.body().error.as_ref())
+        .to_owned()
+}
+
+fn tx_db(t: crate::db::TxError) -> crate::error::Error {
+    match t {
+        crate::db::TxError::Db(d) => d.into(),
+        crate::db::TxError::Order(o) => {
+            tracing::error!(event = "scheduled_action_failed", error = %o);
+            crate::error::Error::Xrpc(XrpcError::internal())
+        }
+    }
+}
+
+/// The `stubs`-only pause point between rows (verification's deterministic
+/// mid-pass departure, N2): while the file named by
+/// `CAIRN_SCHEDULER_PAUSE_FILE` exists, the pass waits before its next
+/// row. Never in a release build.
+#[cfg(feature = "stubs")]
+async fn pause_point() {
+    let Some(path) = std::env::var_os("CAIRN_SCHEDULER_PAUSE_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    if path.exists() {
+        tracing::info!(event = "scheduler_paused");
+        while path.exists() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        tracing::info!(event = "scheduler_resumed");
+    }
+}
+
+#[cfg(test)]
+mod tests;

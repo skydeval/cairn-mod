@@ -66,6 +66,7 @@ pub mod report_actions;
 pub mod reports;
 pub mod reveal;
 pub mod safelink;
+pub mod scheduled;
 pub mod screens;
 pub mod service;
 pub mod session;
@@ -73,6 +74,7 @@ pub mod standing;
 pub mod status;
 pub mod strikes;
 pub mod subject;
+pub mod workspace;
 
 use std::sync::Arc;
 
@@ -389,6 +391,34 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/queues/join", axum::routing::post(queues::join))
         .route("/ui/queues/leave", axum::routing::post(queues::leave))
         .route("/ui/events", get(screens::events))
+        // .
+        .route("/ui/events/batch/{batch}", get(screens::batch_events))
+        .route(scheduled::SCHEDULED_PATH, get(scheduled::screen))
+        .route(
+            scheduled::CANCEL_PATH,
+            axum::routing::post(scheduled::cancel),
+        )
+        .route(workspace::WORKSPACE_PATH, get(workspace::screen))
+        .route(
+            workspace::ADD_PATH,
+            axum::routing::post(workspace::add_post),
+        )
+        .route(
+            workspace::REMOVE_PATH,
+            axum::routing::post(workspace::remove_post),
+        )
+        .route(
+            workspace::CLEAR_PATH,
+            axum::routing::post(workspace::clear_post),
+        )
+        .route(
+            workspace::BATCH_PATH,
+            axum::routing::post(workspace::batch_post),
+        )
+        .route(
+            workspace::SUBMIT_PATH,
+            axum::routing::post(workspace::submit),
+        )
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
         .route("/ui/subject", get(subject::subject))
@@ -458,14 +488,15 @@ pub fn router(state: UiState) -> Router {
 /// The routes the shipped proxy templates (`Caddyfile`,
 /// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s (#68;
 ///  T3,  T3): `emitEvent` and cairn's email form posts, and
-/// `refreshStats` and cairn's stats refresh form. A trailing `/` is a
-/// prefix. The two form paths are reserved placeholders: those forms are
-/// not built yet and must post under them.
-pub const LONG_READ_ROUTES: [&str; 4] = [
+/// `refreshStats` and cairn's stats refresh form, and  workspace
+/// chunk posts. A trailing `/` is a prefix. The two form paths are reserved
+/// placeholders: those forms are not built yet and must post under them.
+pub const LONG_READ_ROUTES: [&str; 5] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
     "/xrpc/tools.ozone.report.refreshStats",
     "/ui/email/",
     "/ui/analytics/refresh",
+    "/ui/workspace/run/",
 ];
 
 /// The read timeout the templates set on [`LONG_READ_ROUTES`].

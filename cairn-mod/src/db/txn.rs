@@ -8,7 +8,8 @@
 //! 2. the DID's `tracked_account` row;
 //! 3. the DID's `relay_chain` rows;
 //! 4. the DID's `relay_gap` row;
-//! 5. the chain-tip lock;
+//! 5. the chain-tip lock, then `scheduled_action` rows,
+//!    before the clock read;
 //! 6. outbox rows: account and record rows first, then blob rows in
 //!    ascending `(target_did, did, blob_cid)`.
 //!
@@ -88,6 +89,9 @@ pub enum Step {
     QueueRows,
     /// Event: the chain-tip lock.
     ChainTip,
+    /// Event: `scheduled_action` rows, after the
+    /// chain-tip lock and before any outbox row.
+    ScheduledAction,
     /// Both: report rows, ascending id (after the chain-tip lock in an event
     /// transaction).
     ReportRows,
@@ -112,9 +116,12 @@ impl Step {
     fn kind(self) -> Option<TxKind> {
         match self {
             Self::Start | Self::TrackedAccount | Self::ReportRows => None,
-            Self::UriLock | Self::RelayChain | Self::RelayGap | Self::ChainTip | Self::Outbox => {
-                Some(TxKind::Event)
-            }
+            Self::UriLock
+            | Self::RelayChain
+            | Self::RelayGap
+            | Self::ChainTip
+            | Self::ScheduledAction
+            | Self::Outbox => Some(TxKind::Event),
             Self::RouterCursor | Self::QueueConfig | Self::QueueRows | Self::AssignmentRows => {
                 Some(TxKind::ReportLayer)
             }
@@ -497,6 +504,42 @@ impl OrderedTx {
     /// Whether the chain-tip lock is held.
     pub fn holds_chain_tip(&self) -> bool {
         self.chain_tip
+    }
+
+    /// : lock `did`'s pending `scheduled_action` rows (`FOR
+    /// UPDATE`), after the chain-tip lock and before any outbox row and the
+    /// clock read; returns their ids. Scheduling and cancelling take this
+    /// step; inserts and updates of those rows then use [`Self::conn`].
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error.
+    pub async fn lock_pending_scheduled(&mut self, did: &str) -> Result<Vec<i64>, TxError> {
+        self.advance(Step::ScheduledAction)?;
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM scheduled_action WHERE did = $1 AND status = 'pending'
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(did)
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
+    /// : lock one `scheduled_action` row by id (`FOR
+    /// UPDATE`) and return its status, `None` when absent. A fire takes it
+    /// after the chain-tip lock; the failure mark takes it alone.
+    ///
+    /// # Errors
+    ///
+    /// Out of order, or a database error.
+    pub async fn lock_scheduled_action(&mut self, id: i64) -> Result<Option<String>, TxError> {
+        self.advance(Step::ScheduledAction)?;
+        Ok(
+            sqlx::query_scalar("SELECT status FROM scheduled_action WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *self.tx)
+                .await?,
+        )
     }
 
     /// Report layer, step 1: lock the router's cursor row

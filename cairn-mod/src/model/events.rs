@@ -2,8 +2,9 @@
 //! and report reasons.
 //!
 //! - [`EventType`]: the eleven  event types and 
-//!   priority score and reporter mute and unmute; any other `$type` is `400
-//!   UnsupportedEvent`.
+//!   priority score and reporter mute and unmute, and 
+//!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
+//!   only); any other `$type` is `400 UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
@@ -87,11 +88,16 @@ pub enum EventType {
     MuteReporter,
     /// `modEventUnmuteReporter`.
     UnmuteReporter,
+    /// `scheduleTakedownEvent`: logged only.
+    ScheduleTakedown,
+    /// `cancelScheduledTakedownEvent`: logged only.
+    CancelScheduledTakedown,
 }
 
 impl EventType {
-    /// Every type cairn writes:  eleven and  three.
-    pub const ALL: [Self; 14] = [
+    /// Every type cairn writes:  eleven,  three and slice
+    /// 5's two.
+    pub const ALL: [Self; 16] = [
         Self::Report,
         Self::Acknowledge,
         Self::Escalate,
@@ -106,6 +112,8 @@ impl EventType {
         Self::PriorityScore,
         Self::MuteReporter,
         Self::UnmuteReporter,
+        Self::ScheduleTakedown,
+        Self::CancelScheduledTakedown,
     ];
 
     /// The short name stored in `moderation_event.action`.
@@ -125,6 +133,10 @@ impl EventType {
             Self::PriorityScore => "modEventPriorityScore",
             Self::MuteReporter => "modEventMuteReporter",
             Self::UnmuteReporter => "modEventUnmuteReporter",
+            // : the lexicon's short names (they carry no `modEvent`
+            // prefix there either).
+            Self::ScheduleTakedown => "scheduleTakedownEvent",
+            Self::CancelScheduledTakedown => "cancelScheduledTakedownEvent",
         }
     }
 
@@ -239,6 +251,28 @@ pub struct Event {
     pub target_services: Option<String>,
     /// An inbox appeal's columns.
     pub appeal: Option<AppealColumns>,
+    /// A `scheduleTakedownEvent`'s `executeAt`, `executeAfter` and
+    /// `executeUntil`, each when given, at whole
+    /// milliseconds; stored for that type only.
+    pub schedule: ScheduleTimes,
+}
+
+/// The three scheduling times of a `scheduleTakedownEvent`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScheduleTimes {
+    /// `executeAt`.
+    pub execute_at: Option<DateTime<Utc>>,
+    /// `executeAfter`.
+    pub execute_after: Option<DateTime<Utc>>,
+    /// `executeUntil`.
+    pub execute_until: Option<DateTime<Utc>>,
+}
+
+/// `t` truncated to whole milliseconds (: Ozone's
+/// `toDatetimeString` keeps milliseconds, so every incoming scheduling time
+/// is compared and stored at that precision).
+pub fn truncate_ms(t: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(t.timestamp_millis()).unwrap_or(t)
 }
 
 /// `target_services` of a label-only takedown ( S11): prism, an
@@ -290,6 +324,7 @@ impl Event {
             report_action: None,
             target_services: None,
             appeal: None,
+            schedule: ScheduleTimes::default(),
         }
     }
 

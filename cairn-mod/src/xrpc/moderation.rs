@@ -29,8 +29,8 @@
 //! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
 //! `cursor`,  `withStrike` and `policies` and its
 //! `queryStatuses` `minPriorityScore`, `minStrikeCount`, `sortField:
-//! priorityScore` and the reporter half of `onlyMuted`; `modTool`,
-//! `batchId` and `ageAssuranceState` are ignored.
+//! priorityScore` and the reporter half of `onlyMuted`, and 
+//! `modTool` and `batchId`; `ageAssuranceState` is ignored.
 //!
 //! **Read-time "now"** (mute hiding) is one read of the database clock per
 //! request ( S13).
@@ -68,7 +68,7 @@ pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 
 /// The event types cairn writes.
-pub const EVENT_TYPES: [&str; 14] = [
+pub const EVENT_TYPES: [&str; 16] = [
     "modEventReport",
     "modEventAcknowledge",
     "modEventEscalate",
@@ -83,6 +83,8 @@ pub const EVENT_TYPES: [&str; 14] = [
     "modEventPriorityScore",
     "modEventMuteReporter",
     "modEventUnmuteReporter",
+    "scheduleTakedownEvent",
+    "cancelScheduledTakedownEvent",
 ];
 
 /// A query string's parameters, repeated keys kept.
@@ -783,6 +785,12 @@ pub struct EventRow {
     pub priority_score: Option<i32>,
     /// A muted reporter's report.
     pub reporter_muted: Option<bool>,
+    /// A `scheduleTakedownEvent`'s `executeAt`.
+    pub execute_at: Option<DateTime<Utc>>,
+    /// Its `executeAfter`.
+    pub execute_after: Option<DateTime<Utc>>,
+    /// Its `executeUntil`.
+    pub execute_until: Option<DateTime<Utc>>,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
@@ -792,7 +800,7 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool, \
      e.appeal_action_type, e.appeal_action_id, e.appeal_label, e.appeal_submitted_by, \
      e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
-     e.priority_score, e.reporter_muted";
+     e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until";
 
 /// A stored `J`'s policies as served: `J.split(',')` when
 /// `J` is non-empty, else none.
@@ -903,6 +911,19 @@ pub fn event_object(r: &EventRow) -> Value {
         }
         "modEventMute" => {
             ev["durationInHours"] = r.duration_in_hours.unwrap_or(0).into();
+        }
+        // : the three times, each when
+        // stored, at millisecond precision in UTC.
+        "scheduleTakedownEvent" => {
+            for (k, t) in [
+                ("executeAt", r.execute_at),
+                ("executeAfter", r.execute_after),
+                ("executeUntil", r.execute_until),
+            ] {
+                if let Some(t) = t {
+                    ev[k] = time(t).into();
+                }
+            }
         }
         _ => {}
     }
@@ -1091,6 +1112,19 @@ pub async fn query_event_rows(
         qb.push(" AND e.policies ILIKE ANY(")
             .push_bind(patterns)
             .push(")");
+    }
+    // : `modTool` names and `batchId`, on the columns derived
+    // from the stored `modTool` (`->>`, as Ozone's); an empty `batchId`
+    // applies no filter (`Params::one` drops it).
+    let tools = p.all("modTool");
+    if !tools.is_empty() {
+        qb.push(" AND e.mod_tool_name = ANY(")
+            .push_bind(tools)
+            .push(")");
+    }
+    if let Some(b) = p.one("batchId") {
+        qb.push(" AND e.mod_tool_batch_id = ")
+            .push_bind(b.to_owned());
     }
     let asc = p.one("sortDirection") == Some("asc");
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
