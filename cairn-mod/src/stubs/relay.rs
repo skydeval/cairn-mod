@@ -39,10 +39,26 @@
 //! `publicKeyMultibase` and a DID document naming it, for the PLC stub's
 //! `docs`. In this mode `stripBlocks` drops only the record blocks (the
 //! commit still verifies), a forged `cid` puts the forged CID in the tree
-//! (verifies, the block does not hash), and three tamper flags apply to a
-//! commit: `badSig` (a signature byte flipped: `bad_signature`),
-//! `omitNodes` (no MST nodes: `mst_incomplete`) and `forgeCommit` (the
-//! frame's `commit` field names another CID: `commit_missing`).
+//! (verifies, the block does not hash), and these tamper flags apply to a
+//! commit:
+//!
+//! - `badSig`: a signature byte flipped (`bad_signature` against the key);
+//! - `sigLen: n`: the signature cut or padded to `n` bytes, e.g. 63
+//!   (`bad_signature` keylessly, r9 N6);
+//! - `zeroS`: a 64-byte signature whose `s` is zero (`bad_signature`
+//!   keylessly, r9 N6);
+//! - `rawData`: re-signed with `data` a raw-codec CID (`commit_invalid`,
+//!   r9 N5);
+//! - `rawNodeT`: re-signed over the tree with the root node's last entry's
+//!   `t` (an empty root's `l`) a raw-codec CID, the node re-hashed
+//!   (`mst_invalid` once the signature verifies, r9 N5);
+//! - `omitNodes`: no MST nodes (`mst_incomplete`);
+//! - `forgeCommit`: the frame's `commit` field names another CID
+//!   (`commit_missing`);
+//! - `noSince`: the frame sent with no `since` (a `"since": null` keeps the
+//!   repo's).
+//!
+//! The re-signing flags apply first, then the signature ones.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -54,13 +70,16 @@ use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
+use proto_blue::lex_cbor;
 use proto_blue::lex_data::{Cid, LexValue};
 use serde_json::{Value, json};
 
 use super::{Ctl, control, param, params};
 use crate::model::record::{encode_block, value_from_json};
 use crate::relay::frame::{Action, car, encode_frame};
-use crate::relay::signed_repo::{AuthorKey, CommitFrame, Curve, FrameOp, Repo, document};
+use crate::relay::signed_repo::{
+    AuthorKey, CommitFrame, Curve, FrameOp, Repo, SignedCommit, Tree, block_of, document,
+};
 
 /// A starting state.
 pub fn initial() -> Value {
@@ -167,22 +186,78 @@ fn signed_commit(c: &Value, seq: i64, repo: &mut impl FnMut(&str) -> Repo) -> Op
     if c["stripBlocks"].as_bool().unwrap_or(false) {
         records.clear();
     }
+    let flag = |k: &str| c[k].as_bool().unwrap_or(false);
     let mut signed = repo(did).commit(rev, &ops, &records);
-    if c["badSig"].as_bool().unwrap_or(false) {
+    if flag("rawData") {
+        let key = signed.key.clone();
+        signed = signed.resigned(&key, |m| {
+            m.insert("data".to_owned(), LexValue::Cid(Cid::for_raw(b"data")));
+        });
+    }
+    if flag("rawNodeT") {
+        signed = raw_node_t(signed)?;
+    }
+    if flag("badSig") {
         signed = signed.flipped_sig();
     }
-    if c["omitNodes"].as_bool().unwrap_or(false) {
+    if flag("zeroS") {
+        let mut sig = signed.sig.clone();
+        sig.iter_mut().skip(32).for_each(|b| *b = 0);
+        signed = signed.with_sig(sig);
+    }
+    if let Some(len) = c["sigLen"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n <= 1024)
+    {
+        signed = signed.sig_len(len);
+    }
+    if flag("omitNodes") {
         signed.nodes.clear();
     }
     let mut f = signed.frame(seq);
     if let Some(since) = c["since"].as_str() {
         f.since = Some(since.to_owned());
     }
-    if c["forgeCommit"].as_bool().unwrap_or(false) {
+    if flag("noSince") {
+        f.since = None;
+    }
+    if flag("forgeCommit") {
         f.commit = Some(Cid::for_cbor(&car(&[], &[])));
     }
     f.time = Some(chrono::Utc::now().to_rfc3339());
     Some(f.encode())
+}
+
+/// `signed` re-signed over its tree with the root node's last entry's `t`
+/// (an empty root's `l`) a raw-codec CID and the root re-hashed: a bad CID
+/// form inside a hash-checked node (r9 N5). The root is on every lookup's
+/// path, and the form is checked when a node is decoded.
+fn raw_node_t(signed: SignedCommit) -> Option<SignedCommit> {
+    let raw = LexValue::Cid(Cid::for_raw(b"t"));
+    let pos = signed.nodes.iter().position(|(c, _)| *c == signed.data)?;
+    let LexValue::Map(mut root) = lex_cbor::decode(&signed.nodes.get(pos)?.1).ok()? else {
+        return None;
+    };
+    match root.get_mut("e") {
+        Some(LexValue::Array(entries)) if !entries.is_empty() => {
+            let Some(LexValue::Map(last)) = entries.last_mut() else {
+                return None;
+            };
+            last.insert("t".to_owned(), raw);
+        }
+        _ => {
+            root.insert("l".to_owned(), raw);
+        }
+    }
+    let block = block_of(&LexValue::Map(root));
+    let new_root = block.0.clone();
+    let mut nodes = signed.nodes.clone();
+    *nodes.get_mut(pos)? = block;
+    Some(signed.over_tree(Tree {
+        root: new_root,
+        nodes,
+    }))
 }
 
 /// Every scripted frame as the current mode builds it, in `seq` order.

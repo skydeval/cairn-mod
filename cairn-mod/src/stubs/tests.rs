@@ -1148,6 +1148,88 @@ async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
     ));
 }
 
+/// #339: signed mode's controls for  no-`since` commit, r9 N5
+/// (a bad CID form in `data` or a node's `t`) and r9 N6 (a 63-byte or a
+/// zero-`s` signature). A `"since": null` still sends the repo's.
+#[test]
+fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs() {
+    use crate::relay::signed_repo::{AuthorKey, Curve, Verdict, check_frame, is_genuine};
+    use crate::relay::verify::{Class, KeyCheck};
+
+    let did = "did:plc:a";
+    let p = "app.bsky.feed.post/1";
+    // Revs 3kaaaaaaaaa2b … 3kaaaaaaaaa2h, in seq order.
+    let rev = |seq: i64| {
+        format!(
+            "3kaaaaaaaaa2{}",
+            char::from(b'a' + u8::try_from(seq).unwrap())
+        )
+    };
+    let commit = |seq: i64, extra: Value| {
+        let mut c = json!({"repo": did, "rev": rev(seq),
+            "ops": [{"action": "update", "path": p,
+                     "value": {"$type": "app.bsky.feed.post", "text": format!("v{seq}"),
+                               "createdAt": "2026-11-02T00:00:00Z"}}]});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        json!({"seq": seq, "commit": c})
+    };
+    let mut st = relay::initial();
+    st["signed"] = json!(true);
+    st["frames"] = json!([
+        commit(1, json!({})),
+        commit(2, json!({"since": null})),
+        commit(3, json!({"noSince": true})),
+        commit(4, json!({"sigLen": 63})),
+        commit(5, json!({"zeroS": true})),
+        commit(6, json!({"rawData": true})),
+        commit(7, json!({"rawNodeT": true})),
+    ]);
+    let frames: Vec<Vec<u8>> = relay::build_all(&st)
+        .into_iter()
+        .map(|(_, b)| b.expect("every frame builds"))
+        .collect();
+    assert_eq!(frames.len(), 7);
+    let key = AuthorKey::for_did(Curve::K256, did).multibase();
+    let since = |i: usize| {
+        let Frame::Commit(c) = decode(&frames[i]).unwrap() else {
+            panic!("a commit")
+        };
+        c.since
+    };
+
+    // A null `since` keeps the repo's (unchanged); `noSince` sends none,
+    // and the commit is still genuine.
+    assert_eq!(since(1), Some(rev(1)), "the repo's");
+    assert_eq!(since(2), None, "noSince");
+    assert!(is_genuine(&frames[2], &key));
+
+    // r9 N6: refused keylessly, whatever the key.
+    for i in [3, 4] {
+        assert_eq!(
+            check_frame(&frames[i], None, false),
+            Verdict::Refused(Class::BadSignature),
+            "frame {}",
+            i + 1
+        );
+    }
+
+    // r9 N5: a raw CID as `data` is commit_invalid keylessly; one as a
+    // node's `t` is mst_invalid under a signature that verifies.
+    assert_eq!(
+        check_frame(&frames[5], None, false),
+        Verdict::Refused(Class::CommitInvalid)
+    );
+    assert_eq!(
+        check_frame(&frames[6], Some(&key), true),
+        Verdict::Ops {
+            key: KeyCheck::Verified { key: key.clone() },
+            classes: vec![Class::MstInvalid]
+        }
+    );
+}
+
 const PUB_DID: &str = "did:web:mod.example";
 const PRIV_DID: &str = "did:web:labels-private.mod.example";
 
