@@ -39,7 +39,8 @@
 //! and `no-action` routes, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
-//! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
+//! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
+//! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve`, `GET /ui/configure` and the Link safety
@@ -398,6 +399,8 @@ pub fn router(state: UiState) -> Router {
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
+        .route(strikes::PREVIEW_PATH, get(strikes::preview))
+        .route(strikes::RETRY_PATH, axum::routing::post(strikes::retry))
         .route(
             actions::REREAD_PATH,
             axum::routing::post(actions::manual_reread),

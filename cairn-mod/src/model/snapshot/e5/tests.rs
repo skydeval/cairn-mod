@@ -97,6 +97,9 @@ impl AppviewSource for NoAppview {
     async fn get_record(&self, _h: &Url, _u: &str) -> AppviewAnswer {
         AppviewAnswer::Failed("none".into())
     }
+    async fn author_feed_langs(&self, _h: &Url, _d: &str) -> Option<Vec<Vec<String>>> {
+        None
+    }
 }
 
 fn pds_version(v: &serde_json::Value) -> RecordAnswer {

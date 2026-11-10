@@ -157,6 +157,15 @@ pub enum AppviewAnswer {
 pub trait AppviewSource: Send + Sync {
     /// Read `uri` from the appview at `host`.
     fn get_record(&self, host: &Url, uri: &str) -> impl Future<Output = AppviewAnswer> + Send;
+
+    /// The `langs` of each post in `did`'s author feed at `host`
+    /// (`app.bsky.feed.getAuthorFeed`, its default first page; 
+    ///), or `None` when the appview did not answer it.
+    fn author_feed_langs(
+        &self,
+        host: &Url,
+        did: &str,
+    ) -> impl Future<Output = Option<Vec<Vec<String>>>> + Send;
 }
 
 /// What the chain needs about the subject and the moment.

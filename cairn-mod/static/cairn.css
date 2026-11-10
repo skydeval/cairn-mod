@@ -630,7 +630,7 @@ section.actions > form { border-top: 1px solid var(--line); padding-top: 0.75rem
 blockquote { margin: 0.5rem 0 1rem; padding: 0.6rem 1rem; border-left: 4px solid var(--line-strong); background: var(--code); border-radius: var(--radius-sm); }
 p.empty { color: var(--muted); }
 p.notice { background: var(--ok-bg); border: 1px solid var(--ok-border); border-left: 4px solid var(--ok); padding: 0.85rem 1.25rem; border-radius: var(--radius-sm); font-size: 0.92rem; }
-p.note-warning, p.comment-warning, p.reporter-note-warning, p.gated-warning, p.suspension-warning { color: var(--warn); font-size: 0.86rem; margin: 0.35rem 0; }
+p.note-warning, p.comment-warning, p.reporter-note-warning, p.gated-warning, p.suspension-warning, p.strike-preview { color: var(--warn); font-size: 0.86rem; margin: 0.35rem 0; }
 article.version { border-top: 1px solid var(--line); padding-top: 0.75rem; margin-top: 0.75rem; }
 article.version img, .media-item img, .public-media img { max-width: 100%; height: auto; border-radius: var(--radius-sm); }
 article.version video, .media-item video, .public-media video { max-width: 100%; }

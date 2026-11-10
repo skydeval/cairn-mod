@@ -16,7 +16,15 @@
 //!
 //! Each account event is its own service-layer emit with every check of its
 //! own, sent only after the previous one committed; a refused one leaves
-//! the earlier ones in place and the outcome says which step failed.
+//! the earlier ones in place and the outcome says which step failed. A
+//! refused account takedown is offered again as prepared ([`RETRY_PATH`]).
+//!
+//! The form says what will happen **before submit** without client script
+//! (the CSP forbids inline script): the takedown form's pickers ask
+//! [`PREVIEW_PATH`] through htmx ([`takedown_preview`]), and a record
+//! reversal's form carries [`reversal_preview`], both from the account's
+//! stored columns and the event log at the database clock. Submit reads
+//! them again.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -266,17 +274,41 @@ pub async fn suspension_start(
 }
 
 /// What the follow-up steps did, for the form.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Steps {
     /// One line per step or decision.
     pub lines: Vec<String>,
     /// A step was refused.
     pub failed: bool,
+    /// A refused account takedown, offered again as prepared (its marker
+    /// included).
+    pub retry: Option<Event>,
 }
 
 impl Steps {
     fn say(&mut self, s: impl Into<String>) {
         self.lines.push(s.into());
+    }
+
+    /// Send an account takedown; when refused, keep it to offer again and
+    /// say whether the account was left restored (a reversal was sent
+    /// first) or untouched.
+    async fn send_takedown<E: Emit>(&mut self, e: &E, ev: Event, what: &str) -> bool {
+        let after_reversal = self
+            .lines
+            .iter()
+            .any(|l| l.starts_with("The account reversal:"));
+        let retry = ev.clone();
+        if self.send(e, ev, what).await {
+            return true;
+        }
+        if after_reversal {
+            self.say("The account is restored. The takedown is offered again below.");
+        } else {
+            self.say("The account is not taken down. The takedown is offered again below.");
+        }
+        self.retry = Some(retry);
+        false
     }
 
     async fn send<E: Emit>(&mut self, e: &E, ev: Event, what: &str) -> bool {
@@ -299,6 +331,83 @@ impl Steps {
     }
 }
 
+/// What a crossed threshold's account follow-up will be, from the account's
+/// stored columns, read before submit for the form and again on
+/// submit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossingPlan {
+    /// Not taken down: the account takedown.
+    Takedown,
+    /// Permanently taken down: no account event.
+    AlreadyPermanent,
+    /// Suspended for less: an account reversal, then the new takedown.
+    Escalate,
+    /// Suspended at least as long: no account event.
+    AlreadyLonger,
+}
+
+/// The [`CrossingPlan`] for a crossing with suspension `hours` on `did`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn crossing_plan(
+    pool: &PgPool,
+    did: &str,
+    hours: Hours,
+) -> Result<CrossingPlan, sqlx::Error> {
+    Ok(match account_state(pool, did).await? {
+        AccountState::Up => CrossingPlan::Takedown,
+        AccountState::Permanent => CrossingPlan::AlreadyPermanent,
+        AccountState::Suspended(until) => {
+            let now = db_now(pool).await?;
+            let longer = match hours {
+                Hours::Infinite => true,
+                Hours::Finite(h) => now + TimeDelta::hours(i64::from(h)) > until,
+            };
+            if longer {
+                CrossingPlan::Escalate
+            } else {
+                CrossingPlan::AlreadyLonger
+            }
+        }
+    })
+}
+
+/// The database clock.
+async fn db_now(pool: &PgPool) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+}
+
+fn for_hours(hours: Hours) -> String {
+    match hours {
+        Hours::Infinite => "permanently".to_owned(),
+        Hours::Finite(h) => format!("for {h} hours"),
+    }
+}
+
+/// The form's words for a crossing's plan, before submit.
+pub fn crossing_words(plan: CrossingPlan, hours: Hours) -> String {
+    match plan {
+        CrossingPlan::Takedown => format!(
+            "On submit, the author's account is then taken down {}, with this takedown's comment, policy and severity and no strikes.",
+            for_hours(hours)
+        ),
+        CrossingPlan::AlreadyPermanent => {
+            "The account is already permanently taken down: no account event.".to_owned()
+        }
+        CrossingPlan::Escalate => format!(
+            "The account's suspension will be escalated: an account reversal, then an account takedown {} (the author is told of both).",
+            for_hours(hours)
+        ),
+        CrossingPlan::AlreadyLonger => {
+            "The account is already suspended at least as long: no account event.".to_owned()
+        }
+    }
+}
+
 /// After a record takedown that crossed a threshold with suspension
 /// `hours`: the account takedown, classified by the stored columns.
 ///
@@ -317,28 +426,20 @@ pub async fn after_record_takedown<E: Emit>(
     let mut takedown = account_takedown(did, by, record.comment.clone(), hours);
     takedown.policies.clone_from(&record.policies);
     takedown.severity_level.clone_from(&record.severity_level);
-    match account_state(pool, did).await? {
-        AccountState::Permanent => {
+    match crossing_plan(pool, did, hours).await? {
+        CrossingPlan::AlreadyPermanent => {
             steps.say("The account is already permanently taken down: no account event.");
         }
-        AccountState::Up => {
+        CrossingPlan::AlreadyLonger => {
+            steps.say("The account is already suspended at least as long: no account event.");
+        }
+        CrossingPlan::Takedown => {
             steps
-                .send(e, takedown, "The threshold's account takedown")
+                .send_takedown(e, takedown, "The threshold's account takedown")
                 .await;
         }
-        AccountState::Suspended(until) => {
-            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-                .fetch_one(pool)
-                .await?;
-            let longer = match hours {
-                Hours::Infinite => true,
-                Hours::Finite(h) => now + TimeDelta::hours(i64::from(h)) > until,
-            };
-            if !longer {
-                steps.say("The account is already suspended at least as long: no account event.");
-                return Ok(steps);
-            }
-            steps.say("The suspension will be escalated: an account reversal, then the new takedown (the author is told of both).");
+        CrossingPlan::Escalate => {
+            steps.say("The suspension is escalated: an account reversal, then the new takedown (the author is told of both).");
             let start = suspension_start(pool, did).await?;
             if steps
                 .send(
@@ -349,12 +450,9 @@ pub async fn after_record_takedown<E: Emit>(
                 .await
             {
                 takedown.mod_tool = start.and_then(marker);
-                if !steps
-                    .send(e, takedown, "The escalated account takedown")
-                    .await
-                {
-                    steps.say("The account is restored; take it down again from its screen.");
-                }
+                steps
+                    .send_takedown(e, takedown, "The escalated account takedown")
+                    .await;
             }
         }
     }
@@ -405,18 +503,12 @@ pub async fn after_record_reversal<E: Emit>(
     let mut steps = Steps::default();
     let did = record.subject.did();
     let by = &record.created_by;
-    let after = before + removed;
-    let (Some((applied, _)), lower) = (t.tier_at(before), t.tier_at(after)) else {
+    let Some(lower) = tier_drop(before, removed, t) else {
         return Ok(steps);
     };
-    if lower.is_some_and(|(c, _)| c == applied) {
-        return Ok(steps);
-    }
     match account_state(pool, did).await? {
-        AccountState::Up => steps.say("The suspension has already ended: no account event."),
-        AccountState::Permanent => steps.say(
-            "A permanent takedown is not reduced by strikes; a moderator may reverse it by hand.",
-        ),
+        AccountState::Up => steps.say(ENDED),
+        AccountState::Permanent => steps.say(NOT_REDUCED),
         AccountState::Suspended(_) => {
             let start = suspension_start(pool, did).await?;
             if !steps
@@ -429,34 +521,145 @@ pub async fn after_record_reversal<E: Emit>(
             {
                 return Ok(steps);
             }
-            let Some((_, Hours::Finite(h))) = lower else {
+            let Some(Hours::Finite(h)) = lower else {
                 steps.say("No lower tier: the account is restored.");
                 return Ok(steps);
             };
-            let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-                .fetch_one(pool)
-                .await?;
+            let now = db_now(pool).await?;
             let s = start.unwrap_or(now);
-            let left = s + TimeDelta::hours(i64::from(h)) - now;
-            let secs = left.num_seconds();
-            if secs <= 0 {
+            let Some(hours) = remainder(s, h, now) else {
                 steps.say("The lower tier's time is already served: the account is restored.");
                 return Ok(steps);
-            }
-            let hours = (secs + 3599) / 3600;
-            let mut again = account_takedown(
-                did,
-                by,
-                Some(REAPPLY.to_owned()),
-                Hours::Finite(u32::try_from(hours).unwrap_or(u32::MAX)),
-            );
+            };
+            let mut again =
+                account_takedown(did, by, Some(REAPPLY.to_owned()), Hours::Finite(hours));
             again.mod_tool = marker(s);
-            if !steps.send(e, again, "The re-applied suspension").await {
-                steps.say("The account is restored; take it down again from its screen.");
-            }
+            steps
+                .send_takedown(e, again, "The re-applied suspension")
+                .await;
         }
     }
     Ok(steps)
+}
+
+/// The tier reduction's "already ended" line.
+pub const ENDED: &str = "The suspension has already ended: no account event.";
+/// The tier reduction's line for a permanent takedown.
+pub const NOT_REDUCED: &str = "A permanent takedown is not reduced by strikes, whether a threshold or a moderator imposed it; a moderator may reverse it by hand.";
+
+/// When taking `removed` (negative) strikes off an active total of
+/// `before` falls below the threshold whose suspension applies: the lower
+/// tier's suspension (`None` inside: no lower tier).
+fn tier_drop(before: i64, removed: i64, t: &Thresholds) -> Option<Option<Hours>> {
+    let (applied, _) = t.tier_at(before)?;
+    let lower = t.tier_at(before + removed);
+    if lower.is_some_and(|(c, _)| c == applied) {
+        return None;
+    }
+    Some(lower.map(|(_, h)| h))
+}
+
+/// The re-applied suspension's whole hours: `start + hours − now` rounded
+/// up, `None` when it is not positive.
+pub fn remainder(start: DateTime<Utc>, hours: u32, now: DateTime<Utc>) -> Option<u32> {
+    let left = start + TimeDelta::hours(i64::from(hours)) - now;
+    let ms = left.num_milliseconds();
+    if ms <= 0 {
+        return None;
+    }
+    u32::try_from((ms + 3_599_999) / 3_600_000).ok()
+}
+
+/// The form's words before submit for a record reversal of `subject`
+///: the strikes it removes and the tier reduction it causes, from
+/// the account's stored columns and the event log at the database clock.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reversal_preview(
+    pool: &PgPool,
+    subject: &Subject,
+    t: &Thresholds,
+) -> Result<Vec<String>, sqlx::Error> {
+    let Some((n, _)) = reversal_strikes(pool, subject).await? else {
+        return Ok(Vec::new());
+    };
+    let did = subject.did();
+    let before = live_active(pool, did).await?;
+    let mut out = vec![format!(
+        "This reversal removes the takedown's {} active strikes ({before} active now).",
+        -n
+    )];
+    let Some(lower) = tier_drop(before, i64::from(n), t) else {
+        return Ok(out);
+    };
+    out.push(match account_state(pool, did).await? {
+        AccountState::Up => ENDED.to_owned(),
+        AccountState::Permanent => NOT_REDUCED.to_owned(),
+        AccountState::Suspended(_) => {
+            let re = match lower {
+                Some(Hours::Finite(h)) => {
+                    let now = db_now(pool).await?;
+                    let s = suspension_start(pool, did).await?.unwrap_or(now);
+                    match remainder(s, h, now) {
+                        Some(r) => format!(
+                            "then the lower tier re-applied for {r} hours after time served"
+                        ),
+                        None => "and the lower tier's time is already served".to_owned(),
+                    }
+                }
+                _ => "and no lower tier applies".to_owned(),
+            };
+            format!(
+                "The account's suspension drops a tier: an account reversal, {re} (the author is told of each)."
+            )
+        }
+    });
+    Ok(out)
+}
+
+/// The form's words before submit for a takedown of `subject` at severity
+/// `sev_name` of policy `policy`: the recommendation and, for a
+/// record whose takedown crosses a threshold, the account follow-up by
+/// the stored columns. Empty with no severity picked.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn takedown_preview(
+    st: &super::UiState,
+    subject: &Subject,
+    policy: Option<&str>,
+    sev_name: Option<&str>,
+) -> Result<Vec<String>, sqlx::Error> {
+    let Some(sev_name) = sev_name else {
+        return Ok(Vec::new());
+    };
+    let pool = &st.pool;
+    let mut c = pool.acquire().await?;
+    let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+    drop(c);
+    let Some(sev) = levels.get(sev_name).map(Severity::of) else {
+        return Ok(vec!["Unknown severity level.".to_owned()]);
+    };
+    let did = subject.did();
+    let active = live_active(pool, did).await?;
+    let previous = match policy {
+        Some(p) => previous_occurrences(pool, did, p).await?,
+        None => 0,
+    };
+    let rec = recommend(&sev, previous, active, &st.panel.thresholds);
+    let mut out = vec![format!(
+        "{} (this takedown carries {} strikes).",
+        rec.message, rec.strikes
+    )];
+    if let Some(h) = rec.crossed
+        && subject.is_record()
+    {
+        out.push(crossing_words(crossing_plan(pool, did, h).await?, h));
+    }
+    Ok(out)
 }
 
 /// A role able to take the account down (the follow-ups are its own).
@@ -590,9 +793,220 @@ pub async fn follow_up<E: Emit>(
     }
 }
 
+/// The strike preview partial.
+pub const PREVIEW_PATH: &str = "/ui/subject/strike-preview";
+/// The refused account takedown's retry.
+pub const RETRY_PATH: &str = "/ui/subject/strike-retry";
+
+/// The strike preview's query: the subject and the takedown form's pickers.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct PreviewQuery {
+    /// The DID or at-URI.
+    pub subject: String,
+    /// The policy picked.
+    pub policy: String,
+    /// The severity picked.
+    pub severity: String,
+}
+
+#[derive(askama::Template)]
+#[template(
+    source = "{% for l in lines %}<p class=\"strike-preview\">{{ l }}</p>{% endfor %}",
+    ext = "html"
+)]
+struct PreviewTemplate<'a> {
+    lines: &'a [String],
+}
+
+/// `GET /ui/subject/strike-preview`: what a takedown at the picked policy
+/// and severity will do ([`takedown_preview`]), asked by the takedown form
+/// as the pickers change (htmx, no inline script). Reads only.
+pub async fn preview(
+    axum::extract::State(st): axum::extract::State<super::UiState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<PreviewQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if let Err(r) = super::signed_in(&st.pool, &headers).await {
+        return r;
+    }
+    let Some(subject) = super::subject::parse_subject(&q.subject) else {
+        return super::no_store(super::page(
+            axum::http::StatusCode::BAD_REQUEST,
+            "refused",
+            "Not a DID or a record at-URI.",
+        ));
+    };
+    let some = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
+    let (policy, severity) = (some(&q.policy), some(&q.severity));
+    match takedown_preview(&st, &subject, policy.as_deref(), severity.as_deref()).await {
+        Ok(lines) => super::no_store(super::render(
+            axum::http::StatusCode::OK,
+            &PreviewTemplate { lines: &lines },
+        )),
+        Err(e) => crate::error::Error::from(e).into_response(),
+    }
+}
+
+/// A refused account takedown as the retry form carries it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetryForm {
+    /// The DID.
+    pub subject: String,
+    /// `durationInHours`, empty for permanent.
+    pub duration: String,
+    /// The comment.
+    pub comment: String,
+    /// The policies.
+    pub policies: Vec<String>,
+    /// The severity level.
+    pub severity: String,
+    /// The `suspensionStart` marker, or empty.
+    pub suspension_start: String,
+}
+
+impl RetryForm {
+    fn of(ev: &Event) -> Self {
+        Self {
+            subject: ev.subject.did().to_owned(),
+            duration: ev
+                .duration_in_hours
+                .map(|h| h.to_string())
+                .unwrap_or_default(),
+            comment: ev.comment.clone().unwrap_or_default(),
+            policies: ev.policies.clone(),
+            severity: ev.severity_level.clone().unwrap_or_default(),
+            suspension_start: ev
+                .mod_tool
+                .as_deref()
+                .and_then(mod_tool::decode)
+                .and_then(|t| {
+                    t.pointer("/meta/suspensionStart")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(askama::Template)]
+#[template(path = "strike_steps.html")]
+struct StepsTemplate<'a> {
+    head: &'a str,
+    failed: bool,
+    lines: &'a [String],
+    retry: Option<RetryForm>,
+    retry_path: &'a str,
+    csrf: &'a str,
+    back: &'a str,
+}
+
+/// The page after a panel event with account follow-ups: what each step
+/// did and, when an account takedown was refused, the form that sends it
+/// again.
+pub(crate) fn steps_page(
+    event_id: i64,
+    steps: &Steps,
+    csrf: &str,
+    back: &str,
+) -> axum::response::Response {
+    let head = format!("Event {event_id} written.");
+    super::no_store(super::render(
+        axum::http::StatusCode::OK,
+        &StepsTemplate {
+            head: &head,
+            failed: steps.failed,
+            lines: &steps.lines,
+            retry: steps.retry.as_ref().map(RetryForm::of),
+            retry_path: RETRY_PATH,
+            csrf,
+            back,
+        },
+    ))
+}
+
+/// `POST /ui/subject/strike-retry` (CSRF): the refused account takedown
+/// sent again as prepared, its `suspensionStart` marker included, through
+/// the service layer with every check of its own.
+pub async fn retry(
+    axum::extract::State(st): axum::extract::State<super::UiState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let s = match super::signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = super::csrf_refusal(&s, &headers, super::csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let f = super::actions::Fields::parse(&body);
+    let refused = |m: &str| super::no_store(super::page(StatusCode::BAD_REQUEST, "refused", m));
+    let Some(subject) = super::subject::parse_subject(f.get("subject")).filter(|s| !s.is_record())
+    else {
+        return refused("Not a DID.");
+    };
+    let hours = match f.text("duration") {
+        None => Hours::Infinite,
+        Some(d) => match d.parse::<u32>() {
+            Ok(h) if h > 0 => Hours::Finite(h),
+            _ => return refused("The duration must be a whole number of hours."),
+        },
+    };
+    let mut ev = account_takedown(subject.did(), &s.did, f.text("comment"), hours);
+    ev.policies = f.all("policy");
+    ev.severity_level = f.text("severity");
+    if let Some(start) = f.text("suspension_start") {
+        let Ok(start) = DateTime::parse_from_rfc3339(&start) else {
+            return refused("Not a suspension start.");
+        };
+        ev.mod_tool = marker(start.with_timezone(&Utc));
+    }
+    let Some(svc) = &st.service else {
+        return super::no_store(super::page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "refused",
+            "Events cannot be written here.",
+        ));
+    };
+    match svc.emit(s.role, ev, Vec::new()).await {
+        Ok(id) => {
+            tracing::info!(event = "ui_strike_retry", id, by = %s.did);
+            let mut q = url::form_urlencoded::Serializer::new(String::new());
+            q.append_pair("subject", subject.did());
+            super::no_store(super::see_other(&format!("/ui/subject?{}", q.finish())))
+        }
+        Err(e) => {
+            let b = e.body();
+            let msg = format!(
+                "{}: {}",
+                b.error,
+                b.message.as_deref().unwrap_or(b.error.as_ref())
+            );
+            super::no_store(super::page(e.status(), "refused", &msg))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remainder_rounds_up_to_whole_hours() {
+        let s = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let at = |h: f64| s + TimeDelta::milliseconds((h * 3_600_000.0) as i64);
+        assert_eq!(remainder(s, 24, at(10.5)), Some(14));
+        assert_eq!(remainder(s, 24, at(23.99)), Some(1));
+        assert_eq!(remainder(s, 24, at(24.0)), None);
+        assert_eq!(remainder(s, 24, at(30.0)), None);
+        assert_eq!(remainder(s, 3, at(0.0)), Some(3));
+    }
 
     fn t(s: &str) -> Thresholds {
         Thresholds::parse(s).unwrap()

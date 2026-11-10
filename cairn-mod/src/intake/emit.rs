@@ -30,6 +30,8 @@
 //!      profile and tracked records each in its own short transaction;
 //!    - any other event on an **untracked** subject, and a moderator's
 //!      report, reads the subject's sources as intake does;
+//!    - then, for an account or its profile,  author feed for the
+//!      language tagger ([`Intake::prefetch_feed`]);
 //! 5. **the event transaction**: the per-URI lock (a record event, or the
 //!    URI read), the versions read, the covered set and the caller's CIDs
 //!    (`400 RecordNotRead`, `400 BlobNotInRecord`), the event's own
@@ -65,6 +67,7 @@ use crate::clients::did;
 use crate::clients::pds::RecordSource;
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
+use crate::model::autotag::Feed;
 use crate::model::events::{
     Event, EventType, TARGET_APPVIEW, appeal, check_external_id, check_taken_down, write_event,
 };
@@ -194,20 +197,21 @@ pub(crate) async fn report_action(
 }
 
 ///  tag-service step: the `report:`, `lang:` and `embed:`
-/// auto-tags as one service-DID tag event, in this transaction. No author
-/// feed is fetched yet, so an account or profile gets no
-/// `lang:` tag (Ozone's failed-fetch case).
+/// auto-tags as one service-DID tag event, in this transaction, with the
+/// author feed fetched before it ([`Intake::prefetch_feed`]; `None` gives
+/// an account or profile no `lang:` tag, Ozone's failed-fetch case).
 pub(crate) async fn autotag(
     tx: &mut OrderedTx,
     ev: &Event,
     config: &crate::config::Config,
+    feed: &Feed,
 ) -> Result<(), XrpcError> {
     crate::model::autotag::run(
         tx,
         ev,
         config.service.did.as_str(),
         config.tags.report_tags_disabled,
-        &None,
+        feed,
     )
     .await
     .map(|_| ())
@@ -319,8 +323,19 @@ where
         check_external_id(&mut c, ev).await.map_err(event_error)
     }
 
-    async fn autotag(&self, tx: &mut OrderedTx, ev: &Event) -> Result<(), XrpcError> {
-        autotag(tx, ev, &self.config).await
+    async fn autotag(&self, tx: &mut OrderedTx, ev: &Event, feed: &Feed) -> Result<(), XrpcError> {
+        autotag(tx, ev, &self.config, feed).await
+    }
+
+    /// [`Intake::prefetch_feed`] for `ev`: a tag event removing a `lang:`
+    /// tag fetches whatever the status row holds.
+    async fn feed_for(&self, ev: &Event) -> Result<Feed, XrpcError> {
+        let removes = ev.kind == EventType::Tag
+            && ev
+                .remove_tags
+                .iter()
+                .any(|t| t.starts_with(crate::model::autotag::LANG));
+        self.prefetch_feed(&ev.subject, removes).await
     }
 
     async fn begin(&self) -> Result<OrderedTx, XrpcError> {
@@ -353,9 +368,10 @@ where
                     .capture_read(&uri, did, opts.deadline)
                     .await
                     .map_err(db_error)?;
+                let feed = self.feed_for(ev).await?;
                 let mut tx = self.begin().await?;
                 let r = self
-                    .record_takedown(&mut tx, ev, &reads, &target, opts)
+                    .record_takedown(&mut tx, ev, &reads, &target, opts, &feed)
                     .await;
                 finish(tx, r, vec![pre]).await?
             }
@@ -369,9 +385,10 @@ where
                     .iter()
                     .map(|c| (c.uri.clone(), c.outcome))
                     .collect();
+                let feed = self.feed_for(ev).await?;
                 let mut tx = self.begin().await?;
                 let r = self
-                    .account_takedown(&mut tx, ev, &uris, &target, opts)
+                    .account_takedown(&mut tx, ev, &uris, &target, opts, &feed)
                     .await;
                 finish(tx, r, capture.pre_adds).await?
             }
@@ -393,6 +410,7 @@ where
         reads: &Reads,
         target: &TargetMatch,
         opts: &EmitOptions<'_, I>,
+        feed: &Feed,
     ) -> Result<Wrote, XrpcError> {
         let did = ev.subject.did();
         tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
@@ -417,7 +435,7 @@ where
         let written = write_event(tx, &ev).await.map_err(event_error)?;
         //  report-row step, then  auto-tagger.
         report_action(tx, &ev, written.event_id).await?;
-        self.autotag(tx, &ev).await?;
+        self.autotag(tx, &ev, feed).await?;
         if let Some(doc) = &reads.doc {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
             did::store_with_snapshot(conn, doc)
@@ -476,6 +494,7 @@ where
         captured: &[(String, CaptureOutcome)],
         target: &TargetMatch,
         opts: &EmitOptions<'_, I>,
+        feed: &Feed,
     ) -> Result<Wrote, XrpcError> {
         let did = ev.subject.did();
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
@@ -483,7 +502,7 @@ where
         let written = write_event(tx, ev).await.map_err(event_error)?;
         //  report-row step, then  auto-tagger.
         report_action(tx, ev, written.event_id).await?;
-        self.autotag(tx, ev).await?;
+        self.autotag(tx, ev, feed).await?;
         let empty = CoveredSet::default();
         let written_rows = rows::write_takedown_rows(
             tx,
@@ -546,9 +565,10 @@ where
             .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
             .await
             .map_err(db_error)?;
+        let feed = self.feed_for(ev).await?;
         let mut tx = self.begin().await?;
         let r = self
-            .write_report_event(&mut tx, ev, &reads, false)
+            .write_report_event(&mut tx, ev, &reads, false, &feed)
             .await
             .map(|f: Filed| Wrote {
                 event_id: f.event_id,
@@ -585,8 +605,11 @@ where
                 .map_err(db_error)?;
             (Some(reads), vec![pre])
         };
+        let feed = self.feed_for(ev).await?;
         let mut tx = self.begin().await?;
-        let r = self.other_tx(&mut tx, ev, reads.as_ref(), opts).await;
+        let r = self
+            .other_tx(&mut tx, ev, reads.as_ref(), opts, &feed)
+            .await;
         let wrote = finish(tx, r, pre).await?;
         Ok(Emitted {
             event_id: wrote.event_id,
@@ -603,6 +626,7 @@ where
         ev: &Event,
         reads: Option<&Reads>,
         opts: &EmitOptions<'_, I>,
+        feed: &Feed,
     ) -> Result<Wrote, XrpcError> {
         let uri = ev.subject.uri();
         let mut ev = ev.clone();
@@ -631,7 +655,7 @@ where
         let written = write_event(tx, &ev).await.map_err(event_error)?;
         //  report-row step, then  auto-tagger.
         report_action(tx, &ev, written.event_id).await?;
-        self.autotag(tx, &ev).await?;
+        self.autotag(tx, &ev, feed).await?;
         let mut snapshot = None;
         if let Some(r) = reads {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;

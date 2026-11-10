@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}done{% endblock %}
+{% block content %}<p class="banner{% if failed %} bad{% endif %}">{{ head }}</p>
+<ul class="strike-steps">{% for l in lines %}<li>{{ l }}</li>{% endfor %}</ul>
+{% match retry %}{% when Some with (r) %}<form method="post" action="{{ retry_path }}" class="strike-retry"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="subject" value="{{ r.subject }}"><input type="hidden" name="duration" value="{{ r.duration }}">
+<input type="hidden" name="comment" value="{{ r.comment }}">{% for p in r.policies %}<input type="hidden" name="policy" value="{{ p }}">{% endfor %}
+<input type="hidden" name="severity" value="{{ r.severity }}"><input type="hidden" name="suspension_start" value="{{ r.suspension_start }}">
+<button class="danger">Take the account down again</button></form>
+{% when None %}{% endmatch %}<p><a href="{{ back }}">Back</a></p>{% endblock %}

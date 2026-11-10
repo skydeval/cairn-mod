@@ -722,4 +722,133 @@ async fn auto_tags(pool: PgPool) {
         ["lang:en"],
         "re-added by the tagger"
     );
+    // : a post without `langs` gets a detected `lang:`.
+    let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kdetect");
+    let v = json!({"$type": "app.bsky.feed.post",
+                   "text": "Ceci est un message écrit entièrement en français pour le détecteur.",
+                   "createdAt": "2026-01-01T00:00:00Z"});
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v));
+    ok(
+        &r,
+        &t,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            record(&uri, &cid_of(&v)),
+        ),
+    )
+    .await;
+    let rows = tags(pool.clone()).await;
+    assert_eq!(
+        rows.last().unwrap().1,
+        [
+            crate::model::autotag::report_tag(SPAM),
+            "lang:fr".to_owned()
+        ]
+    );
+}
+
+/// : in `kryphocron_only`, an account report's
+/// author feed is asked of prism, which does not answer it (its `501`), then
+/// of the fallback appview, before the transaction; the feed's languages
+/// (a repost's included, each before its `-`) are tagged. With every appview
+/// down the report commits with no `lang:` tag. A tagged account is not
+/// fetched again; a refused request makes no feed call.
+#[sqlx::test]
+async fn account_lang_from_the_author_feed(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut r = route(e.state.clone(), &pool, Mode::KryphocronOnly, true);
+    let prism = "https://prism.example/";
+    {
+        let h = Arc::get_mut(&mut r.intake).unwrap();
+        let mut c = (*h.config).clone();
+        c.hydration.appview_url = Some(crate::config::normalize_url(prism).unwrap());
+        h.config = Arc::new(c);
+    }
+    let fallback = url::Url::parse(r.intake.config.hydration.fallback_appview_url.as_str())
+        .unwrap()
+        .to_string();
+    *r.intake.appview.feeds.lock().unwrap() = vec![(
+        fallback.clone(),
+        vec![
+            vec!["en-US".into()],
+            Vec::new(),
+            vec!["ja".into(), "en".into()],
+        ],
+    )];
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let calls = |r: &Route| r.intake.appview.feed_calls.lock().unwrap().clone();
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            account(AUTHOR),
+        ),
+    )
+    .await;
+    assert_eq!(
+        calls(&r),
+        [
+            (prism.to_owned(), AUTHOR.to_owned()),
+            (fallback.clone(), AUTHOR.to_owned())
+        ],
+        "prism first, then the fallback"
+    );
+    let added: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT added_tags FROM moderation_event WHERE action = 'modEventTag' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        added,
+        [[
+            crate::model::autotag::report_tag(SPAM),
+            "lang:en".to_owned(),
+            "lang:ja".to_owned()
+        ]]
+    );
+    // Tagged now: the next event on the account fetches nothing.
+    ok(
+        &r,
+        &m,
+        &body(event("modEventComment", json!({})), account(AUTHOR)),
+    )
+    .await;
+    assert_eq!(calls(&r).len(), 2);
+    // A tag event removing a `lang:` tag fetches again (the other `lang:`
+    // tag stays, so nothing is re-added, as in Ozone).
+    ok(&r, &m, &body(tag(&[], &["lang:en"], None), account(AUTHOR))).await;
+    assert_eq!(calls(&r).len(), 4);
+    // Every appview down: the report commits with no `lang:` tag.
+    r.intake.appview.feeds.lock().unwrap().clear();
+    let other = "did:plc:otherauthor";
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            account(other),
+        ),
+    )
+    .await;
+    assert_eq!(calls(&r).len(), 6);
+    assert_eq!(
+        tags_of(&pool, other).await,
+        [crate::model::autotag::report_tag(SPAM)]
+    );
+    // A refused request (out of scope) sends nothing.
+    *r.intake.membership.member.lock().unwrap() = false;
+    let err = emit(
+        &r,
+        &m,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            account("did:plc:nonmember"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status_of(&err).0, 400);
+    assert_eq!(calls(&r).len(), 6, "no feed call for a refused request");
 }

@@ -87,6 +87,9 @@ tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 unicode-segmentation = "=1.13.3"
 url = "=2.5.8"
 webpki-roots = "=1.0.11"
+# The language tagger's detector for record text without `langs` (
+#): pure Rust, ISO 639-3 codes, mapped through Ozone's table.
+whatlang = "=0.18.0"
 zeroize = { version = "=1.9.1", features = ["derive"] }
 
 [dev-dependencies]

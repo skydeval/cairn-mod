@@ -108,12 +108,14 @@ pub fn code3_to_code2(lang: &str) -> String {
     lang.to_owned()
 }
 
-/// The top language detected in `text`. No detector is built in
-/// yet, so this answers none and a record without `langs`
-/// is tagged `lang:und`, as Ozone's tagger is when detection gives nothing.
+/// The top language detected in `text`: `whatlang`'s result with
+/// no confidence threshold (as Ozone takes `lande`'s first), its ISO 639-3
+/// code mapped through [`code3_to_code2`]. `whatlang` gives nothing for
+/// text with no script it knows (digits, emoji), where `lande` always
+/// ranks something; the record is then tagged `lang:und` (a stated
+/// divergence, Q7).
 pub fn detect(text: &str) -> Option<String> {
-    let _ = text;
-    None
+    whatlang::detect_lang(text).map(|l| code3_to_code2(l.code()))
 }
 
 fn str_prop<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -396,10 +398,28 @@ mod tests {
         let quote = json!({"$type": "app.bsky.feed.post", "text": "",
             "embed": {"$type": "app.bsky.embed.record"}});
         assert!(embed_tags(&quote).is_empty());
-        let undetected = json!({"$type": "app.bsky.feed.post", "text": "words"});
+        let english = json!({"$type": "app.bsky.feed.post",
+            "text": "  The weather is lovely today and we are going for a long walk in the park.  "});
+        assert_eq!(record_langs(&english), ["en"], "detected, mapped to 639-1");
+        let japanese = json!({"$type": "app.bsky.feed.post", "text": "今日はとても良い天気ですね。散歩に行きましょう。"});
+        assert_eq!(record_langs(&japanese), ["ja"]);
+        let mandarin =
+            json!({"$type": "app.bsky.feed.post", "text": "我们今天去公园散步，天气非常好。"});
+        assert_eq!(record_langs(&mandarin), ["cmn"], "cmn is not in the table");
+        let list = json!({"$type": "app.bsky.graph.list", "name": "Les meilleurs comptes de cuisine française et de pâtisserie",
+                          "description": ""});
+        assert_eq!(
+            record_langs(&list),
+            ["fr"],
+            "an empty description falls to the name"
+        );
+        let undetected = json!({"$type": "app.bsky.feed.post", "text": "12345 🙂🙂"});
+        assert!(record_langs(&undetected).is_empty(), "nothing detected");
+        let tagged = json!({"$type": "app.bsky.feed.post", "text": "The weather is lovely today.", "langs": ["de"]});
+        assert_eq!(record_langs(&tagged), ["de"], "langs win over detection");
         assert!(
-            record_langs(&undetected).is_empty(),
-            "no detector yet"
+            detect("").is_none() && text_of(&json!({"$type": "app.bsky.feed.like"})).is_none(),
+            "no text, no detection"
         );
         // A redacted private post has no text or embed: nothing to read.
         let private = compat_value(

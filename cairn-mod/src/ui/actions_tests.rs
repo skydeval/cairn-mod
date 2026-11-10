@@ -71,19 +71,28 @@ async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
 /// The UI over the real `emitEvent` route (intake fakes, the author's PDS a
 /// configured target), with `panel`.
 async fn env(pool: &PgPool, panel: PanelConfig) -> Env {
+    env_with(pool, panel).await.0
+}
+
+/// [`env`], with the intake's fakes and the emit route.
+async fn env_with(
+    pool: &PgPool,
+    panel: PanelConfig,
+) -> (Env, Arc<crate::intake::tests::FakeIntake>, Arc<PanelRoute>) {
     let xrpc = crate::xrpc::tests::env(pool).await;
     let mut h = intake(pool, scoped(Mode::Community));
     let mut c = (*h.config).clone();
     c.enforcement.pds = vec![target(PDS)];
     h.config = Arc::new(c);
-    let route = EmitRoute {
+    let h = Arc::new(h);
+    let route = Arc::new(EmitRoute {
         app: xrpc.state.clone(),
-        intake: Arc::new(h),
+        intake: h.clone(),
         background: Arc::new(Index::default()),
         reasons: Arc::new(ReasonList::default_list()),
         label_values: Arc::new(LabelValues::default_set()),
         pusher: Some(PusherHandle::new()),
-    };
+    });
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let http = HttpClient::with_policy(FetchPolicy {
         allow_http: true,
@@ -112,7 +121,7 @@ async fn env(pool: &PgPool, panel: PanelConfig) -> Env {
         service_did: loaded.config.service.did.as_str().to_owned(),
         private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
-        service: Some(Arc::new(route)),
+        service: Some(route.clone()),
         refresh_gate: Arc::default(),
         panel: Arc::new(panel),
         media: crate::media::Media::default(),
@@ -122,15 +131,27 @@ async fn env(pool: &PgPool, panel: PanelConfig) -> Env {
     tokio::spawn(async move {
         let _ = axum::serve(listener, router(state)).await;
     });
-    Env {
+    let e = Env {
         _xrpc: xrpc,
         addr,
         http: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
-    }
+    };
+    (e, h, route)
 }
+
+/// The panels' emit route over the intake fakes.
+type PanelRoute = EmitRoute<
+    crate::intake::tests::E1,
+    Index,
+    crate::intake::tests::Records,
+    crate::intake::tests::Appview,
+    crate::intake::tests::Resolver,
+>;
+
+mod strike_rules;
 
 fn with_targets() -> PanelConfig {
     PanelConfig {

@@ -47,6 +47,8 @@ pub const GET_LIST: &str = "app.bsky.graph.getList";
 pub const GET_FEED_GENERATOR: &str = "app.bsky.feed.getFeedGenerator";
 /// `app.bsky.actor.getProfile`.
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
+/// `app.bsky.feed.getAuthorFeed`.
+pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
 
 /// A public appview client. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -151,6 +153,30 @@ pub fn parse_record(nsid: &str, collection: &str, uri: &str, answer: &Answer) ->
     }
 }
 
+/// Parse a `getAuthorFeed` answer: each item's
+/// `post.record.langs` (its string entries; none when absent), reposts of
+/// other accounts' posts included. `None` for anything but a parsed `200`
+/// with a `feed` array.
+pub fn parse_author_feed(answer: &Answer) -> Option<Vec<Vec<String>>> {
+    let body = json_200(answer).ok()?;
+    let feed = body.get("feed")?.as_array()?;
+    Some(
+        feed.iter()
+            .map(|item| {
+                item.pointer("/post/record/langs")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect(),
+    )
+}
+
 /// Parse a view answer for `subject` (a DID for `getProfile`, else a URI).
 pub fn parse_view(nsid: &str, subject: &str, answer: &Answer) -> ViewAnswer {
     let body = match json_200(answer) {
@@ -228,6 +254,26 @@ impl AppviewSource for AppviewClient {
         match self.call(host, nsid, &[(param, uri)]).await {
             Ok(a) => parse_record(nsid, &collection, uri, &a),
             Err(e) => AppviewAnswer::Failed(e),
+        }
+    }
+
+    async fn author_feed_langs(&self, host: &Url, did: &str) -> Option<Vec<Vec<String>>> {
+        match self.call(host, GET_AUTHOR_FEED, &[("actor", did)]).await {
+            Ok(a) => {
+                let feed = parse_author_feed(&a);
+                if feed.is_none() {
+                    tracing::debug!(
+                        event = "author_feed_no_answer",
+                        status = a.status,
+                        host = host.as_str()
+                    );
+                }
+                feed
+            }
+            Err(e) => {
+                tracing::debug!(event = "author_feed_no_answer", error = %e, host = host.as_str());
+                None
+            }
         }
     }
 }
@@ -387,6 +433,52 @@ mod tests {
             AppviewAnswer::Failed(_)
         ));
         assert_eq!(stub.requests().len(), 1, "no call for a list");
+    }
+
+    ///: one unauthenticated `getAuthorFeed` call with `actor` alone
+    /// (Ozone's default first page); each item's post `langs`, a repost's
+    /// included; a `501` or a body without `feed` is no answer.
+    #[tokio::test]
+    async fn the_author_feed() {
+        let stub = StubServer::start().await;
+        let path = format!("/xrpc/{GET_AUTHOR_FEED}");
+        stub.script(
+            "GET",
+            &path,
+            [
+                Reply::json(
+                    200,
+                    &json!({"feed": [
+                        {"post": {"record": {"langs": ["en-US", "ja"]}}},
+                        {"post": {"record": {"text": "no langs"}},
+                         "reason": {"$type": "app.bsky.feed.defs#reasonRepost"}},
+                        {"post": {"record": {"langs": ["pt"]}}}
+                    ]}),
+                ),
+                Reply::json(501, &json!({"error": "MethodNotImplemented"})),
+                Reply::json(200, &json!({"posts": []})),
+            ],
+        );
+        let client = AppviewClient::new(HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }));
+        let host = Url::parse(&stub.url()).unwrap();
+        let feed = client.author_feed_langs(&host, "did:plc:a").await.unwrap();
+        assert_eq!(
+            feed,
+            vec![
+                vec!["en-US".to_owned(), "ja".to_owned()],
+                Vec::new(),
+                vec!["pt".to_owned()]
+            ]
+        );
+        let calls = stub.requests_to(&path);
+        assert_eq!(calls[0].query_param("actor").as_deref(), Some("did:plc:a"));
+        assert_eq!(calls[0].query_param("limit"), None, "the default page");
+        assert!(!calls[0].headers.contains_key("authorization"));
+        assert_eq!(client.author_feed_langs(&host, "did:plc:a").await, None);
+        assert_eq!(client.author_feed_langs(&host, "did:plc:a").await, None);
     }
 
     #[test]

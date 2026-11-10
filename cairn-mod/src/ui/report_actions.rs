@@ -392,6 +392,13 @@ pub async fn action(
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
     let blobs = if to_account { Vec::new() } else { blobs };
+    // : the policy, severity and strike rules of the panel,
+    // and its account follow-ups after the event.
+    let follow = match super::strikes::prepare(&st, &fields, &mut ev).await {
+        Ok(Ok(x)) => x,
+        Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
+        Err(e) => return e.into_response(),
+    };
     let kind = ev.kind;
     let status_event = STATUS_EVENTS.contains(&kind);
     if status_event && !to_account {
@@ -421,8 +428,9 @@ pub async fn action(
         done: Vec::new(),
     };
     let appeal = is_appeal(&r.report_type);
+    let sent = ev.clone();
     let result = async {
-        run.submit("the event", ev, blobs).await?;
+        let event_id = run.submit("the event", ev, blobs).await?;
         if status_event && appeal && kind != EventType::ResolveAppeal {
             let follow = if to_account {
                 matches!(
@@ -442,14 +450,33 @@ pub async fn action(
                 }
             }
         }
-        Ok::<_, Failed>(())
+        Ok::<_, Failed>(event_id)
     }
     .await;
-    if let Err(fail) = result {
-        tracing::info!(event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
-        return step_refusal(&fail, &run.done);
-    }
+    let event_id = match result {
+        Ok(event_id) => event_id,
+        Err(fail) => {
+            tracing::info!(event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
+            return step_refusal(&fail, &run.done);
+        }
+    };
     tracing::info!(event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
+    let emitter = super::strikes::UiEmitter {
+        svc: svc.as_ref(),
+        role: s.role,
+    };
+    match super::strikes::follow_up(&st, &emitter, &sent, follow).await {
+        Ok(steps) if steps.lines.is_empty() => {}
+        Ok(steps) => {
+            return super::strikes::steps_page(
+                event_id,
+                &steps,
+                &s.csrf,
+                &format!("/ui/reports/{id}"),
+            );
+        }
+        Err(e) => return crate::error::Error::from(e).into_response(),
+    }
     let notice = match (kind, to_account) {
         (EventType::ResolveAppeal, false) => Some("resolved"),
         (EventType::ResolveAppeal, true) => Some("resolved-account"),

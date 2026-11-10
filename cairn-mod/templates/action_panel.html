@@ -55,7 +55,8 @@
 {% endif %}
 {% if panel.can_takedown %}{% if panel.takendown %}
 <form method="post" action="{% call target() %}" class="action-reverse">{% call hidden("modEventReverseTakedown") %}
-{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form>
+{% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
+{% endfor %}{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form>
 {% else %}
 <form method="post" action="{% call target() %}" class="action-takedown">{% call hidden("modEventTakedown") %}
 {% if panel.is_record %}<p class="covers-media">{{ panel.covers_media }}</p>
@@ -66,8 +67,10 @@
 {% else %}<label>Duration (hours) <input name="duration" inputmode="numeric" hx-get="{{ panel.suspension_url }}" hx-trigger="input changed delay:300ms" hx-target="#suspension-warning" hx-swap="innerHTML"></label>
 <div id="suspension-warning"></div>
 <label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
+{% if !panel.policies.is_empty() || !panel.severities.is_empty() %}<div class="strike-pickers" hx-get="{{ panel.strike_url }}" hx-trigger="change" hx-include="this" hx-target="find .strike-preview-slot" hx-swap="innerHTML">
 {% if !panel.policies.is_empty() %}<label>Policy <select name="policy" required><option value="">pick one</option>{% for p in panel.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}
+<div class="strike-preview-slot" aria-live="polite"></div></div>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form>
 {% endif %}{% endif %}
 {% if report.is_none() %}{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">

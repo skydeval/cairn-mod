@@ -821,6 +821,10 @@ impl AppviewSource for FakeAppview {
             .clone()
             .unwrap_or(AppviewAnswer::Failed("x".into()))
     }
+
+    async fn author_feed_langs(&self, _host: &Url, _did: &str) -> Option<Vec<Vec<String>>> {
+        None
+    }
 }
 
 const PDS: &str = "https://pds.example";

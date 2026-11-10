@@ -226,16 +226,33 @@ impl RecordSource for Records {
     }
 }
 
-/// An appview that never has the record.
+/// An appview that never has the record. Its author feeds are scripted by
+/// host (a host not listed does not answer); each feed call's host and DID
+/// is recorded.
 #[derive(Default)]
 pub(crate) struct Appview {
     pub(crate) calls: Mutex<usize>,
+    pub(crate) feeds: Mutex<Vec<(String, Vec<Vec<String>>)>>,
+    pub(crate) feed_calls: Mutex<Vec<(String, String)>>,
 }
 
 impl AppviewSource for Appview {
     async fn get_record(&self, _host: &Url, _uri: &str) -> AppviewAnswer {
         *self.calls.lock().unwrap() += 1;
         AppviewAnswer::Failed("no appview".into())
+    }
+
+    async fn author_feed_langs(&self, host: &Url, did: &str) -> Option<Vec<Vec<String>>> {
+        self.feed_calls
+            .lock()
+            .unwrap()
+            .push((host.as_str().to_owned(), did.to_owned()));
+        self.feeds
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(h, _)| h == host.as_str())
+            .map(|(_, f)| f.clone())
     }
 }
 

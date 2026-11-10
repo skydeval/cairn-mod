@@ -273,9 +273,61 @@ where
             .read(&report.subject, report.cid.as_deref(), deadline)
             .await
             .map_err(db_error)?;
-        let filed = self.commit_report(report, &reads).await?;
+        let feed = self.prefetch_feed(&report.subject, false).await?;
+        let filed = self.commit_report(report, &reads, &feed).await?;
         pre.committed();
         Ok(filed)
+    }
+
+    /// The author feed for the language tagger, fetched
+    /// with no lock held, after the scope check and the reads: only for an
+    /// account or its `app.bsky.actor.profile/self` whose status row (read
+    /// unlocked) has no `lang:` tag, or when the event removes one
+    /// (`removes_lang`). Through the hydration appviews in order, `[hydration]
+    /// appview_url` (prism) then `fallback_appview_url`, the first answer
+    /// kept; none answering, or no fetch, is `None` (no `lang:` tag).
+    ///
+    /// # Errors
+    ///
+    /// `500` on a database error reading the status row.
+    pub async fn prefetch_feed(
+        &self,
+        subject: &Subject,
+        removes_lang: bool,
+    ) -> Result<crate::model::autotag::Feed, XrpcError> {
+        use crate::model::autotag::LANG;
+        let feed_subject = subject
+            .uri()
+            .is_none_or(|u| u == profile_uri(subject.did()));
+        if !feed_subject {
+            return Ok(None);
+        }
+        if !removes_lang {
+            let tags: Option<Vec<String>> = sqlx::query_scalar(
+                "SELECT tags FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+            )
+            .bind(subject.did())
+            .bind(subject.status_path())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)?;
+            if tags.is_some_and(|t| t.iter().any(|t| t.starts_with(LANG))) {
+                return Ok(None);
+            }
+        }
+        let h = &self.config.hydration;
+        let hosts = h
+            .appview_url
+            .iter()
+            .chain(std::iter::once(&h.fallback_appview_url))
+            .filter_map(|u| url::Url::parse(u.as_str()).ok());
+        for host in hosts {
+            if let Some(f) = self.appview.author_feed_langs(&host, subject.did()).await {
+                return Ok(Some(f));
+            }
+        }
+        tracing::info!(event = "author_feed_unavailable", did = subject.did());
+        Ok(None)
     }
 
     /// The check for `report` under `mode` (read once by the caller).
@@ -508,9 +560,14 @@ where
     /// # Errors
     ///
     /// A refused event, or `500`; the transaction is rolled back.
-    pub async fn commit_report(&self, report: &Report, reads: &Reads) -> Result<Filed, XrpcError> {
+    pub async fn commit_report(
+        &self,
+        report: &Report,
+        reads: &Reads,
+        feed: &crate::model::autotag::Feed,
+    ) -> Result<Filed, XrpcError> {
         let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
-        match self.write_report(&mut tx, report, reads).await {
+        match self.write_report(&mut tx, report, reads, feed).await {
             Ok(filed) => {
                 tx.commit().await.map_err(db_error)?;
                 Ok(filed)
@@ -655,6 +712,7 @@ where
         tx: &mut OrderedTx,
         report: &Report,
         reads: &Reads,
+        feed: &crate::model::autotag::Feed,
     ) -> Result<Filed, XrpcError> {
         // `createReport` parses `modTool` before any read; it is stored
         // here, on the event.
@@ -668,7 +726,8 @@ where
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = report.reason.clone();
         let author_appeal = report.path == (Path::CreateReport { appeal: true });
-        self.write_report_event(tx, &ev, reads, author_appeal).await
+        self.write_report_event(tx, &ev, reads, author_appeal, feed)
+            .await
     }
 
     /// Step 4 for the report event `ev` (built by `createReport`, or by
@@ -682,6 +741,7 @@ where
         ev: &Event,
         reads: &Reads,
         author_appeal: bool,
+        feed: &crate::model::autotag::Feed,
     ) -> Result<Filed, XrpcError> {
         tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
         let input = reads.input(&self.config.snapshot.public_sources);
@@ -704,7 +764,7 @@ where
         emit::report_action(tx, ev, written.event_id).await?;
         //  auto-tagger: `createReport` and a moderator's
         // report (an inbox appeal does not run it).
-        emit::autotag(tx, ev, &self.config).await?;
+        emit::autotag(tx, ev, &self.config, feed).await?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
         if let Some(doc) = &reads.doc {
             did::store_with_snapshot(conn, doc)

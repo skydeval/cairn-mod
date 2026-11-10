@@ -358,6 +358,12 @@ pub struct ActionPanel {
     pub policies: Vec<String>,
     /// The instance severity levels, for the severity picker.
     pub severities: Vec<String>,
+    /// The strike preview partial's URL, asked as the pickers change
+    ///.
+    pub strike_url: String,
+    /// A record reversal's strikes and tier reduction, said before submit
+    ///.
+    pub reversal_preview: Vec<String>,
 }
 
 impl ActionPanel {
@@ -451,6 +457,15 @@ impl ActionPanel {
             .keys()
             .cloned()
             .collect();
+        p.strike_url = {
+            let mut q = url::form_urlencoded::Serializer::new(String::new());
+            q.append_pair("subject", &subject.label_uri());
+            format!("{}?{}", super::strikes::PREVIEW_PATH, q.finish())
+        };
+        if p.takendown && p.is_record && p.can_takedown {
+            p.reversal_preview =
+                super::strikes::reversal_preview(pool, subject, &cfg.thresholds).await?;
+        }
         Ok(p)
     }
 }
@@ -725,11 +740,7 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             };
             match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
                 Ok(steps) if steps.lines.is_empty() => no_store(see_other(&back)),
-                Ok(steps) => {
-                    let mut msg = format!("Event {id} written. ");
-                    msg.push_str(&steps.lines.join(" "));
-                    no_store(page(StatusCode::OK, "done", &msg))
-                }
+                Ok(steps) => super::strikes::steps_page(id, &steps, &s.csrf, &back),
                 Err(e) => Error::from(e).into_response(),
             }
         }
