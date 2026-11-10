@@ -15,6 +15,10 @@
 //!    {"seq": 4, "identity": {"did": "did:…", "handle": "a.example"}}]}
 //! ```
 //!
+//! A `#sync`, `#account` or `#identity` frame is sent with its own `"time"`
+//! when it has one (two relay stubs can then deliver one event with one
+//! time), else with the stub's clock.
+//!
 //! An op's block is its `value` encoded as DAG-CBOR; its CID is the
 //! block's own unless `cid` is given (a forged CID: the block is then
 //! placed under the CID given, which does not hash to it).
@@ -279,10 +283,13 @@ pub fn build(f: &Value) -> Option<Vec<u8>> {
     };
     let mut body = body;
     body.insert("seq".to_owned(), LexValue::Integer(seq));
-    body.insert(
-        "time".to_owned(),
-        LexValue::String(chrono::Utc::now().to_rfc3339()),
-    );
+    // A frame's own `time` is sent as given, so two relays can deliver one
+    // event with one time, as real relays forward the PDS's.
+    let time = f
+        .get("time")
+        .and_then(Value::as_str)
+        .map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_owned);
+    body.insert("time".to_owned(), LexValue::String(time));
     Some(encode_frame(t, &LexValue::Map(body)))
 }
 
