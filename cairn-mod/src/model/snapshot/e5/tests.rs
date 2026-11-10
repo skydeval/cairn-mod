@@ -157,6 +157,7 @@ async fn only_e5_answers_move_the_instance_clock(pool: PgPool) {
         degraded: false,
         pds_host: None,
         account: None,
+        e5_sent_at: None,
     };
     clock.note(&pool, &outcome).await.unwrap();
     assert_eq!(clock.since(), None);

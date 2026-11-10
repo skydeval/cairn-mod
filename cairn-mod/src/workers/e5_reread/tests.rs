@@ -63,6 +63,7 @@ async fn fallback(h: &FakeIntake, answer: RecordAnswer) {
         degraded: false,
         pds_host: None,
         account: None,
+        e5_sent_at: None,
     };
     let mut tx = OrderedTx::begin(&h.pool).await.unwrap();
     tx.lock_uri(&uri).await.unwrap();
@@ -711,4 +712,388 @@ async fn a_pds_check_under_cairns_own_takedown_takes_e5s_state(pool: PgPool) {
     let s = st(&pool).await;
     assert_eq!(s.current.as_deref(), Some(cid_of(&v1).as_str()));
     assert!(!s.deleted && !s.marker && !s.due && !s.stopped, "{s:?}");
+}
+
+/// `e5_served_since_deletion` and `source`.
+async fn served(pool: &PgPool) -> (bool, Option<String>) {
+    sqlx::query_as(
+        "SELECT e5_served_since_deletion, source FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(priv_uri())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn db_now(pool: &PgPool) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn pds_answer(answer: RecordAnswer, reason: PdsReason) -> Answer {
+    Answer::Pds(
+        Read {
+            sent_at: Utc::now(),
+            host: Url::parse(PDS).unwrap(),
+            outcome: answer,
+        },
+        Some(reason),
+    )
+}
+
+/// Apply one read's `answers` for the private post, as any path does, with
+/// the E5 send time `e5_sent_at`.
+async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<DateTime<Utc>>) {
+    let uri = priv_uri();
+    let (c, r) = split(&uri);
+    let input = ChainInput::new(&uri, AUTHOR, c, r, true, &[]);
+    let outcome = ReadOutcome {
+        answers,
+        completed: true,
+        degraded: false,
+        pds_host: None,
+        account: None,
+        e5_sent_at,
+    };
+    let mut tx = OrderedTx::begin(&h.pool).await.unwrap();
+    tx.lock_uri(&uri).await.unwrap();
+    apply_read(tx.conn(), &input, &outcome, false, &*h.own)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+///:
+/// E5 and the PDS both answer `RecordNotFound`, so no version is stored and
+/// no flag can hold the deletion. A later `RecordNotFound` keeps the marker
+/// (no PDS call); prism's late create is held; the re-read settles it from
+/// the PDS; only once E5 has served the URI does its `RecordNotFound` clear
+/// the marker. The live state is never current.
+#[sqlx::test]
+async fn never_captured_then_a_stale_create(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let v1 = pv(1);
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    *h.pds.answer.lock().unwrap() = Some(RecordAnswer::NotFound);
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    assert_eq!(pds_calls(&h), 1);
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && !s.due,
+        "{s:?}"
+    );
+    assert_eq!(served(&pool).await, (false, Some("pds".into())));
+    let versions: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
+        .bind(priv_uri())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(versions, 0, "never captured");
+
+    // E5 still has no record: the marker stays, no PDS call.
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    assert_eq!(pds_calls(&h), 1, "a PDS-reported deletion stands");
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker && !s.due, "the marker is kept: {s:?}");
+    assert!(!served(&pool).await.0);
+
+    // prism drains the create late: stored, held, the post stays deleted,
+    // the URI counts as served, and a re-read is due.
+    let later = Utc::now() + TimeDelta::minutes(1);
+    *h.index.answer.lock().unwrap() = Some(e5_at(&v1, later));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "{s:?}"
+    );
+    assert_eq!(
+        provenance(&pool, &cid_of(&v1)).await,
+        ("index".into(), false)
+    );
+    assert!(
+        served(&pool).await.0,
+        "E5 served the URI after the deletion"
+    );
+
+    // The re-read reads the PDS once; its reading beside a serving answer
+    // keeps the column set.
+    let bg = background(e5_at(&v1, later));
+    make_due(&pool).await;
+    h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), 2, "one getRecord");
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "{s:?}"
+    );
+    assert_eq!(served(&pool).await, (true, Some("pds".into())));
+
+    // prism processes the deletion: the next E5 read clears the marker, the
+    // re-read clears `e5_reread_due`.
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && !s.marker && s.due, "{s:?}");
+    *bg.answer.lock().unwrap() = Some(not_found());
+    make_due(&pool).await;
+    h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(pds_calls(&h), 2);
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && !s.marker && !s.due,
+        "{s:?}"
+    );
+    assert_eq!(served(&pool).await.1.as_deref(), Some("pds"));
+
+    // (r100 ): the author re-creates
+    // the post (v2) and deletes it before prism drains v2's create. The relay
+    // stores v2; the follow-up's PDS-only reading records the deletion again
+    // and resets the column, so prism's `RecordNotFound` keeps the marker
+    // and its late create of v2 leaves the post deleted.
+    let v2 = pv(2);
+    {
+        let uri = priv_uri();
+        let mut c = pool.acquire().await.unwrap();
+        store_version(
+            &mut c,
+            NewVersion {
+                uri: &uri,
+                did: AUTHOR,
+                given_cid: None,
+                value: &v2,
+                source: SourceKind::Relay,
+                provenance: Provenance::SourceAsserted,
+                e5_fallback: false,
+                source_relay: Some("wss://relay.test"),
+                indexed_at: None,
+                intake: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        provenance(&pool, &cid_of(&v2)).await,
+        ("source_asserted".into(), false)
+    );
+    apply_answers(
+        &h,
+        vec![pds_answer(RecordAnswer::NotFound, PdsReason::NoRecord)],
+        None,
+    )
+    .await;
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker, "{s:?}");
+    assert!(!served(&pool).await.0, "a PDS-only reading resets it");
+
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker, "the marker is kept: {s:?}");
+
+    let later = Utc::now() + TimeDelta::minutes(2);
+    *h.index.answer.lock().unwrap() = Some(e5_at(&v2, later));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.current.is_none() && s.marker && s.due,
+        "v2's drained create leaves the post deleted: {s:?}"
+    );
+}
+
+/// send-time rule (r101 ; two-sided per r102): an E5 answer whose request
+/// was sent before another path's PDS reading of the deletion committed does
+/// not count for that reading; the same answer sent after its `state_at`
+/// does. Both times are the database clock.
+#[sqlx::test]
+async fn the_send_time_rule(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let v1 = pv(1);
+    let later = Utc::now() + TimeDelta::minutes(1);
+    fallback(&h, RecordAnswer::NotFound).await;
+    let held = db_now(&pool).await;
+    // Another path's PDS reading of the deletion commits while the request
+    // is held.
+    fallback(&h, RecordAnswer::NotFound).await;
+    let state_at: DateTime<Utc> =
+        sqlx::query_scalar("SELECT state_at FROM subject_record_state WHERE uri = $1")
+            .bind(priv_uri())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(held < state_at);
+
+    apply_answers(&h, vec![Answer::Index(e5_at(&v1, later))], Some(held)).await;
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker, "{s:?}");
+    assert!(!served(&pool).await.0, "sent before the reading: no");
+    // The answer counts for nothing, so `RecordNotFound` keeps the marker.
+    apply_answers(
+        &h,
+        vec![Answer::Index(not_found())],
+        Some(db_now(&pool).await),
+    )
+    .await;
+    assert!(st(&pool).await.marker);
+
+    // The same answer, sent after the reading's `state_at`, counts.
+    let after = db_now(&pool).await;
+    assert!(after > state_at);
+    apply_answers(&h, vec![Answer::Index(e5_at(&v1, later))], Some(after)).await;
+    assert!(served(&pool).await.0, "sent after the reading: yes");
+    let s = st(&pool).await;
+    assert!(s.deleted && s.current.is_none() && s.marker, "{s:?}");
+    // No send time at all never counts.
+    fallback(&h, RecordAnswer::NotFound).await;
+    assert!(!served(&pool).await.0);
+    apply_answers(&h, vec![Answer::Index(e5_at(&v1, later))], None).await;
+    assert!(
+        !served(&pool).await.0,
+        "an unknown send time does not count"
+    );
+}
+
+/// An applied PDS reading of a deletion takes its own read's E5 answer,
+/// whatever the send time: beside a serving answer (a version, or
+/// `versions: []` with `live`) it sets the column, beside a "no record"
+/// answer it clears it; a reading older than the stored `state_at` leaves it.
+#[sqlx::test]
+async fn a_deletion_reading_takes_its_own_reads_e5_answer(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let v1 = pv(1);
+    let at = Utc::now() - TimeDelta::minutes(1);
+    // A capture read: E5 serves a version, the PDS has the deletion.
+    apply_answers(
+        &h,
+        vec![
+            Answer::Index(e5_at(&v1, at)),
+            pds_answer(RecordAnswer::NotFound, PdsReason::Capture),
+        ],
+        None,
+    )
+    .await;
+    let s = st(&pool).await;
+    assert!(s.deleted && s.marker, "{s:?}");
+    assert!(served(&pool).await.0, "its own E5 answer served the URI");
+
+    // A "no record" read: the reading repeats the deletion and resets it.
+    apply_answers(
+        &h,
+        vec![
+            Answer::Index(not_found()),
+            pds_answer(RecordAnswer::NotFound, PdsReason::NoRecord),
+        ],
+        None,
+    )
+    .await;
+    assert!(!served(&pool).await.0);
+
+    // `versions: []` with `live` counts as serving.
+    let live_only = IndexAnswer::Versions {
+        versions: Vec::new(),
+        live: Some(IndexLive {
+            cid: cid_of(&v1),
+            at,
+            tracking: None,
+        }),
+        degraded: false,
+    };
+    apply_answers(
+        &h,
+        vec![
+            Answer::Index(live_only),
+            pds_answer(RecordAnswer::NotFound, PdsReason::Capture),
+        ],
+        None,
+    )
+    .await;
+    assert!(served(&pool).await.0, "a `live` field serves the URI");
+
+    // A version the CID check drops stored nothing, so it does not serve.
+    let bad = IndexAnswer::Versions {
+        versions: vec![IndexVersion {
+            cid: cid_of(&pv(9)),
+            indexed_at: at,
+            value: Redacted(v1.clone()),
+        }],
+        live: None,
+        degraded: false,
+    };
+    apply_answers(
+        &h,
+        vec![
+            Answer::Index(bad),
+            pds_answer(RecordAnswer::NotFound, PdsReason::Capture),
+        ],
+        None,
+    )
+    .await;
+    assert!(!served(&pool).await.0, "a dropped version is not served");
+
+    // A reading older than the stored `state_at` is not applied and leaves
+    // the column, even beside a serving answer.
+    exec(
+        &pool,
+        "UPDATE subject_record_state SET state_at = clock_timestamp() + interval '1 hour'",
+    )
+    .await;
+    apply_answers(
+        &h,
+        vec![
+            Answer::Index(e5_at(&v1, at)),
+            pds_answer(RecordAnswer::NotFound, PdsReason::Capture),
+        ],
+        None,
+    )
+    .await;
+    assert!(!served(&pool).await.0, "not applied: left as it was");
+}
+
+/// The control: a deleted row whose marker was set before the column's
+/// migration starts false, so a `RecordNotFound` keeps the marker until E5
+/// serves the URI.
+#[sqlx::test]
+async fn a_row_from_before_the_migration_keeps_its_marker(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    sqlx::query(
+        "INSERT INTO subject_record_state
+             (uri, did, deleted_at, state_at, checked_at, source, live_from_fallback)
+         VALUES ($1, $2, clock_timestamp(), clock_timestamp(), clock_timestamp(), 'pds', true)",
+    )
+    .bind(priv_uri())
+    .bind(AUTHOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!served(&pool).await.0, "the column's default");
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    assert!(st(&pool).await.marker, "kept");
+    let bg = background(not_found());
+    {
+        let mut c = pool.acquire().await.unwrap();
+        chain::start_reread_episode(&mut c, &priv_uri(), AUTHOR, Episode::Manual)
+            .await
+            .unwrap();
+    }
+    h.e5_reread_pass(&bg).await.unwrap();
+    let s = st(&pool).await;
+    assert!(
+        s.deleted && s.marker && !s.due,
+        "the re-read keeps it: {s:?}"
+    );
+
+    // E5 serves the URI (held), then processes the deletion.
+    let v1 = pv(1);
+    *h.index.answer.lock().unwrap() = Some(e5_at(&v1, Utc::now() + TimeDelta::minutes(1)));
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && s.current.is_none() && s.marker, "{s:?}");
+    *h.index.answer.lock().unwrap() = Some(not_found());
+    h.reread(&priv_uri(), AUTHOR).await.unwrap();
+    let s = st(&pool).await;
+    assert!(s.deleted && !s.marker, "{s:?}");
 }

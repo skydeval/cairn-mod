@@ -691,6 +691,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
         degraded: false,
         pds_host: None,
         account: None,
+        e5_sent_at: None,
     };
     let mut conn = pool.acquire().await.unwrap();
     apply_read(

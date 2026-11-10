@@ -159,6 +159,8 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
                 degraded: false,
                 pds_host: host.clone(),
                 account,
+                // A PDS-only reading: no E5 answer.
+                e5_sent_at: None,
             };
             apply_read(tx.conn(), &input, &outcome, false, own)
                 .await?

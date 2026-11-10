@@ -381,7 +381,7 @@ where
             Some(u) => (u, subject.is_private_post()),
             None => (profile_uri(did), false),
         };
-        let (open, stands) = {
+        let (open, stands, e5_sent_at) = {
             let mut c = self.pool.acquire().await?;
             let open = fallback_open(
                 &mut c,
@@ -391,7 +391,8 @@ where
                 capture,
             )
             .await?;
-            (open, deletion_stands(&mut c, &uri).await?)
+            let stands = deletion_stands(&mut c, &uri).await?;
+            (open, stands, chain::e5_send_stamp(&mut c).await?)
         };
         let mut reads = Reads {
             uri,
@@ -403,6 +404,7 @@ where
                 degraded: false,
                 pds_host: None,
                 account: None,
+                e5_sent_at: None,
             },
             doc: None,
         };
@@ -431,6 +433,7 @@ where
                 resolve,
             )
             .await;
+            outcome.e5_sent_at = Some(e5_sent_at);
             if capture
                 && subject.is_record()
                 && let Some(cid) = reported_cid

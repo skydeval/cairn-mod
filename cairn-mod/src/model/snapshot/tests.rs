@@ -901,7 +901,9 @@ impl Fixture {
     }
 
     async fn run(&self, pool: &PgPool, input: &ChainInput<'_>) -> (ReadOutcome, Applied) {
-        let outcome = read_sources(input, &self.index, &self.records, &self.appview).await;
+        let sent = db_now(pool).await;
+        let mut outcome = read_sources(input, &self.index, &self.records, &self.appview).await;
+        outcome.e5_sent_at = Some(sent);
         let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
         tx.lock_uri(input.uri).await.unwrap();
         let applied = apply_read(
@@ -1255,9 +1257,9 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     let before = state(&pool, &uri).await;
     f.records.calls.lock().unwrap().clear();
     // Now an E5 RecordNotFound ends the read: no PDS read, nothing stored,
-    // the live state unchanged, still a completed read. "Not held" agrees
-    // with the PDS-sourced deletion, so the marker clears ( "Two-step
-    // drain").
+    // the live state unchanged, still a completed read. E5 has not served
+    // the URI since the deletion was read, so "not held" does not yet agree
+    // with it and the marker stays.
     assert!(before.live_from_fallback);
     f.index
         .answers
@@ -1271,13 +1273,7 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     let (o, _) = f.run(&pool, &input).await;
     assert!(o.completed);
     assert!(f.records.calls.lock().unwrap().is_empty());
-    assert_eq!(
-        state(&pool, &uri).await,
-        LiveState {
-            live_from_fallback: false,
-            ..before
-        }
-    );
+    assert_eq!(state(&pool, &uri).await, before);
     // Public: the same, the later sources are not read.
     let puri = pub_uri("app.bsky.feed.post");
     f.index

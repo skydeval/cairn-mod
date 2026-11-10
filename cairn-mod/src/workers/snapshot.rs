@@ -156,7 +156,7 @@ where
         did: &str,
         index: &I,
     ) -> Result<ReadOutcome, sqlx::Error> {
-        let (open, stands) = {
+        let (open, stands, e5_sent_at) = {
             let mut c = self.pool.acquire().await?;
             let open = fallback_open(
                 &mut c,
@@ -166,7 +166,8 @@ where
                 false,
             )
             .await?;
-            (open, deletion_stands(&mut c, uri).await?)
+            let stands = deletion_stands(&mut c, uri).await?;
+            (open, stands, chain::e5_send_stamp(&mut c).await?)
         };
         let (collection, rkey) = split(uri);
         let mut input = ChainInput::new(
@@ -189,8 +190,9 @@ where
                 .await
                 .and_then(|d| d.pds_endpoint())
         };
-        let outcome =
+        let mut outcome =
             chain::read_sources_resolving(&input, index, &*self.pds, &*self.appview, resolve).await;
+        outcome.e5_sent_at = Some(e5_sent_at);
         self.e5_clock.note(&self.pool, &outcome).await?;
         Ok(outcome)
     }
