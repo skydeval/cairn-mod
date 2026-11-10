@@ -51,11 +51,15 @@
 //!    and put `"https://127.0.0.1:7108/{did}/{cid}"` in `[media] sources`.
 //!    Start `serve`; check for `media_test_switch` (`media_root_ca`).
 //! 3. Give the stub the blob, as for the plain media stub (control routes
-//!    over TLS): `curl --cacert /tmp/cairn-stub-ca.pem -X PATCH
+//!    over TLS): `curl --http1.1 --cacert /tmp/cairn-stub-ca.pem -X PATCH
 //!    https://127.0.0.1:7108/_stub/state -H 'content-type: application/json'
-//!    -d '{"blobFiles": {"<did>/<cid>": "/path/to/blob"}}'`.
+//!    -d '{"blobFiles": {"<did>/<cid>": "/path/to/blob"}}'`. Every `curl`
+//!    to the TLS stub needs `--http1.1`: curl offers `h2`, the stub takes it
+//!    (as designed), logs a refusal and closes, so without it the request
+//!    fails (curl 55 or 56) and the log gets `h2` refusal entries that look
+//!    like a client taking HTTP/2.
 //! 4. Run the case as states it (a 2 MiB image, then a 300 MiB
-//!    video; or the backpressure reader). Then `curl --cacert …
+//!    video; or the backpressure reader). Then `curl --http1.1 --cacert …
 //!    https://127.0.0.1:7108/_stub/log`: each fetch's entry has `"tls":
 //!    true` and `"alpn": "http/1.1"` (the stub offered `h2` first; an entry
 //!    with `"alpn": "h2"` and `refused` would mean a client took HTTP/2).
@@ -70,11 +74,16 @@
 //!    `media_test_switch` (`media_allow_http10`).
 //! 2. Run nginx from `deploy/nginx/cairn.conf` with `proxy_http_version
 //!    1.1` changed to `1.0` in `location /ui/` and `location /ui/media/`.
-//! 3. Run the mismatch case with no source length: the media stub's blob
-//!    with `blobCtl` `{"answers": [{"corrupt": true}]}` and no
-//!    `contentLength` (so the body is chunked to cairn and close-delimited
-//!    from cairn to nginx). Through this nginx the client sees a clean end
-//!    of body (curl exit 0): the fault the test looks for is visible.
+//! 3. Run the mismatch case with no source length: serve a wrong-bytes copy
+//!    under the CID (a file of the same size whose MP4 head, the first
+//!    4096 bytes, is intact and whose later bytes differ, given in
+//!    `blobFiles`) with no `contentLength` (so the body is chunked to cairn
+//!    and close-delimited from cairn to nginx). Not `blobCtl`'s `corrupt`:
+//!    it flips every byte, the MP4 head included, so cairn refuses the
+//!    answer with `415` (`x-cairn-media-failure: type`) before any body
+//!    byte, which is not the abort case. Through this nginx the client sees
+//!    a clean end of body (curl exit 0): the fault the test looks for is
+//!    visible.
 //! 4. Put `proxy_http_version 1.1` back (the shipped template) and repeat:
 //!    the client sees a transfer error (curl exit 18 or 92).
 //! 5. Remove `media_allow_http10` and restart: a direct `curl --http1.0` to
