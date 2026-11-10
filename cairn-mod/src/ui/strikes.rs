@@ -867,7 +867,8 @@ pub struct RetryForm {
 }
 
 impl RetryForm {
-    fn of(ev: &Event) -> Self {
+    /// The form for the refused account takedown `ev`.
+    pub(crate) fn of(ev: &Event) -> Self {
         Self {
             subject: ev.subject.did().to_owned(),
             duration: ev

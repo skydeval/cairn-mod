@@ -167,7 +167,10 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         | EventType::UnmuteReporter
         // : Ozone folds both as nothing.
         | EventType::ScheduleTakedown
-        | EventType::CancelScheduledTakedown => s.review_state,
+        | EventType::CancelScheduledTakedown
+        // : an email changes no status column but
+        // `updated_at`; a new row is `none`.
+        | EventType::Email => s.review_state,
     };
 
     // appealed: true-only clears on the answering events.

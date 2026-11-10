@@ -314,6 +314,7 @@ async fn skips_and_fails(pool: PgPool) {
         cascade: false,
         caller: None,
         scheduled: Some(id),
+        mailer: None,
     };
     let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
     assert_eq!(err.body().error, NOT_PENDING);
@@ -478,6 +479,7 @@ async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
         cascade: false,
         caller: None,
         scheduled: Some(id),
+        mailer: None,
     };
     let (a, b) = tokio::join!(
         s.route.intake.emit(&ev, &opts),
@@ -661,6 +663,7 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
         cascade: false,
         caller: None,
         scheduled: Some(id),
+        mailer: None,
     };
     let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
     assert_eq!(err.body().error, NOT_DUE);

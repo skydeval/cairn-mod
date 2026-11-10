@@ -65,6 +65,7 @@
 <h3>Events</h3>
 <div class="scroll"><table><tbody>
 {% for e in view.events %}<tr><td class="when">{{ e.at }}</td><td class="name">{{ e.kind }}</td><td>{{ e.by }}</td><td>{{ e.reason }}</td><td>{{ e.detail }}{% if !e.batch.is_empty() %} <a class="batch" href="{{ e.batch }}">batch</a>{% endif %}</td><td class="text">{{ e.comment }}</td></tr>
+{% match e.email %}{% when Some with (m) %}<tr class="email"><td colspan="6">{% include "email_event.html" %}</td></tr>{% when None %}{% endmatch %}
 {% endfor %}</tbody></table></div>
 </section>
 {% if view.is_record %}<section class="card views">

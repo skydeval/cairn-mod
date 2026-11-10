@@ -28,6 +28,7 @@ fn route(app: AppState, pool: &PgPool) -> Route {
         reasons: Arc::new(ReasonList::default_list()),
         label_values: Arc::new(LabelValues::default_set()),
         pusher: Some(PusherHandle::new()),
+        mailer: None,
     }
 }
 

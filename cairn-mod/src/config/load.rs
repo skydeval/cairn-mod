@@ -629,9 +629,32 @@ fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigEr
             }
         })
         .unwrap_or_else(|| "cairn".to_owned());
+    // : lenient, each bad value set aside.
+    let email_pds_domains = s
+        .opt_list("email_pds_domains", out, |v| match v.as_str() {
+            Some(d) if !d.trim().is_empty() => Ok(d.trim().to_ascii_lowercase()),
+            Some(_) => Err("empty".to_owned()),
+            None => Err("expected a string".to_owned()),
+        })
+        .unwrap_or_default();
+    let strike_email_template_id = s.opt_string_with("strike_email_template_id", out, |v| {
+        parse_template_id(v).ok_or_else(|| "expected a decimal template id".to_owned())
+    });
     s.finish(out);
     Ok(UiConfig {
         oauth_client_name,
         oauth_key_path,
+        email_pds_domains,
+        strike_email_template_id,
     })
+}
+
+/// A decimal template id (`communication_template.id`, a positive
+/// integer), as `[ui] strike_email_template_id` and the template endpoints'
+/// `id` carry it.
+pub fn parse_template_id(v: &str) -> Option<i64> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    v.parse::<i64>().ok().filter(|n| *n > 0)
 }

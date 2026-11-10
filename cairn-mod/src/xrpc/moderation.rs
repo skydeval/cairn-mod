@@ -67,8 +67,9 @@ pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
 /// `app.bsky.actor.getProfile` (the stub).
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 
-/// The event types cairn writes.
-pub const EVENT_TYPES: [&str; 16] = [
+/// The event types cairn writes (; ; ; 
+///).
+pub const EVENT_TYPES: [&str; 17] = [
     "modEventReport",
     "modEventAcknowledge",
     "modEventEscalate",
@@ -85,6 +86,7 @@ pub const EVENT_TYPES: [&str; 16] = [
     "modEventUnmuteReporter",
     "scheduleTakedownEvent",
     "cancelScheduledTakedownEvent",
+    "modEventEmail",
 ];
 
 /// A query string's parameters, repeated keys kept.
@@ -791,6 +793,12 @@ pub struct EventRow {
     pub execute_after: Option<DateTime<Utc>>,
     /// Its `executeUntil`.
     pub execute_until: Option<DateTime<Utc>>,
+    /// An email's subject line.
+    pub email_subject_line: Option<String>,
+    /// An email's content, when stored.
+    pub email_content: Option<String>,
+    /// Whether an email was delivered.
+    pub email_is_delivered: Option<bool>,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
@@ -800,7 +808,8 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool, \
      e.appeal_action_type, e.appeal_action_id, e.appeal_label, e.appeal_submitted_by, \
      e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
-     e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until";
+     e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until, \
+     e.email_subject_line, e.email_content, e.email_is_delivered";
 
 /// A stored `J`'s policies as served: `J.split(',')` when
 /// `J` is non-empty, else none.
@@ -877,6 +886,21 @@ pub fn event_object(r: &EventRow) -> Value {
             }
         }
         "modEventReverseTakedown" => strike_fields(&mut ev, r),
+        // : `subjectLine`
+        // (`""` included), `content` when stored, `isDelivered`, the
+        // policies from `J` and the strike fields.
+        "modEventEmail" => {
+            ev["subjectLine"] = r.email_subject_line.clone().unwrap_or_default().into();
+            if let Some(c) = &r.email_content {
+                ev["content"] = c.clone().into();
+            }
+            ev["isDelivered"] = r.email_is_delivered.unwrap_or(false).into();
+            let policies = split_policies(r.policies.as_deref());
+            if !policies.is_empty() {
+                ev["policies"] = json!(policies);
+            }
+            strike_fields(&mut ev, r);
+        }
         "modEventPriorityScore" => {
             ev["score"] = r.priority_score.unwrap_or(0).into();
         }
@@ -1002,10 +1026,38 @@ pub async fn query_event_rows(
     pool: &sqlx::PgPool,
     p: &Params,
 ) -> Result<(Vec<EventRow>, Option<String>), Error> {
+    query_event_rows_with(pool, p, UiEventFilters::default()).await
+}
+
+/// Filters cairn's own screens add to [`query_event_rows`]; no wire
+/// parameter reaches them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UiEventFilters {
+    /// : `modEventEmail` events with
+    /// content stored and `email_is_delivered = false` (the partial index).
+    pub email_not_delivered: bool,
+}
+
+/// [`query_event_rows`] with cairn's screen-only filters.
+///
+/// # Errors
+///
+/// A bad parameter (`400`) or a database error.
+pub async fn query_event_rows_with(
+    pool: &sqlx::PgPool,
+    p: &Params,
+    ui: UiEventFilters,
+) -> Result<(Vec<EventRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE true"
     ));
+    if ui.email_not_delivered {
+        qb.push(
+            " AND e.email_is_delivered = false AND e.action = 'modEventEmail' \
+             AND e.email_content IS NOT NULL",
+        );
+    }
     let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
     match p.one("subject").map(subject_param) {
         Some(Ok(SubjectParam::Did(did))) => {

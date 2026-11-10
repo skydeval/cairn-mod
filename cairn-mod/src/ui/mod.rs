@@ -19,6 +19,9 @@
 //! - [`safelink`]: the Configure screen's Link safety tab ();
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders;
+//! - [`compose`]: the email composer and the Communication section (slice
+//!   6), every post under `/ui/email/`;
+//! - [`communication`]: the message templates screen ();
 //! - [`assets`]: the stylesheet, the fonts and the security headers.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
@@ -59,6 +62,9 @@
 pub mod actions;
 pub mod analytics;
 pub mod assets;
+pub mod automated;
+pub mod communication;
+pub mod compose;
 pub mod configure;
 pub mod context;
 pub mod email;
@@ -360,7 +366,25 @@ async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Respon
 
 /// The UI routes.
 pub fn router(state: UiState) -> Router {
-    Router::new()
+    compose::routes(Router::new())
+        // : the templates screen.
+        .route(communication::TEMPLATES_PATH, get(communication::list))
+        .route(
+            "/ui/communication-templates/create",
+            axum::routing::post(communication::create),
+        )
+        .route(
+            "/ui/communication-templates/{id}",
+            get(communication::edit_form),
+        )
+        .route(
+            "/ui/communication-templates/{id}/edit",
+            axum::routing::post(communication::edit),
+        )
+        .route(
+            "/ui/communication-templates/{id}/delete",
+            axum::routing::post(communication::delete),
+        )
         .route("/ui", get(home))
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
@@ -503,10 +527,10 @@ pub fn router(state: UiState) -> Router {
 /// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s (#68;
 ///  T3,  T3): `emitEvent` and cairn's email form posts, and
 /// `refreshStats` and cairn's stats refresh form, and  workspace
-/// chunk posts. A trailing `/` is a prefix. The email form path is a
-/// reserved placeholder (that form is not built yet and must post under
-/// it); the stats refresh form posts to [`analytics::REFRESH_PATH`]; the
-/// workspace chunks post to [`workspace::SUBMIT_PATH`].
+/// chunk posts. A trailing `/` is a prefix. cairn's email forms post under
+/// `/ui/email/` ([`compose`]); the stats refresh form posts to
+/// [`analytics::REFRESH_PATH`]; the workspace chunks post to
+/// [`workspace::SUBMIT_PATH`].
 pub const LONG_READ_ROUTES: [&str; 5] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
     "/xrpc/tools.ozone.report.refreshStats",

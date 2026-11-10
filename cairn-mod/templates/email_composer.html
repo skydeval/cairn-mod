@@ -1,0 +1,25 @@
+<h3>{% if mode == "panel" %}Email (with strikes){% else if mode == "auto" %}Automated email{% else %}Email user{% endif %}</h3>
+{% if !open %}<p class="email-warning email-cant">{{ cant }}</p>
+<form method="get" action="/ui/email/compose" class="inline" hx-get="/ui/email/compose" hx-target="#email-{{ mode }}" hx-swap="innerHTML"><input type="hidden" name="did" value="{{ draft.did }}"><input type="hidden" name="mode" value="{{ mode }}"><input type="hidden" name="anyway" value="on"><button class="secondary">Send anyway</button></form>
+{% else %}{% if !receive %}<p class="email-warning email-cant">{{ cant }}</p>{% endif %}
+<form method="get" action="/ui/email/compose" class="filters email-picker" hx-get="/ui/email/compose" hx-target="#email-{{ mode }}" hx-swap="innerHTML">
+<input type="hidden" name="did" value="{{ draft.did }}"><input type="hidden" name="mode" value="{{ mode }}"><input type="hidden" name="anyway" value="on">
+<label>Language <select name="lang"><option value="">any</option>{% for l in langs %}<option value="{{ l.value }}"{% if l.selected %} selected{% endif %}>{{ l.value }}</option>{% endfor %}</select></label>
+<label>Name <input name="name" value="{{ name }}"></label>
+<label>Template <select name="template"><option value="">none</option>{% for t in templates %}<option value="{{ t.id }}"{% if t.selected %} selected{% endif %}>{{ t.name }}{% if !t.lang.is_empty() %} ({{ t.lang }}){% endif %}</option>{% endfor %}</select></label>
+<button class="secondary">Use template</button>
+</form>
+{% if !error.is_empty() %}<div class="banner bad">{{ error }}</div>{% endif %}
+<form method="post" action="/ui/email/stage" class="stack email-form" hx-post="/ui/email/stage" hx-target="#email-{{ mode }}" hx-swap="innerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ draft.did }}"><input type="hidden" name="mode" value="{{ mode }}">
+<p class="email-warning">{{ warning }}</p>
+<label>Subject line <input name="subject_line" value="{{ draft.subject_line }}" required></label>
+<label>Content (markdown) <textarea name="content" rows="10" required>{{ draft.content }}</textarea></label>
+<label>Internal comment <textarea name="comment">{{ draft.comment }}</textarea></label>
+{% if mode == "panel" %}{% if !policies.is_empty() %}<label>Policy <select name="policy"><option value="">none</option>{% for p in policies %}<option value="{{ p.value }}"{% if p.selected %} selected{% endif %}>{{ p.value }}</option>{% endfor %}</select></label>{% endif %}
+{% if !severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in severities %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.value }}</option>{% endfor %}</select></label>{% endif %}{% endif %}
+{% if guard %}<p class="email-warning email-guard">{{ guard_text }}</p>
+<label class="check"><input type="checkbox" name="confirmed" value="on" required> Send it with the placeholder</label>{% endif %}
+<button>Send email</button>
+</form>
+{% endif %}

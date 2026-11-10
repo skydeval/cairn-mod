@@ -557,6 +557,9 @@ where
             cascade: false,
             caller: None,
             scheduled: Some(row.id),
+            // The fire is a takedown; its email, when the row has one, is
+            // the hook's after the commit.
+            mailer: None,
         };
         match self.route.intake.emit(&ev, &opts).await {
             Ok(emitted) => {

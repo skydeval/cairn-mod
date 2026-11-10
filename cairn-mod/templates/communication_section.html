@@ -1,0 +1,8 @@
+<section class="card communication">
+<h2>Communication</h2>
+{% if !last.is_empty() %}<div class="banner bad email-last">{{ last }}</div>{% endif %}
+{% if emails.is_empty() %}<p class="empty">No email events.</p>{% endif %}
+{% for (at, m) in emails %}<div class="email-row"><p class="when">{{ at }}</p>{% include "email_event.html" %}</div>
+{% endfor %}
+{% if !composer.is_empty() %}<div id="email-account">{{ composer|safe }}</div>{% endif %}
+</section>

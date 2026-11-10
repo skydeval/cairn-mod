@@ -22,6 +22,7 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod email;
 mod policy;
 mod strikes;
 
@@ -64,6 +65,7 @@ fn route(app: AppState, pool: &PgPool, mode: Mode, targets: bool) -> Route {
         reasons: Arc::new(ReasonList::default_list()),
         label_values: Arc::new(LabelValues::default_set()),
         pusher: Some(PusherHandle::new()),
+        mailer: None,
     }
 }
 

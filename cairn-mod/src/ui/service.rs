@@ -48,6 +48,17 @@ pub trait UiService: Send + Sync + 'static {
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 
+    /// : [`Self::emit`] for a `modEventEmail`, with the
+    /// send's outcome when it sent (the composer's `busy` is read from it;
+    /// not a wire field). A service without a send path cannot email.
+    fn emit_email(
+        &self,
+        _role: Role,
+        _ev: Event,
+    ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
     /// A moderator's manual re-read of the record `uri` by `did`
     /// ([`Intake::manual_reread`]): a new E5 re-read episode where
     /// "When the re-read stops" starts one, then a completed read like any
@@ -147,6 +158,19 @@ where
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
             let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
             Ok(emitted.event_id)
+        })
+    }
+
+    fn emit_email(
+        &self,
+        role: Role,
+        mut ev: Event,
+    ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            emit_event::admit_parsed(self, Some(role), &mut ev, &[])?;
+            let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
+            Ok((emitted.event_id, emitted.email))
         })
     }
 

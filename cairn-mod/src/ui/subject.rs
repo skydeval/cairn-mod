@@ -1174,6 +1174,12 @@ pub struct SubjectTemplate<'a> {
     ///, rendered, or
     /// empty for a record.
     pub account_stats: &'a str,
+    /// : an account's Communication section with "Email user"
+    /// ([`super::compose::section_for`]), rendered, or empty.
+    pub communication: &'a str,
+    /// : the action panel's Email form on an account, moderator+
+    /// ([`super::compose::panel_for`]), rendered, or empty.
+    pub email_panel: &'a str,
 }
 
 /// The screen's query.
@@ -1302,6 +1308,14 @@ pub async fn subject(
             Err(e) => return e.into_response(),
         }
     };
+    let communication = match super::compose::section_for(&st, &s, &subject).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let email_panel = match super::compose::panel_for(&st, &s, &subject).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     no_store(render(
         StatusCode::OK,
         &SubjectTemplate {
@@ -1323,6 +1337,8 @@ pub async fn subject(
             inbox_link: &inbox_link,
             subject_link: &subject_link,
             appeal: &appeal,
+            communication: &communication,
+            email_panel: &email_panel,
         },
     ))
 }

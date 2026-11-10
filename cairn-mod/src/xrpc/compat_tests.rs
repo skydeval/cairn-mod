@@ -709,8 +709,15 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
         .await;
     assert_eq!(ids(&v), [report]);
     assert!(v.get("cursor").is_none());
+    // : modEventEmail is a known type now (no email events
+    // here, so none match).
+    let (status, v) = e
+        .get(moderation::QUERY_EVENTS, "types=modEventEmail", Some(&t))
+        .await;
+    assert_eq!(status, 200);
+    assert!(ids(&v).is_empty());
     assert_eq!(
-        e.get(moderation::QUERY_EVENTS, "types=modEventEmail", Some(&t))
+        e.get(moderation::QUERY_EVENTS, "types=modEventDivert", Some(&t))
             .await
             .0,
         400

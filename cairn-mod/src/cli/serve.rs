@@ -617,6 +617,29 @@ where
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
+    // : a strike-email template id naming no template is
+    // logged at startup (and after every template write).
+    crate::communication::templates::check_strike_template(
+        &pool,
+        loaded.config.ui.strike_email_template_id,
+    )
+    .await;
+    // : one send path and one set of send slots for every
+    // email, the token signed as the public labeler.
+    let mailer: Arc<dyn crate::communication::send::Mailer> = {
+        let http = upstream_http(loaded);
+        Arc::new(crate::communication::send::SendPath::new(
+            PdsClient::new(
+                http.clone(),
+                outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+                Arc::new(SystemClock),
+            ),
+            upstream_resolver(loaded, http),
+            pool.clone(),
+            Arc::new(crate::communication::send::Slots::default()),
+            loaded.config.service.did.as_str(),
+        ))
+    };
     let emit_route = EmitRoute {
         app: state.clone(),
         intake: intake.clone(),
@@ -624,6 +647,7 @@ where
         reasons,
         label_values,
         pusher: Some(pusher_handle.clone()),
+        mailer: Some(mailer),
     };
     // The UI's reads and action panels go through the same intake and
     // emitEvent path.

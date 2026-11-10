@@ -38,6 +38,7 @@
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
+pub mod communication;
 pub mod compat;
 pub mod create_report;
 pub mod discovery;
@@ -336,6 +337,23 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", scheduled::CANCEL_SCHEDULED_ACTIONS),
             post(scheduled::cancel_scheduled_actions),
+        )
+        // : message templates.
+        .route(
+            &format!("/xrpc/{}", communication::LIST_TEMPLATES),
+            get(communication::list_templates),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::CREATE_TEMPLATE),
+            post(communication::create_template),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::UPDATE_TEMPLATE),
+            post(communication::update_template),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::DELETE_TEMPLATE),
+            post(communication::delete_template),
         )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)

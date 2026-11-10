@@ -48,6 +48,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     tables.sort();
     let mut want = vec![
         "account_strike",
+        "communication_template",
         "expiring_tag",
         "set_detail",
         "set_value",
@@ -519,6 +520,14 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(after, before);
+    // The migrations after , so `queryEvents` reads the current
+    // schema ( adds event columns it selects).
+    for m in MIGRATOR.iter().filter(|m| m.version > ) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let found = |q: &str| {
         let pool = pool.clone();
         let q = q.to_owned();
@@ -557,6 +566,54 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(super::audit::verify(&pool).await.unwrap(), unedited);
+}
+
+///  migration over a database holding earlier rows: each
+/// row keeps its hash and has its email columns null (P8; the chain content
+/// is pinned in `audit::tests`), and the action CHECK takes the new type.
+#[sqlx::test(migrations = false)]
+async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
+    let  = 19;
+    assert!(MIGRATOR.iter().any(|m| m.version == ));
+    for m in MIGRATOR.iter().filter(|m| m.version < ) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let id = insert_report_event(&pool, 1).await;
+    let before: Vec<u8> = sqlx::query_scalar("SELECT hash FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration_sql())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (after, line, delivered): (Vec<u8>, Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT hash, email_subject_line, email_is_delivered FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((after, line, delivered), (before, None, None));
+    // The action CHECK accepts every type cairn writes after the last
+    // migration: modEventEmail, and  two, which 0018 added and
+    // 0019 re-creates the constraint over.
+    for t in crate::model::events::EventType::ALL {
+        sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
+            .bind(id)
+            .bind(t.action())
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", t.action()));
+    }
+    let refused = sqlx::query("UPDATE moderation_event SET action = 'modEventNope' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await;
+    assert!(refused.is_err(), "the CHECK still refuses an unknown type");
 }
 
 /// The SQL of one embedded migration.

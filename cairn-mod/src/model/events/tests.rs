@@ -63,12 +63,13 @@ fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
         "modEventPriorityScore",
         "modEventMuteReporter",
         "modEventUnmuteReporter",
+        // : no longer UnsupportedEvent.
+        "modEventEmail",
     ] {
         assert!(EventType::from_action(k).is_some(), "{k}");
     }
     for other in [
         "tools.ozone.moderation.defs#modEventDivert2",
-        "tools.ozone.moderation.defs#modEventEmail",
         "tools.ozone.moderation.defs#modEventDivert",
         "modEventTakedown",
         "com.example.defs#modEventTakedown",
@@ -100,6 +101,127 @@ fn label_value_character_rule() {
         e.negate_label_vals = vec!["porn".into()];
     });
     ok.validate().unwrap();
+}
+
+fn email(subject: Subject, f: impl FnOnce(&mut Event)) -> Event {
+    let mut e = Event::new(EventType::Email, subject, MOD);
+    e.email_subject_line = Some(String::new());
+    f(&mut e);
+    e
+}
+
+///  steps 2–3: each refusal is `400 InvalidRequest`
+/// naming the field, never its value.
+#[test]
+fn email_shape_checks() {
+    const SECRET: &str = "SECRET-TEXT-9f1";
+    email(account(), |_| {}).validate().unwrap();
+    // Without content any subject is accepted.
+    email(post(), |_| {}).validate().unwrap();
+    email(post(), |e| e.email_content = Some(String::new()))
+        .validate()
+        .unwrap();
+    let cases: Vec<(Event, &str)> = vec![
+        (Event::new(EventType::Email, account(), MOD), "subjectLine"),
+        (
+            email(account(), |e| {
+                e.email_subject_line = Some(format!("{SECRET}{}", "x".repeat(2000)));
+            }),
+            "subjectLine",
+        ),
+        (
+            email(account(), |e| {
+                e.email_subject_line = Some(format!("{SECRET}\0"))
+            }),
+            "subjectLine",
+        ),
+        (
+            email(account(), |e| {
+                e.email_content = Some(format!("{SECRET}{}", "x".repeat(256 * 1024)));
+            }),
+            "content",
+        ),
+        (
+            email(account(), |e| e.email_content = Some(format!("{SECRET}\0"))),
+            "content",
+        ),
+        (
+            email(post(), |e| e.email_content = Some(SECRET.into())),
+            "repo subject",
+        ),
+        (
+            email(account(), |e| e.strike_count = Some(1_000_001)),
+            "strikeCount",
+        ),
+        (
+            email(account(), |e| e.policies = vec!["p".into(); 6]),
+            "policies",
+        ),
+    ];
+    for (e, field) in cases {
+        let err = e.validate().unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{field}");
+        assert_eq!(err.body().error, "InvalidRequest", "{field}");
+        let msg = err.body().message.clone().unwrap_or_default();
+        assert!(msg.contains(field), "{field}: {msg}");
+        assert!(!msg.contains(SECRET), "{field}: {msg}");
+    }
+    // Exactly at the bounds passes.
+    email(account(), |e| {
+        e.email_subject_line = Some("x".repeat(2000));
+        e.email_content = Some("y".repeat(256 * 1024));
+    })
+    .validate()
+    .unwrap();
+}
+
+/// : an email folds only `updated_at`; a new row is
+/// `none`; `appealed` and the review columns are untouched.
+#[test]
+fn email_fold_row() {
+    let e = email(account(), |e| e.email_content = Some("hi".into()));
+    let new = fold(None, &e, t(5));
+    assert_eq!(new.review_state, ReviewState::None);
+    assert_eq!(new.last_reviewed_by, None);
+    assert_eq!(new.updated_at, t(5));
+    for state in [
+        ReviewState::Open,
+        ReviewState::Escalated,
+        ReviewState::Closed,
+    ] {
+        let before = row(state, Some(true));
+        let after = fold(Some(&before), &e, t(9));
+        assert_eq!(after.review_state, state);
+        assert_eq!(after.appealed, Some(true));
+        assert_eq!(after.takendown, before.takendown);
+        assert_eq!(after.last_reviewed_by, before.last_reviewed_by);
+        assert_eq!(after.updated_at, t(9));
+        let mut expect = before.clone();
+        expect.updated_at = t(9);
+        assert_eq!(after, expect);
+    }
+}
+
+/// : `strikeCount > 0` is punitive, anything else
+/// bookkeeping; what each needs on a tracked and an untracked account.
+#[test]
+fn email_scope_class() {
+    use crate::model::scope::{Path, Requirement, emit_path, requirement};
+    for (n, path) in [
+        (Some(1), Path::Punitive),
+        (Some(0), Path::Restorative),
+        (Some(-1), Path::Restorative),
+        (None, Path::Restorative),
+    ] {
+        let e = email(account(), |e| e.strike_count = n);
+        assert_eq!(emit_path(&e), path, "{n:?}");
+    }
+    let punitive = emit_path(&email(account(), |e| e.strike_count = Some(2)));
+    assert_eq!(requirement(punitive, true), Requirement::Membership);
+    assert_eq!(requirement(punitive, false), Requirement::InScope);
+    let plain = emit_path(&email(account(), |_| {}));
+    assert_eq!(requirement(plain, true), Requirement::ModerableOnly);
+    assert_eq!(requirement(plain, false), Requirement::InScope);
 }
 
 #[test]

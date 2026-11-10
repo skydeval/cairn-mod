@@ -9,6 +9,8 @@
 {% include "subject_panel.html" %}
 {{ reveal|safe }}
 {{ actions|safe }}
+{% if !email_panel.is_empty() %}<section class="card actions email-panel"><div id="email-panel">{{ email_panel|safe }}</div></section>{% endif %}
+{{ communication|safe }}
 {{ appeal|safe }}
 {{ account_stats|safe }}
 {% endblock %}

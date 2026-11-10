@@ -197,7 +197,10 @@ pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
         | EventType::MuteReporter
         | EventType::UnmuteReporter
         | EventType::ScheduleTakedown
-        | EventType::CancelScheduledTakedown => None,
+        | EventType::CancelScheduledTakedown
+        // : an email only links report ids, never changes a
+        // status ([`action`]'s email branch).
+        | EventType::Email => None,
     }
 }
 

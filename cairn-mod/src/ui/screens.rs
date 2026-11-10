@@ -427,6 +427,8 @@ pub struct EventsForm {
     pub batch: String,
     /// : a `modTool` name.
     pub tool: String,
+    /// : "Email not delivered" (a screen filter only).
+    pub undelivered: String,
     /// The page cursor.
     pub cursor: String,
 }
@@ -469,6 +471,55 @@ pub struct EventLine {
     pub comment: String,
     /// : its batch page, or empty.
     pub batch: String,
+    /// An email event's block, else `None`.
+    pub email: Option<EmailLine>,
+}
+
+/// An email event as the history shows it: the subject line,
+/// the stored content as escaped source text (never rendered: it is
+/// caller-supplied HTML), the policies and strikes, and the badge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailLine {
+    /// The subject line.
+    pub subject_line: String,
+    /// The stored content, shown as source text.
+    pub content: Option<String>,
+    /// `isDelivered`.
+    pub delivered: bool,
+    /// No content stored: "Logged only; nothing was sent by cairn".
+    pub logged_only: bool,
+    /// The policies, comma-separated, or empty.
+    pub policies: String,
+    /// The strike fields in words, or empty.
+    pub strikes: String,
+}
+
+/// The badge of an email logged without content.
+pub const LOGGED_ONLY: &str = "Logged only; nothing was sent by cairn";
+
+/// An email event's block, from its row.
+pub fn email_line(r: &EventRow) -> Option<EmailLine> {
+    if r.action != "modEventEmail" {
+        return None;
+    }
+    let mut strikes = Vec::new();
+    if let Some(n) = r.strike_count {
+        strikes.push(format!("{n} strikes"));
+    }
+    if let Some(s) = &r.severity_level {
+        strikes.push(format!("severity {s}"));
+    }
+    if let Some(t) = r.strike_expires_at {
+        strikes.push(format!("expire {}", when(Some(t))));
+    }
+    Some(EmailLine {
+        subject_line: r.email_subject_line.clone().unwrap_or_default(),
+        content: r.email_content.clone(),
+        delivered: r.email_is_delivered.unwrap_or(false),
+        logged_only: r.email_content.is_none(),
+        policies: moderation::split_policies(r.policies.as_deref()).join(", "),
+        strikes: strikes.join(", "),
+    })
 }
 
 /// An event row as the screens list it.
@@ -505,6 +556,7 @@ pub fn event_line(r: &EventRow) -> EventLine {
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
         batch: batch_link(r.mod_tool.as_deref()),
+        email: email_line(r),
     }
 }
 
@@ -606,10 +658,14 @@ async fn events_screen(
     if f.subject.starts_with("did:") {
         p.push(("includeAllUserRecords".to_owned(), "true".to_owned()));
     }
-    let (rows, next) = match moderation::query_event_rows(&st.pool, &Params::from_pairs(p)).await {
-        Ok(r) => r,
-        Err(e) => return failed(e),
+    let ui = moderation::UiEventFilters {
+        email_not_delivered: !f.undelivered.is_empty(),
     };
+    let (rows, next) =
+        match moderation::query_event_rows_with(&st.pool, &Params::from_pairs(p), ui).await {
+            Ok(r) => r,
+            Err(e) => return failed(e),
+        };
     let lines: Vec<EventLine> = rows.iter().map(event_line).collect();
     let next = next.map(|c| {
         href(
@@ -624,6 +680,7 @@ async fn events_screen(
                 ("comment", &f.comment),
                 ("batch", &f.batch),
                 ("tool", &f.tool),
+                ("undelivered", &f.undelivered),
                 ("cursor", &c),
             ],
         )

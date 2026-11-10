@@ -20,6 +20,7 @@
 <label>Comment <input name="comment" value="{{ filter.comment }}"></label>
 <label>Batch ID <input name="batch" value="{{ filter.batch }}"></label>
 <label>Tool <input name="tool" value="{{ filter.tool }}" placeholder="modTool name"></label>
+<label><input type="checkbox" name="undelivered" value="on"{% if !filter.undelivered.is_empty() %} checked{% endif %}> Email not delivered</label>
 <button class="secondary">Filter</button>
 </form>
 {% include "events_rows.html" %}
