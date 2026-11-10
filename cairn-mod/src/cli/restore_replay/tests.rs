@@ -38,6 +38,7 @@ fn record(subject: &str) -> TeamRecord {
         until: None,
         permanent: false,
         taken_down_after_backup: false,
+        suspension_start: None,
         labels: Vec::new(),
     }
 }
@@ -412,12 +413,7 @@ fn the_export_reads_removal_from_the_latest_row_unless_states_are_given() {
 
 #[test]
 fn emit_bodies_name_the_subject_and_the_moderator_and_carry_durations() {
-    let step = |subject: &str, action| Step {
-        stage: Stage::Takedowns,
-        subject: subject.into(),
-        action,
-        why: "",
-    };
+    let step = |subject: &str, action| Step::new(Stage::Takedowns, subject, action, "");
     let b = emit_body(&step(ACCT, takedown(Some(3))), None, "did:plc:mod").unwrap();
     assert_eq!(b["subject"], json!({"$type": REPO_REF, "did": ACCT}));
     assert_eq!(
@@ -546,6 +542,21 @@ async fn stub(seen: Shared) -> Url {
             }),
         )
         .route(
+            "/xrpc/tools.ozone.moderation.queryEvents",
+            get(|State(s): State<Shared>, h: AxumHeaders| async move {
+                s.lock()
+                    .unwrap()
+                    .calls
+                    .push((QUERY_EVENTS.into(), auth(&h), Value::Null));
+                Json(json!({"events": [
+                    {"id": 7, "event": {"$type": "x", "durationInHours": 24},
+                     "createdAt": "2026-11-08T00:00:00.000Z",
+                     "modTool": {"name": "cairn-ui",
+                                 "meta": {"suspensionStart": "2026-11-01T00:00:00.000Z"}}}
+                ]}))
+            }),
+        )
+        .route(
             "/xrpc/tools.ozone.moderation.getRepo",
             get(|State(s): State<Shared>, h: AxumHeaders| async move {
                 s.lock()
@@ -599,6 +610,11 @@ async fn the_replay_acts_as_the_moderator_over_admin_xrpc() {
     let current = api.current(ACCT).await.unwrap();
     let until = time("t", "", "2026-11-09T00:00:00Z").unwrap();
     assert_eq!(current.takedown, Some(End::Until(until)));
+    assert_eq!(
+        current.suspension_start,
+        Some(time("t", "", "2026-11-01T00:00:00Z").unwrap()),
+        "the marker of the latest timed account takedown wins over its own time"
+    );
     assert_eq!(
         current.labels,
         BTreeMap::from([(
