@@ -1026,6 +1026,18 @@ mod tests {
         assert_eq!(r.crossed, None, "already at the tier");
         let r = recommend(&sev, 1, 8, &th);
         assert_eq!(r.crossed, Some(Hours::Infinite));
+        // A negative active total (#328: Ozone's unclamped sum) is below
+        // every threshold, and the new total is the sum the server stores.
+        assert_eq!(th.tier_at(-1), None);
+        let r = recommend(&sev, 1, -1, &th);
+        assert_eq!((r.strikes, r.crossed), (1, None));
+        assert!(r.message.starts_with("0 total strikes"), "{}", r.message);
+        let three = Severity {
+            strike_count: Some(4),
+            ..Severity::default()
+        };
+        let r = recommend(&three, 1, -1, &th);
+        assert_eq!(r.crossed, Some(Hours::Finite(24)), "-1 + 4 = 3 crosses 3");
         let first = Severity {
             strike_count: Some(1),
             first_occurrence: Some(4),

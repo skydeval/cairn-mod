@@ -34,7 +34,12 @@
 //! required when the instance lists policies. Strike fields follow 
 //!; for Scheduled they come from the severity level's own
 //! `strikeCount` and `expiryInDays` (one action per chunk), with
-//! `strikeExpiresAt` measured from the execution time. Scheduled needs every
+//! `strikeExpiresAt` measured from the execution time. A takedown or
+//! reversal sent as events also runs the action panel's strike-threshold
+//! follow-ups: its chunk is grouped by DID, each
+//! group's events in order, then one account follow-up per group
+//! (`run_enforcing`); the chunk is cut so its worst case, follow-ups
+//! included, fits the budget ([`enforce_chunk_len`]). Scheduled needs every
 //! selected subject to be an account. The comment carries L23's warning when
 //! the member revealed private content of a listed subject.
 //!
@@ -72,6 +77,7 @@ use super::actions::{COMMENT_WARNING, Fields, build, has_private_view};
 use super::compose::{EMAIL_WARNING, may_email};
 use super::email::fill_handle_and_render;
 use super::status::StatusView;
+use super::strikes::Follow;
 use super::subject::parse_subject;
 use super::{
     UiState, csrf_field, csrf_refusal, no_store, page, render, screens::is_swap, see_other,
@@ -83,6 +89,7 @@ use crate::error::{Error, XrpcError};
 use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
 use crate::model::scheduled::schedule::Request;
 use crate::model::scheduled::{RawAction, Scheduling, TAKEDOWN_TYPE, TakedownAction};
+use crate::model::strikes::Hours;
 use crate::xrpc::compat::time;
 
 /// The screen's path.
@@ -823,67 +830,220 @@ async fn run_chunk(
                 .collect(),
         }));
     }
+    if enforcing(f) {
+        return Ok(Ok(
+            run_enforcing(st, svc, (role, member), f, chunk, b).await?
+        ));
+    }
     // Every other type: one service-layer emit per subject, at most
     // `AT_ONCE` at a time, each with every check of its own.
     let outcomes = futures_util::stream::iter(chunk.iter().cloned())
         .map(|subject| async move {
-            let fields = f.clone().with("subject", &subject);
-            let fields = if kind == "modEventTakedown" && mode != "suspension" {
-                fields.with("duration", "")
-            } else {
-                fields
-            };
-            let (mut ev, blobs) = match build(&fields, member) {
-                Ok(x) => x,
-                Err(m) => {
-                    return Ok(Outcome {
-                        resend: Vec::new(),
-                        subject,
-                        ok: false,
-                        text: m.to_owned(),
-                    });
-                }
-            };
-            if ev.kind == EventType::Takedown && mode == "suspension" && ev.timed_hours().is_none()
-            {
-                return Ok(Outcome {
-                    resend: Vec::new(),
-                    subject,
-                    ok: false,
-                    text: "A suspension needs a duration in hours.".to_owned(),
-                });
-            }
-            match super::strikes::prepare(st, &fields, &mut ev).await? {
-                Ok(_) => {}
-                Err(m) => {
-                    return Ok(Outcome {
-                        resend: Vec::new(),
-                        subject,
-                        ok: false,
-                        text: m.to_owned(),
-                    });
-                }
-            }
-            ev.mod_tool = tool(batch, size, ev.mod_tool.as_deref());
-            Ok::<_, Error>(match svc.emit(role, ev, blobs).await {
-                Ok(id) => Outcome {
-                    resend: Vec::new(),
-                    subject,
-                    ok: true,
-                    text: format!("event {id}"),
-                },
-                Err(e) => Outcome {
-                    resend: Vec::new(),
-                    subject,
-                    ok: false,
-                    text: refusal_text(&e),
-                },
-            })
+            Ok::<_, Error>(
+                emit_subject(st, svc, (role, member), f, subject, b)
+                    .await?
+                    .0,
+            )
         })
         .buffered(AT_ONCE)
         .collect::<Vec<_>>()
         .await;
     Ok(Ok(outcomes.into_iter().collect::<Result<Vec<_>, _>>()?))
+}
+
+/// Whether the form's action is a takedown or a reversal sent as events
+/// (not Scheduled): the types whose chunks run by DID with  strike
+/// follow-ups ([`run_enforcing`]).
+fn enforcing(f: &Fields) -> bool {
+    match f.get("action") {
+        "modEventReverseTakedown" => true,
+        "modEventTakedown" => f.get("mode") != "scheduled",
+        _ => false,
+    }
+}
+
+/// Whether `subject` of an [`enforcing`] form may bring an account
+/// follow-up: a record, with a severity picked on a
+/// takedown (the strikes, the crossing and `needsTakedown` all need one).
+fn may_follow_up(f: &Fields, subject: &str) -> bool {
+    parse_subject(subject).is_some_and(|p| p.is_record())
+        && (f.get("action") == "modEventReverseTakedown" || f.text("severity").is_some())
+}
+
+/// The chunk's subjects grouped by DID in first-appearance order, each with
+/// its place in the chunk; a string that is no subject is its own group.
+fn by_did(chunk: &[String]) -> Vec<(String, Vec<(usize, String)>)> {
+    let mut groups: Vec<(String, Vec<(usize, String)>)> = Vec::new();
+    for (i, s) in chunk.iter().enumerate() {
+        let key = parse_subject(s).map_or_else(|| s.clone(), |p| p.did().to_owned());
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, g)) => g.push((i, s.clone())),
+            None => groups.push((key, vec![(i, s.clone())])),
+        }
+    }
+    groups
+}
+
+/// The calls one DID's group of a takedown or reversal chunk makes at
+/// most: one per subject and, when one of them may bring a strike
+/// follow-up, the account's (a reversal and a takedown).
+pub fn group_calls(subjects: usize, follows: bool) -> u64 {
+    subjects as u64 + if follows { 2 } else { 0 }
+}
+
+/// The worst-case server time of a takedown or reversal chunk whose DID groups
+/// make `calls` calls each, every call within [`call_bound_secs`]: at most
+/// [`AT_ONCE`] groups run at a time and a new one starts as one ends, so
+/// the group that ends last started once the others' calls, shared over
+/// [`AT_ONCE`], were done.
+pub fn grouped_bound_secs(calls: &[u64]) -> u64 {
+    let sum: u64 = calls.iter().sum();
+    let max = calls.iter().copied().max().unwrap_or(0);
+    ((sum - max).div_ceil(AT_ONCE as u64) + max) * call_bound_secs("modEventTakedown", "")
+}
+
+/// The [`group_calls`] of `subjects`, by DID, with `follows` per subject.
+fn calls_of(subjects: &[String], follows: &impl Fn(&str) -> bool) -> Vec<u64> {
+    by_did(subjects)
+        .iter()
+        .map(|(_, g)| group_calls(g.len(), g.iter().any(|(_, s)| follows(s))))
+        .collect()
+}
+
+/// How many of `selected` the next takedown or reversal chunk takes (not
+/// Scheduled; `follows` says which subjects may bring a strike follow-up):
+/// the longest
+/// prefix of at most [`ENFORCE_CHUNK`] whose [`grouped_bound_secs`] stays
+/// under the proxy timeout less [`BUDGET_MARGIN_SECS`],
+/// and at least one.
+pub fn enforce_chunk_len(selected: &[String], follows: impl Fn(&str) -> bool) -> usize {
+    let limit = super::LONG_READ_TIMEOUT_SECS - BUDGET_MARGIN_SECS;
+    let most = selected.len().min(ENFORCE_CHUNK);
+    let mut n = most.min(1);
+    while n < most && grouped_bound_secs(&calls_of(&selected[..=n], &follows)) <= limit {
+        n += 1;
+    }
+    n
+}
+
+/// A refused subject's outcome, with no event.
+fn not_sent(subject: String, text: &str) -> (Outcome, Option<(Event, Follow)>) {
+    (Outcome::new(subject, false, text.to_owned()), None)
+}
+
+/// One subject's event (every type but Scheduled and email): built from the
+/// form, its strike fields prepared as the action panel's,
+/// emitted through the service layer with every check of its own. With the
+/// written event and what the panel would do after it.
+async fn emit_subject(
+    st: &UiState,
+    svc: &dyn super::service::UiService,
+    (role, member): (Role, &str),
+    f: &Fields,
+    subject: String,
+    b: Batch<'_>,
+) -> Result<(Outcome, Option<(Event, Follow)>), Error> {
+    let (kind, mode) = (f.get("action"), f.get("mode"));
+    let fields = f.clone().with("subject", &subject);
+    let fields = if kind == "modEventTakedown" && mode != "suspension" {
+        fields.with("duration", "")
+    } else {
+        fields
+    };
+    let (mut ev, blobs) = match build(&fields, member) {
+        Ok(x) => x,
+        Err(m) => return Ok(not_sent(subject, m)),
+    };
+    if ev.kind == EventType::Takedown && mode == "suspension" && ev.timed_hours().is_none() {
+        return Ok(not_sent(subject, "A suspension needs a duration in hours."));
+    }
+    let follow = match super::strikes::prepare(st, &fields, &mut ev).await? {
+        Ok(x) => x,
+        Err(m) => return Ok(not_sent(subject, m)),
+    };
+    ev.mod_tool = tool(b.id, b.size, ev.mod_tool.as_deref());
+    Ok(match svc.emit(role, ev.clone(), blobs).await {
+        Ok(id) => (
+            Outcome::new(subject, true, format!("event {id}")),
+            Some((ev, follow)),
+        ),
+        Err(e) => not_sent(subject, &refusal_text(&e)),
+    })
+}
+
+/// The line that leads an account follow-up's row.
+pub const FOLLOW_UP_LEAD: &str = "Strike thresholds:";
+
+/// An [`enforcing`] chunk: its
+/// subjects grouped by DID, at most [`AT_ONCE`] groups at a time, each
+/// group's events in order, so each one's strike fields read the strikes
+/// the ones before it wrote. Then, once per group, the action panel's
+/// account follow-up for what the group's records did together: a crossing
+/// (the last one, or `needsTakedown`'s permanent takedown when any record
+/// had it), or, for reversals, the tier drop from the active total before
+/// the first to the total after the last. The follow-up's steps are listed
+/// as the account's row after the group's last subject.
+async fn run_enforcing(
+    st: &UiState,
+    svc: &dyn super::service::UiService,
+    who: (Role, &str),
+    f: &Fields,
+    chunk: &[String],
+    b: Batch<'_>,
+) -> Result<Vec<Outcome>, Error> {
+    let emitter = super::strikes::UiEmitter { svc, role: who.0 };
+    let emitter = &emitter;
+    let groups = futures_util::stream::iter(by_did(chunk))
+        .map(|(did, group)| async move {
+            let mut rows: Vec<(usize, u8, Outcome)> = Vec::new();
+            let last = group.last().map_or(0, |(i, _)| *i);
+            let mut crossed: Option<(Event, Hours)> = None;
+            let mut reduced: Option<(Event, i64, i64)> = None;
+            for (i, subject) in group {
+                let (o, sent) = emit_subject(st, svc, who, f, subject, b).await?;
+                rows.push((i, 0, o));
+                match sent {
+                    Some((ev, Follow::Crossed(h))) => {
+                        if !matches!(crossed, Some((_, Hours::Infinite)))
+                            || matches!(h, Hours::Infinite)
+                        {
+                            crossed = Some((ev, h));
+                        }
+                    }
+                    Some((ev, Follow::Reduced { before, removed })) => {
+                        reduced = Some(match reduced {
+                            Some((_, first, sum)) => (ev, first, sum + removed),
+                            None => (ev, before, removed),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            let follow = match (crossed, reduced) {
+                (Some((ev, h)), _) => Some((ev, Follow::Crossed(h))),
+                (None, Some((ev, before, removed))) => {
+                    Some((ev, Follow::Reduced { before, removed }))
+                }
+                (None, None) => None,
+            };
+            if let Some((ev, follow)) = follow {
+                let steps = super::strikes::follow_up(st, emitter, &ev, follow).await?;
+                if !steps.lines.is_empty() {
+                    let text = format!("{FOLLOW_UP_LEAD} {}", steps.lines.join(" "));
+                    rows.push((last, 1, Outcome::new(did, !steps.failed, text)));
+                }
+            }
+            Ok::<_, Error>(rows)
+        })
+        .buffer_unordered(AT_ONCE)
+        .collect::<Vec<_>>()
+        .await;
+    let mut rows: Vec<(usize, u8, Outcome)> = Vec::new();
+    for g in groups {
+        rows.extend(g?);
+    }
+    rows.sort_by_key(|(i, k, _)| (*i, *k));
+    Ok(rows.into_iter().map(|(_, _, o)| o).collect())
 }
 
 /// Whether `content` holds a `{{handle}}`, matched case-insensitively (a
@@ -1042,6 +1202,8 @@ async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool)
         .max(selected.len());
     let size_of = if email {
         EMAIL_CHUNK
+    } else if enforcing(&f) {
+        enforce_chunk_len(&selected, |s| may_follow_up(&f, s))
     } else {
         chunk_size(f.get("action"), f.get("mode"))
     };

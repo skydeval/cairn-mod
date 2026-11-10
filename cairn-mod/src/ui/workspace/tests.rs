@@ -41,6 +41,40 @@ fn every_full_chunk_fits_the_budget() {
     assert_eq!(chunk_bound_secs("modEventTakedown", "permanent"), 68);
 }
 
+/// Decisions log  with the strike follow-ups: a takedown or reversal
+/// chunk is cut so its worst case, each DID's events in order plus its
+/// account follow-up (two calls), fits the budget; without follow-ups the
+/// chunk is the full 25 as before.
+#[test]
+fn an_enforcing_chunk_with_follow_ups_fits_the_budget() {
+    let limit = crate::ui::LONG_READ_TIMEOUT_SECS - BUDGET_MARGIN_SECS;
+    let records = |dids: usize, n: usize| -> Vec<String> {
+        (0..n)
+            .map(|i| format!("at://did:plc:fit{:02}/app.bsky.feed.post/{i}", i % dids))
+            .collect()
+    };
+    let cases = [
+        (records(40, 40), true, 14),
+        (records(40, 40), false, 25),
+        (records(1, 40), true, 6),
+        (records(1, 40), false, 8),
+        (records(3, 40), true, 12),
+        (records(40, 1), true, 1),
+    ];
+    for (selected, follows, want) in cases {
+        let n = enforce_chunk_len(&selected, |_| follows);
+        assert_eq!(n, want, "follows {follows}");
+        let bound = grouped_bound_secs(&calls_of(&selected[..n], &|_| follows));
+        assert!(bound <= limit, "{bound} s");
+        if n < selected.len() && n < ENFORCE_CHUNK {
+            let over = grouped_bound_secs(&calls_of(&selected[..=n], &|_| follows));
+            assert!(over > limit, "the longest prefix: {over} s");
+        }
+    }
+    assert_eq!(grouped_bound_secs(&[3; 14]), (39_u64.div_ceil(8) + 3) * 17);
+    assert_eq!(grouped_bound_secs(&[8]), 8 * 17, "one author: in order");
+}
+
 /// S5-14: only a non-empty string `batchId` links to its batch page.
 #[test]
 fn batch_links_only_for_a_non_empty_string() {
