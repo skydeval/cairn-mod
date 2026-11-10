@@ -48,6 +48,25 @@ pub trait UiService: Send + Sync + 'static {
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 
+    /// : [`Self::emit`] for a `modEventEmail`, with the
+    /// send's outcome when it sent (the composer's `busy` is read from it;
+    /// not a wire field). A service without a send path cannot email.
+    fn emit_email(
+        &self,
+        _role: Role,
+        _ev: Event,
+    ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
+
+    /// : `did`'s handle from an identity resolution (the DID
+    /// document's `alsoKnownAs`), for an account cairn stores no identity
+    /// for, as `getRepos` falls back to one. The resolver's in-memory cache
+    /// only: no row is written. A service without a resolver knows none.
+    fn resolve_handle<'a>(&'a self, _did: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
     /// A moderator's manual re-read of the record `uri` by `did`
     /// ([`Intake::manual_reread`]): a new E5 re-read episode where
     /// "When the re-read stops" starts one, then a completed read like any
@@ -108,6 +127,18 @@ pub trait UiService: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<(), XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
+
+    /// : an admitted `scheduleAction` by the signed-in member
+    /// `member` (moderator+, checked by the caller), exactly as the XRPC
+    /// method runs it ([`crate::xrpc::scheduled::run_schedule`]). A service
+    /// without source clients cannot schedule.
+    fn schedule<'a>(
+        &'a self,
+        _member: &'a str,
+        _req: crate::model::scheduled::schedule::Request,
+    ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -135,6 +166,31 @@ where
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
             let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
             Ok(emitted.event_id)
+        })
+    }
+
+    fn emit_email(
+        &self,
+        role: Role,
+        mut ev: Event,
+    ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            emit_event::admit_parsed(self, Some(role), &mut ev, &[])?;
+            let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
+            Ok((emitted.event_id, emitted.email))
+        })
+    }
+
+    fn resolve_handle<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.app
+                .auth
+                .resolver()
+                .resolve(did, crate::clients::did::Freshness::Cached)
+                .await
+                .ok()
+                .and_then(|d| d.handle().map(str::to_owned))
         })
     }
 
@@ -224,6 +280,14 @@ where
                 .await
                 .map(|_| ())
         })
+    }
+
+    fn schedule<'a>(
+        &'a self,
+        member: &'a str,
+        req: crate::model::scheduled::schedule::Request,
+    ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
+        Box::pin(crate::xrpc::scheduled::run_schedule(self, member, req))
     }
 }
 

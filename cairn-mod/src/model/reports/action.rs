@@ -161,6 +161,89 @@ fn check_ids(spec: &ReportActionSpec, matched: &[(i64, String, String)]) -> Resu
     Ok(())
 }
 
+/// : the email branch acts only on a non-empty `ids` with no
+/// `types` and no `all` (); the ids, deduplicated, in
+/// ascending order.
+fn email_ids(spec: &ReportActionSpec) -> Option<Vec<i64>> {
+    if spec.ids.is_empty() || !spec.types.is_empty() || spec.all {
+        return None;
+    }
+    let mut ids = spec.ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids)
+}
+
+/// The listed reports on the email's subject DID, whatever their
+/// `record_path` and status (), ascending.
+async fn email_matching(
+    conn: &mut PgConnection,
+    did: &str,
+    ids: &[i64],
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM report WHERE did = $1 AND id = ANY($2) ORDER BY id")
+        .bind(did)
+        .bind(ids)
+        .fetch_all(conn)
+        .await
+}
+
+/// The email branch's id check ().
+fn check_email_ids(ids: &[i64], found: &[i64]) -> Result<(), XrpcError> {
+    if found.is_empty() {
+        return Err(XrpcError::invalid_request(
+            "No matching reports found for the specified report IDs on this subject",
+        ));
+    }
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !found.contains(id))
+        .map(i64::to_string)
+        .collect();
+    if !missing.is_empty() {
+        return Err(XrpcError::invalid_request(format!(
+            "Report IDs {} do not exist or do not belong to this subject",
+            missing.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// , in the event transaction after the chain-tip lock: the
+/// listed reports locked `FOR UPDATE` in ascending id, checked again, and
+/// the event's id appended to each one's `action_event_ids` in one
+/// statement. No status, `updated_at`, `action_note`, activity or reporter
+/// notification changes: an email never reopens or closes a report.
+async fn apply_email(
+    tx: &mut OrderedTx,
+    ev: &Event,
+    spec: &ReportActionSpec,
+    event_id: i64,
+) -> Result<usize, XrpcError> {
+    let Some(ids) = email_ids(spec) else {
+        return Ok(0);
+    };
+    let did = ev.subject.did();
+    let candidates = email_matching(tx.conn(), did, &ids).await.map_err(db)?;
+    tx.lock_report_rows(&candidates)
+        .await
+        .map_err(crate::intake::tx_error)?;
+    let found = email_matching(tx.conn(), did, &candidates)
+        .await
+        .map_err(db)?;
+    check_email_ids(&ids, &found)?;
+    let n = sqlx::query(
+        "UPDATE report SET action_event_ids = coalesce(action_event_ids, '{}') || $2::bigint
+         WHERE id = ANY($1)",
+    )
+    .bind(&found)
+    .bind(event_id)
+    .execute(tx.conn())
+    .await
+    .map_err(db)?;
+    Ok(usize::try_from(n.rows_affected()).unwrap_or(usize::MAX))
+}
+
 /// The lock-free `ids` check (module docs).
 ///
 /// # Errors
@@ -170,6 +253,17 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
     let Some(spec) = &ev.report_action else {
         return Ok(());
     };
+    // : the email branch's id test, before the send.
+    if ev.kind == crate::model::events::EventType::Email {
+        let Some(ids) = email_ids(spec) else {
+            return Ok(());
+        };
+        let mut c = pool.acquire().await.map_err(db)?;
+        let found = email_matching(&mut c, ev.subject.did(), &ids)
+            .await
+            .map_err(db)?;
+        return check_email_ids(&ids, &found);
+    }
     if spec.ids.is_empty() {
         return Ok(());
     }
@@ -194,6 +288,9 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
     let Some(spec) = &ev.report_action else {
         return Ok(0);
     };
+    if ev.kind == crate::model::events::EventType::Email {
+        return apply_email(tx, ev, spec, event_id).await;
+    }
     let candidates: Vec<i64> = matching(tx.conn(), ev, spec, None)
         .await
         .map_err(db)?

@@ -1,0 +1,31 @@
+{% extends "screen.html" %}
+{% block title %}template{% endblock %}
+{% block nav %}{% let current = "templates" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Moderation · Message templates{% endblock %}
+{% block content %}
+<h1>Edit template</h1>
+<p><a href="/ui/communication-templates">All templates</a></p>
+<section class="card">
+<p class="note-warning">{{ note }}</p>
+{% if !form.error.is_empty() %}<div class="banner bad">{{ form.error }}</div>{% endif %}
+<form method="post" action="/ui/communication-templates/{{ id }}/edit" class="stack template-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Name <input name="name" value="{{ form.name }}" required></label>
+<label>Subject <input name="subject" value="{{ form.subject }}" required></label>
+<label>Language <input name="lang" value="{{ form.lang }}" placeholder="en"></label>
+<label>Content (markdown) <textarea name="content" rows="12" required>{{ form.content }}</textarea></label>
+<p class="hint">Placeholders cairn fills when composing: {{ placeholders }}</p>
+<label class="check"><input type="checkbox" name="disabled"{% if form.disabled %} checked{% endif %}> Disabled</label>
+<button>Save template</button>
+</form>
+</section>
+<section class="card">
+<h2>Delete</h2>
+<form method="post" action="/ui/communication-templates/{{ id }}/delete" class="stack delete-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="check"><input type="checkbox" name="confirm" required> Delete this template for good</label>
+<button class="danger">Delete template</button>
+</form>
+</section>
+{% endblock %}

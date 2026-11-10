@@ -16,10 +16,10 @@
 #   bound is stated: emitEvent and cairn's email form posts (a send is
 #   bounded at about 146 s plus its transaction;  T3), and
 #   refreshStats and cairn's stats refresh form (synchronous, slower the
-#   older the days;  T3). Every other route keeps Caddy's defaults.
-#   PLACEHOLDER path: /ui/email/* is reserved for the email forms, which
-#   are not built yet; they must post there. /ui/analytics/refresh is the
-#   stats refresh form.
+#   older the days;  T3), and the workspace's chunk posts (,
+#   up to 50 events each). Every other route keeps Caddy's defaults.
+#   /ui/email/* is the email forms' posts, /ui/analytics/refresh the stats
+#   refresh form and /ui/workspace/run/* the workspace's chunks.
 # - Two labelers: {$CAIRN_DOMAIN} is the public labeler
 #   and cairn's service identity ([service] public_url); {$CAIRN_PRIVATE_DOMAIN}
 #   is the private labeler ([private_labeler] public_url), a different host.
@@ -48,7 +48,7 @@
 
 	log_skip /ui/media/t/*
 
-	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh
+	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
 	handle @long {
 		reverse_proxy cairn:8080 {
 			transport http {

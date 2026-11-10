@@ -558,6 +558,53 @@ where
         }
     }
 
+    /// : an untracked account's snapshot before a scheduled
+    /// takedown's event transaction, as any punitive event on an untracked
+    /// subject reads it: the capture read of its DID document, handle and
+    /// profile within `deadline`, stored in its own short transaction under
+    /// the profile URI's lock, with the DID document kept beside it, and
+    /// committed before the caller's event transaction (which then takes no
+    /// per-URI lock). Returns whether the read completed.
+    ///
+    /// # Errors
+    ///
+    /// `500` on a database error; nothing is written.
+    pub async fn snapshot_account(&self, did: &str, deadline: Instant) -> Result<bool, XrpcError> {
+        let subject = Subject::account(did)
+            .map_err(|_| XrpcError::invalid_request("subjects must be DIDs"))?;
+        let pre = self.tracked.pre_add(None, did);
+        let reads = self
+            .read(&subject, None, deadline)
+            .await
+            .map_err(db_error)?;
+        let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
+        let r = async {
+            tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+            let input = reads.input(&self.config.snapshot.public_sources);
+            chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
+                .await
+                .map_err(db_error)?;
+            if let Some(doc) = &reads.doc {
+                did::store_with_snapshot(tx.conn(), doc)
+                    .await
+                    .map_err(db_error)?;
+            }
+            Ok::<_, XrpcError>(())
+        }
+        .await;
+        match r {
+            Ok(()) => {
+                tx.commit().await.map_err(db_error)?;
+                pre.committed();
+                Ok(reads.outcome.completed)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     /// The event transaction (module docs, step 4).
     ///
     /// # Errors

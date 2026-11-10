@@ -63,14 +63,16 @@
 {% if !panel.covered.is_empty() %}<ul class="covered">{% for c in panel.covered %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
 {% if !panel.shared.is_empty() %}<p class="shared-blobs">{{ panel.shared }}</p>{% endif %}
 {% if !panel.gated_warning.is_empty() %}<p class="gated-warning">{{ panel.gated_warning }}</p>{% endif %}
-<label>Duration (hours) <input name="duration" inputmode="numeric"></label>
-{% else %}<label>Duration (hours) <input name="duration" inputmode="numeric" hx-get="{{ panel.suspension_url }}" hx-trigger="input changed delay:300ms" hx-target="#suspension-warning" hx-swap="innerHTML"></label>
+<label>Duration (hours) <input name="duration" id="takedown-duration" inputmode="numeric"></label>
+{% else %}<label>Duration (hours) <input name="duration" id="takedown-duration" inputmode="numeric" hx-get="{{ panel.suspension_url }}" hx-trigger="input changed delay:300ms" hx-target="#suspension-warning" hx-swap="innerHTML"></label>
 <div id="suspension-warning"></div>
 <label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
 {% if !panel.policies.is_empty() || !panel.severities.is_empty() %}<div class="strike-pickers" hx-get="{{ panel.strike_url }}" hx-trigger="change" hx-include="this" hx-target="find .strike-preview-slot" hx-swap="innerHTML">
 {% if !panel.policies.is_empty() %}<label>Policy <select name="policy" required><option value="">pick one</option>{% for p in panel.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}
 <div class="strike-preview-slot" aria-live="polite"></div></div>{% endif %}
+{% if report.is_none() %}{% if !panel.cant_email.is_empty() %}<p class="email-warning auto-email-cant">{{ panel.cant_email }}</p>{% endif %}
+{% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration" hx-swap="innerHTML"></div>{% endif %}{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form>
 {% endif %}{% endif %}
 {% if report.is_none() %}{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">

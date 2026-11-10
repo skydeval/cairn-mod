@@ -1,0 +1,9 @@
+{% match pending %}{% when Some with (c) %}<section class="card schedule">
+<h2>Scheduled takedown <span class="pill amber">pending</span></h2>
+<div class="fact"><span class="l">Executes</span><span class="v">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span></div>
+<div class="fact"><span class="l">Created by</span><span class="v"><code>{{ c.created_by }}</code></span></div>
+{% if !c.comment.is_empty() %}<div class="fact"><span class="l">Comment</span><span class="v">{{ c.comment }}</span></div>{% endif %}
+{% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
+{% if can_cancel %}<form method="post" action="{{ cancel_path }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ c.did }}"><input type="hidden" name="back" value="{{ back }}"><label>Comment <input name="comment"></label> <button class="danger">Cancel scheduled takedown</button></form>{% endif %}
+</section>{% when None %}{% endmatch %}
+<form method="post" action="{{ add_path }}" class="inline workspace-add"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="subject" value="{{ subject }}"><input type="hidden" name="back" value="{{ back }}">{% if in_workspace %}<span class="pill info">in your workspace</span>{% else %}<button class="secondary">Add to workspace</button>{% endif %}</form>

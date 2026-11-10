@@ -117,6 +117,7 @@ async fn env_with(pool: &PgPool, emit: bool, mode: Option<Mode>) -> Env {
                 reasons: Arc::new(ReasonList::default_list()),
                 label_values: Arc::new(LabelValues::default_set()),
                 pusher: Some(PusherHandle::new()),
+                mailer: None,
             };
             let service: Arc<dyn service::UiService> = Arc::new(route);
             (Some(xrpc), Some(service), scope, Some(index), Some(e1))

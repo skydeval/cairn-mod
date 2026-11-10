@@ -93,6 +93,18 @@ pub struct NewEvent {
     pub priority_score: Option<i32>,
     /// : `Some(true)` for a muted reporter's report, else null.
     pub reporter_muted: Option<bool>,
+    /// : a `scheduleTakedownEvent`'s `executeAt`.
+    pub execute_at: Option<DateTime<Utc>>,
+    /// : its `executeAfter`.
+    pub execute_after: Option<DateTime<Utc>>,
+    /// : its `executeUntil`.
+    pub execute_until: Option<DateTime<Utc>>,
+    /// : an email's subject line (`""` kept).
+    pub email_subject_line: Option<String>,
+    /// : an email's content, only when non-empty.
+    pub email_content: Option<String>,
+    /// : whether the email was delivered.
+    pub email_is_delivered: Option<bool>,
 }
 
 /// A new `private_view` row.
@@ -216,6 +228,22 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "reporter_muted",
         e.reporter_muted.map(LexValue::Bool),
     );
+    // : each only when set, as .
+    put_opt(&mut m, "execute_at", e.execute_at.map(micros));
+    put_opt(&mut m, "execute_after", e.execute_after.map(micros));
+    put_opt(&mut m, "execute_until", e.execute_until.map(micros));
+    // : each only when set.
+    put_opt(
+        &mut m,
+        "email_subject_line",
+        e.email_subject_line.as_deref().map(s),
+    );
+    put_opt(&mut m, "email_content", e.email_content.as_deref().map(s));
+    put_opt(
+        &mut m,
+        "email_is_delivered",
+        e.email_is_delivered.map(LexValue::Bool),
+    );
     LexValue::Map(m)
 }
 
@@ -282,6 +310,12 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     let (seq, prev) = tip(conn).await?;
     let hash = link_hash(&prev, &event_content(e, created_at));
     let chain_seq = seq + 1;
+    // : `modTool`'s JSON decoding, bound as `jsonb` so the
+    // database derives the two unchained filter columns with Ozone's `->>`.
+    let mod_tool_json = e
+        .mod_tool
+        .as_deref()
+        .and_then(crate::model::events::mod_tool::decode);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO moderation_event
              (action, subject_type, subject_did, subject_record_path, subject_uri, subject_cid,
@@ -290,10 +324,13 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
               created_by, created_at, chain_seq, prev_hash, hash, mod_tool,
               appeal_action_type, appeal_action_id, appeal_label, appeal_submitted_by,
               target_services, severity_level, strike_count, strike_expires_at, policies,
-              priority_score, reporter_muted)
+              priority_score, reporter_muted, execute_at, execute_after, execute_until,
+              email_subject_line, email_content, email_is_delivered,
+              mod_tool_name, mod_tool_batch_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-                 $33, $34)
+                 $33, $34, $35, $36, $37, $38, $39, $40,
+                 ($41::jsonb ->> 'name'), ($41::jsonb -> 'meta' ->> 'batchId'))
          RETURNING id",
     )
     .bind(&e.action)
@@ -330,6 +367,13 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&e.policies)
     .bind(e.priority_score)
     .bind(e.reporter_muted)
+    .bind(e.execute_at)
+    .bind(e.execute_after)
+    .bind(e.execute_until)
+    .bind(&e.email_subject_line)
+    .bind(&e.email_content)
+    .bind(e.email_is_delivered)
+    .bind(mod_tool_json)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -337,6 +381,84 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
         chain_seq,
         created_at,
     })
+}
+
+/// The `service_state` key of the derived `modTool` columns' back-fill
+///: `null` before it starts, `{"after": <id>}` while it
+/// runs, `{"done": true}` once every older row is filled.
+pub const MOD_TOOL_BACKFILL_KEY: &str = "mod_tool_backfill";
+
+/// The back-fill's batch size, in rows.
+pub const MOD_TOOL_BACKFILL_BATCH: i64 = 500;
+
+/// Back-fill `mod_tool_name` and `mod_tool_batch_id` on the rows written
+/// before : bounded primary-key batches, each decoding the
+/// stored `mod_tool` bytes and updating both columns with the same
+/// expressions the insert uses, its progress kept under
+/// [`MOD_TOOL_BACKFILL_KEY`], so an interrupted run resumes and a finished
+/// one is a single read. Neither column is chained. Returns the rows
+/// filled.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut filled = 0u64;
+    loop {
+        let state: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(MOD_TOOL_BACKFILL_KEY)
+                .fetch_optional(pool)
+                .await?;
+        let state = state.unwrap_or(serde_json::Value::Null);
+        if state.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Ok(filled);
+        }
+        let after = state
+            .get("after")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let mut tx = pool.begin().await?;
+        let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, mod_tool FROM moderation_event
+             WHERE id > $1 AND mod_tool IS NOT NULL AND mod_tool_name IS NULL
+             ORDER BY id LIMIT $2",
+        )
+        .bind(after)
+        .bind(MOD_TOOL_BACKFILL_BATCH)
+        .fetch_all(&mut *tx)
+        .await?;
+        let next = if let Some((last, _)) = rows.last() {
+            for (id, bytes) in &rows {
+                let json = crate::model::events::mod_tool::decode(bytes);
+                sqlx::query(
+                    "UPDATE moderation_event
+                     SET mod_tool_name = ($2::jsonb ->> 'name'),
+                         mod_tool_batch_id = ($2::jsonb -> 'meta' ->> 'batchId')
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(json)
+                .execute(&mut *tx)
+                .await?;
+            }
+            filled += rows.len() as u64;
+            serde_json::json!({"after": last})
+        } else {
+            serde_json::json!({"done": true})
+        };
+        sqlx::query(
+            "INSERT INTO service_state (key, value, updated_at)
+             VALUES ($1, $2, clock_timestamp())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                                             updated_at = EXCLUDED.updated_at",
+        )
+        .bind(MOD_TOOL_BACKFILL_KEY)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
 }
 
 /// Append a `private_view` row at the chain tip, as [`append_event`].
@@ -462,7 +584,9 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     NULL::text AS basis, NULL::text AS anchor_uri, NULL::text AS relation,
                     NULL::text AS rationale, mod_tool, appeal_action_type, appeal_action_id,
                     appeal_label, appeal_submitted_by, target_services, severity_level,
-                    strike_count, strike_expires_at, policies, priority_score, reporter_muted
+                    strike_count, strike_expires_at, policies, priority_score, reporter_muted,
+                    execute_at, execute_after, execute_until,
+                    email_subject_line, email_content, email_is_delivered
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
@@ -471,7 +595,8 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
                     NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text,
                     NULL::text, NULL::int, NULL::timestamptz, NULL::text, NULL::int,
-                    NULL::boolean
+                    NULL::boolean, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
+                    NULL::text, NULL::text, NULL::boolean
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -521,6 +646,12 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     policies: row.try_get("policies")?,
                     priority_score: row.try_get("priority_score")?,
                     reporter_muted: row.try_get("reporter_muted")?,
+                    execute_at: row.try_get("execute_at")?,
+                    execute_after: row.try_get("execute_after")?,
+                    execute_until: row.try_get("execute_until")?,
+                    email_subject_line: row.try_get("email_subject_line")?,
+                    email_content: row.try_get("email_content")?,
+                    email_is_delivered: row.try_get("email_is_delivered")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {
@@ -687,6 +818,195 @@ mod tests {
                     .iter()
                     .any(|b| b.id == id && b.fault == LinkFault::HashMismatch),
                 "{sql}: {report:?}"
+            );
+        }
+    }
+
+    ///  : email rows verify beside older
+    /// rows; an in-place edit of `email_content` or `email_is_delivered` is
+    /// reported; the view serves `subjectLine` (`""` kept), `content` only
+    /// when stored, `isDelivered`, policies from `J` and the strike fields.
+    #[sqlx::test]
+    async fn slice_6_columns_chain_and_view(pool: PgPool) {
+        use crate::model::events::{Event, EventType};
+        use crate::model::subject::Subject;
+        let account = Subject::account("did:plc:author").unwrap();
+        let older = write(
+            &pool,
+            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+        )
+        .await;
+        let mut sent = Event::new(EventType::Email, account.clone(), "did:plc:mod");
+        sent.email_subject_line = Some("Hello".into());
+        sent.email_content = Some("<p>Body</p>".into());
+        sent.email_is_delivered = true;
+        sent.comment = Some("internal".into());
+        sent.policies = vec!["spam".into(), "harassment".into()];
+        sent.severity_level = Some("sev-1".into());
+        sent.strike_count = Some(1);
+        let sent = write(&pool, &sent).await;
+        // Logged only: empty subject line, no content stored.
+        let mut logged = Event::new(EventType::Email, account, "did:plc:mod");
+        logged.email_subject_line = Some(String::new());
+        logged.email_content = Some(String::new());
+        let logged = write(&pool, &logged).await;
+        assert!(verify(&pool).await.unwrap().is_clean());
+
+        let stored: (Option<String>, Option<String>, Option<bool>, Option<String>) =
+            sqlx::query_as(
+                "SELECT email_subject_line, email_content, email_is_delivered, policies
+                 FROM moderation_event WHERE id = $1",
+            )
+            .bind(logged)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, (Some(String::new()), None, Some(false), None));
+        // A non-email row stores none of them.
+        let none: (Option<String>, Option<bool>) = sqlx::query_as(
+            "SELECT email_subject_line, email_is_delivered FROM moderation_event WHERE id = $1",
+        )
+        .bind(older)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(none, (None, None));
+
+        let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[sent, logged])
+            .await
+            .unwrap();
+        let views: Vec<serde_json::Value> = rows
+            .iter()
+            .map(crate::xrpc::moderation::event_view)
+            .collect();
+        let e = &views[0]["event"];
+        assert_eq!(e["$type"], "tools.ozone.moderation.defs#modEventEmail");
+        assert_eq!(e["subjectLine"], "Hello");
+        assert_eq!(e["content"], "<p>Body</p>");
+        assert_eq!(e["isDelivered"], true);
+        assert_eq!(e["comment"], "internal");
+        assert_eq!(e["policies"], serde_json::json!(["spam", "harassment"]));
+        assert_eq!(e["severityLevel"], "sev-1");
+        assert_eq!(e["strikeCount"], 1);
+        let e = &views[1]["event"];
+        assert_eq!(e["subjectLine"], "");
+        assert!(e.get("content").is_none());
+        assert_eq!(e["isDelivered"], false);
+        assert!(e.get("policies").is_none());
+
+        for sql in [
+            "UPDATE moderation_event SET email_content = 'altered' WHERE id = $1",
+            "UPDATE moderation_event SET email_is_delivered = false WHERE id = $1",
+        ] {
+            sqlx::query(
+                "UPDATE moderation_event SET email_content = '<p>Body</p>',
+                        email_is_delivered = true WHERE id = $1",
+            )
+            .bind(sent)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(verify(&pool).await.unwrap().is_clean(), "{sql}: restored");
+            sqlx::query(sql).bind(sent).execute(&pool).await.unwrap();
+            let report = verify(&pool).await.unwrap();
+            assert!(
+                report
+                    .broken
+                    .iter()
+                    .any(|b| b.id == sent && b.fault == LinkFault::HashMismatch),
+                "{sql}: {report:?}"
+            );
+        }
+    }
+
+    /// Slices 5's and 6's six chained columns, as : in the content
+    /// only when set, so a row written before either migration hashes as it
+    /// did (the pinned hashes below have every one of them null).
+    #[test]
+    fn slice_5_and_6_columns_are_in_the_content_only_when_set() {
+        let (e, t) = full_event();
+        let base = link_hash(&GENESIS, &event_content(&e, t));
+        type Set = fn(&mut NewEvent);
+        let variants: [(&str, Set); 6] = [
+            ("execute_at", |e| {
+                e.execute_at = DateTime::from_timestamp_millis(1_790_000_000_000);
+            }),
+            ("execute_after", |e| {
+                e.execute_after = DateTime::from_timestamp_millis(1_790_000_000_000);
+            }),
+            ("execute_until", |e| {
+                e.execute_until = DateTime::from_timestamp_millis(1_790_000_000_000);
+            }),
+            ("email_subject_line", |e| {
+                e.email_subject_line = Some(String::new());
+            }),
+            ("email_content", |e| e.email_content = Some("x".into())),
+            ("email_is_delivered", |e| e.email_is_delivered = Some(false)),
+        ];
+        for (key, set) in variants {
+            let LexValue::Map(m) = event_content(&e, t) else {
+                panic!("a map")
+            };
+            assert!(!m.contains_key(key), "{key} absent when null");
+            let mut with = e.clone();
+            set(&mut with);
+            let LexValue::Map(m) = event_content(&with, t) else {
+                panic!("a map")
+            };
+            assert!(m.contains_key(key), "{key} present when set");
+            assert_ne!(link_hash(&GENESIS, &event_content(&with, t)), base, "{key}");
+        }
+    }
+
+    /// The merged insert, verify and content agree on every chained column:
+    /// a  `scheduleTakedownEvent` row and a  email row, written
+    /// through `append_event` beside an older-shaped row, verify clean; an
+    /// edit of either slice's column is reported on that row alone.
+    #[sqlx::test]
+    async fn slice_5_and_6_rows_chain_together(pool: PgPool) {
+        use crate::model::events::{Event, EventType};
+        use crate::model::subject::Subject;
+        let account = Subject::account("did:plc:author").unwrap();
+        let older = write(
+            &pool,
+            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+        )
+        .await;
+        let mut sched = Event::new(EventType::ScheduleTakedown, account.clone(), "did:plc:mod");
+        sched.schedule.execute_after = DateTime::from_timestamp_millis(1_790_000_000_000);
+        sched.schedule.execute_until = DateTime::from_timestamp_millis(1_790_000_360_000);
+        let sched = write(&pool, &sched).await;
+        let mut email = Event::new(EventType::Email, account, "did:plc:mod");
+        email.email_subject_line = Some("Hi".into());
+        email.email_content = Some("Body".into());
+        email.email_is_delivered = true;
+        let email = write(&pool, &email).await;
+        let clean = verify(&pool).await.unwrap();
+        assert!(clean.is_clean(), "{clean:?}");
+        assert_eq!(clean.rows, 3);
+        for (sql, id) in [
+            (
+                "UPDATE moderation_event SET execute_until = execute_until + interval '1 ms'
+                 WHERE id = $1",
+                sched,
+            ),
+            (
+                "UPDATE moderation_event SET email_subject_line = 'Hj' WHERE id = $1",
+                email,
+            ),
+        ] {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+            let report = verify(&pool).await.unwrap();
+            assert!(
+                report
+                    .broken
+                    .iter()
+                    .any(|b| b.id == id && b.fault == LinkFault::HashMismatch),
+                "{sql}: {report:?}"
+            );
+            assert!(
+                report.broken.iter().all(|b| b.id != older),
+                "the older row still verifies: {report:?}"
             );
         }
     }

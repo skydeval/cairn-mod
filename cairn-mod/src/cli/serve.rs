@@ -79,6 +79,9 @@ pub struct Upstreams<M, I> {
     pub e5: Arc<I>,
     /// E5 versions on the background reserve (the snapshot worker).
     pub e5_background: Arc<I>,
+    /// E5 versions on the background reserve, never waiting (
+    /// scheduler,).
+    pub e5_scheduler: Arc<I>,
     /// The prism base client, for the UI header's endpoint-mismatch flag.
     pub prism: Option<Arc<PrismClient>>,
 }
@@ -174,6 +177,7 @@ pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Cli
         e5_probe: Arc::new(E5Client::new(prism.clone(), CallClass::Exempt)),
         e5: Arc::new(E5Client::new(prism.clone(), CallClass::Interactive)),
         e5_background: Arc::new(E5Client::new(prism.clone(), CallClass::Background)),
+        e5_scheduler: Arc::new(E5Client::new(prism.clone(), CallClass::BackgroundNow)),
         prism: Some(prism),
     }
 }
@@ -366,6 +370,12 @@ where
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
     if let Err(e) = crate::outbox::rename::rewrite(&pool, &loaded.config.enforcement.pds).await {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
+    // : the derived `modTool` columns of rows written before
+    // it, before any request is accepted (a single read once done).
+    if let Err(e) = crate::db::audit::backfill_mod_tool(&pool).await {
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
@@ -607,6 +617,29 @@ where
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
+    // : a strike-email template id naming no template is
+    // logged at startup (and after every template write).
+    crate::communication::templates::check_strike_template(
+        &pool,
+        loaded.config.ui.strike_email_template_id,
+    )
+    .await;
+    // : one send path and one set of send slots for every
+    // email, the token signed as the public labeler.
+    let mailer: Arc<dyn crate::communication::send::Mailer> = {
+        let http = upstream_http(loaded);
+        Arc::new(crate::communication::send::SendPath::new(
+            PdsClient::new(
+                http.clone(),
+                outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+                Arc::new(SystemClock),
+            ),
+            upstream_resolver(loaded, http),
+            pool.clone(),
+            Arc::new(crate::communication::send::Slots::default()),
+            loaded.config.service.did.as_str(),
+        ))
+    };
     let emit_route = EmitRoute {
         app: state.clone(),
         intake: intake.clone(),
@@ -614,10 +647,16 @@ where
         reasons,
         label_values,
         pusher: Some(pusher_handle.clone()),
+        mailer: Some(mailer),
     };
     // The UI's reads and action panels go through the same intake and
     // emitEvent path.
     ui_state.service = Some(Arc::new(emit_route.clone()) as Arc<dyn ui::service::UiService>);
+    // : `scheduleAction` (it reads untracked accounts through the
+    // intake) and the scheduler, its own worker over the same event path.
+    let schedule = xrpc::scheduled::routes(emit_route.clone());
+    let scheduler = crate::workers::scheduler::Scheduler::new(emit_route.clone())
+        .with_background(upstreams.e5_scheduler);
     let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
@@ -756,7 +795,8 @@ where
         pusher.handle.completed(),
     ));
     // The timed reverser: every minute unless the restore's timed
-    // hold is set.
+    // hold is set, publishing each finished minute for  scheduler.
+    let (reverser_marks, reverser_seen) = tokio::sync::watch::channel(None);
     let reverser_task = tokio::spawn(
         crate::workers::reverser::Reverser {
             pool: pool.clone(),
@@ -764,8 +804,11 @@ where
             service_did: loaded.config.service.did.as_str().to_owned(),
             pusher: Some(pusher.handle.clone()),
         }
-        .run(),
+        .run_marked(reverser_marks),
     );
+    // : the scheduler, every minute in every mode, held with
+    // the timed reverser; it waits at most 30 s for the reverser's minute.
+    let scheduler_task = tokio::spawn(scheduler.run(Some(reverser_seen)));
     // The queue router, in every mode and while unscoped:
     // one batch of report events every 60 s.
     let router_task = tokio::spawn(
@@ -799,6 +842,7 @@ where
         .merge(reports)
         .merge(appeals)
         .merge(emit)
+        .merge(schedule)
         .merge(ui::router(ui_state));
     let app = discovery::by_host(
         loaded.config.private_labeler.public_url.clone(),
@@ -831,6 +875,7 @@ where
     pusher_task.abort();
     release_task.abort();
     reverser_task.abort();
+    scheduler_task.abort();
     router_task.abort();
     strike_task.abort();
     stats_task.abort();
@@ -925,6 +970,7 @@ mod tests {
             e5_probe: Arc::new(NoIndex),
             e5: Arc::new(NoIndex),
             e5_background: Arc::new(NoIndex),
+            e5_scheduler: Arc::new(NoIndex),
             prism: None,
         }
     }
@@ -941,6 +987,7 @@ mod tests {
             e5_probe: Arc::new(NoIndex),
             e5: Arc::new(NoIndex),
             e5_background: Arc::new(NoIndex),
+            e5_scheduler: Arc::new(NoIndex),
             prism: None,
         };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();

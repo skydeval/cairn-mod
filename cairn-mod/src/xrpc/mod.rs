@@ -24,6 +24,8 @@
 //! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
 //!   (, [`report`]);
 //! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
+//! - `tools.ozone.moderation.listScheduledActions` and
+//!   `cancelScheduledActions` (, [`scheduled`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! `com.atproto.moderation.createReport` and
@@ -36,6 +38,7 @@
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
+pub mod communication;
 pub mod compat;
 pub mod create_report;
 pub mod discovery;
@@ -47,6 +50,7 @@ pub mod label;
 pub mod moderation;
 pub mod report;
 pub mod safelink;
+pub mod scheduled;
 pub mod server;
 pub mod set;
 pub mod setting;
@@ -325,6 +329,32 @@ pub fn router(state: AppState) -> Router {
             get(get_subjects::get_subjects),
         )
         .merge(inbox::routes(Router::new()))
+        // ; `scheduleAction` is merged by `cairn serve`.
+        .route(
+            &format!("/xrpc/{}", scheduled::LIST_SCHEDULED_ACTIONS),
+            post(scheduled::list_scheduled_actions),
+        )
+        .route(
+            &format!("/xrpc/{}", scheduled::CANCEL_SCHEDULED_ACTIONS),
+            post(scheduled::cancel_scheduled_actions),
+        )
+        // : message templates.
+        .route(
+            &format!("/xrpc/{}", communication::LIST_TEMPLATES),
+            get(communication::list_templates),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::CREATE_TEMPLATE),
+            post(communication::create_template),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::UPDATE_TEMPLATE),
+            post(communication::update_template),
+        )
+        .route(
+            &format!("/xrpc/{}", communication::DELETE_TEMPLATE),
+            post(communication::delete_template),
+        )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)
         .merge(labels)

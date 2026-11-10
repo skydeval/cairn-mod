@@ -1,0 +1,890 @@
+//! The scheduler ( items 3, 4, 5, 6, 7, 8, 10, 12, 17(a); S5-07
+//! to S5-09), over the intake fakes.
+
+use chrono::TimeDelta;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::*;
+use crate::auth::roles::Role;
+use crate::communication::send::fake::FakeMailer;
+use crate::config::Mode;
+use crate::intake::tests::{AUTHOR, scoped};
+use crate::model::labels::active_rows;
+use crate::model::labels::sequencer::HOLD_KEY;
+use crate::model::scheduled::schedule::schedule;
+use crate::testing::log_capture::Capture;
+use crate::testing::skew;
+use crate::workers::reverser::TIMED_HOLD_KEY;
+use crate::xrpc::scheduled::parse_schedule;
+use crate::xrpc::scheduled::tests::{MODERATOR, OTHER, Route, body, count, route};
+use crate::xrpc::tests::env;
+
+const PUB: &str = "did:web:mod.example";
+const PAST: &str = "2020-01-01T00:00:00Z";
+
+fn t(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().to_utc()
+}
+
+/// The gate with fixed draws.
+#[test]
+fn the_randomized_gate() {
+    let after = t("2030-01-01T00:00:00Z");
+    let until = Some(after + TimeDelta::minutes(10));
+    // Never before `executeAfter`, whatever the draw.
+    assert!(!gate(after - TimeDelta::seconds(1), after, until, 0.0));
+    // At `executeAfter` p = 0: only a draw of 0 passes.
+    assert!(gate(after, after, until, 0.0));
+    assert!(!gate(after, after, until, 0.000_001));
+    // Halfway: probability 0.05.
+    let mid = after + TimeDelta::minutes(5);
+    assert!(gate(mid, after, until, 0.049));
+    assert!(gate(mid, after, until, 0.05));
+    assert!(!gate(mid, after, until, 0.051));
+    // At and after `until`: always.
+    assert!(gate(after + TimeDelta::minutes(10), after, until, 0.999));
+    assert!(gate(after + TimeDelta::hours(5), after, until, 0.999));
+    // No `executeUntil`: a 30 s window.
+    assert!(!gate(after + TimeDelta::seconds(29), after, None, 0.9));
+    assert!(gate(after + TimeDelta::seconds(30), after, None, 0.9));
+    // The share of draws a uniform source passes at 3/4 of the window.
+    let late = after + TimeDelta::seconds(450);
+    let passed = (0..10_000)
+        .filter(|i| gate(late, after, until, f64::from(*i) / 10_000.0))
+        .count();
+    assert_eq!(passed, 751, "0.1 * 0.75 of the draws, inclusive");
+    let d = draw();
+    assert!((0.0..1.0).contains(&d));
+}
+
+fn scheduler(
+    r: &Route,
+) -> Scheduler<
+    crate::intake::tests::E1,
+    crate::intake::tests::Index,
+    crate::intake::tests::Records,
+    crate::intake::tests::Appview,
+    crate::intake::tests::Resolver,
+> {
+    Scheduler {
+        route: r.clone(),
+        draw: || 0.999,
+        background: r.background.clone(),
+    }
+}
+
+/// Schedule `did` with `action` at `scheduling`; the row's id.
+async fn sched(r: &Route, did: &str, action: Value, scheduling: Value) -> i64 {
+    let req =
+        parse_schedule(&serde_json::to_vec(&body(&[did], action, scheduling)).unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let out = schedule(&r.intake, MODERATOR, &req, deadline)
+        .await
+        .unwrap();
+    assert_eq!(out.succeeded, [did], "{:?}", out.failed);
+    sqlx::query_scalar("SELECT max(id) FROM scheduled_action WHERE did = $1")
+        .bind(did)
+        .fetch_one(&r.intake.pool)
+        .await
+        .unwrap()
+}
+
+async fn row(pool: &PgPool, id: i64) -> Row {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM scheduled_action WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn labels(pool: &PgPool, src: &str, did: &str) -> Vec<String> {
+    let mut c = pool.acquire().await.unwrap();
+    active_rows(&mut c, src, did, &[], None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect()
+}
+
+async fn tag_events(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventTag'",
+    )
+    .await
+}
+
+/// The scheduler's email event: creator, comment, subject line, content,
+/// isDelivered, modTool, strike count, severity, policies, id.
+type EmailRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<Vec<u8>>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
+async fn scheduled_email(pool: &PgPool) -> EmailRow {
+    sqlx::query_as(
+        "SELECT created_by, comment, email_subject_line, email_content, email_is_delivered,
+                mod_tool, strike_count, severity_level, policies, id
+         FROM moderation_event WHERE action = 'modEventEmail'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A scheduled takedown with an email, due now, in community mode.
+async fn emailing(pool: &PgPool) -> (Route, Arc<FakeMailer>, i64) {
+    let e = env(pool).await;
+    e.member(MODERATOR, Role::Moderator).await;
+    let mut r = route(e.state.clone(), pool, scoped(Mode::Community));
+    let mailer = Arc::new(FakeMailer::default());
+    r.mailer = Some(mailer.clone());
+    let id = sched(
+        &r,
+        AUTHOR,
+        json!({"comment": "why", "emailSubject": "s", "emailContent": "c"}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
+    (r, mailer, id)
+}
+
+///  's other comment: a send that is not delivered
+/// is recorded "Communication attached to scheduled action.Email delivery
+/// failed" with `isDelivered` false; the takedown stands; nothing is sent
+/// twice; the chain verifies.
+#[sqlx::test]
+async fn a_scheduled_email_not_delivered(pool: PgPool) {
+    let (r, mailer, id) = emailing(&pool).await;
+    mailer.answer(crate::communication::send::Outcome::NotDelivered(
+        crate::communication::send::NotDelivered::NotSent,
+    ));
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(row(&pool, id).await.status, "executed");
+    assert_eq!(mailer.sends().len(), 1, "one send");
+    let email = scheduled_email(&pool).await;
+    assert_eq!(email.1.as_deref(), Some(EMAIL_FAILED));
+    assert_eq!(email.4, Some(false));
+    assert_eq!(email.3.as_deref(), Some("c"), "the content is stored");
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+    // The next pass sends nothing more.
+    scheduler(&r).pass().await.unwrap();
+    assert_eq!(mailer.sends().len(), 1);
+}
+
+///  / : when the email's transaction
+/// fails after a delivered send, the takedown stands, no email event is
+/// written, and `scheduled_action_email_lost` and `email_sent_unrecorded`
+/// are logged without the text.
+#[sqlx::test]
+async fn a_lost_scheduled_email_is_logged(pool: PgPool) {
+    let (r, mailer, id) = emailing(&pool).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_email() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse_email BEFORE INSERT ON moderation_event
+             FOR EACH ROW WHEN (NEW.action = 'modEventEmail') EXECUTE FUNCTION refuse_email();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let cap = Capture::default();
+    let _g = cap.install();
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(
+        row(&pool, id).await.status,
+        "executed",
+        "the takedown stands"
+    );
+    assert_eq!(mailer.sends().len(), 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM moderation_event WHERE action = 'modEventEmail'"
+        )
+        .await,
+        0
+    );
+    let log = cap.text();
+    assert!(log.contains("scheduled_action_email_lost"), "{log}");
+    assert!(log.contains("email_sent_unrecorded"), "{log}");
+    assert!(!log.contains("scheduled_action_email_skipped"));
+}
+
+async fn takedowns(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        "SELECT count(*) FROM moderation_event WHERE action = 'modEventTakedown'",
+    )
+    .await
+}
+
+/// items 3, 1's fire half, 17(a) and : one `modEventTakedown` by
+/// the scheduling moderator with the prefixed comment and the stored
+/// fields; the row executed with its event; a permanent `!takedown` on the
+/// public labeler, no `suspend_until`; the author notified; the tag still
+/// there; `acknowledgeAccountSubjects` stored, not cascaded; a strike
+/// recompute; the email sent and recorded.
+#[sqlx::test]
+async fn an_exact_fire(pool: PgPool) {
+    let e = env(&pool).await;
+    e.member(MODERATOR, Role::Moderator).await;
+    let mut r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let mailer = Arc::new(FakeMailer::default());
+    r.mailer = Some(mailer.clone());
+    let id = sched(
+        &r,
+        AUTHOR,
+        json!({"comment": "why", "durationInHours": 0, "acknowledgeAccountSubjects": true,
+               "strikeCount": 1, "policies": ["spam"],
+               "emailSubject": "s", "emailContent": "c"}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
+    // An open record subject of the author's, which no cascade closes.
+    let post =
+        crate::model::subject::Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1"))
+            .unwrap();
+    let mut rep = crate::model::events::Event::new(
+        crate::model::events::EventType::Report,
+        post,
+        "did:plc:reporter",
+    );
+    rep.report_type = Some(crate::intake::tests::REASON.to_owned());
+    let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_uri(&format!("at://{AUTHOR}/app.bsky.feed.post/1"))
+        .await
+        .unwrap();
+    crate::model::events::write_event(&mut tx, &rep)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let tags_before = tag_events(&pool).await;
+    let cap = Capture::default();
+    let _g = cap.install();
+    let interactive_before = *r.intake.index.calls.lock().unwrap();
+    let background_before = *r.background.calls.lock().unwrap();
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(
+        *r.intake.index.calls.lock().unwrap(),
+        interactive_before,
+        "no interactive E5 call at the fire"
+    );
+    assert!(
+        *r.background.calls.lock().unwrap() > background_before,
+        "the capture read E5 on the background class"
+    );
+    let (row_id, event_id) = report.fired[0];
+    assert_eq!(row_id, id);
+    let r1 = row(&pool, id).await;
+    assert_eq!(r1.status, "executed");
+    assert_eq!(r1.execution_event_id, Some(event_id));
+    assert!(r1.last_executed_at.unwrap() >= t(PAST));
+    assert_eq!(r1.last_executed_at, Some(r1.updated_at));
+    let (by, comment, ack, strikes, policies, created): (
+        String,
+        Option<String>,
+        Value,
+        Option<i32>,
+        Option<String>,
+        DateTime<Utc>,
+    ) = sqlx::query_as(
+        "SELECT created_by, comment, meta, strike_count, policies, created_at
+         FROM moderation_event WHERE id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(by, MODERATOR);
+    assert_eq!(comment.as_deref(), Some("[SCHEDULED_ACTION] why"));
+    assert_eq!(ack["acknowledgeAccountSubjects"], true);
+    assert_eq!(strikes, Some(1));
+    assert_eq!(policies.as_deref(), Some("spam"));
+    assert_eq!(r1.last_executed_at, Some(created), "one clock read");
+    assert_eq!(labels(&pool, PUB, AUTHOR).await, ["!takedown"]);
+    let (taken, until, tags): (bool, Option<DateTime<Utc>>, Vec<String>) = sqlx::query_as(
+        "SELECT takendown, suspend_until, tags FROM moderation_subject_status
+         WHERE did = $1 AND record_path = ''",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(taken && until.is_none());
+    assert!(tags.contains(&scheduled::SCHEDULED_TAG.to_owned()), "Q2");
+    assert!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM inbox_notification WHERE recipient_did = '{AUTHOR}'")
+        )
+        .await
+            >= 1,
+        "the author is notified at the fire"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM moderation_event WHERE action = 'modEventAcknowledge'"
+        )
+        .await,
+        0,
+        "Q3: no cascade"
+    );
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM account_strike WHERE did = '{AUTHOR}'")
+        )
+        .await,
+        1
+    );
+    assert!(!cap.text().contains("scheduled_action_email_skipped"));
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM moderation_event WHERE action NOT IN \
+             ('modEventTakedown', 'scheduleTakedownEvent', 'modEventTag', 'modEventReport', \
+              'modEventEmail')"
+        )
+        .await,
+        0,
+        "the takedown and its email only"
+    );
+    // The email: one send with the scheduler's slot wait,
+    // after the takedown, then its event by the row's creator.
+    let sends = mailer.sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!(
+        (
+            sends[0].did.as_str(),
+            sends[0].subject.as_str(),
+            sends[0].content.as_str()
+        ),
+        (AUTHOR, "s", "c")
+    );
+    assert_eq!(sends[0].wait, crate::communication::send::SCHEDULER_WAIT);
+    let email = scheduled_email(&pool).await;
+    assert_eq!(email.0, MODERATOR);
+    assert_eq!(email.1.as_deref(), Some(EMAIL_DELIVERED));
+    assert_eq!(
+        (email.2.as_deref(), email.3.as_deref(), email.4),
+        (Some("s"), Some("c"), Some(true))
+    );
+    assert_eq!(email.5, r1.mod_tool, "the row's modTool");
+    assert_eq!(
+        (email.6, email.7, email.8),
+        (None, None, None),
+        "no strike fields or policies"
+    );
+    assert!(email.9 > event_id, "after the takedown");
+    assert_eq!(
+        tag_events(&pool).await,
+        tags_before,
+        "no auto-tagger at the fire or the email"
+    );
+    // The E1 check was a background call.
+    let calls = r.intake.membership.calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .any(|(c, d)| *c == crate::model::scope::E1Caller::Background
+                && d.contains(&AUTHOR.to_owned())),
+        "{calls:?}"
+    );
+    // A second pass fires nothing.
+    let again = scheduler(&r).pass().await.unwrap();
+    assert!(again.fired.is_empty() && again.due == 0);
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// , D4: a duration fires `!suspend` until the fire plus 1 h.
+#[sqlx::test]
+async fn a_scheduled_suspension(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    sched(
+        &r,
+        AUTHOR,
+        json!({"durationInHours": 1}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
+    let report = scheduler(&r).pass().await.unwrap();
+    let (_, event_id) = report.fired[0];
+    assert_eq!(labels(&pool, PUB, AUTHOR).await, ["!suspend"]);
+    let (created, until): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT e.created_at, s.suspend_until FROM moderation_event e
+         JOIN moderation_subject_status s ON s.did = e.subject_did AND s.record_path = ''
+         WHERE e.id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(until, Some(created + TimeDelta::hours(1)));
+}
+
+/// items 5 and 6: a cancel that committed first leaves no takedown;
+/// an already taken-down account fails "Account is already taken down"; a
+/// protected tag whose `roles` lack `roleAdmin` fails its row.
+#[sqlx::test]
+async fn skips_and_fails(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    // The cancel race, settled in the fire's transaction.
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let out = scheduled::cancel(&pool, MODERATOR, &[AUTHOR.to_owned()], None).await;
+    assert_eq!(out.succeeded, [AUTHOR]);
+    let ev = row(&pool, id).await.takedown().takedown_event(
+        crate::model::subject::Subject::account(AUTHOR).unwrap(),
+        MODERATOR,
+    );
+    let s = scheduler(&r);
+    let opts = EmitOptions {
+        labelers: &s.route.app.labelers,
+        deadline: Instant::now() + Duration::from_secs(10),
+        interactive_first: 0,
+        background: &*s.route.background,
+        cascade: false,
+        caller: None,
+        scheduled: Some(id),
+        mailer: None,
+    };
+    let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
+    assert_eq!(err.body().error, NOT_PENDING);
+    assert_eq!(
+        takedowns(&pool).await,
+        0,
+        "never both a takedown and a cancel"
+    );
+    assert_eq!(row(&pool, id).await.status, "cancelled");
+
+    // Already taken down.
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
+    crate::model::events::write_event(
+        &mut tx,
+        &crate::model::events::Event::new(
+            crate::model::events::EventType::Takedown,
+            crate::model::subject::Subject::account(AUTHOR).unwrap(),
+            MODERATOR,
+        ),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let report = s.pass().await.unwrap();
+    assert_eq!(report.failed, [(id, ALREADY_TAKEN_DOWN.to_owned())]);
+    let r1 = row(&pool, id).await;
+    assert_eq!(
+        (r1.status.as_str(), r1.last_failure_reason.as_deref()),
+        ("failed", Some(ALREADY_TAKEN_DOWN))
+    );
+    assert_eq!(takedowns(&pool).await, 1, "only the moderator's");
+
+    // A protected tag whose roles lack roleAdmin.
+    let id = sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
+    sqlx::query(
+        "INSERT INTO setting (key, did, value, scope, created_by, last_updated_by, created_at,
+                              updated_at)
+         VALUES ('tools.ozone.setting.protectedTags', $1,
+                 '{\"scheduled-takedown\": {\"roles\": [\"tools.ozone.team.defs#roleModerator\"]}}',
+                 'instance', $2, $2, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(PUB)
+    .bind(MODERATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = s.pass().await.unwrap();
+    assert_eq!(
+        report.failed,
+        [(
+            id,
+            "Not allowed to action on protected tag: scheduled-takedown".to_owned()
+        )]
+    );
+    assert_eq!(labels(&pool, PUB, OTHER).await, Vec::<String>::new());
+}
+
+/// items 7, 8 and 11(d), D1, D2: a departed member fails
+/// "SubjectOutOfScope" with nothing written; E1 down and unscoped leave the
+/// row pending, deferred and logged once; it fires when E1 answers.
+#[sqlx::test]
+async fn scope_at_the_fire(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let gone = sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
+    r.intake
+        .membership
+        .outsiders
+        .lock()
+        .unwrap()
+        .push(OTHER.into());
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    *r.intake.membership.fail.lock().unwrap() = true;
+    let s = scheduler(&r);
+    let cap = Capture::default();
+    let g = cap.install();
+    let report = s.pass().await.unwrap();
+    // E1 down: both pending (the departed one cannot be told yet either).
+    assert_eq!(report.deferred.len(), 2, "{report:?}");
+    assert_eq!(
+        deferral(&pool, id).map(|d| d.reason),
+        Some("MembershipUnavailable".to_owned())
+    );
+    assert_eq!(deferral(&pool, id).unwrap().since, report.at.unwrap());
+    let first_logs = cap.text().matches("scheduled_action_deferred").count();
+    assert_eq!(first_logs, 2);
+    s.pass().await.unwrap();
+    assert_eq!(
+        cap.text().matches("scheduled_action_deferred").count(),
+        first_logs,
+        "at most once an hour"
+    );
+    drop(g);
+    assert_eq!(row(&pool, id).await.status, "pending");
+    // E1 back: the member fires, the departed member fails.
+    *r.intake.membership.fail.lock().unwrap() = false;
+    let report = s.pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1);
+    assert_eq!(report.failed, [(gone, OUT_OF_SCOPE.to_owned())]);
+    assert_eq!(deferral(&pool, id), None);
+    assert_eq!(labels(&pool, PUB, OTHER).await, Vec::<String>::new());
+    // Unscoped: pending.
+    let un = route(e.state.clone(), &pool, ModeView::Unscoped);
+    let third = sched(
+        &route(e.state.clone(), &pool, scoped(Mode::Full)),
+        "did:plc:third",
+        json!({}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
+    let report = scheduler(&un).pass().await.unwrap();
+    assert_eq!(
+        report.deferred,
+        [(third, "ScopeUnavailable".to_owned())],
+        "{report:?}"
+    );
+}
+
+///, S5-09: the scheduler waits for the reverser's pass of its
+/// minute, and stops waiting at 30 s; an earlier minute's mark does not
+/// count.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_the_reversers_minute() {
+    let m = t("2030-01-01T00:01:00Z");
+    let (tx, mut rx) = watch::channel(Some(t("2030-01-01T00:00:00Z")));
+    let start = Instant::now();
+    assert!(!wait_for_reverser(&mut rx, m, REVERSER_WAIT).await);
+    assert_eq!(start.elapsed(), REVERSER_WAIT, "gave up at 30 s");
+    let start = Instant::now();
+    let send = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        tx.send_replace(Some(m));
+        tx
+    });
+    assert!(wait_for_reverser(&mut rx, m, REVERSER_WAIT).await);
+    assert_eq!(
+        start.elapsed(),
+        Duration::from_secs(5),
+        "as soon as it finished"
+    );
+    drop(send.await.unwrap());
+}
+
+/// S5-07: two concurrent fires of one row write one takedown; the other
+/// finds the row settled.
+#[sqlx::test]
+async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let s = scheduler(&r);
+    let ev = row(&pool, id).await.takedown().takedown_event(
+        crate::model::subject::Subject::account(AUTHOR).unwrap(),
+        MODERATOR,
+    );
+    let opts = EmitOptions {
+        labelers: &s.route.app.labelers,
+        deadline: Instant::now() + Duration::from_secs(10),
+        interactive_first: 0,
+        background: &*s.background,
+        cascade: false,
+        caller: None,
+        scheduled: Some(id),
+        mailer: None,
+    };
+    let (a, b) = tokio::join!(
+        s.route.intake.emit(&ev, &opts),
+        s.route.intake.emit(&ev, &opts)
+    );
+    assert_eq!(
+        usize::from(a.is_ok()) + usize::from(b.is_ok()),
+        1,
+        "{a:?} {b:?}"
+    );
+    assert_eq!(takedowns(&pool).await, 1);
+    let r1 = row(&pool, id).await;
+    assert_eq!(r1.status, "executed");
+    let done = a.or(b).unwrap();
+    assert_eq!(r1.execution_event_id, Some(done.event_id));
+}
+
+/// pre-check 5: a batched answer is reused only while at most 10 s
+/// old and only for a DID it holds; an older one is not reused.
+#[sqlx::test]
+async fn a_batched_answer_ages_out(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let s = scheduler(&r);
+    let fresh = || Answer {
+        at: Instant::now(),
+        statuses: HashMap::from([(AUTHOR.to_owned(), MemberStatus::Member)]),
+    };
+    *r.intake.membership.fail.lock().unwrap() = true;
+    let mut a = Some(fresh());
+    assert_eq!(
+        s.membership(AUTHOR, &[AUTHOR.to_owned()], &mut a).await,
+        Some(MemberStatus::Member),
+        "reused while fresh"
+    );
+    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
+    let mut old = Some(Answer {
+        at: Instant::now()
+            .checked_sub(E1_ANSWER_AGE + Duration::from_secs(1))
+            .unwrap(),
+        ..fresh()
+    });
+    assert_eq!(
+        s.membership(AUTHOR, &[AUTHOR.to_owned()], &mut old).await,
+        None,
+        "an older answer is not used; E1 is down"
+    );
+    assert!(old.is_none());
+    // A fresh answer without the DID asks again, batched with the next rows.
+    *r.intake.membership.fail.lock().unwrap() = false;
+    let mut a = Some(fresh());
+    let ahead = [OTHER.to_owned(), "did:plc:next".to_owned()];
+    assert_eq!(
+        s.membership(OTHER, &ahead, &mut a).await,
+        Some(MemberStatus::Member)
+    );
+    let calls = r.intake.membership.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    let (class, dids) = &calls[1];
+    assert_eq!(*class, crate::model::scope::E1Caller::Background);
+    assert_eq!(dids.len(), 2, "this row's DID and the next");
+}
+
+/// , A8, N4: the timed hold makes a pass read nothing; the
+/// labels hold stops the pass at its first row; after the holds, the row
+/// fires.
+#[sqlx::test]
+async fn the_restore_holds(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
+    let set = |k: &'static str, v: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO service_state (key, value, updated_at)
+                 VALUES ($1, $2::jsonb, clock_timestamp())
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(k)
+            .bind(v)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    set(TIMED_HOLD_KEY, "true").await;
+    let s = scheduler(&r);
+    let report = s.pass().await.unwrap();
+    assert!(report.held && report.at.is_none() && report.due == 0);
+    assert!(
+        r.intake.membership.calls.lock().unwrap().is_empty()
+            || r.intake
+                .membership
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(c, _)| *c == crate::model::scope::E1Caller::Request)
+    );
+    set(TIMED_HOLD_KEY, "false").await;
+    set(HOLD_KEY, "true").await;
+    let report = s.pass().await.unwrap();
+    assert!(report.stopped && report.fired.is_empty());
+    assert_eq!(
+        report.deferred.len(),
+        1,
+        "the pass stopped at its first row"
+    );
+    set(HOLD_KEY, "false").await;
+    let report = s.pass().await.unwrap();
+    assert_eq!(report.fired.len(), 2);
+}
+
+/// ,: a window row is not due before `executeAfter`; the
+/// gate holds it back inside the window and lets it through at `until`.
+#[sqlx::test]
+async fn windows_and_the_gate(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let id = sched(
+        &r,
+        AUTHOR,
+        json!({}),
+        json!({"executeAfter": "2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    let s = scheduler(&r);
+    let report = s.pass().await.unwrap();
+    assert_eq!(report.due, 0, "not before executeAfter");
+    // Inside a wide window: the draw of 0.999 is held back.
+    sqlx::query(
+        "UPDATE scheduled_action SET execute_after = clock_timestamp() - interval '1 minute',
+                                     execute_until = clock_timestamp() + interval '1 hour'
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = s.pass().await.unwrap();
+    assert_eq!((report.due, report.gated), (1, 1));
+    // Past `until`: always fires.
+    sqlx::query(
+        "UPDATE scheduled_action SET execute_until = clock_timestamp() - interval '1 second'
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let report = s.pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1);
+}
+
+/// N3: a due test that fails at the after-lock clock read (a backward
+/// clock step) leaves the row pending with no event.
+#[sqlx::test]
+async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let id = sched(
+        &r,
+        AUTHOR,
+        json!({}),
+        json!({"executeAt": "2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    let s = scheduler(&r);
+    let row = row(&pool, id).await;
+    let ev = row.takedown().takedown_event(
+        crate::model::subject::Subject::account(AUTHOR).unwrap(),
+        MODERATOR,
+    );
+    let opts = EmitOptions {
+        labelers: &s.route.app.labelers,
+        deadline: Instant::now() + Duration::from_secs(10),
+        interactive_first: 0,
+        background: &*s.route.background,
+        cascade: false,
+        caller: None,
+        scheduled: Some(id),
+        mailer: None,
+    };
+    let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
+    assert_eq!(err.body().error, NOT_DUE);
+    assert!(matches!(s.refused(&err).await, Fire::Deferred(_)));
+    assert_eq!(takedowns(&pool).await, 0);
+}
+
+/// The one-clock rule with the host's clock 5 minutes off: the row's
+/// stamps and the fired event are the database clock's.
+#[sqlx::test]
+async fn stamps_follow_the_database_clock_on_a_skewed_host(pool: PgPool) {
+    let url = crate::testing::db_url(&pool).await;
+    for offset in skew::SKEWS {
+        sqlx::query(
+            "TRUNCATE scheduled_action, moderation_event, moderation_subject_status,
+                      inbox_notification, tracked_account, label CASCADE",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        skew::run_skewed("workers::scheduler::tests::skewed_child", offset, &url);
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by stamps_follow_the_database_clock_on_a_skewed_host in a child process"]
+async fn skewed_child() {
+    let Some((url, offset)) = skew::child_env() else {
+        return;
+    };
+    let pool = crate::db::connect(&url).await.unwrap();
+    skew::assert_skewed(&pool, offset).await;
+    let before = skew::db_clock(&pool).await;
+    let mut h = crate::intake::tests::intake(&pool, scoped(Mode::Full));
+    h.scope = crate::model::scope::ScopeHandle::fixed(scoped(Mode::Full));
+    let req = parse_schedule(
+        &serde_json::to_vec(&body(&[AUTHOR], json!({}), json!({"executeAt": PAST}))).unwrap(),
+    )
+    .unwrap();
+    let out = schedule(
+        &h,
+        MODERATOR,
+        &req,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.succeeded, [AUTHOR]);
+    let (created, id): (DateTime<Utc>, i64) =
+        sqlx::query_as("SELECT created_at, id FROM scheduled_action")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mid = skew::db_clock(&pool).await;
+    skew::assert_db_time(created, before, mid);
+    assert!(scheduled::mark_failed(&pool, id, "x").await.unwrap());
+    let after = skew::db_clock(&pool).await;
+    let updated: DateTime<Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM scheduled_action WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    skew::assert_db_time(updated, mid, after);
+    let event: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT created_at FROM moderation_event WHERE action = 'scheduleTakedownEvent'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    skew::assert_db_time(event, before, mid);
+    skew::ok();
+}

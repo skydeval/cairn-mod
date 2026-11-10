@@ -53,6 +53,8 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
         background: &background,
         cascade: false,
         caller: None,
+        scheduled: None,
+        mailer: None,
     };
     let stored = |id: i64| {
         let pool = pool.clone();
@@ -127,6 +129,8 @@ async fn a_background_account_takedown(pool: PgPool) {
         background: &background,
         cascade: false,
         caller: None,
+        scheduled: None,
+        mailer: None,
     };
     // An open record of the author, to show the cascade does not run.
     let post = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1")).unwrap();

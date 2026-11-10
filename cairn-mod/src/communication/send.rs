@@ -58,6 +58,8 @@ use crate::clients::pds::email::{
 };
 
 #[cfg(test)]
+pub mod fake;
+#[cfg(test)]
 mod tests;
 
 /// Sends in flight per PDS host.
@@ -246,6 +248,35 @@ pub struct EmailRequest<'a> {
     pub resolved: Option<Arc<DidDocument>>,
 }
 
+/// A send's outcome and the PDS host it went to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    /// The outcome.
+    pub outcome: Outcome,
+    /// The PDS host, when the endpoint was known.
+    pub host: Option<String>,
+}
+
+/// The send path as the event path holds it: an object-safe seam over
+/// [`SendPath`], so `emitEvent`'s route and the UI share one path (and its
+/// slots) and tests can script outcomes.
+pub trait Mailer: Send + Sync + fmt::Debug {
+    /// Send one email, as [`SendPath::send_email_to_host`].
+    fn send<'a>(
+        &'a self,
+        req: EmailRequest<'a>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Sent> + Send + 'a>>;
+}
+
+impl<S: EmailSender + fmt::Debug + 'static> Mailer for SendPath<S> {
+    fn send<'a>(
+        &'a self,
+        req: EmailRequest<'a>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Sent> + Send + 'a>> {
+        Box::pin(self.send_email_to_host(req))
+    }
+}
+
 /// The send path's parts.
 #[derive(Debug)]
 pub struct SendPath<S> {
@@ -282,6 +313,12 @@ impl<S: EmailSender> SendPath<S> {
     /// Send one email. Logs and counts the outcome; never logs the
     /// subject or content.
     pub async fn send_email(&self, req: EmailRequest<'_>) -> Outcome {
+        self.send_email_to_host(req).await.outcome
+    }
+
+    /// [`Self::send_email`], with the PDS host it went to (when known), for
+    /// the caller's `email_sent_unrecorded` log.
+    pub async fn send_email_to_host(&self, req: EmailRequest<'_>) -> Sent {
         let (host, outcome) = self.run(&req).await;
         match &outcome {
             Outcome::Delivered => {
@@ -297,7 +334,7 @@ impl<S: EmailSender> SendPath<S> {
                 );
             }
         }
-        outcome
+        Sent { outcome, host }
     }
 
     async fn endpoint(&self, req: &EmailRequest<'_>) -> Option<Url> {

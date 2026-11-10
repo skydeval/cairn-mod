@@ -1,0 +1,510 @@
+//! The Scheduled actions screen and the account screen's pending schedule
+//!.
+//!
+//! - `GET /ui/scheduled-actions` ([`screen`]): the stock UI's filters
+//!   (status, all four by default; subjects; starts after; ends before) over
+//!   [`crate::model::scheduled::list`], one card per row: id, status, the
+//!   account (handle from the stored DID document), the policies and comment
+//!   from `eventData`, the execution time or window and its distance from
+//!   now (one database clock read per request), the creator, `updatedAt`
+//!   (the stock UI shows `createdAt` there: a UI difference only), the
+//!   failure reason, `modTool`, and for a due `pending` row the scheduler
+//!   deferred, `deferred since <time>: <reason>`. Moderators select pending
+//!   rows and cancel them with an optional comment.
+//! - `POST /ui/scheduled-actions/cancel` ([`cancel`], CSRF): moderator+
+//!   (else `401`), [`crate::model::scheduled::cancel`] for the selected
+//!   DIDs, listing the ones that failed.
+//! - [`subject_section`]: the account screen's pending schedule (time or
+//!   window, creator, comment) with Cancel for moderators, and the subject
+//!   screen's "Add to workspace".
+//!
+//! Read only but for the cancel: no view writes a row or a notification.
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::PgPool;
+
+use super::actions::Fields;
+use super::session::Session;
+use super::status::StatusView;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{Capability, require};
+use crate::error::Error;
+use crate::model::scheduled::{self, ListQuery, Row, STATUSES};
+use crate::model::subject::Subject;
+use crate::xrpc::compat::time;
+
+/// The screen's path.
+pub const SCHEDULED_PATH: &str = "/ui/scheduled-actions";
+/// The cancel form's target.
+pub const CANCEL_PATH: &str = "/ui/scheduled-actions/cancel";
+/// Rows per page.
+pub const PAGE: i64 = 50;
+
+/// One status checkbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusOption {
+    /// The status.
+    pub value: &'static str,
+    /// Checked.
+    pub checked: bool,
+}
+
+/// One row's card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Card {
+    /// The row id.
+    pub id: i64,
+    /// Its status.
+    pub status: String,
+    /// The account's DID.
+    pub did: String,
+    /// The account's handle, or empty.
+    pub handle: String,
+    /// The policies, joined.
+    pub policies: String,
+    /// The comment, or empty.
+    pub comment: String,
+    /// The execution time or window.
+    pub when: String,
+    /// Its distance from now.
+    pub distance: String,
+    /// The creator.
+    pub created_by: String,
+    /// `updatedAt`.
+    pub updated_at: String,
+    /// The failure reason, or empty.
+    pub failure: String,
+    /// `modTool`'s name (and batch id), or empty.
+    pub tool: String,
+    /// `deferred since <time>: <reason>`, or empty.
+    pub deferred: String,
+    /// The fired takedown's event id, or empty.
+    pub event: String,
+    /// Pending: a moderator may select it.
+    pub pending: bool,
+    /// The status pill's class.
+    pub pill: &'static str,
+    /// The account screen's link.
+    pub link: String,
+}
+
+/// The screen.
+#[derive(Template)]
+#[template(path = "scheduled_actions.html")]
+pub struct ScheduledTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its role.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The status checkboxes.
+    pub statuses: Vec<StatusOption>,
+    /// The subjects filter, as typed.
+    pub subjects: &'a str,
+    /// The starts-after filter, as typed.
+    pub starts_after: &'a str,
+    /// The ends-before filter, as typed.
+    pub ends_before: &'a str,
+    /// The cards.
+    pub cards: Vec<Card>,
+    /// The member may cancel.
+    pub can_cancel: bool,
+    /// Some card is pending.
+    pub any_pending: bool,
+    /// The next page's link.
+    pub next: Option<String>,
+    /// The cancel form's target.
+    pub cancel_path: &'static str,
+}
+
+/// The screen's query (repeated `status`).
+#[derive(Debug, Clone, Default)]
+pub struct ScheduledQuery {
+    /// Checked statuses (none: all four).
+    pub statuses: Vec<String>,
+    /// DIDs, separated by spaces or commas.
+    pub subjects: String,
+    /// A datetime.
+    pub starts_after: String,
+    /// A datetime.
+    pub ends_before: String,
+    /// The page cursor.
+    pub cursor: String,
+}
+
+impl ScheduledQuery {
+    fn parse(q: Option<&str>) -> Self {
+        let mut out = Self::default();
+        for (k, v) in url::form_urlencoded::parse(q.unwrap_or("").as_bytes()) {
+            let v = v.trim().to_owned();
+            match k.as_ref() {
+                "status" if !v.is_empty() => out.statuses.push(v),
+                "subjects" => out.subjects = v,
+                "starts_after" => out.starts_after = v,
+                "ends_before" => out.ends_before = v,
+                "cursor" => out.cursor = v,
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// A typed datetime: RFC 3339, or a `datetime-local` value read as UTC.
+fn typed_time(s: &str) -> Option<String> {
+    if s.is_empty() {
+        return None;
+    }
+    if DateTime::parse_from_rfc3339(s).is_ok() {
+        return Some(s.to_owned());
+    }
+    let with_secs = if s.len() == 16 {
+        format!("{s}:00Z")
+    } else {
+        format!("{s}Z")
+    };
+    DateTime::parse_from_rfc3339(&with_secs)
+        .is_ok()
+        .then_some(with_secs)
+}
+
+/// `t` from `now`, in days, hours and minutes ("in 2d 3h", "5m ago").
+pub fn distance(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let d = t - now;
+    let past = d < chrono::TimeDelta::zero();
+    let m = d.num_minutes().abs();
+    let (days, hours, mins) = (m / 1440, (m % 1440) / 60, m % 60);
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if days == 0 && (mins > 0 || hours == 0) {
+        parts.push(format!("{mins}m"));
+    }
+    let span = parts.join(" ");
+    if past {
+        format!("{span} ago")
+    } else {
+        format!("in {span}")
+    }
+}
+
+fn tool_text(v: Option<&Value>) -> String {
+    let Some(t) = v.filter(|t| t.is_object()) else {
+        return String::new();
+    };
+    let name = t.get("name").and_then(Value::as_str).unwrap_or_default();
+    match t.pointer("/meta/batchId").and_then(Value::as_str) {
+        Some(b) if !b.is_empty() => format!("{name} (batch {b})"),
+        _ => name.to_owned(),
+    }
+}
+
+/// A row's card at database time `now`, with the account's `handle`.
+pub fn card(pool: &PgPool, r: &Row, now: DateTime<Utc>, handle: Option<&str>) -> Card {
+    let data = r.event_data.clone().unwrap_or(Value::Null);
+    let policies = data
+        .get("policies")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let start = r.execute_at.or(r.execute_after);
+    let when = match (r.execute_at, r.execute_after, r.execute_until) {
+        (Some(at), _, _) => format!("at {}", time(at)),
+        (None, Some(a), Some(u)) => format!("between {} and {}", time(a), time(u)),
+        (None, Some(a), None) => format!("from {} (within 30 s)", time(a)),
+        _ => String::new(),
+    };
+    let pending = r.status == "pending";
+    let deferred = if pending && start.is_some_and(|s| s <= now) {
+        crate::workers::scheduler::deferral(pool, r.id)
+            .map(|d| format!("deferred since {}: {}", time(d.since), d.reason))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Card {
+        id: r.id,
+        status: r.status.clone(),
+        did: r.did.clone(),
+        handle: handle.unwrap_or_default().to_owned(),
+        policies,
+        comment: data
+            .get("comment")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        when,
+        distance: start.map(|s| distance(s, now)).unwrap_or_default(),
+        created_by: r.created_by.clone(),
+        updated_at: time(r.updated_at),
+        failure: r.last_failure_reason.clone().unwrap_or_default(),
+        tool: tool_text(data.get("modTool")),
+        deferred,
+        event: r
+            .execution_event_id
+            .map(|i| i.to_string())
+            .unwrap_or_default(),
+        pending,
+        pill: match r.status.as_str() {
+            "pending" => "amber",
+            "executed" => "on",
+            "failed" => "red",
+            _ => "",
+        },
+        link: super::screens::href("/ui/subject", &[("subject", &r.did)]),
+    }
+}
+
+async fn handles(
+    pool: &PgPool,
+    dids: &[String],
+) -> Result<std::collections::HashMap<String, String>, sqlx::Error> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT did, handle FROM stored_did_document WHERE did = ANY($1)")
+            .bind(dids)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(d, h)| h.map(|h| (d, h)))
+        .collect())
+}
+
+/// `GET /ui/scheduled-actions`.
+pub async fn screen(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let q = ScheduledQuery::parse(raw.as_deref());
+    let statuses: Vec<String> = if q.statuses.is_empty() {
+        STATUSES.iter().map(|s| (*s).to_owned()).collect()
+    } else {
+        q.statuses.clone()
+    };
+    let raw_list = scheduled::RawList {
+        statuses: statuses.clone(),
+        subjects: q
+            .subjects
+            .split([' ', ','])
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        starts_after: typed_time(&q.starts_after),
+        ends_before: typed_time(&q.ends_before),
+        limit: Some(PAGE),
+        cursor: Some(q.cursor.clone()).filter(|c| !c.is_empty()),
+    };
+    let lq = match ListQuery::parse(&raw_list) {
+        Ok(l) => l,
+        Err(e) => {
+            return no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                e.body().message.as_deref().unwrap_or("bad filter"),
+            ));
+        }
+    };
+    let r = async {
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        let now = crate::xrpc::compat::db_now(&st.pool).await?;
+        let (rows, cursor) = scheduled::list(&st.pool, &lq).await?;
+        let dids: Vec<String> = rows.iter().map(|r| r.did.clone()).collect();
+        let names = handles(&st.pool, &dids).await?;
+        let cards: Vec<Card> = rows
+            .iter()
+            .map(|r| card(&st.pool, r, now, names.get(&r.did).map(String::as_str)))
+            .collect();
+        let next = cursor.filter(|_| rows.len() as i64 == PAGE).map(|c| {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for st in &statuses {
+                ser.append_pair("status", st);
+            }
+            for (k, v) in [
+                ("subjects", &q.subjects),
+                ("starts_after", &q.starts_after),
+                ("ends_before", &q.ends_before),
+            ] {
+                if !v.is_empty() {
+                    ser.append_pair(k, v);
+                }
+            }
+            ser.append_pair("cursor", &c);
+            format!("{SCHEDULED_PATH}?{}", ser.finish())
+        });
+        let any_pending = cards.iter().any(|c| c.pending);
+        Ok::<_, Error>(no_store(render(
+            StatusCode::OK,
+            &ScheduledTemplate {
+                status: &status,
+                did: &s.did,
+                role: s.role.as_str(),
+                csrf: &s.csrf,
+                statuses: STATUSES
+                    .iter()
+                    .map(|v| StatusOption {
+                        value: v,
+                        checked: statuses.iter().any(|s| s == v),
+                    })
+                    .collect(),
+                subjects: &q.subjects,
+                starts_after: &q.starts_after,
+                ends_before: &q.ends_before,
+                cards,
+                can_cancel: require(Some(s.role), Capability::Enforce).is_ok(),
+                any_pending,
+                next,
+                cancel_path: CANCEL_PATH,
+            },
+        )))
+    }
+    .await;
+    r.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// `POST /ui/scheduled-actions/cancel` (CSRF): `did` (repeated), `comment`,
+/// and an optional `back` path under `/ui/`.
+pub async fn cancel(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    if require(Some(s.role), Capability::Enforce).is_err() {
+        tracing::warn!(event = "ui_cancel_scheduled_refused", did = %s.did, role = s.role.as_str());
+        return no_store(page(
+            StatusCode::UNAUTHORIZED,
+            "refused",
+            "Only a moderator or admin can cancel a scheduled action.",
+        ));
+    }
+    let f = Fields::parse(&body);
+    let dids = f.all("did");
+    if dids.is_empty() {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Select a scheduled action to cancel.",
+        ));
+    }
+    if dids.len() > scheduled::MAX_SUBJECTS || dids.iter().any(|d| Subject::account(d).is_err()) {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Up to 100 account DIDs.",
+        ));
+    }
+    let comment = f.text("comment");
+    if comment.as_deref().is_some_and(|c| c.contains('\0')) {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "The comment holds U+0000.",
+        ));
+    }
+    let out = scheduled::cancel(&st.pool, &s.did, &dids, comment.as_deref()).await;
+    tracing::info!(event = "ui_cancel_scheduled", by = %s.did, cancelled = out.succeeded.len(), failed = out.failed.len());
+    let back = f.get("back");
+    if out.failed.is_empty() && back.starts_with("/ui/") && !back.starts_with("//") {
+        return no_store(see_other(back));
+    }
+    let mut msg = format!("Cancelled {}.", out.succeeded.len());
+    if !out.failed.is_empty() {
+        msg.push_str(" Failed: ");
+        msg.push_str(
+            &out.failed
+                .iter()
+                .map(|f| format!("{} ({})", f.subject, f.error))
+                .collect::<Vec<_>>()
+                .join("; "),
+        );
+    }
+    no_store(page(StatusCode::OK, "cancel", &msg))
+}
+
+/// The account screen's pending schedule and the subject screen's Add to
+/// workspace.
+#[derive(Template)]
+#[template(path = "subject_schedule.html")]
+pub struct SubjectScheduleTemplate<'a> {
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The subject (DID or at-URI).
+    pub subject: &'a str,
+    /// This screen's link.
+    pub back: &'a str,
+    /// The pending row's card, for an account with one.
+    pub pending: Option<Card>,
+    /// The member may cancel.
+    pub can_cancel: bool,
+    /// The subject is in the member's workspace.
+    pub in_workspace: bool,
+    /// The cancel form's target.
+    pub cancel_path: &'static str,
+    /// The workspace add form's target.
+    pub add_path: &'static str,
+}
+
+/// [`SubjectScheduleTemplate`] for `subject`, rendered.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn subject_section(
+    pool: &PgPool,
+    s: &Session,
+    subject: &Subject,
+    back: &str,
+) -> Result<String, Error> {
+    let pending = if subject.is_record() {
+        None
+    } else {
+        match scheduled::pending_for(pool, subject.did()).await? {
+            Some(r) => {
+                let now = crate::xrpc::compat::db_now(pool).await?;
+                Some(card(pool, &r, now, None))
+            }
+            None => None,
+        }
+    };
+    let in_workspace = super::workspace::contains(pool, &s.did, &subject.label_uri()).await?;
+    SubjectScheduleTemplate {
+        csrf: &s.csrf,
+        subject: &subject.label_uri(),
+        back,
+        pending,
+        can_cancel: require(Some(s.role), Capability::Enforce).is_ok(),
+        in_workspace,
+        cancel_path: CANCEL_PATH,
+        add_path: super::workspace::ADD_PATH,
+    }
+    .render()
+    .map_err(|_| Error::Xrpc(crate::error::XrpcError::internal()))
+}
+
+#[cfg(test)]
+mod tests;

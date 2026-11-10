@@ -158,6 +158,15 @@ async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
         return ExitCode::from(exit::DATABASE);
     }
     tracing::info!(event = "migrations_applied");
+    // : the derived `modTool` columns of earlier rows.
+    match db::audit::backfill_mod_tool(&pool).await {
+        Ok(n) => tracing::info!(event = "mod_tool_backfill_done", rows = n),
+        Err(e) => {
+            tracing::error!(event = "mod_tool_backfill_failed", error = %crate::error::Error::from(e));
+            eprintln!("cairn migrate: modTool backfill failed");
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
     // : materialize every report event not yet a ticket, with
     // the router's own batches, so `serve` starts with no backlog.
     match crate::workers::report_router::drain(&pool, loaded.config.service.did.as_str()).await {
