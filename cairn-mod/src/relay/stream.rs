@@ -50,6 +50,10 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(300);
 pub const CURSOR_EVERY: Duration = Duration::from_secs(1);
 /// The connect budget (DNS, TCP, TLS and the upgrade).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many times a frame is applied before it is given up (a gap).
+pub const APPLY_ATTEMPTS: u32 = 3;
+/// The wait after a failed apply, times the attempt number.
+pub const APPLY_RETRY: Duration = Duration::from_millis(250);
 /// The XRPC path of the stream, under a relay's host root.
 pub const SUBSCRIBE_PATH: &str = "/xrpc/com.atproto.sync.subscribeRepos";
 
@@ -302,12 +306,15 @@ impl Consumer {
         metrics::gauge!("cairn_relay_connected", "relay" => self.relay.clone()).set(v);
     }
 
-    /// Decode and apply one frame. A database error leaves the frame
-    /// unprocessed (the cursor does not pass it).
+    /// Decode and apply one frame. A database error is retried; a frame
+    /// that still fails writes its DID's gap before the cursor passes it,
+    /// and one whose gap cannot be written either ends the connection
+    /// unprocessed, so it is read again (`apply_or_gap`).
     ///
     /// # Errors
     ///
-    /// The relay sent an error frame (the connection is dropped).
+    /// The relay sent an error frame, or a frame could be neither applied
+    /// nor gapped (the connection is dropped).
     pub async fn handle(&mut self, bytes: &[u8]) -> Result<(), Ended> {
         let frame = match frame::decode(bytes) {
             Ok(f) => f,
@@ -355,13 +362,53 @@ impl Consumer {
             return Ok(());
         }
         let frame = Arc::new(frame);
-        if self.apply(&frame).await {
-            if let Some(seq) = frame.seq() {
-                self.processed = Some(self.processed.map_or(seq, |p| p.max(seq)));
-            }
-            self.save_cursor(false).await;
+        if !self.apply_or_gap(&frame).await {
+            // Neither the frame nor its gap could be written: end the
+            // connection, so the next one resumes from the cursor, which has
+            // not passed this frame.
+            return Err(Ended::Closed);
         }
+        if let Some(seq) = frame.seq() {
+            self.processed = Some(self.processed.map_or(seq, |p| p.max(seq)));
+        }
+        self.save_cursor(false).await;
         Ok(())
+    }
+
+    /// Apply a frame, retrying a database error [`APPLY_ATTEMPTS`] times.
+    /// A frame that still fails is never passed silently: its DID
+    /// (when tracked or pending) gets a DID gap, so its tracked URIs are
+    /// re-read at the PDS. Returns false only when the gap could not be
+    /// written either (the caller must not move the cursor past the frame).
+    async fn apply_or_gap(&mut self, frame: &Arc<Frame>) -> bool {
+        for attempt in 1..=APPLY_ATTEMPTS {
+            if self.apply(frame).await {
+                return true;
+            }
+            if attempt < APPLY_ATTEMPTS {
+                tokio::time::sleep(APPLY_RETRY * attempt).await;
+            }
+        }
+        let Some(did) = frame.did() else {
+            return chain::relay_gap(&self.pool, &self.relay).await.is_ok();
+        };
+        if self.tracked.did_class(did) == Class::Untracked {
+            return true;
+        }
+        tracing::warn!(
+            event = "relay_frame_dropped",
+            relay = %self.relay,
+            did,
+            seq = frame.seq(),
+            "a frame failed to apply; its DID is gapped so its tracked URIs are re-read"
+        );
+        match chain::gap_alone(&self.pool, did, GapKind::Did).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(event = "relay_gap_write_failed", relay = %self.relay, error = %e);
+                false
+            }
+        }
     }
 
     /// Apply a frame; false on a database error.
@@ -553,7 +600,7 @@ impl Consumer {
     pub async fn apply_released(&mut self) -> usize {
         let mut n = 0;
         while let Ok(frame) = self.replay.try_recv() {
-            if self.apply(&frame).await {
+            if self.apply_or_gap(&frame).await {
                 n += 1;
             } else {
                 self.tracked.hold(&self.relay, frame);
@@ -602,7 +649,7 @@ impl Consumer {
                 }
                 Some(frame) = self.replay.recv() => {
                     // A held frame whose subject committed.
-                    if !self.apply(&frame).await {
+                    if !self.apply_or_gap(&frame).await {
                         self.tracked.hold(&self.relay, frame);
                     }
                     self.save_cursor(false).await;

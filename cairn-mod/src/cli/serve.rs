@@ -719,8 +719,11 @@ where
         });
     }
     // The deleted-account purge: the owed confirmation checks,
-    // then the purge of every DID whose period passed (a held or unconfirmed
-    // one again a day later).
+    // in a task of their own so that a check owed while a purge runs (a
+    // reactivation) runs beside it and can stop it; and the purge of
+    // every DID whose period passed (a held or unconfirmed one again a day
+    // later).
+    let mut purge_checks = Worker::new();
     {
         let purge_http = upstream_http(loaded);
         let check = Arc::new(crate::purge::FreshCheck {
@@ -731,17 +734,25 @@ where
                 Arc::new(SystemClock),
             )),
         });
+        {
+            let (pool, check) = (pool.clone(), check.clone());
+            purge_checks.register("purge_check", move || {
+                let (pool, check) = (pool.clone(), check.clone());
+                Box::pin(async move {
+                    if let Err(e) = crate::purge::run_checks(&pool, &*check).await {
+                        tracing::warn!(
+                            event = "purge_check_pass_failed",
+                            error = %crate::error::Error::from(e)
+                        );
+                    }
+                })
+            });
+        }
         let pool = pool.clone();
         let days = loaded.config.retention.deleted_account_days;
         worker.register("purge", move || {
             let (pool, check) = (pool.clone(), check.clone());
             Box::pin(async move {
-                if let Err(e) = crate::purge::run_checks(&pool, &*check).await {
-                    tracing::warn!(
-                        event = "purge_check_pass_failed",
-                        error = %crate::error::Error::from(e)
-                    );
-                }
                 if let Err(e) = crate::purge::purge_pass(&pool, &*check, days).await {
                     tracing::warn!(event = "purge_pass_failed", error = %e);
                 }
@@ -775,6 +786,7 @@ where
         })
     });
     let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
+    let purge_check_task = tokio::spawn(purge_checks.run(POLL_INTERVAL));
     // The pusher, in every mode: a pass when kicked and every 30 s.
     let pusher_http = upstream_http(loaded);
     let pusher = crate::outbox::pusher::Pusher {
@@ -872,6 +884,7 @@ where
     stop_background();
     doc_task.abort();
     worker_task.abort();
+    purge_check_task.abort();
     pusher_task.abort();
     release_task.abort();
     reverser_task.abort();
