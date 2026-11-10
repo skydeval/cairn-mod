@@ -140,11 +140,48 @@ fn load_dev(mut s: Section, out: &mut Vec<SetAside>) -> Result<DevConfig, Config
     let plc_url = s.strict_opt("plc_url", |v| {
         UrlRules::with_stub_origins(&stub_origins).https(v)
     })?;
+    let media_root_ca = s
+        .strict_opt("media_root_ca", read_root_ca)?
+        .unwrap_or_default();
+    let media_allow_http10 = match s.raw("media_allow_http10") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => b,
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("media_allow_http10"),
+                "expected a boolean",
+            ));
+        }
+    };
     s.finish(out);
     Ok(DevConfig {
         stub_origins,
         plc_url,
+        media_root_ca,
+        media_allow_http10,
     })
+}
+
+/// `[dev] media_root_ca`: the PEM file at `path`, every certificate
+/// in it usable as a root, at least one.
+#[cfg(feature = "stubs")]
+fn read_root_ca(path: &str) -> Result<Vec<Vec<u8>>, String> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let pem = std::fs::read(path).map_err(|e| format!("the file cannot be read: {}", e.kind()))?;
+    let mut roots = rustls::RootCertStore::empty();
+    let mut ders = Vec::new();
+    for cert in CertificateDer::pem_slice_iter(&pem) {
+        let cert = cert.map_err(|_| "not a PEM certificate file".to_owned())?;
+        roots
+            .add(cert.clone())
+            .map_err(|e| format!("not a usable root certificate: {e}"))?;
+        ders.push(cert.as_ref().to_vec());
+    }
+    if ders.is_empty() {
+        return Err("the file holds no certificate".to_owned());
+    }
+    Ok(ders)
 }
 
 fn load_service(

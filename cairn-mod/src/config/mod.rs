@@ -35,7 +35,9 @@
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
 //! `stub_origins` widen the https/wss checks of the upstream URLs to those
 //! loopback origins, and a bad entry fails the load.
-//! Any other build sets the section aside, so it relaxes nothing.
+//! Its two test switches, `media_root_ca` and `media_allow_http10`
+//!, are described in `clients::stub_origins` (a `stubs` build). Any other
+//! build sets the section aside, so it relaxes nothing.
 //!
 //! **Environment.** The only secret read from the environment is the
 //! database URL, from the variable `[database] url_env` names (default
@@ -185,6 +187,13 @@ pub struct DevConfig {
     /// `plc_url`: the PLC directory to resolve `did:plc` against, an https
     /// URL or a configured stub origin. Default the public directory.
     pub plc_url: Option<NormalizedUrl>,
+    /// `media_root_ca`: a PEM file of test root certificates the media
+    /// client trusts besides the web PKI roots, read at load, held
+    /// as DER. Empty (the default) adds none.
+    pub media_root_ca: Vec<Vec<u8>>,
+    /// `media_allow_http10`: answer HTTP/1.0 on `/ui/media/` instead of
+    /// `505`. Default `false`.
+    pub media_allow_http10: bool,
 }
 
 /// `[service]`.

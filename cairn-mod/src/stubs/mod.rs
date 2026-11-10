@@ -24,8 +24,61 @@
 //! template host, also answered by [`blob`]), [`relay`] (lagged replay, forged and stripped blocks, `#sync`,
 //! `OutdatedCursor`, and a signed mode whose frames carry real signed
 //! commits over real MSTs), [`labels`] (a label consumer that hides, removes
-//! and restores per prism's retry table) and [`labeler`] (a test labeler that
-//! emits scripted signed labels, misrouted ones included).
+//! and restores per prism's retry table), [`labeler`] (a test labeler that
+//! emits scripted signed labels, misrouted ones included) and [`tls`] (the
+//! media stub over TLS: 16-byte records, ALPN `h2` offered).
+//!
+//! `cairn stubs` takes consecutive ports from `--base` (default 7100): prism
+//! 7100, pds 7101, plc 7102, relays 7103 and 7104, media 7105, label
+//! consumer 7106, test labeler 7107, and the TLS media source 7108.
+//!
+//! # The two media checks that need a test build
+//!
+//! Both switches are `[dev]` keys, read only by a `stubs` build (a default
+//! or release build sets `[dev]` aside with a `config_set_aside` warning
+//! and keeps the strict rules). Each is logged at startup as
+//! `media_test_switch`. Never run either against real data.
+//!
+//! ** tiny chunks, and the backpressure repeat with HTTP/2 offered
+//!.** The TLS media source writes its test CA to `--tls-ca-out`
+//! (default `cairn-stub-ca.pem` in the temp directory) at every start, so
+//! start the stubs first and restart `serve` after any stubs restart.
+//!
+//! 1. `cairn stubs --tls-ca-out /tmp/cairn-stub-ca.pem` (`--tls-record-bytes`
+//!    changes the 16).
+//! 2. In cairn's config: add `"https://127.0.0.1:7108"` to `[dev]
+//!    stub_origins`, set `[dev] media_root_ca = "/tmp/cairn-stub-ca.pem"`,
+//!    and put `"https://127.0.0.1:7108/{did}/{cid}"` in `[media] sources`.
+//!    Start `serve`; check for `media_test_switch` (`media_root_ca`).
+//! 3. Give the stub the blob, as for the plain media stub (control routes
+//!    over TLS): `curl --cacert /tmp/cairn-stub-ca.pem -X PATCH
+//!    https://127.0.0.1:7108/_stub/state -H 'content-type: application/json'
+//!    -d '{"blobFiles": {"<did>/<cid>": "/path/to/blob"}}'`.
+//! 4. Run the case as states it (a 2 MiB image, then a 300 MiB
+//!    video; or the backpressure reader). Then `curl --cacert …
+//!    https://127.0.0.1:7108/_stub/log`: each fetch's entry has `"tls":
+//!    true` and `"alpn": "http/1.1"` (the stub offered `h2` first; an entry
+//!    with `"alpn": "h2"` and `refused` would mean a client took HTTP/2).
+//!    `tcpdump -i lo port 7108` shows the 38-byte TLS 1.3 records.
+//! 5. Without `media_root_ca` (or in a default build) the same source fails
+//!    its TLS handshake: the media client trusts the web PKI roots only.
+//!
+//! ** proxy positive control: nginx with `proxy_http_version 1.0`
+//!.**
+//!
+//! 1. Set `[dev] media_allow_http10 = true` and restart `serve`; check for
+//!    `media_test_switch` (`media_allow_http10`).
+//! 2. Run nginx from `deploy/nginx/cairn.conf` with `proxy_http_version
+//!    1.1` changed to `1.0` in `location /ui/` and `location /ui/media/`.
+//! 3. Run the mismatch case with no source length: the media stub's blob
+//!    with `blobCtl` `{"answers": [{"corrupt": true}]}` and no
+//!    `contentLength` (so the body is chunked to cairn and close-delimited
+//!    from cairn to nginx). Through this nginx the client sees a clean end
+//!    of body (curl exit 0): the fault the test looks for is visible.
+//! 4. Put `proxy_http_version 1.1` back (the shipped template) and repeat:
+//!    the client sees a transfer error (curl exit 18 or 92).
+//! 5. Remove `media_allow_http10` and restart: a direct `curl --http1.0` to
+//!    `/ui/media/` is `505` with no body again.
 
 pub mod blob;
 pub mod labeler;
@@ -35,6 +88,7 @@ pub mod pds;
 pub mod plc;
 pub mod prism;
 pub mod relay;
+pub mod tls;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -103,6 +157,15 @@ impl Ctl {
         log.push(json!({"method": method, "path": path, "query": query,
                         "lxm": lxm_of(headers), "range": range}));
         log.len() - 1
+    }
+
+    /// Add `entry` to the log as it is (an event that is not a request,
+    /// such as a refused TLS connection, [`tls`]).
+    pub fn note(&self, entry: Value) {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
     }
 
     /// Change the log entry at `idx`.

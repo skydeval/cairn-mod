@@ -80,6 +80,14 @@ pub enum Command {
         /// The first port's address; the stubs take consecutive ports.
         #[arg(long, default_value = "127.0.0.1:7100")]
         base: SocketAddr,
+        /// Where to write the TLS media source's test CA certificate (PEM),
+        /// for `[dev] media_root_ca`. Default `cairn-stub-ca.pem` in the
+        /// system temp directory.
+        #[arg(long)]
+        tls_ca_out: Option<std::path::PathBuf>,
+        /// Plaintext bytes per TLS record on the TLS media source.
+        #[arg(long, default_value_t = crate::stubs::tls::RECORD_BYTES)]
+        tls_record_bytes: usize,
     },
 }
 
@@ -104,7 +112,11 @@ pub fn run(cli: Cli) -> ExitCode {
         #[cfg(feature = "probe")]
         Command::Probe { command } => probe::run(*command),
         #[cfg(feature = "stubs")]
-        Command::Stubs { base } => stubs::run(base),
+        Command::Stubs {
+            base,
+            tls_ca_out,
+            tls_record_bytes,
+        } => stubs::run(base, tls_ca_out, tls_record_bytes),
     }
 }
 

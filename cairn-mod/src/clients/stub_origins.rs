@@ -17,8 +17,27 @@
 //! - an origin is an IP literal, so no DNS answer is trusted for it;
 //! - redirects stay refused for every URL.
 //!
-//! In a build without the feature, a `[dev]` section is set aside and the
-//! strict rules apply to everything.
+//! An origin may also be `https://` (#314: the TLS media source stub,
+//! [`crate::stubs::tls`]): https to that loopback address and port is then
+//! admitted. TLS is still verified, so only a client that trusts the stub's
+//! test CA completes the handshake: the media client with `[dev]
+//! media_root_ca` (below).
+//!
+//! **Two test switches for the media checks**, both off unless set, both
+//! logged loudly at startup (`media_test_switch`):
+//!
+//! - `media_root_ca = "/path/ca.pem"`: the media client
+//!   ([`HttpClient::for_media`]) trusts these root certificates as well as
+//!   the web PKI roots. No other client does. A file that cannot be read or
+//!   holds no usable certificate fails the load.
+//! - `media_allow_http10 = true`: `/ui/media/` answers HTTP/1.0
+//!   instead of `505` ([`crate::media::Media`]), for positive
+//!   control. Anything below HTTP/1.0 is still `505`.
+//!
+//! In a build without the feature, a `[dev]` section is set aside (logged
+//! as `config_set_aside`) and the strict rules apply to everything: the
+//! media client trusts the web PKI roots only and `/ui/media/` refuses
+//! anything below HTTP/1.1 with `505`.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -37,7 +56,7 @@ pub struct StubOrigin {
 }
 
 impl StubOrigin {
-    /// Parse `http://<loopback IP>:<port>` or `ws://<loopback IP>:<port>`.
+    /// Parse `http://`, `https://` or `ws://` `<loopback IP>:<port>`.
     ///
     /// # Errors
     ///
@@ -46,8 +65,9 @@ impl StubOrigin {
         let url = Url::parse(input.trim()).map_err(|e| format!("not a URL: {e}"))?;
         let scheme = match url.scheme() {
             "http" => "http",
+            "https" => "https",
             "ws" => "ws",
-            _ => return Err("a stub origin is http:// or ws://".to_owned()),
+            _ => return Err("a stub origin is http://, https:// or ws://".to_owned()),
         };
         if !url.username().is_empty()
             || url.password().is_some()
@@ -67,7 +87,7 @@ impl StubOrigin {
         }
         let port = url
             .port()
-            .ok_or("a stub origin names its port (other than 80)")?;
+            .ok_or("a stub origin names its port (not the scheme's default)")?;
         Ok(Self { scheme, ip, port })
     }
 
@@ -118,6 +138,12 @@ impl StubOrigins {
         url.scheme() == scheme && self.0.iter().any(|o| o.admits(url))
     }
 
+    /// Whether a fetch of `url` is admitted: an `http` or `https` URL at a
+    /// configured origin of its own scheme.
+    pub fn admits_fetch(&self, url: &Url) -> bool {
+        self.admits(url, "http") || self.admits(url, "https")
+    }
+
     /// Whether the text `input` is a URL at a configured origin of scheme
     /// `scheme` (the config's URL checks).
     pub fn admits_text(&self, input: &str, scheme: &str) -> bool {
@@ -151,6 +177,14 @@ impl HttpClient {
         client.stub_origins = Some(origins);
         client
     }
+
+    /// This client, whose [`Self::for_media`] also trusts `roots` (DER,
+    /// `[dev] media_root_ca`). Every other request keeps the web PKI
+    /// roots only.
+    pub fn with_media_roots(mut self, roots: Arc<Vec<Vec<u8>>>) -> Self {
+        self.media_roots = roots;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -179,11 +213,14 @@ mod tests {
             "http://127.0.0.1:7100",
             "ws://127.0.0.1:7103/",
             "http://[::1]:7101",
+            "https://127.0.0.1:7108",
         ] {
             StubOrigin::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
         for bad in [
-            "https://127.0.0.1:7100",
+            "https://127.0.0.1",
+            "https://10.0.0.1:7108",
+            "https://localhost:7108",
             "wss://127.0.0.1:7103",
             "http://10.0.0.1:7100",
             "http://169.254.169.254:80",
@@ -474,12 +511,200 @@ did = "did:web:pds.example"
     fn a_bad_dev_entry_fails_the_load() {
         for dev in [
             "[dev]\nstub_origins = [\"http://10.0.0.1:7100\"]",
-            "[dev]\nstub_origins = [\"https://127.0.0.1:7100\"]",
+            "[dev]\nstub_origins = [\"wss://127.0.0.1:7100\"]",
             "[dev]\nstub_origins = \"http://127.0.0.1:7100\"",
             "[dev]\nstub_origins = [\"http://127.0.0.1:7100\"]\nplc_url = \"http://127.0.0.1:7102\"",
         ] {
             let err = config(dev, "").unwrap_err();
             assert!(err.to_string().contains("dev."), "{dev}: {err}");
         }
+    }
+
+    // #314: the TLS media source and `[dev] media_root_ca`.
+
+    const TLS_KEY: &str = "did:plc:tlsstub/bafytlsblob";
+
+    fn tls_blob() -> Vec<u8> {
+        (0..200_000u32)
+            .map(|i| u8::try_from(i % 253).unwrap())
+            .collect()
+    }
+
+    /// The TLS media source with one blob, and its origin.
+    async fn tls_stub(
+        tls: &crate::stubs::tls::TestTls,
+    ) -> (String, crate::stubs::Ctl, tokio::task::JoinHandle<()>) {
+        use base64::Engine;
+        let ctl = crate::stubs::Ctl::new(crate::stubs::media::initial());
+        ctl.update(|s| {
+            s["blobs"][TLS_KEY] =
+                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(tls_blob()));
+        });
+        let (addr, task) = crate::stubs::tls::spawn(
+            crate::stubs::media::router(ctl.clone()),
+            "127.0.0.1:0".parse().unwrap(),
+            tls,
+            crate::stubs::tls::RECORD_BYTES,
+            ctl.clone(),
+        )
+        .await;
+        (format!("https://{addr}"), ctl, task)
+    }
+
+    async fn read_all(resp: &mut reqwest::Response) -> Vec<u8> {
+        let mut body = Vec::new();
+        while let Some(c) = HttpClient::chunk(resp).await.unwrap() {
+            body.extend_from_slice(&c);
+        }
+        body
+    }
+
+    #[tokio::test]
+    async fn only_the_media_client_with_the_test_root_reaches_the_tls_stub_over_http_1_1() {
+        let tls = crate::stubs::tls::TestTls::generate();
+        let (origin, ctl, task) = tls_stub(&tls).await;
+        let url = Url::parse(&format!("{origin}/{TLS_KEY}")).unwrap();
+        let first = Duration::from_secs(10);
+        let base = HttpClient::with_stub_origins(Arc::new(origins(&[origin.as_str()])));
+
+        // The web PKI roots only (a production build's media client): the
+        // handshake fails and the stub serves nothing.
+        assert!(
+            base.for_media()
+                .open(&url, HeaderMap::new(), first)
+                .await
+                .is_err()
+        );
+        // The test root reaches the media client only: every other request
+        // keeps the web PKI roots.
+        let http = base.with_media_roots(Arc::new(vec![tls.ca_der().to_vec()]));
+        assert!(http.get(&url, HeaderMap::new(), LIMITS).await.is_err());
+        assert!(ctl.log().is_empty(), "{:?}", ctl.log());
+
+        // The media client: the stub offers h2 first, the fetch is HTTP/1.1,
+        // and the 16-byte records arrive whole.
+        let media = http.for_media();
+        let mut resp = media.open(&url, HeaderMap::new(), first).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.version(), reqwest::Version::HTTP_11);
+        assert_eq!(read_all(&mut resp).await, tls_blob());
+        let log = ctl.log();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0]["tls"], true);
+        assert_eq!(log[0]["alpn"], "http/1.1");
+        assert_eq!(log[0]["done"], true);
+
+        // An https URL at a loopback port that is not a configured origin
+        // is still refused before anything is sent.
+        let elsewhere = Url::parse("https://127.0.0.1:9/x").unwrap();
+        let err = media
+            .open(&elsewhere, HeaderMap::new(), first)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FetchError::BlockedAddress), "{err}");
+        task.abort();
+    }
+
+    fn temp_file(contents: &[u8]) -> std::path::PathBuf {
+        let name = format!(
+            "cairn-test-ca-{}.pem",
+            hex::encode(proto_blue::crypto::random_bytes(8))
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_media_test_switches_load_and_default_off() {
+        let loaded = config(DEV, "").unwrap();
+        assert!(loaded.config.dev.media_root_ca.is_empty());
+        assert!(!loaded.config.dev.media_allow_http10);
+
+        let tls = crate::stubs::tls::TestTls::generate();
+        let ca = temp_file(tls.ca_pem().as_bytes());
+        let dev = format!(
+            "{DEV}media_root_ca = \"{}\"\nmedia_allow_http10 = true\n",
+            ca.display()
+        );
+        let loaded = config(&dev, "").unwrap();
+        assert_eq!(loaded.config.dev.media_root_ca, [tls.ca_der().to_vec()]);
+        assert!(loaded.config.dev.media_allow_http10);
+        assert!(loaded.set_aside.is_empty(), "{:?}", loaded.set_aside);
+        let _ = std::fs::remove_file(ca);
+    }
+
+    #[test]
+    fn a_bad_media_test_switch_fails_the_load() {
+        let missing = std::env::temp_dir().join("cairn-test-ca-missing.pem");
+        let garbage = temp_file(b"not a certificate\n");
+        let empty = temp_file(b"");
+        let bad_der = temp_file(b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+        for path in [&missing, &garbage, &empty, &bad_der] {
+            let dev = format!("{DEV}media_root_ca = \"{}\"\n", path.display());
+            let err = config(&dev, "").unwrap_err();
+            assert!(
+                err.to_string().contains("dev.media_root_ca"),
+                "{}: {err}",
+                path.display()
+            );
+        }
+        for v in ["\"true\"", "1"] {
+            let dev = format!("{DEV}media_allow_http10 = {v}\n");
+            let err = config(&dev, "").unwrap_err();
+            assert!(
+                err.to_string().contains("dev.media_allow_http10"),
+                "{v}: {err}"
+            );
+        }
+        for p in [garbage, empty, bad_der] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_media_client_trusts_the_configured_test_root_only_for_media() {
+        let tls = crate::stubs::tls::TestTls::generate();
+        let (origin, ctl, task) = tls_stub(&tls).await;
+        let ca = temp_file(tls.ca_pem().as_bytes());
+        let dev = format!(
+            "[dev]\nstub_origins = [\"http://127.0.0.1:7100\", \"{origin}\"]\nmedia_root_ca = \"{}\"\n",
+            ca.display()
+        );
+        let rest = format!("[media]\nsources = [\"{origin}/{{did}}/{{cid}}\"]\n");
+        let loaded = config(&dev, &rest).unwrap();
+        assert_eq!(
+            loaded.config.media.sources.len(),
+            1,
+            "{:?}",
+            loaded.set_aside
+        );
+        let http = crate::cli::serve::upstream_http(&loaded);
+        let url = Url::parse(&format!("{origin}/{TLS_KEY}")).unwrap();
+        assert!(http.get(&url, HeaderMap::new(), LIMITS).await.is_err());
+        let mut resp = http
+            .for_media()
+            .open(&url, HeaderMap::new(), Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(resp.version(), reqwest::Version::HTTP_11);
+        assert_eq!(read_all(&mut resp).await, tls_blob());
+        assert_eq!(ctl.log().len(), 1);
+        assert_eq!(ctl.log()[0]["alpn"], "http/1.1");
+
+        // Without `media_root_ca`, the same config's media client refuses
+        // the stub's certificate.
+        let dev = format!("[dev]\nstub_origins = [\"http://127.0.0.1:7100\", \"{origin}\"]\n");
+        let loaded = config(&dev, &rest).unwrap();
+        let media = crate::cli::serve::upstream_http(&loaded).for_media();
+        assert!(
+            media
+                .open(&url, HeaderMap::new(), Duration::from_secs(10))
+                .await
+                .is_err()
+        );
+        assert_eq!(ctl.log().len(), 1);
+        let _ = std::fs::remove_file(ca);
+        task.abort();
     }
 }

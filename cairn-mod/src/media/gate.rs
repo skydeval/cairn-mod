@@ -10,8 +10,10 @@
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
 //!
 //! Order, on both: an HTTP/1.0 request is `505` with no body (a media body is
-//! never close-delimited); `HEAD` and every other method are `405` (an
-//! explicit `HEAD` handler, since axum's `get` would answer it); then a
+//! never close-delimited; a `stubs` build can switch this off for
+//! positive control, `[dev] media_allow_http10`); `HEAD` and every
+//! other method are `405` (an explicit `HEAD` handler, since axum's `get`
+//! would answer it); then a
 //! signed-in session of an active member, else `401`, before any lookup;
 //! then the gate, else `404`. Only a request that passed its gate reaches
 //! [`super::Serve`], so no slot, fetch or refusal that needs no fetch is
@@ -166,13 +168,25 @@ fn log_request(path: PathKind) {
     tracing::info!(event = "media_request", path = prefix);
 }
 
+/// Whether `version` (below HTTP/1.1) is answered anyway: only HTTP/1.0,
+/// only in a `stubs` build with `[dev] media_allow_http10`. A build
+/// without the feature has no such switch.
+#[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
+fn http10_allowed(st: &UiState, version: Version) -> bool {
+    #[cfg(feature = "stubs")]
+    if st.media.allow_http10 {
+        return version == Version::HTTP_10;
+    }
+    false
+}
+
 /// The checks before any lookup: the protocol version and the session.
 async fn pre_gate(
     st: &UiState,
     version: Version,
     headers: &HeaderMap,
 ) -> Result<session::Session, Response> {
-    if version < Version::HTTP_11 {
+    if version < Version::HTTP_11 && !http10_allowed(st, version) {
         return Err(refusal(StatusCode::HTTP_VERSION_NOT_SUPPORTED));
     }
     match session::current(&st.pool, headers).await {

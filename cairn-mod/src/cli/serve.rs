@@ -89,13 +89,22 @@ pub struct Upstreams<M, I> {
 /// The hardened client every upstream call of `serve` goes through:
 /// [`FetchPolicy::STRICT`]. In a build with the `stubs` feature and
 /// `[dev] stub_origins` set, it also admits plain http to those loopback
-/// origins, and only to them. A build without the
-/// feature has no other client.
+/// origins, and only to them; with `[dev]
+/// media_root_ca`, its media client also trusts those test roots. A
+/// build without the feature has no other client.
 #[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
 pub fn upstream_http(loaded: &Loaded) -> HttpClient {
     #[cfg(feature = "stubs")]
-    if !loaded.config.dev.stub_origins.is_empty() {
-        return HttpClient::with_stub_origins(Arc::new(loaded.config.dev.stub_origins.clone()));
+    {
+        let dev = &loaded.config.dev;
+        if !dev.stub_origins.is_empty() || !dev.media_root_ca.is_empty() {
+            let http = if dev.stub_origins.is_empty() {
+                HttpClient::new()
+            } else {
+                HttpClient::with_stub_origins(Arc::new(dev.stub_origins.clone()))
+            };
+            return http.with_media_roots(Arc::new(dev.media_root_ca.clone()));
+        }
     }
     HttpClient::new()
 }
@@ -145,6 +154,38 @@ fn warn_if_relaxed(loaded: &Loaded) {
             "a stubs build with [dev] stub_origins: plain http and ws to these loopback origins are allowed; never run this against real data"
         );
     }
+    #[cfg(feature = "stubs")]
+    if !loaded.config.dev.media_root_ca.is_empty() {
+        tracing::warn!(
+            event = "media_test_switch",
+            switch = "media_root_ca",
+            roots = loaded.config.dev.media_root_ca.len(),
+            "a stubs build with [dev] media_root_ca: the media client trusts these test root certificates besides the web PKI roots; never run this against real data"
+        );
+    }
+    #[cfg(feature = "stubs")]
+    if loaded.config.dev.media_allow_http10 {
+        tracing::warn!(
+            event = "media_test_switch",
+            switch = "media_allow_http10",
+            "a stubs build with [dev] media_allow_http10: /ui/media/ answers HTTP/1.0 (close-delimited bodies) instead of 505; never run this against real data"
+        );
+    }
+}
+
+/// The UI's media state over `serve`, with `[dev] media_allow_http10`
+/// applied.
+#[cfg(feature = "stubs")]
+fn ui_media(loaded: &Loaded, serve: Arc<dyn crate::media::Serve>) -> crate::media::Media {
+    let mut media = crate::media::Media::new(serve);
+    media.allow_http10 = loaded.config.dev.media_allow_http10;
+    media
+}
+
+/// The UI's media state over `serve`: HTTP/1.0 is always `505`.
+#[cfg(not(feature = "stubs"))]
+fn ui_media(_: &Loaded, serve: Arc<dyn crate::media::Serve>) -> crate::media::Media {
+    crate::media::Media::new(serve)
 }
 
 /// The outbound service-JWT signer: always the public labeler, cairn's
@@ -588,7 +629,7 @@ where
         panel: Arc::new(ui::actions::PanelConfig::from_config(&loaded.config)),
         // Media: the author's PDS and `[media] sources`, through
         // the SSRF client rebuilt HTTP/1.1-only.
-        media: crate::media::Media::new(Arc::new(media_fetcher.clone())),
+        media: ui_media(loaded, Arc::new(media_fetcher.clone())),
     };
     // Report intake: its own E5 class, the author's PDS, the public
     // record sources and DID resolution, under the shared own-takedown rule.

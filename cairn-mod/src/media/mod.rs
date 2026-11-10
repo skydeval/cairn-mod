@@ -113,6 +113,20 @@ pub struct Media {
     pub tokens: Arc<token::TokenMap>,
     /// What serves a gated request.
     pub serve: Arc<dyn Serve>,
+    /// `[dev] media_allow_http10` (a `stubs` build only): answer
+    /// HTTP/1.0 on `/ui/media/` instead of `505`, for positive
+    /// control. Off by default.
+    #[cfg(feature = "stubs")]
+    pub allow_http10: bool,
+}
+
+#[cfg(feature = "stubs")]
+impl Media {
+    /// Set only in a build with the `stubs` feature; a build without it has
+    /// no such constant, and so no HTTP/1.0 switch. A test of the default
+    /// build checks that (as `HttpClient::STUB_ORIGINS_BUILT`, decisions
+    /// log ).
+    pub const HTTP10_SWITCH_BUILT: bool = true;
 }
 
 impl std::fmt::Debug for Media {
@@ -133,6 +147,8 @@ impl Media {
         Self {
             tokens: Arc::default(),
             serve,
+            #[cfg(feature = "stubs")]
+            allow_http10: false,
         }
     }
 }

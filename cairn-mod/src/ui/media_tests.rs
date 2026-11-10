@@ -453,20 +453,118 @@ async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
     assert_eq!(r.status(), 405);
 
     // HTTP/1.0, by hand: 505 and no body.
-    let mut sock = tokio::net::TcpStream::connect(e.addr).await.unwrap();
-    let req = format!(
-        "GET {} HTTP/1.0\r\nHost: x\r\nCookie: {}\r\n\r\n",
-        public_path(AUTHOR, &public),
-        t.0
-    );
-    sock.write_all(req.as_bytes()).await.unwrap();
-    let mut out = Vec::new();
-    sock.read_to_end(&mut out).await.unwrap();
-    let text = String::from_utf8_lossy(&out);
+    let text = http_1_0(&e, &public_path(AUTHOR, &public), &t.0).await;
     assert!(text.lines().next().unwrap().contains(" 505 "), "{text}");
     let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
     assert!(body.is_empty(), "{text}");
     assert!(rec.seen().is_empty());
+}
+
+/// An HTTP/1.0 request for `path` with `cookie`, by hand: the raw answer.
+async fn http_1_0(e: &super::reveal_tests::Env, path: &str, cookie: &str) -> String {
+    let mut sock = tokio::net::TcpStream::connect(e.addr).await.unwrap();
+    let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\nCookie: {cookie}\r\n\r\n");
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    sock.read_to_end(&mut out).await.unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// #341: with `[dev] media_allow_http10`, HTTP/1.0 is answered (the body
+/// ends with the connection), for positive control; the gate is
+/// otherwise unchanged. Off (the default), it is `505` as in any build.
+#[cfg(feature = "stubs")]
+#[sqlx::test]
+async fn the_http10_switch_answers_http_1_0_only_when_set(pool: PgPool) {
+    let public = blob("public image http10");
+    public_post(&pool, "3kh2", &public).await;
+    let t = sign_in(&pool, TRIAGE, Role::Triage).await;
+    let path = public_path(AUTHOR, &public);
+
+    let rec = Arc::new(Recording::default());
+    let media = Media::new(rec.clone());
+    assert!(!media.allow_http10, "off by default");
+    let off = env_with(&pool, media).await;
+    let text = http_1_0(&off, &path, &t.0).await;
+    assert!(text.lines().next().unwrap().contains(" 505 "), "{text}");
+    assert!(rec.seen().is_empty());
+
+    let rec = Arc::new(Recording::default());
+    let mut media = Media::new(rec.clone());
+    media.allow_http10 = true;
+    let on = env_with(&pool, media).await;
+    let text = http_1_0(&on, &path, &t.0).await;
+    assert!(text.lines().next().unwrap().contains(" 200 "), "{text}");
+    assert_eq!(text.split("\r\n\r\n").nth(1), Some("png"), "{text}");
+    assert_eq!(rec.seen().len(), 1);
+    // The rest of the gate still applies: no session is `401`.
+    let mut sock = tokio::net::TcpStream::connect(on.addr).await.unwrap();
+    sock.write_all(format!("GET {path} HTTP/1.0\r\nHost: x\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    sock.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.lines().next().unwrap().contains(" 401 "), "{text}");
+    assert_eq!(rec.seen().len(), 1);
+}
+
+/// The HTTP/1.0 switch's detection sees a `stubs` build (the converse of
+/// the test below).
+#[cfg(feature = "stubs")]
+#[test]
+#[allow(clippy::assertions_on_constants)]
+fn the_http10_switch_detection_sees_a_stubs_build() {
+    #[allow(dead_code)]
+    trait Absent {
+        const HTTP10_SWITCH_BUILT: bool = false;
+    }
+    impl Absent for Media {}
+    assert!(Media::HTTP10_SWITCH_BUILT);
+}
+
+/// #314 and : a default or release build has neither media test switch.
+/// `Media::HTTP10_SWITCH_BUILT` is an inherent constant that only a `stubs`
+/// build defines (as `HttpClient::STUB_ORIGINS_BUILT`);
+/// if it were ever built without the feature, this sees `true` and fails.
+/// And a `[dev]` section naming both switches is set aside unread: its CA
+/// path does not exist, yet the load succeeds.
+#[cfg(not(feature = "stubs"))]
+#[test]
+#[allow(clippy::assertions_on_constants)]
+fn a_build_without_the_stubs_feature_has_no_media_test_switches() {
+    trait Absent {
+        const HTTP10_SWITCH_BUILT: bool = false;
+    }
+    impl Absent for Media {}
+    assert!(
+        !Media::HTTP10_SWITCH_BUILT,
+        "the HTTP/1.0 switch is compiled into a build without the stubs feature"
+    );
+    let text = format!(
+        r#"
+[service]
+did = "did:web:mod.example"
+public_url = "https://mod.example"
+signing_key_path = "/k"
+{private}
+[prism]
+did = "did:web:prism.example"
+[ui]
+oauth_key_path = "/o"
+[dev]
+media_root_ca = "/nonexistent/cairn-test-ca.pem"
+media_allow_http10 = true
+"#,
+        private = crate::testing::PRIVATE_LABELER_TOML
+    );
+    let env = |n: &str| (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned());
+    let loaded = crate::config::load(&text, &env).unwrap();
+    assert!(
+        loaded.set_aside.iter().any(|s| s.key == "dev"),
+        "{:?}",
+        loaded.set_aside
+    );
 }
 
 #[sqlx::test]

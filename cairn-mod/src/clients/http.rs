@@ -208,6 +208,10 @@ pub struct HttpClient {
     /// `[dev] stub_origins` (a `stubs` build only).
     #[cfg(feature = "stubs")]
     pub(super) stub_origins: Option<Arc<super::stub_origins::StubOrigins>>,
+    /// `[dev] media_root_ca` (a `stubs` build only): test roots
+    /// [`Self::for_media`] trusts besides the web PKI roots, DER.
+    #[cfg(feature = "stubs")]
+    pub(super) media_roots: Arc<Vec<Vec<u8>>>,
 }
 
 impl HttpClient {
@@ -236,6 +240,8 @@ impl HttpClient {
             policy,
             #[cfg(feature = "stubs")]
             stub_origins: None,
+            #[cfg(feature = "stubs")]
+            media_roots: Arc::default(),
         }
     }
 
@@ -252,7 +258,7 @@ impl HttpClient {
         if self
             .stub_origins
             .as_ref()
-            .is_some_and(|o| o.admits(url, "http"))
+            .is_some_and(|o| o.admits_fetch(url))
         {
             return true;
         }
@@ -264,13 +270,13 @@ impl HttpClient {
     }
 
     fn check_url(&self, url: &Url) -> Result<(), FetchError> {
-        // A `stubs` build: plain http to a configured loopback stub origin
-        // (an IP literal, so no DNS answer is involved).
+        // A `stubs` build: plain http (or https) to a configured
+        // loopback stub origin (an IP literal, so no DNS answer is involved).
         #[cfg(feature = "stubs")]
         if self
             .stub_origins
             .as_ref()
-            .is_some_and(|o| o.admits(url, "http"))
+            .is_some_and(|o| o.admits_fetch(url))
         {
             return Ok(());
         }
@@ -360,7 +366,9 @@ impl HttpClient {
 
     /// The media fetch client: the same rules, HTTP/1.1 only (so a
     /// source's unread bytes wait in the kernel's socket buffers, not in an
-    /// HTTP/2 stream window) and 30 s to connect.
+    /// HTTP/2 stream window) and 30 s to connect. It trusts the web PKI
+    /// roots only; a `stubs` build with `[dev] media_root_ca` adds those
+    /// test roots.
     ///
     /// # Panics
     ///
@@ -375,11 +383,19 @@ impl HttpClient {
         if !self.policy.allow_private {
             builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
         }
+        #[cfg(feature = "stubs")]
+        for der in self.media_roots.iter() {
+            builder = builder.add_root_certificate(
+                reqwest::Certificate::from_der(der).expect("a root checked at config load"),
+            );
+        }
         Self {
             client: builder.build().expect("reqwest client"),
             policy: self.policy,
             #[cfg(feature = "stubs")]
             stub_origins: self.stub_origins.clone(),
+            #[cfg(feature = "stubs")]
+            media_roots: self.media_roots.clone(),
         }
     }
 
