@@ -822,6 +822,82 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
     assert_eq!(takedowns(&pool).await, 0);
 }
 
+/// #324,: a deadlock inside the fire's event transaction (SQLSTATE
+/// `40P01`) leaves the row pending and deferred with the reason, writes no
+/// takedown, and the next pass fires it. The deadlock is forced: another
+/// transaction holds the row the fire locks after the chain-tip lock, then
+/// asks for the chain-tip lock the fire holds.
+#[sqlx::test]
+async fn a_deadlock_at_the_fire_stays_pending(pool: PgPool) {
+    use crate::db::locks::{CHAIN_TIP_CLASS, CHAIN_TIP_KEY};
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let mut other = pool.begin().await.unwrap();
+    // The fire's backend is the one that detects the cycle (it waits first,
+    // and this one waits longer before checking where the role may say so).
+    let superuser: bool =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+    if superuser {
+        sqlx::query("SET LOCAL deadlock_timeout = '30s'")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+    }
+    sqlx::query("SELECT 1 FROM scheduled_action WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let s = scheduler(&r);
+    let pass = tokio::spawn(async move { s.pass().await });
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND query LIKE 'SELECT status FROM scheduled_action%FOR UPDATE')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(Instant::now() < until, "the fire never waited on the row");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(CHAIN_TIP_CLASS)
+        .bind(CHAIN_TIP_KEY)
+        .execute(&mut *other)
+        .await
+        .expect("the fire is the deadlock's victim");
+    let report = pass.await.unwrap().unwrap();
+    other.rollback().await.unwrap();
+    assert_eq!(
+        report.deferred,
+        [(id, "deadlock detected (40P01)".to_owned())],
+        "{report:?}"
+    );
+    assert!(report.failed.is_empty() && report.fired.is_empty());
+    let after = row(&pool, id).await;
+    assert_eq!(after.status, "pending");
+    assert_eq!(after.last_failure_reason, None);
+    assert_eq!(takedowns(&pool).await, 0);
+    assert_eq!(
+        deferral(&pool, id).map(|d| d.reason).as_deref(),
+        Some("deadlock detected (40P01)")
+    );
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 1, "{report:?}");
+    assert_eq!(row(&pool, id).await.status, "executed");
+    assert!(deferral(&pool, id).is_none());
+}
+
 /// The one-clock rule with the host's clock 5 minutes off: the row's
 /// stamps and the fired event are the database clock's.
 #[sqlx::test]

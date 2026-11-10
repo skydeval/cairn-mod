@@ -33,10 +33,16 @@ pub mod exit {
 
 /// An XRPC error answer: an HTTP status and the atproto error body
 /// `{"error": <name>, "message": <text>}` (`message` omitted when absent).
+///
+/// An internal failure that is worth retrying (a serialization failure or a
+/// deadlock, [`retryable_sqlstate`]) carries that reason beside the body,
+/// never on the wire, so a background caller such as the scheduler can
+/// leave its work pending instead of failing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XrpcError {
     status: StatusCode,
     body: XrpcErrorBody,
+    retry: Option<&'static str>,
 }
 
 /// The JSON body of an [`XrpcError`].
@@ -62,6 +68,7 @@ impl XrpcError {
                 error: error.into(),
                 message: message.map(Into::into),
             },
+            retry: None,
         }
     }
 
@@ -143,6 +150,23 @@ impl XrpcError {
     /// The JSON body.
     pub fn body(&self) -> &XrpcErrorBody {
         &self.body
+    }
+
+    /// Why this internal failure is worth retrying, when it is (never sent
+    /// to the caller).
+    pub fn retryable(&self) -> Option<&'static str> {
+        self.retry
+    }
+}
+
+/// Whether a database error is one a retry of the whole transaction can
+/// clear: a serialization failure (SQLSTATE `40001`) or a deadlock
+/// (`40P01`). Returns the reason, with its code.
+pub fn retryable_sqlstate(e: &sqlx::Error) -> Option<&'static str> {
+    match e.as_database_error().and_then(|d| d.code()).as_deref() {
+        Some("40001") => Some("serialization failure (40001)"),
+        Some("40P01") => Some("deadlock detected (40P01)"),
+        _ => None,
     }
 }
 
@@ -230,11 +254,25 @@ impl From<XrpcError> for Error {
 
 impl Error {
     /// The XRPC answer for this error: an [`XrpcError`] as is, anything else
-    /// `500` with fixed text.
+    /// `500` with fixed text (a retryable database error keeps its reason,
+    /// [`XrpcError::retryable`]).
     pub fn to_xrpc(&self) -> XrpcError {
         match self {
             Self::Xrpc(e) => e.clone(),
-            _ => XrpcError::internal(),
+            _ => XrpcError {
+                retry: self.retryable(),
+                ..XrpcError::internal()
+            },
+        }
+    }
+
+    /// Why this error is worth retrying, when it is: a serialization
+    /// failure or a deadlock ([`retryable_sqlstate`]).
+    pub fn retryable(&self) -> Option<&'static str> {
+        match self {
+            Self::Database(e) => retryable_sqlstate(e),
+            Self::Xrpc(e) => e.retryable(),
+            _ => None,
         }
     }
 }

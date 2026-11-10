@@ -621,6 +621,11 @@ pub struct AccountRow<'a> {
 /// and identity frames then write nothing). The row is taken `FOR UPDATE`,
 /// since the frame may write it.
 ///
+/// A DID being purged (`purging_at` set, `purged_at` not) still owes the
+/// re-check its frame asks for, and nothing else is written: a reactivation
+/// found by that check while the purge runs clears `purging_at`, so the
+/// remaining purge transactions write nothing.
+///
 /// # Errors
 ///
 /// A database error.
@@ -631,7 +636,22 @@ pub async fn apply_account(
 ) -> Result<bool, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
     if !tx.lock_tracked_unpurged(row.did, RowLock::Update).await? {
-        tx.rollback().await?;
+        // The row, if any, is held `FOR UPDATE` here, so this read and the
+        // purge's account transaction are serialized.
+        let purging: Option<bool> = sqlx::query_scalar(
+            "SELECT purging_at IS NOT NULL AND purged_at IS NULL FROM tracked_account
+             WHERE did = $1",
+        )
+        .bind(row.did)
+        .fetch_optional(tx.conn())
+        .await?;
+        if purging == Some(true) {
+            let now = tx.db_now().await?;
+            crate::purge::note_frame(tx.conn(), row, now).await?;
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         return Ok(false);
     }
     let now = tx.db_now().await?;

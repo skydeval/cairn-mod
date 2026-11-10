@@ -37,8 +37,10 @@
 //! in its own short transaction ([`crate::model::scheduled::mark_failed`]);
 //! an unexpected error stores "Unknown error" and logs
 //! `scheduled_action_failed`. The labels hold, E1 unavailable, unscoped, PDS
-//! resolution unavailable, a database connection loss and a due test that
-//! fails at the after-lock clock read leave the row `pending`, logged
+//! resolution unavailable, a database connection loss, a serialization
+//! failure or deadlock (SQLSTATE `40001`, `40P01`, carried out of
+//! [`crate::intake::Intake::emit`] as [`XrpcError::retryable`]) and a due
+//! test that fails at the after-lock clock read leave the row `pending`, logged
 //! `scheduled_action_deferred` at most once per row per hour; the first
 //! deferral's pass time and the latest reason are kept in memory
 //! ([`deferral`]) for the scheduled-actions screen, never stored.
@@ -428,6 +430,9 @@ where
         match self.try_fire(row, ahead, answer).await {
             Ok(f) => f,
             Err(e) => {
+                if let Some(reason) = e.retryable() {
+                    return Fire::Deferred(reason.to_owned());
+                }
                 tracing::error!(event = "scheduled_action_failed", id = row.id, error = %e);
                 if self.database_reachable().await {
                     Fire::Failed(UNKNOWN_ERROR.to_owned())
@@ -656,6 +661,9 @@ where
         }
         if name == restore::HELD_ERROR {
             return Fire::Stop("labels are held after a restore".to_owned());
+        }
+        if let Some(reason) = e.retryable() {
+            return Fire::Deferred(reason.to_owned());
         }
         match e.status().as_u16() {
             503 => Fire::Deferred(name.to_owned()),
