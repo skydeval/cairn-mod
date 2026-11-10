@@ -304,6 +304,155 @@ async fn an_honest_identity_frame_defers_only_its_relay_then_verifies(pool: PgPo
     assert_eq!(class("a").await, "verified");
 }
 
+/// #338, standing in for r9 N7 across the takedown path and the worker:
+/// with one resolver shared by the relay log and the intake (as `serve`
+/// wires it), a takedown's fresh target resolution refreshes the relay
+/// log's cache. A slow worker fetch that started first and answers the
+/// rotated-away key finishes last and does not replace it; a frame signed
+/// with the new key then verifies at once, one signed with the old key
+/// waits (`pending`). The takedown's fetch settles nothing: `last_fresh_at`
+/// stays the worker's.
+#[sqlx::test]
+async fn a_takedown_fetch_refreshes_the_relay_logs_cache_newest_start_wins(pool: PgPool) {
+    use std::time::Duration;
+
+    use crate::config::{Did, PdsIdentity, PdsTarget, normalize_url};
+    use crate::outbox::rows::{TargetMatch, resolve_target};
+    use crate::relay::signed_repo::{AuthorKey, Repo, document};
+    use crate::testing::Reply;
+    use crate::testing::identity::Identity;
+
+    const P_DID: &str = "did:plc:rotatedauthor";
+    let p_uri = |rkey: &str| format!("at://{P_DID}/app.bsky.feed.post/{rkey}");
+    for rkey in ["a", "b"] {
+        crate::testing::EventFixture::new(
+            "modEventReport",
+            &crate::testing::TestSubject::public_post(P_DID, rkey),
+        )
+        .insert(&pool)
+        .await;
+    }
+    sqlx::query("INSERT INTO tracked_account (did) VALUES ($1)")
+        .bind(P_DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let set = tracked_set(&pool).await;
+    let (k1, k2) = (AuthorKey::p256(5), AuthorKey::p256(6));
+    let repo = Repo::new(P_DID, k1.clone());
+    let id = Identity::start().await;
+    id.make_current(&repo).await.unwrap();
+    let resolver = id.resolver.clone();
+    let mut a = super::tests::consumer_with(&pool, R1, &set, resolver.clone());
+    let mut b = super::tests::consumer_with(&pool, R2, &set, resolver.clone());
+
+    // The author rotates to K2. The worker's fetch starts first and is
+    // answered (slowly) with the old document; the takedown's starts later
+    // and gets the new one.
+    repo.rotate(k2.clone());
+    id.answer(
+        P_DID,
+        [
+            Reply::json(
+                200,
+                &document(P_DID, &k1.multibase(), "https://pds.example"),
+            )
+            .delay(Duration::from_millis(500)),
+            Reply::json(200, &repo.document()),
+        ],
+    );
+    let worker = {
+        let (r, pool) = (resolver.clone(), pool.clone());
+        tokio::spawn(async move { r.worker_fetch(&pool, P_DID).await })
+    };
+    while id.fetches(P_DID) < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let targets = vec![PdsTarget {
+        current: PdsIdentity {
+            url: normalize_url("https://pds.example").unwrap(),
+            did: Did::parse("did:web:pds.example").unwrap(),
+        },
+        previous: Vec::new(),
+    }];
+    // The intake's takedown path, through the same resolver.
+    let target = resolve_target(&targets, &resolver, &pool, P_DID)
+        .await
+        .unwrap();
+    assert!(matches!(target, TargetMatch::Matched(_)));
+    let current = |r: &crate::clients::did::DidResolver| {
+        r.current(P_DID)
+            .unwrap()
+            .doc
+            .verification_key("atproto")
+            .map(str::to_owned)
+    };
+    assert_eq!(current(&resolver), Some(k2.multibase()), "refreshed");
+    let w = worker.await.unwrap().unwrap();
+    assert_eq!(
+        w.doc.verification_key("atproto"),
+        Some(k1.multibase().as_str()),
+        "the older fetch finished last"
+    );
+    assert_eq!(
+        current(&resolver),
+        Some(k2.multibase()),
+        "the newer fetch's start wins"
+    );
+    assert_eq!(
+        resolver.last_fresh_at(P_DID),
+        Some(w.started_at),
+        "the takedown's fetch does not count as the worker's"
+    );
+    assert_eq!(id.fetches(P_DID), 3, "the consumers never fetched");
+
+    // B's frame under K2 verifies at once; A's under the rotated-away K1
+    // waits for a fetch.
+    let (v1, b1) = post("under K2, via B");
+    b.handle(
+        &repo
+            .commit(
+                &rev(-2),
+                &[(Action::Update, path("b"), Some(v1.clone()))],
+                &[(v1, b1)],
+            )
+            .frame(1)
+            .encode(),
+    )
+    .await
+    .unwrap();
+    let (v2, b2) = post("under K1, via A");
+    a.handle(
+        &repo
+            .commit(
+                &rev(0),
+                &[(Action::Create, path("a"), Some(v2.clone()))],
+                &[(v2, b2)],
+            )
+            .signed_by(&k1)
+            .frame(1)
+            .encode(),
+    )
+    .await
+    .unwrap();
+    let class = |rkey: &'static str| {
+        let pool = pool.clone();
+        let u = p_uri(rkey);
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT verification FROM hosting_event WHERE kind = 'record' AND uri = $1",
+            )
+            .bind(u)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(class("b").await, "verified", "K2 verifies at once");
+    assert_eq!(class("a").await, "pending", "K1 is not accepted");
+}
+
 /// item 15c: a  delete row (`not_checked`, from the migration)
 /// still drives "The relay log reports a delete" after the upgrade, and a
 /// later forged copy of the same op leaves the row `not_checked`.

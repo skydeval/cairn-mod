@@ -12,7 +12,9 @@
 //!   needs it,), and refreshes the entry on success. A write never
 //!   replaces an entry whose fetch started later (newest-fetch-start-wins).
 //!   Expired entries are kept, so a caller that needs *any* answer can fall
-//!   back to one.
+//!   back to one. Clones share the cache; `serve` hands the relay log and
+//!   the intake clones of one resolver, so a takedown's fresh fetch
+//!   refreshes the relay log's entry.
 //! - **Relay verification.**
 //!   [`DidResolver::current`] and [`DidResolver::current_for_relay`] read
 //!   the cache without ever fetching (the relay consumer's view; the latter

@@ -430,9 +430,15 @@ where
     ));
     // The relay log: one consumer per `[relays] urls` entry.
     let tracked = TrackedSet::new();
-    // One resolver for the relay log: the consumers read its cache only
-    // (never fetching), the worker fetches through it.
+    // One resolver (one DID-document cache) for the relay log and the
+    // intake: the consumers read its cache only (never fetching), the
+    // worker fetches through it, and the intake's fetches (a takedown's
+    // `Freshness::Fresh` target resolution,) refresh the same
+    // entries, newest-fetch-start-wins. A takedown's
+    // fetch settles nothing: only the worker's fetches set `last_fresh_at`
+    // and carry a database-clock start.
     let relay_resolver = upstream_resolver(loaded, upstream_http(loaded));
+    let intake_resolver = Arc::new(relay_resolver.clone());
     let (relay_status, relay_tasks) = relay::start(
         &pool,
         &loaded.config.relays.urls,
@@ -598,8 +604,9 @@ where
             outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
             Arc::new(SystemClock),
         )),
-        appview: Arc::new(AppviewClient::new(intake_http.clone())),
-        resolver: Arc::new(upstream_resolver(loaded, intake_http)),
+        appview: Arc::new(AppviewClient::new(intake_http)),
+        // The relay log's resolver (its cache), above.
+        resolver: intake_resolver,
         own: Arc::new(OwnTakedownRule::from_config(&loaded.config)),
         e5_clock,
         tracked: tracked.clone(),
