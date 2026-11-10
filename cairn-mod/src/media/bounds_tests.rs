@@ -281,6 +281,70 @@ async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
     );
 }
 
+#[sqlx::test]
+async fn the_write_progress_bound_ends_the_client_body_at_once_while_the_drain_reads_on(
+    pool: PgPool,
+) {
+    // A source slow enough that its drain outlasts the client by seconds,
+    // and a body far larger than the loopback socket buffers.
+    let v = video(48 * 1024 * 1024);
+    let c = cid_of(&v);
+    let s = stub(Behaviour {
+        chunk: 64 * 1024,
+        delay: Duration::from_millis(10),
+        ..Behaviour::serving(v.clone())
+    })
+    .await;
+    let bounds = Bounds {
+        write_progress: Duration::from_secs(1),
+        ..Bounds::default()
+    };
+    let f = fetcher(&pool, config(&[&s]), &[], bounds);
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
+    let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
+    url.query_pairs_mut().append_pair("cid", &c.canonical());
+    let mut resp = reqwest::get(url).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let mut got = resp.chunk().await.unwrap().unwrap().len();
+    // The client pauses, keeping the connection open, until the bound ends
+    // the response and its upstream goes on as a drain.
+    let paused = tokio::time::Instant::now();
+    while limits.counts().drains == 0 {
+        assert!(
+            paused.elapsed() < Duration::from_secs(20),
+            "no drain started"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = tokio::time::Instant::now();
+    // It reads on: what was queued, then an error (never a clean end),
+    // without waiting for the drain.
+    let broken = loop {
+        match tokio::time::timeout(Duration::from_secs(30), resp.chunk()).await {
+            Err(_) => panic!("the client body hung after the bound"),
+            Ok(Ok(Some(b))) => got += b.len(),
+            Ok(Ok(None)) => break false,
+            Ok(Err(_)) => break true,
+        }
+    };
+    let took = ended.elapsed();
+    assert!(broken, "a transfer error, never a clean end");
+    assert!(got < v.len(), "a short body: {got}");
+    assert!(took < Duration::from_secs(3), "{took:?} after the bound");
+    assert_eq!(
+        limits.counts().drains,
+        1,
+        "the client's body ended while the drain still reads"
+    );
+    // The drain reads to the end and releases its slot.
+    let wait = tokio::time::Instant::now();
+    while limits.counts().drains != 0 {
+        assert!(wait.elapsed() < Duration::from_secs(30), "the drain hung");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Start an image request and close it after `after`, mid-fetch.
 async fn close_mid_fetch(
     addr: std::net::SocketAddr,

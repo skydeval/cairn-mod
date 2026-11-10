@@ -277,6 +277,9 @@ pub struct Bounds {
     pub start_limit: Duration,
     /// An image's copy must be taken within this of its status line.
     pub image_send: Duration,
+    /// A video response that accepts no waiting byte for this long is
+    /// ended toward the client ([`WRITE_PROGRESS`]).
+    pub write_progress: Duration,
 }
 
 impl Default for Bounds {
@@ -285,6 +288,7 @@ impl Default for Bounds {
             status_wait: STATUS_WAIT,
             start_limit: START_LIMIT,
             image_send: super::image::IMAGE_SEND,
+            write_progress: WRITE_PROGRESS,
         }
     }
 }
@@ -645,6 +649,8 @@ pub(crate) struct Relay {
     pub(crate) drains: Option<(Arc<Limits>, String)>,
     /// The drain running, once the client is gone.
     pub(crate) draining: Option<DrainSlot>,
+    /// The write-progress bound.
+    pub(crate) write_progress: Duration,
 }
 
 impl Relay {
@@ -674,12 +680,20 @@ impl Relay {
             public: false,
             drains: None,
             draining: None,
+            write_progress: WRITE_PROGRESS,
         }
     }
 
     /// The response's bounds and drain source.
-    pub(crate) fn bounded(mut self, req: &MediaRequest, limits: &Arc<Limits>, host: &str) -> Self {
+    pub(crate) fn bounded(
+        mut self,
+        req: &MediaRequest,
+        bounds: &Bounds,
+        limits: &Arc<Limits>,
+        host: &str,
+    ) -> Self {
         self.hard_end = req.hard_end;
+        self.write_progress = bounds.write_progress;
         self.public = req.path == PathKind::Public;
         if self.checked {
             self.drains = Some((limits.clone(), host.to_owned()));
@@ -736,19 +750,25 @@ impl Relay {
     }
 
     /// Send what is not withheld (a drain sends nothing and holds nothing).
-    async fn flush(&mut self, tx: &mpsc::Sender<Msg>, hold: usize) -> Result<(), RelayEnd> {
-        if self.draining.is_some() {
+    /// `tx` is `None` once the response has ended toward the client.
+    async fn flush(
+        &mut self,
+        tx: &mut Option<mpsc::Sender<Msg>>,
+        hold: usize,
+    ) -> Result<(), RelayEnd> {
+        let Some(sender) = tx.as_ref().filter(|_| self.draining.is_none()) else {
             self.pending.clear();
             return Ok(());
-        }
+        };
         if self.pending.len() <= hold {
             return Ok(());
         }
         let n = self.pending.len() - hold;
         let out = Bytes::copy_from_slice(&self.pending[..n]);
         self.pending.drain(..n);
-        let (until, hard) = self.until(WRITE_PROGRESS);
-        match tokio::time::timeout_at(until, tx.send(Msg::Data(out))).await {
+        let (until, hard) = self.until(self.write_progress);
+        let sent = tokio::time::timeout_at(until, sender.send(Msg::Data(out))).await;
+        match sent {
             Ok(Ok(())) => {
                 if self.public && self.hard_end.is_none() {
                     self.hard_end = Some(Instant::now() + PUBLIC_HARD_END);
@@ -757,8 +777,14 @@ impl Relay {
             }
             Err(_) if hard => Err(RelayEnd::HardEnd),
             // No byte accepted for 30 s while bytes wait, or the client
-            // went away.
-            _ => self.client_gone(),
+            // went away. The response ends toward the client now: dropping
+            // the sender aborts its body (after what the channel already
+            // holds, never with a clean end), whether or not a drain reads
+            // on.
+            _ => {
+                *tx = None;
+                self.client_gone()
+            }
         }
     }
 
@@ -771,12 +797,13 @@ impl Relay {
     }
 
     async fn run_body(&mut self, tx: mpsc::Sender<Msg>) -> RelayEnd {
+        let mut tx = Some(tx);
         let hold = if self.checked { TAIL } else { 0 };
         if self.over() {
             return RelayEnd::Failed(Failure::Cap);
         }
         loop {
-            if let Err(end) = self.flush(&tx, hold).await {
+            if let Err(end) = self.flush(&mut tx, hold).await {
                 return end;
             }
             if self.cut && self.expect.is_some_and(|n| self.received >= n) {
@@ -829,13 +856,15 @@ impl Relay {
         if self.draining.is_some() {
             return RelayEnd::Drained(true);
         }
-        if let Err(end) = self.flush(&tx, 0).await {
+        if let Err(end) = self.flush(&mut tx, 0).await {
             return end;
         }
         if self.draining.is_some() {
             return RelayEnd::Drained(true);
         }
-        let _ = tx.send(Msg::Done).await;
+        if let Some(tx) = tx {
+            let _ = tx.send(Msg::Done).await;
+        }
         RelayEnd::Complete
     }
 }
@@ -1168,7 +1197,7 @@ impl Inner {
         mut out: Response,
         relay: Relay,
     ) -> Response {
-        let relay = relay.bounded(req, &self.limits, &s.host);
+        let relay = relay.bounded(req, &self.bounds, &self.limits, &s.host);
         let checked = relay.checked;
         let (tx, rx) = mpsc::channel(1);
         *out.body_mut() = relay_body(rx);
