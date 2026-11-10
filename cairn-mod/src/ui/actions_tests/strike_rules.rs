@@ -585,6 +585,136 @@ async fn time_served_follows_the_marker_chain(pool: PgPool) {
     assert_eq!(acct[1].1.start.as_deref(), Some(t0.as_str()));
 }
 
+/// POST one workspace chunk: `(status, body)`.
+async fn workspace(e: &Env, cookie: &str, form: &[(&str, &str)]) -> (u16, String) {
+    let r = e
+        .http
+        .post(format!(
+            "http://{}{}",
+            e.addr,
+            crate::ui::workspace::SUBMIT_PATH
+        ))
+        .header("cookie", cookie)
+        .form(form)
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), unescape(&r.text().await.unwrap()))
+}
+
+///  with : a workspace takedown of two of an
+/// author's records at 5 strikes ("3:24,6:72,9:Infinity", "minor" = 1
+/// strike) writes the record takedowns in order (6, then 7 active), then
+/// one 72-hour account takedown for the crossing, with the record's
+/// comment, policy and severity and no strikes, listed as the account's
+/// row; a second author's record that crosses nothing writes no account
+/// event. A workspace reversal of both records drops the total to 5, below
+/// 6: the account reversal, then 24 hours re-applied after time served.
+#[sqlx::test]
+async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
+    use crate::ui::workspace::FOLLOW_UP_LEAD;
+    let (e, intake, _) = env_with(&pool, panel("3:24,6:72,9:Infinity")).await;
+    configure(&pool).await;
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    for (i, n) in [3, 2].into_iter().enumerate() {
+        struck(&pool, AUTHOR, &format!("old{i}"), n, None).await;
+    }
+    let other = "did:plc:wsquiet";
+    let (p1, p2, q) = (post(AUTHOR, "w1"), post(AUTHOR, "w2"), post(other, "q"));
+    script(&intake, "w");
+    let before = max_id(&pool).await;
+    let (status, body) = workspace(
+        &e,
+        &cookie,
+        &[
+            ("csrf", csrf.as_str()),
+            ("action", "modEventTakedown"),
+            ("mode", "permanent"),
+            ("policy", "spam"),
+            ("severity", "minor"),
+            ("comment", "batch"),
+            ("subject", p1.as_str()),
+            ("subject", q.as_str()),
+            ("subject", p2.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains(&format!(
+            "{FOLLOW_UP_LEAD} The threshold's account takedown: event"
+        )),
+        "{body}"
+    );
+    let strikes: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT subject_record_path, strike_count FROM moderation_event
+         WHERE id > $1 AND subject_record_path <> '' AND action = 'modEventTakedown'
+         ORDER BY id",
+    )
+    .bind(before)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mine: Vec<_> = strikes
+        .iter()
+        .filter(|(p, _)| p.ends_with("/w1") || p.ends_with("/w2"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("app.bsky.feed.post/w1".to_owned(), Some(1)),
+            ("app.bsky.feed.post/w2".to_owned(), Some(1))
+        ],
+        "the author's records in order"
+    );
+    assert_eq!(rules::live_active(&pool, AUTHOR).await.unwrap(), 7);
+    let acct = account_events(&pool, AUTHOR, before).await;
+    assert_eq!(
+        acct,
+        [(
+            "modEventTakedown".to_owned(),
+            AccountRow {
+                duration: Some(72),
+                comment: Some("batch".into()),
+                strikes: None,
+                policies: Some("spam".into()),
+                severity: Some("minor".into()),
+                start: None,
+            }
+        )],
+        "one account takedown for the group"
+    );
+    assert!(account_events(&pool, other, before).await.is_empty());
+
+    // Reverse both from the workspace: 7 - 2 = 5, below 6.
+    let before = max_id(&pool).await;
+    let (status, body) = workspace(
+        &e,
+        &cookie,
+        &[
+            ("csrf", csrf.as_str()),
+            ("action", "modEventReverseTakedown"),
+            ("subject", p1.as_str()),
+            ("subject", p2.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(rules::live_active(&pool, AUTHOR).await.unwrap(), 5);
+    let acct = account_events(&pool, AUTHOR, before).await;
+    let actions: Vec<&str> = acct.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["modEventReverseTakedown", "modEventTakedown"],
+        "{body}"
+    );
+    assert_eq!(acct[0].1.comment.as_deref(), Some(REDUCTION));
+    assert_eq!(acct[1].1.comment.as_deref(), Some(REAPPLY));
+    assert_eq!(acct[1].1.duration, Some(24));
+    assert!(body.contains("The re-applied suspension: event"), "{body}");
+}
+
 const REPORTER_DID: &str = "did:plc:chainreporter";
 
 /// The reversal panel on `uri`, then its submit: `(preview lines, page)`.
