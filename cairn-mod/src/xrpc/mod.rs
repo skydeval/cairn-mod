@@ -48,6 +48,7 @@ pub mod moderation;
 pub mod report;
 pub mod safelink;
 pub mod server;
+pub mod setting;
 pub mod team;
 
 use std::sync::Arc;
@@ -250,8 +251,16 @@ pub fn router(state: AppState) -> Router {
             get(server::get_config),
         )
         .route(
-            &format!("/xrpc/{}", server::LIST_OPTIONS),
-            get(server::list_options),
+            &format!("/xrpc/{}", setting::LIST_OPTIONS),
+            get(setting::list_options),
+        )
+        .route(
+            &format!("/xrpc/{}", setting::UPSERT_OPTION),
+            post(setting::upsert_option),
+        )
+        .route(
+            &format!("/xrpc/{}", setting::REMOVE_OPTIONS),
+            post(setting::remove_options),
         )
         .route(
             &format!("/xrpc/{}", team::LIST_MEMBERS),

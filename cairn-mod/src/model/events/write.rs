@@ -177,12 +177,10 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     if let Some(id) = ev.trigger_event_id {
         meta.insert("triggerEventId".into(), serde_json::Value::from(id));
     }
-    if !ev.policies.is_empty() {
-        meta.insert(
-            "policies".into(),
-            serde_json::Value::from(ev.policies.clone()),
-        );
-    }
+    // : the strike fields on the types that carry them, the
+    // other types' ignored; `policies` as Ozone's joined string on a
+    // takedown only (no longer in `meta`).
+    let strikes = ev.kind.carries_strikes();
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: if ev.subject.is_record() {
@@ -206,9 +204,11 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         // The end a duration sets, from the same clock read as the fold's. A
         // takedown's or label's 0 is permanent; a mute's
         // duration is always its end.
+        // A tag's duration lives in `expiring_tag`, not here.
         expires_at: match ev.kind {
             EventType::Mute => ev.duration_in_hours,
-            _ => ev.timed_hours(),
+            EventType::Takedown | EventType::Label => ev.timed_hours(),
+            _ => None,
         }
         .map(|h| created_at + chrono::TimeDelta::hours(i64::from(h))),
         external_id: ev.external_id.clone(),
@@ -224,6 +224,17 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             EventType::Takedown => ev.target_services.clone(),
             _ => None,
         },
+        severity_level: ev
+            .severity_level
+            .clone()
+            .filter(|s| strikes && !s.is_empty()),
+        strike_count: ev.strike_count.filter(|_| strikes),
+        strike_expires_at: ev.strike_expires_at.filter(|_| strikes),
+        policies: ev.policies_joined(),
+        priority_score: ev
+            .priority_score
+            .filter(|_| ev.kind == EventType::PriorityScore),
+        reporter_muted: (ev.kind == EventType::Report && ev.reporter_muted).then_some(true),
     }
 }
 

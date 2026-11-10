@@ -11,8 +11,8 @@
 //!   `401`): subject types among `account`, `record`, `message`,
 //!   `conversation` (`400 InvalidSubjectType`); a `collection` needs
 //!   `record` (`400 InvalidCollection`); any NSID is accepted, whatever the
-//!   mode; non-empty `recommendedPolicies` is `400
-//!   InvalidRecommendedPolicies` until  policy list; then,
+//!   mode; `recommendedPolicies` must be keys of the instance policy
+//!   list, else `400 InvalidRecommendedPolicies`; then,
 //!   under the queue-config advisory lock, `checkConflict` (`400
 //!   ConflictingQueue`), and the new queue, enabled.
 //! - `updateQueue` (moderator+; changing `strictAccess` needs an admin):
@@ -69,19 +69,38 @@ pub fn is_nsid(s: &str) -> bool {
     proto_blue::syntax::Nsid::new(s).is_ok()
 }
 
-/// `assertRecommendedPolicies` until  adds the policy list:
-/// every key is unknown.
+/// `assertRecommendedPolicies` (; 
+///): every key must be a key of the instance `policyList`; with no
+/// list every non-empty list is refused (R12's behaviour until one is
+/// configured). The instance rows are the service DID's alone (its DID
+/// never changes), so the row is read by key.
 ///
 /// # Errors
 ///
-/// `400 InvalidRecommendedPolicies` for a non-empty list.
-pub fn check_policies(policies: &[String]) -> Result<(), XrpcError> {
+/// `400 InvalidRecommendedPolicies` naming the unknown keys; a database
+/// error.
+pub async fn check_policies(conn: &mut PgConnection, policies: &[String]) -> Result<(), XrpcError> {
     if policies.is_empty() {
+        return Ok(());
+    }
+    let list: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM setting WHERE scope = 'instance' AND key = $1")
+            .bind(crate::model::settings::POLICY_LIST)
+            .fetch_optional(conn)
+            .await
+            .map_err(db)?;
+    let keys = list.as_ref().and_then(Value::as_object);
+    let unknown: Vec<&str> = policies
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !keys.is_some_and(|k| k.contains_key(*p)))
+        .collect();
+    if unknown.is_empty() {
         return Ok(());
     }
     Err(XrpcError::bad_request(
         "InvalidRecommendedPolicies",
-        format!("Unknown recommended policy keys: {}", policies.join(", ")),
+        format!("Unknown recommended policy keys: {}", unknown.join(", ")),
     ))
 }
 
@@ -360,7 +379,7 @@ pub async fn create_queue_as(
     }
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
     let r = async {
-        check_policies(&q.recommended_policies)?;
+        check_policies(tx.conn(), &q.recommended_policies).await?;
         tx.lock_queue_config().await.map_err(tx_error)?;
         let existing = live_queues(tx.conn(), None).await.map_err(db)?;
         check_conflict(
@@ -521,7 +540,7 @@ pub async fn update_queue_as(
         })?;
         access.assert_queue(u.queue_id)?;
         if let Some(p) = &u.recommended_policies {
-            check_policies(p)?;
+            check_policies(tx.conn(), p).await?;
         }
         let others = live_queues(tx.conn(), Some(u.queue_id)).await.map_err(db)?;
         check_conflict(

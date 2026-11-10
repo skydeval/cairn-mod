@@ -476,6 +476,61 @@ fn inbox_appeal_window_is_1_to_120_months_else_exit_78() {
     assert_eq!(set_aside_keys(&l), ["inbox.other"]);
 }
 
+/// : `[strikes] suspension`, `[tags] report_tags_disabled` and
+/// `[inbox] policy_default_url`, each exit 78 when malformed.
+#[test]
+fn slice_4_keys() {
+    let c = ok(MINIMAL).config;
+    assert_eq!(c.strikes.suspension.warning(), None);
+    assert!(!c.tags.report_tags_disabled);
+    assert_eq!(c.inbox.policy_default_url.as_str(), DEFAULT_POLICY_URL);
+    let c = ok(&set("strikes", r#"suspension = "1:24,4:72,5:Infinity""#)).config;
+    assert_eq!(
+        (
+            c.strikes.suspension.warning(),
+            c.strikes.suspension.at_risk()
+        ),
+        (Some(4), Some(5))
+    );
+    assert!(
+        ok(&set("tags", "report_tags_disabled = true"))
+            .config
+            .tags
+            .report_tags_disabled
+    );
+    let c = ok(&set(
+        "inbox",
+        r#"policy_default_url = "https://guide.example/rules""#,
+    ))
+    .config;
+    assert_eq!(
+        c.inbox.policy_default_url.as_str(),
+        "https://guide.example/rules"
+    );
+    for (section, line, key) in [
+        ("strikes", r#"suspension = "1:1.5""#, "strikes.suspension"),
+        ("strikes", r#"suspension = "junk""#, "strikes.suspension"),
+        ("strikes", "suspension = 3", "strikes.suspension"),
+        (
+            "inbox",
+            r#"policy_default_url = "http://guide.example""#,
+            "inbox.policy_default_url",
+        ),
+        (
+            "tags",
+            r#"report_tags_disabled = "yes""#,
+            "tags.report_tags_disabled",
+        ),
+    ] {
+        let e = err(&set(section, line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key: k, .. } if k == key),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+}
+
 #[test]
 fn signing_key_in_environment_is_a_startup_error() {
     let e = load(MINIMAL, &|n| match n {

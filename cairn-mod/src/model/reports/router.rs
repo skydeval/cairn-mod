@@ -276,6 +276,9 @@ pub(crate) struct NewReport {
     pub reporter_did: String,
     /// The event's time.
     pub created_at: DateTime<Utc>,
+    /// The report priority level, stamped by the caller
+    /// from the instance settings read once per batch.
+    pub priority: Option<crate::model::settings::PriorityLevel>,
 }
 
 /// The tags of an account status row, by DID.
@@ -334,6 +337,7 @@ pub(crate) fn build_row(
         record_path: ev.subject_record_path.clone(),
         reporter_did: ev.created_by.clone(),
         created_at: ev.created_at,
+        priority: None,
     })
 }
 
@@ -398,8 +402,9 @@ pub(crate) async fn insert_row(
     let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO report
              (event_id, queue_id, queued_at, is_muted, is_automated, status, report_type,
-              did, record_path, reporter_did, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+              did, record_path, reporter_did, created_at, updated_at, priority_level,
+              priority_score, priority_target_minutes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (event_id) DO NOTHING
          RETURNING id",
     )
@@ -415,6 +420,9 @@ pub(crate) async fn insert_row(
     .bind(&row.reporter_did)
     .bind(row.created_at)
     .bind(now)
+    .bind(row.priority.as_ref().map(|p| p.id.clone()))
+    .bind(row.priority.as_ref().map(|p| p.score))
+    .bind(row.priority.as_ref().map(|p| p.target_minutes))
     .fetch_optional(&mut *conn)
     .await?;
     if let (Some(id), Some(note)) = (id, &row.assignment.routing_note) {
@@ -521,13 +529,16 @@ pub async fn materialize_batch(
         .flat_map(|e| [e.created_by.as_str(), e.subject_did.as_str()])
         .collect();
     let tags = load_account_tags(tx.conn(), &queues, &dids).await?;
+    // : the priority settings, once per batch.
+    let priorities = crate::model::settings::priority_pair(tx.conn(), service_did).await?;
     for ev in &events {
-        let Some(row) = build_row(ev, &queues, &tags) else {
+        let Some(mut row) = build_row(ev, &queues, &tags) else {
             tracing::warn!(event = "report_router_skipped", event_id = ev.id);
             metrics::counter!(SKIPPED_METRIC).increment(1);
             out.skipped += 1;
             continue;
         };
+        row.priority = priorities.resolve(&row.report_type).cloned();
         if row.assignment.queued() {
             out.assigned += 1;
         } else {

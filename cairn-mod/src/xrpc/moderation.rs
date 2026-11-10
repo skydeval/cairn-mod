@@ -65,8 +65,8 @@ pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
 /// `app.bsky.actor.getProfile` (the stub).
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 
-/// The event types  writes.
-pub const EVENT_TYPES: [&str; 11] = [
+/// The event types cairn writes.
+pub const EVENT_TYPES: [&str; 14] = [
     "modEventReport",
     "modEventAcknowledge",
     "modEventEscalate",
@@ -78,6 +78,9 @@ pub const EVENT_TYPES: [&str; 11] = [
     "modEventComment",
     "modEventTag",
     "modEventLabel",
+    "modEventPriorityScore",
+    "modEventMuteReporter",
+    "modEventUnmuteReporter",
 ];
 
 /// A query string's parameters, repeated keys kept.
@@ -711,6 +714,18 @@ pub struct EventRow {
     pub appeal_submitted_by: Option<String>,
     /// A takedown's `target_services` ( S11).
     pub target_services: Option<String>,
+    /// A takedown's or reversal's severity level.
+    pub severity_level: Option<String>,
+    /// The strike count.
+    pub strike_count: Option<i32>,
+    /// When the strikes expire.
+    pub strike_expires_at: Option<DateTime<Utc>>,
+    /// A takedown's joined policies string `J`.
+    pub policies: Option<String>,
+    /// A priority score event's `score`.
+    pub priority_score: Option<i32>,
+    /// A muted reporter's report.
+    pub reporter_muted: Option<bool>,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
@@ -719,7 +734,30 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      e.report_type, e.duration_in_hours, e.meta, e.created_by, e.created_at, \
      m.handle AS creator_handle, d.handle AS subject_handle, e.mod_tool, \
      e.appeal_action_type, e.appeal_action_id, e.appeal_label, e.appeal_submitted_by, \
-     e.target_services";
+     e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
+     e.priority_score, e.reporter_muted";
+
+/// A stored `J`'s policies as served: `J.split(',')` when
+/// `J` is non-empty, else none.
+pub fn split_policies(j: Option<&str>) -> Vec<String> {
+    match j {
+        Some(j) if !j.is_empty() => j.split(',').map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The strike fields of a takedown or reversal object, each when stored.
+fn strike_fields(ev: &mut Value, r: &EventRow) {
+    if let Some(s) = &r.severity_level {
+        ev["severityLevel"] = s.clone().into();
+    }
+    if let Some(n) = r.strike_count {
+        ev["strikeCount"] = n.into();
+    }
+    if let Some(t) = r.strike_expires_at {
+        ev["strikeExpiresAt"] = time(t).into();
+    }
+}
 
 const EVENT_FROM: &str = "moderation_event e \
      LEFT JOIN moderation_subject_status s \
@@ -737,7 +775,7 @@ pub fn event_object(r: &EventRow) -> Value {
     match r.action.as_str() {
         "modEventReport" => {
             ev["reportType"] = r.report_type.clone().unwrap_or_default().into();
-            ev["isReporterMuted"] = false.into();
+            ev["isReporterMuted"] = (r.reporter_muted == Some(true)).into();
             // : an inbox appeal's columns, each when set.
             if let Some(v) = &r.appeal_submitted_by {
                 ev["appealSubmittedBy"] = v.clone().into();
@@ -759,12 +797,27 @@ pub fn event_object(r: &EventRow) -> Value {
             if meta_true("acknowledgeAccountSubjects") {
                 ev["acknowledgeAccountSubjects"] = true.into();
             }
-            if let Some(p) = r.meta.get("policies").filter(|p| p.is_array()) {
+            // : the stored `J`, split; a row written before
+            //  keeps its `meta.policies` array, served as written.
+            let policies = split_policies(r.policies.as_deref());
+            if !policies.is_empty() {
+                ev["policies"] = json!(policies);
+            } else if let Some(p) = r.meta.get("policies").filter(|p| p.is_array()) {
                 ev["policies"] = p.clone();
             }
+            strike_fields(&mut ev, r);
             // : where the takedown was enforced, when set.
             if let Some(t) = &r.target_services {
                 ev["targetServices"] = json!([t]);
+            }
+        }
+        "modEventReverseTakedown" => strike_fields(&mut ev, r),
+        "modEventPriorityScore" => {
+            ev["score"] = r.priority_score.unwrap_or(0).into();
+        }
+        "modEventMuteReporter" => {
+            if let Some(d) = r.duration_in_hours {
+                ev["durationInHours"] = d.into();
             }
         }
         "modEventAcknowledge" => {
@@ -787,6 +840,9 @@ pub fn event_object(r: &EventRow) -> Value {
         "modEventTag" => {
             ev["add"] = json!(r.added_tags);
             ev["remove"] = json!(r.removed_tags);
+            if let Some(d) = r.duration_in_hours {
+                ev["durationInHours"] = d.into();
+            }
         }
         "modEventMute" => {
             ev["durationInHours"] = r.duration_in_hours.unwrap_or(0).into();

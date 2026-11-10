@@ -69,6 +69,8 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
     let assignments = load_assignments(Section::take(&mut root, "assignments", out), out);
     let inbox = load_inbox(Section::take(&mut root, "inbox", out), out)?;
+    let strikes = load_strikes(Section::take(&mut root, "strikes", out), out)?;
+    let tags = load_tags(Section::take(&mut root, "tags", out), out)?;
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
@@ -98,6 +100,8 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             labels,
             assignments,
             inbox,
+            strikes,
+            tags,
             ui,
             #[cfg(feature = "stubs")]
             dev,
@@ -338,9 +342,41 @@ fn load_assignments(mut s: Section, out: &mut Vec<SetAside>) -> AssignmentsConfi
 /// default 6. Never set aside: anything else fails the load (exit 78).
 fn load_inbox(mut s: Section, out: &mut Vec<SetAside>) -> Result<InboxConfig, ConfigError> {
     let months = s.strict_int("appeal_window_months", 1..=120)?.unwrap_or(6);
+    let policy_default_url = s
+        .strict_opt("policy_default_url", NormalizedUrl::https)?
+        .unwrap_or_else(|| InboxConfig::default().policy_default_url);
     s.finish(out);
     Ok(InboxConfig {
         appeal_window_months: u32::try_from(months).unwrap_or(6),
+        policy_default_url,
+    })
+}
+
+/// `[strikes]`: `suspension`, never set aside.
+fn load_strikes(mut s: Section, out: &mut Vec<SetAside>) -> Result<StrikesConfig, ConfigError> {
+    let suspension = s
+        .strict_opt("suspension", crate::model::strikes::Thresholds::parse)?
+        .unwrap_or_default();
+    s.finish(out);
+    Ok(StrikesConfig { suspension })
+}
+
+/// `[tags]`: `report_tags_disabled`, a boolean, never set
+/// aside.
+fn load_tags(mut s: Section, out: &mut Vec<SetAside>) -> Result<TagsConfig, ConfigError> {
+    let report_tags_disabled = match s.raw("report_tags_disabled") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => b,
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("report_tags_disabled"),
+                "expected a boolean",
+            ));
+        }
+    };
+    s.finish(out);
+    Ok(TagsConfig {
+        report_tags_disabled,
     })
 }
 

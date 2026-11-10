@@ -81,6 +81,18 @@ pub struct NewEvent {
     /// Where a takedown was enforced ( S11): `None` is `network`
     /// (an outbox row was written), `appview` a label-only takedown.
     pub target_services: Option<String>,
+    /// : a takedown's or reversal's severity level.
+    pub severity_level: Option<String>,
+    /// : the strike count (0 included).
+    pub strike_count: Option<i32>,
+    /// : when the strikes expire.
+    pub strike_expires_at: Option<DateTime<Utc>>,
+    /// : a takedown's joined policies string `J`.
+    pub policies: Option<String>,
+    /// : a priority score event's `score`.
+    pub priority_score: Option<i32>,
+    /// : `Some(true)` for a muted reporter's report, else null.
+    pub reporter_muted: Option<bool>,
 }
 
 /// A new `private_view` row.
@@ -185,6 +197,25 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "target_services",
         e.target_services.as_deref().map(s),
     );
+    // : each only when set, as .
+    put_opt(&mut m, "severity_level", e.severity_level.as_deref().map(s));
+    put_opt(
+        &mut m,
+        "strike_count",
+        e.strike_count.map(|n| LexValue::Integer(i64::from(n))),
+    );
+    put_opt(&mut m, "strike_expires_at", e.strike_expires_at.map(micros));
+    put_opt(&mut m, "policies", e.policies.as_deref().map(s));
+    put_opt(
+        &mut m,
+        "priority_score",
+        e.priority_score.map(|n| LexValue::Integer(i64::from(n))),
+    );
+    put_opt(
+        &mut m,
+        "reporter_muted",
+        e.reporter_muted.map(LexValue::Bool),
+    );
     LexValue::Map(m)
 }
 
@@ -258,9 +289,11 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
               comment, report_type, duration_in_hours, expires_at, external_id, meta,
               created_by, created_at, chain_seq, prev_hash, hash, mod_tool,
               appeal_action_type, appeal_action_id, appeal_label, appeal_submitted_by,
-              target_services)
+              target_services, severity_level, strike_count, strike_expires_at, policies,
+              priority_score, reporter_muted)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+                 $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
+                 $33, $34)
          RETURNING id",
     )
     .bind(&e.action)
@@ -291,6 +324,12 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&e.appeal_label)
     .bind(&e.appeal_submitted_by)
     .bind(&e.target_services)
+    .bind(&e.severity_level)
+    .bind(e.strike_count)
+    .bind(e.strike_expires_at)
+    .bind(&e.policies)
+    .bind(e.priority_score)
+    .bind(e.reporter_muted)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -422,14 +461,17 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     NULL::text AS moderator_did, NULL::text AS v_subject_uri, NULL::text AS cid,
                     NULL::text AS basis, NULL::text AS anchor_uri, NULL::text AS relation,
                     NULL::text AS rationale, mod_tool, appeal_action_type, appeal_action_id,
-                    appeal_label, appeal_submitted_by, target_services
+                    appeal_label, appeal_submitted_by, target_services, severity_level,
+                    strike_count, strike_expires_at, policies, priority_score, reporter_muted
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
                     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                     NULL, NULL, NULL, NULL, NULL, NULL, created_at,
                     moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
-                    NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text
+                    NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text,
+                    NULL::text, NULL::int, NULL::timestamptz, NULL::text, NULL::int,
+                    NULL::boolean
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -473,6 +515,12 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     appeal_label: row.try_get("appeal_label")?,
                     appeal_submitted_by: row.try_get("appeal_submitted_by")?,
                     target_services: row.try_get("target_services")?,
+                    severity_level: row.try_get("severity_level")?,
+                    strike_count: row.try_get("strike_count")?,
+                    strike_expires_at: row.try_get("strike_expires_at")?,
+                    policies: row.try_get("policies")?,
+                    priority_score: row.try_get("priority_score")?,
+                    reporter_muted: row.try_get("reporter_muted")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {

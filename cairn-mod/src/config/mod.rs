@@ -23,6 +23,9 @@
 //! - two `[[enforcement.pds]]` targets sharing an identity;
 //! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120
 //!  ;
+//! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
+//!   is not https, or a `[tags] report_tags_disabled` that is not a boolean
+//!  ;
 //! - `CAIRN_SIGNING_KEY` set in the environment.
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
@@ -153,6 +156,10 @@ pub struct Config {
     pub assignments: AssignmentsConfig,
     /// `[inbox]`.
     pub inbox: InboxConfig,
+    /// `[strikes]`.
+    pub strikes: StrikesConfig,
+    /// `[tags]`.
+    pub tags: TagsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
     /// `[dev]`: read only by a build with the `stubs` feature (decisions
@@ -389,14 +396,38 @@ pub struct InboxConfig {
     /// default 6 (Ozone's `OZONE_INBOX_APPEAL_WINDOW_MONTHS`). Anything else
     /// fails the load (exit 78).
     pub appeal_window_months: u32,
+    /// `policy_default_url` (; Ozone's
+    /// `OZONE_INBOX_POLICY_DEFAULT_URL`): an inbox policy's link when its
+    /// entry has no usable `url`. Must be https, else exit 78.
+    pub policy_default_url: NormalizedUrl,
 }
+
+/// The default `[inbox] policy_default_url` (Ozone's).
+pub const DEFAULT_POLICY_URL: &str = "https://bsky.social/about/support/community-guidelines";
 
 impl Default for InboxConfig {
     fn default() -> Self {
         Self {
             appeal_window_months: 6,
+            policy_default_url: NormalizedUrl::https(DEFAULT_POLICY_URL).expect("default"),
         }
     }
+}
+
+/// `[strikes]`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StrikesConfig {
+    /// `suspension`: Ozone's `NEXT_PUBLIC_STRIKE_SUSPENSION_CONFIG`; empty
+    /// is no thresholds. Malformed is exit 78.
+    pub suspension: crate::model::strikes::Thresholds,
+}
+
+/// `[tags]`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TagsConfig {
+    /// `report_tags_disabled` (Ozone's `OZONE_REPORT_TAGS_DISABLED`):
+    /// disables the `report:*` auto-tags only.
+    pub report_tags_disabled: bool,
 }
 
 /// `[ui]`.

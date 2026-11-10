@@ -161,6 +161,40 @@ struct EventInput {
     acknowledge_account_subjects: Option<bool>,
     #[serde(default)]
     policies: Option<Vec<String>>,
+    #[serde(default)]
+    severity_level: Option<String>,
+    #[serde(default)]
+    strike_count: Option<i64>,
+    #[serde(default)]
+    strike_expires_at: Option<String>,
+    #[serde(default)]
+    score: Option<i64>,
+}
+
+/// : the strike fields of a takedown or reversal. A count
+/// outside `i32` is refused here and one outside ±1,000,000 by
+/// [`Event::validate`]; a `strikeExpiresAt` that is not a datetime is `400
+/// InvalidRequest`.
+fn parse_strikes(ev: &mut Event, e: &EventInput) -> Result<(), XrpcError> {
+    ev.policies = e.policies.clone().unwrap_or_default();
+    ev.severity_level.clone_from(&e.severity_level);
+    ev.strike_count = e
+        .strike_count
+        .map(|n| {
+            i32::try_from(n)
+                .map_err(|_| invalid("strikeCount must be between -1000000 and 1000000"))
+        })
+        .transpose()?;
+    ev.strike_expires_at = e
+        .strike_expires_at
+        .as_deref()
+        .map(|t| {
+            chrono::DateTime::parse_from_rfc3339(t)
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .map_err(|_| invalid("strikeExpiresAt must be a datetime"))
+        })
+        .transpose()?;
+    Ok(())
 }
 
 fn invalid(msg: &'static str) -> XrpcError {
@@ -179,8 +213,11 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
     let e = input.event;
     let mut ev = Event::new(kind, subject, created_by);
     ev.subject_cid = cid;
-    ev.comment = e.comment;
+    ev.comment.clone_from(&e.comment);
     ev.external_id = input.external_id;
+    if kind.carries_strikes() {
+        parse_strikes(&mut ev, &e)?;
+    }
     match kind {
         EventType::Report => {
             ev.report_type = Some(required(e.report_type, "a report needs reportType")?);
@@ -197,12 +234,26 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
                 })
                 .transpose()?;
         }
+        // : a tag's and a reporter mute's duration may be negative
+        //; a tag's 0 is no duration.
+        EventType::Tag | EventType::MuteReporter => {
+            ev.duration_in_hours = e
+                .duration_in_hours
+                .map(|h| i32::try_from(h).map_err(|_| invalid("durationInHours is out of range")))
+                .transpose()?
+                .filter(|h| kind == EventType::MuteReporter || *h != 0);
+        }
+        EventType::PriorityScore => {
+            ev.priority_score = Some(
+                i32::try_from(required(e.score, "a priority score event needs score")?)
+                    .map_err(|_| invalid("score must be between 0 and 100"))?,
+            );
+        }
         _ => {}
     }
     match kind {
         EventType::Takedown => {
             ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
-            ev.policies = e.policies.unwrap_or_default();
         }
         EventType::Acknowledge => {
             ev.acknowledge_account_subjects = e.acknowledge_account_subjects.unwrap_or(false);
@@ -233,6 +284,10 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
             ev.negate_label_vals.iter().map(String::as_str),
         ),
         EventType::Mute | EventType::Unmute => roles::require(role, Capability::Enforce),
+        //  types are accepted once their own rules are built.
+        EventType::PriorityScore | EventType::MuteReporter | EventType::UnmuteReporter => Err(
+            XrpcError::bad_request("UnsupportedEvent", "this event type is not supported"),
+        ),
         EventType::Report
         | EventType::Acknowledge
         | EventType::Escalate

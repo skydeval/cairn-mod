@@ -54,13 +54,20 @@ fn row(state: ReviewState, appealed: Option<bool>) -> Status {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_eleven_types_parse_and_anything_else_is_unsupported() {
+fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
     for k in EventType::ALL {
         assert_eq!(EventType::from_lexicon_type(&k.lexicon_type()).unwrap(), k);
         assert_eq!(EventType::from_action(k.action()), Some(k));
     }
+    for k in [
+        "modEventPriorityScore",
+        "modEventMuteReporter",
+        "modEventUnmuteReporter",
+    ] {
+        assert!(EventType::from_action(k).is_some(), "{k}");
+    }
     for other in [
-        "tools.ozone.moderation.defs#modEventMuteReporter",
+        "tools.ozone.moderation.defs#modEventDivert2",
         "tools.ozone.moderation.defs#modEventEmail",
         "tools.ozone.moderation.defs#modEventDivert",
         "modEventTakedown",

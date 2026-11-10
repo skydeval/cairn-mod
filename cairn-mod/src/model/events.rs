@@ -1,8 +1,9 @@
 //! The event log and the status fold, report-based appeals
 //! and report reasons.
 //!
-//! - [`EventType`]: the eleven  event types; any other
-//!   `$type` is `400 UnsupportedEvent`.
+//! - [`EventType`]: the eleven  event types and 
+//!   priority score and reporter mute and unmute; any other `$type` is `400
+//!   UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
@@ -34,6 +35,8 @@ pub use self::write::{
     ALREADY_TAKEN_DOWN, EventError, NOT_TAKEN_DOWN, Written, check_external_id, check_taken_down,
     is_already_taken_down, lock_for_event, muted_now, read_status, write_event,
 };
+
+use chrono::{DateTime, Utc};
 
 use crate::error::XrpcError;
 use crate::model::subject::Subject;
@@ -78,11 +81,17 @@ pub enum EventType {
     Tag,
     /// `modEventLabel`.
     Label,
+    /// `modEventPriorityScore`.
+    PriorityScore,
+    /// `modEventMuteReporter`.
+    MuteReporter,
+    /// `modEventUnmuteReporter`.
+    UnmuteReporter,
 }
 
 impl EventType {
-    /// Every  type.
-    pub const ALL: [Self; 11] = [
+    /// Every type cairn writes:  eleven and  three.
+    pub const ALL: [Self; 14] = [
         Self::Report,
         Self::Acknowledge,
         Self::Escalate,
@@ -94,6 +103,9 @@ impl EventType {
         Self::Comment,
         Self::Tag,
         Self::Label,
+        Self::PriorityScore,
+        Self::MuteReporter,
+        Self::UnmuteReporter,
     ];
 
     /// The short name stored in `moderation_event.action`.
@@ -110,7 +122,16 @@ impl EventType {
             Self::Comment => "modEventComment",
             Self::Tag => "modEventTag",
             Self::Label => "modEventLabel",
+            Self::PriorityScore => "modEventPriorityScore",
+            Self::MuteReporter => "modEventMuteReporter",
+            Self::UnmuteReporter => "modEventUnmuteReporter",
         }
+    }
+
+    /// Whether this type stores the strike fields:
+    /// takedown and reverseTakedown (and, from , email).
+    pub fn carries_strikes(self) -> bool {
+        matches!(self, Self::Takedown | Self::ReverseTakedown)
     }
 
     /// The type for a stored short name.
@@ -127,8 +148,8 @@ impl EventType {
     ///
     /// # Errors
     ///
-    /// `400 UnsupportedEvent` for anything but the eleven  types
-    ///.
+    /// `400 UnsupportedEvent` for anything but [`Self::ALL`] (; 
+    ///).
     pub fn from_lexicon_type(t: &str) -> Result<Self, XrpcError> {
         t.strip_prefix(EVENT_TYPE_PREFIX)
             .and_then(Self::from_action)
@@ -185,9 +206,25 @@ pub struct Event {
     /// The event a cascade event answers for (
     /// `acknowledgeAccountSubjects`), stored in `meta.triggerEventId`.
     pub trigger_event_id: Option<i64>,
-    /// A takedown's `policies`, stored in `meta.policies` and served from
-    /// there ( adds its own chained column; these stay as written).
+    /// A takedown's or reversal's `policies`. A takedown
+    /// stores Ozone's joined string `join(",")` in the chained `policies`
+    /// column when the list is non-empty ([`Event::policies_joined`]); a
+    /// reversal's are accepted and not stored. Rows written before 
+    /// keep theirs in `meta.policies`.
     pub policies: Vec<String>,
+    /// `severityLevel`, stored when
+    /// non-empty.
+    pub severity_level: Option<String>,
+    /// `strikeCount` (takedown, reversal), any sign, within
+    /// ±[`MAX_STRIKE_COUNT`]; stored when given, 0 included.
+    pub strike_count: Option<i32>,
+    /// `strikeExpiresAt` (takedown, reversal); absent never expires.
+    pub strike_expires_at: Option<DateTime<Utc>>,
+    /// `modEventPriorityScore.score`, 0–100.
+    pub priority_score: Option<i32>,
+    /// A report filed while its reporter's reporting is muted (
+    ///): set by the report's transaction, never by a caller.
+    pub reporter_muted: bool,
     /// `modTool`, checked ([`mod_tool::parse`]): its canonical DAG-CBOR,
     /// stored in `moderation_event.mod_tool`.
     pub mod_tool: Option<Vec<u8>>,
@@ -244,6 +281,11 @@ impl Event {
             acknowledge_account_subjects: false,
             trigger_event_id: None,
             policies: Vec::new(),
+            severity_level: None,
+            strike_count: None,
+            strike_expires_at: None,
+            priority_score: None,
+            reporter_muted: false,
             mod_tool: None,
             report_action: None,
             target_services: None,
@@ -272,9 +314,20 @@ impl Event {
                 .is_some_and(|r| APPEAL_REASONS.contains(&r))
     }
 
+    /// The stored policies string `J`: `join(",")` of a
+    /// takedown's non-empty list, else `None` (a reversal's are not stored).
+    pub fn policies_joined(&self) -> Option<String> {
+        (self.kind == EventType::Takedown && !self.policies.is_empty())
+            .then(|| self.policies.join(","))
+    }
+
     /// The checks that need no stored state: label values (create and
     /// negate) contain none of [`LABEL_VALUE_FORBIDDEN`]; a mute
-    /// carries `durationInHours` (required by the lexicon).
+    /// carries `durationInHours` (required by the lexicon); 
+    /// bounds: at most [`MAX_POLICIES`] policies, each policy and
+    /// the severity at most [`MAX_POLICY_BYTES`] bytes with no U+0000, a
+    /// strike count within ±[`MAX_STRIKE_COUNT`]; a priority score event's
+    /// `score` present and 0–100.
     ///
     /// # Errors
     ///
@@ -290,6 +343,50 @@ impl Event {
         if self.kind == EventType::Mute && self.duration_in_hours.is_none() {
             return Err(XrpcError::invalid_request("a mute needs durationInHours"));
         }
+        if self.policies.len() > MAX_POLICIES {
+            return Err(XrpcError::invalid_request("at most 5 policies"));
+        }
+        let bad = |s: &str| s.len() > MAX_POLICY_BYTES || s.contains('\0');
+        if self.policies.iter().any(|p| bad(p)) {
+            return Err(XrpcError::invalid_request(
+                "a policy may hold at most 2000 bytes and no U+0000",
+            ));
+        }
+        if self.severity_level.as_deref().is_some_and(bad) {
+            return Err(XrpcError::invalid_request(
+                "severityLevel may hold at most 2000 bytes and no U+0000",
+            ));
+        }
+        if self
+            .strike_count
+            .is_some_and(|n| n.unsigned_abs() > MAX_STRIKE_COUNT.unsigned_abs())
+        {
+            return Err(XrpcError::invalid_request(
+                "strikeCount must be between -1000000 and 1000000",
+            ));
+        }
+        if self.kind == EventType::PriorityScore {
+            match self.priority_score {
+                Some(s) if (0..=100).contains(&s) => {}
+                Some(_) => {
+                    return Err(XrpcError::invalid_request(
+                        "score must be between 0 and 100",
+                    ));
+                }
+                None => {
+                    return Err(XrpcError::invalid_request(
+                        "a priority score event needs score",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
+
+/// At most this many `policies` on an event (`lex/moderation/defs.json`).
+pub const MAX_POLICIES: usize = 5;
+/// A policy or severity string's bound in bytes.
+pub const MAX_POLICY_BYTES: usize = 2000;
+/// A strike count's bound either side of zero.
+pub const MAX_STRIKE_COUNT: i32 = 1_000_000;

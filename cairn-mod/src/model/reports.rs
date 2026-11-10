@@ -192,7 +192,10 @@ pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
         | EventType::ResolveAppeal
         | EventType::Mute
         | EventType::Unmute
-        | EventType::Tag => None,
+        | EventType::Tag
+        | EventType::PriorityScore
+        | EventType::MuteReporter
+        | EventType::UnmuteReporter => None,
     }
 }
 

@@ -215,3 +215,84 @@ fn the_skipped_counter_is_rendered_at_zero() {
         "{body}"
     );
 }
+
+/// ,  (S4-11): with levels and a mapping, a mapped
+/// report's ticket gets the level, score and target; an unmapped reason
+/// stays null; `routeReports` re-stamps after the mapping changes.
+#[sqlx::test]
+async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
+    use crate::auth::roles::Role;
+    use crate::model::settings::{self, Scope, Upsert};
+    let put = |key: &'static str, value: serde_json::Value| {
+        let pool = pool.clone();
+        async move {
+            settings::upsert(
+                &pool,
+                SERVICE,
+                "did:plc:admin",
+                Role::Admin,
+                &Upsert {
+                    key: key.into(),
+                    scope: Scope::Instance,
+                    value,
+                    description: None,
+                    manager_role: Some(settings::ROLE_ADMIN.into()),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    };
+    put(
+        settings::PRIORITY_LEVELS,
+        serde_json::json!({
+            "high": {"name": "High", "targetResolutionMinutes": 60, "score": 90},
+            "low": {"name": "Low", "targetResolutionMinutes": 600, "score": 10}}),
+    )
+    .await;
+    put(
+        settings::REPORT_PRIORITY_LEVELS,
+        serde_json::json!({SPAM: "high"}),
+    )
+    .await;
+    let spam = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
+        .report_type(SPAM)
+        .insert(&pool)
+        .await;
+    let other = EventFixture::new("modEventReport", &TestSubject::account("did:plc:b"))
+        .report_type("tools.ozone.report.defs#reasonRude")
+        .insert(&pool)
+        .await;
+    router(&pool).tick().await.unwrap();
+    type P = (Option<String>, Option<i32>, Option<i32>);
+    let stamp = |ev: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, P>(
+                "SELECT priority_level, priority_score, priority_target_minutes
+                 FROM report WHERE event_id = $1",
+            )
+            .bind(ev)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(stamp(spam).await, (Some("high".into()), Some(90), Some(60)));
+    assert_eq!(stamp(other).await, (None, None, None));
+    // The mapping changes; routeReports re-stamps the unmatched reports.
+    put(
+        settings::REPORT_PRIORITY_LEVELS,
+        serde_json::json!({SPAM: "low"}),
+    )
+    .await;
+    let (lo, hi): (i64, i64) = sqlx::query_as("SELECT min(id), max(id) FROM report")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    crate::xrpc::report::moves::route_reports_as(&pool, lo, hi, Role::Moderator, SERVICE)
+        .await
+        .unwrap();
+    assert_eq!(stamp(spam).await, (Some("low".into()), Some(10), Some(600)));
+    assert_eq!(stamp(other).await, (None, None, None));
+}

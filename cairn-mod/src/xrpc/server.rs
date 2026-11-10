@@ -1,5 +1,5 @@
-//! `tools.ozone.server.getConfig` and `tools.ozone.setting.listOptions`
-//!, both triage+.
+//! `tools.ozone.server.getConfig`, triage+. ( empty
+//! `tools.ozone.setting.listOptions` is replaced by [`super::setting`].)
 //!
 //! **getConfig** mirrors Ozone's answer (`api/server/getConfig.ts`):
 //! `viewer.role` as the `tools.ozone.team.defs#role…` token, `appview.url`
@@ -10,8 +10,6 @@
 //! first `[[enforcement.pds]]` target, else cairn's own public URL; it does
 //! not depend on the mode. `chat`, `blobDivert` and `verifierDid` are left out: cairn
 //! has no chat, blob divert or verifier.
-//!
-//! **listOptions** answers `{options: []}` in .
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -24,8 +22,6 @@ use crate::config::Config;
 
 /// `tools.ozone.server.getConfig`.
 pub const GET_CONFIG: &str = "tools.ozone.server.getConfig";
-/// `tools.ozone.setting.listOptions`.
-pub const LIST_OPTIONS: &str = "tools.ozone.setting.listOptions";
 
 /// A role's `tools.ozone.team.defs` token.
 pub fn role_token(role: Role) -> &'static str {
@@ -63,18 +59,6 @@ pub async fn get_config(State(st): State<AppState>, headers: HeaderMap) -> Respo
     };
     match require(c.role, Capability::View) {
         Ok(role) => axum::Json(config_body(&st.config, role)).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-/// `GET /xrpc/tools.ozone.setting.listOptions`.
-pub async fn list_options(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    let c = match caller(&st, &headers, LIST_OPTIONS).await {
-        Ok(c) => c,
-        Err(e) => return e.into_response(),
-    };
-    match require(c.role, Capability::View) {
-        Ok(_) => axum::Json(json!({"options": []})).into_response(),
         Err(e) => e.into_response(),
     }
 }

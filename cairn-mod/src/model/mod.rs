@@ -14,5 +14,7 @@ pub mod record;
 pub mod reports;
 pub mod safelink;
 pub mod scope;
+pub mod settings;
 pub mod snapshot;
+pub mod strikes;
 pub mod subject;

@@ -641,11 +641,15 @@ pub async fn insert_ticket(
     let account = Subject::account(plan.subject.did())
         .map_err(|e| sqlx::Error::Protocol(format!("appeal subject: {e}")))?;
     let is_muted = crate::model::events::muted_now(tx.conn(), &account).await?;
+    // : the report priority, from the settings read now.
+    let pair = crate::model::settings::priority_pair(tx.conn(), service_did).await?;
+    let level = pair.resolve(INBOX_APPEAL_REASON);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO report
              (event_id, queue_id, queued_at, action_event_ids, is_muted, is_automated, status,
-              report_type, did, record_path, reporter_did, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $11, $6, $7, $8, $9, $8, $10, $10)
+              report_type, did, record_path, reporter_did, created_at, updated_at,
+              priority_level, priority_score, priority_target_minutes)
+         VALUES ($1, $2, $3, $4, $5, $11, $6, $7, $8, $9, $8, $10, $10, $12, $13, $14)
          RETURNING id",
     )
     .bind(event_id)
@@ -659,6 +663,9 @@ pub async fn insert_ticket(
     .bind(plan.subject.status_path())
     .bind(created_at)
     .bind(is_automated)
+    .bind(level.map(|l| l.id.clone()))
+    .bind(level.map(|l| l.score))
+    .bind(level.map(|l| l.target_minutes))
     .fetch_one(tx.conn())
     .await?;
     if let Some(note) = &plan.assignment.routing_note {

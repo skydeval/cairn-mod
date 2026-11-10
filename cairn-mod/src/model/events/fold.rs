@@ -151,7 +151,10 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         | EventType::Unmute
         | EventType::Comment
         | EventType::Tag
-        | EventType::Label => s.review_state,
+        | EventType::Label
+        | EventType::PriorityScore
+        | EventType::MuteReporter
+        | EventType::UnmuteReporter => s.review_state,
     };
 
     // appealed: true-only clears on the answering events.

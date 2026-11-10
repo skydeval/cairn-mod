@@ -457,7 +457,25 @@ async fn route_batch(
             .map_err(db)?;
         let none = Vec::new();
         let mut out = Routed::default();
+        // : every report re-resolved is re-stamped with the
+        // priority settings read once for the batch.
+        let priorities = crate::model::settings::priority_pair(tx.conn(), service_did)
+            .await
+            .map_err(db)?;
         for r in &rows {
+            let level = priorities.resolve(&r.report_type);
+            sqlx::query(
+                "UPDATE report SET priority_level = $2, priority_score = $3,
+                                   priority_target_minutes = $4
+                 WHERE id = $1",
+            )
+            .bind(r.id)
+            .bind(level.map(|l| l.id.clone()))
+            .bind(level.map(|l| l.score))
+            .bind(level.map(|l| l.target_minutes))
+            .execute(tx.conn())
+            .await
+            .map_err(db)?;
             let collection = r.record_path.split_once('/').map(|(c, _)| c);
             let subject_type = if r.record_path.is_empty() {
                 "account"

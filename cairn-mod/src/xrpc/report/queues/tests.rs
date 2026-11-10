@@ -392,3 +392,82 @@ async fn updating(pool: PgPool) {
     .await;
     assert_eq!(s, 200);
 }
+
+///  (S4-12): with a policy list configured, its keys are
+/// accepted on create and update and an unknown key is refused naming it.
+#[sqlx::test]
+async fn recommended_policies_are_policy_list_keys(pool: PgPool) {
+    use crate::model::settings::{self, Scope, Upsert};
+    let e = env(&pool).await;
+    let m = e.member("did:plc:m", Role::Moderator).await;
+    // No list: an empty list is accepted.
+    let (s, v) = create(
+        &e,
+        &m,
+        json!({"name": "E", "subjectTypes": ["account"], "recommendedPolicies": []}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    settings::upsert(
+        &pool,
+        "did:web:mod.example",
+        "did:plc:admin",
+        Role::Admin,
+        &Upsert {
+            key: settings::POLICY_LIST.into(),
+            scope: Scope::Instance,
+            value: json!({"harassment": {"name": "Anti-Harassment", "description": "d"},
+                          "spam": {"name": "Spam", "description": "d"}}),
+            description: None,
+            manager_role: Some(settings::ROLE_ADMIN.into()),
+        },
+    )
+    .await
+    .unwrap();
+    let (s, v) = create(
+        &e,
+        &m,
+        json!({"name": "K", "subjectTypes": ["record"], "collection": PP,
+               "reportTypes": [SPAM], "recommendedPolicies": ["harassment", "spam"]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let id = v["queue"]["id"]
+        .as_i64()
+        .or_else(|| v["id"].as_i64())
+        .unwrap();
+    let (s, v) = create(
+        &e,
+        &m,
+        json!({"name": "U", "subjectTypes": ["record"], "collection": PP,
+               "reportTypes": [RUDE], "recommendedPolicies": ["spam", "nope", "Spam"]}),
+    )
+    .await;
+    assert_eq!(
+        (s, v["error"].as_str(), v["message"].as_str()),
+        (
+            400,
+            Some("InvalidRecommendedPolicies"),
+            Some("Unknown recommended policy keys: nope, Spam")
+        )
+    );
+    let (s, _) = e
+        .post(
+            UPDATE_QUEUE,
+            &json!({"queueId": id, "recommendedPolicies": ["spam"]}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (s, v) = e
+        .post(
+            UPDATE_QUEUE,
+            &json!({"queueId": id, "recommendedPolicies": ["x"]}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("InvalidRecommendedPolicies"))
+    );
+}

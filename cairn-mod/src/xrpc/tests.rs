@@ -441,15 +441,15 @@ async fn unlisted_methods_answer_501(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn list_options_is_empty_for_triage(pool: PgPool) {
+async fn list_options_with_none_stored_is_empty_for_triage(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
     assert_eq!(
-        e.get(server::LIST_OPTIONS, "", Some(&t)).await,
+        e.get(setting::LIST_OPTIONS, "", Some(&t)).await,
         (200, json!({"options": []}))
     );
     let o = e.issuer("did:plc:outsider");
-    assert_eq!(e.get(server::LIST_OPTIONS, "", Some(&o)).await.0, 401);
+    assert_eq!(e.get(setting::LIST_OPTIONS, "", Some(&o)).await.0, 401);
 }
 
 #[sqlx::test]

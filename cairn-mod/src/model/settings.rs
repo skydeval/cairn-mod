@@ -1,0 +1,946 @@
+//! Settings: Ozone's `tools.ozone.setting.*`
+//! options, stored and served as Ozone has them.
+//!
+//! - [`list`]: `listOptions`;
+//! - [`upsert`]: `upsertOption` with its gates and the validators
+//!   of the five keys;
+//! - [`remove`]: `removeOptions`;
+//! - the readers the server uses, each reading the instance row owned by the
+//!   service DID with no lock at the start of its request or batch:
+//!   [`protected_tags`], [`policy_list`], [`priority_pair`].
+//!
+//! Settings are not audit-chained and write no event; every write logs
+//! `event = "setting_changed"` with the key, scope and the caller's DID.
+//! Times are the database clock.
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, PgPool};
+
+use crate::auth::roles::Role;
+use crate::error::XrpcError;
+use crate::xrpc::compat::time;
+
+/// `tools.ozone.setting.protectedTags`.
+pub const PROTECTED_TAGS: &str = "tools.ozone.setting.protectedTags";
+/// `tools.ozone.setting.policyList`.
+pub const POLICY_LIST: &str = "tools.ozone.setting.policyList";
+/// `tools.ozone.setting.severityLevels`.
+pub const SEVERITY_LEVELS: &str = "tools.ozone.setting.severityLevels";
+/// `tools.ozone.setting.priorityLevels`.
+pub const PRIORITY_LEVELS: &str = "tools.ozone.setting.priorityLevels";
+/// `tools.ozone.setting.reportPriorityLevels`.
+pub const REPORT_PRIORITY_LEVELS: &str = "tools.ozone.setting.reportPriorityLevels";
+
+/// `tools.ozone.team.defs#roleAdmin`.
+pub const ROLE_ADMIN: &str = "tools.ozone.team.defs#roleAdmin";
+/// `tools.ozone.team.defs#roleModerator`.
+pub const ROLE_MODERATOR: &str = "tools.ozone.team.defs#roleModerator";
+/// `tools.ozone.team.defs#roleTriage`.
+pub const ROLE_TRIAGE: &str = "tools.ozone.team.defs#roleTriage";
+/// `tools.ozone.team.defs#roleVerifier`.
+pub const ROLE_VERIFIER: &str = "tools.ozone.team.defs#roleVerifier";
+
+/// The four manager roles.
+pub const ROLES: [&str; 4] = [ROLE_ADMIN, ROLE_MODERATOR, ROLE_TRIAGE, ROLE_VERIFIER];
+
+/// Whether `key` is one of the two priority keys.
+pub fn is_priority_key(key: &str) -> bool {
+    key == PRIORITY_LEVELS || key == REPORT_PRIORITY_LEVELS
+}
+
+/// A setting's scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Owned by the service DID.
+    Instance,
+    /// Owned by the caller.
+    Personal,
+}
+
+impl Scope {
+    /// The stored text.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Instance => "instance",
+            Self::Personal => "personal",
+        }
+    }
+
+    /// The scope a request names: `personal`, else instance (Ozone's
+    /// reading of any other value).
+    pub fn of(s: Option<&str>) -> Self {
+        if s == Some("personal") {
+            Self::Personal
+        } else {
+            Self::Instance
+        }
+    }
+}
+
+/// A stored option.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct OptionRow {
+    /// The row id (the cursor).
+    pub id: i32,
+    /// The key (an NSID).
+    pub key: String,
+    /// The owner DID.
+    pub did: String,
+    /// The value.
+    pub value: Value,
+    /// The description, `''` when unset.
+    pub description: String,
+    /// The manager role.
+    pub manager_role: Option<String>,
+    /// `instance` or `personal`.
+    pub scope: String,
+    /// Created by (the owner DID).
+    pub created_by: String,
+    /// Last updated by (the owner DID).
+    pub last_updated_by: String,
+    /// Created.
+    pub created_at: DateTime<Utc>,
+    /// Updated.
+    pub updated_at: DateTime<Utc>,
+}
+
+const COLUMNS: &str = "id, key, did, value, description, manager_role, scope, created_by, \
+     last_updated_by, created_at, updated_at";
+
+/// `tools.ozone.setting.defs#option` ():
+/// `managerRole` omitted when null, `description` when empty.
+pub fn option_view(r: &OptionRow) -> Value {
+    let mut v = json!({
+        "key": r.key,
+        "value": r.value,
+        "did": r.did,
+        "scope": r.scope,
+        "createdBy": r.created_by,
+        "lastUpdatedBy": r.last_updated_by,
+        "createdAt": time(r.created_at),
+        "updatedAt": time(r.updated_at),
+    });
+    if let Some(m) = &r.manager_role {
+        v["managerRole"] = m.clone().into();
+    }
+    if !r.description.is_empty() {
+        v["description"] = r.description.clone().into();
+    }
+    v
+}
+
+fn like_prefix(p: &str) -> String {
+    format!(
+        "{}%",
+        p.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
+/// A `listOptions` query.
+#[derive(Debug, Clone, Default)]
+pub struct ListQuery {
+    /// 1–100, default 50 (checked by the caller).
+    pub limit: i64,
+    /// The last row id of the previous page.
+    pub cursor: Option<String>,
+    /// `personal` or instance.
+    pub scope: Option<String>,
+    /// A literal key prefix.
+    pub prefix: Option<String>,
+    /// Keys (ignored with a prefix).
+    pub keys: Vec<String>,
+}
+
+/// `listOptions` for `caller` on an instance whose service DID is
+/// `service_did`: the page and its cursor (the last row's id whenever the
+/// page is non-empty).
+///
+/// # Errors
+///
+/// `400 InvalidRequest` ("invalid cursor"); a database error.
+pub async fn list(
+    pool: &PgPool,
+    service_did: &str,
+    caller: &str,
+    q: &ListQuery,
+) -> Result<(Vec<OptionRow>, Option<String>), crate::error::Error> {
+    let scope = Scope::of(q.scope.as_deref());
+    let owner = match scope {
+        Scope::Personal => caller,
+        Scope::Instance => service_did,
+    };
+    let cursor = q
+        .cursor
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .map(|c| {
+            c.parse::<i32>()
+                .map_err(|_| XrpcError::invalid_request("invalid cursor"))
+        })
+        .transpose()?;
+    let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
+        "SELECT {COLUMNS} FROM setting WHERE scope = "
+    ));
+    qb.push_bind(scope.as_str())
+        .push(" AND did = ")
+        .push_bind(owner);
+    match q.prefix.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => {
+            qb.push(" AND key LIKE ").push_bind(like_prefix(p));
+        }
+        None if !q.keys.is_empty() => {
+            qb.push(" AND key = ANY(")
+                .push_bind(q.keys.clone())
+                .push(")");
+        }
+        None => {}
+    }
+    if let Some(c) = cursor {
+        qb.push(" AND id < ").push_bind(c);
+    }
+    qb.push(" ORDER BY id DESC LIMIT ").push_bind(q.limit);
+    let rows: Vec<OptionRow> = qb.build_query_as().fetch_all(pool).await?;
+    let next = rows.last().map(|r| r.id.to_string());
+    Ok((rows, next))
+}
+
+/// One option by owner, scope and key.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn get(
+    conn: &mut PgConnection,
+    owner: &str,
+    scope: Scope,
+    key: &str,
+) -> Result<Option<OptionRow>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM setting WHERE did = $1 AND scope = $2 AND key = $3"
+    ))
+    .bind(owner)
+    .bind(scope.as_str())
+    .bind(key)
+    .fetch_optional(conn)
+    .await
+}
+
+/// The instance value of `key`, if set (the readers' one unlocked read).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn instance_value(
+    conn: &mut PgConnection,
+    service_did: &str,
+    key: &str,
+) -> Result<Option<Value>, sqlx::Error> {
+    Ok(get(conn, service_did, Scope::Instance, key)
+        .await?
+        .map(|r| r.value))
+}
+
+/// The roles whose instance rows `role` may change.
+pub fn manageable_roles(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::Admin => &ROLES,
+        Role::Moderator => &[ROLE_MODERATOR, ROLE_TRIAGE],
+        Role::Triage => &[ROLE_TRIAGE],
+    }
+}
+
+/// An `upsertOption` input.
+#[derive(Debug, Clone)]
+pub struct Upsert {
+    /// The key (an NSID; checked by the caller).
+    pub key: String,
+    /// `personal` or instance.
+    pub scope: Scope,
+    /// The value.
+    pub value: Value,
+    /// The description.
+    pub description: Option<String>,
+    /// The requested manager role.
+    pub manager_role: Option<String>,
+}
+
+fn priority_gate(key_is_priority: bool, scope: Scope, role: Role) -> Result<(), XrpcError> {
+    if !key_is_priority {
+        return Ok(());
+    }
+    if scope != Scope::Instance {
+        return Err(XrpcError::invalid_request(
+            "Report priority settings must have instance scope",
+        ));
+    }
+    if role != Role::Admin {
+        return Err(XrpcError::authentication_required_msg(
+            "Only admins can manage report priorities",
+        ));
+    }
+    Ok(())
+}
+
+/// `upsertOption`, by `caller` with `role`: the gates in order,
+/// the validator, the upsert and its read-back. A refusal writes no row.
+///
+/// # Errors
+///
+/// `400 InvalidRequest`, `401 AuthenticationRequired` (each with Ozone's
+/// message); a database error.
+pub async fn upsert(
+    pool: &PgPool,
+    service_did: &str,
+    caller: &str,
+    role: Role,
+    u: &Upsert,
+) -> Result<OptionRow, crate::error::Error> {
+    priority_gate(is_priority_key(&u.key), u.scope, role)?;
+    let mut tx = pool.begin().await?;
+    let (owner, manager_role) = match u.scope {
+        Scope::Personal => {
+            if u.value.is_null() {
+                return Err(XrpcError::invalid_request("Invalid value").into());
+            }
+            (caller, None)
+        }
+        Scope::Instance => {
+            let existing = get(&mut tx, service_did, Scope::Instance, &u.key).await?;
+            if let Some(m) = existing.as_ref().and_then(|e| e.manager_role.as_deref())
+                && !manageable_roles(role).contains(&m)
+            {
+                return Err(XrpcError::authentication_required_msg(format!(
+                    "Not permitted to update setting {}",
+                    u.key
+                ))
+                .into());
+            }
+            let manager_role = u
+                .manager_role
+                .as_deref()
+                .filter(|m| ROLES.contains(m))
+                .map(str::to_owned);
+            if u.value.is_null() && !is_priority_key(&u.key) {
+                return Err(XrpcError::invalid_request("Invalid value").into());
+            }
+            validate(
+                &mut tx,
+                service_did,
+                &u.key,
+                &u.value,
+                manager_role.as_deref(),
+            )
+            .await?;
+            (service_did, manager_role)
+        }
+    };
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO setting (key, did, value, description, manager_role, scope, created_by,
+                              last_updated_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $2, $2, $7, $7)
+         ON CONFLICT (did, scope, key) DO UPDATE SET
+             value = EXCLUDED.value, updated_at = EXCLUDED.updated_at,
+             description = EXCLUDED.description, manager_role = EXCLUDED.manager_role,
+             last_updated_by = EXCLUDED.last_updated_by",
+    )
+    .bind(&u.key)
+    .bind(owner)
+    .bind(&u.value)
+    .bind(u.description.as_deref().unwrap_or(""))
+    .bind(&manager_role)
+    .bind(u.scope.as_str())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    let row = get(&mut tx, owner, u.scope, &u.key)
+        .await?
+        .ok_or_else(XrpcError::internal)?;
+    tx.commit().await?;
+    tracing::info!(
+        event = "setting_changed",
+        key = %u.key,
+        scope = u.scope.as_str(),
+        by = %caller,
+        op = "upsert"
+    );
+    Ok(row)
+}
+
+/// `removeOptions`, by `caller` with `role`. Keys that are absent
+/// or not deletable by the caller are skipped silently; a row with a null
+/// `managerRole` is never deleted from the instance scope (as Ozone).
+///
+/// # Errors
+///
+/// `400 InvalidRequest`, `401 AuthenticationRequired`; a database error.
+pub async fn remove(
+    pool: &PgPool,
+    service_did: &str,
+    caller: &str,
+    role: Role,
+    keys: &[String],
+    scope: Scope,
+) -> Result<u64, crate::error::Error> {
+    priority_gate(keys.iter().any(|k| is_priority_key(k)), scope, role)?;
+    let mut tx = pool.begin().await?;
+    let removed = match scope {
+        Scope::Personal => sqlx::query(
+            "DELETE FROM setting WHERE scope = 'personal' AND did = $1 AND key = ANY($2)",
+        )
+        .bind(caller)
+        .bind(keys)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected(),
+        Scope::Instance => {
+            let has = |k: &str| keys.iter().any(|x| x == k);
+            if has(PRIORITY_LEVELS) && !has(REPORT_PRIORITY_LEVELS) {
+                let mapping = instance_value(&mut tx, service_did, REPORT_PRIORITY_LEVELS).await?;
+                if mapping
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .is_some_and(|m| !m.is_empty())
+                {
+                    return Err(XrpcError::invalid_request(
+                        "Remove report priority levels before removing priority levels",
+                    )
+                    .into());
+                }
+            }
+            let roles: Vec<String> = manageable_roles(role)
+                .iter()
+                .map(|r| (*r).to_owned())
+                .collect();
+            sqlx::query(
+                "DELETE FROM setting WHERE scope = 'instance' AND did = $1 AND key = ANY($2)
+                   AND manager_role = ANY($3)",
+            )
+            .bind(service_did)
+            .bind(keys)
+            .bind(roles)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        }
+    };
+    tx.commit().await?;
+    tracing::info!(
+        event = "setting_changed",
+        keys = %keys.join(","),
+        scope = scope.as_str(),
+        by = %caller,
+        op = "remove",
+        removed
+    );
+    Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// The validators
+// ---------------------------------------------------------------------------
+
+fn bad(msg: impl Into<String>) -> XrpcError {
+    XrpcError::invalid_request(msg.into())
+}
+
+/// JavaScript's truthiness of a JSON value.
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// The entries of a value JavaScript's `typeof … === 'object'` test lets
+/// through: an object's entries (an array has none by name). `None` for
+/// anything else.
+fn js_object(v: &Value) -> Option<Vec<(&str, &Value)>> {
+    match v {
+        Value::Object(m) => Some(m.iter().map(|(k, v)| (k.as_str(), v)).collect()),
+        Value::Array(_) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// An entry's field, as JavaScript reads `val[name]` (an array has none).
+fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    v.as_object().and_then(|m| m.get(name))
+}
+
+fn is_int(v: &Value) -> bool {
+    v.as_i64().is_some() || v.as_u64().is_some() || v.as_f64().is_some_and(|f| f.fract() == 0.0)
+}
+
+fn as_num(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+/// Run `key`'s validator (instance upserts only) on `value` with the row's
+/// new `manager_role`. Keys without one pass. cairn refuses an array on
+/// `protectedTags`, `policyList` and `severityLevels` ("Invalid value"),
+/// where Ozone's `typeof` test lets it through to an ill-defined result.
+///
+/// # Errors
+///
+/// `400 InvalidRequest` with Ozone's message; a database error (the cross-key
+/// reads of the priority pair).
+pub async fn validate(
+    conn: &mut PgConnection,
+    service_did: &str,
+    key: &str,
+    value: &Value,
+    manager_role: Option<&str>,
+) -> Result<(), crate::error::Error> {
+    let admin = manager_role == Some(ROLE_ADMIN);
+    match key {
+        PROTECTED_TAGS => {
+            if !admin {
+                return Err(bad("Only admins should be able to configure protected tags").into());
+            }
+            let entries = plain_object(value)?;
+            for (tag, val) in entries {
+                if js_object(val).is_none() {
+                    return Err(bad(format!("Invalid configuration for tag {tag}")).into());
+                }
+                let roles = field(val, "roles");
+                let mods = field(val, "moderators");
+                if !truthy(roles) && !truthy(mods) {
+                    return Err(bad(format!(
+                        "Must define who a list of moderators or a role who can action subjects with {tag} tag"
+                    ))
+                    .into());
+                }
+                if truthy(roles) {
+                    match roles {
+                        Some(Value::Array(a)) if a.is_empty() => {
+                            return Err(bad(format!(
+                                "Must define at least one role for tag {tag}"
+                            ))
+                            .into());
+                        }
+                        Some(Value::Array(_)) => {}
+                        _ => {
+                            return Err(bad(format!(
+                                "Roles must be an array of moderator roles for tag {tag}"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+                if truthy(mods) {
+                    match mods {
+                        Some(Value::Array(a)) if a.is_empty() => {
+                            return Err(bad(format!(
+                                "Must define at least one moderator DID for tag {tag}"
+                            ))
+                            .into());
+                        }
+                        Some(Value::Array(_)) => {}
+                        _ => {
+                            return Err(bad(format!(
+                                "Moderators must be an array of moderator DIDs for tag {tag}"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        POLICY_LIST => {
+            if !admin {
+                return Err(bad("Only admins should be able to manage policy list").into());
+            }
+            for (policy, val) in plain_object(value)? {
+                if js_object(val).is_none() {
+                    return Err(bad(format!("Invalid configuration for policy {policy}")).into());
+                }
+                if !truthy(field(val, "name")) || !truthy(field(val, "description")) {
+                    return Err(bad(format!(
+                        "Must define a name and description for policy {policy}"
+                    ))
+                    .into());
+                }
+                let Some(levels) = field(val, "severityLevels") else {
+                    continue;
+                };
+                let Some(levels) = js_object(levels).or_else(|| levels.is_null().then(Vec::new))
+                else {
+                    return Err(bad(format!(
+                        "Severity levels must be an object for policy {policy}"
+                    ))
+                    .into());
+                };
+                let mut has_default = false;
+                for (sev, sv) in levels {
+                    if js_object(sv).is_none() {
+                        return Err(bad(format!(
+                            "Invalid configuration for severity level {sev} in policy {policy}"
+                        ))
+                        .into());
+                    }
+                    if field(sv, "description").is_some_and(|d| !d.is_string()) {
+                        return Err(bad(format!(
+                            "Description must be a string for severity level {sev} in policy {policy}"
+                        ))
+                        .into());
+                    }
+                    if let Some(d) = field(sv, "isDefault") {
+                        let Some(d) = d.as_bool() else {
+                            return Err(bad(format!(
+                                "isDefault must be a boolean for severity level {sev} in policy {policy}"
+                            ))
+                            .into());
+                        };
+                        if d {
+                            if has_default {
+                                return Err(bad(format!(
+                                    "Only one severity level can be the default for policy {policy}"
+                                ))
+                                .into());
+                            }
+                            has_default = true;
+                        }
+                    }
+                    if let Some(t) = field(sv, "targetServices") {
+                        let Some(t) = t.as_array() else {
+                            return Err(bad(format!(
+                                "targetServices must be an array for severity level {sev} in policy {policy}"
+                            ))
+                            .into());
+                        };
+                        if t.iter().any(|s| !s.is_string()) {
+                            return Err(bad(format!(
+                                "Each target service must be a string for severity level {sev} in policy {policy}"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        SEVERITY_LEVELS => {
+            if !admin {
+                return Err(bad("Only admins should be able to manage severity levels").into());
+            }
+            for (level, val) in plain_object(value)? {
+                if js_object(val).is_none() {
+                    return Err(
+                        bad(format!("Invalid configuration for severity level {level}")).into(),
+                    );
+                }
+                let int_at_least = |name: &str, min: f64| {
+                    field(val, name)
+                        .is_none_or(|v| is_int(v) && as_num(v).is_some_and(|n| n >= min))
+                };
+                if !int_at_least("strikeCount", 0.0) {
+                    return Err(bad(format!(
+                        "Strike count must be a non-negative integer for severity level {level}"
+                    ))
+                    .into());
+                }
+                if !int_at_least("strikeOnOccurrence", 1.0) {
+                    return Err(bad(format!(
+                        "Strike on occurrence must be a positive integer for severity level {level}"
+                    ))
+                    .into());
+                }
+                if field(val, "needsTakedown").is_some_and(|v| !v.is_boolean()) {
+                    return Err(bad(format!(
+                        "Needs takedown must be a boolean for severity level {level}"
+                    ))
+                    .into());
+                }
+                if field(val, "expiresInDays").is_some() {
+                    return Err(bad(format!(
+                        "Use expiryInDays instead of expiresInDays for severity level {level}"
+                    ))
+                    .into());
+                }
+                let safe = field(val, "expiryInDays").is_none_or(|v| {
+                    is_int(v)
+                        && as_num(v).is_some_and(|n| (0.0..=9_007_199_254_740_991.0).contains(&n))
+                });
+                if !safe {
+                    return Err(bad(format!(
+                        "Expiry in days must be a non-negative safe integer for severity level {level}"
+                    ))
+                    .into());
+                }
+                if !int_at_least("firstOccurrenceStrikeCount", 0.0) {
+                    return Err(bad(format!(
+                        "First occurrence strike count must be a non-negative integer for severity level {level}"
+                    ))
+                    .into());
+                }
+            }
+            Ok(())
+        }
+        PRIORITY_LEVELS => {
+            if !admin {
+                return Err(bad("Priority levels must have an admin managerRole").into());
+            }
+            let Some(levels) = value.as_object() else {
+                return Err(bad("Invalid priority levels configuration").into());
+            };
+            let mut scores = std::collections::BTreeSet::new();
+            for (level, val) in levels {
+                if level.trim().is_empty() || level != level.trim() || !val.is_object() {
+                    return Err(bad(format!("Invalid priority level {level}")).into());
+                }
+                if field(val, "name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|n| n.trim().is_empty())
+                {
+                    return Err(bad(format!("Priority level {level} must define a name")).into());
+                }
+                let target = field(val, "targetResolutionMinutes");
+                if !target.is_some_and(|t| {
+                    is_int(t) && as_num(t).is_some_and(|n| n > 0.0 && n <= 2_147_483_647.0)
+                }) {
+                    return Err(bad(format!(
+                        "Priority level {level} must define a positive integer targetResolutionMinutes no greater than 2147483647"
+                    ))
+                    .into());
+                }
+                let score = field(val, "score")
+                    .filter(|s| is_int(s))
+                    .and_then(as_num)
+                    .filter(|n| (0.0..=100.0).contains(n));
+                let Some(score) = score else {
+                    return Err(bad(format!(
+                        "Priority level {level} must define an integer score between 0 and 100"
+                    ))
+                    .into());
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let score = score as i64;
+                if !scores.insert(score) {
+                    return Err(bad(format!("Priority level score {score} must be unique")).into());
+                }
+            }
+            let mapping = instance_value(conn, service_did, REPORT_PRIORITY_LEVELS).await?;
+            known_levels(mapping.as_ref(), Some(value))?;
+            Ok(())
+        }
+        REPORT_PRIORITY_LEVELS => {
+            if !admin {
+                return Err(bad("Report priority levels must have an admin managerRole").into());
+            }
+            let Some(mapping) = value.as_object() else {
+                return Err(bad("Invalid report priority levels configuration").into());
+            };
+            for (reason, level) in mapping {
+                if reason.trim().is_empty() || level.as_str().is_none_or(|l| l.trim().is_empty()) {
+                    return Err(bad(format!(
+                        "Invalid priority mapping for report reason {reason}"
+                    ))
+                    .into());
+                }
+            }
+            let levels = instance_value(conn, service_did, PRIORITY_LEVELS).await?;
+            known_levels(Some(value), levels.as_ref())?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A validated key's value must be a JSON object (cairn refuses an array
+/// or `null`, "Invalid value").
+fn plain_object(value: &Value) -> Result<&Map<String, Value>, XrpcError> {
+    value.as_object().ok_or_else(|| bad("Invalid value"))
+}
+
+/// Every level the mapping names must exist in the levels.
+fn known_levels(mapping: Option<&Value>, levels: Option<&Value>) -> Result<(), XrpcError> {
+    let Some(mapping) = mapping.and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let levels = levels.and_then(Value::as_object);
+    let unknown: Vec<String> = mapping
+        .iter()
+        .filter(|(_, l)| {
+            !l.as_str()
+                .is_some_and(|l| levels.is_some_and(|ls| ls.contains_key(l)))
+        })
+        .map(|(r, l)| format!("{r} -> {}", l.as_str().unwrap_or_default()))
+        .collect();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(bad(format!(
+            "Unknown priority levels: {}",
+            unknown.join(", ")
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Typed readers
+// ---------------------------------------------------------------------------
+
+/// One protected tag's rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagRule {
+    /// `roles`, when configured.
+    pub roles: Option<Vec<String>>,
+    /// `moderators`, when configured.
+    pub moderators: Option<Vec<String>>,
+}
+
+fn strings(v: Option<&Value>) -> Option<Vec<String>> {
+    v.and_then(Value::as_array).map(|a| {
+        a.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// The instance `protectedTags`, tag → rule.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn protected_tags(
+    conn: &mut PgConnection,
+    service_did: &str,
+) -> Result<std::collections::BTreeMap<String, TagRule>, sqlx::Error> {
+    let v = instance_value(conn, service_did, PROTECTED_TAGS).await?;
+    Ok(v.as_ref()
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .map(|(tag, rule)| {
+                    (
+                        tag.clone(),
+                        TagRule {
+                            roles: strings(field(rule, "roles")),
+                            moderators: strings(field(rule, "moderators")),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The instance `policyList`, as stored (an object, else empty).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn policy_list(
+    conn: &mut PgConnection,
+    service_did: &str,
+) -> Result<Map<String, Value>, sqlx::Error> {
+    Ok(instance_value(conn, service_did, POLICY_LIST)
+        .await?
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default())
+}
+
+/// The instance `severityLevels`, as stored (an object, else empty).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn severity_levels(
+    conn: &mut PgConnection,
+    service_did: &str,
+) -> Result<Map<String, Value>, sqlx::Error> {
+    Ok(instance_value(conn, service_did, SEVERITY_LEVELS)
+        .await?
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default())
+}
+
+/// One priority level (`ozone/setting/types.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorityLevel {
+    /// The level id.
+    pub id: String,
+    /// Its score.
+    pub score: i32,
+    /// `targetResolutionMinutes`.
+    pub target_minutes: i32,
+}
+
+/// The instance priority pair: levels by id, and the reason → level
+/// mapping. Either may be empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PriorityPair {
+    /// Levels by id.
+    pub levels: std::collections::BTreeMap<String, PriorityLevel>,
+    /// Reason type → level id.
+    pub mapping: std::collections::BTreeMap<String, String>,
+}
+
+impl PriorityPair {
+    /// `resolveReportPriorities` (): the
+    /// level of a report of `report_type`, when it is an own key of the
+    /// mapping and its level exists.
+    pub fn resolve(&self, report_type: &str) -> Option<&PriorityLevel> {
+        self.levels.get(self.mapping.get(report_type)?)
+    }
+}
+
+/// The instance priority pair, read once per batch or request.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn priority_pair(
+    conn: &mut PgConnection,
+    service_did: &str,
+) -> Result<PriorityPair, sqlx::Error> {
+    let levels = instance_value(conn, service_did, PRIORITY_LEVELS).await?;
+    let mapping = instance_value(&mut *conn, service_did, REPORT_PRIORITY_LEVELS).await?;
+    let num = |v: Option<&Value>| {
+        v.and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+    };
+    Ok(PriorityPair {
+        levels: levels
+            .as_ref()
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(id, l)| {
+                        Some((
+                            id.clone(),
+                            PriorityLevel {
+                                id: id.clone(),
+                                score: num(field(l, "score"))?,
+                                target_minutes: num(field(l, "targetResolutionMinutes"))?,
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        mapping: mapping
+            .as_ref()
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(r, l)| Some((r.clone(), l.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

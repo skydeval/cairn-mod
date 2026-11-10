@@ -87,6 +87,16 @@ impl XrpcError {
         )
     }
 
+    /// `401 AuthenticationRequired` with Ozone's own message (
+    /// setting gates).
+    pub fn authentication_required_msg(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "AuthenticationRequired",
+            Some(message),
+        )
+    }
+
     /// `401 AuthenticationRequired` with "service auth required": the one
     /// answer of the private label endpoints to every refusal.
     pub fn service_auth_required() -> Self {

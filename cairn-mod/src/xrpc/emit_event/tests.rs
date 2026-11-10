@@ -22,6 +22,8 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod strikes;
+
 const PUB: &str = "did:web:mod.example";
 const MODERATOR: &str = "did:plc:moderator";
 const TRIAGE: &str = "did:plc:triage";
