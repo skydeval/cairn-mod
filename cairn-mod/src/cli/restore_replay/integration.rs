@@ -33,7 +33,7 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::communication::send::Mailer;
 use crate::communication::send::fake::FakeMailer;
 use crate::config::{Did, Mode, PdsIdentity, PdsTarget, normalize_url};
-use crate::intake::tests::{Index, intake, scoped};
+use crate::intake::tests::{Index, cid_of, intake, scoped, value};
 use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
 use crate::outbox::pusher::PusherHandle;
@@ -561,4 +561,218 @@ async fn the_parity_steps_replay_a_restored_database(pool: PgPool) {
     );
     assert!(mailer.sends().is_empty());
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// cairn's routes and the replay's moderator, logged in at its PDS.
+async fn with_moderator(pool: &PgPool) -> (crate::xrpc::tests::Env, Url, CairnApi, Arc<Issuer>) {
+    let e = crate::xrpc::tests::env(pool).await;
+    let moderator = Arc::new(e.member(MOD, Role::Moderator).await);
+    let base = cairn(&e, pool, Arc::new(FakeMailer::default())).await;
+    let pds_url = moderator_pds(Pds {
+        issuer: moderator.clone(),
+        paths: Arc::default(),
+    })
+    .await;
+    let http = HttpClient::with_policy(FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    });
+    let api = CairnApi {
+        base: base.clone(),
+        aud: SERVICE.into(),
+        moderator: Moderator::login(&http, &pds_url, MOD, "app-password")
+            .await
+            .unwrap(),
+    };
+    (e, base, api, moderator)
+}
+
+async fn restore(pool: &PgPool) {
+    crate::outbox::restore::restored(pool, &[target()], false)
+        .await
+        .unwrap();
+    crate::outbox::restore::release_labels(pool).await.unwrap();
+}
+
+async fn plan_now(api: &CairnApi, pool: &PgPool, files: &Files) -> Plan {
+    let gate = replay_gate(pool).await.unwrap();
+    assert_eq!(gate_refusal(&gate), None);
+    gather(api, pool, gate.now, files, &AllOnTarget, None)
+        .await
+        .unwrap()
+}
+
+/// #335 end to end. A subject reversed at its end whose takedown came after
+/// the backup is taken down and reversed by the first run only, an account
+/// suspension and a record alike: `ZF` and `RF` run whole and a re-run
+/// sends nothing for them; `ZP` and `RP` stop between the takedown and the
+/// reversal, and the re-run sends only their reversals. A third run sends
+/// nothing. Each subject ends with one takedown and one reversal.
+#[sqlx::test]
+async fn a_subject_reversed_after_the_backup_is_taken_down_once_across_runs(pool: PgPool) {
+    const ZF: &str = "did:plc:replayzfull";
+    const ZP: &str = "did:plc:replayzpart";
+    const RF: &str = "at://did:plc:replayrfull/app.bsky.feed.post/3kfull";
+    const RP: &str = "at://did:plc:replayrpart/app.bsky.feed.post/3kpart";
+    let (_e, _base, api, _) = with_moderator(&pool).await;
+    restore(&pool).await;
+    let cid = |n| cid_of(&value("app.bsky.feed.post", n));
+    let records: TeamRecords = serde_json::from_value(json!({"subjects": [
+        {"subject": ZF, "taken_down_after_backup": true},
+        {"subject": ZP, "taken_down_after_backup": true},
+        {"subject": RF, "cid": cid(1), "taken_down_after_backup": true},
+        {"subject": RP, "cid": cid(2), "taken_down_after_backup": true}
+    ]}))
+    .unwrap();
+    let files = Files {
+        records,
+        export: PrismExport::default(),
+        link: None,
+    };
+    let reversal = |s: &str| (Stage::Reversals, s.to_owned(), Action::Reverse);
+    let got = |p: &Plan| -> Vec<(Stage, String, Action)> {
+        p.steps
+            .iter()
+            .map(|s| (s.stage, s.subject.clone(), s.action.clone()))
+            .collect()
+    };
+
+    // The first run plans both halves for all four.
+    let first = plan_now(&api, &pool, &files).await;
+    let down = |s: &str, hours| (Stage::Takedowns, s.to_owned(), Action::Takedown { hours });
+    assert_eq!(
+        got(&first),
+        vec![
+            down(ZF, Some(1)),
+            down(ZP, Some(1)),
+            down(RF, None),
+            down(RP, None),
+            reversal(ZF),
+            reversal(ZP),
+            reversal(RF),
+            reversal(RP),
+        ]
+    );
+    // It stops before ZP's and RP's reversals.
+    let partial = Plan {
+        steps: first
+            .steps
+            .iter()
+            .filter(|s| !(s.stage == Stage::Reversals && (s.subject == ZP || s.subject == RP)))
+            .cloned()
+            .collect(),
+        ..first.clone()
+    };
+    assert_eq!(run_plan(&api, &pool, &files, &partial).await.unwrap(), 6);
+
+    // The re-run finishes the reversals and takes nothing down again.
+    let second = plan_now(&api, &pool, &files).await;
+    assert_eq!(got(&second), vec![reversal(ZP), reversal(RP)]);
+    assert_eq!(run_plan(&api, &pool, &files, &second).await.unwrap(), 2);
+
+    // A third run sends nothing.
+    let third = plan_now(&api, &pool, &files).await;
+    assert_eq!(third.steps, Vec::new(), "{}", render(&third));
+
+    for s in [ZF, ZP, RF, RP] {
+        let n: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT action, count(*) FROM moderation_event WHERE subject_did = $1
+               AND action IN ('modEventTakedown', 'modEventReverseTakedown')
+             GROUP BY action ORDER BY action",
+        )
+        .bind(did_of(s))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            n,
+            vec![
+                ("modEventReverseTakedown".to_owned(), 1),
+                ("modEventTakedown".to_owned(), 1)
+            ],
+            "{s}"
+        );
+    }
+}
+
+/// #336: a link-safety item the guard's re-check leaves (a newer decision
+/// landed between the plan and its writes) is not sent and not counted.
+#[sqlx::test]
+async fn an_item_the_guard_leaves_is_not_counted_as_sent(pool: PgPool) {
+    let (e, base, api, moderator) = with_moderator(&pool).await;
+    let other = e.member(OTHER, Role::Moderator).await;
+    call(
+        &base,
+        crate::xrpc::safelink::ADD_RULE,
+        &moderator,
+        &json!({"url": "https://keep.example/a", "pattern": "url", "action": "block",
+                "reason": "spam", "createdBy": MOD}),
+    )
+    .await;
+    let backup = link_safety::extract(&pool).await.unwrap();
+    let m = backup.head;
+    restore(&pool).await;
+    let now = Utc::now();
+    let row = |id: i64, url: &str, created_at| ServiceRow {
+        id,
+        event_type: Some("addRule".into()),
+        url: url.into(),
+        pattern: "url".into(),
+        action: "block".into(),
+        created_at,
+    };
+    let ledger = crate::testing::temp_path("ledger.json");
+    let files = Files {
+        records: serde_json::from_value(json!({"subjects": []})).unwrap(),
+        export: PrismExport::default(),
+        link: Some(LinkInput {
+            backup_name: None,
+            backup: backup.clone(),
+            replaced: Some(backup.clone()),
+            restore_log: None,
+            unfinished: None,
+            services: vec![ServiceCopy {
+                name: "horizon".into(),
+                cursor: Some((m + 1).to_string()),
+                rows: vec![
+                    row(
+                        backup.events[0].id,
+                        "keep.example/a",
+                        backup.events[0].created_at,
+                    ),
+                    row(m + 1, "late.example/x", now),
+                ],
+            }],
+            feeds: Vec::new(),
+            log_lines: Vec::new(),
+            decisions: Vec::new(),
+            ledger: ledger.clone(),
+            reset_done: false,
+        }),
+    };
+    let plan = plan_now(&api, &pool, &files).await;
+    let text = render(&plan);
+    assert!(
+        text.contains("[link-safety] url late.example/x: addRule https://late.example/x block"),
+        "{text}"
+    );
+    assert_eq!(plan.steps.len(), 1, "{text}");
+    // Another moderator decides on the key after the plan.
+    let (status, _) = e
+        .post(
+            crate::xrpc::safelink::ADD_RULE,
+            &json!({"url": "https://late.example/x", "pattern": "url", "action": "warn",
+                    "reason": "spam", "createdBy": OTHER}),
+            Some(&other),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(run_plan(&api, &pool, &files, &plan).await.unwrap(), 0);
+    let action: String =
+        sqlx::query_scalar("SELECT action FROM safelink_rule WHERE url = 'https://late.example/x'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action, "warn", "the newer decision stands");
+    assert!(link_safety::read_ledger(&ledger).unwrap().is_empty());
 }

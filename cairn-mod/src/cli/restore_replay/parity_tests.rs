@@ -13,7 +13,7 @@ use super::link_safety::{
     LinkInput, LogEntry, LogLine, ServiceCopy, ServiceRow, Take, Unfinished, Write, normalize,
 };
 use super::scheduled::{ScheduleRecord, Times};
-use super::strikes::{Counted, StrikeRecord};
+use super::strikes::{Counted, Origin, StrikeRecord};
 use super::*;
 
 const ACCT: &str = "did:plc:strikeaccount";
@@ -118,6 +118,7 @@ fn strikes_attach_only_to_new_actions_one_expiry_each() {
             vec![Counted {
                 count: 3,
                 expires_at: Some(at(300)),
+                origin: Origin::Backup,
             }],
         )]),
         ..Input::default()
@@ -142,7 +143,13 @@ fn strikes_attach_only_to_new_actions_one_expiry_each() {
         "{report}"
     );
     assert!(report.contains("not re-attached"), "{report}");
-    assert!(report.contains("already in cairn"), "{report}");
+    assert!(
+        report.contains(
+            "3 strike(s) expiring 2026-11-21T00:00:00Z are already in cairn's strike \
+             history (in the backup)"
+        ),
+        "{report}"
+    );
     assert!(report.contains("lost email event"), "{report}");
     assert!(report.contains("sum to zero"), "{report}");
     assert!(
@@ -179,6 +186,7 @@ fn a_rerun_does_not_attach_strikes_again() {
             vec![Counted {
                 count: 2,
                 expires_at: Some(at(100)),
+                origin: Origin::EarlierRun,
             }],
         )]),
         ..Input::default()
@@ -186,6 +194,54 @@ fn a_rerun_does_not_attach_strikes_again() {
     let p = plan_with(&input, t0()).unwrap();
     assert!(p.steps.iter().all(|s| s.strike.is_none()));
     assert!(p.report.join("\n").contains("sent by an earlier run"));
+}
+
+/// A one-record group an earlier run sent matches on its record already:
+/// the report says an earlier run sent it, never "in the backup";
+/// another event made since the restore is named as such.
+#[test]
+fn a_strike_an_earlier_run_sent_is_not_reported_as_in_the_backup() {
+    let c = "did:plc:carrier";
+    let down = TeamRecord {
+        taken_down: true,
+        permanent: true,
+        ..record(c)
+    };
+    let counted = |count, h, origin| Counted {
+        count,
+        expires_at: Some(at(h)),
+        origin,
+    };
+    let input = Input {
+        facts: vec![facts(down, Current::default())],
+        strikes: vec![strike(c, 2, Some(at(100))), strike(c, 1, Some(at(200)))],
+        strike_history: BTreeMap::from([(
+            c.to_owned(),
+            vec![
+                counted(2, 100, Origin::EarlierRun),
+                counted(1, 200, Origin::SinceRestore),
+            ],
+        )]),
+        ..Input::default()
+    };
+    let p = plan_with(&input, t0()).unwrap();
+    assert!(p.steps.iter().all(|s| s.strike.is_none()));
+    let report = p.report.join("\n");
+    assert!(
+        report.contains(
+            "2 strike(s) expiring 2026-11-12T16:00:00Z are already in cairn's strike \
+             history (sent by an earlier run)"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "1 strike(s) expiring 2026-11-16T20:00:00Z are already in cairn's strike \
+             history (made since the restore)"
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("in the backup"), "{report}");
 }
 
 /// The ends pass's re-takedown of a running account suspension carries the
@@ -669,7 +725,16 @@ fn the_guard_and_a_rerun() {
     ];
     let p = link_safety::plan(&li, &facts);
     assert!(items(&p).is_empty(), "{:?}", items(&p));
-    assert!(p.report.join("\n").contains("cairn already holds it"));
+    let report = p.report.join("\n");
+    assert!(report.contains("cairn already holds it"), "{report}");
+    // A removed key cairn holds no rule for is not "held".
+    assert!(
+        report.contains(
+            "domain gone.example: removed after the backup (E warn, X none): restored \
+             as ozone/default (the default): cairn already holds no rule for it"
+        ),
+        "{report}"
+    );
 }
 
 /// Who made X: one matching shipped line naming a feed's account hands the
@@ -697,16 +762,53 @@ fn feeds_ties_and_decisions() {
     }];
     let p = link_safety::plan(&li, &LinkFacts::default());
     assert!(!items(&p).iter().any(|(k, _)| k == "url added.example/x"));
-    assert!(p.report.join("\n").contains("the feed's"));
+    // cairn holds no rule for the key, and the feed lists it no longer
+    // (#337: never "cairn already holds it").
+    let line = |p: &link_safety::LinkPlan| {
+        p.report
+            .iter()
+            .find(|l| l.contains("url added.example/x"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(
+        line(&p).ends_with(
+            "the feed's: cairn holds no rule for it and no feed lists it now; nothing is added"
+        ),
+        "{}",
+        line(&p)
+    );
     // Without a line, the feed's listing decides.
     li.log_lines.clear();
-    li.feeds[0].listed = vec![FeedKey {
+    let key = FeedKey {
         pattern: "url".into(),
         url: "https://added.example/x".into(),
         action: "block".into(),
-    }];
+    };
+    li.feeds[0].listed = vec![key.clone()];
     let p = link_safety::plan(&li, &LinkFacts::default());
     assert!(!items(&p).iter().any(|(k, _)| k == "url added.example/x"));
+    // Listed now: the feed's next sync adds it.
+    li.feeds[0].lists_now = vec![key];
+    let p = link_safety::plan(&li, &LinkFacts::default());
+    assert!(
+        line(&p).ends_with(
+            "the feed's: cairn holds no rule for it; the feed lists it, so its next sync adds it"
+        ),
+        "{}",
+        line(&p)
+    );
+    // cairn holds the feed's rule: then it is already held.
+    let held = LinkFacts {
+        rules: vec![rule("https://added.example/x", "url", "block", "feed/a")],
+        ..LinkFacts::default()
+    };
+    let p = link_safety::plan(&li, &held);
+    assert!(
+        line(&p).ends_with("the feed's: cairn already holds it"),
+        "{}",
+        line(&p)
+    );
     // Not synced yet: open.
     li.feeds[0].synced = false;
     let p = link_safety::plan(&li, &LinkFacts::default());

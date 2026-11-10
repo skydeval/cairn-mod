@@ -178,6 +178,47 @@ fn a_reversed_subject_taken_down_after_the_backup_gets_a_row_then_its_reversal()
     );
 }
 
+/// #335: once an earlier run sent the replay's reversal of such a subject,
+/// a re-run neither takes it down nor reverses it again (an account and a
+/// record alike). A run stopped between the takedown and the reversal
+/// leaves it taken down: the re-run sends only the reversal.
+#[test]
+fn a_rerun_does_not_take_down_and_reverse_a_subject_again() {
+    let rec = |s: &str| TeamRecord {
+        taken_down_after_backup: true,
+        ..record(s)
+    };
+    let reversed = Current {
+        replay_reversed: true,
+        ..Current::default()
+    };
+    let p = plan(
+        &[
+            facts(rec(ACCT), reversed.clone(), true, false),
+            facts(rec(POST), reversed, true, false),
+        ],
+        t0(),
+    )
+    .unwrap();
+    assert_eq!(p.steps, Vec::new());
+    // Stopped after the takedowns: only the reversals are left.
+    let p = plan(
+        &[
+            facts(rec(ACCT), taken(End::Until(at(1))), true, false),
+            facts(rec(POST), taken(End::Permanent), true, false),
+        ],
+        t0(),
+    )
+    .unwrap();
+    assert_eq!(
+        actions(&p),
+        vec![
+            (Stage::Reversals, ACCT, Action::Reverse),
+            (Stage::Reversals, POST, Action::Reverse),
+        ]
+    );
+}
+
 /// A subject taken down at its end is never reversed in the reversals
 /// pass; one taken down now with the same end gets no step at all.
 #[test]
