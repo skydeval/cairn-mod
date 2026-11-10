@@ -71,6 +71,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let inbox = load_inbox(Section::take(&mut root, "inbox", out), out)?;
     let strikes = load_strikes(Section::take(&mut root, "strikes", out), out)?;
     let tags = load_tags(Section::take(&mut root, "tags", out), out)?;
+    let stats = load_stats(Section::take(&mut root, "stats", out), out)?;
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
@@ -102,6 +103,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             inbox,
             strikes,
             tags,
+            stats,
             ui,
             #[cfg(feature = "stubs")]
             dev,
@@ -377,6 +379,34 @@ fn load_tags(mut s: Section, out: &mut Vec<SetAside>) -> Result<TagsConfig, Conf
     s.finish(out);
     Ok(TagsConfig {
         report_tags_disabled,
+    })
+}
+
+/// `[stats]`: never set aside. `computer_interval_minutes`
+/// any integer (below 1 disables the computer), `reporter_window_days` a
+/// positive integer, `finalize_after_minutes` an integer in `0..=1439` (a
+/// value of 1440 or more would never finalize); anything else fails the
+/// load (exit 78).
+fn load_stats(mut s: Section, out: &mut Vec<SetAside>) -> Result<StatsConfig, ConfigError> {
+    let d = StatsConfig::default();
+    let computer_interval_minutes = s
+        .strict_int("computer_interval_minutes", i64::MIN..=i64::MAX)?
+        .unwrap_or(d.computer_interval_minutes);
+    let reporter_window_days = s
+        .strict_int("reporter_window_days", 1..=i64::from(u32::MAX))?
+        .map_or(d.reporter_window_days, |n| {
+            u32::try_from(n).unwrap_or(d.reporter_window_days)
+        });
+    let finalize_after_minutes = s
+        .strict_int("finalize_after_minutes", 0..=1439)?
+        .map_or(d.finalize_after_minutes, |n| {
+            u32::try_from(n).unwrap_or(d.finalize_after_minutes)
+        });
+    s.finish(out);
+    Ok(StatsConfig {
+        computer_interval_minutes,
+        reporter_window_days,
+        finalize_after_minutes,
     })
 }
 

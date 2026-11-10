@@ -193,17 +193,27 @@ pub fn report_type_groups() -> Vec<Group> {
 ///
 /// A database error.
 pub async fn enumerate_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    enumerate_groups_on(&mut conn).await
+}
+
+/// [`enumerate_groups`] on one connection (a computation's snapshot).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn enumerate_groups_on(conn: &mut sqlx::PgConnection) -> Result<Vec<Group>, sqlx::Error> {
     let queues: Vec<i32> = sqlx::query_scalar(
         "SELECT id FROM report_queue WHERE enabled AND deleted_at IS NULL ORDER BY id",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let members: Vec<String> = sqlx::query_scalar(
         "SELECT did FROM member
          WHERE NOT disabled AND role IN ('admin', 'moderator', 'triage')
          ORDER BY did",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let mut groups = vec![Group::aggregate()];
     groups.extend(queues.into_iter().map(|id| Group {

@@ -9,6 +9,8 @@
 //! - [`report`]: the report detail screen ();
 //! - [`report_actions`]: its action form and No-action;
 //! - [`queues`]: the Queues screen ();
+//! - [`analytics`]: the analytics overview, detail and recompute form
+//!   (, `/ui/analytics`);
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
@@ -37,7 +39,9 @@
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`
 //! and `no-action` routes, `GET /ui/queues` with its `create`, `update`,
-//! `delete`, `route`, `join` and `leave` posts, `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
+//! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
+//! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
+//! `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `POST /ui/subject/reread`,
 //! `POST /ui/reveal`, `GET /ui/context`,
@@ -52,6 +56,7 @@
 //! ([`assets::security_headers`]).
 
 pub mod actions;
+pub mod analytics;
 pub mod assets;
 pub mod configure;
 pub mod context;
@@ -388,6 +393,12 @@ pub fn router(state: UiState) -> Router {
         .route("/ui/queues/route", axum::routing::post(queues::route))
         .route("/ui/queues/join", axum::routing::post(queues::join))
         .route("/ui/queues/leave", axum::routing::post(queues::leave))
+        .route(analytics::ANALYTICS_PATH, get(analytics::analytics))
+        .route(analytics::DETAIL_PATH, get(analytics::detail))
+        .route(
+            analytics::REFRESH_PATH,
+            axum::routing::post(analytics::refresh),
+        )
         .route("/ui/events", get(screens::events))
         .route("/ui/team", get(screens::team))
         .route("/ui/team/role", axum::routing::post(screens::set_role))
@@ -459,8 +470,9 @@ pub fn router(state: UiState) -> Router {
 /// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s (#68;
 ///  T3,  T3): `emitEvent` and cairn's email form posts, and
 /// `refreshStats` and cairn's stats refresh form. A trailing `/` is a
-/// prefix. The two form paths are reserved placeholders: those forms are
-/// not built yet and must post under them.
+/// prefix. The email form path is a reserved placeholder (that form is not
+/// built yet and must post under it); the stats refresh form posts to
+/// [`analytics::REFRESH_PATH`].
 pub const LONG_READ_ROUTES: [&str; 4] = [
     "/xrpc/tools.ozone.moderation.emitEvent",
     "/xrpc/tools.ozone.report.refreshStats",
@@ -635,6 +647,8 @@ mod proxy_template_tests {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod analytics_tests;
 #[cfg(test)]
 mod assets_tests;
 #[cfg(test)]

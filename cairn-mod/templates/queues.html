@@ -6,11 +6,13 @@
 {% block eyebrow %}Moderation · Queues{% endblock %}
 {% block content %}
 <h1>Queues</h1>
-<p class="muted">Report queues and their routing rules. No statistics until a later release.</p>
+<p class="muted">Report queues, their routing rules and today's figures.</p>
 {% if queues.is_empty() %}<p class="empty">No queues.</p>{% endif %}
 {% for q in queues %}<section class="card queue" id="queue-{{ q.id }}">
 <h2>{{ q.name }} <span class="queue-id">#{{ q.id }}</span>{% if !q.enabled %} <span class="disabled">disabled</span>{% endif %}{% if q.strict %} <span class="strict">strict access</span>{% endif %}</h2>
 {% if !q.description.is_empty() %}<p class="description">{{ q.description }}</p>{% endif %}
+<div class="queue-stats">{% if let Some(f) = q.figures %}<div class="stat"><span class="l">Pending</span><span class="n">{{ f.pending }}</span></div><div class="stat"><span class="l">Past target</span><span class="n">{{ f.overdue }}</span></div><div class="stat"><span class="l">Inbound today</span><span class="n">{{ f.inbound }}</span></div><div class="stat"><span class="l">Closed today</span><span class="n">{{ f.closed }}</span></div>
+<p class="muted"><span class="updated">{{ f.updated }}</span> · <a href="{{ q.detail }}">Analytics</a></p>{% else %}<p class="muted">No figures yet today. <a href="{{ q.detail }}">Analytics</a></p>{% endif %}</div>
 <dl class="criteria"><dt>Subject types</dt><dd>{{ q.subject_types }}</dd>
 <dt>Collection</dt><dd class="collection">{% if q.collection.is_empty() %}any{% else %}{{ q.collection }}{% if !q.collection_mark.is_empty() %} <span class="not-admitted">({{ q.collection_mark }})</span>{% endif %}{% endif %}</dd>
 <dt>Reasons</dt><dd>{% if q.report_types.is_empty() %}any{% else %}{{ q.report_types }}{% endif %}</dd>

@@ -18,9 +18,11 @@
 //!  .
 //!
 //! [`routes`] adds them to the public origin's router. Every handler is a
-//! report-layer call: no E1 call, no mode check, no admission. The
-//! stats calls (`getLiveStats`, `getHistoricalStats`, `refreshStats`) stay
-//! `501` until .
+//! report-layer call: no E1 call, no mode check, no admission.
+//!
+//! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `refreshStats`,
+//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`
+//!   ().
 
 pub mod activities;
 pub mod claims;
@@ -29,6 +31,7 @@ pub mod membership;
 pub mod moves;
 pub mod queues;
 pub mod reads;
+pub mod stats;
 pub mod views;
 
 #[cfg(test)]
@@ -82,4 +85,18 @@ pub fn routes(r: Router<AppState>) -> Router<AppState> {
         .route(&x(moves::DELETE_QUEUE), post(moves::delete_queue))
         .route(&x(moves::REASSIGN_QUEUE), post(moves::reassign_queue))
         .route(&x(moves::ROUTE_REPORTS), post(moves::route_reports))
+        .route(&x(stats::GET_LIVE_STATS), get(stats::get_live_stats))
+        .route(
+            &x(stats::GET_HISTORICAL_STATS),
+            get(stats::get_historical_stats),
+        )
+        .route(&x(stats::REFRESH_STATS), post(stats::refresh_stats))
+        .route(
+            &x(stats::GET_REPORTER_STATS),
+            get(stats::get_reporter_stats),
+        )
+        .route(
+            &x(stats::GET_ACCOUNT_TIMELINE),
+            get(stats::get_account_timeline),
+        )
 }

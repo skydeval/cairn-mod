@@ -650,3 +650,15 @@ section > a.next, section > a.older { display: inline-block; margin: 0.5rem 0 1r
 .rule-url { white-space: pre-wrap; word-break: break-all; }
 button.copy { background: transparent; color: var(--accent); border-color: var(--line); padding: 0.15rem 0.55rem; font-size: 0.8rem; }
 button.copy:hover { background: var(--accent-subtle); border-color: var(--accent); }
+
+/* Analytics (): server-rendered SVG bar charts, styled by class. */
+svg.chart { display: block; width: 100%; height: 10rem; background: var(--code); border-radius: var(--radius-sm); }
+svg.chart rect.inbound, .legend .key.inbound::before { fill: var(--accent); background: var(--accent); }
+svg.chart rect.closed, .legend .key.closed::before, svg.chart rect.met, .legend .key.met::before { fill: var(--ok); background: var(--ok); }
+svg.chart rect.pending, .legend .key.pending::before, svg.chart rect.overdue, .legend .key.overdue::before { fill: var(--warn); background: var(--warn); }
+svg.chart rect.missed, .legend .key.missed::before { fill: var(--bad); background: var(--bad); }
+.legend .key { margin-right: 1rem; font-size: 0.85rem; }
+.legend .key::before { content: ""; display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.35rem; border-radius: 2px; vertical-align: middle; }
+nav.tabs.periods { margin-bottom: 0.5rem; }
+tr.other-reasons td { font-style: italic; }
+.queue-stats .stat { padding: 0.3rem 0; }

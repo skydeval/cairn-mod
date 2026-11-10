@@ -17,8 +17,9 @@
 #   bounded at about 146 s plus its transaction;  T3), and
 #   refreshStats and cairn's stats refresh form (synchronous, slower the
 #   older the days;  T3). Every other route keeps Caddy's defaults.
-#   PLACEHOLDER paths: /ui/email/* and /ui/analytics/refresh are reserved
-#   for those forms, which are not built yet; they must post there.
+#   PLACEHOLDER path: /ui/email/* is reserved for the email forms, which
+#   are not built yet; they must post there. /ui/analytics/refresh is the
+#   stats refresh form.
 # - Two labelers: {$CAIRN_DOMAIN} is the public labeler
 #   and cairn's service identity ([service] public_url); {$CAIRN_PRIVATE_DOMAIN}
 #   is the private labeler ([private_labeler] public_url), a different host.

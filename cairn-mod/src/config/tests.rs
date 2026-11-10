@@ -531,6 +531,83 @@ fn slice_4_keys() {
     }
 }
 
+/// : `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
+/// never set aside; an interval of 0 or below loads (it disables the
+/// computer).
+#[test]
+fn slice_7_stats_keys() {
+    let l = ok(MINIMAL);
+    assert_eq!(l.config.stats, StatsConfig::default());
+    assert_eq!(
+        (
+            l.config.stats.computer_interval_minutes,
+            l.config.stats.reporter_window_days,
+            l.config.stats.finalize_after_minutes
+        ),
+        (15, 180, 5)
+    );
+    let good = [
+        ("computer_interval_minutes = 0", 0, 180, 5),
+        ("computer_interval_minutes = -3", -3, 180, 5),
+        ("computer_interval_minutes = 60", 60, 180, 5),
+        ("reporter_window_days = 1", 15, 1, 5),
+        ("finalize_after_minutes = 0", 15, 180, 0),
+        ("finalize_after_minutes = 1439", 15, 180, 1439),
+    ];
+    for (line, i, w, f) in good {
+        let l = ok(&set("stats", line));
+        assert!(l.set_aside.is_empty(), "{line}: {:?}", l.set_aside);
+        let s = &l.config.stats;
+        assert_eq!(
+            (
+                s.computer_interval_minutes,
+                s.reporter_window_days,
+                s.finalize_after_minutes
+            ),
+            (i, w, f),
+            "{line}"
+        );
+    }
+    for (line, key) in [
+        ("reporter_window_days = 0", "stats.reporter_window_days"),
+        ("reporter_window_days = -1", "stats.reporter_window_days"),
+        ("reporter_window_days = 1.5", "stats.reporter_window_days"),
+        (
+            r#"reporter_window_days = "180""#,
+            "stats.reporter_window_days",
+        ),
+        (
+            "computer_interval_minutes = 1.5",
+            "stats.computer_interval_minutes",
+        ),
+        (
+            r#"computer_interval_minutes = "15""#,
+            "stats.computer_interval_minutes",
+        ),
+        (
+            "finalize_after_minutes = 1440",
+            "stats.finalize_after_minutes",
+        ),
+        (
+            "finalize_after_minutes = -1",
+            "stats.finalize_after_minutes",
+        ),
+        (
+            "finalize_after_minutes = 2.0",
+            "stats.finalize_after_minutes",
+        ),
+    ] {
+        let e = err(&set("stats", line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key: k, .. } if k == key),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+    let l = ok(&set("stats", "other = 1"));
+    assert_eq!(set_aside_keys(&l), ["stats.other"]);
+}
+
 #[test]
 fn signing_key_in_environment_is_a_startup_error() {
     let e = load(MINIMAL, &|n| match n {

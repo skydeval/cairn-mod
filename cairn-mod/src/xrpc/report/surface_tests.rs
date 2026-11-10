@@ -1,6 +1,6 @@
 //! The report layer's surface: every
-//!  NSID is routed, the stats calls and every other
-//! `tools.ozone.report.*` / `queue.*` NSID answer `501`, and
+//!  NSID is routed,  stats calls are routed, every other
+//! `tools.ozone.report.*` / `queue.*` NSID answers `501`, and
 //! `listOnlineMembers` counts manual report activity.
 
 use serde_json::json;
@@ -36,7 +36,7 @@ const PROCEDURES: [&str; 11] = [
 ];
 
 #[sqlx::test]
-async fn every_slice_2b_nsid_is_routed_and_stats_are_501(pool: PgPool) {
+async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
     for nsid in QUERIES {
@@ -49,10 +49,21 @@ async fn every_slice_2b_nsid_is_routed_and_stats_are_501(pool: PgPool) {
         assert_ne!(s, 501, "{nsid}: {v}");
         assert_ne!(v["error"], "MethodNotImplemented", "{nsid}");
     }
+    //  serves the stats calls.
     for nsid in [
         "tools.ozone.report.getLiveStats",
         "tools.ozone.report.getHistoricalStats",
-        "tools.ozone.report.refreshStats",
+        "tools.ozone.moderation.getReporterStats",
+        "tools.ozone.moderation.getAccountTimeline",
+    ] {
+        let (s, v) = e.get(nsid, "", Some(&t)).await;
+        assert_ne!(s, 501, "{nsid}: {v}");
+    }
+    let (s, v) = e
+        .post("tools.ozone.report.refreshStats", &json!({}), Some(&t))
+        .await;
+    assert_ne!(s, 501, "refreshStats: {v}");
+    for nsid in [
         "tools.ozone.queue.somethingElse",
         "tools.ozone.report.somethingElse",
     ] {

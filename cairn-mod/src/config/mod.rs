@@ -26,6 +26,10 @@
 //! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
 //!   is not https, or a `[tags] report_tags_disabled` that is not a boolean
 //!  ;
+//! - a `[stats]` key that is not an integer, a `reporter_window_days` below
+//!   1, or a `finalize_after_minutes` outside 0 to 1439 (: an
+//!   exception to setting bad optional keys aside, following Ozone's
+//!   assertion);
 //! - `CAIRN_SIGNING_KEY` set in the environment.
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
@@ -160,6 +164,8 @@ pub struct Config {
     pub strikes: StrikesConfig,
     /// `[tags]`.
     pub tags: TagsConfig,
+    /// `[stats]`.
+    pub stats: StatsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
     /// `[dev]`: read only by a build with the `stubs` feature (decisions
@@ -428,6 +434,33 @@ pub struct TagsConfig {
     /// `report_tags_disabled` (Ozone's `OZONE_REPORT_TAGS_DISABLED`):
     /// disables the `report:*` auto-tags only.
     pub report_tags_disabled: bool,
+}
+
+/// `[stats]`. Unlike most optional keys, a bad value in any
+/// of these is never set aside: it fails the load (exit 78), as Ozone's
+/// assertion on `OZONE_REPORTER_STATS_WINDOW_DAYS` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsConfig {
+    /// `computer_interval_minutes` (Ozone's
+    /// `OZONE_STATS_COMPUTER_INTERVAL_MINUTES`), default 15; any integer,
+    /// and below 1 disables the stats computer.
+    pub computer_interval_minutes: i64,
+    /// `reporter_window_days` (Ozone's `OZONE_REPORTER_STATS_WINDOW_DAYS`),
+    /// a positive integer, default 180.
+    pub reporter_window_days: u32,
+    /// `finalize_after_minutes`: yesterday is finalized no earlier than this
+    /// after midnight UTC, `0..=1439`, default 5.
+    pub finalize_after_minutes: u32,
+}
+
+impl Default for StatsConfig {
+    fn default() -> Self {
+        Self {
+            computer_interval_minutes: 15,
+            reporter_window_days: 180,
+            finalize_after_minutes: 5,
+        }
+    }
 }
 
 /// `[ui]`.

@@ -785,6 +785,11 @@ where
     }
     let strike_task =
         tokio::spawn(crate::workers::strike_expiry::StrikeExpiry { pool: pool.clone() }.run());
+    // The stats computer, in every mode and while unscoped;
+    // not held by the restore holds.
+    let stats_task = tokio::spawn(
+        crate::stats::worker::StatsComputer::new(pool.clone(), &loaded.config.stats).run(),
+    );
     let pusher_task = tokio::spawn(pusher.run());
     // Two origins, told apart by `Host`: the private one serves its
     // DID document and two label routes only; every other host is public.
@@ -828,6 +833,7 @@ where
     reverser_task.abort();
     router_task.abort();
     strike_task.abort();
+    stats_task.abort();
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

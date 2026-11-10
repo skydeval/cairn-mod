@@ -3,7 +3,10 @@
 //!
 //! `GET /ui/queues`, every role: the member's visible live queues
 //! (`listQueues`' rows, strict access applied), each with its criteria,
-//! enabled state, strict flag and active members. No stats until .
+//! enabled state, strict flag and active members, and today's figures from
+//! its `queueView.stats` (pending, past target, inbound, closed, "Updated
+//! hh:mm"; none when the queue has no row today) with a link to its
+//! analytics detail.
 //!
 //! Moderator+ get the forms: create (`createQueue`), edit and disable or
 //! enable (`updateQueue`), delete with an optional target queue
@@ -102,6 +105,40 @@ pub struct QueueLine {
     pub joined: bool,
     /// The viewer may join it (moderator+, not strict unless admin).
     pub can_join: bool,
+    /// Today's figures from `queueView.stats`, when the
+    /// queue has a row today.
+    pub figures: Option<QueueFigures>,
+    /// The queue's analytics detail.
+    pub detail: String,
+}
+
+/// A queue's live figures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueFigures {
+    /// Pending now.
+    pub pending: String,
+    /// Pending past target.
+    pub overdue: String,
+    /// Inbound today.
+    pub inbound: String,
+    /// Closed today.
+    pub closed: String,
+    /// "Updated hh:mm UTC".
+    pub updated: String,
+}
+
+impl QueueFigures {
+    /// The figures of today's row.
+    pub fn of(r: &crate::stats::view::StatRow) -> Self {
+        use super::analytics::count;
+        Self {
+            pending: count(r.pending_count),
+            overdue: count(r.closure_target_overdue_count),
+            inbound: count(r.inbound_count),
+            closed: count(r.closed_count),
+            updated: format!("Updated {} UTC", r.computed_at.format("%H:%M")),
+        }
+    }
 }
 
 /// The Queues screen.
@@ -193,6 +230,8 @@ async fn lines(
     }
     let dids: Vec<String> = members.iter().map(|(_, d)| d.clone()).collect();
     let active = active_members(pool, &dids).await?;
+    let qids: Vec<i32> = queues.iter().map(|q| q.id).collect();
+    let stats = crate::stats::read::queues_today(pool, &qids).await?;
     let edit = require(Some(role), Capability::Enforce).is_ok();
     Ok(queues
         .into_iter()
@@ -209,6 +248,15 @@ async fn lines(
             ms.dedup();
             let joined = ms.iter().any(|m| m.did == me);
             QueueLine {
+                figures: stats
+                    .iter()
+                    .find(|r| r.group.queue_id == Some(q.id))
+                    .map(QueueFigures::of),
+                detail: format!(
+                    "{}?group=queue&queue={}",
+                    super::analytics::DETAIL_PATH,
+                    q.id
+                ),
                 can_join: edit && !joined && q.enabled && (!q.strict_access || role == Role::Admin),
                 joined,
                 members: ms,

@@ -312,6 +312,12 @@ impl Flows {
         &self.client
     }
 
+    /// The DID resolver ( PLC directory): the account timeline's
+    /// PLC audit-log read uses it.
+    pub fn resolver(&self) -> &DidResolver {
+        &self.resolver
+    }
+
     async fn get_json(&self, url: &Url) -> Option<Value> {
         let a = self.http.get(url, HeaderMap::new(), LIMITS).await.ok()?;
         (a.status == 200).then(|| json_of(&a)).flatten()
