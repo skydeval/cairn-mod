@@ -16,6 +16,7 @@ pub mod reasons;
 pub mod record;
 pub mod reports;
 pub mod safelink;
+pub mod scheduled;
 pub mod scope;
 pub mod sets;
 pub mod settings;

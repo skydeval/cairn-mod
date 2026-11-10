@@ -11,6 +11,7 @@
 pub mod e5_reread;
 pub mod report_router;
 pub mod reverser;
+pub mod scheduler;
 pub mod snapshot;
 pub mod strike_expiry;
 pub mod takedown_reread;

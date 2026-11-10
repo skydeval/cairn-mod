@@ -297,6 +297,26 @@ pub struct ReadOutcome {
     /// or were given: the caller's to read ( "The reader hands each
     /// path the account state it found").
     pub account: Option<AccountRead>,
+    /// The database time taken at or before the send of this read's E5
+    /// request ([`e5_send_stamp`]), set by the caller; `None` when not taken.
+    /// An E5 answer serving the URI counts toward
+    /// `e5_served_since_deletion` against a deletion another reading stored
+    /// only when this is after that deletion's `state_at` ( "Live state
+    /// after a fallback"; one clock, the database's). `None` never counts:
+    /// the safe direction.
+    pub e5_sent_at: Option<DateTime<Utc>>,
+}
+
+/// The database time now, taken just before a read's E5 request for
+/// [`ReadOutcome::e5_sent_at`]: earlier than the send, never later.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn e5_send_stamp(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(conn)
+        .await
 }
 
 /// Whether an appview serves this collection's raw records.
@@ -528,6 +548,7 @@ where
             degraded,
             pds_host: host,
             account,
+            e5_sent_at: None,
         };
     }
 
@@ -569,6 +590,7 @@ where
                         degraded,
                         pds_host: host,
                         account,
+                        e5_sent_at: None,
                     };
                 }
                 // `versions: []` with `live` is parsed and not a "no
@@ -617,6 +639,7 @@ where
         degraded,
         pds_host: host,
         account,
+        e5_sent_at: None,
     }
 }
 
@@ -823,6 +846,14 @@ async fn held_disagreement(
 /// under cairn's takedown at prism leaves `e5_last_state` unchanged; an E5
 /// answer with a version or a `live` field stamps `e5_served_at`.
 ///
+/// **Served since the deletion.** For a private post, an applied PDS
+/// reading of a deletion sets `e5_served_since_deletion` to whether this
+/// pass's own E5 answer served the URI (a stored version or a `live` field);
+/// an E5 answer serving the URI otherwise sets it only when sent after the
+/// stored deletion's `state_at` ([`ReadOutcome::e5_sent_at`]). An E5
+/// `RecordNotFound` clears the marker on a stored deletion only when it is
+/// set and no fallback version is held.
+///
 /// **Takedown re-reads.** While the URI is flagged, a pass that stored no
 /// version sets `takedown_reread_failing` (unless set) and one that stored a
 /// version clears it ([`super::takedown_reread::note_read`]).
@@ -839,6 +870,10 @@ pub async fn apply_read<O: OwnTakedownCheck>(
 ) -> Result<Applied, sqlx::Error> {
     let mut applied = Applied::default();
     let mut completed = false;
+    // This read's own E5 answer served the URI (a stored version, or a
+    // `live` field; `degraded` or not): what an applied PDS reading of a
+    // deletion in the same read sets `e5_served_since_deletion` to.
+    let mut e5_served = false;
     for answer in &outcome.answers {
         let mut ruled = false;
         match answer {
@@ -857,6 +892,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                         live,
                         degraded,
                     } => {
+                        let mut stored_any = false;
                         for v in versions {
                             let r = store_version(
                                 conn,
@@ -872,7 +908,14 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                                 ),
                             )
                             .await?;
+                            stored_any |= matches!(r, Stored::Version { .. });
                             note(&mut applied, r);
+                        }
+                        // A version dropped by the CID check stored nothing
+                        // and does not count as served.
+                        if input.private && (stored_any || live.is_some()) {
+                            e5_served = true;
+                            super::note_e5_served(conn, input.uri, outcome.e5_sent_at).await?;
                         }
                         if let Some(l) = live {
                             let applied_live = apply_live(
@@ -916,12 +959,15 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             // "Not held" agrees with a PDS-sourced deletion:
                             // the marker clears, on any path, unless a
                             // fallback version is held (:
-                            // only the PDS settles it then).
+                            // only the PDS settles it then), and only once
+                            // E5 has served the URI since the deletion was
+                            // read (: before that, prism
+                            // may not have drained the create).
                             if !super::fallback_version_held(conn, input.uri).await? {
                                 sqlx::query(
                                     "UPDATE subject_record_state SET live_from_fallback = false
                                      WHERE uri = $1 AND live_from_fallback
-                                       AND deleted_at IS NOT NULL",
+                                       AND deleted_at IS NOT NULL AND e5_served_since_deletion",
                                 )
                                 .bind(input.uri)
                                 .execute(&mut *conn)
@@ -1018,7 +1064,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                         note(&mut applied, r);
                     }
                     RecordAnswer::NotFound => {
-                        apply_live(
+                        let live = apply_live(
                             conn,
                             input.uri,
                             input.did,
@@ -1027,6 +1073,13 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             input.private,
                         )
                         .await?;
+                        // An applied reading of the deletion, first or
+                        // repeat: whether this read's own E5 answer served
+                        // the URI (a relay follow-up, a "no record" read or
+                        // a fallback reading: no).
+                        if input.private && live == super::LiveOutcome::Written {
+                            super::note_deletion_reading(conn, input.uri, e5_served).await?;
+                        }
                         if *reason == Some(PdsReason::Fallback) {
                             set_state_flags(conn, input, true, None).await?;
                         }

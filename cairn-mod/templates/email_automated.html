@@ -1,0 +1,6 @@
+<fieldset class="auto-email"><legend>Automated email</legend>
+<label class="check"><input type="checkbox" name="auto_email" value="on" checked> Send this email to the account after the takedown</label>
+<p class="email-warning">{{ warning }}</p>
+<label>Email subject <input name="auto_subject" value="{{ subject_line }}"></label>
+<label>Email content (markdown) <textarea name="auto_content" rows="12">{{ content }}</textarea></label>
+</fieldset>

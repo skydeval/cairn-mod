@@ -68,6 +68,9 @@ pub fn standing_applies(ev: &Event) -> bool {
         | EventType::Unmute
         | EventType::MuteReporter
         | EventType::UnmuteReporter => !ev.subject.is_record(),
+        // : an email that carries a
+        // strike count.
+        EventType::Email => ev.strike_count.is_some(),
         _ => false,
     }
 }

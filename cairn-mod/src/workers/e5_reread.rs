@@ -24,8 +24,12 @@
 //!   even when the stored state is a deletion (: prism's
 //!   later stale create must not bring the post back; the PDS settles it),
 //!   and otherwise clears, with the marker cleared when the stored state is
-//!   a deletion (the two agree) and kept when it is not. A `RecordNotFound` while the URI is under cairn's takedown
-//!   at prism settles nothing.
+//!   a deletion that E5 has served the URI since (`e5_served_since_deletion`,
+//!   : the two agree) and kept otherwise. A
+//!   `RecordNotFound` while the URI is under cairn's takedown at prism
+//!   settles nothing. The PDS check's applied deletion sets
+//!   `e5_served_since_deletion` to whether the attempt's own E5 answer served
+//!   the URI; the E5 answer's send time is taken on the database clock.
 //! - **Backoff.** Each attempt is booked with a conditional update on the
 //!   `e5_reread_next_at` and `e5_reread_last_attempt_at` it selected: the
 //!   next one 1, 5, 15, 60, 240 minutes, then a day after it ([`backoff`]).
@@ -64,8 +68,9 @@ use crate::model::snapshot::chain::{
     self, Answer, AppviewSource, ChainInput, Episode, IndexAnswer, IndexSource, ReadOutcome,
 };
 use crate::model::snapshot::{
-    LiveFact, LiveSource, LiveState, NewVersion, Provenance, SourceKind, Stored, apply_live,
-    fallback_version_held, live_state, reevaluate, store_version,
+    LiveFact, LiveOutcome, LiveSource, LiveState, NewVersion, Provenance, SourceKind, Stored,
+    apply_live, fallback_version_held, live_state, note_deletion_reading, reevaluate,
+    served_since_deletion, store_version,
 };
 use crate::model::subject::POST_PRIVATE;
 use crate::outbox::own_takedown::{Covered, Judgment, OwnTakedownCheck};
@@ -235,7 +240,11 @@ where
     async fn e5_reread_one(&self, row: &RereadRow, index: &I) -> Result<bool, TxError> {
         let (uri, did) = (row.uri.as_str(), row.did.as_str());
         let deadline = Instant::now() + READ_BUDGET;
-        // 1. The E5 read.
+        // 1. The E5 read, its send time taken first on the database clock.
+        let e5_sent_at = {
+            let mut c = self.pool.acquire().await?;
+            chain::e5_send_stamp(&mut c).await?
+        };
         let e5 = chain::within(Some(deadline), None, index.get_record_versions(uri), || {
             IndexAnswer::Failed("over the read budget".into())
         })
@@ -288,10 +297,15 @@ where
             degraded: e5.is_degraded(),
             pds_host: None,
             account: None,
+            e5_sent_at: Some(e5_sent_at),
         };
-        chain::apply_read(conn, &input, &outcome, false, &*self.own).await?;
+        let applied = chain::apply_read(conn, &input, &outcome, false, &*self.own).await?;
+        // Whether this attempt's own E5 answer served the URI (a stored
+        // version or a `live` field), for its PDS check's reading.
+        let served = !applied.stored.is_empty()
+            || matches!(&e5, IndexAnswer::Versions { live: Some(_), .. });
         if let Some(c) = &check
-            && self.apply_check(conn, &input, c, &says).await?
+            && self.apply_check(conn, &input, c, &says, served).await?
         {
             reevaluate(conn, uri).await?;
         }
@@ -357,13 +371,17 @@ where
 
     /// Step 4's PDS part: the answer as the live state, judged by the
     /// own-takedown rule for the host it was sent to. Returns whether the
-    /// live state or the versions may have changed.
+    /// live state or the versions may have changed. A deletion it applies
+    /// sets `e5_served_since_deletion` to `served`, whether this attempt's
+    /// own E5 answer served the URI; one not applied (older than the
+    /// stored `state_at`) leaves it.
     async fn apply_check(
         &self,
         conn: &mut PgConnection,
         input: &ChainInput<'_>,
         check: &PdsCheck,
         says: &E5Says,
+        served: bool,
     ) -> Result<bool, sqlx::Error> {
         let (uri, did) = (input.uri, input.did);
         let read = &check.read;
@@ -406,7 +424,7 @@ where
                 Ok(true)
             }
             RecordAnswer::NotFound if !judgment.holds() => {
-                apply_live(
+                let live = apply_live(
                     conn,
                     uri,
                     did,
@@ -415,6 +433,9 @@ where
                     true,
                 )
                 .await?;
+                if live == LiveOutcome::Written {
+                    note_deletion_reading(conn, uri, served).await?;
+                }
                 Ok(true)
             }
             _ if judgment.holds() => {
@@ -560,13 +581,19 @@ async fn settle(conn: &mut PgConnection, uri: &str, says: &E5Says) -> Result<(),
         return Ok(());
     };
     // A `RecordNotFound` settles nothing while a fallback version is held,
-    // even when it agrees with a stored deletion.
-    let fallback_version = if *says == E5Says::NotHeld {
-        fallback_version_held(conn, uri).await?
+    // even when it agrees with a stored deletion; and
+    // it agrees with a stored deletion only once E5 has served the URI since
+    // the deletion was read, though with no fallback
+    // version held it still clears `e5_reread_due`.
+    let (fallback_version, unserved) = if *says == E5Says::NotHeld {
+        (
+            fallback_version_held(conn, uri).await?,
+            !served_since_deletion(conn, uri).await?,
+        )
     } else {
-        false
+        (false, false)
     };
-    let agrees = says.agrees(&stored) && !fallback_version;
+    let agrees = says.agrees(&stored) && !fallback_version && !unserved;
     if stored.live_from_fallback && agrees {
         sqlx::query("UPDATE subject_record_state SET live_from_fallback = false WHERE uri = $1")
             .bind(uri)

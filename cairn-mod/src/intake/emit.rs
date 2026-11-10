@@ -65,6 +65,7 @@ use super::{
 };
 use crate::clients::did;
 use crate::clients::pds::RecordSource;
+use crate::communication::send::{EmailRequest, INTERACTIVE_WAIT, Mailer, Outcome};
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
 use crate::model::autotag::Feed;
@@ -99,7 +100,34 @@ pub struct EmitOptions<'a, I> {
     /// panels):  protected-tag checks run for it. `None`
     /// for a background caller, which passes them.
     pub caller: Option<crate::auth::roles::Role>,
+    ///  scheduler firing `scheduled_action` row `id` (an account
+    /// takedown,): the scope step is skipped (the scheduler checked
+    /// scope per row on the background E1 class), the auto-tagger is not
+    /// run, and the event transaction takes the row after the chain-tip lock
+    /// ([`crate::model::scheduled::claim_for_fire`]) and marks it executed
+    /// with the takedown.
+    ///
+    /// On a `modEventEmail`, the scheduler writing row `id`'s email after
+    /// the fire committed: the email was already sent, so
+    /// there is no send (the event's `isDelivered` is the send's outcome, as
+    /// given), no feed prefetch, no scope step or re-check and no
+    /// auto-tagger; the event takes the common path otherwise. `None` for
+    /// every other caller.
+    pub scheduled: Option<i64>,
+    /// : the send path a `modEventEmail` with `content` sends
+    /// through. `None` (a caller that sends no email) refuses such an
+    /// email with `500` before anything is written.
+    pub mailer: Option<&'a dyn Mailer>,
 }
+
+///  step 6a: a scope answer older than this (elapsed on the
+/// monotonic clock) is asked again before an email's transaction (
+/// request budget).
+pub const EMAIL_RECHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+///  step 5: how long the author-feed prefetch is awaited after
+/// the send ends (or after step 5, with no send); a later one is dropped.
+pub const EMAIL_FEED_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Whether `did` has filed a report in cairn's log (,
 /// ): a `modEventReport` it created. Read from the log,
@@ -131,6 +159,9 @@ pub struct Emitted {
     pub target: Option<TargetMatch>,
     /// The `report_snapshot` row's status (a record event that read).
     pub snapshot: Option<SnapshotStatus>,
+    /// : an email's send outcome, when it sent (the UI's `busy` is
+    /// read from it; not a wire field).
+    pub email: Option<Outcome>,
 }
 
 /// A takedown's `target_services` from its target match ( S11,;
@@ -266,7 +297,7 @@ where
         } && has_reported(&self.pool, ev.subject.did())
             .await
             .map_err(db_error)?;
-        if !reporter_basis {
+        if !reporter_basis && opts.scheduled.is_none() {
             scope::enforce(
                 &mode,
                 scope::emit_path(ev),
@@ -276,6 +307,8 @@ where
             )
             .await?;
         }
+        //  step 6a times the scope answer from here.
+        let scoped_at = Instant::now();
         // 3. The lock-free pre-check.
         self.precheck(ev).await?;
         //  protected-tag checks, on a caller-sent event
@@ -297,6 +330,7 @@ where
         match ev.kind {
             EventType::Takedown => self.emit_takedown(ev, opts).await,
             EventType::Report => self.emit_report(ev, opts).await,
+            EventType::Email => self.emit_email(ev, opts, tracked, scoped_at).await,
             _ => self.emit_other(ev, opts, tracked).await,
         }
     }
@@ -385,7 +419,12 @@ where
                     .iter()
                     .map(|c| (c.uri.clone(), c.outcome))
                     .collect();
-                let feed = self.feed_for(ev).await?;
+                // A fire does not run the auto-tagger, so
+                // it fetches no feed for it.
+                let feed = match opts.scheduled {
+                    Some(_) => None,
+                    None => self.feed_for(ev).await?,
+                };
                 let mut tx = self.begin().await?;
                 let r = self
                     .account_takedown(&mut tx, ev, &uris, &target, opts, &feed)
@@ -399,6 +438,7 @@ where
             outbox_changed: wrote.outbox_changed,
             target: Some(target),
             snapshot: wrote.snapshot,
+            email: None,
         })
     }
 
@@ -499,10 +539,24 @@ where
         let did = ev.subject.did();
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
         let suspend = ev.timed_hours().is_some();
+        // : a fire takes its row after the chain-tip lock,
+        // before the clock read.
+        if let Some(id) = opts.scheduled {
+            crate::model::scheduled::claim_for_fire(tx, id, did)
+                .await
+                .map_err(event_error)?;
+        }
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger.
+        //  report-row step, then  auto-tagger,
+        // which a fire does not run, and its mark.
         report_action(tx, ev, written.event_id).await?;
-        self.autotag(tx, ev, feed).await?;
+        if let Some(id) = opts.scheduled {
+            crate::model::scheduled::mark_executed(tx, id, written.event_id)
+                .await
+                .map_err(event_error)?;
+        } else {
+            self.autotag(tx, ev, feed).await?;
+        }
         let empty = CoveredSet::default();
         let written_rows = rows::write_takedown_rows(
             tx,
@@ -583,6 +637,7 @@ where
             outbox_changed: false,
             target: None,
             snapshot: wrote.snapshot,
+            email: None,
         })
     }
 
@@ -617,7 +672,127 @@ where
             outbox_changed: wrote.outbox_changed,
             target: None,
             snapshot: wrote.snapshot,
+            email: None,
         })
+    }
+
+    ///  steps 4 (an untracked subject's reads), 6 (the send),
+    /// 6a (scope again after a long send), 7 (the event transaction) and 8
+    /// (`email_sent_unrecorded`). Steps 1–3 and 5's checks ran in
+    /// [`Self::emit`] with no lock; the send runs in no transaction and
+    /// holds no pooled connection.
+    async fn emit_email(
+        &self,
+        ev: &Event,
+        opts: &EmitOptions<'_, I>,
+        tracked: bool,
+        scoped_at: Instant,
+    ) -> Result<Emitted, XrpcError> {
+        let (reads, pre) = if tracked {
+            (None, Vec::new())
+        } else {
+            let uri = ev.subject.uri();
+            let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
+            let reads = self
+                .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+                .await
+                .map_err(db_error)?;
+            (Some(reads), vec![pre])
+        };
+        let mut ev = ev.clone();
+        let mut sent = None;
+        // : the scheduler's email was sent before this call; it
+        // runs no auto-tagger, so it fetches no feed either.
+        let scheduler = opts.scheduled.is_some();
+        // Step 5's last part:  author-feed prefetch, started now and
+        // run beside the send; it cannot refuse the request (a failed one is
+        // no feed), and one not done 10 s after the send ends is dropped
+        // (no `lang:` tag), so the transaction makes no network call.
+        let fetch_ev = ev.clone();
+        let mut feed_fut = Box::pin(async move {
+            if scheduler {
+                None
+            } else {
+                self.feed_for(&fetch_ev).await.ok().flatten()
+            }
+        });
+        let mut feed: Option<Feed> = None;
+        if ev.sends_email() && !scheduler {
+            let Some(mailer) = opts.mailer else {
+                tracing::error!(event = "email_sender_missing", did = ev.subject.did());
+                return Err(XrpcError::internal());
+            };
+            let send = mailer.send(EmailRequest {
+                recipient_did: ev.subject.did(),
+                subject: ev.email_subject_line.as_deref().unwrap_or_default(),
+                content: ev.email_content.as_deref().unwrap_or_default(),
+                wait: INTERACTIVE_WAIT,
+                resolved: reads.as_ref().and_then(|r| r.doc.clone()),
+            });
+            tokio::pin!(send);
+            let s = loop {
+                tokio::select! {
+                    s = &mut send => break s,
+                    f = &mut feed_fut, if feed.is_none() => feed = Some(f),
+                }
+            };
+            // C5: only a confirmed send is delivered.
+            ev.email_is_delivered = s.outcome.is_delivered();
+            sent = Some(s);
+        }
+        let feed: Feed = match feed {
+            Some(f) => f,
+            None => tokio::time::timeout(EMAIL_FEED_WAIT, &mut feed_fut)
+                .await
+                .unwrap_or_default(),
+        };
+        let result = async {
+            // Step 6a: a scope answer used at step 4 (a punitive email, or an
+            // untracked subject) is asked again when it is older than slice
+            // 1's request budget. It only refuses, never widens: the subject
+            // keeps step 4's tracked state.
+            let used_scope = scope::emit_path(&ev) == scope::Path::Punitive || !tracked;
+            if !scheduler && used_scope && scoped_at.elapsed() > EMAIL_RECHECK_AFTER {
+                let mode = self.scope.current().mode;
+                scope::enforce(
+                    &mode,
+                    scope::emit_path(&ev),
+                    &ev.subject,
+                    tracked,
+                    &*self.membership,
+                )
+                .await?;
+            }
+            let mut tx = self.begin().await?;
+            let r = self
+                .other_tx(&mut tx, &ev, reads.as_ref(), opts, &feed)
+                .await;
+            finish(tx, r, pre).await
+        }
+        .await;
+        match result {
+            Ok(wrote) => Ok(Emitted {
+                event_id: wrote.event_id,
+                created_at: wrote.created_at,
+                outbox_changed: wrote.outbox_changed,
+                target: None,
+                snapshot: wrote.snapshot,
+                email: sent.map(|s| s.outcome),
+            }),
+            Err(e) => {
+                // Step 8: the email went out and no event records it (C7:
+                // the DID, the host and the error's name only).
+                if let Some(s) = sent.as_ref().filter(|s| s.outcome.is_delivered()) {
+                    tracing::error!(
+                        event = "email_sent_unrecorded",
+                        did = ev.subject.did(),
+                        host = s.host.as_deref().unwrap_or(""),
+                        error = %e.body().error,
+                    );
+                }
+                Err(e)
+            }
+        }
     }
 
     async fn other_tx(
@@ -653,9 +828,12 @@ where
             .await
             .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger.
+        //  report-row step, then  auto-tagger,
+        // which the scheduler's email does not run.
         report_action(tx, &ev, written.event_id).await?;
-        self.autotag(tx, &ev, feed).await?;
+        if opts.scheduled.is_none() {
+            self.autotag(tx, &ev, feed).await?;
+        }
         let mut snapshot = None;
         if let Some(r) = reads {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;

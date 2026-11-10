@@ -33,7 +33,7 @@
   <p class="banner doc-mismatch bad">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
 {% endfor %}
 {% if status.timed_held %}
-  <p class="banner hold">Timed reversals are held after a restore.</p>
+  <p class="banner hold">Timed reversals are held after a restore; scheduled takedowns are held.</p>
 {% endif %}
 {% if status.relays_off %}
   <p class="banner relays-off">The relay log is off ([relays] urls = []): later edits are covered by the daily re-reads only.</p>

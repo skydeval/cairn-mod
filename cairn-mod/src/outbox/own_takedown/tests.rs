@@ -598,6 +598,7 @@ async fn apply(
         degraded: false,
         pds_host: Some(host(PDS)),
         account: Some(active(Utc::now())),
+        e5_sent_at: None,
     };
     let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
     tx.lock_uri(u).await.unwrap();

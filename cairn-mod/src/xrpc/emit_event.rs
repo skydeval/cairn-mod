@@ -55,6 +55,7 @@ use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::{event_rows_by_ids, event_view};
 use crate::auth::roles::{self, Capability, Role};
 use crate::clients::pds::RecordSource;
+use crate::communication::send::Mailer;
 use crate::error::XrpcError;
 use crate::intake::capture::MAX_IN_FLIGHT;
 use crate::intake::emit::EmitOptions;
@@ -72,6 +73,11 @@ use crate::outbox::rows::{TargetResolver, caller_blob_cids};
 /// The method's NSID.
 pub const EMIT_EVENT: &str = "tools.ozone.moderation.emitEvent";
 
+/// The body bound: , plus room for an email's 256 KiB `content`
+/// escaped in JSON.
+const EMIT_JSON_LIMIT: usize =
+    DEFAULT_JSON_LIMIT + 2 * crate::model::events::MAX_EMAIL_CONTENT_BYTES;
+
 /// The route's state.
 #[derive(Debug)]
 pub struct EmitRoute<M, I, R, A, D> {
@@ -88,6 +94,9 @@ pub struct EmitRoute<M, I, R, A, D> {
     pub label_values: Arc<LabelValues>,
     /// Kicked after a commit whose outbox rows changed.
     pub pusher: Option<PusherHandle>,
+    /// : the send path for `modEventEmail`, shared with the
+    /// UI. `None` refuses an email with `content` (`500`, nothing written).
+    pub mailer: Option<Arc<dyn Mailer>>,
 }
 
 impl<M, I, R, A, D> Clone for EmitRoute<M, I, R, A, D> {
@@ -99,6 +108,7 @@ impl<M, I, R, A, D> Clone for EmitRoute<M, I, R, A, D> {
             reasons: self.reasons.clone(),
             label_values: self.label_values.clone(),
             pusher: self.pusher.clone(),
+            mailer: self.mailer.clone(),
         }
     }
 }
@@ -169,6 +179,33 @@ struct EventInput {
     strike_expires_at: Option<String>,
     #[serde(default)]
     score: Option<i64>,
+    #[serde(default)]
+    execute_at: Option<String>,
+    #[serde(default)]
+    execute_after: Option<String>,
+    #[serde(default)]
+    execute_until: Option<String>,
+    // : `modEventEmail`.
+    #[serde(default)]
+    subject_line: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    is_delivered: Option<bool>,
+}
+
+/// : an optional datetime field at whole milliseconds; one
+/// that is not a datetime is `400 InvalidRequest`.
+fn parse_time(
+    v: Option<&str>,
+    msg: &'static str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, XrpcError> {
+    v.map(|t| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .map(|t| crate::model::events::truncate_ms(t.with_timezone(&chrono::Utc)))
+            .map_err(|_| invalid(msg))
+    })
+    .transpose()
 }
 
 /// : the strike fields of a takedown or reversal. A count
@@ -266,6 +303,28 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
             ev.add_tags = required(e.add, "a tag event needs add")?;
             ev.remove_tags = required(e.remove, "a tag event needs remove")?;
         }
+        // : logged only; it schedules nothing.
+        EventType::ScheduleTakedown => {
+            ev.schedule = crate::model::events::ScheduleTimes {
+                execute_at: parse_time(e.execute_at.as_deref(), "executeAt must be a datetime")?,
+                execute_after: parse_time(
+                    e.execute_after.as_deref(),
+                    "executeAfter must be a datetime",
+                )?,
+                execute_until: parse_time(
+                    e.execute_until.as_deref(),
+                    "executeUntil must be a datetime",
+                )?,
+            };
+        }
+        // : `subjectLine` required (checked with the
+        // bounds by `Event::validate`); `isDelivered` is the caller's only
+        // when nothing is sent (step 6).
+        EventType::Email => {
+            ev.email_subject_line = e.subject_line;
+            ev.email_content = e.content;
+            ev.email_is_delivered = e.is_delivered.unwrap_or(false);
+        }
         _ => {}
     }
     Ok((ev, input.subject_blob_cids, input.mod_tool))
@@ -290,12 +349,17 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
             roles::require(role, Capability::Enforce)
         }
         EventType::PriorityScore => roles::require(role, Capability::Triage),
+        // : triage+, strike fields included, as in Ozone.
+        EventType::Email => roles::require(role, Capability::Triage),
         EventType::Report
         | EventType::Acknowledge
         | EventType::Escalate
         | EventType::Comment
         | EventType::Tag
-        | EventType::ResolveAppeal => roles::require(role, Capability::Triage),
+        | EventType::ResolveAppeal
+        // : logged only, triage+ as in Ozone.
+        | EventType::ScheduleTakedown
+        | EventType::CancelScheduledTakedown => roles::require(role, Capability::Triage),
     }
 }
 
@@ -350,7 +414,7 @@ pub async fn admit_event<M, I, R, A, D>(
     body: &[u8],
 ) -> Result<(Event, Role), XrpcError> {
     let caller = super::caller(&st.app, headers, EMIT_EVENT).await?;
-    let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
+    let input: Input = read_json(body, EMIT_JSON_LIMIT)?;
     let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
     let role = authorize(caller.role, &ev)?;
@@ -422,6 +486,8 @@ where
             background: &*st.background,
             cascade: true,
             caller: Some(role),
+            scheduled: None,
+            mailer: st.mailer.as_deref(),
         };
         let emitted = st.intake.emit(&ev, &opts).await?;
         if emitted.outbox_changed

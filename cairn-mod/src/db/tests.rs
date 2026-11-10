@@ -48,6 +48,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     tables.sort();
     let mut want = vec![
         "account_strike",
+        "communication_template",
         "expiring_tag",
         "set_detail",
         "set_value",
@@ -87,6 +88,10 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "subject_snapshot",
         "tracked_account",
         "ui_session",
+        // .
+        "scheduled_action",
+        "ui_workspace",
+        "ui_workspace_item",
     ];
     want.sort();
     assert_eq!(tables, want);
@@ -430,6 +435,185 @@ async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!((score, until), (0, None));
+}
+
+///  (, (c), S5-10): over a database at the schema
+/// before it, rows keep their hashes; the back-fill derives `mod_tool_name`
+/// and `mod_tool_batch_id` from the stored bytes (a string, an integer's
+/// JSON text, a JSON null as none), is idempotent and resumes after an
+/// interruption, and `queryEvents batchId` then finds the older rows;
+/// editing a derived column does not break the chain.
+#[sqlx::test(migrations = false)]
+async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
+    let  = 18;
+    assert!(MIGRATOR.iter().any(|m| m.version == ));
+    for m in MIGRATOR.iter().filter(|m| m.version < ) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let tool = |v: serde_json::Value| {
+        crate::model::events::mod_tool::parse(&v)
+            .unwrap()
+            .into_bytes()
+    };
+    let rows = [
+        tool(serde_json::json!({"name": "ozone-ui/workspace", "meta": {"batchId": "b-1"}})),
+        tool(serde_json::json!({"name": "ozone-ui/workspace", "meta": {"batchId": 5}})),
+        tool(serde_json::json!({"name": "automod", "meta": {"batchId": null}})),
+        tool(serde_json::json!({"name": "other"})),
+    ];
+    let mut ids = Vec::new();
+    for (i, bytes) in rows.iter().enumerate() {
+        let seq = i64::try_from(i).unwrap() + 1;
+        let id = insert_report_event(&pool, seq).await;
+        sqlx::query("UPDATE moderation_event SET mod_tool = $2 WHERE id = $1")
+            .bind(id)
+            .bind(bytes)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let before: Vec<Vec<u8>> = sqlx::query_scalar("SELECT hash FROM moderation_event ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration_sql())
+        .execute(&pool)
+        .await
+        .unwrap();
+    // An interrupted run: only the first row done, its progress recorded.
+    sqlx::query(
+        "UPDATE moderation_event SET mod_tool_name = 'ozone-ui/workspace',
+                                     mod_tool_batch_id = 'b-1' WHERE id = $1",
+    )
+    .bind(ids[0])
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE service_state SET value = $1 WHERE key = 'mod_tool_backfill'")
+        .bind(serde_json::json!({"after": ids[0]}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(super::audit::backfill_mod_tool(&pool).await.unwrap(), 3);
+    assert_eq!(super::audit::backfill_mod_tool(&pool).await.unwrap(), 0);
+    let derived: Vec<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT mod_tool_name, mod_tool_batch_id FROM moderation_event ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let s = |v: &str| Some(v.to_owned());
+    assert_eq!(
+        derived,
+        [
+            (s("ozone-ui/workspace"), s("b-1")),
+            (s("ozone-ui/workspace"), s("5")),
+            (s("automod"), None),
+            (s("other"), None),
+        ]
+    );
+    let after: Vec<Vec<u8>> = sqlx::query_scalar("SELECT hash FROM moderation_event ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    // The migrations after , so `queryEvents` reads the current
+    // schema ( adds event columns it selects).
+    for m in MIGRATOR.iter().filter(|m| m.version > ) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let found = |q: &str| {
+        let pool = pool.clone();
+        let q = q.to_owned();
+        async move {
+            crate::xrpc::moderation::query_event_rows(
+                &pool,
+                &crate::xrpc::moderation::Params::parse(Some(&q)),
+            )
+            .await
+            .unwrap()
+            .0
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(found("batchId=b-1").await, [ids[0]]);
+    assert_eq!(found("batchId=5").await, [ids[1]]);
+    assert_eq!(found("batchId=").await.len(), 4, "empty applies no filter");
+    let mut by_tool = found("modTool=ozone-ui/workspace&modTool=other").await;
+    by_tool.sort_unstable();
+    assert_eq!(by_tool, [ids[0], ids[1], ids[3]]);
+    assert_eq!(
+        found("modTool=ozone-ui/workspace&batchId=5&types=modEventReport").await,
+        [ids[1]]
+    );
+    assert!(
+        found("batchId=5&types=modEventTakedown").await.is_empty(),
+        "ANDed"
+    );
+    // A derived column is not chained: editing it changes no verdict (the
+    // hand-made rows carry zero hashes, so compare before and after).
+    let unedited = super::audit::verify(&pool).await.unwrap();
+    sqlx::query("UPDATE moderation_event SET mod_tool_batch_id = 'edited'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(super::audit::verify(&pool).await.unwrap(), unedited);
+}
+
+///  migration over a database holding earlier rows: each
+/// row keeps its hash and has its email columns null (P8; the chain content
+/// is pinned in `audit::tests`), and the action CHECK takes the new type.
+#[sqlx::test(migrations = false)]
+async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
+    let  = 19;
+    assert!(MIGRATOR.iter().any(|m| m.version == ));
+    for m in MIGRATOR.iter().filter(|m| m.version < ) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let id = insert_report_event(&pool, 1).await;
+    let before: Vec<u8> = sqlx::query_scalar("SELECT hash FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration_sql())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (after, line, delivered): (Vec<u8>, Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT hash, email_subject_line, email_is_delivered FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((after, line, delivered), (before, None, None));
+    // The action CHECK accepts every type cairn writes after the last
+    // migration: modEventEmail, and  two, which 0018 added and
+    // 0019 re-creates the constraint over.
+    for t in crate::model::events::EventType::ALL {
+        sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
+            .bind(id)
+            .bind(t.action())
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", t.action()));
+    }
+    let refused = sqlx::query("UPDATE moderation_event SET action = 'modEventNope' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await;
+    assert!(refused.is_err(), "the CHECK still refuses an unknown type");
 }
 
 /// The SQL of one embedded migration.

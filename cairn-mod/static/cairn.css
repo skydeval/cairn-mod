@@ -663,6 +663,11 @@ nav.tabs.periods { margin-bottom: 0.5rem; }
 tr.other-reasons td { font-style: italic; }
 .queue-stats .stat { padding: 0.3rem 0; }
 
+/* Email (): an email's stored content as escaped source in a
+   scrolling block; the composer's fixed warning. */
+pre.email-content { max-height: 18rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
+p.email-warning { color: var(--warn); font-size: 0.86rem; margin: 0.35rem 0; }
+
 /* Appearance: the member's choice of mode, scheme and font, kept in
    the cairn_theme cookie and written on <html>. Radio choices, each scheme
    with a swatch of its accent in the mode in use: a scheme class on the

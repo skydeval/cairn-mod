@@ -113,11 +113,20 @@ pub struct PanelConfig {
     pub reporter_window_days: u32,
     /// `[strikes] suspension`.
     pub thresholds: crate::model::strikes::Thresholds,
+    /// `[ui] email_pds_domains`.
+    pub email_pds_domains: Vec<String>,
+    /// `[ui] strike_email_template_id` (: checked after every
+    /// template write; turns on the automated strike email,).
+    pub strike_email_template_id: Option<i64>,
+    /// The service's name signing the automated strike email (`[ui]
+    /// oauth_client_name`).
+    pub service_name: String,
 }
 
 impl Default for PanelConfig {
     /// No targets, the default 25-hour grace, 5-minute claims and 6-month
-    /// appeal window, Ozone's default policy link and no thresholds.
+    /// appeal window, Ozone's default policy link, no thresholds and no
+    /// email domains.
     fn default() -> Self {
         Self {
             targets: Vec::new(),
@@ -127,6 +136,9 @@ impl Default for PanelConfig {
             policy_default_url: crate::config::DEFAULT_POLICY_URL.to_owned(),
             reporter_window_days: 180,
             thresholds: crate::model::strikes::Thresholds::default(),
+            email_pds_domains: Vec::new(),
+            strike_email_template_id: None,
+            service_name: "cairn".to_owned(),
         }
     }
 }
@@ -142,6 +154,9 @@ impl PanelConfig {
             policy_default_url: c.inbox.policy_default_url.as_str().to_owned(),
             reporter_window_days: c.stats.reporter_window_days,
             thresholds: c.strikes.suspension.clone(),
+            email_pds_domains: c.ui.email_pds_domains.clone(),
+            strike_email_template_id: c.ui.strike_email_template_id,
+            service_name: c.ui.oauth_client_name.clone(),
         }
     }
 }
@@ -369,6 +384,13 @@ pub struct ActionPanel {
     /// A record reversal's strikes and tier reduction, said before submit
     ///.
     pub reversal_preview: Vec<String>,
+    /// : the automated strike email partial's URL, asked as
+    /// the takedown's pickers change, or empty when the email is not
+    /// offered.
+    pub auto_email_url: String,
+    /// : [`super::automated::CANT_EMAIL`] when a template is
+    /// configured but the account cannot be emailed, else empty.
+    pub cant_email: String,
 }
 
 impl ActionPanel {
@@ -470,6 +492,19 @@ impl ActionPanel {
         if p.takendown && p.is_record && p.can_takedown {
             p.reversal_preview =
                 super::strikes::reversal_preview(pool, subject, &cfg.thresholds).await?;
+        }
+        // : the automated strike email on the takedown form.
+        if p.can_takedown && !p.takendown && super::compose::may_email(s.role) {
+            match super::automated::offered(pool, cfg, did).await? {
+                Some(true) => {
+                    let mut q = url::form_urlencoded::Serializer::new(String::new());
+                    q.append_pair("subject", &subject.label_uri());
+                    p.auto_email_url =
+                        format!("{}?{}", super::automated::AUTOMATED_PATH, q.finish());
+                }
+                Some(false) => super::automated::CANT_EMAIL.clone_into(&mut p.cant_email),
+                None => {}
+            }
         }
         Ok(p)
     }
@@ -575,6 +610,12 @@ impl Fields {
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect(),
         )
+    }
+
+    /// Every field, in order ( workspace carries them to its next
+    /// chunk).
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.0
     }
 
     /// The first value of `name`, or empty.
@@ -743,7 +784,15 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
                 svc: svc.as_ref(),
                 role: s.role,
             };
+            let automated = ev.kind == EventType::Takedown
+                && f.on("auto_email")
+                && !f.get("auto_content").trim().is_empty();
             match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
+                // : the automated strike email follows, as its
+                // own request from the page.
+                Ok(steps) if automated => {
+                    super::automated::after_takedown(&st, &s, &ev, id, &steps, &f, &back).await
+                }
                 Ok(steps) if steps.lines.is_empty() => no_store(see_other(&back)),
                 Ok(steps) => super::strikes::steps_page(id, &steps, &s.csrf, &back),
                 Err(e) => Error::from(e).into_response(),

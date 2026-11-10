@@ -387,6 +387,12 @@ where
             self.gated_pds_read(&record, deadline, gate, known, host)
         };
         let resolve_host = self.resolve_host(host, did, deadline);
+        // Before the E5 request; a database error leaves it unknown, and an
+        // answer with no send time counts only for its own read.
+        let e5_sent_at = match self.pool.acquire().await {
+            Ok(mut c) => chain::e5_send_stamp(&mut c).await.ok(),
+            Err(_) => None,
+        };
 
         let mut reads = Reads {
             uri: uri.to_owned(),
@@ -398,6 +404,7 @@ where
                 degraded: false,
                 pds_host: None,
                 account: None,
+                e5_sent_at,
             },
             doc: None,
         };
@@ -469,6 +476,7 @@ where
             outcome.account = acct;
             outcome.answers.push(Answer::Pds(r, reason));
         }
+        outcome.e5_sent_at = e5_sent_at;
         reads.outcome = outcome;
         reads.doc = doc;
         reads

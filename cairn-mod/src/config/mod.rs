@@ -50,7 +50,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-pub use self::load::{load, load_file};
+pub use self::load::{load, load_file, parse_template_id};
 pub(crate) use self::url::UrlRules;
 pub use self::url::{NormalizedUrl, normalize_url};
 
@@ -470,6 +470,17 @@ pub struct UiConfig {
     pub oauth_client_name: String,
     /// The OAuth confidential-client key file. Required.
     pub oauth_key_path: PathBuf,
+    /// : PDS endpoint host suffixes the UI treats as
+    /// able to receive email (the stock UI's
+    /// `NEXT_PUBLIC_DOMAINS_ALLOWING_EMAIL_COMMUNICATION`). Default `[]`: no
+    /// account passes. Read by the UI's receive check only, never by the
+    /// send path.
+    pub email_pds_domains: Vec<String>,
+    /// : the template that turns on the automated strike
+    /// email (the stock UI's `NEXT_PUBLIC_STRIKE_EMAIL_TEMPLATE_ID`), a
+    /// decimal template id given as a TOML string; anything else is set
+    /// aside.
+    pub strike_email_template_id: Option<i64>,
 }
 
 /// A key set aside at load, and why.

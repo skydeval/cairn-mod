@@ -394,6 +394,9 @@ pub fn emit_path(ev: &Event) -> Path {
         // bookkeeping and a reporter unmute restorative.
         EventType::Takedown | EventType::Mute | EventType::MuteReporter => Path::Punitive,
         EventType::Label if !ev.create_label_vals.is_empty() => Path::Punitive,
+        // : an email that adds strikes is punitive; a
+        // zero, absent or negative count is bookkeeping.
+        EventType::Email if ev.strike_count.is_some_and(|n| n > 0) => Path::Punitive,
         _ => Path::Restorative,
     }
 }

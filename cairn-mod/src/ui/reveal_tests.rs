@@ -170,6 +170,7 @@ pub(super) async fn env_with(pool: &PgPool, media: crate::media::Media) -> Env {
         reasons: Arc::new(ReasonList::default_list()),
         label_values: Arc::new(LabelValues::default_set()),
         pusher: Some(PusherHandle::new()),
+        mailer: None,
     };
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let http = HttpClient::with_policy(FetchPolicy {

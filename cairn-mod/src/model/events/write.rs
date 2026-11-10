@@ -263,6 +263,28 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .priority_score
             .filter(|_| ev.kind == EventType::PriorityScore),
         reporter_muted: (ev.kind == EventType::Report && ev.reporter_muted).then_some(true),
+        // : a scheduleTakedownEvent's times, each when given.
+        execute_at: ev
+            .schedule
+            .execute_at
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
+        execute_after: ev
+            .schedule
+            .execute_after
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
+        execute_until: ev
+            .schedule
+            .execute_until
+            .filter(|_| ev.kind == EventType::ScheduleTakedown),
+        // : an email's subject line always (`""` kept), its
+        // content only when non-empty, `isDelivered` always.
+        email_subject_line: (ev.kind == EventType::Email)
+            .then(|| ev.email_subject_line.clone().unwrap_or_default()),
+        email_content: ev
+            .email_content
+            .clone()
+            .filter(|c| ev.kind == EventType::Email && !c.is_empty()),
+        email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
     }
 }
 

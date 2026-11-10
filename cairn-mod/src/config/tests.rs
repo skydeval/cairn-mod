@@ -608,6 +608,36 @@ fn slice_7_stats_keys() {
     assert_eq!(set_aside_keys(&l), ["stats.other"]);
 }
 
+/// : `[ui] email_pds_domains` defaults to `[]`; a list
+/// of domains loads lower-cased; `strike_email_template_id` is a decimal
+/// string; a bad value of either is set aside, never exit 78.
+#[test]
+fn slice_6_ui_keys() {
+    let c = ok(MINIMAL).config;
+    assert!(c.ui.email_pds_domains.is_empty());
+    assert_eq!(c.ui.strike_email_template_id, None);
+    let l = ok(&set(
+        "ui",
+        "email_pds_domains = [\"nearhorizon.app\", \"PDS.Example\", 3, \"\"]\nstrike_email_template_id = \"3\"",
+    ));
+    assert_eq!(
+        l.config.ui.email_pds_domains,
+        vec!["nearhorizon.app".to_owned(), "pds.example".to_owned()]
+    );
+    assert_eq!(l.config.ui.strike_email_template_id, Some(3));
+    let keys = set_aside_keys(&l);
+    assert!(keys.contains(&"ui.email_pds_domains[2]"), "{keys:?}");
+    assert!(keys.contains(&"ui.email_pds_domains[3]"), "{keys:?}");
+    for bad in ["\"abc\"", "\"-1\"", "\"0\"", "\"1.5\"", "\"\"", "3"] {
+        let l = ok(&set("ui", &format!("strike_email_template_id = {bad}")));
+        assert_eq!(l.config.ui.strike_email_template_id, None, "{bad}");
+        assert!(
+            set_aside_keys(&l).contains(&"ui.strike_email_template_id"),
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn signing_key_in_environment_is_a_startup_error() {
     let e = load(MINIMAL, &|n| match n {

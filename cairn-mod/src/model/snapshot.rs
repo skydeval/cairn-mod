@@ -456,6 +456,81 @@ pub async fn fallback_version_held(
     .await
 }
 
+/// Whether E5 has served the URI since its stored deletion was last read
+/// from the author's PDS (`e5_served_since_deletion`; "Live state after
+/// a fallback"). A `RecordNotFound` agrees with a stored
+/// deletion only when this holds (and no fallback version is held): a
+/// deletion cairn recorded before prism drained the create, for a post cairn
+/// never captured, must not be cleared by prism's "not held".
+///
+/// # Errors
+///
+/// A database error.
+pub async fn served_since_deletion(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT e5_served_since_deletion FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_optional(conn)
+    .await?
+    .unwrap_or(false))
+}
+
+/// An applied PDS reading of a deletion, the first or one repeating a
+/// stored deletion: `e5_served_since_deletion` becomes whether the same
+/// read's own E5 answer served the URI (`served`).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn note_deletion_reading(
+    conn: &mut PgConnection,
+    uri: &str,
+    served: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE subject_record_state SET e5_served_since_deletion = $2
+         WHERE uri = $1 AND deleted_at IS NOT NULL",
+    )
+    .bind(uri)
+    .bind(served)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A parsed E5 answer serving the URI, other than a PDS reading's own:
+/// while the stored state is deleted it sets `e5_served_since_deletion`,
+/// but only when its request was sent (`sent_at`, the database clock, taken
+/// at or before the send) after the stored deletion's `state_at`. An answer
+/// with no known send time never counts (the safe direction).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn note_e5_served(
+    conn: &mut PgConnection,
+    uri: &str,
+    sent_at: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    let Some(sent_at) = sent_at else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE subject_record_state SET e5_served_since_deletion = true
+         WHERE uri = $1 AND deleted_at IS NOT NULL AND NOT e5_served_since_deletion
+           AND state_at < $2",
+    )
+    .bind(uri)
+    .bind(sent_at)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Whether the URI's stored live state is a deletion the author's PDS
 /// reported ( "A deletion the author's PDS reported stands against a
 /// `RecordNotFound`").

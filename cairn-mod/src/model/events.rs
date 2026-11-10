@@ -2,8 +2,9 @@
 //! and report reasons.
 //!
 //! - [`EventType`]: the eleven  event types and 
-//!   priority score and reporter mute and unmute; any other `$type` is `400
-//!   UnsupportedEvent`.
+//!   priority score and reporter mute and unmute, and 
+//!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
+//!   only); any other `$type` is `400 UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
@@ -87,11 +88,18 @@ pub enum EventType {
     MuteReporter,
     /// `modEventUnmuteReporter`.
     UnmuteReporter,
+    /// `scheduleTakedownEvent`: logged only.
+    ScheduleTakedown,
+    /// `cancelScheduledTakedownEvent`: logged only.
+    CancelScheduledTakedown,
+    /// `modEventEmail`.
+    Email,
 }
 
 impl EventType {
-    /// Every type cairn writes:  eleven and  three.
-    pub const ALL: [Self; 14] = [
+    /// Every type cairn writes:  eleven,  three, 
+    /// two and  email.
+    pub const ALL: [Self; 17] = [
         Self::Report,
         Self::Acknowledge,
         Self::Escalate,
@@ -106,6 +114,9 @@ impl EventType {
         Self::PriorityScore,
         Self::MuteReporter,
         Self::UnmuteReporter,
+        Self::ScheduleTakedown,
+        Self::CancelScheduledTakedown,
+        Self::Email,
     ];
 
     /// The short name stored in `moderation_event.action`.
@@ -125,13 +136,18 @@ impl EventType {
             Self::PriorityScore => "modEventPriorityScore",
             Self::MuteReporter => "modEventMuteReporter",
             Self::UnmuteReporter => "modEventUnmuteReporter",
+            // : the lexicon's short names (they carry no `modEvent`
+            // prefix there either).
+            Self::ScheduleTakedown => "scheduleTakedownEvent",
+            Self::CancelScheduledTakedown => "cancelScheduledTakedownEvent",
+            Self::Email => "modEventEmail",
         }
     }
 
     /// Whether this type stores the strike fields:
-    /// takedown and reverseTakedown (and, from , email).
+    /// takedown, reverseTakedown and email.
     pub fn carries_strikes(self) -> bool {
-        matches!(self, Self::Takedown | Self::ReverseTakedown)
+        matches!(self, Self::Takedown | Self::ReverseTakedown | Self::Email)
     }
 
     /// The type for a stored short name.
@@ -239,7 +255,45 @@ pub struct Event {
     pub target_services: Option<String>,
     /// An inbox appeal's columns.
     pub appeal: Option<AppealColumns>,
+    /// A `scheduleTakedownEvent`'s `executeAt`, `executeAfter` and
+    /// `executeUntil`, each when given, at whole
+    /// milliseconds; stored for that type only.
+    pub schedule: ScheduleTimes,
+    /// `modEventEmail.subjectLine`: required on an email,
+    /// `""` kept; stored for an email only.
+    pub email_subject_line: Option<String>,
+    /// `modEventEmail.content`: stored only when non-empty.
+    pub email_content: Option<String>,
+    /// `modEventEmail.isDelivered`: the send's outcome when `content` was
+    /// sent, else the caller's value (`!!isDelivered`, Q3).
+    pub email_is_delivered: bool,
 }
+
+/// The three scheduling times of a `scheduleTakedownEvent`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScheduleTimes {
+    /// `executeAt`.
+    pub execute_at: Option<DateTime<Utc>>,
+    /// `executeAfter`.
+    pub execute_after: Option<DateTime<Utc>>,
+    /// `executeUntil`.
+    pub execute_until: Option<DateTime<Utc>>,
+}
+
+/// `t` truncated to whole milliseconds (: Ozone's
+/// `toDatetimeString` keeps milliseconds, so every incoming scheduling time
+/// is compared and stored at that precision).
+pub fn truncate_ms(t: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(t.timestamp_millis()).unwrap_or(t)
+}
+
+/// An email's `subjectLine` bound in bytes.
+pub const MAX_EMAIL_SUBJECT_BYTES: usize = 2000;
+/// An email's `content` bound in bytes (256 KiB).
+pub const MAX_EMAIL_CONTENT_BYTES: usize = 256 * 1024;
+/// The refusal of `content` on a subject that is not an account (Ozone's
+/// ).
+pub const EMAIL_REPO_ONLY: &str = "Email can only be sent to a repo subject";
 
 /// `target_services` of a label-only takedown ( S11): prism, an
 /// appview, enforces it.
@@ -290,7 +344,18 @@ impl Event {
             report_action: None,
             target_services: None,
             appeal: None,
+            schedule: ScheduleTimes::default(),
+            email_subject_line: None,
+            email_content: None,
+            email_is_delivered: false,
         }
+    }
+
+    /// Whether this is an email that sends: `modEventEmail` with non-empty
+    /// `content`.
+    pub fn sends_email(&self) -> bool {
+        self.kind == EventType::Email
+            && self.email_content.as_deref().is_some_and(|c| !c.is_empty())
     }
 
     /// The duration that times this event out, in hours: `durationInHours`
@@ -315,9 +380,10 @@ impl Event {
     }
 
     /// The stored policies string `J`: `join(",")` of a
-    /// takedown's non-empty list, else `None` (a reversal's are not stored).
+    /// takedown's or an email's non-empty list, else `None`
+    /// (a reversal's are not stored).
     pub fn policies_joined(&self) -> Option<String> {
-        (self.kind == EventType::Takedown && !self.policies.is_empty())
+        (matches!(self.kind, EventType::Takedown | EventType::Email) && !self.policies.is_empty())
             .then(|| self.policies.join(","))
     }
 
@@ -365,6 +431,9 @@ impl Event {
                 "strikeCount must be between -1000000 and 1000000",
             ));
         }
+        if self.kind == EventType::Email {
+            self.validate_email()?;
+        }
         if self.kind == EventType::PriorityScore {
             match self.priority_score {
                 Some(s) if (0..=100).contains(&s) => {}
@@ -379,6 +448,33 @@ impl Event {
                     ));
                 }
             }
+        }
+        Ok(())
+    }
+
+    ///  steps 2–3: `subjectLine` present (may be empty), at most
+    /// [`MAX_EMAIL_SUBJECT_BYTES`]; `content` at most
+    /// [`MAX_EMAIL_CONTENT_BYTES`]; neither holding U+0000; non-empty
+    /// `content` only on an account subject. Each refusal names the field,
+    /// never its value.
+    fn validate_email(&self) -> Result<(), XrpcError> {
+        let Some(subject_line) = self.email_subject_line.as_deref() else {
+            return Err(XrpcError::invalid_request("an email needs subjectLine"));
+        };
+        if subject_line.len() > MAX_EMAIL_SUBJECT_BYTES || subject_line.contains('\0') {
+            return Err(XrpcError::invalid_request(
+                "subjectLine may hold at most 2000 bytes and no U+0000",
+            ));
+        }
+        if let Some(c) = self.email_content.as_deref()
+            && (c.len() > MAX_EMAIL_CONTENT_BYTES || c.contains('\0'))
+        {
+            return Err(XrpcError::invalid_request(
+                "content may hold at most 262144 bytes and no U+0000",
+            ));
+        }
+        if self.sends_email() && self.subject.is_record() {
+            return Err(XrpcError::invalid_request(EMAIL_REPO_ONLY));
         }
         Ok(())
     }
