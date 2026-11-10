@@ -105,9 +105,28 @@ pub enum AdminCommand {
         /// The moderator's PDS (else their DID document's).
         #[arg(long)]
         moderator_pds: Option<url::Url>,
+        /// Link services' recovery (JSON): the extracts, each link
+        /// service's copy, the feeds' answers, decisions, the ledger and
+        /// the restore log (; link-safety-restore.md).
+        #[arg(long)]
+        link_safety: Option<std::path::PathBuf>,
+        /// Recompute statistics from this date (the backup's, YYYY-MM-DD)
+        /// to yesterday, in-process, once the queue router has caught up.
+        #[arg(long)]
+        refresh_stats_from: Option<chrono::NaiveDate>,
         /// Print the plan and send nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Link safety after a restore, steps 0 and 1: write the configured
+    /// database's safelink log, head and restore epoch as JSON. Run it
+    /// against the database about to be replaced (before `cairn admin
+    /// restored`), and against the restored backup before `cairn serve`
+    /// starts.
+    SafelinkExtract {
+        /// The file to write (mode 0600; it holds rule URLs).
+        #[arg(long)]
+        out: std::path::PathBuf,
     },
     /// prism re-index notes.
     ReindexNote {
@@ -219,6 +238,8 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             moderator,
             password_file,
             moderator_pds,
+            link_safety,
+            refresh_stats_from,
             dry_run,
         } => super::restore_replay::run(
             config_path,
@@ -228,9 +249,18 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 moderator: &moderator,
                 password_file: &password_file,
                 moderator_pds: moderator_pds.as_ref(),
+                link_safety: link_safety.as_deref(),
+                refresh_stats_from,
                 dry_run,
             },
         ),
+        AdminCommand::SafelinkExtract { out } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(safelink_extract(&loaded, &out))
+        }
         AdminCommand::ReindexNote {
             command: ReindexNoteCommand::Resolve { id, reason },
         } => {
@@ -275,6 +305,53 @@ fn restore_command(config_path: &Path, command: RestoreCommand) -> ExitCode {
         Err(code) => return code,
     };
     super::runtime().block_on(restore_run(&loaded, command))
+}
+
+/// `cairn admin safelink-extract --out <file>`: link safety steps 0 and 1.
+pub async fn safelink_extract(loaded: &crate::config::Loaded, out: &Path) -> ExitCode {
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let e = match super::restore_replay::link_safety::extract(&pool).await {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!(
+                "cairn admin safelink-extract: {}",
+                crate::db::describe_connect_error(&e)
+            );
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    let bytes = serde_json::to_vec_pretty(&e).unwrap_or_default();
+    if let Err(err) = write_private(out, &bytes) {
+        eprintln!(
+            "cairn admin safelink-extract: {}: {}",
+            out.display(),
+            err.kind()
+        );
+        return ExitCode::from(BAD_ARGUMENT);
+    }
+    println!(
+        "safelink-extract: {} events, head {}, restore_epoch {} written to {}",
+        e.events.len(),
+        e.head,
+        e.epoch,
+        out.display()
+    );
+    ExitCode::SUCCESS
+}
+
+/// Write `bytes` to `path`, readable by its owner only.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    o.open(path)?.write_all(bytes)
 }
 
 /// Run one restore command against the configured database.
