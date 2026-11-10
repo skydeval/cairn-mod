@@ -3,9 +3,11 @@
 //! - **Stylesheet:** `cairn-mod/static/cairn.css` (Aurora Locus's admin
 //!   stylesheet, MIT OR Apache-2.0), compiled in and served at a
 //!   content-hashed path, [`css_href`].
-//! - **Fonts:** Atkinson Hyperlegible and JetBrains Mono (SIL Open Font
-//!   License 1.1), compiled in and served under [`FONTS_PREFIX`] by their
-//!   versioned file names, each licence beside its files.
+//! - **Fonts:** Atkinson Hyperlegible and JetBrains Mono (the default), and
+//!   IBM Plex Sans and Mono (a choice on the Appearance screen,
+//!   [`super::appearance`]), all SIL Open Font License 1.1, compiled in and
+//!   served under [`FONTS_PREFIX`] by their versioned file names, each
+//!   licence beside its files.
 //! - **Cache:** the stylesheet and the fonts are `immutable` for a year
 //!   (their names change with their content), as are the two vendored
 //!   scripts ([`super::screens::HTMX_PATH`],
@@ -56,8 +58,15 @@ fonts!(
     "atkinson-hyperlegible-1.006-700.woff2",
     "jetbrains-mono-2.304-400.woff2",
     "jetbrains-mono-2.304-600.woff2",
+    "ibm-plex-sans-1.1.0-400.woff2",
+    "ibm-plex-sans-1.1.0-600.woff2",
+    "ibm-plex-sans-1.1.0-700.woff2",
+    "ibm-plex-mono-2.5.0-400.woff2",
+    "ibm-plex-mono-2.5.0-600.woff2",
     "OFL-atkinson-hyperlegible-1.006.txt",
     "OFL-jetbrains-mono-2.304.txt",
+    "OFL-ibm-plex-sans-1.1.0.txt",
+    "OFL-ibm-plex-mono-2.5.0.txt",
 );
 
 /// Every page's `Content-Security-Policy`: nothing from anywhere else, no
@@ -152,7 +161,12 @@ mod tests {
             assert!(CSS.contains(name), "{name} is bundled but unused");
         }
         // Each family ships its licence.
-        for family in ["atkinson-hyperlegible-1.006", "jetbrains-mono-2.304"] {
+        for family in [
+            "atkinson-hyperlegible-1.006",
+            "jetbrains-mono-2.304",
+            "ibm-plex-sans-1.1.0",
+            "ibm-plex-mono-2.5.0",
+        ] {
             let ofl = format!("OFL-{family}.txt");
             assert!(FONTS.iter().any(|(n, _)| *n == ofl), "{ofl}");
         }

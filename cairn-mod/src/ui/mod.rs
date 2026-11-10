@@ -19,7 +19,8 @@
 //! - [`safelink`]: the Configure screen's Link safety tab ();
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders;
-//! - [`assets`]: the stylesheet, the fonts and the security headers.
+//! - [`assets`]: the stylesheet, the fonts and the security headers;
+//! - [`appearance`]: the Appearance screen and the theme on every page.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -58,6 +59,7 @@
 
 pub mod actions;
 pub mod analytics;
+pub mod appearance;
 pub mod assets;
 pub mod configure;
 pub mod context;
@@ -465,6 +467,11 @@ pub fn router(state: UiState) -> Router {
         .route(CALLBACK_PATH, get(callback))
         .route(CLIENT_METADATA_PATH, get(client_metadata))
         .route(JWKS_PATH, get(jwks))
+        .route(
+            appearance::APPEARANCE_PATH,
+            get(appearance::appearance).post(appearance::save),
+        )
+        .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)
 }
