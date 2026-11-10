@@ -577,6 +577,12 @@ impl Fields {
         )
     }
 
+    /// Every field, in order ( workspace carries them to its next
+    /// chunk).
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.0
+    }
+
     /// The first value of `name`, or empty.
     pub(crate) fn get(&self, name: &str) -> &str {
         self.0

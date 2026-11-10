@@ -93,6 +93,12 @@ pub struct NewEvent {
     pub priority_score: Option<i32>,
     /// : `Some(true)` for a muted reporter's report, else null.
     pub reporter_muted: Option<bool>,
+    /// : a `scheduleTakedownEvent`'s `executeAt`.
+    pub execute_at: Option<DateTime<Utc>>,
+    /// : its `executeAfter`.
+    pub execute_after: Option<DateTime<Utc>>,
+    /// : its `executeUntil`.
+    pub execute_until: Option<DateTime<Utc>>,
 }
 
 /// A new `private_view` row.
@@ -216,6 +222,10 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "reporter_muted",
         e.reporter_muted.map(LexValue::Bool),
     );
+    // : each only when set, as .
+    put_opt(&mut m, "execute_at", e.execute_at.map(micros));
+    put_opt(&mut m, "execute_after", e.execute_after.map(micros));
+    put_opt(&mut m, "execute_until", e.execute_until.map(micros));
     LexValue::Map(m)
 }
 
@@ -282,6 +292,12 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     let (seq, prev) = tip(conn).await?;
     let hash = link_hash(&prev, &event_content(e, created_at));
     let chain_seq = seq + 1;
+    // : `modTool`'s JSON decoding, bound as `jsonb` so the
+    // database derives the two unchained filter columns with Ozone's `->>`.
+    let mod_tool_json = e
+        .mod_tool
+        .as_deref()
+        .and_then(crate::model::events::mod_tool::decode);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO moderation_event
              (action, subject_type, subject_did, subject_record_path, subject_uri, subject_cid,
@@ -290,10 +306,12 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
               created_by, created_at, chain_seq, prev_hash, hash, mod_tool,
               appeal_action_type, appeal_action_id, appeal_label, appeal_submitted_by,
               target_services, severity_level, strike_count, strike_expires_at, policies,
-              priority_score, reporter_muted)
+              priority_score, reporter_muted, execute_at, execute_after, execute_until,
+              mod_tool_name, mod_tool_batch_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-                 $33, $34)
+                 $33, $34, $35, $36, $37,
+                 ($38::jsonb ->> 'name'), ($38::jsonb -> 'meta' ->> 'batchId'))
          RETURNING id",
     )
     .bind(&e.action)
@@ -330,6 +348,10 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&e.policies)
     .bind(e.priority_score)
     .bind(e.reporter_muted)
+    .bind(e.execute_at)
+    .bind(e.execute_after)
+    .bind(e.execute_until)
+    .bind(mod_tool_json)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -337,6 +359,84 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
         chain_seq,
         created_at,
     })
+}
+
+/// The `service_state` key of the derived `modTool` columns' back-fill
+///: `null` before it starts, `{"after": <id>}` while it
+/// runs, `{"done": true}` once every older row is filled.
+pub const MOD_TOOL_BACKFILL_KEY: &str = "mod_tool_backfill";
+
+/// The back-fill's batch size, in rows.
+pub const MOD_TOOL_BACKFILL_BATCH: i64 = 500;
+
+/// Back-fill `mod_tool_name` and `mod_tool_batch_id` on the rows written
+/// before : bounded primary-key batches, each decoding the
+/// stored `mod_tool` bytes and updating both columns with the same
+/// expressions the insert uses, its progress kept under
+/// [`MOD_TOOL_BACKFILL_KEY`], so an interrupted run resumes and a finished
+/// one is a single read. Neither column is chained. Returns the rows
+/// filled.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut filled = 0u64;
+    loop {
+        let state: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(MOD_TOOL_BACKFILL_KEY)
+                .fetch_optional(pool)
+                .await?;
+        let state = state.unwrap_or(serde_json::Value::Null);
+        if state.get("done").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Ok(filled);
+        }
+        let after = state
+            .get("after")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let mut tx = pool.begin().await?;
+        let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, mod_tool FROM moderation_event
+             WHERE id > $1 AND mod_tool IS NOT NULL AND mod_tool_name IS NULL
+             ORDER BY id LIMIT $2",
+        )
+        .bind(after)
+        .bind(MOD_TOOL_BACKFILL_BATCH)
+        .fetch_all(&mut *tx)
+        .await?;
+        let next = if let Some((last, _)) = rows.last() {
+            for (id, bytes) in &rows {
+                let json = crate::model::events::mod_tool::decode(bytes);
+                sqlx::query(
+                    "UPDATE moderation_event
+                     SET mod_tool_name = ($2::jsonb ->> 'name'),
+                         mod_tool_batch_id = ($2::jsonb -> 'meta' ->> 'batchId')
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(json)
+                .execute(&mut *tx)
+                .await?;
+            }
+            filled += rows.len() as u64;
+            serde_json::json!({"after": last})
+        } else {
+            serde_json::json!({"done": true})
+        };
+        sqlx::query(
+            "INSERT INTO service_state (key, value, updated_at)
+             VALUES ($1, $2, clock_timestamp())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
+                                             updated_at = EXCLUDED.updated_at",
+        )
+        .bind(MOD_TOOL_BACKFILL_KEY)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
 }
 
 /// Append a `private_view` row at the chain tip, as [`append_event`].
@@ -462,7 +562,8 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     NULL::text AS basis, NULL::text AS anchor_uri, NULL::text AS relation,
                     NULL::text AS rationale, mod_tool, appeal_action_type, appeal_action_id,
                     appeal_label, appeal_submitted_by, target_services, severity_level,
-                    strike_count, strike_expires_at, policies, priority_score, reporter_muted
+                    strike_count, strike_expires_at, policies, priority_score, reporter_muted,
+                    execute_at, execute_after, execute_until
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
@@ -471,7 +572,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
                     NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text,
                     NULL::text, NULL::int, NULL::timestamptz, NULL::text, NULL::int,
-                    NULL::boolean
+                    NULL::boolean, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -521,6 +622,9 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     policies: row.try_get("policies")?,
                     priority_score: row.try_get("priority_score")?,
                     reporter_muted: row.try_get("reporter_muted")?,
+                    execute_at: row.try_get("execute_at")?,
+                    execute_after: row.try_get("execute_after")?,
+                    execute_until: row.try_get("execute_until")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {

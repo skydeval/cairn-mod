@@ -1,0 +1,7 @@
+<section class="card results">
+<h2>{{ succeeded }} of {{ outcomes.len() }} done</h2>
+<div class="scroll"><table><thead><tr><th>Subject</th><th>Outcome</th></tr></thead>
+<tbody>{% for o in outcomes %}<tr><td class="text"><code>{{ o.subject }}</code></td><td class="{% if o.ok %}ok{% else %}bad{% endif %}">{{ o.text }}</td></tr>
+{% endfor %}</tbody></table></div>
+</section>
+{% if remaining > 0 %}<form method="post" action="{{ submit }}" class="inline"{% if fragment %} hx-post="{{ submit }}" hx-trigger="load" hx-swap="outerHTML"{% endif %}>{% for (k, v) in next %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<p>{{ remaining }} more selected.</p> <button class="secondary">Continue with the next chunk</button></form>{% endif %}

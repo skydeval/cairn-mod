@@ -195,7 +195,9 @@ pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
         | EventType::Tag
         | EventType::PriorityScore
         | EventType::MuteReporter
-        | EventType::UnmuteReporter => None,
+        | EventType::UnmuteReporter
+        | EventType::ScheduleTakedown
+        | EventType::CancelScheduledTakedown => None,
     }
 }
 

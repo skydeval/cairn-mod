@@ -292,23 +292,47 @@ pub(crate) struct E1 {
     pub(crate) member: Mutex<bool>,
     pub(crate) fail: Mutex<bool>,
     pub(crate) delay: Mutex<Duration>,
+    /// DIDs that are never members ( mixed batches).
+    pub(crate) outsiders: Mutex<Vec<String>>,
+    /// Each call's class and DIDs, in order.
+    pub(crate) calls: Mutex<Vec<(E1Caller, Vec<String>)>>,
+}
+
+impl E1 {
+    pub(crate) fn new() -> Self {
+        Self {
+            member: Mutex::new(true),
+            fail: Mutex::new(false),
+            delay: Mutex::new(Duration::ZERO),
+            outsiders: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 impl MembershipSource for E1 {
-    async fn memberships(&self, dids: &[String], _c: E1Caller) -> Result<Memberships, E1Failed> {
+    async fn memberships(&self, dids: &[String], c: E1Caller) -> Result<Memberships, E1Failed> {
+        self.calls.lock().unwrap().push((c, dids.to_vec()));
         let d = *self.delay.lock().unwrap();
         pause(d).await;
         if *self.fail.lock().unwrap() {
             return Err(E1Failed);
         }
-        let status = if *self.member.lock().unwrap() {
-            MemberStatus::Member
-        } else {
-            MemberStatus::NotMember
-        };
+        let member = *self.member.lock().unwrap();
+        let outsiders = self.outsiders.lock().unwrap().clone();
         Ok(Memberships {
             scope: Mode::Community,
-            statuses: dids.iter().map(|d| (d.clone(), status)).collect(),
+            statuses: dids
+                .iter()
+                .map(|d| {
+                    let s = if member && !outsiders.contains(d) {
+                        MemberStatus::Member
+                    } else {
+                        MemberStatus::NotMember
+                    };
+                    (d.clone(), s)
+                })
+                .collect(),
         })
     }
 }
@@ -335,11 +359,7 @@ pub(crate) fn intake(pool: &PgPool, mode: ModeView) -> FakeIntake {
         pool: pool.clone(),
         config: Arc::new(config),
         scope: ScopeHandle::fixed(mode),
-        membership: Arc::new(E1 {
-            member: Mutex::new(true),
-            fail: Mutex::new(false),
-            delay: Mutex::new(Duration::ZERO),
-        }),
+        membership: Arc::new(E1::new()),
         index: Arc::new(index),
         pds: Arc::new(Records::default()),
         appview: Arc::new(Appview::default()),

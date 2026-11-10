@@ -28,7 +28,8 @@
 //! call: 15 tokens a second, a burst of 60. [`CallClass::Interactive`] calls
 //! take a token at once when one is free and otherwise wait up to 2 s;
 //! [`CallClass::Background`] calls take one only while at least
-//! [`BACKGROUND_RESERVE`] remain, and otherwise wait; the scope watcher and
+//! [`BACKGROUND_RESERVE`] remain, and otherwise wait ([`CallClass::BackgroundNow`],
+//!  scheduler, does not wait: no token at once is no call); the scope watcher and
 //! the probe ([`CallClass::Exempt`]) take tokens like interactive calls. A
 //! `429` from prism is a failed read of that call and pauses the bucket for
 //! its `Retry-After` (at most 60 s), or 5 s without one.
@@ -79,6 +80,11 @@ pub enum CallClass {
     /// The scope watcher and the E5 probe: like interactive, never held back
     /// by the reserve.
     Exempt,
+    ///  scheduler: the background reserve
+    /// rule, but never waiting. With no token at once the call is not sent
+    /// ([`BucketBusy`]): a failed E5 read on neither failure clock, which
+    /// rests on the PDS read.
+    BackgroundNow,
 }
 
 #[derive(Debug)]
@@ -132,7 +138,7 @@ impl Bucket {
         }
         let needed = match class {
             CallClass::Interactive | CallClass::Exempt => 1.0,
-            CallClass::Background => BACKGROUND_RESERVE.max(1.0),
+            CallClass::Background | CallClass::BackgroundNow => BACKGROUND_RESERVE.max(1.0),
         };
         if s.tokens >= needed {
             s.tokens -= 1.0;
@@ -149,10 +155,12 @@ impl Bucket {
     /// # Errors
     ///
     /// [`BucketBusy`] when an interactive or exempt call found none within
-    /// [`INTERACTIVE_WAIT`]. A background call waits as long as it takes.
+    /// [`INTERACTIVE_WAIT`], or a [`CallClass::BackgroundNow`] call none at
+    /// once. A background call waits as long as it takes.
     pub async fn acquire(&self, class: CallClass) -> Result<f64, BucketBusy> {
         let deadline = match class {
             CallClass::Interactive | CallClass::Exempt => Some(Instant::now() + INTERACTIVE_WAIT),
+            CallClass::BackgroundNow => Some(Instant::now()),
             CallClass::Background => None,
         };
         loop {
@@ -663,6 +671,28 @@ mod tests {
         assert_eq!(bucket.acquire(CallClass::Exempt).await, Err(BucketBusy));
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(bucket.acquire(CallClass::Interactive).await.is_ok());
+    }
+
+    ///  (, (c)): a burst of the scheduler's calls
+    /// never takes the reserve report intake needs, and never waits.
+    #[tokio::test(start_paused = true)]
+    async fn the_schedulers_class_keeps_the_reserve_and_never_waits() {
+        let bucket = Bucket::new();
+        let start = Instant::now();
+        let mut granted = 0;
+        for _ in 0..80 {
+            if let Ok(left) = bucket.acquire(CallClass::BackgroundNow).await {
+                assert!(left >= BACKGROUND_RESERVE - 1.0, "left {left}");
+                granted += 1;
+            }
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO, "never waits");
+        assert!(granted <= (BURST - BACKGROUND_RESERVE) as usize + 1);
+        // The reserve is still there for an interactive call.
+        for _ in 0..(BACKGROUND_RESERVE as usize - 1) {
+            assert!(bucket.acquire(CallClass::Interactive).await.is_ok());
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO, "served at once");
     }
 
     #[tokio::test(start_paused = true)]

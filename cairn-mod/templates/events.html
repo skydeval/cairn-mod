@@ -5,6 +5,7 @@
 {% block eyebrow %}Moderation · Events{% endblock %}
 {% block content %}
 <h1>Events</h1>
+{% if !batch_page.is_empty() %}<p class="banner">Batch <code>{{ batch_page }}</code>: every event of this workspace batch. <a href="/ui/events">All events</a></p>{% endif %}
 <form method="get" action="/ui/events" class="filters" hx-get="/ui/events" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">
 <label>Subject <input name="subject" value="{{ filter.subject }}"></label>
 <label>Type <select name="type"><option value="">any</option>
@@ -17,6 +18,8 @@
 <label>Label added <input name="label" value="{{ filter.label }}"></label>
 <label>Tag added <input name="tag" value="{{ filter.tag }}"></label>
 <label>Comment <input name="comment" value="{{ filter.comment }}"></label>
+<label>Batch ID <input name="batch" value="{{ filter.batch }}"></label>
+<label>Tool <input name="tool" value="{{ filter.tool }}" placeholder="modTool name"></label>
 <button class="secondary">Filter</button>
 </form>
 {% include "events_rows.html" %}

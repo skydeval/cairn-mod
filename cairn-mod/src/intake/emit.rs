@@ -99,6 +99,13 @@ pub struct EmitOptions<'a, I> {
     /// panels):  protected-tag checks run for it. `None`
     /// for a background caller, which passes them.
     pub caller: Option<crate::auth::roles::Role>,
+    ///  scheduler firing `scheduled_action` row `id` (an account
+    /// takedown,): the scope step is skipped (the scheduler checked
+    /// scope per row on the background E1 class), the auto-tagger is not
+    /// run, and the event transaction takes the row after the chain-tip lock
+    /// ([`crate::model::scheduled::claim_for_fire`]) and marks it executed
+    /// with the takedown. `None` for every other caller.
+    pub scheduled: Option<i64>,
 }
 
 /// Whether `did` has filed a report in cairn's log (,
@@ -266,7 +273,7 @@ where
         } && has_reported(&self.pool, ev.subject.did())
             .await
             .map_err(db_error)?;
-        if !reporter_basis {
+        if !reporter_basis && opts.scheduled.is_none() {
             scope::enforce(
                 &mode,
                 scope::emit_path(ev),
@@ -385,7 +392,12 @@ where
                     .iter()
                     .map(|c| (c.uri.clone(), c.outcome))
                     .collect();
-                let feed = self.feed_for(ev).await?;
+                // A fire does not run the auto-tagger, so
+                // it fetches no feed for it.
+                let feed = match opts.scheduled {
+                    Some(_) => None,
+                    None => self.feed_for(ev).await?,
+                };
                 let mut tx = self.begin().await?;
                 let r = self
                     .account_takedown(&mut tx, ev, &uris, &target, opts, &feed)
@@ -499,10 +511,24 @@ where
         let did = ev.subject.did();
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
         let suspend = ev.timed_hours().is_some();
+        // : a fire takes its row after the chain-tip lock,
+        // before the clock read.
+        if let Some(id) = opts.scheduled {
+            crate::model::scheduled::claim_for_fire(tx, id, did)
+                .await
+                .map_err(event_error)?;
+        }
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger.
+        //  report-row step, then  auto-tagger,
+        // which a fire does not run, and its mark.
         report_action(tx, ev, written.event_id).await?;
-        self.autotag(tx, ev, feed).await?;
+        if let Some(id) = opts.scheduled {
+            crate::model::scheduled::mark_executed(tx, id, written.event_id)
+                .await
+                .map_err(event_error)?;
+        } else {
+            self.autotag(tx, ev, feed).await?;
+        }
         let empty = CoveredSet::default();
         let written_rows = rows::write_takedown_rows(
             tx,
