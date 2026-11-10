@@ -195,6 +195,10 @@ mod tests {
         assert_eq!(super::derive(None, terms(5), now), Standing::Good);
         assert_eq!(super::derive(None, terms(6), now), Standing::Warning);
         assert_eq!(super::derive(None, terms(9), now), Standing::AtRisk);
+        // A negative total
+        // reaches no threshold, as 0 does.
+        assert_eq!(super::derive(None, terms(-1), now), Standing::Good);
+        assert!(!terms(-1).reaches(Some(1)));
         let mut r = row(false, None, None);
         r.mute_reporting_until = Some(now + TimeDelta::hours(2));
         assert_eq!(derive(Some(&r), now), Standing::Warning);
