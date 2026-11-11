@@ -9,6 +9,8 @@
 //! - [`hydration`]: the hydration chain for profiles and `app.bsky.*`
 //!   subjects;
 //! - [`did`]: DID resolution with its cache and fallback order;
+//! - [`handle`]: handle resolution (DNS TXT, then HTTPS, checked against
+//!   the DID document);
 //! - [`lexicon`]: answers checked against the committed lexicons;
 //! - [`pds`]: author PDS reads and the admin calls;
 //! - [`prism`]: E1 and E5;
@@ -17,6 +19,7 @@
 
 pub mod appview;
 pub mod did;
+pub mod handle;
 pub mod http;
 pub mod hydration;
 pub mod lexicon;

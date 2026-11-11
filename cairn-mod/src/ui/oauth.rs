@@ -9,9 +9,13 @@
 //! - **The client key** is `[ui] oauth_key_path`: a P-256 scalar as 64 hex
 //!   characters, with the file rules (mode `0600`, owned by the
 //!   effective UID). Its `kid` is its RFC 7638 JWK thumbprint.
-//! - **Discovery:** handle (HTTPS `/.well-known/atproto-did`) or DID → DID
-//!   document → `#atproto_pds` → its `oauth-protected-resource` metadata →
-//!   the authorization server's `oauth-authorization-server` metadata.
+//! - **Discovery:** handle or DID → DID document → `#atproto_pds` → its
+//!   `oauth-protected-resource` metadata → the authorization server's
+//!   `oauth-authorization-server` metadata. A handle is resolved by
+//!   [`crate::clients::handle`]: syntax checked first, then the DNS TXT
+//!   record `_atproto.<handle>`, then HTTPS `/.well-known/atproto-did` (a
+//!   bare DID only), and the DID document's `alsoKnownAs` must claim
+//!   `at://<handle>`.
 //! - **Finish:** the callback's `iss` must be the flow's issuer; the token
 //!   answer's `sub` must be the DID the flow started for, and that DID's PDS
 //!   must name this issuer (checked again from a fresh resolution). The
@@ -38,6 +42,7 @@ use url::Url;
 
 use crate::auth::key::{KeyFileError, read_secret_file};
 use crate::clients::did::{DidResolver, Freshness};
+use crate::clients::handle::HandleResolver;
 use crate::clients::http::{Answer, HttpClient, Limits};
 use crate::config::Config;
 
@@ -283,6 +288,7 @@ pub struct Flows {
     client: Arc<Client>,
     http: HttpClient,
     resolver: DidResolver,
+    handles: HandleResolver,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
 }
 
@@ -297,14 +303,23 @@ fn json_of(a: &Answer) -> Option<Value> {
 }
 
 impl Flows {
-    /// Flows for `client` through `http` and `resolver`.
+    /// Flows for `client` through `http` and `resolver`; handles resolve
+    /// over the system DNS configuration and `http`.
     pub fn new(client: Arc<Client>, http: HttpClient, resolver: DidResolver) -> Self {
         Self {
             client,
+            handles: HandleResolver::new(http.clone()),
             http,
             resolver,
             pending: Arc::default(),
         }
+    }
+
+    /// Test builds only: these flows with handle resolver `handles`.
+    #[cfg(test)]
+    pub fn with_handles(mut self, handles: HandleResolver) -> Self {
+        self.handles = handles;
+        self
     }
 
     /// The client.
@@ -323,24 +338,23 @@ impl Flows {
         (a.status == 200).then(|| json_of(&a)).flatten()
     }
 
-    /// A handle or DID to a DID.
+    /// A handle or DID to a DID. A handle must resolve (DNS TXT, then
+    /// HTTPS) to a DID whose document claims it.
     async fn did_of(&self, who: &str) -> Result<String, OAuthError> {
-        let who = who.trim().trim_start_matches('@');
-        if who.starts_with("did:") {
-            return Ok(who.to_owned());
+        let trimmed = who.trim().trim_start_matches('@');
+        if trimmed.starts_with("did:") {
+            return Ok(trimmed.to_owned());
         }
-        let url = Url::parse(&format!("https://{who}/.well-known/atproto-did"))
-            .map_err(|_| OAuthError::Resolve)?;
-        let a = self
-            .http
-            .get(&url, HeaderMap::new(), LIMITS)
+        match self
+            .handles
+            .resolve(trimmed, &self.resolver, Freshness::Cached)
             .await
-            .map_err(|_| OAuthError::Resolve)?;
-        let did = String::from_utf8_lossy(&a.body).trim().to_owned();
-        if a.status == 200 && proto_blue::syntax::Did::new(&did).is_ok() {
-            Ok(did)
-        } else {
-            Err(OAuthError::Resolve)
+        {
+            Ok(r) => Ok(r.did),
+            Err(e) => {
+                tracing::info!(event = "oauth_handle_unresolved", error = %e);
+                Err(OAuthError::Resolve)
+            }
         }
     }
 
@@ -573,6 +587,62 @@ mod tests {
         let vk = VerifyingKey::from_sec1_bytes(&point).unwrap();
         let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(sig).unwrap()).unwrap();
         vk.verify(input.as_bytes(), &sig).unwrap();
+    }
+
+    /// Sign-in discovery takes a DNS-verified handle whose HTTPS well-known
+    /// is an HTML page, and refuses one whose document does not claim it.
+    #[tokio::test]
+    async fn sign_in_resolves_a_dns_verified_handle() {
+        use crate::clients::http::FetchPolicy;
+        use crate::testing::{Reply, StubServer};
+        let did = "did:plc:dnsverifiedowner";
+        let stub = StubServer::start().await;
+        let base = Url::parse(&stub.url()).unwrap();
+        let http = HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        });
+        let resolver = DidResolver::with(
+            http.clone(),
+            base.clone(),
+            Arc::new(crate::clock::ManualClock::at(Utc::now())),
+        );
+        let records = HashMap::from([
+            ("_atproto.owner.test".to_owned(), vec![format!("did={did}")]),
+            ("_atproto.liar.test".to_owned(), vec![format!("did={did}")]),
+        ]);
+        let handles = HandleResolver::new(http.clone())
+            .with_txt_records(records)
+            .with_https_host(base);
+        let client = Arc::new(Client {
+            key: EcKey::generate(),
+            base: "https://mod.test".into(),
+            name: "cairn".into(),
+        });
+        let flows = Flows::new(client, http, resolver).with_handles(handles);
+        stub.script(
+            "GET",
+            "/owner.test/.well-known/atproto-did",
+            [Reply::status(200).body("<!doctype html><html></html>")],
+        );
+        stub.script(
+            "GET",
+            &format!("/{did}"),
+            [Reply::json(
+                200,
+                &json!({"id": did, "alsoKnownAs": ["at://owner.test"], "service": []}),
+            )],
+        );
+        assert_eq!(flows.did_of("@owner.test").await.unwrap(), did);
+        assert_eq!(flows.did_of(did).await.unwrap(), did);
+        assert_eq!(
+            flows.did_of("liar.test").await.unwrap_err(),
+            OAuthError::Resolve
+        );
+        assert_eq!(
+            flows.did_of("not a handle").await.unwrap_err(),
+            OAuthError::Resolve
+        );
     }
 
     #[test]
