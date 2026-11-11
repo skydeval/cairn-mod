@@ -670,12 +670,22 @@ async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
     assert!(members[0]["lastActive"].as_str().is_some());
 }
 
+/// The member's role on the primary (its built-in name), whether it is
+/// disabled there (the primary's flag or roster-wide), and who last changed
+/// it.
 async fn member_row(pool: &PgPool, did: &str) -> Option<(String, bool, Option<String>)> {
-    sqlx::query_as("SELECT role, disabled, last_updated_by FROM member WHERE did = $1")
-        .bind(did)
-        .fetch_optional(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT coalesce(r.built_in, r.name, ''), m.disabled OR coalesce(mr.disabled, false),
+                m.last_updated_by
+         FROM member m
+         LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = 1
+         LEFT JOIN role r ON r.id = mr.role_id
+         WHERE m.did = $1",
+    )
+    .bind(did)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test]
@@ -778,6 +788,67 @@ async fn only_an_admin_updates_members(pool: PgPool) {
         member_row(&pool, "did:plc:target").await.unwrap().0,
         "moderator"
     );
+}
+
+///  on the Ozone team API ( items 10, 10b's expected
+/// differences): an admin cannot act on another admin or on itself; a
+/// refusal writes nothing; a change is a `config_change` row by the caller.
+#[sqlx::test]
+async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
+    let e = env(&pool).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    e.member("did:plc:admin2", Role::Admin).await;
+    let target = e.member("did:plc:target", Role::Triage).await;
+    let changes = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM config_change")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = changes().await;
+    for body in [
+        json!({"did": "did:plc:admin2", "disabled": true}),
+        json!({"did": "did:plc:admin", "role": "tools.ozone.team.defs#roleTriage"}),
+        json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleAdmin"}),
+    ] {
+        let (s, b) = e.post(team::UPDATE_MEMBER, &body, Some(&admin)).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (400, Some("RoleRankRefused")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        member_row(&pool, "did:plc:admin2").await.unwrap().0,
+        "admin"
+    );
+    assert!(!member_row(&pool, "did:plc:admin2").await.unwrap().1);
+    assert_eq!(changes().await, before, "no rows on refusal");
+    let (s, _) = e
+        .post(
+            team::UPDATE_MEMBER,
+            &json!({"did": "did:plc:target", "disabled": true}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let row: (String, String) =
+        sqlx::query_as("SELECT actor, kind FROM config_change ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("did:plc:admin".into(), "assignment_disabled".into()));
+    // Disabled on the primary: refused there.
+    assert_eq!(e.get(server::GET_CONFIG, "", Some(&target)).await.0, 401);
+    // It still holds its role on the primary, so addMember finds it.
+    let (s, b) = e
+        .post(
+            team::ADD_MEMBER,
+            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleTriage"}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("MemberAlreadyExists")));
 }
 
 #[sqlx::test]

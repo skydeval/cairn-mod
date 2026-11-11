@@ -51,8 +51,14 @@ pub enum Command {
         /// single-labeler uniqueness and validate the new foreign keys,
         /// while the new `cairn serve` serves. Refused until its first start
         /// has backfilled and every  index is ready.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "owner")]
         contract: bool,
+        /// The owner, named at install time: the DID of the
+        /// account installing cairn. Required on an empty database; on an
+        /// upgrade it names an owner as `cairn admin member add <did> owner
+        /// --instance` does.
+        #[arg(long)]
+        owner: Option<String>,
     },
     /// Operator commands.
     Admin {
@@ -104,8 +110,11 @@ pub enum Command {
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Serve { listen } => serve::run(&cli.config, listen),
-        Command::Migrate { contract: false } => migrate(&cli.config),
-        Command::Migrate { contract: true } => match load_config(&cli.config) {
+        Command::Migrate {
+            contract: false,
+            owner,
+        } => migrate(&cli.config, owner.as_deref()),
+        Command::Migrate { contract: true, .. } => match load_config(&cli.config) {
             Ok(loaded) => runtime().block_on(contract_loaded(&loaded)),
             Err(code) => code,
         },
@@ -163,12 +172,12 @@ pub(crate) async fn connect(loaded: &config::Loaded) -> Result<sqlx::PgPool, Exi
 }
 
 /// `cairn migrate`: apply the migrations not yet applied.
-fn migrate(config_path: &Path) -> ExitCode {
+fn migrate(config_path: &Path, owner: Option<&str>) -> ExitCode {
     let loaded = match load_config(config_path) {
         Ok(l) => l,
         Err(code) => return code,
     };
-    runtime().block_on(migrate_loaded(&loaded))
+    runtime().block_on(migrate_loaded(&loaded, owner))
 }
 
 /// `cairn migrate --contract`: exit 0 when done (or
@@ -217,11 +226,105 @@ async fn contract_loaded(loaded: &config::Loaded) -> ExitCode {
     }
 }
 
-async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
+/// The message of `cairn migrate` on an empty database without `--owner`
+///.
+pub const NO_OWNER_MESSAGE: &str = "cairn migrate: this database has no members yet; name its owner with --owner <did> (the DID of the account installing cairn)";
+
+/// Whether the database is empty: no cairn migration applied
+/// (no `_sqlx_migrations` table, or no row in it), or an empty `member`
+/// table.
+async fn database_empty(pool: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
+    let migrations: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !migrations {
+        return Ok(true);
+    }
+    let applied: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM _sqlx_migrations)")
+        .fetch_one(pool)
+        .await?;
+    if !applied {
+        return Ok(true);
+    }
+    let member: bool = sqlx::query_scalar("SELECT to_regclass('member') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !member {
+        return Ok(true);
+    }
+    crate::model::team::roster_empty(pool).await
+}
+
+/// On an upgrade, before labeler 1 is imported, `--owner` names only a DID
+/// already on the roster, so the old binary never reads a
+/// roster row without a `member.role`.
+async fn owner_allowed_on_upgrade(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    let identities: bool = sqlx::query_scalar("SELECT to_regclass('labeler_identity') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if identities {
+        let imported: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM labeler_identity WHERE labeler_id = 1)",
+        )
+        .fetch_one(pool)
+        .await?;
+        if imported {
+            return Ok(true);
+        }
+    }
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member WHERE did = $1)")
+        .bind(did)
+        .fetch_one(pool)
+        .await
+}
+
+async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCode {
+    // `--owner` is checked before anything is applied.
+    if let Some(did) = owner {
+        let well_formed = (did.starts_with("did:plc:") || did.starts_with("did:web:"))
+            && config::Did::parse(did).is_some();
+        if !well_formed {
+            eprintln!("cairn migrate: --owner {did:?} is not a did:plc: or did:web: DID");
+            return ExitCode::from(admin::BAD_ARGUMENT);
+        }
+        if did == loaded.config.private_labeler.did.as_str() {
+            eprintln!(
+                "cairn migrate: --owner cannot be the [private_labeler] did: a twin is never a member"
+            );
+            return ExitCode::from(admin::BAD_ARGUMENT);
+        }
+    }
     let pool = match connect(loaded).await {
         Ok(p) => p,
         Err(code) => return code,
     };
+    let empty = match database_empty(&pool).await {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("cairn migrate: {}", db::describe_connect_error(&e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    if empty && owner.is_none() {
+        tracing::error!(event = "migrate_needs_owner");
+        eprintln!("{NO_OWNER_MESSAGE}");
+        return ExitCode::from(admin::BAD_ARGUMENT);
+    }
+    if let (Some(did), false) = (owner, empty) {
+        match owner_allowed_on_upgrade(&pool, did).await {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!(
+                    "cairn migrate: {did} is not on the roster; before cairn serve has imported labeler 1, --owner names only an existing member"
+                );
+                return ExitCode::from(admin::BAD_ARGUMENT);
+            }
+            Err(e) => {
+                eprintln!("cairn migrate: {}", db::describe_connect_error(&e));
+                return ExitCode::from(exit::DATABASE);
+            }
+        }
+    }
     if let Err(e) = db::migrate(&pool).await {
         // A migration error names the migration, never a row value.
         tracing::error!(event = "migration_failed", error = %e);
@@ -259,14 +362,35 @@ async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
                 skipped = d.skipped,
                 cursor = d.cursor
             );
-            ExitCode::SUCCESS
         }
         Err(e) => {
             tracing::error!(event = "report_backfill_failed", error = %e);
             eprintln!("cairn migrate: report backfill failed: {e}");
-            ExitCode::from(exit::DATABASE)
+            return ExitCode::from(exit::DATABASE);
         }
     }
+    // : the owner, in one transaction with its audit row.
+    // If it fails the roster is as it was, so a fresh install is still
+    // empty and still needs --owner.
+    if let Some(did) = owner {
+        match crate::model::team::name_owner(&pool, did).await {
+            Ok(()) => {
+                tracing::info!(event = "owner_named", did);
+                println!("{did} is the owner");
+            }
+            Err(e) => {
+                tracing::error!(event = "owner_naming_failed", error = %e.message());
+                eprintln!("cairn migrate: naming the owner failed: {}", e.message());
+                return match e {
+                    crate::model::team::TeamError::Refused(_) => {
+                        ExitCode::from(admin::BAD_ARGUMENT)
+                    }
+                    crate::model::team::TeamError::Tx(_) => ExitCode::from(exit::DATABASE),
+                };
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -376,11 +500,109 @@ oauth_key_path = "/etc/cairn/oauth.key"
         config::load(text, &|n| (n == "CAIRN_DATABASE_URL").then(|| url.clone())).unwrap()
     }
 
+    const OWNER: &str = "did:web:owner.example";
+
+    async fn nothing_applied(pool: &sqlx::PgPool) -> bool {
+        sqlx::query_scalar(
+            "SELECT to_regclass('_sqlx_migrations') IS NULL AND to_regclass('member') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                                    WHERE table_schema = 'public')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// item 1b: on an empty database `--owner` is required, and a bad
+    /// one refused, before anything is applied.
+    #[sqlx::test(migrations = false)]
+    async fn migrate_on_an_empty_database_needs_an_owner(pool: sqlx::PgPool) {
+        let loaded = config_for(&pool).await;
+        for owner in [
+            None,
+            Some("not-a-did"),
+            Some("did:key:z6Mkx"),
+            Some("did:plc:"),
+            Some("did:web:labels-private.mod.example"),
+        ] {
+            assert_eq!(
+                migrate_loaded(&loaded, owner).await,
+                ExitCode::from(admin::BAD_ARGUMENT),
+                "{owner:?}"
+            );
+            assert!(nothing_applied(&pool).await, "{owner:?}: nothing applied");
+        }
+        assert_eq!(
+            migrate_loaded(&loaded, Some(OWNER)).await,
+            ExitCode::SUCCESS
+        );
+        let (did, role, owner_role, roles): (String, Option<String>, String, i64) = sqlx::query_as(
+            "SELECT m.did, m.role, r.built_in,
+                    (SELECT count(*) FROM member_role WHERE member_did = m.did)
+             FROM member m JOIN role r ON r.id = m.instance_role_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (did.as_str(), role, owner_role.as_str(), roles),
+            (OWNER, None, "owner", 0)
+        );
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind, actor FROM config_change ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [("owner_named".to_owned(), "operator".to_owned())]);
+        assert!(db::audit::verify(&pool).await.unwrap().is_clean());
+        // No longer empty: --owner is not needed again.
+        assert_eq!(migrate_loaded(&loaded, None).await, ExitCode::SUCCESS);
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    ///: before the import, `--owner` names
+    /// only a DID already on the roster; the import keeps that owner.
+    #[sqlx::test]
+    async fn migrate_owner_on_an_upgrade_names_only_a_roster_did(pool: sqlx::PgPool) {
+        let loaded = config_for(&pool).await;
+        crate::auth::roles::add_member(&pool, "did:plc:admin", crate::auth::roles::Role::Admin)
+            .await
+            .unwrap();
+        assert_eq!(
+            migrate_loaded(&loaded, Some("did:plc:stranger")).await,
+            ExitCode::from(admin::BAD_ARGUMENT)
+        );
+        assert_eq!(
+            migrate_loaded(&loaded, Some("did:plc:admin")).await,
+            ExitCode::SUCCESS
+        );
+        let owner: Option<String> = sqlx::query_scalar(
+            "SELECT r.built_in FROM member m JOIN role r ON r.id = m.instance_role_id
+             WHERE m.did = 'did:plc:admin'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owner.as_deref(), Some("owner"));
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "the refused DID was not added");
+    }
+
     #[sqlx::test(migrations = false)]
     async fn migrate_command_applies_and_is_idempotent(pool: sqlx::PgPool) {
         let loaded = config_for(&pool).await;
-        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
-        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+        assert_eq!(
+            migrate_loaded(&loaded, Some(OWNER)).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(migrate_loaded(&loaded, None).await, ExitCode::SUCCESS);
         let has_event_table: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables
                             WHERE table_name = 'moderation_event')",
@@ -403,7 +625,10 @@ oauth_key_path = "/etc/cairn/oauth.key"
     async fn migrate_materializes_existing_reports(pool: sqlx::PgPool) {
         use crate::testing::fixtures::{EventFixture, TestSubject};
         let loaded = config_for(&pool).await;
-        assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+        assert_eq!(
+            migrate_loaded(&loaded, Some(OWNER)).await,
+            ExitCode::SUCCESS
+        );
         let mut last = 0;
         for i in 0..120 {
             last = EventFixture::new(
@@ -422,7 +647,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         .await
         .unwrap();
         for _ in 0..2 {
-            assert_eq!(migrate_loaded(&loaded).await, ExitCode::SUCCESS);
+            assert_eq!(migrate_loaded(&loaded, None).await, ExitCode::SUCCESS);
             let (n, same): (i64, bool) = sqlx::query_as(
                 "SELECT count(*), bool_and(r.created_at = e.created_at)
                  FROM report r JOIN moderation_event e ON e.id = r.event_id",
@@ -464,6 +689,6 @@ oauth_key_path = "/o"
 "#;
         let loaded =
             config::load(text, &|n| (n == "CAIRN_DATABASE_URL").then(|| url.clone())).unwrap();
-        assert_eq!(migrate_loaded(&loaded).await, ExitCode::from(70));
+        assert_eq!(migrate_loaded(&loaded, None).await, ExitCode::from(70));
     }
 }

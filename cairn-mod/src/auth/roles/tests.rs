@@ -1,0 +1,400 @@
+use super::*;
+
+fn post() -> Subject {
+    Subject::record("at://did:plc:a/app.bsky.feed.post/1").unwrap()
+}
+
+fn feedgen() -> Subject {
+    Subject::record("at://did:plc:a/app.bsky.feed.generator/hot").unwrap()
+}
+
+fn status(r: Result<Grants, XrpcError>) -> u16 {
+    r.map_or_else(|e| e.status().as_u16(), |_| 200)
+}
+
+const ROLES: [Role; 3] = [Role::Triage, Role::Moderator, Role::Admin];
+
+/// item 10b at the unit level: every call site gives each built-in role
+/// the answer its role got before .
+#[test]
+fn the_built_in_roles_reproduce_every_call_site() {
+    for c in CALL_SITES {
+        for r in ROLES {
+            let before = r >= c.before;
+            let now = require(Some(Grants::from(r)), c.permission).is_ok();
+            assert_eq!(now, before, "{} as {r}", c.site);
+        }
+        assert_eq!(status(require(None, c.permission)), 401, "{}", c.site);
+    }
+    // And on the labeler alone (a built-in held as a labeler role, no
+    // instance role): the labeler-scope permissions are the same.
+    for r in ROLES {
+        assert_eq!(
+            built_in_perms(r).labeler_scope(),
+            built_in_perms(r).minus(INSTANCE_SCOPE)
+        );
+    }
+}
+
+/// The Rust built-ins are the database's rows (0021 and 0023).
+#[sqlx::test]
+async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
+    let rows: Vec<(String, Vec<String>, String, i32)> =
+        sqlx::query_as("SELECT built_in, permissions, ozone_token, rank FROM role ORDER BY rank")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 4);
+    for (built_in, perms, token, rank) in rows {
+        let set = Perms::from_ids(perms.iter().map(String::as_str));
+        assert_eq!(
+            set.ids().len(),
+            perms.len(),
+            "{built_in}: every id is known"
+        );
+        let (want, want_token, want_rank) = match built_in.as_str() {
+            "owner" => (OWNER_PERMS, TOKEN_ADMIN, 0),
+            "admin" => (ADMIN_PERMS, TOKEN_ADMIN, 1),
+            "moderator" => (MODERATOR_PERMS, TOKEN_MODERATOR, 2),
+            "triage" => (TRIAGE_PERMS, TOKEN_TRIAGE, 3),
+            other => panic!("{other}"),
+        };
+        assert_eq!(set, want, "{built_in}");
+        assert_eq!(token, want_token, "{built_in}");
+        assert_eq!(rank, want_rank, "{built_in}");
+    }
+}
+
+#[test]
+fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
+    assert_eq!(Permission::ALL.len(), 28);
+    for p in Permission::ALL {
+        assert_eq!(Permission::parse(p.id()), Some(*p));
+        assert!(!p.description().is_empty());
+    }
+    assert_eq!(Permission::CasesView.scope(), Scope::Labeler);
+    assert_eq!(INSTANCE_SCOPE.iter().count(), 4);
+    assert!(INSTANCE_SCOPE.iter().all(|p| p.scope() == Scope::Instance));
+    assert_eq!(
+        Perms::from_ids(["cases.view", "later.thing"]).ids(),
+        ["cases.view"]
+    );
+    // skydeval's example "admin": every permission but five.
+    let example = OWNER_PERMS.minus(Perms::of(&[
+        Permission::InstanceLabelers,
+        Permission::InstanceRoles,
+        Permission::LabelerSetup,
+        Permission::LabelerDefinitions,
+        Permission::LabelerPublish,
+    ]));
+    assert!(example.within(ADMIN_PERMS));
+}
+
+#[test]
+fn a_member_without_the_permission_is_told_which() {
+    let e = require(Some(Role::Triage.into()), Permission::Takedowns).unwrap_err();
+    assert_eq!(e.status().as_u16(), 401);
+    assert_eq!(e.body().error, "AuthenticationRequired");
+    assert!(
+        e.body()
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("`takedowns`")
+    );
+    let e = require(None, Permission::CasesView).unwrap_err();
+    assert_eq!(e.body().error, "AuthenticationRequired");
+}
+
+#[test]
+fn non_members_may_report_and_read_their_inbox_only() {
+    for m in NON_MEMBER_METHODS {
+        assert!(non_member_may_call(m), "{m}");
+    }
+    for m in [
+        "tools.ozone.moderation.emitEvent",
+        "tools.ozone.moderation.queryStatuses",
+        "tools.ozone.moderation.getSubjects",
+        "tools.ozone.inbox.unknownMethod",
+        "com.atproto.moderation.createReportX",
+    ] {
+        assert!(!non_member_may_call(m), "{m}");
+    }
+}
+
+#[test]
+fn feed_generator_takedowns_need_takedowns_feedgen() {
+    let m = Some(Grants::from(Role::Moderator));
+    assert_eq!(status(authorize_takedown(m, &post())), 200);
+    assert_eq!(status(authorize_takedown(m, &feedgen())), 401);
+    assert_eq!(
+        status(authorize_takedown(Some(Role::Admin.into()), &feedgen())),
+        200
+    );
+    assert_eq!(
+        status(authorize_takedown(Some(Role::Triage.into()), &post())),
+        401
+    );
+    let account = Subject::account("did:plc:a").unwrap();
+    assert_eq!(status(authorize_takedown(m, &account)), 200);
+    // A custom role with takedowns.feedgen but not takedowns: neither.
+    let only_feedgen = Grants {
+        perms: Perms::of(&[Permission::CasesView, Permission::TakedownsFeedgen]),
+        token: Role::Admin,
+    };
+    assert_eq!(
+        status(authorize_takedown(Some(only_feedgen), &feedgen())),
+        401
+    );
+}
+
+#[test]
+fn the_gate_matches_a_collection_rkey_path() {
+    // Ozone's test, `recordPath.includes('/app.bsky.feed.generator/')`,
+    // never matches this stored form; cairn's does.
+    let path = feedgen().status_path();
+    assert_eq!(path, "app.bsky.feed.generator/hot");
+    assert!(!path.contains("/app.bsky.feed.generator/"));
+    assert!(is_feed_generator_path(&path));
+    assert!(!is_feed_generator_path("app.bsky.feed.post/hot"));
+    assert!(!is_feed_generator_path("app.bsky.feed.generator/"));
+    assert!(!is_feed_generator_path(""));
+    assert!(!is_feed_generator_path("app.bsky.feed.generatorx/hot"));
+}
+
+#[test]
+fn system_labels_need_labels_system_and_feedgen_on_a_feed_generator() {
+    let m = Some(Grants::from(Role::Moderator));
+    assert_eq!(
+        status(authorize_label_event(m, &feedgen(), ["spam"], [])),
+        200
+    );
+    assert_eq!(
+        status(authorize_label_event(m, &feedgen(), ["!hide"], [])),
+        401
+    );
+    assert_eq!(
+        status(authorize_label_event(m, &feedgen(), [], ["!hide"])),
+        401
+    );
+    assert_eq!(
+        status(authorize_label_event(
+            Some(Role::Admin.into()),
+            &feedgen(),
+            ["!hide"],
+            []
+        )),
+        200
+    );
+    assert_eq!(
+        status(authorize_label_event(m, &post(), ["!hide"], [])),
+        200
+    );
+    // Permission first: triage is refused whatever the value.
+    assert_eq!(
+        status(authorize_label_event(
+            Some(Role::Triage.into()),
+            &post(),
+            ["!takedown"],
+            []
+        )),
+        401
+    );
+    // !takedown / !suspend are left to the later UseTakedownEvent check.
+    assert_eq!(
+        status(authorize_label_event(m, &post(), ["!takedown"], [])),
+        200
+    );
+    assert_eq!(
+        status(authorize_label_event(m, &feedgen(), ["!suspend"], [])),
+        200
+    );
+    // A role with labels.apply but not labels.system.
+    let plain = Grants {
+        perms: Perms::of(&[Permission::CasesView, Permission::LabelsApply]),
+        token: Role::Moderator,
+    };
+    assert_eq!(
+        status(authorize_label_event(Some(plain), &post(), ["spam"], [])),
+        200
+    );
+    assert_eq!(
+        status(authorize_label_event(Some(plain), &post(), ["!hide"], [])),
+        401
+    );
+}
+
+async fn role_id(pool: &sqlx::PgPool, built_in: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM role WHERE built_in = $1")
+        .bind(built_in)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn labels_only(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by)
+         VALUES ('tags', 'Tags', 'labels_only', 'active', clock_timestamp(), 'operator') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn member_lookup_and_add(pool: sqlx::PgPool) {
+    assert_eq!(lookup(&pool, "did:plc:m").await.unwrap(), None);
+    add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
+    assert_eq!(
+        lookup(&pool, "did:plc:m").await.unwrap(),
+        Some(Role::Triage.into())
+    );
+    add_member(&pool, "did:plc:m", Role::Moderator)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup(&pool, "did:plc:m").await.unwrap(),
+        Some(Role::Moderator.into())
+    );
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:m'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(lookup(&pool, "did:plc:m").await.unwrap(), None, "disabled");
+    assert!(!can_sign_in(&pool, "did:plc:m").await.unwrap());
+    add_member(&pool, "did:plc:m", Role::Admin).await.unwrap();
+    // A labeler role alone carries no instance-scope permission.
+    let g = lookup(&pool, "did:plc:m").await.unwrap().unwrap();
+    assert_eq!(g.perms, ADMIN_PERMS.labeler_scope(), "add re-enables");
+    assert!(!g.has(Permission::InstanceMembers));
+    let (rows, role): (i64, Option<String>) =
+        sqlx::query_as("SELECT count(*), max(role) FROM member")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((rows, role), (1, None), "member.role is no longer written");
+}
+
+///: the union of the instance role and the role on L; L's flag
+/// stops both on L; the roster-wide flag stops everything.
+#[sqlx::test]
+async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgPool) {
+    let tags = labels_only(&pool).await;
+    add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
+    let admin = role_id(&pool, "admin").await;
+    sqlx::query("UPDATE member SET instance_role_id = $1 WHERE did = 'did:plc:m'")
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let g = grants_on(&mut conn, "did:plc:m", PRIMARY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(g, Grants::from(Role::Admin));
+    // The instance role is effective on every labeler.
+    let g = grants_on(&mut conn, "did:plc:m", tags)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(g, Grants::from(Role::Admin));
+    // L's flag: nothing on L, the instance role included; still elsewhere.
+    sqlx::query("UPDATE member_role SET disabled = true WHERE member_did = 'did:plc:m'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        grants_on(&mut conn, "did:plc:m", PRIMARY).await.unwrap(),
+        None
+    );
+    assert!(
+        grants_on(&mut conn, "did:plc:m", tags)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(can_sign_in(&pool, "did:plc:m").await.unwrap());
+    assert!(
+        instance_grants(&mut conn, "did:plc:m")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The roster-wide flag: nothing anywhere, no sign-in, no instance role.
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:m'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(grants_on(&mut conn, "did:plc:m", tags).await.unwrap(), None);
+    assert!(!can_sign_in(&pool, "did:plc:m").await.unwrap());
+    assert_eq!(instance_grants(&mut conn, "did:plc:m").await.unwrap(), None);
+}
+
+///: a member whose only role is on a labels-only labeler may sign in
+/// but is not on the moderation team, and is no member on the primary.
+#[sqlx::test]
+async fn a_labels_only_role_is_not_the_moderation_team(pool: sqlx::PgPool) {
+    let tags = labels_only(&pool).await;
+    let triage = role_id(&pool, "triage").await;
+    sqlx::query(
+        "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ('did:plc:t', false, clock_timestamp(), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, granted_by, granted_at)
+         VALUES ('did:plc:t', $1, $2, 'operator', clock_timestamp())",
+    )
+    .bind(tags)
+    .bind(triage)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(can_sign_in(&pool, "did:plc:t").await.unwrap());
+    assert!(!on_moderation_team(&pool, "did:plc:t").await.unwrap());
+    assert_eq!(lookup(&pool, "did:plc:t").await.unwrap(), None);
+    let e = admit(&pool, "did:plc:t", "tools.ozone.moderation.getRecord")
+        .await
+        .unwrap_err();
+    assert_eq!(e.status().as_u16(), 401);
+    // Admission is per origin's labeler: a member there, not on the primary.
+    assert_eq!(
+        admit_on(&pool, "did:plc:t", "tools.ozone.moderation.getRecord", tags)
+            .await
+            .unwrap(),
+        Some(Role::Triage.into())
+    );
+    add_member(&pool, "did:plc:t", Role::Triage).await.unwrap();
+    assert!(on_moderation_team(&pool, "did:plc:t").await.unwrap());
+}
+
+#[sqlx::test]
+async fn admit_lets_non_members_report_only(pool: sqlx::PgPool) {
+    add_member(&pool, "did:plc:mod", Role::Moderator)
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(&pool, "did:plc:mod", "tools.ozone.moderation.emitEvent")
+            .await
+            .unwrap(),
+        Some(Role::Moderator.into())
+    );
+    assert_eq!(
+        admit(&pool, "did:plc:x", "com.atproto.moderation.createReport")
+            .await
+            .unwrap(),
+        None
+    );
+    let e = admit(&pool, "did:plc:x", "tools.ozone.moderation.emitEvent")
+        .await
+        .unwrap_err();
+    assert_eq!(e.status().as_u16(), 401);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "a refusal writes nothing");
+}

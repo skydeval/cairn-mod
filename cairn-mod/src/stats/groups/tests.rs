@@ -131,16 +131,16 @@ async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgP
         ("did:plc:c-triage", "triage", false),
         ("did:plc:d-off", "moderator", true),
     ] {
-        sqlx::query(
-            "INSERT INTO member (did, role, disabled, created_at, updated_at)
-             VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp())",
-        )
-        .bind(did)
-        .bind(role)
-        .bind(disabled)
-        .execute(&pool)
-        .await
-        .unwrap();
+        let role = crate::auth::roles::Role::parse(role).unwrap();
+        crate::auth::roles::add_member(&pool, did, role)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE member SET disabled = $2 WHERE did = $1")
+            .bind(did)
+            .bind(disabled)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     let keys: Vec<String> = enumerate_groups(&pool, 1)
         .await

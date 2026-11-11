@@ -547,6 +547,35 @@ pub async fn labeler_start(
             }
         }
     }
+    // Today's roles: in the import's transaction above, or here
+    // for a labeler 1 an earlier binary imported without them.
+    let members_now = match import::import_members(pool).await {
+        Ok(Some(m)) => {
+            tracing::info!(
+                event = "members_imported",
+                roles = m.roles,
+                instance_admins = m.instance_admins,
+                disabled_moved = m.disabled_moved
+            );
+            true
+        }
+        Ok(None) => false,
+        Err(db::TxError::Db(e)) => return Err(db_failed(e.into())),
+        Err(db::TxError::Order(e)) => {
+            tracing::error!(event = "labeler_import_failed", error = %e);
+            return Err(ExitCode::from(exit::DATABASE));
+        }
+    };
+    if (!was_imported || members_now)
+        && !import::owner_on_primary(pool)
+            .await
+            .map_err(|e| db_failed(e.into()))?
+    {
+        tracing::warn!(
+            event = import::NO_OWNER_EVENT,
+            "no owner is named; name one with cairn admin member add <did> owner --instance"
+        );
+    }
     if let Some(m) = import::check_primary(pool, config)
         .await
         .map_err(|e| db_failed(e.into()))?

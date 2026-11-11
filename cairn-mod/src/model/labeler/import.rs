@@ -299,6 +299,7 @@ pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, Tx
         store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
     let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
     let published = import_publish(conn, public_id).await?;
+    let members = import_members_in(conn).await?;
     notify(conn, PRIMARY).await?;
     append_config_change(
         &mut tx,
@@ -316,6 +317,7 @@ pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, Tx
                 "reasons": reasons,
                 "reasonsFrom": sources.reasons_from,
                 "published": published,
+                "members": members.map(|m| m.body()),
             }),
         },
     )
@@ -325,6 +327,151 @@ pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, Tx
         definitions,
         reasons,
     })
+}
+
+/// The `service_state` key set once today's roles are imported.
+pub const MEMBERS_IMPORTED_KEY: &str = "members_imported";
+
+/// The log event when no owner has an effective assignment on the primary
+/// after the member import.
+pub const NO_OWNER_EVENT: &str = "no_owner_after_import";
+
+/// What the member import did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MembersImported {
+    /// Members given their `member.role` as the primary's role.
+    pub roles: u64,
+    /// Enabled admins given the built-in `admin` as instance role.
+    pub instance_admins: u64,
+    /// Disabled members whose flag moved to the primary.
+    pub disabled_moved: u64,
+}
+
+impl MembersImported {
+    fn body(self) -> serde_json::Value {
+        serde_json::json!({
+            "roles": self.roles,
+            "instanceAdmins": self.instance_admins,
+            "disabledMoved": self.disabled_moved,
+        })
+    }
+}
+
+/// Import today's roles, once, in the caller's
+/// transaction: every `member` row whose `member.role` is set gets that
+/// built-in role on the primary; every enabled admin gets the built-in
+/// `admin` as instance role where it is still null; every disabled member
+/// keeps its primary role with the primary's `disabled` flag set, has the
+/// roster-wide flag cleared and gets no instance role. `None` when an
+/// earlier run did it (the marker is set).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn import_members_in(
+    conn: &mut PgConnection,
+) -> Result<Option<MembersImported>, sqlx::Error> {
+    let done: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+            .bind(MEMBERS_IMPORTED_KEY)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if done == Some(serde_json::Value::Bool(true)) {
+        return Ok(None);
+    }
+    // A row the new binary already wrote (a role given since) is kept; only
+    // the flag moves below.
+    let roles = sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
+                                  granted_at)
+         SELECT m.did, $1, r.id, false, 'operator', clock_timestamp()
+         FROM member m JOIN role r ON r.built_in = m.role
+         WHERE m.role IS NOT NULL
+         ON CONFLICT (member_did, labeler_id) DO NOTHING",
+    )
+    .bind(PRIMARY)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let instance_admins = sqlx::query(
+        "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'admin')
+         WHERE role = 'admin' AND NOT disabled AND instance_role_id IS NULL",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
+                                  granted_at)
+         SELECT m.did, $1, NULL, true, 'operator', clock_timestamp()
+         FROM member m WHERE m.disabled
+         ON CONFLICT (member_did, labeler_id) DO UPDATE SET disabled = true",
+    )
+    .bind(PRIMARY)
+    .execute(&mut *conn)
+    .await?;
+    let disabled_moved = sqlx::query("UPDATE member SET disabled = false WHERE disabled")
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         VALUES ($1, 'true'::jsonb, clock_timestamp())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+    )
+    .bind(MEMBERS_IMPORTED_KEY)
+    .execute(&mut *conn)
+    .await?;
+    Ok(Some(MembersImported {
+        roles,
+        instance_admins,
+        disabled_moved,
+    }))
+}
+
+/// The member import on its own, for a database whose labeler 1 an earlier
+/// binary imported without it: one transaction under the chain-tip lock,
+/// with one `config_change` row, `members_imported`. `None` when it was
+/// done.
+///
+/// # Errors
+///
+/// A database error; nothing is written then.
+pub async fn import_members(pool: &PgPool) -> Result<Option<MembersImported>, TxError> {
+    let mut tx = OrderedTx::begin(pool).await?;
+    tx.lock_chain_tip().await?;
+    let conn = tx.after_chain_tip()?;
+    let Some(m) = import_members_in(conn).await? else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    append_config_change(
+        &mut tx,
+        &NewConfigChange {
+            labeler_id: Some(PRIMARY),
+            actor: "operator".into(),
+            kind: "members_imported".into(),
+            body: m.body(),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(m))
+}
+
+/// Whether an owner has an effective assignment on the primary.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn owner_on_primary(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM member_effective e JOIN role r ON r.id = e.instance_role_id
+                        WHERE e.labeler_id = $1 AND r.built_in = 'owner')",
+    )
+    .bind(PRIMARY)
+    .fetch_one(pool)
+    .await
 }
 
 /// A difference between the database's primary pair and the TOML.

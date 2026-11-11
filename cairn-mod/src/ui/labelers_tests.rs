@@ -33,6 +33,18 @@ struct Env {
 
 async fn member(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     add_member(pool, did, role).await.unwrap();
+    if role == Role::Admin {
+        // An imported admin: the built-in admin as
+        // instance role too, so its powers hold on every labeler.
+        sqlx::query(
+            "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'admin')
+             WHERE did = $1",
+        )
+        .bind(did)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
     let token = session::create(pool, did).await.unwrap();
     (
         format!("{}={token}", session::COOKIE),

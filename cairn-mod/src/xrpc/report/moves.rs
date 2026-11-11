@@ -39,7 +39,9 @@ use sqlx::PgPool;
 
 use super::reads::member;
 use super::views::{report_by_id, report_view};
-use crate::auth::roles::{Capability, Role, require};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, require};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
@@ -187,9 +189,9 @@ pub async fn delete_queue_as(
     queue_id: i32,
     target: Option<i32>,
     did: &str,
-    role: Role,
+    role: impl Into<Grants>,
 ) -> Result<usize, XrpcError> {
-    require(Some(role), Capability::Enforce)?;
+    let role = require(Some(role.into()), Permission::ReportsManage)?;
     if target == Some(queue_id) {
         return Err(XrpcError::invalid_request(
             "migrateToQueueId must differ from queueId",
@@ -563,10 +565,10 @@ pub async fn route_reports_as(
     labeler_id: i64,
     start: i64,
     end: i64,
-    role: Role,
+    role: impl Into<Grants>,
     service_did: &str,
 ) -> Result<Routed, XrpcError> {
-    require(Some(role), Capability::Enforce)?;
+    require(Some(role.into()), Permission::ReportsManage)?;
     if start > end {
         return Err(XrpcError::invalid_request(
             "startReportId must be less than or equal to endReportId",

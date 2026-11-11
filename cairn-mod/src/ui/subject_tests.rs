@@ -58,7 +58,7 @@ impl UiService for Counting {
 
     fn emit(
         &self,
-        _role: Role,
+        _role: crate::auth::roles::Grants,
         _ev: crate::model::events::Event,
         _raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
@@ -687,6 +687,17 @@ async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool)
     assert!(body.contains("did:plc:primarymoderator"));
     assert!(!body.contains("EU-STICKY"));
     assert!(!body.contains("did:plc:eumoderator"));
+    // The viewer holds its role on L2 too.
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT member_did, $1, role_id, false, 'operator', clock_timestamp()
+         FROM member_role WHERE labeler_id = 1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(l2)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE ui_session SET labeler_id = $1")
         .bind(l2)
         .execute(&pool)

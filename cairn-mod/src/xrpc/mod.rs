@@ -77,7 +77,9 @@ use axum::routing::{any, get, post};
 use sqlx::PgPool;
 
 use crate::auth::key::SigningKey;
-use crate::auth::roles::{self, Role};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{self, Grants};
 use crate::auth::service::ServiceAuth;
 use crate::config::Config;
 use crate::error::XrpcError;
@@ -166,8 +168,9 @@ pub struct AppState {
 pub struct Caller {
     /// The issuer DID.
     pub did: String,
-    /// Its role; `None` for a non-member.
-    pub role: Option<Role>,
+    /// Its effective grants on the labeler; `None` for a non-member (only
+    /// the methods allows).
+    pub role: Option<Grants>,
 }
 
 /// Verify the request's service JWT for `nsid` and admit the issuer
@@ -190,7 +193,8 @@ pub async fn caller(
         .verify_header(authorization, nsid)
         .await
         .map_err(|e| e.to_xrpc())?;
-    let role = roles::admit(&state.pool, &verified.iss, nsid).await?;
+    // The caller's grants on this origin's labeler.
+    let role = roles::admit_on(&state.pool, &verified.iss, nsid, state.origin.labeler_id).await?;
     Ok(Caller {
         did: verified.iss,
         role,

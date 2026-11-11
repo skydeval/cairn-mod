@@ -12,7 +12,8 @@ use crate::model::safelink::primary::add_rule;
 use crate::model::safelink::write::RuleInput;
 use crate::ui::reports_tests::{MODERATOR, TRIAGE, Who, env, signed_in_as};
 
-const M: Option<Role> = Some(Role::Moderator);
+const M: Option<crate::auth::roles::Grants> =
+    Some(crate::auth::roles::Grants::built_in(Role::Moderator));
 
 async fn seed(pool: &PgPool, url: &str, pattern: &str, source: &str, comment: Option<&str>) {
     add_rule(

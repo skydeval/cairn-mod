@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder};
 
 use super::views::{REPORT_COLUMNS, REPORT_FROM, ReportRow, report_by_id, report_view};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 use crate::model::queues::QueueAccess;
 use crate::xrpc::compat::split_uri;
@@ -58,9 +58,9 @@ pub async fn member(
     st: &AppState,
     headers: &HeaderMap,
     nsid: &str,
-) -> Result<(String, Role), XrpcError> {
+) -> Result<(String, Grants), XrpcError> {
     let c = caller(st, headers, nsid).await?;
-    let role = require(c.role, Capability::View)?;
+    let role = require(c.role, Permission::CasesView)?;
     Ok((c.did, role))
 }
 
@@ -215,7 +215,7 @@ pub async fn query_report_rows(
 pub async fn query_reports_page(
     st: &AppState,
     did: &str,
-    role: Role,
+    role: impl Into<Grants>,
     p: &Params,
 ) -> Result<Value, Error> {
     if let Some(q) = p.int("queueId")?
@@ -248,7 +248,7 @@ fn not_found(msg: String) -> XrpcError {
 pub async fn get_report_view(
     st: &AppState,
     did: &str,
-    role: Role,
+    role: impl Into<Grants>,
     id: i64,
 ) -> Result<Value, Error> {
     let report = report_by_id(&st.pool, st.origin.labeler_id, id).await?;

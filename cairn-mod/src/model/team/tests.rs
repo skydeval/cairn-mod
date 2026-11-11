@@ -1,0 +1,657 @@
+use super::*;
+use crate::auth::roles::{ADMIN_PERMS, add_member, lookup};
+
+const OWNER_DID: &str = "did:plc:owner";
+const ADMIN: &str = "did:plc:admin";
+const ADMIN2: &str = "did:plc:admin2";
+const MODERATOR: &str = "did:plc:mod";
+const TRIAGE: &str = "did:plc:triage";
+
+async fn id_of(pool: &PgPool, built_in: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM role WHERE built_in = $1")
+        .bind(built_in)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The import's state: admins hold `admin` on the primary and as
+/// instance role; plus one owner.
+async fn team(pool: &PgPool) {
+    add_member(pool, ADMIN, Role::Admin).await.unwrap();
+    add_member(pool, ADMIN2, Role::Admin).await.unwrap();
+    add_member(pool, MODERATOR, Role::Moderator).await.unwrap();
+    add_member(pool, TRIAGE, Role::Triage).await.unwrap();
+    let admin = id_of(pool, "admin").await;
+    sqlx::query("UPDATE member SET instance_role_id = $1 WHERE did IN ($2, $3)")
+        .bind(admin)
+        .bind(ADMIN)
+        .bind(ADMIN2)
+        .execute(pool)
+        .await
+        .unwrap();
+    name_owner(pool, OWNER_DID).await.unwrap();
+}
+
+type Snapshot = (
+    i64,
+    Vec<(String, i64, Option<i64>, bool)>,
+    Vec<(String, bool, Option<i64>)>,
+    i64,
+);
+
+/// What a refusal must leave as it was.
+async fn snapshot(pool: &PgPool) -> Snapshot {
+    let changes: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let mr = sqlx::query_as(
+        "SELECT member_did, labeler_id, role_id, disabled FROM member_role ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let m = sqlx::query_as("SELECT did, disabled, instance_role_id FROM member ORDER BY did")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    let roles: i64 = sqlx::query_scalar("SELECT count(*) FROM role")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (changes, mr, m, roles)
+}
+
+fn error_of<T: std::fmt::Debug>(r: Result<T, TeamError>) -> String {
+    match r.unwrap_err() {
+        TeamError::Refused(e) => e.body().error.to_string(),
+        TeamError::Tx(e) => panic!("{e}"),
+    }
+}
+
+async fn on_labeler(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    target: &str,
+    change: LabelerChange,
+) -> Result<(), TeamError> {
+    let mut tx = begin(pool).await.unwrap();
+    let r = set_labeler(&mut tx, actor, target, roles::PRIMARY, change).await;
+    finish(tx, r).await
+}
+
+async fn instance(
+    pool: &PgPool,
+    actor: Actor<'_>,
+    target: &str,
+    role: Option<i64>,
+) -> Result<(), TeamError> {
+    let mut tx = begin(pool).await.unwrap();
+    let r = set_instance_role(&mut tx, actor, target, role, false).await;
+    finish(tx, r).await
+}
+
+async fn disable(pool: &PgPool, actor: Actor<'_>, target: &str, d: bool) -> Result<(), TeamError> {
+    let mut tx = begin(pool).await.unwrap();
+    let r = set_disabled(&mut tx, actor, target, d).await;
+    finish(tx, r).await
+}
+
+fn flag(d: bool) -> LabelerChange {
+    LabelerChange {
+        disabled: Some(d),
+        ..LabelerChange::default()
+    }
+}
+
+fn give(role: i64) -> LabelerChange {
+    LabelerChange {
+        role: Some(Some(role)),
+        ..LabelerChange::default()
+    }
+}
+
+/// : a built-in admin cannot disable an owner or another admin;
+/// an owner can; nobody acts on themselves; refusals write nothing.
+#[sqlx::test]
+async fn the_hierarchy_protects_equals_owners_and_yourself(pool: PgPool) {
+    team(&pool).await;
+    let before = snapshot(&pool).await;
+    let admin = Actor::Member(ADMIN);
+    assert_eq!(
+        error_of(on_labeler(&pool, admin, ADMIN2, flag(true)).await),
+        "RoleRankRefused"
+    );
+    assert_eq!(
+        error_of(disable(&pool, admin, ADMIN2, true).await),
+        "RoleRankRefused"
+    );
+    assert_eq!(
+        error_of(disable(&pool, admin, OWNER_DID, true).await),
+        "RoleRankRefused"
+    );
+    assert_eq!(
+        error_of(on_labeler(&pool, admin, OWNER_DID, flag(true)).await),
+        "RoleRankRefused"
+    );
+    let owner_role = id_of(&pool, "owner").await;
+    let admin_role = id_of(&pool, "admin").await;
+    assert_eq!(
+        error_of(instance(&pool, admin, MODERATOR, Some(admin_role)).await),
+        "RoleRankRefused",
+        "an admin cannot make another member admin"
+    );
+    assert_eq!(
+        error_of(on_labeler(&pool, admin, MODERATOR, give(admin_role)).await),
+        "RoleRankRefused"
+    );
+    assert_eq!(
+        error_of(instance(&pool, Actor::Member(OWNER_DID), MODERATOR, Some(owner_role)).await),
+        "RoleRankRefused",
+        "no API creates an owner"
+    );
+    // Never yourself, whatever your rank.
+    assert_eq!(
+        error_of(on_labeler(&pool, admin, ADMIN, flag(true)).await),
+        "RoleRankRefused"
+    );
+    assert_eq!(
+        error_of(disable(&pool, Actor::Member(OWNER_DID), OWNER_DID, true).await),
+        "RoleRankRefused"
+    );
+    let moderator_role = id_of(&pool, "moderator").await;
+    assert_eq!(
+        error_of(on_labeler(&pool, admin, ADMIN, give(moderator_role)).await),
+        "RoleRankRefused"
+    );
+    // A moderator has no team.assign: 401.
+    let e = on_labeler(&pool, Actor::Member(MODERATOR), TRIAGE, flag(true))
+        .await
+        .unwrap_err()
+        .to_xrpc();
+    assert_eq!(e.status().as_u16(), 401);
+    assert_eq!(snapshot(&pool).await, before, "no rows on refusal");
+    // Below: an admin may act on a moderator; an owner on an admin.
+    on_labeler(&pool, admin, MODERATOR, flag(true))
+        .await
+        .unwrap();
+    assert_eq!(lookup(&pool, MODERATOR).await.unwrap(), None);
+    on_labeler(&pool, admin, TRIAGE, give(moderator_role))
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup(&pool, TRIAGE).await.unwrap(),
+        Some(Role::Moderator.into())
+    );
+    disable(&pool, Actor::Member(OWNER_DID), ADMIN2, true)
+        .await
+        .unwrap();
+    assert_eq!(lookup(&pool, ADMIN2).await.unwrap(), None);
+    let kinds: Vec<(String, String)> =
+        sqlx::query_as("SELECT actor, kind FROM config_change ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kinds[1..],
+        [
+            (ADMIN.to_owned(), "assignment_disabled".to_owned()),
+            (ADMIN.to_owned(), "assignment_set".to_owned()),
+            (OWNER_DID.to_owned(), "member_disabled".to_owned()),
+        ]
+    );
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+///: a role given carries no labeler permission the actor lacks on
+/// L, and no stronger token.
+#[sqlx::test]
+async fn assignments_are_capped_by_the_actors_permissions_and_token(pool: PgPool) {
+    team(&pool).await;
+    // A custom "lead" role above moderator with team.assign but not
+    // takedowns.feedgen; an "elevated" role below it holding feedgen.
+    let lead_perms = MODERATOR_FOR_TEST.union(Perms::of(&[Permission::TeamAssign]));
+    let mut tx = begin(&pool).await.unwrap();
+    let lead = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "lead".into(),
+            perms: lead_perms,
+            token: Some(Role::Moderator),
+            rank: Some(2),
+        },
+    )
+    .await
+    .unwrap();
+    let elevated = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "elevated".into(),
+            perms: Perms::of(&[Permission::TakedownsFeedgen]),
+            token: Some(Role::Moderator),
+            rank: None,
+        },
+    )
+    .await
+    .unwrap();
+    let strong = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "strong".into(),
+            perms: Perms::of(&[Permission::CasesTriage]),
+            token: Some(Role::Admin),
+            rank: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    on_labeler(&pool, Actor::Operator, MODERATOR, give(lead.id))
+        .await
+        .unwrap();
+    let before = snapshot(&pool).await;
+    let lead_actor = Actor::Member(MODERATOR);
+    assert_eq!(
+        error_of(on_labeler(&pool, lead_actor, TRIAGE, give(elevated.id)).await),
+        "PermissionNotHeld"
+    );
+    assert_eq!(
+        error_of(on_labeler(&pool, lead_actor, TRIAGE, give(strong.id)).await),
+        "TokenNotHeld"
+    );
+    assert_eq!(snapshot(&pool).await, before, "no rows on refusal");
+    let triage_role = id_of(&pool, "triage").await;
+    // `moderator` sits below `lead` now, and its permissions are lead's.
+    let moderator_role = id_of(&pool, "moderator").await;
+    on_labeler(&pool, lead_actor, TRIAGE, give(moderator_role))
+        .await
+        .unwrap();
+    on_labeler(&pool, lead_actor, TRIAGE, give(triage_role))
+        .await
+        .unwrap();
+}
+
+const MODERATOR_FOR_TEST: Perms = crate::auth::roles::MODERATOR_PERMS;
+
+///,  "Tokens": an editor whose instance
+/// role's token is roleModerator cannot create, retoken or assign a
+/// roleAdmin-token role; nor tick a permission it lacks; nor edit at or
+/// above its rank; the owner role is never edited.
+#[sqlx::test]
+async fn role_editing_follows_the_hierarchy(pool: PgPool) {
+    team(&pool).await;
+    // An editor: an instance role with instance.roles, token roleModerator.
+    let mut tx = begin(&pool).await.unwrap();
+    let editor_perms = MODERATOR_FOR_TEST.union(Perms::of(&[
+        Permission::InstanceRoles,
+        Permission::InstanceMembers,
+        Permission::TeamAssign,
+    ]));
+    let editor = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "editor".into(),
+            perms: editor_perms,
+            token: Some(Role::Moderator),
+            rank: Some(2),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    instance(&pool, Actor::Operator, TRIAGE, Some(editor.id))
+        .await
+        .unwrap();
+    let me = Actor::Member(TRIAGE);
+    let before = snapshot(&pool).await;
+    let attempt = |new: NewRole| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = begin(&pool).await.unwrap();
+            let r = create_role(&mut tx, me, &new).await;
+            finish(tx, r).await
+        }
+    };
+    assert_eq!(
+        error_of(
+            attempt(NewRole {
+                name: "x".into(),
+                perms: Perms::of(&[Permission::CasesTriage]),
+                token: Some(Role::Admin),
+                rank: None,
+            })
+            .await
+        ),
+        "TokenNotHeld"
+    );
+    assert_eq!(
+        error_of(
+            attempt(NewRole {
+                name: "x".into(),
+                perms: Perms::of(&[Permission::TakedownsFeedgen]),
+                token: None,
+                rank: None,
+            })
+            .await
+        ),
+        "PermissionNotHeld"
+    );
+    assert_eq!(
+        error_of(
+            attempt(NewRole {
+                name: "x".into(),
+                perms: Perms::NONE,
+                token: None,
+                rank: Some(1),
+            })
+            .await
+        ),
+        "RoleRankRefused"
+    );
+    let admin_role = id_of(&pool, "admin").await;
+    let owner_role = id_of(&pool, "owner").await;
+    for (id, patch, want) in [
+        (
+            admin_role,
+            RolePatch {
+                name: Some("boss".into()),
+                ..RolePatch::default()
+            },
+            "RoleRankRefused",
+        ),
+        (
+            owner_role,
+            RolePatch {
+                name: Some("boss".into()),
+                ..RolePatch::default()
+            },
+            "RoleRankRefused",
+        ),
+        (
+            editor.id,
+            RolePatch {
+                name: Some("boss".into()),
+                ..RolePatch::default()
+            },
+            "RoleRankRefused",
+        ),
+    ] {
+        let mut tx = begin(&pool).await.unwrap();
+        let r = update_role(&mut tx, me, id, &patch).await;
+        assert_eq!(error_of(finish(tx, r).await), want, "{id}");
+    }
+    let moderator_role = id_of(&pool, "moderator").await;
+    let mut tx = begin(&pool).await.unwrap();
+    let r = update_role(
+        &mut tx,
+        me,
+        moderator_role,
+        &RolePatch {
+            token: Some(Role::Admin),
+            ..RolePatch::default()
+        },
+    )
+    .await;
+    assert_eq!(error_of(finish(tx, r).await), "TokenNotHeld");
+    // Assigning a roleAdmin-token role (the built-in admin ranks above the
+    // editor anyway; a lower one with roleAdmin):
+    let mut tx = begin(&pool).await.unwrap();
+    let low_admin = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "low admin".into(),
+            perms: Perms::NONE,
+            token: Some(Role::Admin),
+            rank: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let before_assign = snapshot(&pool).await;
+    assert_eq!(
+        error_of(instance(&pool, me, MODERATOR, Some(low_admin.id)).await),
+        "TokenNotHeld"
+    );
+    assert_eq!(
+        error_of(on_labeler(&pool, me, MODERATOR, give(low_admin.id)).await),
+        "TokenNotHeld"
+    );
+    assert_eq!(snapshot(&pool).await, before_assign, "no rows on refusal");
+    assert_eq!(before.0 + 1, before_assign.0, "only the operator's create");
+    // Within its powers: create, rename, retoken down, reorder, delete.
+    let made = attempt(NewRole {
+        name: "watcher".into(),
+        perms: Perms::of(&[Permission::Stats]),
+        token: None,
+        rank: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(made.token, Role::Triage, "the suggested token");
+    assert!(made.perms.has(Permission::CasesView), "always held");
+    let mut tx = begin(&pool).await.unwrap();
+    update_role(
+        &mut tx,
+        me,
+        made.id,
+        &RolePatch {
+            name: Some("watchers".into()),
+            ..RolePatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let below: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM role WHERE rank > $1 ORDER BY rank DESC")
+            .bind(editor.rank)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let mut tx = begin(&pool).await.unwrap();
+    reorder_roles(&mut tx, me, &below).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = begin(&pool).await.unwrap();
+    assert_eq!(
+        error_of(reorder_roles(&mut tx, me, &below[1..]).await),
+        "InvalidRequest"
+    );
+    tx.rollback().await.unwrap();
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM config_change WHERE actor = $1 ORDER BY id")
+            .bind(TRIAGE)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kinds, ["role_created", "role_renamed", "role_reordered"]);
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+///: its assignments go (a flag stays), and a wire
+/// default it was leaves its token with none.
+#[sqlx::test]
+async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
+    team(&pool).await;
+    let moderator_role = id_of(&pool, "moderator").await;
+    disable(&pool, Actor::Operator, TRIAGE, false)
+        .await
+        .unwrap();
+    on_labeler(&pool, Actor::Operator, TRIAGE, give(moderator_role))
+        .await
+        .unwrap();
+    on_labeler(&pool, Actor::Operator, TRIAGE, flag(true))
+        .await
+        .unwrap();
+    let mut tx = begin(&pool).await.unwrap();
+    delete_role(&mut tx, Actor::Member(OWNER_DID), moderator_role)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let rows: Vec<(String, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT member_did, role_id, disabled FROM member_role WHERE member_did IN ($1, $2)
+         ORDER BY 1",
+    )
+    .bind(MODERATOR)
+    .bind(TRIAGE)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, [(TRIAGE.to_owned(), None, true)]);
+    assert_eq!(lookup(&pool, MODERATOR).await.unwrap(), None);
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        wire_default(&mut conn, Role::Moderator).await.unwrap(),
+        None
+    );
+    let mut tx = begin(&pool).await.unwrap();
+    let owner_role = id_of(&pool, "owner").await;
+    assert_eq!(
+        error_of(delete_role(&mut tx, Actor::Operator, owner_role).await),
+        "RoleRankRefused"
+    );
+    tx.rollback().await.unwrap();
+    // A wire default names only a role carrying the token.
+    let admin_role = id_of(&pool, "admin").await;
+    let mut tx = begin(&pool).await.unwrap();
+    assert_eq!(
+        error_of(
+            set_wire_default(&mut tx, Actor::Operator, Role::Moderator, Some(admin_role)).await
+        ),
+        "InvalidRequest"
+    );
+    tx.rollback().await.unwrap();
+}
+
+///: a twin's or a labels-only labeler's DID is never a member.
+#[sqlx::test]
+async fn identity_dids_are_refused_as_members(pool: PgPool) {
+    test_import_identities(&pool).await;
+    let triage = id_of(&pool, "triage").await;
+    let add = |did: &'static str| {
+        let pool = pool.clone();
+        async move {
+            on_labeler(
+                &pool,
+                Actor::Operator,
+                did,
+                LabelerChange {
+                    role: Some(Some(triage)),
+                    disabled: None,
+                    create: true,
+                },
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        error_of(add("did:web:labels-private.mod.example").await),
+        "InvalidRequest"
+    );
+    add("did:web:mod.example").await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        is_service_owner(&mut conn, "did:web:mod.example")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !is_service_owner(&mut conn, "did:web:labels-private.mod.example")
+            .await
+            .unwrap()
+    );
+}
+
+///: the member import, and that it runs once.
+#[sqlx::test]
+async fn the_import_of_todays_roles(pool: PgPool) {
+    use crate::model::labeler::import::{MembersImported, import_members};
+    // Rows as the old binary writes them.
+    for (did, role, disabled) in [
+        (ADMIN, "admin", false),
+        (ADMIN2, "admin", true),
+        (MODERATOR, "moderator", true),
+        (TRIAGE, "triage", false),
+    ] {
+        sqlx::query(
+            "INSERT INTO member (did, role, disabled, created_at, updated_at)
+             VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp())",
+        )
+        .bind(did)
+        .bind(role)
+        .bind(disabled)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // An owner named before the import keeps owner.
+    name_owner(&pool, TRIAGE).await.unwrap();
+    let m = import_members(&pool).await.unwrap().unwrap();
+    assert_eq!(
+        m,
+        MembersImported {
+            roles: 4,
+            instance_admins: 1,
+            disabled_moved: 2,
+        }
+    );
+    assert_eq!(import_members(&pool).await.unwrap(), None, "once");
+    let admin = lookup(&pool, ADMIN).await.unwrap().unwrap();
+    assert_eq!(
+        admin.perms, ADMIN_PERMS,
+        "an enabled admin keeps instance.members"
+    );
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        roles::instance_grants(&mut conn, ADMIN)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Disabled before: flagged on the primary, no instance role, the
+    // roster-wide flag cleared, and no sign-in anywhere.
+    for did in [ADMIN2, MODERATOR] {
+        assert_eq!(lookup(&pool, did).await.unwrap(), None, "{did}");
+        assert!(!roles::can_sign_in(&pool, did).await.unwrap(), "{did}");
+        let (disabled, instance): (bool, Option<i64>) =
+            sqlx::query_as("SELECT disabled, instance_role_id FROM member WHERE did = $1")
+                .bind(did)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((disabled, instance), (false, None), "{did}");
+    }
+    // A re-enable on the primary gives back the labeler-1 admin role only.
+    on_labeler(&pool, Actor::Operator, ADMIN2, flag(false))
+        .await
+        .unwrap();
+    let back = lookup(&pool, ADMIN2).await.unwrap().unwrap();
+    assert_eq!(back.perms, ADMIN_PERMS.labeler_scope());
+    let owner: String = sqlx::query_scalar(
+        "SELECT r.built_in FROM member m JOIN role r ON r.id = m.instance_role_id WHERE m.did = $1",
+    )
+    .bind(TRIAGE)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner, "owner");
+    assert!(
+        crate::model::labeler::import::owner_on_primary(&pool)
+            .await
+            .unwrap()
+    );
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM config_change ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        kinds,
+        ["owner_named", "members_imported", "assignment_enabled"]
+    );
+}

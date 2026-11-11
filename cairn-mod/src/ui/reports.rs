@@ -322,7 +322,8 @@ pub fn queue_label(names: &HashMap<i32, String>, id: i32) -> String {
     names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"))
 }
 
-/// Which of `dids` are active members.
+/// Which of `dids` are active members: an effective assignment on the
+/// primary.
 ///
 /// # Errors
 ///
@@ -331,11 +332,13 @@ pub async fn active_members(
     pool: &PgPool,
     dids: &[String],
 ) -> Result<HashSet<String>, sqlx::Error> {
-    let rows: Vec<String> =
-        sqlx::query_scalar("SELECT did FROM member WHERE did = ANY($1) AND NOT disabled")
-            .bind(dids)
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT did FROM member_effective WHERE did = ANY($1) AND labeler_id = $2",
+    )
+    .bind(dids)
+    .bind(crate::auth::roles::PRIMARY)
+    .fetch_all(pool)
+    .await?;
     Ok(rows.into_iter().collect())
 }
 

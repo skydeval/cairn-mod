@@ -44,7 +44,7 @@ use super::report::posted;
 use super::reports::visible_queues;
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::stats::groups::{Group, REPORT_TYPE_GROUPS, report_type_groups};
@@ -660,7 +660,7 @@ pub async fn analytics(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let admin = require(Some(s.role), Capability::ModeratorStats).is_ok();
+    let admin = s.role.has(Permission::StatsModerators);
     let tab = Tab::parse(&q.tab);
     if tab == Tab::Moderators && !admin {
         return no_store(page(
@@ -700,11 +700,12 @@ pub async fn analytics_view(
     st: &UiState,
     labeler_id: i64,
     did: &str,
-    role: Role,
+    role: impl Into<Grants>,
     period: Period,
     tab: Tab,
     admin: bool,
 ) -> Result<Analytics, Error> {
+    let role: Grants = role.into();
     let today = crate::stats::read::today(&st.pool).await?;
     let w = window(period, today);
     let agg = Group::aggregate();
@@ -967,12 +968,13 @@ pub struct DetailQuery {
 /// The group a detail request names, its name and query; a non-admin
 /// asking for a member's group gets the aggregate.
 pub fn detail_group(
-    role: Role,
+    role: impl Into<Grants>,
     group: &str,
     queue: &str,
     category: &str,
     member: &str,
 ) -> (Group, String, String) {
+    let role: Grants = role.into();
     let aggregate = || {
         (
             Group::aggregate(),
@@ -1007,7 +1009,7 @@ pub fn detail_group(
                 )
             }),
         "moderator"
-            if require(Some(role), Capability::ModeratorStats).is_ok()
+            if role.has(Permission::StatsModerators)
                 && crate::xrpc::report::stats::is_did(member) =>
         {
             (
@@ -1161,7 +1163,7 @@ pub async fn detail(
             backlog,
             days: rows.iter().map(day_line).collect(),
             chart,
-            can_refresh: require(Some(s.role), Capability::RefreshStats).is_ok(),
+            can_refresh: s.role.has(Permission::StatsRefresh),
             refresh_queue: group
                 .queue_id
                 .filter(|_| group.moderator_did.is_none() && group.report_types.is_none())
@@ -1261,7 +1263,7 @@ pub async fn refresh(State(st): State<UiState>, headers: HeaderMap, body: Bytes)
         Ok(x) => x,
         Err(r) => return r,
     };
-    if require(Some(s.role), Capability::RefreshStats).is_err() {
+    if !s.role.has(Permission::StatsRefresh) {
         return no_store(page(
             StatusCode::FORBIDDEN,
             "analytics",

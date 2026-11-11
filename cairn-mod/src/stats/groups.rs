@@ -215,10 +215,11 @@ pub async fn enumerate_groups_on(
     .fetch_all(&mut *conn)
     .await?;
     let members: Vec<String> = sqlx::query_scalar(
-        "SELECT did FROM member
-         WHERE NOT disabled AND role IN ('admin', 'moderator', 'triage')
-         ORDER BY did",
+        // Every member with an effective assignment on the primary
+        //.
+        "SELECT did FROM member_effective WHERE labeler_id = $1 ORDER BY did",
     )
+    .bind(crate::auth::roles::PRIMARY)
     .fetch_all(&mut *conn)
     .await?;
     let mut groups = vec![Group::aggregate()];

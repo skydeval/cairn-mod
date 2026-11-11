@@ -33,14 +33,14 @@
 {% if report.is_none() %}<form method="post" action="{% call target() %}" class="action-priority">{% call hidden("modEventPriorityScore") %}
 <label>Priority score (0–100) <input name="score" inputmode="numeric" required></label>
 {% call comment_input() %}<button class="secondary">Set priority</button></form>
-{% if panel.enforce && !panel.is_record %}<form method="post" action="{% call target() %}" class="action-mute-reporter">{% call hidden("modEventMuteReporter") %}
+{% if panel.can_mute && !panel.is_record %}<form method="post" action="{% call target() %}" class="action-mute-reporter">{% call hidden("modEventMuteReporter") %}
 <label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
 {% call comment_input() %}<button>Mute reporter</button></form>
 <form method="post" action="{% call target() %}" class="action-unmute-reporter">{% call hidden("modEventUnmuteReporter") %}
 {% call comment_input() %}<button class="secondary">Unmute reporter</button></form>{% endif %}{% endif %}
 <form method="post" action="{% call target() %}" class="action-resolve-appeal">{% call hidden("modEventResolveAppeal") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form>
-{% if panel.enforce %}
+{% if panel.can_label %}
 <form method="post" action="{% call target() %}" class="action-label">{% call hidden("modEventLabel") %}
 <fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
 {% endfor %}</fieldset>
@@ -50,6 +50,8 @@
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button>Label</button></form>
+{% endif %}
+{% if panel.can_mute %}
 <form method="post" action="{% call target() %}" class="action-mute">{% call hidden("modEventMute") %}
 <label>Duration (hours) <input name="duration" inputmode="numeric"></label>
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>

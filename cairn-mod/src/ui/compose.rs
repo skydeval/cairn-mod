@@ -66,7 +66,7 @@ use super::screens::{EmailLine, email_line, when};
 use super::session::Session;
 use super::strikes::{self, Severity};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::clients::did;
 use crate::communication::send::{NotDelivered, Outcome};
 use crate::communication::templates::{self, Template as TemplateRow};
@@ -363,9 +363,10 @@ pub async fn panel_for(st: &UiState, s: &Session, subject: &Subject) -> Result<S
     composer(st, s, Mode::Panel, &draft, &Picker::default(), false, "").await
 }
 
-/// Moderator+: cairn's composer, as the stock UI's `canSendEmail`.
-pub fn may_email(role: Role) -> bool {
-    role >= Role::Moderator
+/// Moderator+: cairn's composer, as the stock UI's `canSendEmail`;
+/// `email`.
+pub fn may_email(role: Grants) -> bool {
+    role.has(Permission::Email)
 }
 
 /// The picker's query.

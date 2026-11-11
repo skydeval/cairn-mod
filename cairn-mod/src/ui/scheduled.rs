@@ -33,7 +33,7 @@ use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::scheduled::{self, ListQuery, Row, STATUSES};
 use crate::model::subject::Subject;
@@ -373,7 +373,7 @@ pub async fn screen(
                 starts_after: &q.starts_after,
                 ends_before: &q.ends_before,
                 cards,
-                can_cancel: require(Some(s.role), Capability::Enforce).is_ok(),
+                can_cancel: s.role.has(Permission::Scheduled),
                 any_pending,
                 next,
                 cancel_path: CANCEL_PATH,
@@ -394,7 +394,7 @@ pub async fn cancel(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if require(Some(s.role), Capability::Enforce).is_err() {
+    if !s.role.has(Permission::Scheduled) {
         tracing::warn!(event = "ui_cancel_scheduled_refused", did = %s.did, role = s.role.as_str());
         return no_store(page(
             StatusCode::UNAUTHORIZED,
@@ -497,7 +497,7 @@ pub async fn subject_section(
         subject: &subject.label_uri(),
         back,
         pending,
-        can_cancel: require(Some(s.role), Capability::Enforce).is_ok(),
+        can_cancel: s.role.has(Permission::Scheduled),
         in_workspace,
         cancel_path: CANCEL_PATH,
         add_path: super::workspace::ADD_PATH,

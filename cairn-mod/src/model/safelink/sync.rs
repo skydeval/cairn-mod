@@ -40,7 +40,7 @@ use sqlx::PgPool;
 
 use super::write::{EVENT_COLUMNS, Verb, lexicon_bounds, log_events, require_moderator};
 use super::{Action, EventRow, Pattern, Reason, check_source, check_url};
-use crate::auth::roles::Role;
+use crate::auth::roles::Grants;
 use crate::db::SafelinkTx;
 use crate::error::{Error, XrpcError};
 
@@ -141,7 +141,7 @@ pub async fn sync_source(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Option<Role>,
+    role: Option<Grants>,
     input: &SyncInput,
 ) -> Result<SyncResult, Error> {
     require_moderator(role, Verb::Sync)?;

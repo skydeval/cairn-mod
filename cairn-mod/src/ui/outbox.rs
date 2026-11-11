@@ -40,7 +40,7 @@ use sqlx::PgConnection;
 use super::status::StatusView;
 use super::subject::parse_subject;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{self, Capability};
+use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::outbox::rows::{self, NoteKind};
 use crate::reindex::{self, Resolve};
@@ -358,7 +358,7 @@ pub async fn outbox(State(st): State<UiState>, headers: HeaderMap) -> Response {
             role: s.role.as_str(),
             csrf: &s.csrf,
             view: &view,
-            can_resolve: roles::require(Some(s.role), Capability::ResolveReindexNote).is_ok(),
+            can_resolve: s.role.has(Permission::ReindexResolve),
             failing_text: reindex::PRISM_RESTORE_FAILING,
         },
     ))
@@ -373,7 +373,7 @@ pub async fn resolve(State(st): State<UiState>, headers: HeaderMap, body: Bytes)
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if roles::require(Some(s.role), Capability::ResolveReindexNote).is_err() {
+    if !s.role.has(Permission::ReindexResolve) {
         tracing::warn!(event = "ui_reindex_note_resolve_refused", did = %s.did, role = s.role.as_str());
         return no_store(page(
             StatusCode::FORBIDDEN,

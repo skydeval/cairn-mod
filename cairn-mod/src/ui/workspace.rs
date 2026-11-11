@@ -83,7 +83,7 @@ use super::{
     UiState, csrf_field, csrf_refusal, no_store, page, render, screens::is_swap, see_other,
     signed_in,
 };
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission};
 use crate::communication::send::{NotDelivered, Outcome as SendOutcome};
 use crate::error::{Error, XrpcError};
 use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
@@ -544,7 +544,7 @@ pub async fn screen(
                 policies,
                 severities,
                 comment_warning: if warn { COMMENT_WARNING } else { "" },
-                enforce: require(Some(s.role), Capability::Enforce).is_ok(),
+                enforce: s.role.has(Permission::Takedowns),
                 all_accounts,
                 email: may_email(s.role),
                 email_warning: EMAIL_WARNING,
@@ -765,7 +765,7 @@ struct Batch<'a> {
 async fn run_chunk(
     st: &UiState,
     svc: &dyn super::service::UiService,
-    (role, member): (Role, &str),
+    (role, member): (Grants, &str),
     f: &Fields,
     chunk: &[String],
     b: Batch<'_>,
@@ -777,7 +777,7 @@ async fn run_chunk(
     }
     let mode = f.get("mode");
     if kind == "modEventTakedown" && mode == "scheduled" {
-        if require(Some(role), Capability::Enforce).is_err() {
+        if !role.has(Permission::Scheduled) {
             return Ok(Err("Only a moderator or admin can schedule a takedown."));
         }
         if chunk
@@ -963,7 +963,7 @@ fn not_sent(subject: String, text: &str) -> (Outcome, Option<(Event, Follow)>) {
 async fn emit_subject(
     st: &UiState,
     svc: &dyn super::service::UiService,
-    (role, member): (Role, &str),
+    (role, member): (Grants, &str),
     f: &Fields,
     subject: String,
     b: Batch<'_>,
@@ -1011,7 +1011,7 @@ pub const FOLLOW_UP_LEAD: &str = "Strike thresholds:";
 async fn run_enforcing(
     st: &UiState,
     svc: &dyn super::service::UiService,
-    who: (Role, &str),
+    who: (Grants, &str),
     f: &Fields,
     chunk: &[String],
     b: Batch<'_>,
@@ -1112,7 +1112,7 @@ fn resend_fields(f: &Fields, size: usize, subject: &str) -> Vec<(String, String)
 async fn run_email_chunk(
     st: &UiState,
     svc: &dyn super::service::UiService,
-    (role, member): (Role, &str),
+    (role, member): (Grants, &str),
     f: &Fields,
     chunk: &[String],
     b: Batch<'_>,

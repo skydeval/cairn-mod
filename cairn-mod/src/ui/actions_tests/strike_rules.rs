@@ -462,7 +462,7 @@ async fn a_refused_retakedown_is_offered_again(pool: PgPool) {
     let refuse = RefuseNth {
         inner: rules::UiEmitter {
             svc: route.as_ref(),
-            role: Role::Moderator,
+            role: Role::Moderator.into(),
         },
         n: 2,
         seen: Default::default(),

@@ -57,6 +57,16 @@ async fn admin_session(pool: &PgPool, did: &str) -> (String, String) {
     crate::auth::roles::add_member(pool, did, Role::Admin)
         .await
         .unwrap();
+    // An imported admin: the built-in admin as instance
+    // role too, so `labeler.publish` holds on every labeler.
+    sqlx::query(
+        "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'admin')
+         WHERE did = $1",
+    )
+    .bind(did)
+    .execute(pool)
+    .await
+    .unwrap();
     let token = session::create(pool, did).await.unwrap();
     (
         format!("{}={token}", session::COOKIE),

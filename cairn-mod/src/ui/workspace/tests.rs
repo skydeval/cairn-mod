@@ -157,6 +157,11 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
     assert!(list(&pool, MODERATOR).await.is_empty());
     assert_ne!(batch_id(&pool, MODERATOR).await.unwrap(), regenerated);
     // A removed member.
+    sqlx::query("DELETE FROM member_role WHERE member_did = $1")
+        .bind(TRIAGE)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM member WHERE did = $1")
         .bind(TRIAGE)
         .execute(&pool)

@@ -46,7 +46,7 @@ use super::{
     Action, DEFAULT_SOURCE, EventRow, EventType, MAX_SOURCE_BYTES, Pattern, Reason, RuleRow,
     check_source, check_text, check_url, time,
 };
-use crate::auth::roles::{Capability, Role};
+use crate::auth::roles::{Grants, Permission};
 use crate::db::SafelinkTx;
 use crate::error::{Error, XrpcError};
 
@@ -163,9 +163,9 @@ impl RemoveInput {
 /// # Errors
 ///
 /// `401 AuthenticationRequired`.
-pub fn require_moderator(role: Option<Role>, what: Verb) -> Result<Role, XrpcError> {
+pub fn require_moderator(role: Option<Grants>, what: Verb) -> Result<Grants, XrpcError> {
     match role {
-        Some(r) if r >= Capability::SafelinkWrite.min_role() => Ok(r),
+        Some(r) if r.has(Permission::Safelink) => Ok(r),
         _ => Err(XrpcError::new(
             axum::http::StatusCode::UNAUTHORIZED,
             "AuthenticationRequired",
@@ -348,7 +348,7 @@ pub async fn add_rule(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Option<Role>,
+    role: Option<Grants>,
     input: &RuleInput,
 ) -> Result<EventRow, Error> {
     require_moderator(role, Verb::Add)?;
@@ -440,7 +440,7 @@ pub async fn update_rule(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Option<Role>,
+    role: Option<Grants>,
     input: &RuleInput,
 ) -> Result<EventRow, Error> {
     require_moderator(role, Verb::Update)?;
@@ -496,7 +496,7 @@ pub async fn remove_rule(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Option<Role>,
+    role: Option<Grants>,
     input: &RemoveInput,
 ) -> Result<EventRow, Error> {
     require_moderator(role, Verb::Remove)?;
@@ -563,7 +563,7 @@ pub async fn replace_rule(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Option<Role>,
+    role: Option<Grants>,
     rule_id: i64,
     input: &ReplaceInput,
 ) -> Result<[EventRow; 2], Error> {

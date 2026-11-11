@@ -103,10 +103,10 @@ pub struct EmitOptions<'a, I> {
     /// Run the `acknowledgeAccountSubjects` cascade when the event asks for
     /// it (a background caller stores the flag without cascading).
     pub cascade: bool,
-    /// The caller-sent event's member role (the XRPC method and the UI's
+    /// The caller-sent event's member grants (the XRPC method and the UI's
     /// panels):  protected-tag checks run for it. `None`
     /// for a background caller, which passes them.
-    pub caller: Option<crate::auth::roles::Role>,
+    pub caller: Option<crate::auth::roles::Grants>,
     ///  scheduler firing `scheduled_action` row `id` (an account
     /// takedown,): the scope step is skipped (the scheduler checked
     /// scope per row on the background E1 class), the auto-tagger is not

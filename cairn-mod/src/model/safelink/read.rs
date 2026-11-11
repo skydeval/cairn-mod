@@ -30,7 +30,7 @@ use super::write::{EVENT_COLUMNS, RULE_COLUMNS, lexicon_bounds};
 use super::{
     Action, EventRow, Pattern, Reason, RuleRow, SortDirection, check_text, cursor, filter, limit,
 };
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 
 /// A `queryRules` body (`lex/safelink/queryRules.json:12-62`).
@@ -166,10 +166,10 @@ fn page<T>(rows: Vec<T>, id: impl Fn(&T) -> i64) -> Page<T> {
 pub async fn query_rules(
     pool: &PgPool,
     labeler_id: i64,
-    role: Option<Role>,
+    role: Option<Grants>,
     q: &RulesQuery,
 ) -> Result<Page<RuleRow>, Error> {
-    require(role, Capability::View)?;
+    require(role, Permission::CasesView)?;
     let n = limit(q.limit)?;
     let dir = SortDirection::parse(q.sort_direction.as_deref())?;
     let after = cursor(q.cursor.as_deref())?;
@@ -228,10 +228,10 @@ pub async fn query_rules(
 pub async fn query_events(
     pool: &PgPool,
     labeler_id: i64,
-    role: Option<Role>,
+    role: Option<Grants>,
     q: &EventsQuery,
 ) -> Result<Page<EventRow>, Error> {
-    require(role, Capability::View)?;
+    require(role, Permission::CasesView)?;
     let n = limit(q.limit)?;
     let dir = SortDirection::parse(q.sort_direction.as_deref())?;
     let after = cursor(q.cursor.as_deref())?;
@@ -262,10 +262,10 @@ pub async fn query_events(
 pub async fn rule_by_id(
     pool: &PgPool,
     labeler_id: i64,
-    role: Option<Role>,
+    role: Option<Grants>,
     id: i64,
 ) -> Result<Option<RuleRow>, Error> {
-    require(role, Capability::View)?;
+    require(role, Permission::CasesView)?;
     Ok(sqlx::query_as(&format!(
         "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE id = $1 AND labeler_id = $2"
     ))

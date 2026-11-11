@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::{Permission, require};
 use crate::clients::pds::RecordSource;
 use crate::error::XrpcError;
 use crate::intake::AuthorResolver;
@@ -184,7 +184,7 @@ where
     D: AuthorResolver + TargetResolver + 'static,
 {
     let c = caller(&route.app, headers, SCHEDULE_ACTION).await?;
-    require(c.role, Capability::Enforce)?;
+    require(c.role, Permission::Scheduled)?;
     let req = parse_schedule(body)?;
     run_schedule(route, &c.did, req).await
 }
@@ -197,7 +197,7 @@ pub async fn list_scheduled_actions(
 ) -> Response {
     let r = async {
         let c = caller(&st, &headers, LIST_SCHEDULED_ACTIONS).await?;
-        require(c.role, Capability::Triage)?;
+        require(c.role, Permission::CasesView)?;
         let raw: RawList = read_json(&body, DEFAULT_JSON_LIMIT)?;
         let q = ListQuery::parse(&raw)?;
         let (rows, cursor) = scheduled::list(&st.pool, st.origin.labeler_id, &q)
@@ -232,7 +232,7 @@ pub async fn cancel_scheduled_actions(
 ) -> Response {
     let r = async {
         let c = caller(&st, &headers, CANCEL_SCHEDULED_ACTIONS).await?;
-        require(c.role, Capability::Enforce)?;
+        require(c.role, Permission::Scheduled)?;
         let input: CancelInput = read_json(&body, DEFAULT_JSON_LIMIT)?;
         check_dids(&input.subjects)?;
         if let Some(comment) = &input.comment {

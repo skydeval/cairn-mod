@@ -45,7 +45,9 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 
 use super::reads::member;
 use super::views::{ASSIGNMENT_COLUMNS, AssignmentRow, report_assignment_view};
+#[cfg(test)]
 use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
@@ -84,16 +86,20 @@ fn db(e: sqlx::Error) -> XrpcError {
     Error::from(e).to_xrpc()
 }
 
-/// Whether `did` is an active (not disabled) team member.
+/// Whether `did` is an active team member on the primary: an effective
+/// assignment there.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn is_active_member(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member WHERE did = $1 AND NOT disabled)")
-        .bind(did)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM member_effective WHERE did = $1 AND labeler_id = $2)",
+    )
+    .bind(did)
+    .bind(crate::auth::roles::PRIMARY)
+    .fetch_one(pool)
+    .await
 }
 
 /// check for a claim's or a membership's `did`.
@@ -484,14 +490,15 @@ pub async fn check_claim(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Role,
+    role: impl Into<Grants>,
     report_id: i64,
     did: Option<String>,
     queue_id: Option<i32>,
     permanent: bool,
 ) -> Result<Claim, XrpcError> {
+    let role: Grants = role.into();
     let did = did.unwrap_or_else(|| caller.to_owned());
-    if did != caller && role != Role::Admin {
+    if did != caller && !role.has(Permission::ReportsAdmin) {
         return Err(forbidden("Unauthorized"));
     }
     require_active_member(pool, &did).await?;

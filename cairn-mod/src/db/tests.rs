@@ -40,12 +40,20 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
 
     let mut tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
-         WHERE table_schema = 'public' AND table_name <> '_sqlx_migrations'",
+         WHERE table_schema = 'public' AND table_name <> '_sqlx_migrations'
+           AND table_type = 'BASE TABLE'",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
     tables.sort();
+    let views: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.views WHERE table_schema = 'public'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(views, ["member_effective"], " view (0023)");
     let mut want = vec![
         "account_strike",
         "communication_template",

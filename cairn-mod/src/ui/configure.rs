@@ -31,7 +31,9 @@ use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, Role, require};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
 use crate::model::inbox::policies::name_to_key;
 use crate::model::sets;
@@ -142,11 +144,11 @@ fn text(v: Option<&Value>) -> String {
     }
 }
 
-fn may_edit(tab: &str, role: Role) -> bool {
+fn may_edit(tab: &str, role: Grants) -> bool {
     match tab {
-        "sets" => role >= Role::Moderator,
+        "sets" => role.has(Permission::Sets),
         "thresholds" => false,
-        _ => role == Role::Admin,
+        _ => role.has(Permission::Settings),
     }
 }
 
@@ -174,7 +176,7 @@ pub async fn tab(
     let Some(tab) = tab_of(&seg) else {
         return no_store(page(StatusCode::NOT_FOUND, "configure", "No such tab."));
     };
-    if tab == "sets" && require(Some(s.role), Capability::Enforce).is_err() {
+    if tab == "sets" && !s.role.has(Permission::Sets) {
         return no_store(page(
             StatusCode::FORBIDDEN,
             "configure",

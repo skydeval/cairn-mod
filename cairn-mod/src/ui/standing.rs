@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::actions::ACTION_PATH;
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::inbox::standing::{account_state, derive, strike_terms};
 use crate::model::strikes::account_strike;
@@ -196,7 +196,7 @@ pub async fn standing(
                         .and_then(|r| r.mute_reporting_until)
                         .filter(|t| *t > now),
                 ),
-                enforce: require(Some(s.role), Capability::Enforce).is_ok(),
+                enforce: s.role.has(Permission::Mutes),
                 action_path: ACTION_PATH,
             },
         )))

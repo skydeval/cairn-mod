@@ -19,7 +19,7 @@ use chrono::SecondsFormat;
 
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{self, Capability};
+use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::labels::holding::{self, HoldError, HoldSubject, Holding};
 
@@ -185,9 +185,17 @@ pub async fn screen(
             found,
             holdings: &lines,
             values: &values,
-            can_apply: roles::require(Some(s.role), Capability::Enforce).is_ok(),
+            can_apply: may_apply(&st.pool, &s.did, id).await.unwrap_or(false),
         },
     ))
+}
+
+/// Whether `did` holds `labels.apply` effective on labeler `id`.
+async fn may_apply(pool: &sqlx::PgPool, did: &str, id: i64) -> Result<bool, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    Ok(crate::auth::roles::grants_on(&mut conn, did, id)
+        .await?
+        .is_some_and(|g| g.has(Permission::LabelsApply)))
 }
 
 /// `POST /ui/labelers/{id}/labels`.
@@ -204,7 +212,12 @@ pub async fn write(
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if roles::require(Some(s.role), Capability::Enforce).is_err() {
+    // `labels.apply` effective on the page's labeler.
+    let held = match may_apply(&st.pool, &s.did, id).await {
+        Ok(h) => h,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if !held {
         tracing::warn!(event = "ui_labels_write_refused", did = %s.did, role = s.role.as_str());
         return no_store(page(
             StatusCode::FORBIDDEN,

@@ -3,13 +3,14 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
 
 use super::*;
+use crate::auth::roles::{Grants, Role};
 use crate::model::safelink::primary::{add_rule, remove_rule, replace_rule, update_rule};
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 
 const MOD: &str = "did:plc:mod";
 const MOD2: &str = "did:plc:mod2";
-const M: Option<Role> = Some(Role::Moderator);
+const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
 const MARKER: &str = "MARKERx9q";
 
 fn rule(url: &str, pattern: &str, action: &str, reason: &str) -> RuleInput {
@@ -364,7 +365,7 @@ async fn replace_writes_two_events_in_one_commit(pool: PgPool) {
 async fn role_before_values_and_nothing_written(pool: PgPool) {
     let long = format!("https://a.example/{}", "x".repeat(2000));
     let bad = rule("a.example", "glob", "block", "spam");
-    for role in [None, Some(Role::Triage)] {
+    for role in [None, Some(Grants::built_in(Role::Triage))] {
         for input in [&bad, &rule(&long, "url", "block", "spam")] {
             let e = add_rule(&pool, MOD, role, input).await.unwrap_err();
             assert_eq!(
@@ -402,7 +403,7 @@ async fn role_before_values_and_nothing_written(pool: PgPool) {
     add_rule(
         &pool,
         MOD,
-        Some(Role::Admin),
+        Some(Role::Admin.into()),
         &rule("a.example", "domain", "block", "spam"),
     )
     .await

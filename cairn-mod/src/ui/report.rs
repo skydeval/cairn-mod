@@ -63,7 +63,7 @@ use super::session::Session;
 use super::status::StatusView;
 use super::subject::{SubjectPanelTemplate, TRIGGER_OPEN, parse_subject, refresh_url, view_for};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::Role;
+use crate::auth::roles::Permission;
 use crate::error::{Error, XrpcError};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::store::ReportRef;
@@ -502,7 +502,7 @@ pub async fn gather(
             .contains(d),
         None => false,
     };
-    let admin = s.role == Role::Admin;
+    let admin = s.role.has(Permission::ReportsAdmin);
     let members = if admin {
         crate::xrpc::team::all_members(pool)
             .await?

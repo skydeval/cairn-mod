@@ -645,7 +645,8 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     );
     let owner = &roles[0].4;
     let admin = &roles[1].4;
-    assert_eq!(owner.len(), 26, "every permission of");
+    // 26, with 0023's two splits ().
+    assert_eq!(owner.len(), 28, "every permission of");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }

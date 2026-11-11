@@ -53,7 +53,9 @@ use super::AppState;
 use super::create_report::parse_subject;
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::{event_rows_by_ids, event_view};
-use crate::auth::roles::{self, Capability, Role};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{self, Grants};
 use crate::clients::pds::RecordSource;
 use crate::communication::send::Mailer;
 use crate::error::XrpcError;
@@ -333,8 +335,10 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
     Ok((ev, input.subject_blob_cids, input.mod_tool))
 }
 
-/// Step 3.
-fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
+/// Step 3: one permission per event type (,
+/// [`roles::CALL_SITES`]).
+fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
+    use roles::Permission as P;
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => {
             roles::authorize_takedown(role, &ev.subject)
@@ -345,15 +349,13 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
             ev.create_label_vals.iter().map(String::as_str),
             ev.negate_label_vals.iter().map(String::as_str),
         ),
-        EventType::Mute | EventType::Unmute => roles::require(role, Capability::Enforce),
+        EventType::Mute | EventType::Unmute => roles::require(role, P::Mutes),
         // : reporter mute and unmute need moderator+ (a stated
         // tightening of Ozone, as  mute); a priority score triage+.
-        EventType::MuteReporter | EventType::UnmuteReporter => {
-            roles::require(role, Capability::Enforce)
-        }
-        EventType::PriorityScore => roles::require(role, Capability::Triage),
+        EventType::MuteReporter | EventType::UnmuteReporter => roles::require(role, P::Mutes),
+        EventType::PriorityScore => roles::require(role, P::CasesTriage),
         // : triage+, strike fields included, as in Ozone.
-        EventType::Email => roles::require(role, Capability::Triage),
+        EventType::Email => roles::require(role, P::EmailSend),
         EventType::Report
         | EventType::Acknowledge
         | EventType::Escalate
@@ -362,7 +364,7 @@ fn authorize(role: Option<Role>, ev: &Event) -> Result<Role, XrpcError> {
         | EventType::ResolveAppeal
         // : logged only, triage+ as in Ozone.
         | EventType::ScheduleTakedown
-        | EventType::CancelScheduledTakedown => roles::require(role, Capability::Triage),
+        | EventType::CancelScheduledTakedown => roles::require(role, P::CasesTriage),
     }
 }
 
@@ -415,7 +417,7 @@ pub async fn admit_event<M, I, R, A, D>(
     st: &EmitRoute<M, I, R, A, D>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(Event, Role), XrpcError> {
+) -> Result<(Event, Grants), XrpcError> {
     let caller = super::caller(&st.app, headers, EMIT_EVENT).await?;
     let input: Input = read_json(body, EMIT_JSON_LIMIT)?;
     let raw_action = input.report_action.clone();
@@ -448,7 +450,7 @@ pub async fn admit_event<M, I, R, A, D>(
 /// Every refusal of steps 3–4.
 pub fn admit_parsed<M, I, R, A, D>(
     st: &EmitRoute<M, I, R, A, D>,
-    role: Option<Role>,
+    role: Option<Grants>,
     ev: &mut Event,
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
@@ -479,7 +481,7 @@ pub fn admit_parsed<M, I, R, A, D>(
 pub async fn run_emit<M, I, R, A, D>(
     st: EmitRoute<M, I, R, A, D>,
     ev: Event,
-    role: Role,
+    role: Grants,
     deadline: tokio::time::Instant,
 ) -> Result<crate::intake::emit::Emitted, XrpcError>
 where

@@ -35,7 +35,12 @@ impl UiService for Svc {
     fn refresh<'a>(&'a self, _s: &'a Subject) -> BoxFuture<'a, Result<bool, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
-    fn emit(&self, _r: Role, _e: Event, _c: Vec<String>) -> BoxFuture<'_, Result<i64, XrpcError>> {
+    fn emit(
+        &self,
+        _r: crate::auth::roles::Grants,
+        _e: Event,
+        _c: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
     fn labelers(&self) -> Option<Labelers> {
@@ -103,6 +108,19 @@ async fn serve(pool: &PgPool, labelers: Labelers) -> String {
 
 async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     add_member(pool, did, role).await.unwrap();
+    // The same role on every labeler so far (: the labels
+    // page acts with the member's grants on its labeler).
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT mr.member_did, l.id, mr.role_id, false, 'operator', clock_timestamp()
+         FROM member_role mr CROSS JOIN labeler l
+         WHERE mr.member_did = $1 AND mr.labeler_id = 1 AND l.id <> 1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(did)
+    .execute(pool)
+    .await
+    .unwrap();
     let token = session::create(pool, did).await.unwrap();
     (
         format!("{}={token}", session::COOKIE),

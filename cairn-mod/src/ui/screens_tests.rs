@@ -492,7 +492,11 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
         let pool = pool.clone();
         async move {
             sqlx::query_as::<_, Row>(
-                "SELECT role, last_updated_by, updated_at FROM member WHERE did = $1",
+                "SELECT coalesce(r.name, ''), m.last_updated_by, m.updated_at
+                 FROM member m
+                 LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = 1
+                 LEFT JOIN role r ON r.id = mr.role_id
+                 WHERE m.did = $1",
             )
             .bind(did)
             .fetch_one(&pool)

@@ -30,7 +30,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::strikes::{Hours, Thresholds};
@@ -685,17 +685,18 @@ pub async fn takedown_preview(
     Ok(out)
 }
 
-/// A role able to take the account down (the follow-ups are its own).
-pub fn may_follow(role: Role) -> bool {
-    role >= Role::Moderator
+/// A member able to take the account down (`takedowns`; the follow-ups are
+/// its own).
+pub fn may_follow(role: Grants) -> bool {
+    role.has(Permission::Takedowns)
 }
 
-/// The UI service as an [`Emit`], for the signed-in member's role.
+/// The UI service as an [`Emit`], for the signed-in member's grants.
 pub struct UiEmitter<'a> {
     /// The service layer.
     pub svc: &'a dyn super::service::UiService,
-    /// The member's role (every follow-up passes its own checks).
-    pub role: Role,
+    /// The member's grants (every follow-up passes its own checks).
+    pub role: Grants,
 }
 
 impl Emit for UiEmitter<'_> {

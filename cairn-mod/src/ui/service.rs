@@ -13,7 +13,7 @@ use sqlx::PgConnection;
 use tokio::time::Instant;
 
 use super::context::{E5_PAGE, PDS_PAGE, PdsListing};
-use crate::auth::roles::Role;
+use crate::auth::roles::Grants;
 use crate::clients::pds::{AccountState, AccountStep, RecordLister, RecordSource};
 use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
 use crate::error::XrpcError;
@@ -43,7 +43,7 @@ pub trait UiService: Send + Sync + 'static {
     /// stored event's id.
     fn emit(
         &self,
-        role: Role,
+        role: Grants,
         ev: Event,
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
@@ -53,7 +53,7 @@ pub trait UiService: Send + Sync + 'static {
     /// not a wire field). A service without a send path cannot email.
     fn emit_email(
         &self,
-        _role: Role,
+        _role: Grants,
         _ev: Event,
     ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
@@ -164,7 +164,7 @@ where
 
     fn emit(
         &self,
-        role: Role,
+        role: Grants,
         mut ev: Event,
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
@@ -178,7 +178,7 @@ where
 
     fn emit_email(
         &self,
-        role: Role,
+        role: Grants,
         mut ev: Event,
     ) -> BoxFuture<'_, Result<(i64, Option<crate::communication::send::Outcome>), XrpcError>> {
         Box::pin(async move {

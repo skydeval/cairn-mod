@@ -37,7 +37,9 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 
 use super::reads::member;
 use super::views::{QUEUE_COLUMNS, QueueRow, QueueStats, queue_view};
-use crate::auth::roles::{Capability, Role, require};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, require};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
@@ -363,10 +365,10 @@ pub async fn create_queue_as(
     labeler_id: i64,
     q: &NewQueue,
     created_by: &str,
-    role: Role,
+    role: impl Into<Grants>,
 ) -> Result<QueueRow, XrpcError> {
-    require(Some(role), Capability::Enforce)?;
-    if q.strict_access && role != Role::Admin {
+    let role = require(Some(role.into()), Permission::ReportsManage)?;
+    if q.strict_access && !role.has(Permission::ReportsAdmin) {
         return Err(XrpcError::authentication_required());
     }
     check_strings(q)?;
@@ -514,9 +516,9 @@ pub async fn update_queue_as(
     labeler_id: i64,
     u: &QueueUpdate,
     did: &str,
-    role: Role,
+    role: impl Into<Grants>,
 ) -> Result<QueueRow, XrpcError> {
-    require(Some(role), Capability::Enforce)?;
+    let role = require(Some(role.into()), Permission::ReportsManage)?;
     if u.name.is_none()
         && u.enabled.is_none()
         && u.strict_access.is_none()
@@ -528,7 +530,7 @@ pub async fn update_queue_as(
             "At least one queue property must be provided",
         ));
     }
-    if u.strict_access.is_some() && role != Role::Admin {
+    if u.strict_access.is_some() && !role.has(Permission::ReportsAdmin) {
         return Err(XrpcError::authentication_required());
     }
     if let Some(n) = &u.name {

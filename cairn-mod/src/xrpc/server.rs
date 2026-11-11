@@ -17,22 +17,20 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Permission, Role, require};
 use crate::config::Config;
 
 /// `tools.ozone.server.getConfig`.
 pub const GET_CONFIG: &str = "tools.ozone.server.getConfig";
 
-/// A role's `tools.ozone.team.defs` token.
+/// A token tier's `tools.ozone.team.defs` token.
 pub fn role_token(role: Role) -> &'static str {
-    match role {
-        Role::Admin => "tools.ozone.team.defs#roleAdmin",
-        Role::Moderator => "tools.ozone.team.defs#roleModerator",
-        Role::Triage => "tools.ozone.team.defs#roleTriage",
-    }
+    role.token()
 }
 
-/// The getConfig body for a caller of `role` on the primary's origin.
+/// The getConfig body for a caller whose token on the primary is `role`
+///, on the primary's
+/// origin.
 pub fn config_body(config: &Config, role: Role) -> serde_json::Value {
     config_body_on(config, config.service.public_url.as_str(), role)
 }
@@ -64,8 +62,8 @@ pub async fn get_config(State(st): State<AppState>, headers: HeaderMap) -> Respo
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    match require(c.role, Capability::View) {
-        Ok(role) => axum::Json(config_body_on(&st.config, &st.origin.url, role)).into_response(),
+    match require(c.role, Permission::CasesView) {
+        Ok(g) => axum::Json(config_body_on(&st.config, &st.origin.url, g.token)).into_response(),
         Err(e) => e.into_response(),
     }
 }

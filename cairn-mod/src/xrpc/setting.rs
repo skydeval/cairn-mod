@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::Params;
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, Role, require};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 use crate::model::settings::{self, ListQuery, Scope, Upsert, option_view};
 
@@ -27,11 +29,11 @@ async fn member(
     st: &AppState,
     headers: &HeaderMap,
     nsid: &str,
-) -> Result<(String, Role), Response> {
+) -> Result<(String, Grants), Response> {
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    let role = require(c.role, Capability::View).map_err(IntoResponse::into_response)?;
+    let role = require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)?;
     Ok((c.did, role))
 }
 

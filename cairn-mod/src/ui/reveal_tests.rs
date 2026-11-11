@@ -885,3 +885,60 @@ async fn the_reveal_panel_offers_gated_blob_cids(pool: PgPool) {
     let screen = e.screen(&m.0, &uri("3kg1")).await;
     assert!(screen.contains(super::actions::COMMENT_WARNING));
 }
+
+/// , : a member whose only role is on a labels-only
+/// labeler is not on the moderation team: it may sign in, but gets no
+/// reveal, and no `private_view` row is written; the same member with a
+/// triage role on the primary reveals (readability, no reveal permission).
+#[sqlx::test]
+async fn a_labels_only_role_gets_no_reveal(pool: PgPool) {
+    let e = env(&pool).await;
+    let v = post("3klo", json!({}));
+    let (cid, block) = stored(&v);
+    let p = TestSubject::private_post(AUTHOR, "3klo");
+    VersionFixture::new(&p, &cid)
+        .value(block)
+        .insert(&pool)
+        .await;
+    event_on(&pool, AUTHOR, &format!("{PP}/3klo")).await;
+    let tags: i64 = sqlx::query_scalar(
+        "INSERT INTO labeler (slug, display_name, kind, state, created_at, created_by)
+         VALUES ('tags', 'Tags', 'labels_only', 'active', clock_timestamp(), 'operator') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    const ONLY: &str = "did:plc:labelsonly";
+    sqlx::query(
+        "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ($1, false, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(ONLY)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, granted_by, granted_at)
+         SELECT $1, $2, id, 'operator', clock_timestamp() FROM role WHERE built_in = 'admin'",
+    )
+    .bind(ONLY)
+    .bind(tags)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(roles::can_sign_in(&pool, ONLY).await.unwrap());
+    let token = session::create(&pool, ONLY).await.unwrap();
+    let m = (
+        format!("{}={token}", session::COOKIE),
+        session::csrf_of(&token),
+    );
+    let pu = uri("3klo");
+    let a = e.reveal(&m, &pu, &[]).await;
+    assert_ne!(a.status, 200, "{}", a.body);
+    assert!(!a.body.contains(MARK_TEXT));
+    assert_eq!(views(&pool).await.len(), 0, "no private_view row");
+    // A triage role on the primary puts it on the team: it reveals.
+    add_member(&pool, ONLY, Role::Triage).await.unwrap();
+    let a = e.reveal(&m, &pu, &[]).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(views(&pool).await.len(), 1);
+}

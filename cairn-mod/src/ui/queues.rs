@@ -38,7 +38,7 @@ use super::report::{posted, refusal};
 use super::reports::{active_members, visible_queues};
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission};
 use crate::config::Mode;
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
@@ -202,7 +202,7 @@ async fn lines(
     labeler_id: i64,
     queues: Vec<QueueRow>,
     me: &str,
-    role: Role,
+    role: Grants,
     mode: Option<Mode>,
 ) -> Result<Vec<QueueLine>, Error> {
     let ids: Vec<String> = queues.iter().map(|q| q.id.to_string()).collect();
@@ -233,7 +233,8 @@ async fn lines(
     let active = active_members(pool, &dids).await?;
     let qids: Vec<i32> = queues.iter().map(|q| q.id).collect();
     let stats = crate::stats::read::queues_today(pool, labeler_id, &qids).await?;
-    let edit = require(Some(role), Capability::Enforce).is_ok();
+    let edit = role.has(Permission::ReportsManage);
+    let strict_ok = role.has(Permission::ReportsAdmin);
     Ok(queues
         .into_iter()
         .map(|q| {
@@ -258,7 +259,7 @@ async fn lines(
                     super::analytics::DETAIL_PATH,
                     q.id
                 ),
-                can_join: edit && !joined && q.enabled && (!q.strict_access || role == Role::Admin),
+                can_join: edit && !joined && q.enabled && (!q.strict_access || strict_ok),
                 joined,
                 members: ms,
                 id: q.id,
@@ -289,7 +290,7 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let access = QueueAccess::for_caller(&st.pool, &s.did, s.role).await?;
         let rows = visible_queues(&st.pool, s.labeler_id, &access).await?;
         let lines = lines(&st.pool, s.labeler_id, rows, &s.did, s.role, mode).await?;
-        let team: Vec<String> = if s.role == Role::Admin {
+        let team: Vec<String> = if s.role.has(Permission::ReportsAdmin) {
             crate::xrpc::team::all_members(&st.pool)
                 .await?
                 .into_iter()
@@ -317,8 +318,8 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
-            edit: require(Some(s.role), Capability::Enforce).is_ok(),
-            admin: s.role == Role::Admin,
+            edit: s.role.has(Permission::ReportsManage),
+            admin: s.role.has(Permission::ReportsAdmin),
             queues: &lines,
             collections: &collection_options(mode),
             team: &team,

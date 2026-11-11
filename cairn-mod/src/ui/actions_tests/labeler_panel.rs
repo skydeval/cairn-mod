@@ -126,6 +126,19 @@ async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
 /// Select labeler `id` on `did`'s sessions (the switcher's write, issue
 /// 9-3b).
 async fn select(pool: &PgPool, did: &str, id: i64) {
+    // The switcher offers only labelers the member holds a role on (
+    //): the same role as on the primary.
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT member_did, $2, role_id, false, 'operator', clock_timestamp()
+         FROM member_role WHERE member_did = $1 AND labeler_id = 1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(did)
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE ui_session SET labeler_id = $2 WHERE did = $1")
         .bind(did)
         .bind(id)

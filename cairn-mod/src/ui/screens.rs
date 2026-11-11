@@ -37,11 +37,11 @@ use serde::Deserialize;
 
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::xrpc::compat;
 use crate::xrpc::moderation::{self, EVENT_TYPES, EventRow, Params, QueueFilter};
-use crate::xrpc::team::{self, MemberUpdate};
+use crate::xrpc::team;
 
 /// Where cairn serves the vendored htmx.
 pub const HTMX_PATH: &str = "/ui/static/htmx-2.0.4.min.js";
@@ -211,7 +211,7 @@ pub async fn claims_by_subject(
         "SELECT DISTINCT r.did, r.record_path, r.assigned_to, m.did IS NOT NULL
          FROM unnest($1::text[], $2::text[]) AS k(did, path)
          JOIN report r ON r.did = k.did AND r.record_path = k.path AND r.labeler_id = $3
-         LEFT JOIN member m ON m.did = r.assigned_to AND NOT m.disabled
+         LEFT JOIN member_effective m ON m.did = r.assigned_to AND m.labeler_id = $3
          WHERE r.status <> 'closed' AND r.assigned_to IS NOT NULL
          ORDER BY r.did, r.record_path, r.assigned_to",
     )
@@ -741,8 +741,8 @@ async fn events_screen(
 /// A role in a member's role select.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleOption {
-    /// The stored role name.
-    pub value: &'static str,
+    /// The role's name.
+    pub value: String,
     /// The member's current role.
     pub selected: bool,
 }
@@ -786,9 +786,8 @@ pub struct TeamTemplate<'a> {
     pub members: Vec<MemberLine>,
 }
 
-const ROLES: [Role; 3] = [Role::Triage, Role::Moderator, Role::Admin];
-
-/// `GET /ui/team`.
+/// `GET /ui/team`: the roster and each member's role on the primary (the
+/// Team tab proper is ).
 pub async fn team(State(st): State<UiState>, headers: HeaderMap) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -798,6 +797,17 @@ pub async fn team(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(m) => m,
         Err(e) => return Error::from(e).into_response(),
     };
+    let role_names: Vec<String> = match st.pool.acquire().await {
+        Ok(mut c) => match crate::model::team::roles(&mut c).await {
+            Ok(r) => r
+                .into_iter()
+                .filter(|r| !r.is_owner())
+                .map(|r| r.name)
+                .collect(),
+            Err(e) => return Error::from(e).into_response(),
+        },
+        Err(e) => return Error::from(e).into_response(),
+    };
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
@@ -805,17 +815,23 @@ pub async fn team(State(st): State<UiState>, headers: HeaderMap) -> Response {
     let members = members
         .into_iter()
         .map(|m| MemberLine {
-            options: ROLES
+            options: role_names
                 .iter()
                 .map(|r| RoleOption {
-                    value: r.as_str(),
-                    selected: r.as_str() == m.role,
+                    value: r.clone(),
+                    selected: *r == m.role,
                 })
                 .collect(),
             service: m.did == st.service_did,
             did: m.did,
             handle: m.handle.unwrap_or_default(),
-            role: m.role,
+            role: if m.instance_role.is_empty() {
+                m.role
+            } else if m.role.is_empty() {
+                format!("{} (instance)", m.instance_role)
+            } else {
+                format!("{} ({} instance)", m.role, m.instance_role)
+            },
             disabled: m.disabled,
             by: m.last_updated_by.unwrap_or_default(),
             updated: when(Some(m.updated_at)),
@@ -828,15 +844,17 @@ pub async fn team(State(st): State<UiState>, headers: HeaderMap) -> Response {
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
-            admin: require(Some(s.role), Capability::TeamManagement).is_ok(),
+            admin: s.role.has(Permission::TeamAssign),
             members,
         },
     ))
 }
 
-/// `POST /ui/team/role`: `csrf`, `did`, `role` (a stored role name). Admin
-/// only.
+/// `POST /ui/team/role`: `csrf`, `did`, `role` (a role's name): the
+/// member's role on the primary, by `team.assign` and the hierarchy
+///.
 pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    use crate::model::team::{self as service, Actor, LabelerChange};
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -844,12 +862,12 @@ pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if require(Some(s.role), Capability::TeamManagement).is_err() {
+    if !s.role.has(Permission::TeamAssign) {
         tracing::warn!(event = "ui_role_change_refused", did = %s.did, role = s.role.as_str());
         return no_store(page(
             StatusCode::FORBIDDEN,
             "refused",
-            "Only an admin can change roles.",
+            "Your role cannot assign roles here.",
         ));
     }
     let field = |name: &str| {
@@ -858,23 +876,52 @@ pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes
             .map(|(_, v)| v.into_owned())
             .unwrap_or_default()
     };
-    let (did, role) = (field("did"), field("role"));
-    let Some(role) = Role::parse(&role) else {
-        return no_store(page(StatusCode::BAD_REQUEST, "refused", "Unknown role."));
-    };
-    match team::update_member_row(&st.pool, &st.service_did, &did, Some(role), None, &s.did).await {
-        Ok(MemberUpdate::Updated) => {
-            tracing::info!(event = "ui_member_role_changed", member = %did, role = role.as_str(), by = %s.did);
-            no_store(see_other("/ui/team"))
-        }
-        Ok(MemberUpdate::NotFound) => {
-            no_store(page(StatusCode::NOT_FOUND, "refused", "No such member."))
-        }
-        Ok(MemberUpdate::ServiceOwner) => no_store(page(
+    let (did, name) = (field("did"), field("role"));
+    if did == st.service_did {
+        return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
             "The service account's role is not changed.",
-        )),
-        Err(e) => Error::from(e).into_response(),
+        ));
+    }
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return e.to_xrpc().into_response(),
+    };
+    let r = async {
+        let role = service::role_by_name(tx.after_chain_tip()?, &name)
+            .await?
+            .ok_or_else(|| crate::error::XrpcError::invalid_request("Unknown role."))?;
+        service::set_labeler(
+            &mut tx,
+            Actor::Member(&s.did),
+            &did,
+            s.labeler_id,
+            LabelerChange {
+                role: Some(Some(role.id)),
+                ..LabelerChange::default()
+            },
+        )
+        .await
+    }
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_member_role_changed", member = %did, role = %name, by = %s.did);
+            no_store(see_other("/ui/team"))
+        }
+        Err(service::TeamError::Refused(e)) => {
+            let status = if e.body().error == "MemberNotFound" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            no_store(page(
+                status,
+                "refused",
+                e.body().message.as_deref().unwrap_or("Refused."),
+            ))
+        }
+        Err(e) => e.to_xrpc().into_response(),
     }
 }

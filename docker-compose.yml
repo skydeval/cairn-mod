@@ -5,8 +5,11 @@
 # labeler's host), CAIRN_PRIVATE_DOMAIN (the private labeler's host, L66,
 #) and POSTGRES_PASSWORD in .env, then:
 #
-#   docker compose run --rm cairn migrate
+#   docker compose run --rm cairn migrate --owner <your DID>
 #   docker compose up -d
+#
+# (`--owner` names the installer as the owner; it is required on an empty
+# database and not needed afterwards.)
 #
 # One cairn per database: the service is not replicated, and an update
 # stops the old container before starting the new one.

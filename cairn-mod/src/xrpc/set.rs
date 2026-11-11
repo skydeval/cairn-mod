@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::Params;
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::{Permission, require};
 use crate::error::XrpcError;
 use crate::model::sets::{self, SortBy, set_view};
 
@@ -35,7 +35,7 @@ async fn moderator(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Str
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    require(c.role, Capability::Enforce).map_err(IntoResponse::into_response)?;
+    require(c.role, Permission::Sets).map_err(IntoResponse::into_response)?;
     Ok(c.did)
 }
 

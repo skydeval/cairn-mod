@@ -410,14 +410,14 @@ pub(crate) mod primary {
     use super::sync::{SyncInput, SyncResult};
     use super::write::{RemoveInput, ReplaceInput, RuleInput};
     use super::{EventRow, RuleRow};
-    use crate::auth::roles::Role;
+    use crate::auth::roles::Grants;
     use crate::error::Error;
     use crate::model::labeler::PRIMARY;
 
     pub(crate) async fn add_rule(
         pool: &PgPool,
         caller: &str,
-        role: Option<Role>,
+        role: Option<Grants>,
         input: &RuleInput,
     ) -> Result<EventRow, Error> {
         super::write::add_rule(pool, PRIMARY, caller, role, input).await
@@ -426,7 +426,7 @@ pub(crate) mod primary {
     pub(crate) async fn update_rule(
         pool: &PgPool,
         caller: &str,
-        role: Option<Role>,
+        role: Option<Grants>,
         input: &RuleInput,
     ) -> Result<EventRow, Error> {
         super::write::update_rule(pool, PRIMARY, caller, role, input).await
@@ -435,7 +435,7 @@ pub(crate) mod primary {
     pub(crate) async fn remove_rule(
         pool: &PgPool,
         caller: &str,
-        role: Option<Role>,
+        role: Option<Grants>,
         input: &RemoveInput,
     ) -> Result<EventRow, Error> {
         super::write::remove_rule(pool, PRIMARY, caller, role, input).await
@@ -444,7 +444,7 @@ pub(crate) mod primary {
     pub(crate) async fn replace_rule(
         pool: &PgPool,
         caller: &str,
-        role: Option<Role>,
+        role: Option<Grants>,
         rule_id: i64,
         input: &ReplaceInput,
     ) -> Result<[EventRow; 2], Error> {
@@ -453,7 +453,7 @@ pub(crate) mod primary {
 
     pub(crate) async fn query_rules(
         pool: &PgPool,
-        role: Option<Role>,
+        role: Option<Grants>,
         q: &RulesQuery,
     ) -> Result<Page<RuleRow>, Error> {
         super::read::query_rules(pool, PRIMARY, role, q).await
@@ -461,7 +461,7 @@ pub(crate) mod primary {
 
     pub(crate) async fn query_events(
         pool: &PgPool,
-        role: Option<Role>,
+        role: Option<Grants>,
         q: &EventsQuery,
     ) -> Result<Page<EventRow>, Error> {
         super::read::query_events(pool, PRIMARY, role, q).await
@@ -469,7 +469,7 @@ pub(crate) mod primary {
 
     pub(crate) async fn rule_by_id(
         pool: &PgPool,
-        role: Option<Role>,
+        role: Option<Grants>,
         id: i64,
     ) -> Result<Option<RuleRow>, Error> {
         super::read::rule_by_id(pool, PRIMARY, role, id).await
@@ -478,7 +478,7 @@ pub(crate) mod primary {
     pub(crate) async fn sync_source(
         pool: &PgPool,
         caller: &str,
-        role: Option<Role>,
+        role: Option<Grants>,
         input: &SyncInput,
     ) -> Result<SyncResult, Error> {
         super::sync::sync_source(pool, PRIMARY, caller, role, input).await

@@ -18,7 +18,7 @@ use super::compat::split_uri;
 use super::moderation::Params;
 use super::report::views::subject_view;
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::{Permission, require};
 use crate::config::Did;
 use crate::error::{Error, XrpcError};
 
@@ -79,7 +79,7 @@ pub async fn get_subjects(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = require(c.role, Capability::View) {
+    if let Err(e) = require(c.role, Permission::CasesView) {
         return e.into_response();
     }
     let p = Params::parse(q.as_deref());

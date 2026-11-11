@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
-use crate::auth::roles::{self, Role};
+use crate::auth::roles;
 use crate::db::audit;
 use crate::error::exit;
 use crate::model::labels::current_labels;
@@ -189,18 +189,56 @@ pub const NOTE_NOT_RESOLVED: u8 = 65;
 /// `cairn admin retry` refused the row.
 pub const RETRY_REFUSED: u8 = 65;
 
-/// `cairn admin member …`.
+/// `cairn admin member …`: the operator-tier team commands (
+///). They ignore the hierarchy, keep working under any role
+/// configuration, and write a `config_change` row each; only the last
+/// enabled owner is protected (`LastOwner`).
 #[derive(Debug, Subcommand)]
 pub enum MemberCommand {
-    /// Add a member with a role, or set an existing member's role (and
-    /// re-enable it).
+    /// Give a member a role, creating its roster row if needed, and
+    /// re-enable it: on the primary by default (clearing its disabled flag
+    /// there), on `--labeler <slug>`, or as the instance role with
+    /// `--instance`. Owner recovery is `member add <did> owner --instance`.
     Add {
         /// The member's DID.
         did: String,
-        /// `admin`, `moderator` or `triage`.
+        /// The role's name (`owner`, `admin`, `moderator`, `triage`, or an
+        /// operator's own).
         role: String,
+        /// Give the instance role.
+        #[arg(long, conflicts_with = "labeler")]
+        instance: bool,
+        /// The labeler (its slug).
+        #[arg(long)]
+        labeler: Option<String>,
+    },
+    /// Remove a member's role on the primary, on `--labeler <slug>`, or its
+    /// instance role with `--instance`.
+    RemoveRole {
+        /// The member's DID.
+        did: String,
+        /// Remove the instance role.
+        #[arg(long, conflicts_with = "labeler")]
+        instance: bool,
+        /// The labeler (its slug).
+        #[arg(long)]
+        labeler: Option<String>,
+    },
+    /// Disable a member roster-wide: nothing anywhere.
+    Disable {
+        /// The member's DID.
+        did: String,
+    },
+    /// Clear a member's roster-wide disable.
+    Enable {
+        /// The member's DID.
+        did: String,
     },
 }
+
+/// `cairn admin member …` refused the change (the last owner, or a role
+/// before the import).
+pub const MEMBER_REFUSED: u8 = 65;
 
 /// The exit code for a refused argument (an invalid DID, role or subject).
 pub const BAD_ARGUMENT: u8 = 64;
@@ -234,14 +272,12 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(audit_verify(&loaded))
         }
-        AdminCommand::Member {
-            command: MemberCommand::Add { did, role },
-        } => {
+        AdminCommand::Member { command } => {
             let loaded = match super::load_config(config_path) {
                 Ok(l) => l,
                 Err(code) => return code,
             };
-            super::runtime().block_on(member_add(&loaded, &did, &role))
+            super::runtime().block_on(member(&loaded, &command))
         }
         AdminCommand::Labels { subject } => {
             let loaded = match super::load_config(config_path) {
@@ -792,36 +828,161 @@ pub async fn labels_report(
     Ok(out)
 }
 
-async fn member_add(loaded: &crate::config::Loaded, did: &str, role: &str) -> ExitCode {
-    if crate::config::Did::parse(did).is_none() {
-        eprintln!("cairn admin member add: {did:?} is not a DID");
-        return ExitCode::from(BAD_ARGUMENT);
+/// The labeler `--labeler <slug>` names, or the primary.
+async fn labeler_of(pool: &sqlx::PgPool, slug: Option<&str>) -> Result<Option<i64>, sqlx::Error> {
+    match slug {
+        None => Ok(Some(roles::PRIMARY)),
+        Some(s) => {
+            sqlx::query_scalar("SELECT id FROM labeler WHERE slug = $1")
+                .bind(s)
+                .fetch_optional(pool)
+                .await
+        }
     }
-    let Some(role) = Role::parse(role) else {
-        eprintln!("cairn admin member add: role must be admin, moderator or triage");
-        return ExitCode::from(BAD_ARGUMENT);
+}
+
+async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> ExitCode {
+    use crate::model::team::{self, Actor, LabelerChange, TeamError};
+    let (verb, did) = match command {
+        MemberCommand::Add { did, .. } => ("add", did),
+        MemberCommand::RemoveRole { did, .. } => ("remove-role", did),
+        MemberCommand::Disable { did } => ("disable", did),
+        MemberCommand::Enable { did } => ("enable", did),
     };
+    let fail = |code: u8, msg: &str| {
+        eprintln!("cairn admin member {verb}: {msg}");
+        ExitCode::from(code)
+    };
+    if crate::config::Did::parse(did).is_none() {
+        return fail(BAD_ARGUMENT, &format!("{did:?} is not a DID"));
+    }
     if did == loaded.config.private_labeler.did.as_str() {
-        eprintln!("cairn admin member add: the private labeler's DID cannot be a member");
-        return ExitCode::from(BAD_ARGUMENT);
+        return fail(BAD_ARGUMENT, "the private labeler's DID cannot be a member");
     }
     let pool = match super::connect(loaded).await {
         Ok(p) => p,
         Err(code) => return code,
     };
-    match roles::add_member(&pool, did, role).await {
-        Ok(()) => {
-            tracing::info!(event = "member_added", did, role = role.as_str());
-            println!("{did} is now {role}");
+    let db = |e: sqlx::Error| fail(exit::DATABASE, &crate::db::describe_connect_error(&e));
+    let mut conn = match pool.acquire().await {
+        Ok(c) => c,
+        Err(e) => return db(e),
+    };
+    let imported = match crate::model::labeler::import::imported(&mut conn).await {
+        Ok(i) => i,
+        Err(e) => return db(e),
+    };
+    let on_roster: bool =
+        match sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member WHERE did = $1)")
+            .bind(did.as_str())
+            .fetch_one(&mut *conn)
+            .await
+        {
+            Ok(b) => b,
+            Err(e) => return db(e),
+        };
+    drop(conn);
+    let mut tx = match team::begin(&pool).await {
+        Ok(t) => t,
+        Err(e) => return fail(exit::DATABASE, &e.message()),
+    };
+    let r: Result<String, TeamError> = async {
+        match command {
+            MemberCommand::Add {
+                role,
+                instance,
+                labeler,
+                ..
+            } => {
+                let r = team::role_by_name(tx.after_chain_tip()?, role)
+                    .await?
+                    .ok_or_else(|| crate::error::XrpcError::invalid_request("no role of that name"))?;
+                // Before the import fills the primary, the old binary may
+                // still serve and must never read a roster row without a
+                // `member.role`: only `owner --instance` on a DID
+                // already on the roster.
+                if !(imported || *instance && r.is_owner() && on_roster) {
+                    return Err(crate::error::XrpcError::bad_request(
+                        "NotImported",
+                        "cairn serve has not imported labeler 1 yet; until then only `member add <did> owner --instance` for a DID already on the roster",
+                    )
+                    .into());
+                }
+                let where_ = if *instance {
+                    team::set_instance_role(&mut tx, Actor::Operator, did, Some(r.id), true)
+                        .await?;
+                    "the instance".to_owned()
+                } else {
+                    let l = labeler_of(&pool, labeler.as_deref())
+                        .await?
+                        .ok_or_else(|| crate::error::XrpcError::invalid_request("no labeler of that slug"))?;
+                    team::set_labeler(
+                        &mut tx,
+                        Actor::Operator,
+                        did,
+                        l,
+                        LabelerChange {
+                            role: Some(Some(r.id)),
+                            disabled: Some(false),
+                            create: true,
+                        },
+                    )
+                    .await?;
+                    labeler.clone().unwrap_or_else(|| "the primary".to_owned())
+                };
+                team::set_disabled(&mut tx, Actor::Operator, did, false).await?;
+                Ok(format!("{did} is now {} on {where_}", r.name))
+            }
+            MemberCommand::RemoveRole {
+                instance, labeler, ..
+            } => {
+                if *instance {
+                    team::set_instance_role(&mut tx, Actor::Operator, did, None, false).await?;
+                    Ok(format!("{did} has no instance role"))
+                } else {
+                    let l = labeler_of(&pool, labeler.as_deref())
+                        .await?
+                        .ok_or_else(|| crate::error::XrpcError::invalid_request("no labeler of that slug"))?;
+                    team::set_labeler(
+                        &mut tx,
+                        Actor::Operator,
+                        did,
+                        l,
+                        LabelerChange {
+                            role: Some(None),
+                            ..LabelerChange::default()
+                        },
+                    )
+                    .await?;
+                    Ok(format!("{did} has no role on {}", labeler.as_deref().unwrap_or("the primary")))
+                }
+            }
+            MemberCommand::Disable { .. } => {
+                team::set_disabled(&mut tx, Actor::Operator, did, true).await?;
+                Ok(format!("{did} is disabled"))
+            }
+            MemberCommand::Enable { .. } => {
+                team::set_disabled(&mut tx, Actor::Operator, did, false).await?;
+                Ok(format!("{did} is enabled"))
+            }
+        }
+    }
+    .await;
+    match team::finish(tx, r).await {
+        Ok(done) => {
+            tracing::info!(event = "member_changed", verb, did = %did);
+            println!("{done}");
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!(
-                "cairn admin member add: {}",
-                crate::db::describe_connect_error(&e)
-            );
-            ExitCode::from(exit::DATABASE)
+        Err(TeamError::Refused(e)) => {
+            let code = if e.body().error == "InvalidRequest" {
+                BAD_ARGUMENT
+            } else {
+                MEMBER_REFUSED
+            };
+            fail(code, e.body().message.as_deref().unwrap_or_default())
         }
+        Err(e) => fail(exit::DATABASE, &e.message()),
     }
 }
 
@@ -908,30 +1069,234 @@ mod tests {
         assert_eq!(audit_verify(&loaded).await, ExitCode::from(AUDIT_BROKEN));
     }
 
+    fn add(did: &str, role: &str, instance: bool, labeler: Option<&str>) -> MemberCommand {
+        MemberCommand::Add {
+            did: did.into(),
+            role: role.into(),
+            instance,
+            labeler: labeler.map(str::to_owned),
+        }
+    }
+
+    async fn count(pool: &sqlx::PgPool, sql: &str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    async fn instance_role(pool: &sqlx::PgPool, did: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT r.name FROM member m JOIN role r ON r.id = m.instance_role_id WHERE m.did = $1",
+        )
+        .bind(did)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    ///: before the import only `owner --instance` on a roster DID.
     #[sqlx::test]
-    async fn member_add_writes_the_role_and_refuses_bad_arguments(pool: sqlx::PgPool) {
+    async fn member_add_before_the_import_names_only_an_owner(pool: sqlx::PgPool) {
+        use crate::auth::roles::Role;
         let loaded = crate::cli::tests::config_for(&pool).await;
+        let refused = ExitCode::from(MEMBER_REFUSED);
         assert_eq!(
-            member_add(&loaded, "did:plc:alice", "moderator").await,
+            member(&loaded, &add("did:plc:alice", "moderator", false, None)).await,
+            refused
+        );
+        assert_eq!(
+            member(&loaded, &add("did:plc:alice", "owner", true, None)).await,
+            refused
+        );
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM member").await,
+            0,
+            "no rows"
+        );
+        roles::add_member(&pool, "did:plc:admin", Role::Admin)
+            .await
+            .unwrap();
+        assert_eq!(
+            member(&loaded, &add("did:plc:admin", "owner", true, None)).await,
             ExitCode::SUCCESS
         );
         assert_eq!(
+            instance_role(&pool, "did:plc:admin").await.as_deref(),
+            Some("owner")
+        );
+        assert_eq!(count(&pool, "SELECT count(*) FROM config_change").await, 1);
+    }
+
+    /// operator commands, and the last-owner rule.
+    #[sqlx::test]
+    async fn member_commands_and_the_last_owner(pool: sqlx::PgPool) {
+        use crate::auth::roles::{Grants, Role};
+        let loaded = crate::cli::tests::config_for(&pool).await;
+        crate::model::team::test_import_identities(&pool).await;
+        let bad = ExitCode::from(BAD_ARGUMENT);
+        let refused = ExitCode::from(MEMBER_REFUSED);
+        let ok = ExitCode::SUCCESS;
+        assert_eq!(
+            member(&loaded, &add("did:plc:alice", "moderator", false, None)).await,
+            ok
+        );
+        assert_eq!(
             roles::lookup(&pool, "did:plc:alice").await.unwrap(),
-            Some(Role::Moderator)
+            Some(Role::Moderator.into())
+        );
+        for c in [
+            add("not-a-did", "admin", false, None),
+            add("did:plc:bob", "superadmin", false, None),
+            add("did:plc:bob", "admin", false, Some("nowhere")),
+            add("did:web:labels-private.mod.example", "triage", false, None),
+        ] {
+            assert_eq!(member(&loaded, &c).await, bad, "{c:?}");
+        }
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM member").await,
+            1,
+            "refusals write nothing"
+        );
+        // The primary's public DID may be a member (its service owner).
+        assert_eq!(
+            member(&loaded, &add("did:web:mod.example", "admin", false, None)).await,
+            ok
+        );
+        // Owners: the last enabled one cannot be disabled or lose owner.
+        assert_eq!(
+            member(&loaded, &add("did:plc:o1", "owner", true, None)).await,
+            ok
+        );
+        let disable = |d: &str| MemberCommand::Disable { did: d.into() };
+        let unown = |d: &str| MemberCommand::RemoveRole {
+            did: d.into(),
+            instance: true,
+            labeler: None,
+        };
+        assert_eq!(member(&loaded, &disable("did:plc:o1")).await, refused);
+        assert_eq!(member(&loaded, &unown("did:plc:o1")).await, refused);
+        assert_eq!(
+            member(&loaded, &add("did:plc:o1", "admin", true, None)).await,
+            refused
         );
         assert_eq!(
-            member_add(&loaded, "not-a-did", "admin").await,
-            ExitCode::from(BAD_ARGUMENT)
+            member(&loaded, &add("did:plc:o2", "owner", true, None)).await,
+            ok
         );
+        assert_eq!(member(&loaded, &disable("did:plc:o1")).await, ok);
+        assert_eq!(member(&loaded, &disable("did:plc:o2")).await, refused);
+        // A remove-role on a labeler leaves the owner's instance role in
+        // force there; only disable cuts an owner off.
         assert_eq!(
-            member_add(&loaded, "did:plc:bob", "owner").await,
-            ExitCode::from(BAD_ARGUMENT)
+            member(&loaded, &add("did:plc:o2", "moderator", false, None)).await,
+            ok
         );
-        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
-            .fetch_one(&pool)
+        let off_primary = MemberCommand::RemoveRole {
+            did: "did:plc:o2".into(),
+            instance: false,
+            labeler: None,
+        };
+        assert_eq!(member(&loaded, &off_primary).await, ok);
+        assert_eq!(
+            roles::lookup(&pool, "did:plc:o2").await.unwrap(),
+            Some(Grants::owner())
+        );
+        // Recovery: every owner disabled directly in the database.
+        sqlx::query("UPDATE member SET disabled = true WHERE did LIKE 'did:plc:o%'")
+            .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(rows, 1, "refusals write nothing");
+        assert_eq!(
+            member(&loaded, &add("did:plc:o1", "owner", true, None)).await,
+            ok
+        );
+        assert_eq!(
+            roles::lookup(&pool, "did:plc:o1").await.unwrap(),
+            Some(Grants::owner())
+        );
+        assert_eq!(
+            member(
+                &loaded,
+                &MemberCommand::Enable {
+                    did: "did:plc:o2".into()
+                }
+            )
+            .await,
+            ok
+        );
+        // Every change is one config_change row by `operator`, and the chain
+        // verifies.
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT kind FROM config_change WHERE actor = 'operator' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            [
+                "assignment_set",
+                "assignment_set",
+                "assignment_set",
+                "assignment_set",
+                "member_disabled",
+                "assignment_set",
+                "assignment_removed",
+                "member_enabled",
+                "member_enabled",
+            ]
+        );
+        assert!(audit::verify(&pool).await.unwrap().is_clean());
+    }
+
+    #[test]
+    fn member_commands_parse() {
+        use clap::Parser;
+        for args in [
+            &[
+                "cairn",
+                "admin",
+                "member",
+                "remove-role",
+                "did:plc:a",
+                "--instance",
+            ][..],
+            &[
+                "cairn",
+                "admin",
+                "member",
+                "add",
+                "did:plc:a",
+                "owner",
+                "--instance",
+            ],
+            &[
+                "cairn",
+                "admin",
+                "member",
+                "add",
+                "did:plc:a",
+                "triage",
+                "--labeler",
+                "eu",
+            ],
+            &["cairn", "admin", "member", "disable", "did:plc:a"],
+            &["cairn", "admin", "member", "enable", "did:plc:a"],
+        ] {
+            crate::cli::Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+        assert!(
+            crate::cli::Cli::try_parse_from([
+                "cairn",
+                "admin",
+                "member",
+                "add",
+                "did:plc:a",
+                "owner",
+                "--instance",
+                "--labeler",
+                "eu",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, Role};
 use crate::error::XrpcError;
 use crate::xrpc::compat::time;
 
@@ -252,7 +252,9 @@ pub async fn instance_value(
         .map(|r| r.value))
 }
 
-/// The roles whose instance rows `role` may change.
+/// The roles whose instance rows a caller of token tier `role` may change
+/// ( step 3; : the caller's tier is its Ozone token on
+/// the labeler).
 pub fn manageable_roles(role: Role) -> &'static [&'static str] {
     match role {
         Role::Admin => &ROLES,
@@ -276,7 +278,7 @@ pub struct Upsert {
     pub manager_role: Option<String>,
 }
 
-fn priority_gate(key_is_priority: bool, scope: Scope, role: Role) -> Result<(), XrpcError> {
+fn priority_gate(key_is_priority: bool, scope: Scope, role: Grants) -> Result<(), XrpcError> {
     if !key_is_priority {
         return Ok(());
     }
@@ -285,7 +287,8 @@ fn priority_gate(key_is_priority: bool, scope: Scope, role: Role) -> Result<(), 
             "Report priority settings must have instance scope",
         ));
     }
-    if role != Role::Admin {
+    // "An admin passes" is `settings.admin`.
+    if !role.has(Permission::SettingsAdmin) {
         return Err(XrpcError::authentication_required_msg(
             "Only admins can manage report priorities",
         ));
@@ -306,9 +309,10 @@ pub async fn upsert(
     labeler_id: i64,
     service_did: &str,
     caller: &str,
-    role: Role,
+    role: impl Into<Grants>,
     u: &Upsert,
 ) -> Result<OptionRow, crate::error::Error> {
+    let role: Grants = role.into();
     priority_gate(is_priority_key(&u.key), u.scope, role)?;
     let mut tx = pool.begin().await?;
     let (owner, manager_role) = match u.scope {
@@ -321,7 +325,7 @@ pub async fn upsert(
         Scope::Instance => {
             let existing = get(&mut tx, labeler_id, service_did, Scope::Instance, &u.key).await?;
             if let Some(m) = existing.as_ref().and_then(|e| e.manager_role.as_deref())
-                && !manageable_roles(role).contains(&m)
+                && !manageable_roles(role.token).contains(&m)
             {
                 return Err(XrpcError::authentication_required_msg(format!(
                     "Not permitted to update setting {}",
@@ -415,10 +419,11 @@ pub async fn remove(
     labeler_id: i64,
     service_did: &str,
     caller: &str,
-    role: Role,
+    role: impl Into<Grants>,
     keys: &[String],
     scope: Scope,
 ) -> Result<u64, crate::error::Error> {
+    let role: Grants = role.into();
     priority_gate(keys.iter().any(|k| is_priority_key(k)), scope, role)?;
     let mut tx = pool.begin().await?;
     let removed = match scope {
@@ -449,7 +454,7 @@ pub async fn remove(
                     .into());
                 }
             }
-            let roles: Vec<String> = manageable_roles(role)
+            let roles: Vec<String> = manageable_roles(role.token)
                 .iter()
                 .map(|r| (*r).to_owned())
                 .collect();

@@ -11,7 +11,7 @@
 
 use axum::http::{HeaderMap, StatusCode};
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::error::XrpcError;
 use crate::xrpc::moderation::Params;
 use crate::xrpc::{AppState, caller};
@@ -21,8 +21,8 @@ use crate::xrpc::{AppState, caller};
 pub struct Viewer {
     /// The verified caller.
     pub caller: String,
-    /// The caller's role; `None` for a non-member.
-    pub role: Option<Role>,
+    /// The caller's grants; `None` for a non-member.
+    pub role: Option<Grants>,
     /// Whose inbox is read: the caller's, or the previewed account's.
     pub did: String,
 }
@@ -44,9 +44,10 @@ pub fn forbidden() -> XrpcError {
 /// # Errors
 ///
 /// `403 Forbidden` for a non-member naming another DID.
-pub fn admit(caller: &str, role: Option<Role>, did: Option<&str>) -> Result<Viewer, XrpcError> {
+pub fn admit(caller: &str, role: Option<Grants>, did: Option<&str>) -> Result<Viewer, XrpcError> {
     let did = did.unwrap_or(caller);
-    if did != caller && role.is_none() {
+    // A member's preview: `cases.view`, which every role holds.
+    if did != caller && !role.is_some_and(|g| g.has(Permission::CasesView)) {
         return Err(forbidden());
     }
     Ok(Viewer {
@@ -84,6 +85,7 @@ pub async fn own(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Viewe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::roles::Role;
 
     #[test]
     fn the_preview_matrix() {
@@ -101,7 +103,7 @@ mod tests {
         assert_eq!(e.body().error, "Forbidden");
         assert_eq!(e.body().message.as_deref(), Some("Unauthorized"));
         for r in [Role::Triage, Role::Moderator, Role::Admin] {
-            let v = admit(me, Some(r), Some(other)).unwrap();
+            let v = admit(me, Some(r.into()), Some(other)).unwrap();
             assert_eq!(v.did, other);
             assert!(v.is_preview());
         }

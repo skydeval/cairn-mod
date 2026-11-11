@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use sqlx::PgConnection;
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, Role};
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType};
 use crate::model::settings::{self, ROLE_ADMIN, ROLE_MODERATOR, ROLE_TRIAGE, TagRule};
@@ -31,21 +31,24 @@ fn has(list: Option<&Vec<String>>, v: &str) -> bool {
 /// `assertTagAuth`: for each protected tag the event adds or removes, a
 /// configured `moderators` list must hold the caller; then, with `roles`,
 /// a moderator needs `roleModerator`, **else** any member `roleTriage`
-/// (Ozone's cumulative flags, Q4). An admin passes.
+/// (Ozone's cumulative flags, Q4). An admin passes: `settings.admin`
+///; the tier compared is the caller's Ozone token.
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest` with Ozone's message.
 pub fn assert_tag_auth(
     tags: &BTreeMap<String, TagRule>,
-    role: Role,
+    grants: impl Into<Grants>,
     caller: &str,
     add: &[String],
     remove: &[String],
 ) -> Result<(), XrpcError> {
-    if role == Role::Admin {
+    let grants: Grants = grants.into();
+    if grants.has(Permission::SettingsAdmin) {
         return Ok(());
     }
+    let role = grants.token;
     for (tag, rule) in tags {
         if !add.contains(tag) && !remove.contains(tag) {
             continue;
@@ -72,7 +75,8 @@ pub fn assert_tag_auth(
 
 /// `assertProtectedTagAction`: for each of the subject's tags the setting
 /// lists, a configured `moderators` list must hold the caller; then, with
-/// `roles`, the caller's highest role must be listed. Admins are not exempt.
+/// `roles`, the caller's highest role
+/// must be listed. Admins are not exempt.
 ///
 /// # Errors
 ///
@@ -115,7 +119,7 @@ pub fn assert_protected_action(
 pub async fn check(
     conn: &mut PgConnection,
     service_did: &str,
-    role: Role,
+    role: Grants,
     caller: &str,
     ev: &Event,
 ) -> Result<(), crate::error::Error> {
@@ -144,7 +148,7 @@ pub async fn check(
     .bind(ev.labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
-    assert_protected_action(&tags, &subject_tags.unwrap_or_default(), role, caller)?;
+    assert_protected_action(&tags, &subject_tags.unwrap_or_default(), role.token, caller)?;
     Ok(())
 }
 

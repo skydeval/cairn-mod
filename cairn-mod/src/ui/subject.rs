@@ -748,7 +748,7 @@ async fn record_parts(
          LEFT JOIN report_snapshot r ON r.event_id = e.id
          LEFT JOIN report t ON t.event_id = e.id
          LEFT JOIN report_queue q ON q.id = t.queue_id
-         LEFT JOIN member m ON m.did = t.assigned_to AND NOT m.disabled
+         LEFT JOIN member_effective m ON m.did = t.assigned_to AND m.labeler_id = 1
          WHERE e.action = 'modEventReport' AND e.subject_did = $1 AND e.subject_uri = $2
            AND e.labeler_id = $3
          ORDER BY e.id DESC",

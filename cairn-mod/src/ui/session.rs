@@ -4,8 +4,10 @@
 //!   32-byte token; the browser holds the token in the `cairn_session`
 //!   cookie (`HttpOnly; Secure; SameSite=Strict; Path=/ui`). It lasts 12 h
 //!   from sign-in, absolute (`expires_at`, database clock), never extended.
-//! - Every request re-checks that the DID is still an active `member`: a
-//!   removed or disabled member's session is refused (and deleted).
+//! - Every request re-checks that the DID may still sign in (an effective
+//!   assignment on some labeler, ): a removed or disabled
+//!   member's session is refused (and deleted). Its grants are those on the
+//!   session's labeler; a member with none there is refused the page.
 //! - **CSRF:** the token is derived from the session token
 //!   (`base64url(SHA-256("cairn-csrf" || session token))`), rendered into
 //!   every form and required on every state-changing request, as the
@@ -21,7 +23,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-use crate::auth::roles::{self, Role};
+use crate::auth::roles::{self, Grants};
 
 /// The session cookie's name.
 pub const COOKIE: &str = "cairn_session";
@@ -72,8 +74,8 @@ pub fn token_of(headers: &HeaderMap) -> Option<String> {
 pub struct Session {
     /// The member's DID.
     pub did: String,
-    /// Its current role.
-    pub role: Role,
+    /// Its current grants on the session's labeler.
+    pub role: Grants,
     /// The CSRF token to render into forms.
     pub csrf: String,
     /// The selected labeler: the
@@ -120,14 +122,29 @@ pub async fn create(pool: &PgPool, did: &str) -> Result<String, sqlx::Error> {
     Ok(token)
 }
 
-/// The session the request carries: unexpired, of an active member.
+/// What the request's session cookie stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// No unexpired session (or it just ended).
+    None,
+    /// A member who may sign in but holds no effective assignment on the
+    /// session's labeler.
+    NoRoleHere,
+    /// A member with grants on the session's labeler.
+    Member(Session),
+}
+
+/// The session the request carries: unexpired, of a member who may still
+/// sign in (: a session whose member has lost every
+/// effective assignment ends at its next request), with its grants on the
+/// session's labeler.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Session>, sqlx::Error> {
+pub async fn standing(pool: &PgPool, headers: &HeaderMap) -> Result<Standing, sqlx::Error> {
     let Some(token) = token_of(headers) else {
-        return Ok(None);
+        return Ok(Standing::None);
     };
     let row: Option<(String, i64)> = sqlx::query_as(
         "SELECT did, labeler_id FROM ui_session
@@ -136,26 +153,41 @@ pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Sessio
     .bind(hash(&token))
     .fetch_optional(pool)
     .await?;
-    let Some((did, labeler_id)) = row else {
-        return Ok(None);
+    let Some((did, labeler)) = row else {
+        return Ok(Standing::None);
     };
-    match roles::lookup(pool, &did).await? {
-        Some(role) => Ok(Some(Session {
+    if !roles::can_sign_in(pool, &did).await? {
+        // No effective assignment anywhere: the session ends.
+        sqlx::query("DELETE FROM ui_session WHERE did = $1")
+            .bind(&did)
+            .execute(pool)
+            .await?;
+        return Ok(Standing::None);
+    }
+    let mut conn = pool.acquire().await?;
+    Ok(match roles::grants_on(&mut conn, &did, labeler).await? {
+        Some(role) => Standing::Member(Session {
             did,
             role,
+            labeler_id: labeler,
             csrf: csrf_of(&token),
-            labeler_id,
             token,
-        })),
-        None => {
-            // No longer a member: the session ends.
-            sqlx::query("DELETE FROM ui_session WHERE did = $1")
-                .bind(&did)
-                .execute(pool)
-                .await?;
-            Ok(None)
-        }
-    }
+        }),
+        None => Standing::NoRoleHere,
+    })
+}
+
+/// The session the request carries, when its member holds grants on the
+/// session's labeler ([`standing`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Session>, sqlx::Error> {
+    Ok(match standing(pool, headers).await? {
+        Standing::Member(s) => Some(s),
+        _ => None,
+    })
 }
 
 /// End a session.

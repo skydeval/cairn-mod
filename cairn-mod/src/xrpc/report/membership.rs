@@ -33,7 +33,9 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use super::claims::{forbidden, require_active_member};
 use super::reads::member;
 use super::views::{ASSIGNMENT_COLUMNS, AssignmentRow, queue_assignment_view};
+#[cfg(test)]
 use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
@@ -63,10 +65,12 @@ struct Input {
     did: String,
 }
 
-/// The role rules both calls share: moderator+, and another DID only by an
-/// admin (`403 Forbidden`).
-fn rbac(caller: &str, role: Role, did: &str) -> Result<(), XrpcError> {
-    if role < Role::Moderator || (did != caller && role != Role::Admin) {
+/// The rules both calls share: `reports.manage` (moderator+), and another
+/// DID only with `reports.admin` (an admin) (`403 Forbidden`).
+fn rbac(caller: &str, role: Grants, did: &str) -> Result<(), XrpcError> {
+    if !role.has(Permission::ReportsManage)
+        || (did != caller && !role.has(Permission::ReportsAdmin))
+    {
         return Err(forbidden("Unauthorized"));
     }
     Ok(())
@@ -83,10 +87,11 @@ pub async fn join_as(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Role,
+    role: impl Into<Grants>,
     queue_id: i32,
     did: &str,
 ) -> Result<AssignmentRow, XrpcError> {
+    let role: Grants = role.into();
     if !did.starts_with("did:") || proto_blue::syntax::Did::new(did).is_err() {
         return Err(XrpcError::invalid_request("Invalid DID format"));
     }
@@ -105,7 +110,7 @@ pub async fn join_as(
         .await
         .map_err(db)?;
         let strict = queue.ok_or_else(|| invalid_assignment("Invalid queue"))?;
-        if strict && role != Role::Admin {
+        if strict && !role.has(Permission::ReportsAdmin) {
             return Err(forbidden("Only admins can add strict queue members"));
         }
         let now = tx.db_now().await.map_err(db)?;
@@ -167,11 +172,11 @@ pub async fn leave_as(
     pool: &PgPool,
     labeler_id: i64,
     caller: &str,
-    role: Role,
+    role: impl Into<Grants>,
     queue_id: i32,
     did: &str,
 ) -> Result<(), XrpcError> {
-    rbac(caller, role, did)?;
+    rbac(caller, role.into(), did)?;
     let done = sqlx::query(
         "WITH now AS (SELECT clock_timestamp() AS t),
               hit AS (SELECT m.id FROM moderator_assignment m, now

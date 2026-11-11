@@ -1,24 +1,37 @@
-//! `tools.ozone.team.*`: `listMembers` and
-//! `listOnlineMembers` (triage+), `addMember` and `updateMember` (admin).
+//! `tools.ozone.team.*`: `listMembers`
+//! and `listOnlineMembers` (`cases.view`), `addMember` and `updateMember`
+//! (`team.assign`, then the hierarchy of [`crate::model::team`]), on the
+//! labeler of the origin the request arrived on ([`AppState::origin`]).
 //!
-//! Mirrors Ozone (`api/team/*.ts`, `team/index.ts`):
+//! Mirrors Ozone (`api/team/*.ts`, `team/index.ts`), with roles mapped to
+//! the four Ozone tokens:
 //!
 //! - a member view is `{did, role, disabled, createdAt, updatedAt,
 //!   lastUpdatedBy}`, plus a minimal `profile` (`did`, `handle`,
 //!   `displayName`) when cairn knows the handle (Ozone hydrates the profile
-//!   from its appview; cairn makes no call for it);
-//! - `listMembers` filters by `q` (a case-insensitive substring of the DID,
-//!   handle or display name), `disabled` and `roles` (role tokens), ordered
-//!   by DID with the last DID as the cursor;
-//! - `listOnlineMembers`: enabled members other than the service DID whose
-//!   latest event or latest non-automated report activity (,
-//!  ) is within the last 5 minutes (Ozone's default window), latest
-//!   first, `lastActive` the later of the two;
-//! - `addMember`: `400 MemberAlreadyExists` for any existing row (a disabled
-//!   one included); `updateMember`: `400 MemberNotFound`, and the service DID
-//!   itself cannot be updated. `lastUpdatedBy` is the caller's DID. The
-//!   verifier role is not implemented: its token is `400
-//!   InvalidRequest`.
+//!   from its appview; cairn makes no call for it). `role` is the member's
+//!   token on the labeler: the stronger of its instance role's and its role
+//!   on the labeler's; `disabled` is the labeler's flag or the roster-wide
+//!   one;
+//! - `listMembers` lists every member with a role on the labeler or an
+//!   instance role, and every member whose labeler flag is set; it filters
+//!   by `q` (a case-insensitive substring of the DID, handle or display
+//!   name), `disabled` and `roles` (role tokens), ordered by DID with the
+//!   last DID as the cursor;
+//! - `listOnlineMembers`: members with an effective assignment on the
+//!   labeler other than a moderation labeler's public DID (its "service
+//!   owner", ) whose latest event or latest non-automated report
+//!   activity is within the last 5 minutes (Ozone's
+//!   default window), latest first, `lastActive` the later of the two;
+//! - `addMember` assigns the token's wire default role on the labeler,
+//!   creating the roster row if needed; `400 MemberAlreadyExists` only when
+//!   the DID already has a role there (a row holding only the labeler's
+//!   `disabled` flag gets the role and loses the flag). `updateMember`
+//!   changes the role on the labeler only (never an instance role), and its
+//!   `disabled` sets the labeler's flag only; `400 MemberNotFound`, and a
+//!   service owner is never updated. `lastUpdatedBy` is the caller's DID. A
+//!   token with no wire default, and the verifier token (not implemented,
+//!  ), are `400 InvalidRequest`.
 //!
 //! Every time is the database clock.
 
@@ -30,10 +43,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::server::role_token;
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{PRIMARY, Permission, Role, require};
 use crate::error::{Error, XrpcError};
+use crate::model::team::{self as service, Actor, LabelerChange};
 
 /// `tools.ozone.team.listMembers`.
 pub const LIST_MEMBERS: &str = "tools.ozone.team.listMembers";
@@ -47,14 +60,9 @@ pub const UPDATE_MEMBER: &str = "tools.ozone.team.updateMember";
 /// How recent a member's last event must be to count as online.
 pub const ONLINE_WINDOW_SECS: i64 = 5 * 60;
 
-/// A role token as a role (the verifier role is not implemented).
+/// A role token as its tier (the verifier role is not implemented).
 pub fn parse_role_token(token: &str) -> Option<Role> {
-    match token {
-        "tools.ozone.team.defs#roleAdmin" => Some(Role::Admin),
-        "tools.ozone.team.defs#roleModerator" => Some(Role::Moderator),
-        "tools.ozone.team.defs#roleTriage" => Some(Role::Triage),
-        _ => None,
-    }
+    Role::from_token(token)
 }
 
 fn time(t: DateTime<Utc>) -> String {
@@ -63,7 +71,7 @@ fn time(t: DateTime<Utc>) -> String {
 
 type MemberRow = (
     String,
-    String,
+    Option<String>,
     bool,
     Option<String>,
     Option<String>,
@@ -72,6 +80,29 @@ type MemberRow = (
     DateTime<Utc>,
 );
 
+/// One row per roster member on labeler `$1`: the DID, its token tier name
+/// (the stronger of the instance role's and the labeler role's), whether it
+/// is disabled there (the labeler's flag or the roster-wide one), and
+/// whether it is listed (a role there, an instance role, or the flag).
+const MEMBER_VIEW: &str = "
+    SELECT m.did,
+           CASE greatest(
+                  CASE ir.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 3
+                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 2
+                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 1 ELSE 0 END,
+                  CASE lr.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 3
+                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 2
+                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 1 ELSE 0 END)
+             WHEN 3 THEN 'admin' WHEN 2 THEN 'moderator' WHEN 1 THEN 'triage' END AS role,
+           m.disabled OR coalesce(mr.disabled, false) AS disabled,
+           m.handle, m.display_name, m.last_updated_by, m.created_at, m.updated_at,
+           (mr.role_id IS NOT NULL OR m.instance_role_id IS NOT NULL
+            OR coalesce(mr.disabled, false)) AS listed
+    FROM member m
+    LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $1
+    LEFT JOIN role ir ON ir.id = m.instance_role_id
+    LEFT JOIN role lr ON lr.id = mr.role_id";
+
 const MEMBER_COLUMNS: &str =
     "did, role, disabled, handle, display_name, last_updated_by, created_at, updated_at";
 
@@ -79,7 +110,7 @@ fn view(r: MemberRow) -> Value {
     let (did, role, disabled, handle, display_name, by, created, updated) = r;
     let mut v = json!({
         "did": did,
-        "role": Role::parse(&role).map_or("", role_token),
+        "role": role.as_deref().and_then(Role::parse).map_or("", Role::token),
         "disabled": disabled,
         "createdAt": time(created),
         "updatedAt": time(updated),
@@ -105,12 +136,12 @@ async fn admitted(
     st: &AppState,
     headers: &HeaderMap,
     nsid: &str,
-    capability: Capability,
+    permission: Permission,
 ) -> Result<String, Response> {
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    require(c.role, capability).map_err(IntoResponse::into_response)?;
+    require(c.role, permission).map_err(IntoResponse::into_response)?;
     Ok(c.did)
 }
 
@@ -130,7 +161,7 @@ pub async fn list_members(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = admitted(&st, &headers, LIST_MEMBERS, Capability::View).await {
+    if let Err(r) = admitted(&st, &headers, LIST_MEMBERS, Permission::CasesView).await {
         return r;
     }
     let params: Vec<(String, String)> =
@@ -162,13 +193,16 @@ pub async fn list_members(
         )
     });
     let rows: Result<Vec<MemberRow>, _> = sqlx::query_as(&format!(
-        "SELECT {MEMBER_COLUMNS} FROM member
-         WHERE ($1::text IS NULL OR did > $1)
-           AND ($2::boolean IS NULL OR disabled = $2)
-           AND (cardinality($3::text[]) = 0 OR role = ANY($3))
-           AND ($4::text IS NULL OR did ILIKE $4 OR handle ILIKE $4 OR display_name ILIKE $4)
-         ORDER BY did LIMIT $5"
+        "WITH v AS ({MEMBER_VIEW})
+         SELECT {MEMBER_COLUMNS} FROM v
+         WHERE listed
+           AND ($2::text IS NULL OR did > $2)
+           AND ($3::boolean IS NULL OR disabled = $3)
+           AND (cardinality($4::text[]) = 0 OR role = ANY($4))
+           AND ($5::text IS NULL OR did ILIKE $5 OR handle ILIKE $5 OR display_name ILIKE $5)
+         ORDER BY did LIMIT $6"
     ))
+    .bind(st.origin.labeler_id)
     .bind(one("cursor"))
     .bind(disabled)
     .bind(&roles)
@@ -195,7 +229,7 @@ pub async fn list_online_members(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = admitted(&st, &headers, LIST_ONLINE_MEMBERS, Capability::View).await {
+    if let Err(r) = admitted(&st, &headers, LIST_ONLINE_MEMBERS, Permission::CasesView).await {
         return r;
     }
     let limit = url::form_urlencoded::parse(q.as_deref().unwrap_or("").as_bytes())
@@ -210,7 +244,7 @@ pub async fn list_online_members(
         // report activity in the window, on one
         // database clock read.
         "WITH now AS (SELECT clock_timestamp() - make_interval(secs => $2) AS since)
-         SELECT m.did, greatest(e.at, a.at) AS at FROM member m
+         SELECT m.did, greatest(e.at, a.at) AS at FROM member_effective m
          CROSS JOIN now
          CROSS JOIN LATERAL (
              SELECT max(created_at) AS at FROM moderation_event
@@ -220,12 +254,15 @@ pub async fn list_online_members(
              SELECT max(created_at) AS at FROM report_activity
              WHERE created_by = m.did AND NOT is_automated AND created_at >= now.since
          ) a
-         WHERE NOT m.disabled AND m.did <> $1 AND greatest(e.at, a.at) IS NOT NULL
+         WHERE m.labeler_id = $4 AND m.did <> $1 AND greatest(e.at, a.at) IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM labeler_identity i JOIN labeler l ON l.id = i.labeler_id
+                           WHERE i.did = m.did AND i.side = 'public' AND l.kind = 'moderation')
          ORDER BY 2 DESC, m.did LIMIT $3",
     )
     .bind(st.config.service.did.as_str())
     .bind(ONLINE_WINDOW_SECS as f64)
     .bind(limit)
+    .bind(st.origin.labeler_id)
     .fetch_all(&st.pool)
     .await;
     match rows {
@@ -269,16 +306,30 @@ fn role_of(token: &str) -> Result<Role, XrpcError> {
     parse_role_token(token).ok_or_else(|| XrpcError::invalid_request("unsupported role"))
 }
 
-/// `tools.ozone.team.defs#member` of `did`, when it is a member (the
-/// `moderator` of report-layer views).
+/// `tools.ozone.team.defs#member` of `did` on the primary, when it is on the
+/// roster (the `moderator` of report-layer views).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn member_view_of(pool: &sqlx::PgPool, did: &str) -> Result<Option<Value>, sqlx::Error> {
+    member_view_on(pool, did, PRIMARY).await
+}
+
+/// [`member_view_of`] on labeler `labeler`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn member_view_on(
+    pool: &sqlx::PgPool,
+    did: &str,
+    labeler: i64,
+) -> Result<Option<Value>, sqlx::Error> {
     let row: Option<MemberRow> = sqlx::query_as(&format!(
-        "SELECT {MEMBER_COLUMNS} FROM member WHERE did = $1"
+        "WITH v AS ({MEMBER_VIEW}) SELECT {MEMBER_COLUMNS} FROM v WHERE did = $2"
     ))
+    .bind(labeler)
     .bind(did)
     .fetch_optional(pool)
     .await?;
@@ -286,20 +337,16 @@ pub async fn member_view_of(pool: &sqlx::PgPool, did: &str) -> Result<Option<Val
 }
 
 async fn member_view(st: &AppState, did: &str) -> Response {
-    let row: Result<MemberRow, _> = sqlx::query_as(&format!(
-        "SELECT {MEMBER_COLUMNS} FROM member WHERE did = $1"
-    ))
-    .bind(did)
-    .fetch_one(&st.pool)
-    .await;
-    match row {
-        Ok(r) => axum::Json(view(r)).into_response(),
+    match member_view_on(&st.pool, did, st.origin.labeler_id).await {
+        Ok(Some(v)) => axum::Json(v).into_response(),
+        Ok(None) => XrpcError::internal().into_response(),
         Err(e) => internal(e),
     }
 }
 
 /// The private labeler's DID is never a member: it signs labels
-/// and nothing else.
+/// and nothing else. (After the import the roster rule of
+/// [`crate::model::team::identity_refusal`] also covers it.)
 fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
     if did == st.config.private_labeler.did.as_str() {
         Err(XrpcError::invalid_request(
@@ -310,9 +357,35 @@ fn not_private_labeler(st: &AppState, did: &str) -> Result<(), XrpcError> {
     }
 }
 
-/// `POST /xrpc/tools.ozone.team.addMember` (admin).
+/// The role `token` assigns on the wire, or `400
+/// InvalidRequest` when it has none.
+async fn wire_role(st: &AppState, token: Role) -> Result<i64, XrpcError> {
+    let mut conn = st
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| Error::from(e).to_xrpc())?;
+    service::wire_default(&mut conn, token)
+        .await
+        .map_err(|e| Error::from(e).to_xrpc())?
+        .map(|r| r.id)
+        .ok_or_else(|| XrpcError::invalid_request("no role is assigned for that token"))
+}
+
+/// One labeler change by `by`, in its own team transaction.
+async fn change(st: &AppState, by: &str, did: &str, c: LabelerChange) -> Result<(), XrpcError> {
+    let mut tx = service::begin(&st.pool)
+        .await
+        .map_err(service::TeamError::to_xrpc)?;
+    let r = service::set_labeler(&mut tx, Actor::Member(by), did, st.origin.labeler_id, c).await;
+    service::finish(tx, r)
+        .await
+        .map_err(service::TeamError::to_xrpc)
+}
+
+/// `POST /xrpc/tools.ozone.team.addMember` (`team.assign`).
 pub async fn add_member(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let by = match admitted(&st, &headers, ADD_MEMBER, Capability::TeamManagement).await {
+    let by = match admitted(&st, &headers, ADD_MEMBER, Permission::TeamAssign).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -320,39 +393,51 @@ pub async fn add_member(State(st): State<AppState>, headers: HeaderMap, body: By
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let role = match did_ok(&inp.did)
-        .and_then(|()| not_private_labeler(&st, &inp.did))
-        .and_then(|()| role_of(&inp.role))
-    {
-        Ok(r) => r,
-        Err(e) => return e.into_response(),
-    };
-    let inserted = sqlx::query(
-        "INSERT INTO member (did, role, disabled, last_updated_by, created_at, updated_at)
-         VALUES ($1, $2, false, $3, clock_timestamp(), clock_timestamp())
-         ON CONFLICT (did) DO NOTHING",
-    )
-    .bind(&inp.did)
-    .bind(role.as_str())
-    .bind(&by)
-    .execute(&st.pool)
-    .await;
-    match inserted {
-        Ok(r) if r.rows_affected() == 0 => {
-            XrpcError::bad_request("MemberAlreadyExists", "member already exists").into_response()
+    let r = async {
+        did_ok(&inp.did)?;
+        not_private_labeler(&st, &inp.did)?;
+        let role = wire_role(&st, role_of(&inp.role)?).await?;
+        let has_role: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM member_role
+                            WHERE member_did = $1 AND labeler_id = $2 AND role_id IS NOT NULL)",
+        )
+        .bind(&inp.did)
+        .bind(st.origin.labeler_id)
+        .fetch_one(&st.pool)
+        .await
+        .map_err(|e| Error::from(e).to_xrpc())?;
+        if has_role {
+            return Err(XrpcError::bad_request(
+                "MemberAlreadyExists",
+                "member already exists",
+            ));
         }
-        Ok(_) => member_view(&st, &inp.did).await,
-        Err(e) => internal(e),
+        change(
+            &st,
+            &by,
+            &inp.did,
+            LabelerChange {
+                role: Some(Some(role)),
+                disabled: Some(false),
+                create: true,
+            },
+        )
+        .await
+    }
+    .await;
+    match r {
+        Ok(()) => member_view(&st, &inp.did).await,
+        Err(e) => e.into_response(),
     }
 }
 
-/// `POST /xrpc/tools.ozone.team.updateMember` (admin).
+/// `POST /xrpc/tools.ozone.team.updateMember` (`team.assign`).
 pub async fn update_member(
     State(st): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let by = match admitted(&st, &headers, UPDATE_MEMBER, Capability::TeamManagement).await {
+    let by = match admitted(&st, &headers, UPDATE_MEMBER, Permission::TeamAssign).await {
         Ok(d) => d,
         Err(r) => return r,
     };
@@ -360,89 +445,58 @@ pub async fn update_member(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = did_ok(&inp.did).and_then(|()| not_private_labeler(&st, &inp.did)) {
-        return e.into_response();
+    let r = async {
+        did_ok(&inp.did)?;
+        not_private_labeler(&st, &inp.did)?;
+        let token = inp.role.as_deref().map(role_of).transpose()?;
+        let role = match token {
+            Some(t) => Some(wire_role(&st, t).await?),
+            None => None,
+        };
+        let mut conn = st
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| Error::from(e).to_xrpc())?;
+        let owner = inp.did == st.config.service.did.as_str()
+            || service::is_service_owner(&mut conn, &inp.did)
+                .await
+                .map_err(|e| Error::from(e).to_xrpc())?;
+        drop(conn);
+        if owner {
+            return Err(XrpcError::invalid_request("Can not update service owner"));
+        }
+        change(
+            &st,
+            &by,
+            &inp.did,
+            LabelerChange {
+                role: role.map(Some),
+                disabled: inp.disabled,
+                create: false,
+            },
+        )
+        .await
     }
-    let role = match inp.role.as_deref().map(role_of).transpose() {
-        Ok(r) => r,
-        Err(e) => return e.into_response(),
-    };
-    let updated = update_member_row(
-        &st.pool,
-        st.config.service.did.as_str(),
-        &inp.did,
-        role,
-        inp.disabled,
-        &by,
-    )
     .await;
-    match updated {
-        Ok(MemberUpdate::NotFound) => {
-            XrpcError::bad_request("MemberNotFound", "member not found").into_response()
-        }
-        Ok(MemberUpdate::ServiceOwner) => {
-            XrpcError::invalid_request("Can not update service owner").into_response()
-        }
-        Ok(MemberUpdate::Updated) => member_view(&st, &inp.did).await,
-        Err(e) => internal(e),
+    match r {
+        Ok(()) => member_view(&st, &inp.did).await,
+        Err(e) => e.into_response(),
     }
 }
 
-/// What [`update_member_row`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemberUpdate {
-    /// The row changed.
-    Updated,
-    /// No such member.
-    NotFound,
-    /// The service DID itself, which is never updated.
-    ServiceOwner,
-}
-
-/// Change a member's role and/or disabled flag, `by` the caller (the
-/// caller's capability is checked by the surface: admin,). The
-/// service DID is never updated. Times are the database clock.
-///
-/// # Errors
-///
-/// A database error.
-pub async fn update_member_row(
-    pool: &sqlx::PgPool,
-    service_did: &str,
-    did: &str,
-    role: Option<Role>,
-    disabled: Option<bool>,
-    by: &str,
-) -> Result<MemberUpdate, sqlx::Error> {
-    if did == service_did {
-        return Ok(MemberUpdate::ServiceOwner);
-    }
-    let r = sqlx::query(
-        "UPDATE member SET role = coalesce($2, role), disabled = coalesce($3, disabled),
-             last_updated_by = $4, updated_at = clock_timestamp()
-         WHERE did = $1",
-    )
-    .bind(did)
-    .bind(role.map(Role::as_str))
-    .bind(disabled)
-    .bind(by)
-    .execute(pool)
-    .await?;
-    Ok(if r.rows_affected() == 0 {
-        MemberUpdate::NotFound
-    } else {
-        MemberUpdate::Updated
-    })
-}
-
-/// A member row, for the web UI's Team screen.
+/// A roster member as the primary sees it, for the web UI's Team screen
+/// and the claim and team pickers.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Member {
     /// The DID.
     pub did: String,
-    /// The stored role (`admin`, `moderator`, `triage`).
+    /// The name of its role on the primary, or empty.
     pub role: String,
-    /// Disabled.
+    /// The name of its instance role, or empty.
+    pub instance_role: String,
+    /// No effective assignment on the primary (a flag, or the roster-wide
+    /// disable).
     pub disabled: bool,
     /// The handle cairn knows, if any.
     pub handle: Option<String>,
@@ -452,16 +506,24 @@ pub struct Member {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Every member, by DID.
+/// Every roster member, by DID.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn all_members(pool: &sqlx::PgPool) -> Result<Vec<Member>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT did, role, disabled, handle, last_updated_by, updated_at
-         FROM member ORDER BY did",
+        "SELECT m.did, coalesce(lr.name, '') AS role, coalesce(ir.name, '') AS instance_role,
+                NOT EXISTS (SELECT 1 FROM member_effective e
+                            WHERE e.did = m.did AND e.labeler_id = $1) AS disabled,
+                m.handle, m.last_updated_by, m.updated_at
+         FROM member m
+         LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $1
+         LEFT JOIN role lr ON lr.id = mr.role_id
+         LEFT JOIN role ir ON ir.id = m.instance_role_id
+         ORDER BY m.did",
     )
+    .bind(PRIMARY)
     .fetch_all(pool)
     .await
 }

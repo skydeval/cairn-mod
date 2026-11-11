@@ -27,7 +27,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::error::{Error, XrpcError};
 use crate::xrpc::compat::time;
 
@@ -100,15 +100,15 @@ pub enum Verb {
     Delete,
 }
 
-/// Moderator+, else `401 AuthenticationRequired` with Ozone's message
-/// ( and its siblings).
+/// Moderator+, else `401 AuthenticationRequired`
+/// with Ozone's message ( and its siblings).
 ///
 /// # Errors
 ///
 /// `401 AuthenticationRequired`.
-pub fn require_moderator(role: Option<Role>, verb: Verb) -> Result<Role, XrpcError> {
+pub fn require_moderator(role: Option<Grants>, verb: Verb) -> Result<Grants, XrpcError> {
     match role {
-        Some(r) if r >= Role::Moderator => Ok(r),
+        Some(r) if r.has(Permission::Email) => Ok(r),
         _ => Err(XrpcError::authentication_required_msg(match verb {
             Verb::List => "Must be a full moderator to view list of communication template",
             Verb::Create => "Must be a moderator to create a communication template",

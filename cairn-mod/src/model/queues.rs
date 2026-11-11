@@ -9,7 +9,7 @@
 
 use sqlx::PgPool;
 
-use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission};
 use crate::error::XrpcError;
 
 /// The queues hidden from one caller, for one request.
@@ -19,15 +19,20 @@ pub struct QueueAccess {
 }
 
 impl QueueAccess {
-    /// The access of `did` with `role`: an admin sees every queue; anyone
-    /// else has every strict queue they are not an active member of hidden
-    /// (deleted ones included, as in Ozone).
+    /// The access of `did` with `role`: a holder of `reports.admin` (an
+    /// admin) sees every queue; anyone else has every strict queue they are
+    /// not an active member of hidden (deleted ones included, as in Ozone).
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn for_caller(pool: &PgPool, did: &str, role: Role) -> Result<Self, sqlx::Error> {
-        if role == Role::Admin {
+    pub async fn for_caller(
+        pool: &PgPool,
+        did: &str,
+        role: impl Into<Grants>,
+    ) -> Result<Self, sqlx::Error> {
+        let role: Grants = role.into();
+        if role.has(Permission::ReportsAdmin) {
             return Ok(Self::default());
         }
         let hidden: Vec<i32> = sqlx::query_scalar(

@@ -89,7 +89,9 @@ use zeroize::Zeroizing;
 use super::oauth::{FLOW_TTL, FlowKind, Flows, Grant, OAuthError, Tokens};
 use super::status::StatusView;
 use super::{UiState, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{self, Role};
+use crate::auth::roles;
+#[cfg(test)]
+use crate::auth::roles::Role;
 use crate::clients::did::Freshness;
 use crate::error::Error;
 use crate::model::labeler::Registry;
@@ -123,16 +125,17 @@ pub const REVOKE_FAILED: &str = "cairn could not revoke its session; revoke it i
 pub const CHANGED_AT_PDS: &str = "The record changed at the PDS since you reviewed it; nothing more was written. Review the \
      new diff and publish again.";
 
-/// Whether `did` holds `labeler.publish` on labeler `labeler_id`. Today's
-/// gate for it (until  permission check replaces this): an
-/// active admin, whose built-in role carries it.
+/// Whether `did` holds `labeler.publish` effective on labeler `labeler_id`
+///.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn may_publish(pool: &PgPool, did: &str, labeler_id: i64) -> Result<bool, sqlx::Error> {
-    let _ = labeler_id;
-    Ok(matches!(roles::lookup(pool, did).await?, Some(Role::Admin)))
+    let mut conn = pool.acquire().await?;
+    Ok(roles::grants_on(&mut conn, did, labeler_id)
+        .await?
+        .is_some_and(|g| g.has(roles::Permission::LabelerPublish)))
 }
 
 /// Where a session is.

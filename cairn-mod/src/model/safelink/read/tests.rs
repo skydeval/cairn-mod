@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use sqlx::PgPool;
 
 use super::*;
+use crate::auth::roles::Role;
 use crate::model::safelink::primary::{
     add_rule, query_events, query_rules, remove_rule, rule_by_id,
 };
@@ -10,8 +11,8 @@ use crate::model::safelink::write::{RemoveInput, RuleInput};
 
 const MOD: &str = "did:plc:mod";
 const MOD2: &str = "did:plc:mod2";
-const M: Option<Role> = Some(Role::Moderator);
-const T: Option<Role> = Some(Role::Triage);
+const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
+const T: Option<Grants> = Some(Grants::built_in(Role::Triage));
 
 async fn add(
     pool: &PgPool,
@@ -416,7 +417,7 @@ async fn bad_inputs_are_400_and_non_members_401(pool: PgPool) {
     };
     assert_eq!(e.status().as_u16(), 401);
     // Every role reads.
-    for r in [T, M, Some(Role::Admin)] {
+    for r in [T, M, Some(Grants::built_in(Role::Admin))] {
         assert_eq!(
             query_rules(&pool, r, &RulesQuery::default())
                 .await

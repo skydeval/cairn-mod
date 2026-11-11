@@ -2,6 +2,7 @@ use chrono::TimeDelta;
 use sqlx::PgPool;
 
 use super::*;
+use crate::auth::roles::Role;
 use crate::model::safelink::RuleRow;
 use crate::model::safelink::primary::{add_rule, sync_source};
 use crate::model::safelink::write::{RULE_COLUMNS, RuleInput};
@@ -10,7 +11,7 @@ use crate::testing::skew;
 
 const MOD: &str = "did:plc:mod";
 const FEED: &str = "did:plc:feed";
-const M: Option<Role> = Some(Role::Moderator);
+const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
 
 fn sr(url: &str, pattern: &str, action: &str, reason: &str) -> SourceRule {
     SourceRule {
@@ -286,7 +287,7 @@ async fn refusals_write_nothing(pool: PgPool) {
     }
     // Same URL with two patterns is two keys.
     assert_eq!(counts(&pool).await, before);
-    for role in [None, Some(Role::Triage)] {
+    for role in [None, Some(Grants::built_in(Role::Triage))] {
         let e = sync_source(&pool, FEED, role, &snapshot("feedA", vec![]))
             .await
             .unwrap_err();

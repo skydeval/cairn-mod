@@ -54,7 +54,7 @@ use sqlx::{PgConnection, PgPool};
 use super::session::Session;
 use super::subject::parse_subject;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{self, Capability};
+use crate::auth::roles::{self, Permission};
 use crate::clients::did;
 use crate::config::{Config, PdsTarget};
 use crate::error::{Error, XrpcError};
@@ -386,9 +386,12 @@ pub struct ActionPanel {
     pub is_record: bool,
     /// Taken down now.
     pub takendown: bool,
-    /// The member may label, take down, reverse, mute and unmute.
-    pub enforce: bool,
-    /// The member may take this subject down (a feed generator: admin).
+    /// The member may label (`labels.apply`).
+    pub can_label: bool,
+    /// The member may mute and unmute, subjects and reporters (`mutes`).
+    pub can_mute: bool,
+    /// The member may take this subject down (`takedowns`; a feed
+    /// generator also `takedowns.feedgen`).
     pub can_takedown: bool,
     /// [`COMMENT_WARNING`], or empty.
     pub comment_warning: String,
@@ -450,7 +453,8 @@ impl ActionPanel {
             subject: subject.label_uri(),
             csrf: s.csrf.clone(),
             is_record: subject.is_record(),
-            enforce: roles::require(Some(s.role), Capability::Enforce).is_ok(),
+            can_label: s.role.has(Permission::LabelsApply),
+            can_mute: s.role.has(Permission::Mutes),
             can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
             ..Self::default()
         };
@@ -488,7 +492,8 @@ impl ActionPanel {
                 if subject.is_private_post() && rows {
                     GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
                 }
-                p.manual_reread = p.enforce && reread_offered(&mut conn, &uri).await?;
+                p.manual_reread =
+                    s.role.has(Permission::Takedowns) && reread_offered(&mut conn, &uri).await?;
             }
             None => {
                 let mut q = url::form_urlencoded::Serializer::new(String::new());
@@ -496,7 +501,7 @@ impl ActionPanel {
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
         }
-        if roles::require(Some(s.role), Capability::ResolveReindexNote).is_ok() {
+        if s.role.has(Permission::ReindexResolve) {
             let uri = subject.uri();
             p.resolvable_notes = reindex::shown_notes(&mut conn, did, uri.as_deref())
                 .await?
@@ -582,7 +587,8 @@ async fn labeler_parts(
     p.moderation = kind == "moderation";
     if !p.moderation {
         // A labels-only labeler takes no moderation events.
-        p.enforce = false;
+        p.can_label = false;
+        p.can_mute = false;
         p.can_takedown = false;
         return Ok(());
     }
@@ -590,11 +596,12 @@ async fn labeler_parts(
         == crate::model::labels::LabelerKind::Private;
     if private && !twin {
         NO_TWIN_PANEL.clone_into(&mut p.no_twin);
-        p.enforce = false;
+        p.can_label = false;
+        p.can_mute = false;
         p.can_takedown = false;
         return Ok(());
     }
-    if p.enforce {
+    if p.can_label {
         let defs = crate::model::labeler::store::definitions(&mut *conn, s.labeler_id).await?;
         p.label_choices = defs
             .values
@@ -981,7 +988,7 @@ pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: 
     if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
         return r;
     }
-    if roles::require(Some(s.role), Capability::Enforce).is_err() {
+    if !s.role.has(Permission::Takedowns) {
         tracing::warn!(event = "ui_manual_reread_refused", did = %s.did, role = s.role.as_str());
         return no_store(page(
             StatusCode::FORBIDDEN,

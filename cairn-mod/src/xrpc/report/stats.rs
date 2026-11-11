@@ -22,7 +22,9 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::auth::roles::{Capability, Role, require};
+#[cfg(test)]
+use crate::auth::roles::Role;
+use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 use crate::stats::groups::Group;
 use crate::stats::read::{self, HistoryQuery};
@@ -57,7 +59,8 @@ pub fn is_did(s: &str) -> bool {
 ///
 /// A bad `queueId` or `moderatorDid` (`400`); `moderatorDid` from a
 /// non-admin (`403`).
-pub fn requested_group(role: Role, p: &Params) -> Result<Group, XrpcError> {
+pub fn requested_group(role: impl Into<Grants>, p: &Params) -> Result<Group, XrpcError> {
+    let role: Grants = role.into();
     let queue_id = p
         .int("queueId")?
         .map(|q| {
@@ -69,7 +72,7 @@ pub fn requested_group(role: Role, p: &Params) -> Result<Group, XrpcError> {
         if !is_did(m) {
             return Err(XrpcError::invalid_request("moderatorDid must be a DID"));
         }
-        if require(Some(role), Capability::ModeratorStats).is_err() {
+        if !role.has(Permission::StatsModerators) {
             return Err(forbidden());
         }
     }
@@ -80,9 +83,9 @@ pub fn requested_group(role: Role, p: &Params) -> Result<Group, XrpcError> {
     ))
 }
 
-async fn stats_member(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Role, XrpcError> {
+async fn stats_member(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Grants, XrpcError> {
     let c = caller(st, headers, nsid).await?;
-    require(c.role, Capability::ViewStats)
+    require(c.role, Permission::Stats)
 }
 
 fn answer(r: Result<Value, Error>) -> Response {
@@ -98,7 +101,11 @@ fn answer(r: Result<Value, Error>) -> Response {
 /// # Errors
 ///
 /// As [`requested_group`], or a database error.
-pub async fn live_stats_body(st: &AppState, role: Role, p: &Params) -> Result<Value, Error> {
+pub async fn live_stats_body(
+    st: &AppState,
+    role: impl Into<Grants>,
+    p: &Params,
+) -> Result<Value, Error> {
     let group = requested_group(role, p)?;
     let row = read::live(&st.pool, st.origin.labeler_id, &group).await?;
     Ok(json!({"stats": live_stats(row.as_ref())}))
@@ -148,7 +155,11 @@ pub fn parse_history_cursor(c: &str) -> Result<(DateTime<chrono::Utc>, i64), Xrp
 ///
 /// A bad parameter or cursor (`400`), `moderatorDid` from a non-admin
 /// (`403`), or a database error.
-pub async fn historical_stats_body(st: &AppState, role: Role, p: &Params) -> Result<Value, Error> {
+pub async fn historical_stats_body(
+    st: &AppState,
+    role: impl Into<Grants>,
+    p: &Params,
+) -> Result<Value, Error> {
     let group = requested_group(role, p)?;
     let start = p.time("startDate")?.map(|t| t.date_naive());
     let end = p.time("endDate")?.map(|t| t.date_naive());
@@ -207,7 +218,7 @@ pub async fn refresh_stats(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = require(c.role, Capability::RefreshStats) {
+    if let Err(e) = require(c.role, Permission::StatsRefresh) {
         return e.into_response();
     }
     let input: RefreshInput =

@@ -46,7 +46,7 @@ use super::compat::{
     self, DEFS, INVALID_HANDLE, RecordForm, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time,
 };
 use super::{AppState, caller};
-use crate::auth::roles::{Capability, require};
+use crate::auth::roles::{Permission, require};
 use crate::clients::did::Freshness;
 use crate::error::{Error, XrpcError};
 
@@ -223,7 +223,7 @@ async fn viewer(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<(), Re
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    require(c.role, Capability::View).map_err(IntoResponse::into_response)?;
+    require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)?;
     Ok(())
 }
 

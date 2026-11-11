@@ -285,9 +285,11 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
             return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
         }
     };
-    match roles::lookup(&st.pool, &did).await {
-        Ok(Some(_)) => {}
-        Ok(None) => {
+    // Sign-in needs an effective assignment on at least one labeler
+    //; a DID not on the roster is refused, as before.
+    match roles::can_sign_in(&st.pool, &did).await {
+        Ok(true) => {}
+        Ok(false) => {
             tracing::warn!(event = "ui_sign_in_refused", did = %did, reason = "not_a_member");
             return no_store(page(
                 StatusCode::FORBIDDEN,
@@ -323,9 +325,14 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
 ///
 /// A response to return as is (a redirect, or a `500`).
 pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Response> {
-    match session::current(pool, headers).await {
-        Ok(Some(s)) => Ok(s),
-        Ok(None) => Err(no_store(see_other("/ui/login"))),
+    match session::standing(pool, headers).await {
+        Ok(session::Standing::Member(s)) => Ok(s),
+        Ok(session::Standing::None) => Err(no_store(see_other("/ui/login"))),
+        Ok(session::Standing::NoRoleHere) => Err(no_store(page(
+            StatusCode::FORBIDDEN,
+            "no role",
+            "You hold no role on this labeler.",
+        ))),
         Err(e) => Err(crate::error::Error::from(e).into_response()),
     }
 }

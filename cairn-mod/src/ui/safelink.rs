@@ -46,7 +46,7 @@ use super::actions::Fields;
 use super::report::{posted, refusal};
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{Capability, Role, require};
+use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
 use crate::model::safelink::read::{self, EventsQuery, RulesQuery};
 use crate::model::safelink::write::{self, RemoveInput, ReplaceInput, RuleInput};
@@ -456,8 +456,8 @@ pub struct RuleTemplate<'a> {
     pub copy_integrity: &'static str,
 }
 
-fn can_edit(role: Role) -> bool {
-    require(Some(role), Capability::SafelinkWrite).is_ok()
+fn can_edit(role: Grants) -> bool {
+    role.has(Permission::Safelink)
 }
 
 /// A service failure: a refusal page for an XRPC refusal, else the `500`.
@@ -479,7 +479,7 @@ async fn tab(
     st: &UiState,
     labeler_id: i64,
     did: &str,
-    role: Role,
+    role: Grants,
     csrf: &str,
     rules_view: bool,
     rf: &RuleFilter,

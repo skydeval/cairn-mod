@@ -436,7 +436,7 @@ fn opts<'a>(
         interactive_first: 0,
         background,
         cascade: true,
-        caller: Some(Role::Moderator),
+        caller: Some(Role::Moderator.into()),
         scheduled: None,
         mailer: Some(mailer),
     }
