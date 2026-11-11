@@ -6,7 +6,7 @@
 {% block eyebrow %}Service · Configure{% endblock %}
 {% block content %}
 <h1>Configure</h1>
-<nav class="tabs" aria-label="Configure"><a href="/ui/configure/safelink" aria-current="page">Link safety</a><a href="/ui/configure/policies">Policies</a><a href="/ui/configure/protected-tags">Protected tags</a><a href="/ui/configure/severity-levels">Severity levels</a><a href="/ui/configure/priority-levels">Priority levels</a><a href="/ui/configure/sets">Sets</a><a href="/ui/configure/thresholds">Strike thresholds</a></nav>
+{% let ctab = "safelink" %}{% include "configure_tabs.html" %}
 <p class="muted">URL and domain rules for the link services that follow cairn. cairn matches no link against them itself.</p>
 <nav class="tabs views" aria-label="Link safety"><a href="/ui/configure/safelink"{% if rules_view %} aria-current="page"{% endif %}>Rules</a><a href="/ui/configure/safelink/events"{% if !rules_view %} aria-current="page"{% endif %}>Events</a></nav>
 {% if rules_view %}

@@ -16,6 +16,9 @@
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
 //! - [`context`]: the Context section and the Private posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`labelers`]: Configure → Labelers, a labeler's pages and the
+//!   new-labeler wizard, under `/ui/configure/labelers`
+//!   and `/ui/labelers/`;
 //! - [`publish`]: a labeler's Publish screen and its publish sessions,
 //!   signed in as the labeler account, under
 //!   `/ui/labelers/{id}/publish`, `/ui/oauth/publish-callback` and
@@ -75,6 +78,7 @@ pub mod configure;
 pub mod context;
 pub mod email;
 pub mod inbox;
+pub mod labelers;
 pub mod oauth;
 pub mod outbox;
 pub mod publish;
@@ -559,6 +563,27 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
+        )
+        // : Configure → Labelers, a labeler's pages and
+        // the new-labeler wizard.
+        .route(labelers::LIST_PATH, get(labelers::list))
+        .route(
+            labelers::NEW_PATH,
+            get(labelers::new_page).post(labelers::new_post),
+        )
+        .route("/ui/labelers/{id}", get(labelers::overview))
+        .route("/ui/labelers/{id}/setup", get(labelers::resume))
+        .route(
+            "/ui/labelers/{id}/setup/{step}",
+            get(labelers::step_page).post(labelers::step_post),
+        )
+        .route(
+            "/ui/labelers/{id}/definitions/check",
+            axum::routing::post(labelers::definitions_check),
+        )
+        .route(
+            "/ui/labelers/{id}/{tab}",
+            get(labelers::tab_page).post(labelers::tab_post),
         )
         // : the Publish screen and its session.
         .route(

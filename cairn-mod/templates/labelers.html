@@ -1,0 +1,14 @@
+{% extends "screen.html" %}
+{% block title %}labelers{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Configure{% endblock %}
+{% block content %}
+<h1>Configure</h1>
+{% let ctab = "labelers" %}{% include "configure_tabs.html" %}
+<p class="muted">Every labeler of this instance. A moderation labeler has the full moderation surface; a labels-only labeler publishes labels only. The type is fixed when a labeler is created.</p>
+{% if can_create %}<p><a class="button new-labeler" href="/ui/labelers/new">New labeler</a></p>{% endif %}
+<div class="scroll"><table class="labelers"><thead><tr><th>Name</th><th>Type</th><th>State</th><th>Public DID</th><th>Handle</th><th>Twin</th><th>Documents</th><th>Records</th><th>Signing</th></tr></thead>
+<tbody>{% for r in rows %}<tr class="labeler-row" id="labeler-{{ r.id }}"><td><a href="{{ r.href }}">{{ r.name }}</a></td><td>{{ r.kind }}</td><td>{{ r.state }}</td><td><code>{{ r.did }}</code></td><td>{{ r.handle }}</td><td>{% if r.twin %}yes{% else %}no{% endif %}</td><td>{% for d in r.docs %}<span class="doc-state">{{ d }}</span> {% endfor %}</td><td>{{ r.records }}</td><td>{% if r.unable.is_empty() %}ok{% else %}{% for u in r.unable %}<span class="unable">{{ u }}</span> {% endfor %}{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endblock %}

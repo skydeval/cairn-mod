@@ -1,0 +1,79 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}new labeler{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Labelers · {% if name.is_empty() %}New labeler{% else %}{{ name }}{% endif %} · Setup{% endblock %}
+{% block content %}
+<h1>{% if name.is_empty() %}New labeler{% else %}Set up {{ name }}{% endif %}</h1>
+<ol class="steps">{% for s in steps %}<li class="{% if s.done %}done{% endif %}{% if s.current %} current{% endif %}">{% if s.href.is_empty() %}{{ s.title }}{% else %}<a href="{{ s.href }}"{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}</a>{% endif %}{% if s.done %} ✓{% endif %}</li>{% endfor %}</ol>
+{% if side == "private" %}<p class="banner twin-steps">These steps set up the private twin.</p>{% endif %}
+{% if !notice.is_empty() %}<p class="banner setup-notice">{{ notice }}</p>{% endif %}
+{% if !missing.is_empty() %}<p class="banner missing-permissions">Your role does not hold {% for m in missing %}<code>{{ m }}</code>{% if !loop.last %}, {% endif %}{% endfor %}{% if step == 1 %}, which setting up a labeler needs; ask a member who holds them{% else %}, which this step needs{% endif %}. Nothing is saved without them.</p>{% endif %}
+{% if missing.is_empty() %}
+<section class="card step" id="step-{{ step }}">
+{% if step == 1 %}<h2>Type and name</h2>
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<fieldset><legend>Type (fixed once created)</legend>
+<label><input type="radio" name="kind" value="moderation" required> Moderation labeler: reports, cases, takedowns and labels, as its own Ozone instance</label>
+{% if !contract_needed.is_empty() %}<p class="muted contract-needed">{{ contract_needed }}</p>{% endif %}
+<label><input type="radio" name="kind" value="labels_only"> Labels-only labeler: publishes labels only, no reports</label></fieldset>
+<label>Display name <input name="name" required></label>
+<label>Slug (lowercase letters, digits and dashes) <input name="slug" required></label>
+<button>Save and continue</button></form>
+{% else if step == 2 %}<h2>Identity</h2>
+<p>The labeler's DID and the host it is served on. No identity of this instance may use the same DID or host.</p>
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<fieldset><legend>DID method</legend>
+<label><input type="radio" name="doc_mode" value="cairn_web"{% if facts.doc_mode == "cairn_web" || facts.doc_mode.is_empty() %} checked{% endif %}> did:web on a host cairn serves (cairn hosts the document; the DID is did:web:&lt;host&gt;)</label>
+<label><input type="radio" name="doc_mode" value="external_web"{% if facts.doc_mode == "external_web" %} checked{% endif %}> did:web hosted elsewhere</label>
+<label><input type="radio" name="doc_mode" value="plc"{% if facts.doc_mode == "plc" %} checked{% endif %}> did:plc</label></fieldset>
+<label>DID (not needed for a did:web cairn hosts) <input name="did" value="{{ facts.did }}"></label>
+<label>Origin host <input name="host" value="{{ facts.host }}" required></label>
+<button>Save and continue</button></form>
+{% else if step == 3 %}<h2>Account</h2>
+<p>The labeler needs an atproto account with a repo at a PDS, for its service record. cairn does not create accounts: make one at a PDS for this DID, then give its PDS URL here.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<label>PDS URL <input name="pds_url" value="{{ facts.pds_url }}" required></label>
+{% if facts.doc_mode == "cairn_web" %}<label>Repo key (<code>did:key</code>) <input name="repo_key" value="{{ facts.repo_key }}" required></label>{% endif %}
+<button>Save and continue</button></form>
+{% else if step == 4 %}<h2>Key</h2>
+{% if facts.active_key.is_empty() %}<p>cairn generates the signing key in its key directory.</p>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Generate the key</button></form>
+{% else %}<p>Active key <code>{{ facts.active_key }}</code>.</p><form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>{% endif %}
+{% else if step == 5 %}<h2>Proxy</h2>
+<p>Add these blocks to the reverse proxy for <code>{{ facts.host }}</code>, then continue.</p>
+<p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
+<p class="reach">{{ facts.reach }}</p>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
+{% else if step == 6 %}<h2>DID document</h2>
+{% if facts.doc_mode == "cairn_web" %}<p>cairn serves this document now.</p>
+{% else if facts.doc_mode == "plc" %}<p>The document change runs on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen: sign in as the labeler account, enter the emailed PLC code. This step completes when the document check matches.</p>
+{% else %}<p>Set these entries in the document at its host: <code>#atproto_labeler</code> the origin, <code>#atproto_label</code> the active key <code>{{ facts.active_key }}</code>. This step completes when the document check matches.</p>{% endif %}
+{% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
+<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+{% if !facts.served.is_empty() %}<pre class="served">{{ facts.served }}</pre>{% endif %}
+<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Check and continue</button></form>
+{% else if step == 7 %}<h2>Definitions{% if moderation %} and reasons{% endif %}</h2>
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<label><input type="radio" name="source" value="default" checked> The default set</label>
+<label><input type="radio" name="source" value="copy"> A copy of <select name="from">{% for (oid, oname) in facts.others %}<option value="{{ oid }}">{{ oname }}</option>{% endfor %}</select></label>
+<label><input type="radio" name="source" value="empty"> Empty</label>
+<button>Save and continue</button></form>
+{% else if step == 8 %}<h2>Private twin</h2>
+{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>). Without one, this labeler does not moderate private posts.</p>
+{% if facts.has_twin %}<ol class="twin-steps">{% for t in facts.twin_steps %}<li class="{% if t.done %}done{% endif %}"><a href="{{ t.href }}">{{ t.title }}</a>{% if t.done %} ✓{% endif %}</li>{% endfor %}</ol>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="done"><button>Continue</button></form>
+{% else %}<p><a class="button" href="/ui/labelers/{{ id }}/setup/2?side=private">Add a private twin</a></p>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>{% endif %}
+{% endif %}
+{% else if step == 9 %}<h2>Publish</h2>
+<p>Publish the records on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen, then continue. Until they are published, the status header shows their drift.</p>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
+{% else %}<h2>Activate</h2>
+<p>Activation needs every identity's document check to match. From then on its DIDs and hosts are fixed. The first roles are granted on the Team screen.</p>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Activate</button></form>
+{% endif %}
+</section>
+{% endif %}
+{% endblock %}

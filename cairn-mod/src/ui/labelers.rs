@@ -1,0 +1,1697 @@
+//! Configure → Labelers, a labeler's pages and the new-labeler wizard
+//!, over [`crate::model::labeler::setup`].
+//!
+//! - **The list** (`GET /ui/configure/labelers`, the first Configure tab):
+//!   every labeler, to every member: name, type, state, public DID and
+//!   handle, twin, the document state per identity, the record status, and
+//!   unable-to-sign flags. "New labeler" for `instance.labelers`.
+//! - **A labeler's pages** (`GET /ui/labelers/{id}` and
+//!   `/ui/labelers/{id}/{tab}`), readable by every member, edited with the
+//!   tab's permission: Overview (per identity: DID, handle, origin and, on
+//!   request, its reachability, the DID-document mode, the document check
+//!   in Ozone's terms, the proxy blocks, the document cairn serves, and a
+//!   warning while prism has not confirmed the identity), Definitions (the
+//!   editor, with live validation), Reasons (moderation), Private twin
+//!   (moderation), Keys, Publish ([`super::publish`]), Team, and Requests
+//!   and rules (labels-only; not available yet, issues 9-11 and 9-12 come
+//!   after this release).
+//! - **The wizard** (`/ui/labelers/new`, `/ui/labelers/{id}/setup/{step}`),
+//!   in the spirit of Ozone's `ConfigurationFlow`: one step per screen,
+//!   each saved as a draft and resumable at its first step not done
+//!   (`/ui/labelers/{id}/setup`). Steps 2–6 take `?side=private` for the
+//!   twin (step 8). Each POST checks the step's permission first and writes
+//!   nothing without it.
+//!
+//! **Permissions** ([`may`]): `instance.labelers`, `labeler.setup`,
+//! `labeler.definitions` and `labeler.publish`. Until the permission model
+//! lands () each is today's gate for it, an active admin, as the
+//! Publish screen's [`super::publish::may_publish`]; [`may`] is the one
+//! place to swap.
+
+use std::collections::BTreeSet;
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use sqlx::PgPool;
+
+use super::actions::Fields;
+use super::publish::{Publisher, may_publish};
+use super::session::Session;
+use super::status::StatusView;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::db::TxError;
+use crate::error::Error;
+use crate::model::label_values::{Blurs, DefaultSetting, LabelDefinition, LabelValues, Severity};
+use crate::model::labeler::keys::{self, KeyError};
+use crate::model::labeler::registry::{DocMode, Identity, Kind, Labeler, Side};
+use crate::model::labeler::setup::{
+    self, CONTRACT_NEEDED, DocCheck, IdentityInput, List, ListSource, SetupError,
+};
+use crate::model::labeler::{PRIMARY, publish as model_publish};
+use crate::model::reasons::Reason;
+use crate::xrpc::proxy::{HostKind, blocks};
+
+/// The Configure tab.
+pub const LIST_PATH: &str = "/ui/configure/labelers";
+/// Wizard step 1.
+pub const NEW_PATH: &str = "/ui/labelers/new";
+
+/// A permission a labeler screen checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Perm {
+    /// `instance.labelers`: create labelers.
+    InstanceLabelers,
+    /// `labeler.setup`: identities, keys, proxy, twin.
+    Setup,
+    /// `labeler.definitions`: definitions and reasons.
+    Definitions,
+    /// `labeler.publish`: publish.
+    Publish,
+}
+
+impl Perm {
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InstanceLabelers => "instance.labelers",
+            Self::Setup => "labeler.setup",
+            Self::Definitions => "labeler.definitions",
+            Self::Publish => "labeler.publish",
+        }
+    }
+}
+
+/// Whether `did` holds `perm` (on labeler `labeler_id`, for a labeler
+/// permission). Today's gate for each, until  permission check
+/// replaces this: an active admin, whose built-in role carries all four
+///.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn may(
+    pool: &PgPool,
+    did: &str,
+    perm: Perm,
+    labeler_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let _ = perm;
+    may_publish(pool, did, labeler_id).await
+}
+
+fn unavailable() -> Response {
+    no_store(page(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "labelers",
+        "Labeler setup is not available on this instance.",
+    ))
+}
+
+fn not_found() -> Response {
+    no_store(page(StatusCode::NOT_FOUND, "labelers", "No such labeler."))
+}
+
+fn forbidden(perm: Perm) -> Response {
+    no_store(page(
+        StatusCode::FORBIDDEN,
+        "refused",
+        &format!("This needs the {} permission.", perm.name()),
+    ))
+}
+
+fn setup_refusal(e: SetupError) -> Response {
+    match e {
+        SetupError::Refused(m) => no_store(page(StatusCode::BAD_REQUEST, "refused", &m)),
+        SetupError::Key(KeyError::Refused(m) | KeyError::DirUnusable(m)) => {
+            no_store(page(StatusCode::BAD_REQUEST, "refused", &m))
+        }
+        SetupError::Tx(TxError::Db(e)) | SetupError::Key(KeyError::Tx(TxError::Db(e))) => {
+            Error::from(e).into_response()
+        }
+        other => {
+            tracing::error!(event = "labeler_setup_failed", error = %other);
+            no_store(page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "labelers",
+                "The change could not be saved.",
+            ))
+        }
+    }
+}
+
+fn kind_words(k: Kind) -> &'static str {
+    match k {
+        Kind::Moderation => "moderation",
+        Kind::LabelsOnly => "labels-only",
+    }
+}
+
+fn doc_mode_words(m: DocMode) -> &'static str {
+    match m {
+        DocMode::CairnWeb => "did:web, cairn hosts the document",
+        DocMode::ExternalWeb => "did:web hosted elsewhere",
+        DocMode::Plc => "did:plc",
+    }
+}
+
+/// One row of the labelers list.
+#[derive(Debug, Clone)]
+pub struct LabelerRow {
+    /// `labeler.id`.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// Where its name links (setup for a draft).
+    pub href: String,
+    /// Its type, in words.
+    pub kind: &'static str,
+    /// Its state.
+    pub state: String,
+    /// Its public DID, or empty.
+    pub did: String,
+    /// Its public handle, or empty.
+    pub handle: String,
+    /// Whether it has a twin.
+    pub twin: bool,
+    /// The document state per identity, as `side: state`.
+    pub docs: Vec<String>,
+    /// The record status.
+    pub records: String,
+    /// The identities unable to sign.
+    pub unable: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "labelers.html")]
+struct ListTemplate<'a> {
+    status: &'a StatusView,
+    did: &'a str,
+    role: &'a str,
+    csrf: &'a str,
+    rows: Vec<LabelerRow>,
+    can_create: bool,
+}
+
+/// The identity facts the registry does not hold.
+#[derive(Debug, Clone, Default)]
+struct IdentityExtra {
+    handle: Option<String>,
+    doc_state: Option<String>,
+    can_sign: bool,
+    prism_confirmed: bool,
+}
+
+async fn extras(
+    pool: &PgPool,
+) -> Result<std::collections::HashMap<i64, IdentityExtra>, sqlx::Error> {
+    type Row = (i64, Option<String>, Option<String>, bool, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, handle, doc_state, can_sign, prism_confirmed_at IS NOT NULL
+         FROM labeler_identity",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, handle, doc_state, can_sign, prism_confirmed)| {
+            (
+                id,
+                IdentityExtra {
+                    handle,
+                    doc_state,
+                    can_sign,
+                    prism_confirmed,
+                },
+            )
+        })
+        .collect())
+}
+
+fn setup_ctx(st: &UiState) -> Option<&std::sync::Arc<Publisher>> {
+    st.flows.publisher()
+}
+
+/// `GET /ui/configure/labelers`.
+pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Some(p) = setup_ctx(&st) else {
+        return unavailable();
+    };
+    let gathered = async {
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        let extra = extras(&st.pool).await?;
+        let drift = model_publish::drift(&st.pool, p.registry(), p.mode_now()).await?;
+        let can = may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await?;
+        Ok::<_, sqlx::Error>((status, extra, drift, can))
+    };
+    let (status, extra, drift, can_create) = match gathered.await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let rows = p
+        .registry()
+        .labelers()
+        .iter()
+        .map(|l| {
+            let public = l.identity(Side::Public);
+            let ex = |i: &Identity| extra.get(&i.id).cloned().unwrap_or_default();
+            let drifting: Vec<String> = drift
+                .iter()
+                .filter(|d| l.identities.iter().any(|i| i.did == d.did))
+                .map(|d| format!("{} {}", d.record, d.state))
+                .collect();
+            LabelerRow {
+                id: l.id,
+                name: l.display_name.clone(),
+                href: if l.state == "draft" {
+                    format!("/ui/labelers/{}/setup", l.id)
+                } else {
+                    format!("/ui/labelers/{}", l.id)
+                },
+                kind: kind_words(l.kind),
+                state: l.state.clone(),
+                did: public.map(|i| i.did.clone()).unwrap_or_default(),
+                handle: public.and_then(|i| ex(i).handle).unwrap_or_default(),
+                twin: l.identity(Side::Private).is_some(),
+                docs: l
+                    .identities
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{}: {}",
+                            i.side.as_str(),
+                            ex(i).doc_state.unwrap_or_else(|| "not checked".into())
+                        )
+                    })
+                    .collect(),
+                records: if drifting.is_empty() {
+                    "in sync".into()
+                } else {
+                    drifting.join(", ")
+                },
+                unable: l
+                    .identities
+                    .iter()
+                    .filter(|i| !ex(i).can_sign)
+                    .map(|i| format!("{} unable to sign", i.side.as_str()))
+                    .collect(),
+            }
+        })
+        .collect();
+    no_store(render(
+        StatusCode::OK,
+        &ListTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            rows,
+            can_create,
+        },
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// A labeler's pages
+// ---------------------------------------------------------------------------
+
+/// One sub-tab link.
+#[derive(Debug, Clone)]
+pub struct SubTab {
+    /// Its path.
+    pub href: String,
+    /// Its label.
+    pub label: &'static str,
+    /// The current one.
+    pub current: bool,
+}
+
+fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
+    let mut tabs = vec![("", "Overview"), ("definitions", "Definitions")];
+    if l.kind == Kind::Moderation {
+        tabs.push(("reasons", "Reasons"));
+        tabs.push(("twin", "Private twin"));
+    } else {
+        tabs.push(("requests", "Requests and rules"));
+    }
+    tabs.extend([("keys", "Keys"), ("publish", "Publish"), ("team", "Team")]);
+    tabs.into_iter()
+        .map(|(seg, label)| SubTab {
+            href: if seg.is_empty() {
+                format!("/ui/labelers/{}", l.id)
+            } else {
+                format!("/ui/labelers/{}/{seg}", l.id)
+            },
+            label,
+            current: seg == current,
+        })
+        .collect()
+}
+
+/// One check line in Ozone's terms.
+#[derive(Debug, Clone)]
+pub struct CheckLine {
+    /// Ozone's name (`needs.identity`, …).
+    pub term: &'static str,
+    /// What it means.
+    pub what: &'static str,
+    /// It holds.
+    pub ok: bool,
+}
+
+fn check_lines(c: &DocCheck, record: bool) -> Vec<CheckLine> {
+    vec![
+        CheckLine {
+            term: "needs.identity",
+            what: "the DID resolves",
+            ok: c.identity,
+        },
+        CheckLine {
+            term: "needs.service",
+            what: "#atproto_labeler is present",
+            ok: c.service,
+        },
+        CheckLine {
+            term: "matching.service",
+            what: "#atproto_labeler is the origin",
+            ok: c.service_matches,
+        },
+        CheckLine {
+            term: "needs.key",
+            what: "#atproto_label is present",
+            ok: c.key,
+        },
+        CheckLine {
+            term: "matching.key",
+            what: "#atproto_label is the active key",
+            ok: c.key_matches,
+        },
+        CheckLine {
+            term: "needs.pds",
+            what: "#atproto_pds is present",
+            ok: c.pds,
+        },
+        CheckLine {
+            term: "needs.record",
+            what: "a service record is published",
+            ok: record,
+        },
+    ]
+}
+
+/// One identity's Overview section.
+#[derive(Debug, Clone, Default)]
+pub struct IdentityView {
+    /// `public` or `private`.
+    pub side: &'static str,
+    /// The DID.
+    pub did: String,
+    /// The handle, or empty.
+    pub handle: String,
+    /// The origin.
+    pub origin: String,
+    /// The document mode, in words.
+    pub doc_mode: &'static str,
+    /// The document check.
+    pub checks: Vec<CheckLine>,
+    /// Why the document could not be read, or empty.
+    pub unreadable: String,
+    /// The document cairn serves, or empty.
+    pub served: String,
+    /// The prism warning, or empty.
+    pub prism: String,
+    /// The unable-to-sign line, or empty.
+    pub unable: String,
+    /// The Caddy block, or empty (the primary's are the shipped templates).
+    pub caddy: String,
+    /// The nginx blocks.
+    pub nginx: String,
+    /// The reachability check's result, or empty when not asked.
+    pub reach: String,
+    /// The active key, or empty.
+    pub active_key: String,
+}
+
+async fn reach(st: &UiState, i: &Identity) -> String {
+    let path = if i.doc_mode == DocMode::CairnWeb {
+        "/.well-known/did.json"
+    } else {
+        "/xrpc/com.atproto.label.queryLabels?uriPatterns=at%3A%2F%2Fnone"
+    };
+    let Ok(url) = url::Url::parse(&format!("{}{path}", i.origin.trim_end_matches('/'))) else {
+        return "the origin is not a URL".into();
+    };
+    match st
+        .flows
+        .http()
+        .get(&url, Default::default(), model_publish::READ_LIMITS)
+        .await
+    {
+        Ok(a) => format!("reachable: {url} answered {}", a.status),
+        Err(e) => format!("not reachable: {e}"),
+    }
+}
+
+async fn identity_view(
+    st: &UiState,
+    l: &Labeler,
+    i: &Identity,
+    extra: &IdentityExtra,
+    check_reach: bool,
+) -> Result<IdentityView, sqlx::Error> {
+    let c = setup::doc_check(st.flows.resolver(), i).await;
+    let record: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM labeler_publish
+                        WHERE identity_id = $1 AND record_kind = 'service' AND read_state = 'ok')",
+    )
+    .bind(i.id)
+    .fetch_one(&st.pool)
+    .await?;
+    let (caddy, nginx) = if l.is_primary {
+        (String::new(), String::new())
+    } else {
+        let b = blocks(HostKind::of(l.kind, i.side), &i.host);
+        (b.caddy, b.nginx)
+    };
+    Ok(IdentityView {
+        side: i.side.as_str(),
+        did: i.did.clone(),
+        handle: extra.handle.clone().unwrap_or_default(),
+        origin: i.origin.clone(),
+        doc_mode: doc_mode_words(i.doc_mode),
+        checks: check_lines(&c, record),
+        unreadable: c.unreadable.clone().unwrap_or_default(),
+        served: c.served.clone().unwrap_or_default(),
+        prism: if extra.prism_confirmed {
+            String::new()
+        } else {
+            format!(
+                "Not yet confirmed at prism: until it is, a takedown that needs prism waits. The operator checks it with cairn admin labeler probe {}.",
+                i.did
+            )
+        },
+        unable: if extra.can_sign {
+            String::new()
+        } else {
+            "This identity is unable to sign; see the status header and cairn admin key list."
+                .into()
+        },
+        caddy,
+        nginx,
+        reach: if check_reach {
+            reach(st, i).await
+        } else {
+            String::new()
+        },
+        active_key: i.active_key.clone().unwrap_or_default(),
+    })
+}
+
+/// One definition row.
+#[derive(Debug, Clone)]
+pub struct DefinitionRow {
+    /// The identifier.
+    pub identifier: String,
+    /// Severity.
+    pub severity: String,
+    /// Blurs.
+    pub blurs: String,
+    /// Default setting.
+    pub default_setting: String,
+    /// Adult only.
+    pub adult_only: bool,
+    /// Locales, one per line.
+    pub locales: String,
+    /// `active` or `removed`.
+    pub state: String,
+    /// Labels in force.
+    pub in_force: i64,
+}
+
+/// One reason row.
+#[derive(Debug, Clone)]
+pub struct ReasonRow {
+    /// The token.
+    pub token: String,
+    /// The group id.
+    pub group: String,
+    /// Locales, one per line.
+    pub locales: String,
+    /// `active` or `removed`.
+    pub state: String,
+}
+
+/// One key row.
+#[derive(Debug, Clone)]
+pub struct KeyView {
+    /// `labeler_key.id`.
+    pub id: i64,
+    /// Its number.
+    pub n: i32,
+    /// Its file.
+    pub file: String,
+    /// Its `did:key`, or empty.
+    pub public_key: String,
+    /// Its state.
+    pub state: String,
+}
+
+/// One identity's keys.
+#[derive(Debug, Clone)]
+pub struct KeysView {
+    /// `public` or `private`.
+    pub side: &'static str,
+    /// The DID.
+    pub did: String,
+    /// Its key rows.
+    pub keys: Vec<KeyView>,
+    /// It has an active key.
+    pub active: bool,
+}
+
+/// One member with a role on the labeler.
+#[derive(Debug, Clone)]
+pub struct TeamRow {
+    /// The member.
+    pub did: String,
+    /// The role's name, or empty.
+    pub role: String,
+    /// Disabled on this labeler.
+    pub disabled: bool,
+}
+
+#[derive(Template)]
+#[template(path = "labeler.html")]
+struct LabelerTemplate<'a> {
+    status: &'a StatusView,
+    did: &'a str,
+    role: &'a str,
+    csrf: &'a str,
+    id: i64,
+    name: String,
+    kind: &'static str,
+    moderation: bool,
+    state: String,
+    draft: bool,
+    tab: &'a str,
+    tabs: Vec<SubTab>,
+    notice: String,
+    can_setup: bool,
+    can_definitions: bool,
+    identities: Vec<IdentityView>,
+    definitions: Vec<DefinitionRow>,
+    reasons: Vec<ReasonRow>,
+    keys: Vec<KeysView>,
+    team: Vec<TeamRow>,
+    has_twin: bool,
+}
+
+const LABELER_TABS: [&str; 7] = [
+    "definitions",
+    "reasons",
+    "twin",
+    "requests",
+    "keys",
+    "team",
+    "",
+];
+
+/// `?check=1` asks the Overview for each origin's reachability.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CheckQuery {
+    /// Any value asks.
+    pub check: String,
+}
+
+async fn labeler_page(
+    st: &UiState,
+    s: &Session,
+    id: i64,
+    tab: &str,
+    check_reach: bool,
+    status_code: StatusCode,
+    notice: &str,
+) -> Response {
+    let Some(p) = setup_ctx(st) else {
+        return unavailable();
+    };
+    if let Err(e) = p.registry().reload(id).await {
+        return Error::from(e).into_response();
+    }
+    let Some(entry) = p.registry().entry(id) else {
+        return not_found();
+    };
+    let l = entry.labeler.get();
+    let r = async {
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        let extra = extras(&st.pool).await?;
+        let can_setup = may(&st.pool, &s.did, Perm::Setup, id).await?;
+        let can_definitions = may(&st.pool, &s.did, Perm::Definitions, id).await?;
+        let mut identities = Vec::new();
+        if tab.is_empty() || tab == "twin" {
+            for i in &l.identities {
+                if tab == "twin" && i.side != Side::Private {
+                    continue;
+                }
+                let ex = extra.get(&i.id).cloned().unwrap_or_default();
+                identities.push(identity_view(st, &l, i, &ex, check_reach).await?);
+            }
+        }
+        let mut definitions = Vec::new();
+        if tab == "definitions" {
+            type Row = (
+                String,
+                String,
+                String,
+                String,
+                bool,
+                serde_json::Value,
+                String,
+            );
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT identifier, severity, blurs, default_setting, adult_only, locales, state
+                 FROM label_definition WHERE labeler_id = $1
+                 ORDER BY state = 'removed', position, id",
+            )
+            .bind(id)
+            .fetch_all(&st.pool)
+            .await?;
+            for (identifier, severity, blurs, default_setting, adult_only, loc, state) in rows {
+                let locales: Vec<crate::model::reasons::Locale> =
+                    serde_json::from_value(loc).unwrap_or_default();
+                let in_force = setup::in_force(&st.pool, id, &identifier).await?;
+                definitions.push(DefinitionRow {
+                    identifier,
+                    severity,
+                    blurs,
+                    default_setting,
+                    adult_only,
+                    locales: setup::locales_text(&locales),
+                    state,
+                    in_force,
+                });
+            }
+        }
+        let mut reasons = Vec::new();
+        if tab == "reasons" {
+            let rows: Vec<(String, String, serde_json::Value, String)> = sqlx::query_as(
+                "SELECT token, group_id, locales, state FROM report_reason WHERE labeler_id = $1
+                 ORDER BY state = 'removed', position, id",
+            )
+            .bind(id)
+            .fetch_all(&st.pool)
+            .await?;
+            for (token, group, loc, state) in rows {
+                let locales: Vec<crate::model::reasons::Locale> =
+                    serde_json::from_value(loc).unwrap_or_default();
+                reasons.push(ReasonRow {
+                    token,
+                    group,
+                    locales: setup::locales_text(&locales),
+                    state,
+                });
+            }
+        }
+        let mut keys_view = Vec::new();
+        if tab == "keys" {
+            let mut conn = st.pool.acquire().await?;
+            for i in &l.identities {
+                let rows = keys::key_rows(&mut conn, i.id).await?;
+                keys_view.push(KeysView {
+                    side: i.side.as_str(),
+                    did: i.did.clone(),
+                    active: rows.iter().any(|r| r.state == "active"),
+                    keys: rows
+                        .into_iter()
+                        .map(|r| KeyView {
+                            id: r.id,
+                            n: r.n,
+                            file: r.file,
+                            public_key: r.public_key.unwrap_or_default(),
+                            state: r.state,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        let mut team = Vec::new();
+        if tab == "team" {
+            let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+                "SELECT m.member_did, r.name, m.disabled FROM member_role m
+                 LEFT JOIN role r ON r.id = m.role_id
+                 WHERE m.labeler_id = $1 ORDER BY m.member_did",
+            )
+            .bind(id)
+            .fetch_all(&st.pool)
+            .await?;
+            team = rows
+                .into_iter()
+                .map(|(did, role, disabled)| TeamRow {
+                    did,
+                    role: role.unwrap_or_default(),
+                    disabled,
+                })
+                .collect();
+        }
+        Ok::<_, sqlx::Error>((
+            status,
+            can_setup,
+            can_definitions,
+            identities,
+            definitions,
+            reasons,
+            keys_view,
+            team,
+        ))
+    };
+    let (status, can_setup, can_definitions, identities, definitions, reasons, keys, team) =
+        match r.await {
+            Ok(v) => v,
+            Err(e) => return Error::from(e).into_response(),
+        };
+    no_store(render(
+        status_code,
+        &LabelerTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            id,
+            name: l.display_name.clone(),
+            kind: kind_words(l.kind),
+            moderation: l.kind == Kind::Moderation,
+            state: l.state.clone(),
+            draft: l.state == "draft",
+            tab,
+            tabs: sub_tabs(&l, tab),
+            notice: notice.to_owned(),
+            can_setup,
+            can_definitions,
+            identities,
+            definitions,
+            reasons,
+            keys,
+            team,
+            has_twin: l.identity(Side::Private).is_some(),
+        },
+    ))
+}
+
+/// `GET /ui/labelers/{id}`: the Overview.
+pub async fn overview(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    Query(q): Query<CheckQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    labeler_page(&st, &s, id, "", !q.check.is_empty(), StatusCode::OK, "").await
+}
+
+fn tab_of(seg: &str) -> Option<&'static str> {
+    LABELER_TABS
+        .iter()
+        .copied()
+        .find(|t| *t == seg && !t.is_empty())
+}
+
+/// `GET /ui/labelers/{id}/{tab}`.
+pub async fn tab_page(
+    State(st): State<UiState>,
+    Path((id, seg)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Some(tab) = tab_of(&seg) else {
+        return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such tab."));
+    };
+    labeler_page(&st, &s, id, tab, false, StatusCode::OK, "").await
+}
+
+fn definition_of(f: &Fields) -> Result<LabelDefinition, String> {
+    let parse = |field: &str, v: &str| -> Result<serde_json::Value, String> {
+        if v.is_empty() {
+            return Err(format!("Choose a {field}."));
+        }
+        Ok(serde_json::Value::String(v.to_owned()))
+    };
+    let severity: Severity = serde_json::from_value(parse("severity", f.get("severity"))?)
+        .map_err(|_| "Unknown severity.".to_owned())?;
+    let blurs: Blurs = serde_json::from_value(parse("blurs value", f.get("blurs"))?)
+        .map_err(|_| "Unknown blurs value.".to_owned())?;
+    let default_setting: DefaultSetting =
+        serde_json::from_value(parse("default setting", f.get("default_setting"))?)
+            .map_err(|_| "Unknown default setting.".to_owned())?;
+    Ok(LabelDefinition {
+        identifier: f.get("identifier").trim().to_owned(),
+        severity,
+        blurs,
+        default_setting,
+        adult_only: f.on("adult_only"),
+        locales: setup::parse_locales(f.get("locales"))?,
+    })
+}
+
+#[derive(Template)]
+#[template(
+    source = "<ul class=\"problems\" id=\"definition-problems\">{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>",
+    ext = "html"
+)]
+struct ProblemsTemplate {
+    problems: Vec<String>,
+}
+
+/// `POST /ui/labelers/{id}/definitions/check` (CSRF): the Definitions
+/// form's live validation, as the member types; writes nothing.
+pub async fn definitions_check(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let _ = id;
+    let f = Fields::parse(&body);
+    let problems = match definition_of(&f) {
+        Ok(d) => LabelValues { values: vec![d] }.problems(),
+        Err(m) => vec![m],
+    };
+    no_store(render(StatusCode::OK, &ProblemsTemplate { problems }))
+}
+
+/// `POST /ui/labelers/{id}/{tab}` (CSRF): one edit of the tab, by its `op`.
+pub async fn tab_post(
+    State(st): State<UiState>,
+    Path((id, seg)): Path<(i64, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let Some(p) = setup_ctx(&st) else {
+        return unavailable();
+    };
+    let Some(tab) = tab_of(&seg) else {
+        return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such tab."));
+    };
+    let Some(entry) = p.registry().entry(id) else {
+        return not_found();
+    };
+    let l = entry.labeler.get();
+    let perm = match tab {
+        "definitions" | "reasons" => Perm::Definitions,
+        "keys" => Perm::Setup,
+        _ => return no_store(page(StatusCode::NOT_FOUND, "labelers", "Nothing to do.")),
+    };
+    match may(&st.pool, &s.did, perm, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(event = "ui_labeler_refused", did = %s.did, labeler = id, tab);
+            return forbidden(perm);
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let f = Fields::parse(&body);
+    let key = f.get("key").to_owned();
+    let r: Result<String, SetupError> = match (tab, f.get("op")) {
+        ("definitions", "save") => match definition_of(&f) {
+            Ok(d) => setup::save_definition(&st.pool, &s.did, id, &d)
+                .await
+                .map(|()| String::new()),
+            Err(m) => Err(SetupError::Refused(m)),
+        },
+        ("definitions", "remove") => setup::remove_definition(&st.pool, &s.did, id, &key)
+            .await
+            .map(|n| {
+                if n > 0 {
+                    format!(
+                        "{n} labels in force use {key}; clients will lose its name and blur settings once you publish."
+                    )
+                } else {
+                    String::new()
+                }
+            }),
+        ("definitions", op @ ("up" | "down")) => {
+            setup::reorder(&st.pool, &s.did, id, List::Definitions, &key, op == "up")
+                .await
+                .map(|()| String::new())
+        }
+        ("reasons", "save") if l.kind == Kind::Moderation => {
+            match setup::parse_locales(f.get("locales")) {
+                Ok(locales) => setup::save_reason(
+                    &st.pool,
+                    &s.did,
+                    id,
+                    &Reason {
+                        token: f.get("token").trim().to_owned(),
+                        group: f.get("group").trim().to_owned(),
+                        locales,
+                    },
+                    f.get("group_name"),
+                )
+                .await
+                .map(|()| String::new()),
+                Err(m) => Err(SetupError::Refused(m)),
+            }
+        }
+        ("reasons", "remove") => setup::remove_reason(&st.pool, &s.did, id, &key)
+            .await
+            .map(|()| String::new()),
+        ("reasons", op @ ("up" | "down")) => {
+            setup::reorder(&st.pool, &s.did, id, List::Reasons, &key, op == "up")
+                .await
+                .map(|()| String::new())
+        }
+        ("reasons", "default") => setup::default_reasons(&st.pool, &s.did, id)
+            .await
+            .map(|()| String::new()),
+        ("keys", "delete_orphan") => match key.parse::<i64>() {
+            Ok(key_id) => {
+                let owned: Result<bool, sqlx::Error> = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM labeler_key k JOIN labeler_identity i
+                                    ON i.id = k.identity_id WHERE k.id = $1 AND i.labeler_id = $2)",
+                )
+                .bind(key_id)
+                .bind(id)
+                .fetch_one(&st.pool)
+                .await;
+                match owned {
+                    Ok(true) => keys::delete_orphan(&st.pool, &p.key_dir(), key_id)
+                        .await
+                        .map(|()| String::new())
+                        .map_err(SetupError::from),
+                    Ok(false) => Err(SetupError::Refused("No such key of this labeler.".into())),
+                    Err(e) => Err(SetupError::from(e)),
+                }
+            }
+            Err(_) => Err(SetupError::Refused("No such key.".into())),
+        },
+        ("keys", "generate") => {
+            let side = if f.get("side") == "private" {
+                Side::Private
+            } else {
+                Side::Public
+            };
+            setup::generate_key(&st.pool, &p.key_dir(), &s.did, id, side)
+                .await
+                .map(|_| String::new())
+        }
+        _ => Err(SetupError::Refused("Nothing to do.".into())),
+    };
+    match r {
+        Ok(notice) => {
+            if let Err(e) = p.registry().reload(id).await {
+                return Error::from(e).into_response();
+            }
+            tracing::info!(event = "ui_labeler_saved", did = %s.did, labeler = id, tab, op = f.get("op"));
+            if notice.is_empty() {
+                no_store(see_other(&format!("/ui/labelers/{id}/{tab}")))
+            } else {
+                labeler_page(&st, &s, id, tab, false, StatusCode::OK, &notice).await
+            }
+        }
+        Err(e) => setup_refusal(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The wizard
+// ---------------------------------------------------------------------------
+
+const STEP_TITLES: [&str; 10] = [
+    "Type and name",
+    "Identity",
+    "Account",
+    "Key",
+    "Proxy",
+    "DID document",
+    "Definitions and reasons",
+    "Private twin",
+    "Publish",
+    "Activate",
+];
+
+/// One step in the wizard's step list.
+#[derive(Debug, Clone)]
+pub struct StepView {
+    /// Its number.
+    pub n: u8,
+    /// Its title.
+    pub title: &'static str,
+    /// Done.
+    pub done: bool,
+    /// The step shown.
+    pub current: bool,
+    /// Its link.
+    pub href: String,
+}
+
+/// Which wizard steps are done: index `n - 1` for step `n`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress(pub [bool; 10]);
+
+impl Progress {
+    /// The first step not done (11 when every step is).
+    pub fn current(&self) -> u8 {
+        self.0
+            .iter()
+            .position(|d| !d)
+            .map_or(11, |i| u8::try_from(i + 1).unwrap_or(11))
+    }
+}
+
+/// Steps 2–6 of `side`: identity, account, key, proxy, document.
+fn side_steps(l: &Labeler, side: Side, marked: &BTreeSet<(u8, String)>) -> [bool; 5] {
+    let Some(i) = l.identity(side) else {
+        return [false; 5];
+    };
+    let m = |n: u8| marked.contains(&(n, side.as_str().to_owned()));
+    [
+        true,
+        i.pds_url.is_some() && (i.doc_mode != DocMode::CairnWeb || i.repo_key.is_some()),
+        i.active_key.is_some(),
+        m(5),
+        m(6),
+    ]
+}
+
+/// A labeler's wizard progress.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Error> {
+    let marked = setup::marked(pool, l.id).await?;
+    let lists = setup::lists_started(pool, l.id).await?;
+    let public = side_steps(l, Side::Public, &marked);
+    let m = |n: u8| marked.contains(&(n, "public".to_owned()));
+    let mut done = [false; 10];
+    done[0] = true;
+    done[1..6].copy_from_slice(&public);
+    done[6] = lists;
+    done[7] = l.kind == Kind::LabelsOnly || m(8);
+    done[8] = m(9);
+    done[9] = l.state != "draft";
+    Ok(Progress(done))
+}
+
+/// `?side=private`: steps 2–6 for the twin.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SideQuery {
+    /// `private` for the twin.
+    pub side: String,
+}
+
+impl SideQuery {
+    fn side(&self) -> Side {
+        if self.side == "private" {
+            Side::Private
+        } else {
+            Side::Public
+        }
+    }
+}
+
+/// The step page's facts.
+#[derive(Debug, Clone, Default)]
+pub struct StepFacts {
+    /// The identity's DID, or empty.
+    pub did: String,
+    /// Its host, or empty.
+    pub host: String,
+    /// Its document mode (`cairn_web`, …), or empty.
+    pub doc_mode: String,
+    /// Its PDS URL, or empty.
+    pub pds_url: String,
+    /// Its repo key, or empty.
+    pub repo_key: String,
+    /// Its active key, or empty.
+    pub active_key: String,
+    /// The proxy blocks.
+    pub caddy: String,
+    /// The nginx blocks.
+    pub nginx: String,
+    /// The reachability result, or empty.
+    pub reach: String,
+    /// The document check.
+    pub checks: Vec<CheckLine>,
+    /// Why the document could not be read, or empty.
+    pub unreadable: String,
+    /// The document cairn serves, or empty.
+    pub served: String,
+    /// The twin's steps 2–6, done.
+    pub twin_steps: Vec<StepView>,
+    /// It has a twin.
+    pub has_twin: bool,
+    /// Other labelers to copy lists from: `(id, name)`.
+    pub others: Vec<(i64, String)>,
+}
+
+#[derive(Template)]
+#[template(path = "labeler_setup.html")]
+struct SetupTemplate<'a> {
+    status: &'a StatusView,
+    did: &'a str,
+    role: &'a str,
+    csrf: &'a str,
+    id: i64,
+    name: String,
+    moderation: bool,
+    steps: Vec<StepView>,
+    step: u8,
+    side: &'static str,
+    action: String,
+    notice: String,
+    missing: Vec<&'static str>,
+    contract_needed: String,
+    facts: StepFacts,
+}
+
+fn action_of(id: i64, step: u8, side: Side) -> String {
+    match (step, side) {
+        (1, _) => NEW_PATH.to_owned(),
+        (_, Side::Private) => format!("/ui/labelers/{id}/setup/{step}?side=private"),
+        (_, Side::Public) => format!("/ui/labelers/{id}/setup/{step}"),
+    }
+}
+
+/// `GET /ui/labelers/new`: step 1. A member whose role lacks a permission
+/// the wizard needs is told so here, before anything is saved.
+pub async fn new_page(State(st): State<UiState>, headers: HeaderMap) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    new_response(&st, &s, StatusCode::OK, "").await
+}
+
+async fn new_response(st: &UiState, s: &Session, code: StatusCode, notice: &str) -> Response {
+    let r = async {
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        let mut missing = Vec::new();
+        for perm in [
+            Perm::InstanceLabelers,
+            Perm::Setup,
+            Perm::Definitions,
+            Perm::Publish,
+        ] {
+            if !may(&st.pool, &s.did, perm, PRIMARY).await? {
+                missing.push(perm.name());
+            }
+        }
+        let mut conn = st.pool.acquire().await?;
+        let contracted = setup::contracted(&mut conn).await?;
+        Ok::<_, sqlx::Error>((status, missing, contracted))
+    };
+    let (status, missing, contracted) = match r.await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        code,
+        &SetupTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            id: 0,
+            name: String::new(),
+            moderation: true,
+            steps: step_views(0, Progress::default(), 1),
+            step: 1,
+            side: "public",
+            action: action_of(0, 1, Side::Public),
+            notice: notice.to_owned(),
+            missing,
+            contract_needed: if contracted {
+                String::new()
+            } else {
+                CONTRACT_NEEDED.to_owned()
+            },
+            facts: StepFacts::default(),
+        },
+    ))
+}
+
+fn step_views(id: i64, p: Progress, current: u8) -> Vec<StepView> {
+    STEP_TITLES
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let n = u8::try_from(i + 1).unwrap_or(0);
+            StepView {
+                n,
+                title,
+                done: p.0[i],
+                current: n == current,
+                href: if id == 0 {
+                    String::new()
+                } else {
+                    format!("/ui/labelers/{id}/setup/{n}")
+                },
+            }
+        })
+        .collect()
+}
+
+/// `POST /ui/labelers/new` (CSRF): step 1, the draft (form: `kind`
+/// `moderation` or `labels_only`, `name`, `slug`).
+pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let Some(p) = setup_ctx(&st) else {
+        return unavailable();
+    };
+    match may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(event = "ui_labeler_refused", did = %s.did, step = 1);
+            return forbidden(Perm::InstanceLabelers);
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let f = Fields::parse(&body);
+    let kind = match f.get("kind") {
+        "moderation" => Kind::Moderation,
+        "labels_only" => Kind::LabelsOnly,
+        _ => {
+            return no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                "Choose the labeler's type: moderation or labels-only.",
+            ));
+        }
+    };
+    match setup::create(&st.pool, &s.did, kind, f.get("slug"), f.get("name")).await {
+        Ok(id) => {
+            if let Err(e) = p.registry().reload(id).await {
+                return Error::from(e).into_response();
+            }
+            tracing::info!(event = "ui_labeler_created", did = %s.did, labeler = id);
+            no_store(see_other(&format!("/ui/labelers/{id}/setup/2")))
+        }
+        Err(SetupError::Refused(m)) => new_response(&st, &s, StatusCode::BAD_REQUEST, &m).await,
+        Err(e) => setup_refusal(e),
+    }
+}
+
+/// `GET /ui/labelers/{id}/setup`: resume at the first step not done.
+pub async fn resume(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = signed_in(&st.pool, &headers).await {
+        return r;
+    }
+    let Some(p) = setup_ctx(&st) else {
+        return unavailable();
+    };
+    if let Err(e) = p.registry().reload(id).await {
+        return Error::from(e).into_response();
+    }
+    let Some(entry) = p.registry().entry(id) else {
+        return not_found();
+    };
+    let l = entry.labeler.get();
+    match progress(&st.pool, &l).await {
+        Ok(pr) if pr.current() > 10 => no_store(see_other(&format!("/ui/labelers/{id}"))),
+        Ok(pr) => no_store(see_other(&format!(
+            "/ui/labelers/{id}/setup/{}",
+            pr.current()
+        ))),
+        Err(e) => Error::from(e).into_response(),
+    }
+}
+
+/// The permissions step `step` needs: 2–6 and 8 `labeler.setup`
+/// (6 for a `did:plc` also `labeler.publish`), 7 `labeler.definitions`,
+/// 9 `labeler.publish`, 10 `labeler.setup`.
+pub fn step_perms(step: u8, plc: bool) -> Vec<Perm> {
+    match step {
+        1 => vec![Perm::InstanceLabelers],
+        6 if plc => vec![Perm::Setup, Perm::Publish],
+        7 => vec![Perm::Definitions],
+        9 => vec![Perm::Publish],
+        _ => vec![Perm::Setup],
+    }
+}
+
+async fn step_response(
+    st: &UiState,
+    s: &Session,
+    id: i64,
+    step: u8,
+    side: Side,
+    code: StatusCode,
+    notice: &str,
+) -> Response {
+    let Some(p) = setup_ctx(st) else {
+        return unavailable();
+    };
+    if let Err(e) = p.registry().reload(id).await {
+        return Error::from(e).into_response();
+    }
+    let Some(entry) = p.registry().entry(id) else {
+        return not_found();
+    };
+    let l = entry.labeler.get();
+    if !(2..=10).contains(&step) {
+        return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such step."));
+    }
+    let r = async {
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        let pr = progress(&st.pool, &l).await?;
+        let plc = l.identity(side).is_some_and(|i| i.doc_mode == DocMode::Plc);
+        let mut missing = Vec::new();
+        for perm in step_perms(step, plc) {
+            if !may(&st.pool, &s.did, perm, id).await? {
+                missing.push(perm.name());
+            }
+        }
+        let mut facts = StepFacts {
+            has_twin: l.identity(Side::Private).is_some(),
+            ..StepFacts::default()
+        };
+        if let Some(i) = l.identity(side) {
+            facts.did.clone_from(&i.did);
+            facts.host.clone_from(&i.host);
+            facts.doc_mode = i.doc_mode.as_str().to_owned();
+            facts.pds_url = i.pds_url.clone().unwrap_or_default();
+            facts.repo_key = i.repo_key.clone().unwrap_or_default();
+            facts.active_key = i.active_key.clone().unwrap_or_default();
+            if step == 5 {
+                let b = blocks(HostKind::of(l.kind, side), &i.host);
+                facts.caddy = b.caddy;
+                facts.nginx = b.nginx;
+                facts.reach = reach(st, i).await;
+            }
+            if step == 6 {
+                let c = setup::doc_check(st.flows.resolver(), i).await;
+                facts.checks = check_lines(&c, true)
+                    .into_iter()
+                    .filter(|c| c.term != "needs.record")
+                    .collect();
+                facts.unreadable = c.unreadable.clone().unwrap_or_default();
+                facts.served = c.served.clone().unwrap_or_default();
+            }
+        }
+        if step == 7 {
+            facts.others = p
+                .registry()
+                .labelers()
+                .iter()
+                .filter(|o| o.id != id)
+                .map(|o| (o.id, o.display_name.clone()))
+                .collect();
+        }
+        if step == 8 {
+            let marked = setup::marked(&st.pool, id).await?;
+            let twin = side_steps(&l, Side::Private, &marked);
+            facts.twin_steps = (2..=6)
+                .map(|n| StepView {
+                    n,
+                    title: STEP_TITLES[usize::from(n - 1)],
+                    done: twin[usize::from(n - 2)],
+                    current: false,
+                    href: format!("/ui/labelers/{id}/setup/{n}?side=private"),
+                })
+                .collect();
+        }
+        Ok::<_, sqlx::Error>((status, pr, missing, facts))
+    };
+    let (status, pr, missing, facts) = match r.await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        code,
+        &SetupTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            id,
+            name: l.display_name.clone(),
+            moderation: l.kind == Kind::Moderation,
+            steps: step_views(id, pr, step),
+            step,
+            side: side.as_str(),
+            action: action_of(id, step, side),
+            notice: notice.to_owned(),
+            missing,
+            contract_needed: String::new(),
+            facts,
+        },
+    ))
+}
+
+/// `GET /ui/labelers/{id}/setup/{step}`.
+pub async fn step_page(
+    State(st): State<UiState>,
+    Path((id, step)): Path<(i64, u8)>,
+    Query(q): Query<SideQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    step_response(&st, &s, id, step, q.side(), StatusCode::OK, "").await
+}
+
+fn doc_mode_of(s: &str) -> Option<DocMode> {
+    match s {
+        "cairn_web" => Some(DocMode::CairnWeb),
+        "external_web" => Some(DocMode::ExternalWeb),
+        "plc" => Some(DocMode::Plc),
+        _ => None,
+    }
+}
+
+/// `POST /ui/labelers/{id}/setup/{step}` (CSRF): do the step, then the
+/// next one.
+pub async fn step_post(
+    State(st): State<UiState>,
+    Path((id, step)): Path<(i64, u8)>,
+    Query(q): Query<SideQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let Some(p) = setup_ctx(&st) else {
+        return unavailable();
+    };
+    if let Err(e) = p.registry().reload(id).await {
+        return Error::from(e).into_response();
+    }
+    let Some(entry) = p.registry().entry(id) else {
+        return not_found();
+    };
+    let l = entry.labeler.get();
+    let side = q.side();
+    let f = Fields::parse(&body);
+    // The permission first: nothing is written without it.
+    let plc = if step == 2 {
+        f.get("doc_mode") == "plc"
+    } else {
+        l.identity(side).is_some_and(|i| i.doc_mode == DocMode::Plc)
+    };
+    for perm in step_perms(step, plc) {
+        match may(&st.pool, &s.did, perm, id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(event = "ui_labeler_refused", did = %s.did, labeler = id, step);
+                return forbidden(perm);
+            }
+            Err(e) => return Error::from(e).into_response(),
+        }
+    }
+    if l.state != "draft" {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "This labeler is set up; edit it on its own pages.",
+        ));
+    }
+    if side == Side::Private && (l.kind != Kind::Moderation || !(2..=6).contains(&step)) {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Only a moderation labeler's steps 2 to 6 have a twin form.",
+        ));
+    }
+    let dir = p.key_dir();
+    let r: Result<Option<String>, SetupError> = match step {
+        2 => match doc_mode_of(f.get("doc_mode")) {
+            Some(doc_mode) => setup::set_identity(
+                &st.pool,
+                &dir,
+                &s.did,
+                id,
+                &IdentityInput {
+                    side,
+                    doc_mode,
+                    did: f.get("did").to_owned(),
+                    host: f.get("host").to_owned(),
+                },
+            )
+            .await
+            .map(|_| None),
+            None => Err(SetupError::Refused("Choose the DID method.".into())),
+        },
+        3 => setup::set_account(
+            &st.pool,
+            &s.did,
+            id,
+            side,
+            f.get("pds_url"),
+            f.get("repo_key"),
+        )
+        .await
+        .map(|()| None),
+        4 => setup::generate_key(&st.pool, &dir, &s.did, id, side)
+            .await
+            .map(|_| None),
+        5 => {
+            if l.identity(side).is_none() {
+                Err(SetupError::Refused("Set the identity first.".into()))
+            } else {
+                setup::mark_step(&st.pool, &s.did, id, 5, side)
+                    .await
+                    .map(|()| None)
+            }
+        }
+        6 => match l.identity(side) {
+            None => Err(SetupError::Refused("Set the identity first.".into())),
+            Some(i) => {
+                let c = setup::doc_check(st.flows.resolver(), i).await;
+                if c.matches() {
+                    setup::mark_step(&st.pool, &s.did, id, 6, side)
+                        .await
+                        .map(|()| None)
+                } else {
+                    Ok(Some(
+                        "The document check does not match yet: the document must name the origin as #atproto_labeler and the active key as #atproto_label."
+                            .to_owned(),
+                    ))
+                }
+            }
+        },
+        7 => {
+            let source = match f.get("source") {
+                "default" => Ok(ListSource::Default),
+                "empty" => Ok(ListSource::Empty),
+                "copy" => f
+                    .get("from")
+                    .parse::<i64>()
+                    .map(ListSource::Copy)
+                    .map_err(|_| SetupError::Refused("Choose a labeler to copy.".into())),
+                _ => Err(SetupError::Refused(
+                    "Choose default, a copy, or empty.".into(),
+                )),
+            };
+            match source {
+                Ok(src) => setup::start_lists(&st.pool, &s.did, id, src)
+                    .await
+                    .map(|()| None),
+                Err(e) => Err(e),
+            }
+        }
+        8 => {
+            if l.kind != Kind::Moderation {
+                Err(SetupError::Refused(
+                    "A labels-only labeler has no twin.".into(),
+                ))
+            } else if f.get("op") == "skip" && l.identity(Side::Private).is_none() {
+                setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
+                    .await
+                    .map(|()| None)
+            } else {
+                let marked = match setup::marked(&st.pool, id).await {
+                    Ok(m) => m,
+                    Err(e) => return Error::from(e).into_response(),
+                };
+                if side_steps(&l, Side::Private, &marked).iter().all(|d| *d) {
+                    setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
+                        .await
+                        .map(|()| None)
+                } else {
+                    Ok(Some(
+                        "Finish the twin's steps 2 to 6 first, or set up no twin.".to_owned(),
+                    ))
+                }
+            }
+        }
+        9 => setup::mark_step(&st.pool, &s.did, id, 9, Side::Public)
+            .await
+            .map(|()| None),
+        10 => setup::activate(&st.pool, st.flows.resolver(), p.registry(), &s.did, id)
+            .await
+            .map(|()| None),
+        _ => return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such step.")),
+    };
+    match r {
+        Ok(None) => {
+            if let Err(e) = p.registry().reload(id).await {
+                return Error::from(e).into_response();
+            }
+            tracing::info!(event = "ui_labeler_step", did = %s.did, labeler = id, step, side = side.as_str());
+            let next = match (side, step) {
+                (_, 10) => format!("/ui/labelers/{id}"),
+                (Side::Private, 6) => format!("/ui/labelers/{id}/setup/8"),
+                (Side::Private, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
+                (Side::Public, n) => format!("/ui/labelers/{id}/setup/{}", n + 1),
+            };
+            no_store(see_other(&next))
+        }
+        Ok(Some(notice)) => {
+            step_response(&st, &s, id, step, side, StatusCode::CONFLICT, &notice).await
+        }
+        Err(SetupError::Refused(m)) => {
+            step_response(&st, &s, id, step, side, StatusCode::BAD_REQUEST, &m).await
+        }
+        Err(e) => setup_refusal(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "labelers_tests.rs"]
+mod tests;

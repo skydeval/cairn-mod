@@ -1,0 +1,76 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}labeler {{ name }}{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Labelers · {{ name }}{% endblock %}
+{% block content %}
+<h1>{{ name }}</h1>
+<p class="labeler-facts">{{ kind }} labeler · {{ state }}{% if draft %} · <a href="/ui/labelers/{{ id }}/setup">continue setup</a>{% endif %}</p>
+<nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+{% if !notice.is_empty() %}<p class="banner labeler-notice">{{ notice }}</p>{% endif %}
+{% if tab.is_empty() || tab == "twin" %}
+{% if tab == "twin" %}{% if !has_twin %}<p class="muted no-twin">This labeler has no private twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=private">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
+{% if tab.is_empty() %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
+{% for i in identities %}
+<section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity</h2>
+<dl class="facts"><dt>DID</dt><dd><code>{{ i.did }}</code></dd><dt>Handle</dt><dd>{{ i.handle }}</dd><dt>Origin</dt><dd><code>{{ i.origin }}</code></dd><dt>DID document</dt><dd>{{ i.doc_mode }}</dd><dt>Active key</dt><dd><code>{{ i.active_key }}</code></dd></dl>
+{% if !i.reach.is_empty() %}<p class="reach">{{ i.reach }}</p>{% endif %}
+{% if !i.prism.is_empty() %}<p class="banner prism-unconfirmed">{{ i.prism }}</p>{% endif %}
+{% if !i.unable.is_empty() %}<p class="banner unable">{{ i.unable }}</p>{% endif %}
+<h3>Document check</h3>
+{% if !i.unreadable.is_empty() %}<p class="doc-unreadable">{{ i.unreadable }}</p>{% endif %}
+<ul class="checks">{% for c in i.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+{% if !i.caddy.is_empty() %}<h3>Proxy blocks</h3><p>Caddy</p><pre class="proxy">{{ i.caddy }}</pre><p>nginx</p><pre class="proxy">{{ i.nginx }}</pre>{% endif %}
+{% if !i.served.is_empty() %}<h3>The document cairn serves</h3><pre class="served">{{ i.served }}</pre>{% endif %}
+</section>
+{% endfor %}
+{% endif %}
+{% if tab == "definitions" %}
+<p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} Request modes and request posts for user requests are not available yet.{% endif %}</p>
+{% if definitions.is_empty() %}<p class="empty">No definitions.</p>{% else %}
+<div class="scroll"><table class="definitions"><thead><tr><th>Value</th><th>Severity</th><th>Blurs</th><th>Default</th><th>Adult only</th><th>Locales</th><th>State</th><th>In force</th>{% if can_definitions %}<th></th>{% endif %}</tr></thead>
+<tbody>{% for d in definitions %}<tr class="definition"><td><code>{{ d.identifier }}</code></td><td>{{ d.severity }}</td><td>{{ d.blurs }}</td><td>{{ d.default_setting }}</td><td>{% if d.adult_only %}yes{% else %}no{% endif %}</td><td><pre>{{ d.locales }}</pre></td><td>{{ d.state }}</td><td>{{ d.in_force }}</td>
+{% if can_definitions %}<td class="actions">{% if d.state == "active" %}<form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><button name="op" value="up" class="secondary">Up</button><button name="op" value="down" class="secondary">Down</button><button name="op" value="remove" class="danger">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form>{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if can_definitions %}<section class="card"><h2>Add or edit a definition</h2>
+<form method="post" action="/ui/labelers/{{ id }}/definitions" class="stack definition-form" hx-post="/ui/labelers/{{ id }}/definitions/check" hx-trigger="input changed delay:400ms" hx-target="#definition-problems" hx-swap="outerHTML">{% call csrf_input() %}<input type="hidden" name="op" value="save">
+<label>Identifier (lowercase letters and dashes; the same identifier edits it) <input name="identifier" required></label>
+<label>Severity <select name="severity"><option value="alert">alert</option><option value="inform">inform</option><option value="none">none</option></select></label>
+<label>Blurs <select name="blurs"><option value="content">content</option><option value="media">media</option><option value="none">none</option></select></label>
+<label>Default setting <select name="default_setting"><option value="warn">warn</option><option value="hide">hide</option><option value="ignore">ignore</option></select></label>
+<label><input type="checkbox" name="adult_only"> Adult only</label>
+<label>Locales, one per line: <code>lang | name | description</code> <textarea name="locales" required></textarea></label>
+<ul class="problems" id="definition-problems"></ul>
+<button>Save</button></form></section>{% endif %}
+{% endif %}
+{% if tab == "reasons" %}
+<p class="muted">The report reasons this labeler accepts, by group. Changes apply at once; publish to update the reason set record.</p>
+{% if reasons.is_empty() %}<p class="empty">No reasons.</p>{% if can_definitions %}<form method="post" action="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="op" value="default"><button>Start from the default list</button></form>{% endif %}{% else %}
+<div class="scroll"><table class="reasons"><thead><tr><th>Token</th><th>Group</th><th>Locales</th><th>State</th>{% if can_definitions %}<th></th>{% endif %}</tr></thead>
+<tbody>{% for r in reasons %}<tr class="reason"><td><code>{{ r.token }}</code></td><td>{{ r.group }}</td><td><pre>{{ r.locales }}</pre></td><td>{{ r.state }}</td>
+{% if can_definitions %}<td class="actions">{% if r.state == "active" %}<form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><button name="op" value="up" class="secondary">Up</button><button name="op" value="down" class="secondary">Down</button><button name="op" value="remove" class="danger">Remove</button></form>{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if can_definitions %}<section class="card"><h2>Add or edit a reason</h2>
+<form method="post" action="/ui/labelers/{{ id }}/reasons" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="save">
+<label>Token (<code>nsid#name</code>; the same token edits it) <input name="token" required></label>
+<label>Group id <input name="group" required></label>
+<label>Group name (for a new group) <input name="group_name"></label>
+<label>Locales, one per line: <code>lang | name | description</code> <textarea name="locales"></textarea></label>
+<button>Save</button></form></section>{% endif %}
+{% endif %}
+{% if tab == "requests" %}<p class="muted not-available">User requests and rules are not available yet.</p>{% endif %}
+{% if tab == "keys" %}
+<p class="muted">Each identity's signing keys. Rotation is not available yet.</p>
+{% for k in keys %}<section class="card keys" id="keys-{{ k.side }}"><h2>{{ k.side }} identity <code>{{ k.did }}</code></h2>
+{% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<table class="keys"><thead><tr><th>n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
+{% for r in k.keys %}<tr><td>{{ r.n }}</td><td><code>{{ r.file }}</code></td><td><code>{{ r.public_key }}</code></td><td>{{ r.state }}</td>{% if can_setup %}<td>{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table>{% endif %}
+{% if can_setup && !k.active %}<form method="post" action="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="generate"><input type="hidden" name="side" value="{{ k.side }}"><button>Generate a key</button></form>{% endif %}
+</section>{% endfor %}
+{% endif %}
+{% if tab == "team" %}
+<p class="muted">Members with a role on this labeler. Roles are granted and changed on the Team screen.</p>
+{% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<table class="team"><thead><tr><th>Member</th><th>Role</th><th>Disabled</th></tr></thead><tbody>{% for m in team %}<tr><td><code>{{ m.did }}</code></td><td>{{ m.role }}</td><td>{% if m.disabled %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% endif %}
+{% endblock %}

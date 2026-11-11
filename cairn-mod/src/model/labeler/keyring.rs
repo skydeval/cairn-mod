@@ -261,6 +261,21 @@ struct Inner {
     state: RwLock<State>,
     lost: Live<LostHosts>,
     reloading: tokio::sync::Mutex<()>,
+    /// The routing labelers [`KeyRing::primary_labelers`] made, refreshed
+    /// after each reload (: a new labeler routes without a
+    /// restart).
+    live: LiveLabelers,
+}
+
+/// The ring's routing labelers; its `Debug` names nothing (they hold the
+/// ring).
+#[derive(Default)]
+struct LiveLabelers(RwLock<Option<Labelers>>);
+
+impl std::fmt::Debug for LiveLabelers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveLabelers")
+    }
 }
 
 /// The key ring; cloning shares it.
@@ -306,6 +321,7 @@ impl KeyRing {
             state: RwLock::default(),
             lost: Live::new(LostHosts::default()),
             reloading: tokio::sync::Mutex::new(()),
+            live: LiveLabelers::default(),
         }));
         let found = ring.find().await?;
         let refusals = found
@@ -498,6 +514,16 @@ impl KeyRing {
             st.header = found.header;
         }
         self.0.lost.set(Arc::new(found.lost));
+        let live = self
+            .0
+            .live
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(l) = live {
+            l.refresh_others(&self.other_keys());
+        }
         if !changed_can_sign.is_empty() {
             let (ids, can): (Vec<i64>, Vec<bool>) = changed_can_sign.into_iter().unzip();
             if let Err(e) = sqlx::query(
@@ -627,12 +653,28 @@ impl KeyRing {
             self.active_key(did)
                 .unwrap_or_else(|| Arc::new(SigningKey::generate()))
         };
-        let mut labelers =
-            Labelers::new(public_did, key(public_did), private_did, key(private_did))
-                .with_ring(self.clone());
-        // Every further labeler with a public identity, as the routing
-        // function's labelers; an identity that cannot sign is
-        // refused by the ring at its first label write.
+        let labelers = Labelers::new(public_did, key(public_did), private_did, key(private_did))
+            .with_ring(self.clone());
+        labelers.refresh_others(&self.other_keys());
+        *self
+            .0
+            .live
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(labelers.clone());
+        labelers
+    }
+
+    /// Every further labeler with a public identity, as the routing
+    /// function's labelers: each identity's loaded active key
+    /// or a fresh in-memory one (an identity that cannot sign is refused by
+    /// the ring at its first label write).
+    fn other_keys(&self) -> Vec<crate::model::labels::identity::OtherKeys> {
+        let key = |did: &str| {
+            self.active_key(did)
+                .unwrap_or_else(|| Arc::new(SigningKey::generate()))
+        };
+        let mut out = Vec::new();
         let identities = self
             .0
             .state
@@ -656,13 +698,13 @@ impl KeyRing {
             let Some(public) = side("public") else {
                 continue;
             };
-            labelers = labelers.with_labeler(
+            out.push((
                 id,
-                (public.did.as_str(), key(&public.did)),
-                side("private").map(|p| (p.did.as_str(), key(&p.did))),
-            );
+                (public.did.clone(), key(&public.did)),
+                side("private").map(|p| (p.did.clone(), key(&p.did))),
+            ));
         }
-        labelers
+        out
     }
 }
 

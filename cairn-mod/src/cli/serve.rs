@@ -967,11 +967,11 @@ where
     let ui_http = upstream_http(loaded);
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
-    let publisher = Arc::new(ui::publish::Publisher::new(
-        pool.clone(),
-        registry.clone(),
-        scope.clone(),
-    ));
+    let publisher = Arc::new(
+        ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
+            .with_key_dir(loaded.config.labelers.key_dir.clone())
+            .with_labelers(labelers.clone()),
+    );
     let flows = Flows::new(
         Arc::new(Client::new(&loaded.config, oauth_key)),
         ui_http.clone(),

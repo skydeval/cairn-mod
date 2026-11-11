@@ -6,7 +6,7 @@
 {% block eyebrow %}Service · Configure{% endblock %}
 {% block content %}
 <h1>Configure</h1>
-<nav class="tabs" aria-label="Configure"><a href="/ui/configure/safelink">Link safety</a>{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+{% let ctab = tab %}{% include "configure_tabs.html" %}
 {% if !edit && tab != "thresholds" %}<p class="muted">Read only: {% if tab == "sets" %}moderators and admins{% else %}admins{% endif %} edit this tab.</p>{% endif %}
 {% if tab == "thresholds" %}<p class="muted">The configured <code>[strikes] suspension</code>: <code>{{ thresholds_raw }}</code>. Standing reads the second count as the warning threshold and the third as at-risk; the action panel applies them. Change it in the configuration file.</p>{% endif %}
 {% if rows.is_empty() %}<p class="empty">Nothing configured.</p>{% else %}

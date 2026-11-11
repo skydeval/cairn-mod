@@ -196,6 +196,12 @@ pub struct Publisher {
     pool: PgPool,
     registry: Registry,
     scope: ScopeHandle,
+    /// `[labelers] key_dir` (the setup screens' key generation, 
+    ///), when set.
+    key_dir: Option<std::path::PathBuf>,
+    /// The routing labelers, when
+    /// attached.
+    labelers: Option<crate::model::labels::Labelers>,
     inner: Mutex<Inner>,
     /// Test builds only: every secret a session held (the verifier, the
     /// code, the tokens, the PLC code), for the no-stored-secret greps.
@@ -243,10 +249,47 @@ impl Publisher {
             pool,
             registry,
             scope,
+            key_dir: None,
+            labelers: None,
             inner: Mutex::default(),
             #[cfg(test)]
             seen: Mutex::default(),
         }
+    }
+
+    /// This store with `[labelers] key_dir` (the setup screens generate
+    /// keys there).
+    #[must_use]
+    pub fn with_key_dir(mut self, key_dir: Option<std::path::PathBuf>) -> Self {
+        self.key_dir = key_dir;
+        self
+    }
+
+    /// This store with the routing labelers.
+    #[must_use]
+    pub fn with_labelers(mut self, labelers: crate::model::labels::Labelers) -> Self {
+        self.labelers = Some(labelers);
+        self
+    }
+
+    /// The labeler registry.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The key directory as it is now.
+    pub fn key_dir(&self) -> crate::model::labeler::keys::KeyDir {
+        crate::model::labeler::keys::KeyDir::open(self.key_dir.as_deref())
+    }
+
+    /// The routing labelers, when attached.
+    pub fn labelers(&self) -> Option<&crate::model::labels::Labelers> {
+        self.labelers.as_ref()
+    }
+
+    /// The effective mode (`None` while unscoped).
+    pub fn mode_now(&self) -> Option<crate::config::Mode> {
+        self.mode()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

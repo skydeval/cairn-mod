@@ -27,6 +27,7 @@ pub mod keyring;
 pub mod keys;
 pub mod publish;
 pub mod registry;
+pub mod setup;
 pub mod store;
 
 use std::sync::{Arc, PoisonError, RwLock};

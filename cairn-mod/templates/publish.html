@@ -5,6 +5,7 @@
 {% block eyebrow %}Service · Labelers · {{ view.name }} · Publish{% endblock %}
 {% block content %}
 <h1>Publish {{ view.name }}</h1>
+<p class="back"><a href="/ui/labelers/{{ view.id }}">{{ view.name }}: its pages</a></p>
 {% if !notice.is_empty() %}<p class="banner publish-notice">{{ notice }}</p>{% endif %}
 <p>The records cairn would write now, the last read-back of the published ones, and the document change each identity needs. Publishing signs in as the labeler account; cairn keeps nothing of that session.</p>
 <form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Refresh</button></form>

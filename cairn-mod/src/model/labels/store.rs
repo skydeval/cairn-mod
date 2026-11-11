@@ -288,8 +288,8 @@ pub async fn negate_active(
     now: DateTime<Utc>,
     event_id: Option<i64>,
 ) -> Result<Vec<StoredLabel>, LabelError> {
-    let labeler = labelers.route_uri(labeler_id, uri)?.labeler();
-    negate_on(tx, labeler, uri, vals, now, event_id).await
+    let identity = labelers.route_uri(labeler_id, uri)?;
+    negate_on(tx, identity.labeler(), uri, vals, now, event_id).await
 }
 
 async fn negate_on(
@@ -357,7 +357,8 @@ pub async fn emit_for_event(
     written: &Written,
 ) -> Result<Vec<StoredLabel>, LabelError> {
     tx.after_chain_tip()?;
-    let labeler = labelers.route(ev.labeler_id, &ev.subject)?.labeler();
+    let identity = labelers.route(ev.labeler_id, &ev.subject)?;
+    let labeler = identity.labeler();
     let now = written.created_at;
     let uri = ev.subject.label_uri();
     let cid = if ev.subject.is_record() {

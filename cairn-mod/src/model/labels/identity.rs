@@ -29,8 +29,8 @@ use super::store::Labeler;
 use crate::auth::key::SigningKey;
 use crate::config::Config;
 use crate::error::XrpcError;
-use crate::model::labeler::PRIMARY;
 use crate::model::labeler::keyring::{Blocked, KeyRing};
+use crate::model::labeler::{Live, PRIMARY};
 use crate::model::subject::Subject;
 
 /// The `service_state` key holding both labelers' DIDs.
@@ -174,8 +174,21 @@ impl RouteError {
     }
 }
 
+/// One further labeler's identities as [`Labelers::refresh_others`] takes
+/// them: its id, its public identity's DID and key, and its twin's.
+pub type OtherKeys = (
+    i64,
+    (String, Arc<SigningKey>),
+    Option<(String, Arc<SigningKey>)>,
+);
+
 /// Every labeler identity whose key is loaded: the primary pair, and each
 /// further labeler's ([`Labelers::with_labeler`]).
+///
+/// **Live.** The further labelers are a shared slot: every clone sees
+/// [`Labelers::refresh_others`], which the key ring calls after each
+/// registry reload, so a labeler created while `cairn serve` runs routes
+/// without a restart.
 #[derive(Debug, Clone)]
 pub struct Labelers {
     /// The primary's public identity, cairn's service identity; its key also
@@ -184,7 +197,7 @@ pub struct Labelers {
     /// The primary's private twin; it signs labels only.
     pub private: LabelerIdentity,
     /// Every further labeler, by `labeler.id`.
-    others: Arc<BTreeMap<i64, LabelerPair>>,
+    others: Live<BTreeMap<i64, LabelerPair>>,
 }
 
 impl Labelers {
@@ -210,18 +223,16 @@ impl Labelers {
                 labeler_id: PRIMARY,
                 ring: None,
             },
-            others: Arc::default(),
+            others: Live::new(BTreeMap::new()),
         }
     }
 
-    /// These labelers plus labeler `labeler_id` (not the primary) with its
-    /// public identity and, when given, its private twin.
-    pub fn with_labeler(
-        mut self,
+    fn pair(
+        &self,
         labeler_id: i64,
         public: (&str, Arc<SigningKey>),
         private: Option<(&str, Arc<SigningKey>)>,
-    ) -> Self {
+    ) -> LabelerPair {
         let ring = self.public.ring.clone();
         let identity = |kind, (did, key): (&str, Arc<SigningKey>)| LabelerIdentity {
             kind,
@@ -230,14 +241,45 @@ impl Labelers {
             labeler_id,
             ring: ring.clone(),
         };
-        Arc::make_mut(&mut self.others).insert(
-            labeler_id,
-            LabelerPair {
-                public: identity(LabelerKind::Public, public),
-                private: private.map(|p| identity(LabelerKind::Private, p)),
-            },
-        );
+        LabelerPair {
+            public: identity(LabelerKind::Public, public),
+            private: private.map(|p| identity(LabelerKind::Private, p)),
+        }
+    }
+
+    /// These labelers plus labeler `labeler_id` (not the primary) with its
+    /// public identity and, when given, its private twin (a slot of their
+    /// own: earlier clones do not see it).
+    #[must_use]
+    pub fn with_labeler(
+        mut self,
+        labeler_id: i64,
+        public: (&str, Arc<SigningKey>),
+        private: Option<(&str, Arc<SigningKey>)>,
+    ) -> Self {
+        let mut map = (*self.others.get()).clone();
+        map.insert(labeler_id, self.pair(labeler_id, public, private));
+        self.others = Live::new(map);
         self
+    }
+
+    /// Replace every further labeler, for every clone of these labelers
+    ///.
+    pub fn refresh_others(&self, others: &[OtherKeys]) {
+        let map = others
+            .iter()
+            .map(|(id, (did, key), twin)| {
+                (
+                    *id,
+                    self.pair(
+                        *id,
+                        (did.as_str(), key.clone()),
+                        twin.as_ref().map(|(d, k)| (d.as_str(), k.clone())),
+                    ),
+                )
+            })
+            .collect();
+        self.others.set(Arc::new(map));
     }
 
     /// The identity labeler `labeler_id` acts as on the label subject `uri`
@@ -249,19 +291,23 @@ impl Labelers {
     /// [`RouteError::NoTwin`] for a private subject of a labeler with no
     /// twin; [`RouteError::Unavailable`] for a labeler whose keys are not
     /// loaded.
-    pub fn route_uri(&self, labeler_id: i64, uri: &str) -> Result<&LabelerIdentity, RouteError> {
+    pub fn route_uri(&self, labeler_id: i64, uri: &str) -> Result<LabelerIdentity, RouteError> {
         let kind = kind_for_uri(uri);
         if labeler_id == PRIMARY {
-            return Ok(self.get(kind));
+            return Ok(self.get(kind).clone());
         }
-        let pair = self
-            .others
-            .get(&labeler_id)
-            .ok_or(RouteError::Unavailable)?;
+        let others = self.others.get();
+        let pair = others.get(&labeler_id).ok_or(RouteError::Unavailable)?;
         match kind {
-            LabelerKind::Public => Ok(&pair.public),
-            LabelerKind::Private => pair.private.as_ref().ok_or(RouteError::NoTwin),
+            LabelerKind::Public => Ok(pair.public.clone()),
+            LabelerKind::Private => pair.private.clone().ok_or(RouteError::NoTwin),
         }
+    }
+
+    /// Whether labeler `labeler_id` routes at all (the primary, or a
+    /// further labeler whose identities are loaded).
+    pub fn has_labeler(&self, labeler_id: i64) -> bool {
+        labeler_id == PRIMARY || self.others.get().contains_key(&labeler_id)
     }
 
     /// [`Labelers::route_uri`] for `subject`.
@@ -269,36 +315,33 @@ impl Labelers {
     /// # Errors
     ///
     /// As [`Labelers::route_uri`].
-    pub fn route(
-        &self,
-        labeler_id: i64,
-        subject: &Subject,
-    ) -> Result<&LabelerIdentity, RouteError> {
+    pub fn route(&self, labeler_id: i64, subject: &Subject) -> Result<LabelerIdentity, RouteError> {
         self.route_uri(labeler_id, &subject.label_uri())
     }
 
     /// Labeler `labeler_id`'s identities, the public one first (empty for a
     /// labeler whose keys are not loaded).
-    pub fn labeler_identities(&self, labeler_id: i64) -> Vec<&LabelerIdentity> {
+    pub fn labeler_identities(&self, labeler_id: i64) -> Vec<LabelerIdentity> {
         if labeler_id == PRIMARY {
-            return vec![&self.public, &self.private];
+            return vec![self.public.clone(), self.private.clone()];
         }
         self.others
+            .get()
             .get(&labeler_id)
             .map(|p| {
-                std::iter::once(&p.public)
-                    .chain(p.private.as_ref())
+                std::iter::once(p.public.clone())
+                    .chain(p.private.clone())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
     }
 
     /// Every identity, the primary pair first.
-    pub fn identities(&self) -> Vec<&LabelerIdentity> {
-        let mut out = vec![&self.public, &self.private];
-        for p in self.others.values() {
-            out.push(&p.public);
-            out.extend(p.private.as_ref());
+    pub fn identities(&self) -> Vec<LabelerIdentity> {
+        let mut out = vec![self.public.clone(), self.private.clone()];
+        for p in self.others.get().values() {
+            out.push(p.public.clone());
+            out.extend(p.private.clone());
         }
         out
     }
@@ -309,12 +352,14 @@ impl Labelers {
     pub fn with_ring(mut self, ring: KeyRing) -> Self {
         self.public.ring = Some(ring.clone());
         self.private.ring = Some(ring.clone());
-        for p in Arc::make_mut(&mut self.others).values_mut() {
+        let mut map = (*self.others.get()).clone();
+        for p in map.values_mut() {
             p.public.ring = Some(ring.clone());
             if let Some(t) = &mut p.private {
                 t.ring = Some(ring.clone());
             }
         }
+        self.others = Live::new(map);
         self
     }
 
@@ -342,7 +387,7 @@ impl Labelers {
     }
 
     /// The identity whose DID is `did`, if any.
-    pub fn by_did(&self, did: &str) -> Option<&LabelerIdentity> {
+    pub fn by_did(&self, did: &str) -> Option<LabelerIdentity> {
         self.identities().into_iter().find(|l| l.did == did)
     }
 }
@@ -527,6 +572,28 @@ mod tests {
         assert!(l.labeler_identities(9).is_empty());
         assert_eq!(l.identities().len(), 5);
         assert_eq!(l.by_did("did:web:d").unwrap().labeler_id, 2);
+    }
+
+    /// : a labeler created while serving routes without a
+    /// restart: every clone sees [`Labelers::refresh_others`].
+    #[test]
+    fn refreshed_labelers_route_in_every_clone() {
+        let k = Arc::new(SigningKey::from_bytes([1; 32]));
+        let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k.clone());
+        let held = l.clone();
+        let account = Subject::account("did:plc:author").unwrap();
+        assert_eq!(
+            held.route(7, &account).unwrap_err(),
+            RouteError::Unavailable
+        );
+        l.refresh_others(&[(7, ("did:web:new".into(), k.clone()), None)]);
+        assert_eq!(held.route(7, &account).unwrap().did, "did:web:new");
+        assert!(held.has_labeler(7));
+        let private =
+            Subject::record("at://did:plc:author/tools.kryphocron.feed.postPrivate/3k").unwrap();
+        assert_eq!(held.route(7, &private).unwrap_err(), RouteError::NoTwin);
+        l.refresh_others(&[]);
+        assert!(!held.has_labeler(7));
     }
 
     #[test]
