@@ -410,8 +410,11 @@ async fn a_member_signs_in_with_par_pkce_dpop_and_the_tokens_are_revoked(pool: P
         .unwrap();
     let e = env(&pool).await;
     let r = e.sign_in(None).await;
-    assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], "/ui");
+    // A 200 page that moves on to /ui itself, not a 303: the callback is
+    // reached cross-site, and a SameSite=Strict cookie isn't sent on a
+    // redirect chain that began on another site.
+    assert_eq!(r.status(), 200);
+    assert!(r.headers().get("location").is_none());
     let cookie = cookie_of(&r);
     for flag in [
         "HttpOnly",
@@ -422,6 +425,17 @@ async fn a_member_signs_in_with_par_pkce_dpop_and_the_tokens_are_revoked(pool: P
     ] {
         assert!(cookie.contains(flag), "{cookie}");
     }
+    assert_eq!(
+        r.headers()["cache-control"],
+        "no-store",
+        "the page that sets the session is never cached"
+    );
+    let page = r.text().await.unwrap();
+    assert!(
+        page.contains(r#"<meta http-equiv="refresh" content="0;url=/ui">"#),
+        "{page}"
+    );
+    assert!(page.contains(r#"<a href="/ui">"#), "{page}");
     assert_eq!(sessions(&pool).await, 1);
     let (created, expires): (chrono::DateTime<Utc>, chrono::DateTime<Utc>) =
         sqlx::query_as("SELECT created_at, expires_at FROM ui_session")

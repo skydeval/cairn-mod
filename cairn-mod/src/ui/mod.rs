@@ -194,6 +194,23 @@ fn see_other(to: &str) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, to.to_owned())]).into_response()
 }
 
+/// A `200` page that moves on to `to` at once (a meta refresh, with a link
+/// as the fallback). `to` is a fixed same-origin path, never input.
+fn continue_to(to: &'static str) -> Response {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"refresh\" content=\"0;url={to}\">\
+         <title>cairn: signed in</title></head>\
+         <body><p><a href=\"{to}\">Continue to cairn</a></p></body></html>"
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
 fn page(status: StatusCode, title: &str, message: &str) -> Response {
     render(status, &MessageTemplate { title, message })
 }
@@ -262,7 +279,13 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
     match session::create(&st.pool, &did).await {
         Ok(token) => {
             tracing::info!(event = "ui_signed_in", did = %did);
-            let mut r = see_other("/ui");
+            // The callback is reached by a redirect from the authorization
+            // server's site. A browser doesn't send a SameSite=Strict cookie
+            // on a redirect chain that began on another site, so a 303 to
+            // /ui would arrive without the session just set and bounce back
+            // to sign-in. This page moves on to /ui itself, a navigation that
+            // starts on cairn's own site, so the cookie goes with it.
+            let mut r = continue_to("/ui");
             r.headers_mut().insert(
                 header::SET_COOKIE,
                 HeaderValue::from_str(&session::set_cookie(&token)).expect("a cookie value"),
