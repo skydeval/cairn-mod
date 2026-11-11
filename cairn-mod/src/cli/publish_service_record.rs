@@ -4,9 +4,11 @@
 //!
 //! Order:
 //!
-//! 1. Load the reason list and label definitions; refuse (exit 78) if a
-//!    reason token is malformed or a label identifier collides with a
-//!    system value (or either list has another problem), before any call.
+//! 1. Load the reason list and label definitions (the primary's, from the
+//!    database once `cairn serve` has imported them, ; the TOML
+//!    files before that); refuse (exit 78) if a reason token is malformed or
+//!    a label identifier collides with a system value (or either list has
+//!    another problem), before any call.
 //! 2. The effective mode as `serve` computes it: E1 (10 s), else the
 //!    persisted observed scope with a warning, else exit 69. A ceiling wider
 //!    than the reading clamps with `mode_ceiling_above_prism`. A
@@ -192,7 +194,8 @@ pub fn private_service_record(labels: &LabelValues, created_at: &str) -> Value {
     })
 }
 
-/// Load and check the reason and label lists (step 1).
+/// Load and check the reason and label lists from the TOML files (step 1),
+/// as before  first start has imported them.
 ///
 /// # Errors
 ///
@@ -203,6 +206,34 @@ pub fn load_lists(loaded: &Loaded) -> Result<(ReasonList, LabelValues), PublishE
         .map_err(|e| PublishError::Config(format!("[reports] reasons_file: {e}")))?;
     let labels = LabelValues::load(c.labels.definitions_file.as_deref())
         .map_err(|e| PublishError::Config(format!("[labels] definitions_file: {e}")))?;
+    checked(reasons, labels)
+}
+
+/// The lists to publish (step 1): the primary's definitions and reasons
+/// from the database once `cairn serve` has imported them (,
+/// T1; a list file still set then logs `labeler_config_superseded` and is
+/// not read), else the TOML files as [`load_lists`] reads them.
+///
+/// # Errors
+///
+/// [`PublishError::Config`] naming every problem; a database error.
+pub async fn current_lists(
+    loaded: &Loaded,
+    pool: &PgPool,
+) -> Result<(ReasonList, LabelValues), PublishError> {
+    match crate::model::labeler::registry::primary_lists(pool).await? {
+        Some((reasons, labels)) => {
+            crate::model::labeler::import::log_superseded(&loaded.config);
+            checked(reasons, labels)
+        }
+        None => load_lists(loaded),
+    }
+}
+
+fn checked(
+    reasons: ReasonList,
+    labels: LabelValues,
+) -> Result<(ReasonList, LabelValues), PublishError> {
     let mut problems = reasons.problems();
     problems.extend(labels.problems());
     if problems.is_empty() {
@@ -592,7 +623,7 @@ pub async fn publish<M: MembershipSource>(
     passwords: PasswordFiles<'_>,
     which: Which,
 ) -> Result<Outcome, PublishError> {
-    let (reasons, labels) = load_lists(loaded)?;
+    let (reasons, labels) = current_lists(loaded, pool).await?;
     let private_password = which
         .private()
         .then(|| read_password(passwords.private))

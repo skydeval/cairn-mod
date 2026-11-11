@@ -10,7 +10,8 @@
 //!   , or if both hold the same key,);
 //! 3. the instance lock, waited for without exiting;
 //! 4. the database pool, then the labeler DIDs recorded at the first start
-//!   ;
+//!   , then  indexes, the import
+//!    of labeler 1 and its backfill;
 //! 5. the scope watcher's startup read (E1 within 10 s, else the persisted
 //!    scope, else unscoped,) and the E5 instance clock from
 //!    `service_state`;
@@ -47,6 +48,7 @@ use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
 use crate::intake::Intake;
 use crate::model::label_values::LabelValues;
+use crate::model::labeler::Registry;
 use crate::model::labels::Labelers;
 use crate::model::labels::identity::{RecordedDids, check_recorded_dids};
 use crate::model::labels::sequencer::Sequencer;
@@ -309,6 +311,121 @@ pub fn labelers_from(
     ))
 }
 
+///  part of the start, under the
+/// instance lock and after the labeler-DID check, before anything is served:
+///
+/// 1. every  index valid and ready, else exit 78 naming them (re-run
+///    `cairn migrate`);
+/// 2. on the first start, the import of labeler 1, reading `[reports]
+///    reasons_file` and `[labels] definitions_file` as today's start does
+///    (a file that does not load is exit 78);
+/// 3. the database's primary pair against the TOML (exit 78 on a
+///    difference), and `labeler_config_superseded` for a list file still
+///    set after the import;
+/// 4. the backfill, resumed until its marker is set;
+/// 5. the registry.
+///
+/// # Errors
+///
+/// The exit code: 78 for a configuration or index refusal, 70 for a
+/// database failure.
+pub async fn labeler_start(
+    pool: &sqlx::PgPool,
+    loaded: &Loaded,
+    labelers: &Labelers,
+) -> Result<Registry, ExitCode> {
+    use crate::model::labeler::import;
+    let db_failed = |e: crate::error::Error| {
+        tracing::error!(event = "database_unreachable", error = %e);
+        ExitCode::from(exit::DATABASE)
+    };
+    let not_ready = db::indexes::not_ready(pool)
+        .await
+        .map_err(|e| db_failed(e.into()))?;
+    if !not_ready.is_empty() {
+        tracing::error!(event = "labelers_index_not_ready", indexes = %not_ready.join(" "));
+        eprintln!(
+            "cairn serve: these indexes are missing or not valid: {}; run cairn migrate",
+            not_ready.join(", ")
+        );
+        return Err(ExitCode::from(exit::CONFIG));
+    }
+    let mut conn = pool.acquire().await.map_err(|e| db_failed(e.into()))?;
+    let was_imported = import::imported(&mut conn)
+        .await
+        .map_err(|e| db_failed(e.into()))?;
+    drop(conn);
+    let config = &loaded.config;
+    if !was_imported {
+        // The import source, read exactly as today's start reads it: a file
+        // that does not load refuses the start.
+        let reasons = ReasonList::load(config.reports.reasons_file.as_deref()).map_err(|e| {
+            tracing::error!(event = "reasons_file_refused", error = %e);
+            eprintln!("cairn serve: [reports] reasons_file: {e}");
+            ExitCode::from(exit::CONFIG)
+        })?;
+        let definitions =
+            LabelValues::load(config.labels.definitions_file.as_deref()).map_err(|e| {
+                tracing::error!(event = "label_definitions_refused", error = %e);
+                eprintln!("cairn serve: [labels] definitions_file: {e}");
+                ExitCode::from(exit::CONFIG)
+            })?;
+        let sources = import::Sources::from_config(
+            config,
+            (&labelers.public.key, &labelers.private.key),
+            &definitions,
+            &reasons,
+        );
+        match import::import(pool, &sources).await {
+            Ok(import::Imported::Now {
+                definitions,
+                reasons,
+            }) => tracing::info!(
+                event = "labeler_imported",
+                labeler = crate::model::labeler::PRIMARY,
+                definitions,
+                reasons
+            ),
+            Ok(import::Imported::Earlier) => {}
+            Err(db::TxError::Db(e)) => return Err(db_failed(e.into())),
+            Err(db::TxError::Order(e)) => {
+                tracing::error!(event = "labeler_import_failed", error = %e);
+                return Err(ExitCode::from(exit::DATABASE));
+            }
+        }
+    }
+    if let Some(m) = import::check_primary(pool, config)
+        .await
+        .map_err(|e| db_failed(e.into()))?
+    {
+        tracing::error!(
+            event = "labeler_identity_changed",
+            side = m.side,
+            recorded = %m.recorded,
+            configured = %m.configured
+        );
+        eprintln!(
+            "cairn serve: the {} labeler's DID and origin are {} in the database but {} in the configuration; they cannot change once cairn has run",
+            m.side, m.recorded, m.configured
+        );
+        return Err(ExitCode::from(exit::CONFIG));
+    }
+    if was_imported {
+        import::log_superseded(config);
+    }
+    match import::backfill(pool).await {
+        Ok(b) if !b.already => tracing::info!(
+            event = "labelers_backfill_done",
+            holders = b.holders,
+            parents = b.parents,
+            ask_as = b.ask_as
+        ),
+        Ok(_) => {}
+        Err(e) => return Err(db_failed(e.into())),
+    }
+    Registry::load(pool).await.map_err(|e| db_failed(e.into()))
+}
+
 /// SIGTERM or SIGINT.
 async fn shutdown_signal() {
     use tokio::signal::unix::{SignalKind, signal};
@@ -421,27 +538,24 @@ where
         return ExitCode::from(exit::DATABASE);
     }
 
-    // The accepted report reasons: a reasons file that does not load
-    // refuses the start, so reports are never checked against another list.
-    let reasons = match ReasonList::load(loaded.config.reports.reasons_file.as_deref()) {
-        Ok(r) => Arc::new(r),
-        Err(e) => {
-            tracing::error!(event = "reasons_file_refused", error = %e);
-            eprintln!("cairn serve: [reports] reasons_file: {e}");
-            return ExitCode::from(exit::CONFIG);
-        }
+    // : the indexes, the import of labeler 1
+    // and the backfill, then the registry the definitions and reasons are
+    // read from.
+    let registry = match labeler_start(&pool, loaded, &labelers).await {
+        Ok(r) => r,
+        Err(code) => return code,
     };
-
-    // The label values a label event may create: a definitions file
-    // that does not load refuses the start.
-    let label_values = match LabelValues::load(loaded.config.labels.definitions_file.as_deref()) {
-        Ok(v) => Arc::new(v),
-        Err(e) => {
-            tracing::error!(event = "label_definitions_refused", error = %e);
-            eprintln!("cairn serve: [labels] definitions_file: {e}");
-            return ExitCode::from(exit::CONFIG);
-        }
+    let Some(primary) = registry.primary() else {
+        tracing::error!(
+            event = "database_unreachable",
+            error = "labeler 1 is missing"
+        );
+        return ExitCode::from(exit::DATABASE);
     };
+    // The accepted report reasons and the label values a label event may
+    // create: the primary's, live.
+    let reasons = primary.reasons.clone();
+    let label_values = primary.definitions.clone();
 
     // The mode before anything is served; only the watcher changes it.
     let (mut watcher, scope) = ScopeWatcher::new(
@@ -513,9 +627,12 @@ where
     let stop_background = || background.iter().for_each(tokio::task::JoinHandle::abort);
 
     // The XRPC surface: label fan-out and inbound service auth.
-    let sequencer = match Sequencer::start(
+    // The registry's change notifications arrive on the sequencer's LISTEN
+    // connection.
+    let sequencer = match Sequencer::start_with_registry(
         pool.clone(),
         &[&labelers.public.did, &labelers.private.did],
+        registry.clone(),
     )
     .await
     {
@@ -1038,6 +1155,7 @@ mod tests {
 
     #[sqlx::test]
     async fn the_scope_is_read_and_persisted_before_the_listener_binds(pool: sqlx::PgPool) {
+        db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;
         let oauth = crate::testing::key_file();
         let loaded =
@@ -1223,6 +1341,213 @@ mod tests {
         assert_eq!(scope, None, "the scope watcher never started");
     }
 
+    /// Start `serve_with` on `pool` and wait for its address, or for its
+    /// exit code when it stops before binding.
+    async fn start(
+        pool: &sqlx::PgPool,
+        extra: &str,
+    ) -> Result<
+        (
+            SocketAddr,
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<ExitCode>,
+        ),
+        ExitCode,
+    > {
+        let url = db_url(pool).await;
+        let oauth = crate::testing::key_file();
+        let loaded = crate::testing::config_with_oauth(
+            &url,
+            "/k",
+            oauth.to_str().unwrap(),
+            &format!("{NO_RELAYS}\n{extra}"),
+        );
+        let (_rec, metrics) = Metrics::unregistered();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (bound_tx, bound_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            serve_with(
+                &loaded,
+                test_labelers(),
+                any_port(),
+                Some(bound_tx),
+                metrics,
+                fakes(),
+                async {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await
+        });
+        // A start that stops before binding drops the sender unsent.
+        match tokio::time::timeout(Duration::from_secs(30), bound_rx)
+            .await
+            .expect("binds or exits within 30 s")
+        {
+            Ok(addr) => Ok((addr, stop_tx, task)),
+            Err(_) => Err(task.await.unwrap()),
+        }
+    }
+
+    async fn stop(
+        stop_tx: tokio::sync::oneshot::Sender<()>,
+        task: tokio::task::JoinHandle<ExitCode>,
+    ) {
+        stop_tx.send(()).unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    async fn did_json(addr: SocketAddr, host: &str) -> Vec<u8> {
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/.well-known/did.json"))
+            .header("host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{host}");
+        resp.bytes().await.unwrap().to_vec()
+    }
+
+    ///  step 2, : the first start refuses (exit 78,
+    /// nothing bound, nothing imported) while a  index is missing or
+    /// invalid.
+    #[sqlx::test]
+    async fn the_first_start_refuses_while_an_index_is_not_valid(pool: sqlx::PgPool) {
+        let code = start(&pool, "").await.unwrap_err();
+        assert_eq!(code, ExitCode::from(78), "no index built yet");
+        db::indexes::build(&pool).await.unwrap();
+        // An invalid one, as a failed concurrent build leaves it.
+        sqlx::raw_sql("DROP INDEX CONCURRENTLY set_detail_labeler_name_idx")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            sqlx::query(
+                "INSERT INTO set_detail (name, created_at, updated_at)
+                 VALUES (gen_random_uuid()::text, clock_timestamp(), clock_timestamp())",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert!(
+            sqlx::raw_sql(
+                "CREATE UNIQUE INDEX CONCURRENTLY set_detail_labeler_name_idx ON set_detail (labeler_id)"
+            )
+            .execute(&pool)
+            .await
+            .is_err()
+        );
+        let code = start(&pool, "").await.unwrap_err();
+        assert_eq!(
+            code,
+            ExitCode::from(78),
+            "an invalid index refuses the start"
+        );
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(
+            !crate::model::labeler::import::imported(&mut conn)
+                .await
+                .unwrap(),
+            "nothing was imported"
+        );
+        // A re-run of the step fixes it, and the start goes ahead.
+        db::indexes::build(&pool).await.unwrap();
+        let (_addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        assert!(
+            crate::model::labeler::import::imported(&mut conn)
+                .await
+                .unwrap()
+        );
+        stop(stop_tx, task).await;
+    }
+
+    ///  step 3, : the served DID documents are
+    /// byte-identical before and after the import, and the documents built
+    /// from the imported rows are the same documents; a second start imports
+    /// nothing more.
+    #[sqlx::test]
+    async fn the_import_changes_no_served_document(pool: sqlx::PgPool) {
+        use crate::config::NormalizedUrl;
+        use crate::model::labeler::registry::Side;
+        db::indexes::build(&pool).await.unwrap();
+        let labelers = test_labelers();
+        let public_url = NormalizedUrl::parse("https://mod.example").unwrap();
+        let private_url = NormalizedUrl::parse("https://labels-private.mod.example").unwrap();
+        // What today's binary serves: built from the configuration.
+        let before = |did: &str, origin: &NormalizedUrl, key: &SigningKey| {
+            serde_json::to_vec(
+                &discovery::served_document(discovery::Published {
+                    did,
+                    origin,
+                    key,
+                    repo_key: None,
+                    pds_url: None,
+                })
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let public_before = before(&labelers.public.did, &public_url, &labelers.public.key);
+        let private_before = before(&labelers.private.did, &private_url, &labelers.private.key);
+
+        let (addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        assert_eq!(did_json(addr, "mod.example").await, public_before);
+        assert_eq!(
+            did_json(addr, "labels-private.mod.example").await,
+            private_before
+        );
+        stop(stop_tx, task).await;
+
+        // The imported rows build the same documents.
+        let registry = Registry::load(&pool).await.unwrap();
+        let primary = registry.primary().unwrap().labeler.get();
+        for (side, key, want) in [
+            (Side::Public, &labelers.public.key, &public_before),
+            (Side::Private, &labelers.private.key, &private_before),
+        ] {
+            let i = primary.identity(side).unwrap();
+            assert_eq!(i.active_key.as_deref(), Some(key.did_key().as_str()));
+            let origin = NormalizedUrl::parse(&i.origin).unwrap();
+            assert_eq!(&before(&i.did, &origin, key), want, "{side:?}");
+        }
+
+        let changes = || async {
+            let n: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            n
+        };
+        assert_eq!(changes().await, 1);
+        let (addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        assert_eq!(did_json(addr, "mod.example").await, public_before);
+        stop(stop_tx, task).await;
+        assert_eq!(changes().await, 1, "the second start imported nothing");
+        assert!(db::audit::verify(&pool).await.unwrap().is_clean());
+    }
+
+    /// : once imported, the primary pair's origin is checked
+    /// against the TOML at every start (exit 78 on a difference).
+    #[sqlx::test]
+    async fn a_changed_origin_after_the_import_exits_78(pool: sqlx::PgPool) {
+        db::indexes::build(&pool).await.unwrap();
+        let (_addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        stop(stop_tx, task).await;
+        sqlx::query(
+            "UPDATE labeler_identity SET origin = 'https://old.mod.example', host = 'old.mod.example'
+             WHERE side = 'public'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(start(&pool, "").await.unwrap_err(), ExitCode::from(78));
+    }
+
     #[test]
     fn the_start_is_refused_unless_the_key_file_is_0600_and_ours() {
         use std::os::unix::fs::PermissionsExt;
@@ -1267,6 +1592,7 @@ mod tests {
 
     #[sqlx::test]
     async fn waits_for_the_lock_before_binding_then_serves_and_stops(pool: sqlx::PgPool) {
+        db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;
         let oauth = crate::testing::key_file();
         let loaded =
@@ -1336,6 +1662,7 @@ mod tests {
 
     #[sqlx::test]
     async fn a_killed_lock_backend_exits_70_within_10_s(pool: sqlx::PgPool) {
+        db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;
         let oauth = crate::testing::key_file();
         let loaded =

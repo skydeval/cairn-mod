@@ -9,6 +9,7 @@ pub mod events;
 pub mod expiring_tags;
 pub mod inbox;
 pub mod label_values;
+pub mod labeler;
 pub mod labels;
 pub mod protected_tags;
 pub mod queues;

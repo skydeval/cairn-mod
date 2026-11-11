@@ -170,6 +170,16 @@ async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {
         return ExitCode::from(exit::DATABASE);
     }
     tracing::info!(event = "migrations_applied");
+    // : the indexes the sqlx set cannot build, on
+    // every run, resuming after a failed one.
+    if let Err(e) = db::indexes::build(&pool).await {
+        tracing::error!(event = "labelers_index_failed", index = e.index, error = %crate::error::Error::from(e.source));
+        eprintln!(
+            "cairn migrate: building index {} failed; run cairn migrate again to resume",
+            e.index
+        );
+        return ExitCode::from(exit::DATABASE);
+    }
     // : the derived `modTool` columns of earlier rows.
     match db::audit::backfill_mod_tool(&pool).await {
         Ok(n) => tracing::info!(event = "mod_tool_backfill_done", rows = n),

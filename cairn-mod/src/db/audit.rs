@@ -9,9 +9,13 @@
 //! the map, so absent and empty hash differently. Times are integer
 //! microseconds since the epoch (Postgres's own precision).
 //!
-//! Rows from both tables join one chain from different transactions, so each
-//! append holds the chain-tip lock ([`OrderedTx::lock_chain_tip`]) before it
-//! reads the tip. `chain_seq` orders the chain across both tables.
+//!  adds two link types to the same chain: `config_change`
+//! (labeler, identity, key, definition, role and publish changes) and
+//! `label_action` (labels-only label writes).
+//!
+//! Rows from every link table join one chain from different transactions,
+//! so each append holds the chain-tip lock ([`OrderedTx::lock_chain_tip`])
+//! before it reads the tip. `chain_seq` orders the chain across the tables.
 //! [`verify`] recomputes it and reports every broken link; nothing is
 //! repaired.
 
@@ -124,6 +128,42 @@ pub struct NewPrivateView {
     pub relation: Option<String>,
     /// The moderator's rationale.
     pub rationale: String,
+}
+
+/// A new `config_change` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewConfigChange {
+    /// The labeler, or `None` for an instance-wide change.
+    pub labeler_id: Option<i64>,
+    /// The actor's DID, or `operator`.
+    pub actor: String,
+    /// What changed (`imported`, `definition_added`, …).
+    pub kind: String,
+    /// The details, holding no secret.
+    pub body: serde_json::Value,
+}
+
+/// A new `label_action` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewLabelAction {
+    /// The labels-only labeler.
+    pub labeler_id: i64,
+    /// The subject DID.
+    pub subject_did: String,
+    /// The record URI, `None` for an account.
+    pub subject_uri: Option<String>,
+    /// The label value.
+    pub identifier: String,
+    /// Whether the write negates.
+    pub neg: bool,
+    /// The expiry.
+    pub exp: Option<DateTime<Utc>>,
+    /// The source that caused it (`manual`, `request:<id>`, `rule:<id>`).
+    pub source: String,
+    /// A member DID, or `request:<id>` / `rule:<id>`.
+    pub actor: String,
+    /// The label row written.
+    pub label_id: i64,
 }
 
 /// An appended row.
@@ -261,6 +301,36 @@ fn view_content(v: &NewPrivateView, created_at: DateTime<Utc>) -> LexValue {
     LexValue::Map(m)
 }
 
+fn config_change_content(c: &NewConfigChange, created_at: DateTime<Utc>) -> LexValue {
+    let mut m = BTreeMap::new();
+    m.insert("table".into(), s("config_change"));
+    put_opt(&mut m, "labeler_id", c.labeler_id.map(LexValue::Integer));
+    m.insert("actor".into(), s(&c.actor));
+    m.insert("kind".into(), s(&c.kind));
+    m.insert(
+        "body".into(),
+        proto_blue::lex_json::json_to_lex(&normalize_meta(&c.body)),
+    );
+    m.insert("created_at".into(), micros(created_at));
+    LexValue::Map(m)
+}
+
+fn label_action_content(a: &NewLabelAction, created_at: DateTime<Utc>) -> LexValue {
+    let mut m = BTreeMap::new();
+    m.insert("table".into(), s("label_action"));
+    m.insert("labeler_id".into(), LexValue::Integer(a.labeler_id));
+    m.insert("subject_did".into(), s(&a.subject_did));
+    put_opt(&mut m, "subject_uri", a.subject_uri.as_deref().map(s));
+    m.insert("identifier".into(), s(&a.identifier));
+    m.insert("neg".into(), LexValue::Bool(a.neg));
+    put_opt(&mut m, "exp", a.exp.map(micros));
+    m.insert("source".into(), s(&a.source));
+    m.insert("actor".into(), s(&a.actor));
+    m.insert("label_id".into(), LexValue::Integer(a.label_id));
+    m.insert("created_at".into(), micros(created_at));
+    LexValue::Map(m)
+}
+
 /// `{}` for a null meta, so an absent meta and the column default agree.
 fn normalize_meta(meta: &serde_json::Value) -> serde_json::Value {
     if meta.is_null() {
@@ -279,13 +349,18 @@ fn link_hash(prev: &[u8; 32], content: &LexValue) -> [u8; 32] {
     proto_blue::crypto::sha256(&input)
 }
 
-/// The chain tip: the latest link's `(chain_seq, hash)` across both tables.
+/// The chain tip: the latest link's `(chain_seq, hash)` across every link
+/// table.
 async fn tip(conn: &mut PgConnection) -> Result<(i64, [u8; 32]), sqlx::Error> {
     let row: Option<(i64, Vec<u8>)> = sqlx::query_as(
         "SELECT chain_seq, hash FROM (
              (SELECT chain_seq, hash FROM moderation_event ORDER BY chain_seq DESC LIMIT 1)
              UNION ALL
              (SELECT chain_seq, hash FROM private_view ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq, hash FROM config_change ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq, hash FROM label_action ORDER BY chain_seq DESC LIMIT 1)
          ) t ORDER BY chain_seq DESC LIMIT 1",
     )
     .fetch_optional(conn)
@@ -503,6 +578,90 @@ pub async fn append_private_view(
     })
 }
 
+/// Append a `config_change` row at the chain tip, as
+/// [`append_event`].
+///
+/// # Errors
+///
+/// The chain-tip lock is not held, or a database error.
+pub async fn append_config_change(
+    tx: &mut OrderedTx,
+    c: &NewConfigChange,
+) -> Result<Appended, TxError> {
+    tx.after_chain_tip()?;
+    let created_at = tx.db_now().await?;
+    let conn = tx.after_chain_tip()?;
+    let (seq, prev) = tip(conn).await?;
+    let hash = link_hash(&prev, &config_change_content(c, created_at));
+    let chain_seq = seq + 1;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO config_change
+             (labeler_id, actor, kind, body, created_at, chain_seq, prev_hash, hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id",
+    )
+    .bind(c.labeler_id)
+    .bind(&c.actor)
+    .bind(&c.kind)
+    .bind(normalize_meta(&c.body))
+    .bind(created_at)
+    .bind(chain_seq)
+    .bind(&prev[..])
+    .bind(&hash[..])
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Appended {
+        id,
+        chain_seq,
+        created_at,
+    })
+}
+
+/// Append a `label_action` row at the chain tip, as
+/// [`append_event`].
+///
+/// # Errors
+///
+/// The chain-tip lock is not held, or a database error.
+pub async fn append_label_action(
+    tx: &mut OrderedTx,
+    a: &NewLabelAction,
+) -> Result<Appended, TxError> {
+    tx.after_chain_tip()?;
+    let created_at = tx.db_now().await?;
+    let conn = tx.after_chain_tip()?;
+    let (seq, prev) = tip(conn).await?;
+    let hash = link_hash(&prev, &label_action_content(a, created_at));
+    let chain_seq = seq + 1;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO label_action
+             (labeler_id, subject_did, subject_uri, identifier, neg, exp, source, actor,
+              label_id, created_at, chain_seq, prev_hash, hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING id",
+    )
+    .bind(a.labeler_id)
+    .bind(&a.subject_did)
+    .bind(&a.subject_uri)
+    .bind(&a.identifier)
+    .bind(a.neg)
+    .bind(a.exp)
+    .bind(&a.source)
+    .bind(&a.actor)
+    .bind(a.label_id)
+    .bind(created_at)
+    .bind(chain_seq)
+    .bind(&prev[..])
+    .bind(&hash[..])
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Appended {
+        id,
+        chain_seq,
+        created_at,
+    })
+}
+
 /// Which table a chain row is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainTable {
@@ -510,6 +669,10 @@ pub enum ChainTable {
     Event,
     /// `private_view`.
     PrivateView,
+    /// `config_change` ().
+    ConfigChange,
+    /// `label_action` ().
+    LabelAction,
 }
 
 impl ChainTable {
@@ -518,6 +681,8 @@ impl ChainTable {
         match self {
             Self::Event => "moderation_event",
             Self::PrivateView => "private_view",
+            Self::ConfigChange => "config_change",
+            Self::LabelAction => "label_action",
         }
     }
 }
@@ -562,7 +727,8 @@ impl VerifyReport {
 
 const PAGE: i64 = 1000;
 
-/// Recompute the whole chain across both tables, in `chain_seq` order. A
+/// Recompute the whole chain across every link table (`moderation_event`,
+/// `private_view`, `config_change`, `label_action`), in `chain_seq` order. A
 /// row's link is checked against the previous row's **stored** hash, so one
 /// edited row is reported alone and the rest of the chain still checks.
 ///
@@ -604,9 +770,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
         .bind(PAGE)
         .fetch_all(pool)
         .await?;
-        if rows.is_empty() {
-            break;
-        }
+        let mut links = Vec::with_capacity(rows.len());
         for row in &rows {
             let kind: String = row.try_get("t")?;
             let id: i64 = row.try_get("id")?;
@@ -666,29 +830,124 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                 };
                 (ChainTable::PrivateView, view_content(&v, created_at))
             };
+            links.push(Link {
+                table,
+                id,
+                chain_seq,
+                stored_prev,
+                stored_hash,
+                content,
+            });
+        }
+        //  two link tables, each its own page above `after`;
+        // the first PAGE of the merge lies within every table's first PAGE.
+        links.extend(config_change_links(pool, after).await?);
+        links.extend(label_action_links(pool, after).await?);
+        if links.is_empty() {
+            break;
+        }
+        links.sort_by_key(|l| l.chain_seq);
+        links.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
+        for l in links {
             report.rows += 1;
-            if stored_prev.as_slice() != prev {
+            if l.stored_prev.as_slice() != prev {
                 report.broken.push(BrokenLink {
-                    table,
-                    id,
-                    chain_seq,
+                    table: l.table,
+                    id: l.id,
+                    chain_seq: l.chain_seq,
                     fault: LinkFault::PrevMismatch,
                 });
             }
-            let stored_prev_arr: [u8; 32] = stored_prev.try_into().unwrap_or(GENESIS);
-            if link_hash(&stored_prev_arr, &content).as_slice() != stored_hash.as_slice() {
+            let stored_prev_arr: [u8; 32] = l.stored_prev.try_into().unwrap_or(GENESIS);
+            if link_hash(&stored_prev_arr, &l.content).as_slice() != l.stored_hash.as_slice() {
                 report.broken.push(BrokenLink {
-                    table,
-                    id,
-                    chain_seq,
+                    table: l.table,
+                    id: l.id,
+                    chain_seq: l.chain_seq,
                     fault: LinkFault::HashMismatch,
                 });
             }
-            prev = stored_hash.try_into().unwrap_or(GENESIS);
-            after = chain_seq;
+            prev = l.stored_hash.try_into().unwrap_or(GENESIS);
+            after = l.chain_seq;
         }
     }
     Ok(report)
+}
+
+/// One stored link, its content recomputed from its row.
+struct Link {
+    table: ChainTable,
+    id: i64,
+    chain_seq: i64,
+    stored_prev: Vec<u8>,
+    stored_hash: Vec<u8>,
+    content: LexValue,
+}
+
+/// `config_change` rows above `after`, at most [`PAGE`], in chain order.
+async fn config_change_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, chain_seq, prev_hash, hash, labeler_id, actor, kind, body, created_at
+         FROM config_change WHERE chain_seq > $1 ORDER BY chain_seq LIMIT $2",
+    )
+    .bind(after)
+    .bind(PAGE)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let c = NewConfigChange {
+                labeler_id: row.try_get("labeler_id")?,
+                actor: row.try_get("actor")?,
+                kind: row.try_get("kind")?,
+                body: row.try_get("body")?,
+            };
+            Ok(Link {
+                table: ChainTable::ConfigChange,
+                id: row.try_get("id")?,
+                chain_seq: row.try_get("chain_seq")?,
+                stored_prev: row.try_get("prev_hash")?,
+                stored_hash: row.try_get("hash")?,
+                content: config_change_content(&c, row.try_get("created_at")?),
+            })
+        })
+        .collect()
+}
+
+/// `label_action` rows above `after`, at most [`PAGE`], in chain order.
+async fn label_action_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, chain_seq, prev_hash, hash, labeler_id, subject_did, subject_uri,
+                identifier, neg, exp, source, actor, label_id, created_at
+         FROM label_action WHERE chain_seq > $1 ORDER BY chain_seq LIMIT $2",
+    )
+    .bind(after)
+    .bind(PAGE)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let a = NewLabelAction {
+                labeler_id: row.try_get("labeler_id")?,
+                subject_did: row.try_get("subject_did")?,
+                subject_uri: row.try_get("subject_uri")?,
+                identifier: row.try_get("identifier")?,
+                neg: row.try_get("neg")?,
+                exp: row.try_get("exp")?,
+                source: row.try_get("source")?,
+                actor: row.try_get("actor")?,
+                label_id: row.try_get("label_id")?,
+            };
+            Ok(Link {
+                table: ChainTable::LabelAction,
+                id: row.try_get("id")?,
+                chain_seq: row.try_get("chain_seq")?,
+                stored_prev: row.try_get("prev_hash")?,
+                stored_hash: row.try_get("hash")?,
+                content: label_action_content(&a, row.try_get("created_at")?),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1096,5 +1355,165 @@ mod tests {
             hex(&bare),
             "76135f540e6abffbdc2db41bb0c4ff198bb11ae9ef5481e775792fdac43e1512"
         );
+    }
+
+    async fn append_change(pool: &PgPool, c: &NewConfigChange) -> Appended {
+        let mut tx = OrderedTx::begin(pool).await.unwrap();
+        tx.lock_chain_tip().await.unwrap();
+        let a = append_config_change(&mut tx, c).await.unwrap();
+        tx.commit().await.unwrap();
+        a
+    }
+
+    async fn append_action(pool: &PgPool, a: &NewLabelAction) -> Appended {
+        let mut tx = OrderedTx::begin(pool).await.unwrap();
+        tx.lock_chain_tip().await.unwrap();
+        let out = append_label_action(&mut tx, a).await.unwrap();
+        tx.commit().await.unwrap();
+        out
+    }
+
+    /// : `config_change` and `label_action` rows
+    /// join the one chain beside events and reveals: the tip reads them, the
+    /// verify scan walks them in `chain_seq` order, and an edit of either is
+    /// reported on that row alone.
+    #[sqlx::test]
+    async fn slice_9_link_tables_join_the_one_chain(pool: PgPool) {
+        use crate::model::events::{Event, EventType};
+        use crate::model::subject::Subject;
+        let account = Subject::account("did:plc:author").unwrap();
+        let older = write(
+            &pool,
+            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+        )
+        .await;
+        let change = append_change(
+            &pool,
+            &NewConfigChange {
+                labeler_id: Some(1),
+                actor: "operator".into(),
+                kind: "imported".into(),
+                body: serde_json::json!({"definitions": 22, "source": "default"}),
+            },
+        )
+        .await;
+        let instance = append_change(
+            &pool,
+            &NewConfigChange {
+                labeler_id: None,
+                actor: "did:plc:owner".into(),
+                kind: "role_created".into(),
+                body: serde_json::Value::Null,
+            },
+        )
+        .await;
+        let action = append_action(
+            &pool,
+            &NewLabelAction {
+                labeler_id: 1,
+                subject_did: "did:plc:author".into(),
+                subject_uri: None,
+                identifier: "she-her".into(),
+                neg: false,
+                exp: None,
+                source: "manual".into(),
+                actor: "did:plc:mod".into(),
+                label_id: 7,
+            },
+        )
+        .await;
+        let after = write(
+            &pool,
+            &Event::new(EventType::Comment, account, "did:plc:mod"),
+        )
+        .await;
+        assert_eq!(
+            (change.chain_seq, instance.chain_seq, action.chain_seq),
+            (2, 3, 4),
+            "each link follows the tip of every table"
+        );
+        let after_seq: i64 =
+            sqlx::query_scalar("SELECT chain_seq FROM moderation_event WHERE id = $1")
+                .bind(after)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(after_seq, 5);
+        let clean = verify(&pool).await.unwrap();
+        assert!(clean.is_clean(), "{clean:?}");
+        assert_eq!(clean.rows, 5);
+
+        for (sql, id, table) in [
+            (
+                "UPDATE config_change SET body = '{\"definitions\": 23, \"source\": \"default\"}'
+                 WHERE id = $1",
+                change.id,
+                ChainTable::ConfigChange,
+            ),
+            (
+                "UPDATE config_change SET labeler_id = 1 WHERE id = $1",
+                instance.id,
+                ChainTable::ConfigChange,
+            ),
+            (
+                "UPDATE label_action SET identifier = 'he-him' WHERE id = $1",
+                action.id,
+                ChainTable::LabelAction,
+            ),
+        ] {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+            let report = verify(&pool).await.unwrap();
+            assert!(
+                report
+                    .broken
+                    .iter()
+                    .any(|b| b.id == id && b.table == table && b.fault == LinkFault::HashMismatch),
+                "{sql}: {report:?}"
+            );
+            assert!(
+                report
+                    .broken
+                    .iter()
+                    .all(|b| b.id != older || b.table != ChainTable::Event),
+                "the older event still verifies: {report:?}"
+            );
+        }
+    }
+
+    /// The verify scan pages across tables: more links than one page, the
+    /// tables interleaved, verify clean and every row walked once.
+    #[sqlx::test]
+    async fn verify_pages_across_the_link_tables(pool: PgPool) {
+        let n = PAGE + 5;
+        for i in 0..n {
+            append_change(
+                &pool,
+                &NewConfigChange {
+                    labeler_id: Some(1),
+                    actor: "operator".into(),
+                    kind: "definition_edited".into(),
+                    body: serde_json::json!({"i": i}),
+                },
+            )
+            .await;
+            if i % 100 == 0 {
+                append_action(
+                    &pool,
+                    &NewLabelAction {
+                        labeler_id: 1,
+                        subject_did: "did:plc:a".into(),
+                        identifier: "x".into(),
+                        source: "manual".into(),
+                        actor: "did:plc:mod".into(),
+                        label_id: i,
+                        ..NewLabelAction::default()
+                    },
+                )
+                .await;
+            }
+        }
+        let report = verify(&pool).await.unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.rows, u64::try_from(n + 11).unwrap());
     }
 }

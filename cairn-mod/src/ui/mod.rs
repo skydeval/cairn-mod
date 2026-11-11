@@ -106,6 +106,7 @@ use self::oauth::{CALLBACK_PATH, CLIENT_METADATA_PATH, JWKS_PATH};
 use self::session::Session;
 use self::status::{StatusSources, StatusTemplate, StatusView};
 use crate::auth::roles;
+use crate::model::labeler::Live;
 use crate::model::reasons::ReasonList;
 
 /// What the UI handlers share.
@@ -117,8 +118,9 @@ pub struct UiState {
     pub flows: Flows,
     /// The status header's sources.
     pub status: StatusSources,
-    /// The report reasons (the reason filters' choices).
-    pub reasons: Arc<ReasonList>,
+    /// The report reasons (the reason filters' choices): the primary's,
+    /// live.
+    pub reasons: Live<ReasonList>,
     /// cairn's service DID (its member row is never changed).
     pub service_did: String,
     /// The private labeler's DID: a label of its marks "private".

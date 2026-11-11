@@ -62,8 +62,8 @@ fn route(app: AppState, pool: &PgPool, mode: Mode, targets: bool) -> Route {
         app,
         intake: Arc::new(h),
         background: Arc::new(Index::default()),
-        reasons: Arc::new(ReasonList::default_list()),
-        label_values: Arc::new(LabelValues::default_set()),
+        reasons: ReasonList::default_list().into(),
+        label_values: LabelValues::default_set().into(),
         pusher: Some(PusherHandle::new()),
         mailer: None,
     }

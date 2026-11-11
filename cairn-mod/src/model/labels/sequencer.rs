@@ -40,6 +40,7 @@ use tokio::sync::broadcast;
 use super::identity::LabelerKind;
 use super::store::{LabelRow, from_row};
 use super::{StoredLabel, wire_value};
+use crate::model::labeler::{CONFIG_CHANNEL, Registry};
 
 /// The NOTIFY channel.
 pub const CHANNEL: &str = "cairn_label";
@@ -117,8 +118,36 @@ impl Sequencer {
         srcs: &[&str],
         buffer: usize,
     ) -> Result<Self, sqlx::Error> {
+        Self::start_inner(pool, srcs, buffer, None).await
+    }
+
+    /// Start with the default buffer, also listening for the labeler
+    /// registry's change notifications: each reloads its
+    /// labeler's cache entry, and a lost connection reloads every labeler,
+    /// since a notification sent while it was down is lost.
+    ///
+    /// # Errors
+    ///
+    /// The listener cannot connect.
+    pub async fn start_with_registry(
+        pool: PgPool,
+        srcs: &[&str],
+        registry: Registry,
+    ) -> Result<Self, sqlx::Error> {
+        Self::start_inner(pool, srcs, BUFFER, Some(registry)).await
+    }
+
+    async fn start_inner(
+        pool: PgPool,
+        srcs: &[&str],
+        buffer: usize,
+        registry: Option<Registry>,
+    ) -> Result<Self, sqlx::Error> {
         let mut listener = PgListener::connect_with(&pool).await?;
         listener.listen(CHANNEL).await?;
+        if registry.is_some() {
+            listener.listen(CONFIG_CHANNEL).await?;
+        }
         let mut channels = Vec::with_capacity(srcs.len());
         let mut lasts = Vec::with_capacity(srcs.len());
         for src in srcs {
@@ -131,11 +160,26 @@ impl Sequencer {
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    r = listener.recv() => {
-                        if r.is_err() {
-                            tokio::time::sleep(Duration::from_secs(1)).await;
+                    r = listener.try_recv() => match r {
+                        Ok(Some(n)) => {
+                            if n.channel() == CONFIG_CHANNEL {
+                                if let Some(registry) = &registry {
+                                    registry.on_notification(n.payload()).await;
+                                }
+                                // A configuration change commits no label.
+                                continue;
+                            }
                         }
-                    }
+                        // The connection was lost (the next call
+                        // reconnects): notifications sent meanwhile are
+                        // gone, so reload every labeler.
+                        Ok(None) => {
+                            if let Some(registry) = &registry {
+                                registry.on_notification("").await;
+                            }
+                        }
+                        Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+                    },
                     () = tokio::time::sleep(POLL) => {}
                 }
                 // Drain everything committed above each labeler's `last`.

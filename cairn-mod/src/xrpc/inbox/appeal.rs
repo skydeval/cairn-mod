@@ -93,7 +93,8 @@ where
     let pool = &st.app.pool;
     let window = st.app.config.inbox.appeal_window_months;
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
-    let plan = check(pool, &input, caller, member, &st.app.reasons, window, now).await?;
+    let reasons = st.app.reasons.get();
+    let plan = check(pool, &input, caller, member, &reasons, window, now).await?;
     st.intake
         .file_inbox_appeal(
             &plan,

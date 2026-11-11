@@ -399,7 +399,7 @@ impl InboxView {
                 private: &st.private_labeler_did,
             },
             window_months: st.panel.appeal_window_months,
-            reason_listed: st.reasons.accepts(INBOX_APPEAL_REASON),
+            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
             now,
             policy_default_url: &st.panel.policy_default_url,
         };

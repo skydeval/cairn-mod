@@ -128,6 +128,7 @@ pub struct ReasonOption {
 
 pub(crate) fn reason_options(st: &UiState, current: &str) -> Vec<ReasonOption> {
     st.reasons
+        .get()
         .reasons
         .iter()
         .map(|r| ReasonOption {

@@ -71,7 +71,7 @@ async fn env(pool: &PgPool) -> Env {
             started: tokio::time::Instant::now(),
             doc_check: None,
         },
-        reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
+        reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
         private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),

@@ -73,7 +73,7 @@ async fn env(pool: &PgPool) -> Env {
             started: tokio::time::Instant::now(),
             doc_check: None,
         },
-        reasons: Arc::new(crate::model::reasons::ReasonList::default_list()),
+        reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),
         private_labeler_did: loaded.config.private_labeler.did.as_str().to_owned(),
         public_sources: Arc::new(loaded.config.snapshot.public_sources.clone()),
@@ -650,7 +650,7 @@ async fn the_queue_mute_reads_the_database_clock(pool: PgPool) {
 async fn the_queue_mute_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
-        sqlx::query("TRUNCATE moderation_subject_status, member, ui_session")
+        sqlx::query("TRUNCATE moderation_subject_status, member_role, member, ui_session")
             .execute(&pool)
             .await
             .unwrap();

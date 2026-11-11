@@ -25,7 +25,7 @@ fn route(app: AppState, pool: &PgPool) -> Route {
     ReportRoute {
         app,
         intake: Arc::new(intake(pool, scoped(Mode::Community))),
-        reasons: Arc::new(ReasonList::default_list()),
+        reasons: ReasonList::default_list().into(),
     }
 }
 
@@ -333,7 +333,7 @@ async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool
         "the appeal reason is not listed"
     );
     let r = ReportRoute {
-        reasons: Arc::new(list),
+        reasons: list.into(),
         ..r
     };
     let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));

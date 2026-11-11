@@ -95,7 +95,8 @@ pub struct AppState {
     pub doc_check: Arc<discovery::DocCheck>,
     /// The accepted report reasons: the inbox offers appeals only
     /// while `tools.ozone.report.defs#reasonAppeal` is one ( L24).
-    pub reasons: Arc<crate::model::reasons::ReasonList>,
+    /// The primary's, live.
+    pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
 }
 
 /// A verified caller of one method.

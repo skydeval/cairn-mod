@@ -31,8 +31,8 @@ pub(crate) fn route(app: AppState, pool: &PgPool, mode: ModeView) -> Route {
         app,
         intake: Arc::new(intake(pool, mode)),
         background: Arc::new(Index::default()),
-        reasons: Arc::new(ReasonList::default_list()),
-        label_values: Arc::new(LabelValues::default_set()),
+        reasons: ReasonList::default_list().into(),
+        label_values: LabelValues::default_set().into(),
         pusher: Some(PusherHandle::new()),
         mailer: None,
     }

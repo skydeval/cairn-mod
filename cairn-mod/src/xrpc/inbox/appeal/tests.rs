@@ -276,10 +276,10 @@ async fn refusals_write_nothing(pool: PgPool) {
 async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
     let e = env(&pool).await;
     let mut app = e.state.clone();
-    let mut list = (*app.reasons).clone();
+    let mut list = (*app.reasons.get()).clone();
     list.reasons
         .retain(|x| x.token != "tools.ozone.report.defs#reasonAppeal");
-    app.reasons = Arc::new(list);
+    app.reasons = list.into();
     let r = route(&app, Mode::Community, &pool);
     let td = suspend(&pool).await;
     let err = appeal_as(&r, AUTHOR, false, &body(repo(), Some(action_ref(td)), None))
@@ -455,7 +455,7 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
     let raw: Value = serde_json::from_slice(&body(repo(), Some(takedown_ref()), None)).unwrap();
     let input = AppealInput::parse(&raw).unwrap();
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
-    let plan = check(&pool, &input, AUTHOR, false, &e.state.reasons, 6, now)
+    let plan = check(&pool, &input, AUTHOR, false, &e.state.reasons.get(), 6, now)
         .await
         .unwrap();
     write(

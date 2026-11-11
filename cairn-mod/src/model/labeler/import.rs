@@ -1,0 +1,499 @@
+//! The  binary's first start:
+//! import labeler 1 from today's configuration, then backfill the shared
+//! tables, all before the listener binds.
+//!
+//! 1. **Indexes.** `cairn serve` first checks every  index is valid
+//!    and ready ([`crate::db::indexes::not_ready`]), exit 78 otherwise.
+//! 2. **Import** ([`import`]), once: one transaction, under the instance
+//!    lock and the chain-tip lock, writes the primary's two identities from
+//!    `[service]` and `[private_labeler]` (`did`, `public_url`, `pds_url`,
+//!    `repo_key`; the DIDs were already compared with, or on a fresh
+//!    install recorded in, `service_state.labeler_dids`), their keys (the
+//!    TOML key files, as `n = 0` rows marked `toml`), the definitions and
+//!    reasons exactly as today's `load()` resolves them (the file, or the
+//!    default set), the last publish from `service_state.published_mode`
+//!    into `labeler_publish`, and one `config_change` row, `imported`.
+//! 3. **Every start** compares the database's primary pair with the TOML
+//!   , and, once the
+//!    import is done, logs `labeler_config_superseded` for a
+//!    `reasons_file` or `definitions_file` still set.
+//! 4. **Backfill** ([`backfill`]), in batches of 10 000 rows, each its own
+//!    transaction, idempotent: `holders = {1}` on applied outbox account and
+//!    record rows, `parents` from `parent_uris` with labeler 1, and
+//!    `prism_reindex_check.ask_as` from the routing function. It ends by
+//!    setting `service_state.labelers_backfilled`; a start that finds it unset
+//!    resumes, one that finds it set does nothing.
+//!
+//! **Nothing published changes.** The DIDs, keys, origins and label rows are
+//! the ones the TOML names; no label row is touched, so every identity's
+//! sequence and every subscriber's cursor continue, and the documents built
+//! from the imported rows are the ones served today.
+//!
+//! **The import without a key**. An
+//! identity may be imported with no key row, and with a given uuid, when its
+//! TOML key file is missing and its `key_dir` sidecar lists a newer key; the
+//! sidecar and its rule come with the key directory. Until then every
+//! import writes both keys.
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool};
+
+use super::{BACKFILLED_KEY, PRIMARY, SUPERSEDED_EVENT, notify, store};
+use crate::auth::key::SigningKey;
+use crate::config::{Config, NormalizedUrl};
+use crate::db::audit::{NewConfigChange, append_config_change};
+use crate::db::{OrderedTx, TxError};
+use crate::model::label_values::LabelValues;
+use crate::model::labels::identity::{LabelerKind, kind_for_uri};
+use crate::model::reasons::ReasonList;
+use crate::model::scope::PUBLISHED_KEY;
+use crate::xrpc::discovery::did_web_of;
+
+use super::registry::{DocMode, Side};
+
+/// The backfill's batch size, in rows.
+pub const BACKFILL_BATCH: i64 = 10_000;
+
+/// Whether the first start has imported labeler 1 (its identities exist).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn imported(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM labeler_identity WHERE labeler_id = $1)")
+        .bind(PRIMARY)
+        .fetch_one(conn)
+        .await
+}
+
+/// One identity of the primary pair, as the TOML names it.
+#[derive(Debug, Clone, Copy)]
+pub struct TomlIdentity<'a> {
+    /// `did`.
+    pub did: &'a str,
+    /// `public_url`.
+    pub origin: &'a NormalizedUrl,
+    /// `pds_url`.
+    pub pds_url: Option<&'a NormalizedUrl>,
+    /// `repo_key`.
+    pub repo_key: Option<&'a str>,
+    /// The loaded `signing_key_path` key; `None` writes no key row (above).
+    pub key: Option<&'a SigningKey>,
+    /// A uuid to reuse (a sidecar's); `None` draws a new one.
+    pub uuid: Option<&'a str>,
+}
+
+/// What the import reads from the configuration.
+#[derive(Debug, Clone)]
+pub struct Sources<'a> {
+    /// `[service]`.
+    pub public: TomlIdentity<'a>,
+    /// `[private_labeler]`.
+    pub private: TomlIdentity<'a>,
+    /// The definitions as `load()` resolved them.
+    pub definitions: &'a LabelValues,
+    /// Where they came from (`file` or `default`).
+    pub definitions_from: &'static str,
+    /// The reasons as `load()` resolved them.
+    pub reasons: &'a ReasonList,
+    /// Where they came from.
+    pub reasons_from: &'static str,
+}
+
+impl<'a> Sources<'a> {
+    /// The primary pair from `config`, with the loaded keys and lists.
+    pub fn from_config(
+        config: &'a Config,
+        keys: (&'a SigningKey, &'a SigningKey),
+        definitions: &'a LabelValues,
+        reasons: &'a ReasonList,
+    ) -> Self {
+        Self {
+            public: TomlIdentity {
+                did: config.service.did.as_str(),
+                origin: &config.service.public_url,
+                pds_url: config.service.pds_url.as_ref(),
+                repo_key: config.service.repo_key.as_deref(),
+                key: Some(keys.0),
+                uuid: None,
+            },
+            private: TomlIdentity {
+                did: config.private_labeler.did.as_str(),
+                origin: &config.private_labeler.public_url,
+                pds_url: config.private_labeler.pds_url.as_ref(),
+                repo_key: config.private_labeler.repo_key.as_deref(),
+                key: Some(keys.1),
+                uuid: None,
+            },
+            definitions,
+            definitions_from: if config.labels.definitions_file.is_some() {
+                "file"
+            } else {
+                "default"
+            },
+            reasons,
+            reasons_from: if config.reports.reasons_file.is_some() {
+                "file"
+            } else {
+                "default"
+            },
+        }
+    }
+}
+
+/// How an identity's document is published, from its DID and origin: a
+/// `did:web` of its own origin's host is one cairn serves (`design.md`
+///).
+pub fn doc_mode_of(did: &str, origin: &NormalizedUrl) -> DocMode {
+    if did == did_web_of(origin) {
+        DocMode::CairnWeb
+    } else if did.starts_with("did:web:") {
+        DocMode::ExternalWeb
+    } else {
+        DocMode::Plc
+    }
+}
+
+/// What [`import`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Imported {
+    /// Labeler 1 was filled now.
+    Now {
+        /// Definitions written.
+        definitions: usize,
+        /// Reasons written.
+        reasons: usize,
+    },
+    /// An earlier start had filled it; nothing was written.
+    Earlier,
+}
+
+async fn insert_identity(
+    conn: &mut PgConnection,
+    side: Side,
+    t: &TomlIdentity<'_>,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO labeler_identity
+             (uuid, labeler_id, side, did, origin, host, doc_mode, pds_url, repo_key,
+              activated_at, created_at)
+         VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+         RETURNING id",
+    )
+    .bind(t.uuid)
+    .bind(PRIMARY)
+    .bind(side.as_str())
+    .bind(t.did)
+    .bind(t.origin.as_str())
+    .bind(t.origin.authority())
+    .bind(doc_mode_of(t.did, t.origin).as_str())
+    .bind(t.pds_url.map(NormalizedUrl::as_str))
+    .bind(t.repo_key)
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    if let Some(key) = t.key {
+        sqlx::query(
+            "INSERT INTO labeler_key (identity_id, n, file, public_key, state, created_at,
+                                      activated_at)
+             VALUES ($1, 0, 'toml', $2, 'active', $3, $3)",
+        )
+        .bind(id)
+        .bind(key.did_key())
+        .bind(now)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(id)
+}
+
+/// The last publish (`service_state.published_mode`, written by
+/// `publish-service-record`) as the public identity's `labeler_publish`
+/// rows. Returns whether there was one.
+async fn import_publish(conn: &mut PgConnection, public_id: i64) -> Result<bool, sqlx::Error> {
+    let n = sqlx::query(
+        "INSERT INTO labeler_publish
+             (identity_id, record_kind, published_cid, published_at, published_by,
+              published_via, mode)
+         SELECT $1, k.kind, s.value ->> k.field, (s.value ->> 'at')::timestamptz, 'operator',
+                'cli', CASE WHEN k.kind = 'service' THEN s.value ->> 'mode' END
+         FROM service_state s,
+              (VALUES ('service', 'service_cid'), ('reason_set', 'reason_set_cid')) AS k (kind, field)
+         WHERE s.key = $2 AND jsonb_typeof(s.value -> k.field) = 'string'",
+    )
+    .bind(public_id)
+    .bind(PUBLISHED_KEY)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Fill labeler 1 from `sources`, once (step 2). A later call finds it
+/// filled and writes nothing.
+///
+/// # Errors
+///
+/// A database error; nothing is written then.
+pub async fn import(pool: &PgPool, sources: &Sources<'_>) -> Result<Imported, TxError> {
+    let mut tx = OrderedTx::begin(pool).await?;
+    // The chain-tip lock first: the `config_change` row joins the chain, and
+    // the lock serializes this with every other chain writer.
+    tx.lock_chain_tip().await?;
+    let now = tx.db_now().await?;
+    let conn = tx.after_chain_tip()?;
+    if imported(conn).await? {
+        tx.rollback().await?;
+        return Ok(Imported::Earlier);
+    }
+    let public_id = insert_identity(conn, Side::Public, &sources.public, now).await?;
+    insert_identity(conn, Side::Private, &sources.private, now).await?;
+    let definitions =
+        store::insert_definitions(conn, PRIMARY, sources.definitions, "operator", now).await?;
+    let reasons = store::insert_reasons(conn, PRIMARY, sources.reasons, "operator", now).await?;
+    let published = import_publish(conn, public_id).await?;
+    notify(conn, PRIMARY).await?;
+    append_config_change(
+        &mut tx,
+        &NewConfigChange {
+            labeler_id: Some(PRIMARY),
+            actor: "operator".into(),
+            kind: "imported".into(),
+            body: serde_json::json!({
+                "public": sources.public.did,
+                "private": sources.private.did,
+                "keys": usize::from(sources.public.key.is_some())
+                    + usize::from(sources.private.key.is_some()),
+                "definitions": definitions,
+                "definitionsFrom": sources.definitions_from,
+                "reasons": reasons,
+                "reasonsFrom": sources.reasons_from,
+                "published": published,
+            }),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Imported::Now {
+        definitions,
+        reasons,
+    })
+}
+
+/// A difference between the database's primary pair and the TOML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairMismatch {
+    /// `public` or `private`.
+    pub side: &'static str,
+    /// What the database holds (`did origin`).
+    pub recorded: String,
+    /// What the TOML names.
+    pub configured: String,
+}
+
+/// Compare the database's primary pair with `[service]` and
+/// `[private_labeler]`: `did` and `public_url` must match.
+/// `None` when they do, or before the import.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn check_primary(
+    pool: &PgPool,
+    config: &Config,
+) -> Result<Option<PairMismatch>, sqlx::Error> {
+    let rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT side, did, origin FROM labeler_identity WHERE labeler_id = $1")
+            .bind(PRIMARY)
+            .fetch_all(pool)
+            .await?;
+    for (side, did, origin) in rows {
+        let (name, want_did, want_origin) = if side == "private" {
+            (
+                "private",
+                config.private_labeler.did.as_str(),
+                config.private_labeler.public_url.as_str(),
+            )
+        } else {
+            (
+                "public",
+                config.service.did.as_str(),
+                config.service.public_url.as_str(),
+            )
+        };
+        if did != want_did || origin != want_origin {
+            return Ok(Some(PairMismatch {
+                side: name,
+                recorded: format!("{did} {origin}"),
+                configured: format!("{want_did} {want_origin}"),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Log `labeler_config_superseded` for each TOML list file still set once
+/// the database is the source.
+pub fn log_superseded(config: &Config) {
+    if let Some(p) = &config.reports.reasons_file {
+        tracing::warn!(
+            event = SUPERSEDED_EVENT,
+            setting = "[reports] reasons_file",
+            path = %p.display(),
+            "the primary's reasons are in the database; this file is no longer read"
+        );
+    }
+    if let Some(p) = &config.labels.definitions_file {
+        tracing::warn!(
+            event = SUPERSEDED_EVENT,
+            setting = "[labels] definitions_file",
+            path = %p.display(),
+            "the primary's definitions are in the database; this file is no longer read"
+        );
+    }
+}
+
+/// What [`backfill`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Backfilled {
+    /// Outbox account and record rows given `holders = {1}`.
+    pub holders: u64,
+    /// Outbox blob rows given `parents`.
+    pub parents: u64,
+    /// Re-index checks given `ask_as`.
+    pub ask_as: u64,
+    /// Whether the marker was already set (nothing was read).
+    pub already: bool,
+}
+
+/// Whether the backfill has finished.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn backfilled(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    let v: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+            .bind(BACKFILLED_KEY)
+            .fetch_optional(pool)
+            .await?;
+    Ok(v == Some(serde_json::Value::Bool(true)))
+}
+
+/// The backfill of step 2, after the import: idempotent batches, then the
+/// marker. Run before the listener binds, after the old binary has stopped,
+/// so nothing it writes can miss it.
+///
+/// # Errors
+///
+/// A database error; the batches already committed stay, and the next start
+/// resumes.
+pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
+    let mut out = Backfilled::default();
+    if backfilled(pool).await? {
+        out.already = true;
+        return Ok(out);
+    }
+    // The outbox, in id batches.
+    let mut after = 0_i64;
+    loop {
+        let mut tx = pool.begin().await?;
+        let upto: Option<i64> = sqlx::query_scalar(
+            "SELECT max(id) FROM (SELECT id FROM enforcement_outbox WHERE id > $1
+                                  ORDER BY id LIMIT $2) b",
+        )
+        .bind(after)
+        .bind(BACKFILL_BATCH)
+        .fetch_one(&mut *tx)
+        .await?;
+        let Some(upto) = upto else {
+            tx.rollback().await?;
+            break;
+        };
+        out.holders += sqlx::query(
+            "UPDATE enforcement_outbox SET holders = ARRAY[$3::bigint]
+             WHERE id > $1 AND id <= $2 AND kind IN ('account', 'record') AND applied
+               AND holders = '{}'",
+        )
+        .bind(after)
+        .bind(upto)
+        .bind(PRIMARY)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        out.parents += sqlx::query(
+            "UPDATE enforcement_outbox
+             SET parents = ARRAY(SELECT $3::bigint::text || ' ' || u
+                                 FROM unnest(parent_uris) WITH ORDINALITY AS p (u, n)
+                                 ORDER BY n)
+             WHERE id > $1 AND id <= $2 AND kind = 'blob' AND parents = '{}'
+               AND parent_uris <> '{}'",
+        )
+        .bind(after)
+        .bind(upto)
+        .bind(PRIMARY)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        after = upto;
+    }
+    // The re-index checks: the identity the routing function names.
+    let pair: Vec<(String, i64)> =
+        sqlx::query_as("SELECT side, id FROM labeler_identity WHERE labeler_id = $1")
+            .bind(PRIMARY)
+            .fetch_all(pool)
+            .await?;
+    let id_of = |side: &str| pair.iter().find(|(s, _)| s == side).map(|(_, id)| *id);
+    if let (Some(public), Some(private)) = (id_of("public"), id_of("private")) {
+        let mut after = 0_i64;
+        loop {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
+                "SELECT id, subject_uri FROM prism_reindex_check
+                 WHERE id > $1 ORDER BY id LIMIT $2",
+            )
+            .bind(after)
+            .bind(BACKFILL_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+            let Some((last, _)) = rows.last() else {
+                tx.rollback().await?;
+                break;
+            };
+            let last = *last;
+            let (ids, asks): (Vec<i64>, Vec<i64>) = rows
+                .iter()
+                .map(|(id, uri)| {
+                    let ask = match uri.as_deref().map(kind_for_uri) {
+                        Some(LabelerKind::Private) => private,
+                        _ => public,
+                    };
+                    (*id, ask)
+                })
+                .unzip();
+            out.ask_as += sqlx::query(
+                "UPDATE prism_reindex_check c SET ask_as = ARRAY[v.ask]
+                 FROM unnest($1::bigint[], $2::bigint[]) AS v (id, ask)
+                 WHERE c.id = v.id AND c.ask_as = '{}'",
+            )
+            .bind(&ids)
+            .bind(&asks)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            tx.commit().await?;
+            after = last;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         VALUES ($1, 'true'::jsonb, clock_timestamp())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+    )
+    .bind(BACKFILLED_KEY)
+    .execute(pool)
+    .await?;
+    Ok(out)
+}

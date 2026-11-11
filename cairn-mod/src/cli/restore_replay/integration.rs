@@ -122,8 +122,8 @@ async fn cairn(e: &crate::xrpc::tests::Env, pool: &PgPool, mailer: Arc<FakeMaile
         app: e.state.clone(),
         intake: Arc::new(h),
         background: Arc::new(Index::default()),
-        reasons: Arc::new(ReasonList::default_list()),
-        label_values: Arc::new(LabelValues::default_set()),
+        reasons: ReasonList::default_list().into(),
+        label_values: LabelValues::default_set().into(),
         pusher: Some(PusherHandle::new()),
         mailer: Some(mailer as Arc<dyn Mailer>),
     };

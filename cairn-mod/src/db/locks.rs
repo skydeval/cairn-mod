@@ -12,7 +12,9 @@
 //! - [`QUEUE_CONFIG_CLASS`]: the transaction-scoped queue-config lock that
 //!   `createQueue` and `updateQueue` take;
 //! - [`SAFELINK_CLASS`]: the transaction-scoped safelink lock every safelink
-//!   write takes first.
+//!   write takes first;
+//! - [`INDEX_STEP_CLASS`]: the session lock `cairn migrate`'s  index
+//!   step holds for its whole run.
 
 /// The instance lock's class.
 pub const INSTANCE_CLASS: i32 = 0x6361_0001;
@@ -24,6 +26,8 @@ pub const CHAIN_TIP_CLASS: i32 = 0x6361_0003;
 pub const QUEUE_CONFIG_CLASS: i32 = 0x6361_0004;
 /// The safelink lock's class: decimal `1667301381`.
 pub const SAFELINK_CLASS: i32 = 0x6361_0005;
+/// The  index step's class.
+pub const INDEX_STEP_CLASS: i32 = 0x6361_0006;
 
 /// The instance lock's key within its class.
 pub const INSTANCE_KEY: i32 = 0;
@@ -34,6 +38,8 @@ pub const QUEUE_CONFIG_KEY: i32 = 0;
 /// The safelink lock's key within its class (one lock for every safelink
 /// write).
 pub const SAFELINK_KEY: i32 = 0;
+/// The index step's key within its class (one step at a time).
+pub const INDEX_STEP_KEY: i32 = 0;
 
 /// The per-URI lock key for `uri`: the first four bytes of its SHA-256. Two
 /// URIs that share a key only serialize each other; a transaction never
@@ -55,6 +61,7 @@ mod tests {
             CHAIN_TIP_CLASS,
             QUEUE_CONFIG_CLASS,
             SAFELINK_CLASS,
+            INDEX_STEP_CLASS,
         ];
         for (i, a) in classes.iter().enumerate() {
             for b in &classes[i + 1..] {

@@ -1,0 +1,364 @@
+//! The labeler registry: the database's labelers in an in-process cache
+//!.
+//!
+//! [`Registry::load`] reads every labeler; [`Registry::reload`] re-reads one
+//! after its change notification ([`super::CONFIG_CHANNEL`]), which the
+//! label sequencer's `LISTEN` connection receives
+//! ([`crate::model::labels::sequencer::Sequencer::start_with_registry`]).
+//! Each labeler's entry is a set of [`Live`] slots that a reload replaces in
+//! place, so a reader holding a slot (the emit route's definitions, the
+//! report intake's reasons) sees the change at its next request.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use sqlx::{PgConnection, PgPool};
+
+use super::{Live, PRIMARY, store};
+use crate::model::label_values::LabelValues;
+use crate::model::reasons::ReasonList;
+
+/// A labeler's type, fixed at creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The full moderation surface.
+    Moderation,
+    /// Publishes labels only.
+    LabelsOnly,
+}
+
+/// Which identity of its labeler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The public identity.
+    Public,
+    /// A moderation labeler's private twin.
+    Private,
+}
+
+impl Side {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+        }
+    }
+}
+
+/// How an identity's DID document is published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocMode {
+    /// A `did:web` whose document cairn serves at its own origin.
+    CairnWeb,
+    /// A `did:web` whose document is hosted elsewhere.
+    ExternalWeb,
+    /// A `did:plc`.
+    Plc,
+}
+
+impl DocMode {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CairnWeb => "cairn_web",
+            Self::ExternalWeb => "external_web",
+            Self::Plc => "plc",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "cairn_web" => Some(Self::CairnWeb),
+            "external_web" => Some(Self::ExternalWeb),
+            "plc" => Some(Self::Plc),
+            _ => None,
+        }
+    }
+}
+
+/// One identity as the registry holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// `labeler_identity.id`.
+    pub id: i64,
+    /// Its uuid.
+    pub uuid: String,
+    /// Which identity of its labeler.
+    pub side: Side,
+    /// Its DID, its labels' `src`.
+    pub did: String,
+    /// Its origin (`https://host[:port]`).
+    pub origin: String,
+    /// Its origin's authority.
+    pub host: String,
+    /// How its DID document is published.
+    pub doc_mode: DocMode,
+    /// Its repo's PDS, when set.
+    pub pds_url: Option<String>,
+    /// Its repo's `#atproto` key, when set.
+    pub repo_key: Option<String>,
+    /// Its active key's `did:key`, when it has one.
+    pub active_key: Option<String>,
+}
+
+/// One labeler as the registry holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labeler {
+    /// `labeler.id` (1 is the primary).
+    pub id: i64,
+    /// Its slug.
+    pub slug: String,
+    /// Its display name.
+    pub display_name: String,
+    /// Its type.
+    pub kind: Kind,
+    /// `draft`, `active` or `retired`.
+    pub state: String,
+    /// Whether it is the primary.
+    pub is_primary: bool,
+    /// Its identities, the public one first.
+    pub identities: Vec<Identity>,
+}
+
+impl Labeler {
+    /// Its identity on `side`, if it has one.
+    pub fn identity(&self, side: Side) -> Option<&Identity> {
+        self.identities.iter().find(|i| i.side == side)
+    }
+}
+
+/// One labeler's cache entry: slots a reload replaces in place.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// The labeler and its identities.
+    pub labeler: Live<Labeler>,
+    /// Its active definitions.
+    pub definitions: Live<LabelValues>,
+    /// Its active reasons.
+    pub reasons: Live<ReasonList>,
+}
+
+/// The registry; cloning shares the cache.
+#[derive(Debug, Clone)]
+pub struct Registry {
+    pool: PgPool,
+    entries: Arc<RwLock<BTreeMap<i64, Entry>>>,
+}
+
+/// Read one labeler, or `None` when no row has `id`.
+async fn read(
+    conn: &mut PgConnection,
+    id: i64,
+) -> Result<Option<(Labeler, LabelValues, ReasonList)>, sqlx::Error> {
+    let row: Option<(String, String, String, String, bool)> = sqlx::query_as(
+        "SELECT slug, display_name, kind, state, is_primary FROM labeler WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((slug, display_name, kind, state, is_primary)) = row else {
+        return Ok(None);
+    };
+    let kind = if kind == "labels_only" {
+        Kind::LabelsOnly
+    } else {
+        Kind::Moderation
+    };
+    type IdRow = (
+        i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<IdRow> = sqlx::query_as(
+        "SELECT i.id, i.uuid::text, i.side, i.did, i.origin, i.host, i.doc_mode, i.pds_url,
+                i.repo_key,
+                (SELECT k.public_key FROM labeler_key k
+                 WHERE k.identity_id = i.id AND k.state = 'active')
+         FROM labeler_identity i WHERE i.labeler_id = $1
+         ORDER BY i.side = 'private', i.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let identities = rows
+        .into_iter()
+        .map(
+            |(id, uuid, side, did, origin, host, doc_mode, pds_url, repo_key, active_key)| {
+                Ok(Identity {
+                    id,
+                    uuid,
+                    side: if side == "private" {
+                        Side::Private
+                    } else {
+                        Side::Public
+                    },
+                    did,
+                    origin,
+                    host,
+                    doc_mode: DocMode::parse(&doc_mode).ok_or_else(|| {
+                        sqlx::Error::Decode(format!("doc_mode {doc_mode:?}").into())
+                    })?,
+                    pds_url,
+                    repo_key,
+                    active_key,
+                })
+            },
+        )
+        .collect::<Result<_, sqlx::Error>>()?;
+    let definitions = store::definitions(conn, id).await?;
+    let reasons = if kind == Kind::Moderation {
+        store::reasons(conn, id).await?
+    } else {
+        ReasonList {
+            groups: Vec::new(),
+            reasons: Vec::new(),
+        }
+    };
+    Ok(Some((
+        Labeler {
+            id,
+            slug,
+            display_name,
+            kind,
+            state,
+            is_primary,
+            identities,
+        },
+        definitions,
+        reasons,
+    )))
+}
+
+impl Registry {
+    /// Read every labeler.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn load(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        let registry = Self {
+            pool: pool.clone(),
+            entries: Arc::default(),
+        };
+        registry.reload_all().await?;
+        Ok(registry)
+    }
+
+    /// Re-read every labeler (after a lost notification connection).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn reload_all(&self) -> Result<(), sqlx::Error> {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM labeler ORDER BY id")
+            .fetch_all(&self.pool)
+            .await?;
+        for id in &ids {
+            self.reload(*id).await?;
+        }
+        self.entries
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|id, _| ids.contains(id));
+        Ok(())
+    }
+
+    /// Re-read labeler `id`, replacing its entry's slots in place (or
+    /// dropping the entry when the labeler is gone).
+    ///
+    /// # Errors
+    ///
+    /// A database error; the entry is then left as it was.
+    pub async fn reload(&self, id: i64) -> Result<(), sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        let read = read(&mut conn, id).await?;
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+        match read {
+            None => {
+                entries.remove(&id);
+            }
+            Some((labeler, definitions, reasons)) => match entries.get(&id) {
+                Some(e) => {
+                    e.labeler.set(Arc::new(labeler));
+                    e.definitions.set(Arc::new(definitions));
+                    e.reasons.set(Arc::new(reasons));
+                }
+                None => {
+                    entries.insert(
+                        id,
+                        Entry {
+                            labeler: Live::new(labeler),
+                            definitions: Live::new(definitions),
+                            reasons: Live::new(reasons),
+                        },
+                    );
+                }
+            },
+        }
+        Ok(())
+    }
+
+    /// Labeler `id`'s entry.
+    pub fn entry(&self, id: i64) -> Option<Entry> {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+
+    /// The primary's entry. Every database past the expand migration has
+    /// labeler 1.
+    pub fn primary(&self) -> Option<Entry> {
+        self.entry(PRIMARY)
+    }
+
+    /// Every labeler, by id.
+    pub fn labelers(&self) -> Vec<Arc<Labeler>> {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|e| e.labeler.get())
+            .collect()
+    }
+
+    /// Handle one notification payload: the labeler id to reload. A payload
+    /// that is not an id reloads every labeler.
+    pub async fn on_notification(&self, payload: &str) {
+        let r = match payload.parse::<i64>() {
+            Ok(id) => self.reload(id).await,
+            Err(_) => self.reload_all().await,
+        };
+        if let Err(e) = r {
+            tracing::warn!(event = "labeler_config_reload_failed", payload, error = %crate::error::Error::from(e));
+        }
+    }
+}
+
+/// The primary's definitions and reasons from the database, once the first
+/// start has imported it (`None` before: its identities are not yet
+/// filled), for readers outside `cairn serve` (`publish-service-record`).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn primary_lists(
+    pool: &PgPool,
+) -> Result<Option<(ReasonList, LabelValues)>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    if !super::import::imported(&mut conn).await? {
+        return Ok(None);
+    }
+    let reasons = store::reasons(&mut conn, PRIMARY).await?;
+    let values = store::definitions(&mut conn, PRIMARY).await?;
+    Ok(Some((reasons, values)))
+}

@@ -92,6 +92,24 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "scheduled_action",
         "ui_workspace",
         "ui_workspace_item",
+        // .
+        "config_change",
+        "label_action",
+        "label_definition",
+        "label_holding",
+        "label_request",
+        "label_request_post",
+        "label_rule",
+        "label_rule_match",
+        "label_sig_history",
+        "labeler",
+        "labeler_identity",
+        "labeler_key",
+        "labeler_publish",
+        "member_role",
+        "ozone_wire_default",
+        "report_reason",
+        "role",
     ];
     want.sort();
     assert_eq!(tables, want);
@@ -1091,7 +1109,8 @@ async fn safelink_event_checks_and_sequence(pool: PgPool) {
 
     let fks: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint
-         WHERE contype = 'f' AND conrelid IN ('safelink_rule'::regclass, 'safelink_event'::regclass)",
+         WHERE contype = 'f' AND conrelid IN ('safelink_rule'::regclass, 'safelink_event'::regclass)
+           AND conname NOT LIKE '%labeler_id_fkey'",
     )
     .fetch_one(&pool)
     .await
@@ -1854,7 +1873,8 @@ async fn the_slice_7_schema(pool: PgPool) {
     let time_defaults: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns
          WHERE table_name = 'report_stat' AND column_default IS NOT NULL
-           AND column_name <> 'finalized' AND column_name <> 'id'",
+           AND column_name <> 'finalized' AND column_name <> 'id'
+           AND column_name <> 'labeler_id'",
     )
     .fetch_one(&pool)
     .await

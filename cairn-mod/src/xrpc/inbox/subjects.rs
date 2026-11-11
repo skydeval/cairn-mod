@@ -94,7 +94,7 @@ impl<'a> Ctx<'a> {
         Self {
             labelers: Dids::of(st),
             window_months: st.config.inbox.appeal_window_months,
-            reason_listed: st.reasons.accepts(INBOX_APPEAL_REASON),
+            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
             now,
             policy_default_url: st.config.inbox.policy_default_url.as_str(),
         }

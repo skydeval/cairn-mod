@@ -62,6 +62,7 @@ use crate::intake::emit::EmitOptions;
 use crate::intake::{AuthorResolver, Intake};
 use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::label_values::LabelValues;
+use crate::model::labeler::Live;
 use crate::model::reasons::ReasonList;
 use crate::model::reports::{check_no_nul, check_no_nul_all};
 use crate::model::scope::MembershipSource;
@@ -88,10 +89,12 @@ pub struct EmitRoute<M, I, R, A, D> {
     /// E5 on the background reserve, for an account capture past its first
     /// [`MAX_IN_FLIGHT`] calls.
     pub background: Arc<I>,
-    /// The accepted report reasons.
-    pub reasons: Arc<ReasonList>,
-    /// The configured label values.
-    pub label_values: Arc<LabelValues>,
+    /// The accepted report reasons: the primary's, live (
+    ///).
+    pub reasons: Live<ReasonList>,
+    /// The label values a label event may create: the primary's
+    /// active definitions, live.
+    pub label_values: Live<LabelValues>,
     /// Kicked after a commit whose outbox rows changed.
     pub pusher: Option<PusherHandle>,
     /// : the send path for `modEventEmail`, shared with the
@@ -422,8 +425,8 @@ pub async fn admit_event<M, I, R, A, D>(
         &mut ev,
         &raw_cids,
         mod_tool.as_ref(),
-        &st.reasons,
-        &st.label_values,
+        &st.reasons.get(),
+        &st.label_values.get(),
     )?;
     // : the `reportAction` shape check, with the value checks.
     ev.report_action = raw_action
@@ -450,7 +453,13 @@ pub fn admit_parsed<M, I, R, A, D>(
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
     authorize(role, ev)?;
-    check_values(ev, raw_cids, None, &st.reasons, &st.label_values)?;
+    check_values(
+        ev,
+        raw_cids,
+        None,
+        &st.reasons.get(),
+        &st.label_values.get(),
+    )?;
     // : the `reportAction` shape check (the report detail's
     // action form), as `admit_event` runs it.
     if let Some(ra) = &ev.report_action {

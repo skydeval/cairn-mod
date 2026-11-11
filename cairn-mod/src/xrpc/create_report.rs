@@ -47,6 +47,7 @@ use crate::intake::{AuthorResolver, Intake, Report};
 use crate::model::cid::RecordCid;
 use crate::model::events::appeal::check_reporter;
 use crate::model::events::{APPEAL_REASONS, mod_tool};
+use crate::model::labeler::Live;
 use crate::model::reasons::ReasonList;
 use crate::model::reports::check_no_nul;
 use crate::model::scope::{MembershipSource, Path};
@@ -70,8 +71,8 @@ pub struct ReportRoute<M, I, R, A, D> {
     pub app: AppState,
     /// The intake.
     pub intake: Arc<Intake<M, I, R, A, D>>,
-    /// The accepted reasons.
-    pub reasons: Arc<ReasonList>,
+    /// The accepted reasons: the primary's, live.
+    pub reasons: Live<ReasonList>,
 }
 
 impl<M, I, R, A, D> Clone for ReportRoute<M, I, R, A, D> {
@@ -223,7 +224,7 @@ where
     if appeal {
         check_reporter(&caller.did, &subject)?;
     }
-    st.reasons.check(&input.reason_type)?;
+    st.reasons.get().check(&input.reason_type)?;
     if !appeal
         && reporter_taken_down(&st.app.pool, &caller.did)
             .await
