@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::Instant;
 
 use super::fetch::{Bounds, FAILURE_HEADER};
 use super::fetch_tests::{
-    Behaviour, assert_same, cid_of, config, fetch, fetch_as, fetcher, front, stub, video,
+    Behaviour, assert_same, cid_of, config, counts_when, fetch, fetch_as, fetcher, front, stub,
+    until, video,
 };
 use super::kind::tests::png;
 use super::limits::{memory_bound, parse_cgroup_limit};
@@ -43,13 +43,10 @@ async fn a_mismatch_at_the_first_source_is_answered_by_the_next(pool: PgPool) {
     assert!(!g.body.windows(16).any(|w| w == b"WRONG-BYTES-HERE"));
     assert!(cap.text().contains("blob_cid_mismatch"));
     // Everything is released once the response has ended.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let c = limits.counts();
-    assert_eq!(
-        (c.image_checks, c.streams, c.image_bytes),
-        (0, 0, 0),
-        "{c:?}"
-    );
+    counts_when(&limits, "everything released", |c| {
+        (c.image_checks, c.streams, c.image_bytes) == (0, 0, 0)
+    })
+    .await;
 }
 
 #[sqlx::test]
@@ -71,8 +68,7 @@ async fn the_cap_holds_on_received_bytes(pool: PgPool) {
         let g = fetch(addr, &cid_of(&p), Some("image/png"), None).await;
         assert!(g.status >= 400, "{length:?}");
         assert!(g.body.is_empty(), "{length:?}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(limits.counts().image_bytes, 0, "the copy was dropped");
+        counts_when(&limits, "the copy dropped", |c| c.image_bytes == 0).await;
     }
     // A declared length over the cap fails before the body is read on.
     let s = stub(Behaviour::serving(p.clone())).await;
@@ -97,18 +93,17 @@ async fn the_grant_is_held_through_the_fetch_and_the_copy_is_counted(pool: PgPoo
     let addr = front(Arc::new(f)).await;
     let cid = cid_of(&p);
     let job = tokio::spawn(async move { fetch(addr, &cid, Some("image/png"), None).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let c = limits.counts();
+    // Mid-fetch (the body takes 640 ms at the stub's pace).
+    let c = counts_when(&limits, "fetching, a copy held", |c| {
+        c.image_checks == 1 && c.image_bytes > 0
+    })
+    .await;
     assert_eq!((c.image_checks, c.streams), (1, 1), "{c:?}");
-    assert!(
-        c.image_bytes > 0 && c.image_bytes.is_multiple_of(65536),
-        "{c:?}"
-    );
+    assert!(c.image_bytes.is_multiple_of(65536), "{c:?}");
     assert!(c.image_bytes <= 512 * 1024 + 65536);
     let g = job.await.unwrap();
     assert_same(&g.body, &p);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(limits.counts().image_checks, 0);
+    counts_when(&limits, "the grant released", |c| c.image_checks == 0).await;
 }
 
 #[sqlx::test]
@@ -179,8 +174,13 @@ async fn the_session_share_is_half_the_limit(pool: PgPool) {
         let cid = cid.clone();
         tokio::spawn(async move { fetch_as(addr, &cid, Some("image/png"), None, "slow").await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(limits.session_holds(b"slow"), 1);
+    // The first image holds its session's one share (its body takes 1.6 s
+    // at the stub's pace, longer than the 600 ms start limit below).
+    until("the first image granted", async || {
+        let n = limits.session_holds(b"slow");
+        if n == 1 { Ok(()) } else { Err(n) }
+    })
+    .await;
     // The same session's second image is busy; another session's is served.
     let second = fetch_as(addr, &cid, Some("image/png"), None, "slow").await;
     assert_eq!(second.status, 503);
@@ -207,11 +207,19 @@ async fn a_video_head_after_a_requeue_releases_the_image_slot_at_once(pool: PgPo
     let addr = front(Arc::new(f)).await;
     let cid = cid_of(&v);
     let job = tokio::spawn(async move { fetch(addr, &cid, None, Some("bytes=0-1")).await });
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let c = limits.counts();
-    assert_eq!(c.image_checks, 0, "{c:?}");
+    // The whole request is made and plays on its stream slot alone (an
+    // image slot kept until the end would never show 0 beside a stream).
+    until("the video playing on its stream slot alone", async || {
+        let c = limits.counts();
+        let whole = s.ranges().len() == 2;
+        if whole && c.image_checks == 0 && c.streams == 1 {
+            Ok(())
+        } else {
+            Err((whole, c))
+        }
+    })
+    .await;
     assert_eq!(limits.session_holds(b"session"), 0);
-    assert_eq!(c.streams, 1, "the stream slot is kept: {c:?}");
     let g = job.await.unwrap();
     assert_eq!(g.status, 200);
     assert_same(&g.body, &v);
@@ -240,15 +248,15 @@ async fn a_slow_reader_is_ended_at_the_send_bound(pool: PgPool) {
         cid_of(&p).canonical()
     );
     sock.write_all(req.as_bytes()).await.unwrap();
-    let started = Instant::now();
-    while limits.counts().image_checks == 0 && started.elapsed() < Duration::from_secs(5) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    counts_when(&limits, "the image granted", |c| c.image_checks == 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(limits.counts().image_checks, 1, "held while it sends");
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let c = limits.counts();
-    assert_eq!((c.image_checks, c.image_bytes), (0, 0), "{c:?}");
+    // Released at the send bound (800 ms from the send's start); with no
+    // bound, a client that never reads would hold it past `until`'s wait.
+    counts_when(&limits, "released at the send bound", |c| {
+        (c.image_checks, c.image_bytes) == (0, 0)
+    })
+    .await;
     // The client never gets the whole image.
     let mut got = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(2), sock.read_to_end(&mut got)).await;

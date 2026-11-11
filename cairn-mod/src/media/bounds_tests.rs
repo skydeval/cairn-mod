@@ -12,9 +12,11 @@ use url::Url;
 use super::facts::{self, Row, clear_refs, refusal_from_row};
 use super::fetch::{Bounds, FAILURE_HEADER, TAIL};
 use super::fetch_tests::{
-    Behaviour, DID, Got, assert_same, cid_of, config, fetch, fetcher, front, stub, video,
+    Behaviour, DID, Got, assert_same, cid_of, config, counts_when, fetch, fetcher, front, stub,
+    until, video,
 };
 use super::kind::tests::png;
+use super::limits::Limits;
 use crate::model::cid::BlobCid;
 use crate::model::record::value_from_json;
 use crate::testing::log_capture::Capture;
@@ -23,6 +25,18 @@ async fn row(pool: &PgPool, cid: &BlobCid) -> Option<Row> {
     facts::row(pool, DID, cid).await.unwrap()
 }
 
+/// The row once `ok` holds for it (facts are written off the request's
+/// path, so a response's end does not mean its row is there yet).
+async fn row_when(pool: &PgPool, cid: &BlobCid, what: &str, ok: impl Fn(&Row) -> bool) -> Row {
+    until(what, async || match row(pool, cid).await {
+        Some(r) if ok(&r) => Ok(r),
+        other => Err(other),
+    })
+    .await
+}
+
+/// A wait before a check that nothing was written: it can only miss a
+/// late write, never fail a correct run.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
 }
@@ -107,11 +121,23 @@ async fn busy_is_never_remembered(pool: PgPool) {
         start_limit: Duration::from_millis(300),
         ..Bounds::default()
     };
-    let addr = front(Arc::new(fetcher(&pool, cfg, &[], bounds))).await;
+    let f = fetcher(&pool, cfg, &[], bounds);
+    let limits = f.limits().clone();
+    let addr = front(Arc::new(f)).await;
     let cv = cid_of(&v);
     let first = cv.clone();
     let playing = tokio::spawn(async move { fetch(addr, &first, None, None).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The first request holds the one stream slot and is reading (its body
+    // takes 1.6 s at the stub's pace).
+    until("the first request streaming", async || {
+        let n = limits.counts();
+        if n.streams == 1 && slow.ranges().len() == 1 {
+            Ok(())
+        } else {
+            Err(n)
+        }
+    })
+    .await;
     // The one stream is held: a second request is "busy" after the start
     // limit, never a source failure.
     let g = fetch(addr, &cv, None, None).await;
@@ -120,7 +146,7 @@ async fn busy_is_never_remembered(pool: PgPool) {
     assert!(g.body.is_empty());
     assert_eq!(slow.ranges().len(), 1, "the busy request fetched nothing");
     assert_eq!(playing.await.unwrap().status, 200);
-    settle().await;
+    counts_when(&limits, "the stream slot released", |n| n.streams == 0).await;
     // The slot is free: the next request fetches (no failure was kept).
     let g = fetch(addr, &cv, None, None).await;
     assert_eq!(g.status, 200);
@@ -147,8 +173,11 @@ async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool
     let memory = f.memory().clone();
     let addr = front(Arc::new(f)).await;
     // A partial from the bad source, paused by its client, still running
-    // when the proof is made.
+    // when the proof is made: it reads its first bytes, says so, and reads
+    // on only once the whole request has ended.
     let c2 = c.clone();
+    let (reading, is_reading) = tokio::sync::oneshot::channel();
+    let (go_on, may_go_on) = tokio::sync::oneshot::channel::<()>();
     let partial = tokio::spawn(async move {
         let mut url = Url::parse(&format!("http://{addr}/")).unwrap();
         url.query_pairs_mut().append_pair("cid", &c2.canonical());
@@ -160,7 +189,8 @@ async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool
             .unwrap();
         assert_eq!(r.status(), 206);
         let _ = r.chunk().await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = reading.send(());
+        let _ = may_go_on.await;
         loop {
             match r.chunk().await {
                 Ok(Some(_)) => {}
@@ -169,9 +199,10 @@ async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool
             }
         }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    is_reading.await.unwrap();
     let whole = fetch(addr, &c, None, None).await;
     assert!(whole.broken, "the mismatch is aborted");
+    let _ = go_on.send(());
     assert!(
         partial.await.unwrap(),
         "the running partial was aborted at the proof"
@@ -232,9 +263,10 @@ async fn a_token_response_ends_at_its_rows_hour(pool: PgPool) {
     )
     .await;
     assert!(g.status >= 400 && g.body.is_empty());
-    settle().await;
-    let n = limits.counts();
-    assert_eq!((n.image_checks, n.image_bytes), (0, 0), "{n:?}");
+    counts_when(&limits, "the image grant and copy released", |n| {
+        (n.image_checks, n.image_bytes) == (0, 0)
+    })
+    .await;
 }
 
 #[sqlx::test]
@@ -260,24 +292,22 @@ async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
     let mut resp = reqwest::get(url).await.unwrap();
     let _ = resp.chunk().await;
     drop(resp);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let n = limits.counts();
-    assert_eq!(
-        (n.drains, n.streams),
-        (1, 0),
-        "a drain, holding no stream slot: {n:?}"
-    );
+    // A drain, holding no stream slot (a slot kept until the drain ends
+    // would never show this: both go to 0 together).
+    counts_when(&limits, "a drain holding no stream slot", |n| {
+        (n.drains, n.streams) == (1, 0)
+    })
+    .await;
     // It reads on to the end, sending nothing, and proves the mismatch.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(limits.counts().drains, 0);
+    counts_when(&limits, "the drain ended", |n| n.drains == 0).await;
+    row_when(&pool, &c, "the mismatch recorded", |r| {
+        r.last_failure.as_deref() == Some("cid_mismatch")
+    })
+    .await;
     assert!(cap.text().contains("blob_cid_mismatch"), "{}", cap.text());
     assert_eq!(
         memory.failed(&(DID.to_owned(), c.clone(), 1)),
         Some(super::fetch::Failure::Mismatch)
-    );
-    assert_eq!(
-        row(&pool, &c).await.unwrap().last_failure.as_deref(),
-        Some("cid_mismatch")
     );
 }
 
@@ -345,22 +375,17 @@ async fn the_write_progress_bound_ends_the_client_body_at_once_while_the_drain_r
     }
 }
 
-/// Start an image request and close it after `after`, mid-fetch.
-async fn close_mid_fetch(
-    addr: std::net::SocketAddr,
-    c: &BlobCid,
-    limits: &super::limits::Limits,
-    after: Duration,
-) {
+/// Start an image request and close it mid-fetch, once it holds its grant
+/// and part of its copy.
+async fn close_mid_fetch(addr: std::net::SocketAddr, c: &BlobCid, limits: &Limits) {
     let c2 = c.clone();
     let req = tokio::spawn(async move { fetch(addr, &c2, Some("image/png"), None).await });
-    tokio::time::sleep(after).await;
-    let n = limits.counts();
-    assert_eq!(n.image_checks, 1, "fetching under its grant: {n:?}");
-    assert!(n.image_bytes > 0, "a copy is held: {n:?}");
+    counts_when(limits, "fetching under its grant, a copy held", |n| {
+        n.image_checks == 1 && n.image_bytes > 0
+    })
+    .await;
     req.abort();
     let _ = req.await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
 #[sqlx::test]
@@ -380,29 +405,27 @@ async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool:
     let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
     let (limits, memory) = (f.limits().clone(), f.memory().clone());
     let addr = front(Arc::new(f)).await;
-    close_mid_fetch(addr, &c, &limits, Duration::from_millis(400)).await;
+    close_mid_fetch(addr, &c, &limits).await;
     // The copy and every part of the grant went at once; a drain reads on.
-    let n = limits.counts();
-    assert_eq!(
-        (n.image_checks, n.image_bytes, n.streams, n.drains),
-        (0, 0, 0, 1),
-        "released at the close, draining: {n:?}"
-    );
+    // (Held until the drain's end, they would never show 0 beside it.)
+    counts_when(&limits, "released at the close, draining", |n| {
+        (n.image_checks, n.image_bytes, n.streams, n.drains) == (0, 0, 0, 1)
+    })
+    .await;
     assert!(
         s.seen.lock().unwrap().open == 1,
         "the upstream is still being read"
     );
     // The drain reaches the end of the body and proves the mismatch.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(limits.counts().drains, 0);
+    counts_when(&limits, "the drain ended", |n| n.drains == 0).await;
+    row_when(&pool, &c, "the mismatch recorded", |r| {
+        r.last_failure.as_deref() == Some("cid_mismatch")
+    })
+    .await;
     assert!(cap.text().contains("blob_cid_mismatch"), "{}", cap.text());
     assert_eq!(
         memory.failed(&(DID.to_owned(), c.clone(), 1)),
         Some(super::fetch::Failure::Mismatch)
-    );
-    assert_eq!(
-        row(&pool, &c).await.unwrap().last_failure.as_deref(),
-        Some("cid_mismatch")
     );
     // A matching image's drain records the proof, as a completed check does.
     let q = png(1024 * 1024 + 7);
@@ -411,10 +434,15 @@ async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool:
     let f = fetcher(&pool, config(&[&s]), &[], Bounds::default());
     let limits = f.limits().clone();
     let addr = front(Arc::new(f)).await;
-    close_mid_fetch(addr, &cq, &limits, Duration::from_millis(400)).await;
-    assert_eq!(limits.counts().drains, 1);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let r = row(&pool, &cq).await.expect("a row");
+    close_mid_fetch(addr, &cq, &limits).await;
+    counts_when(&limits, "released at the close, draining", |n| {
+        (n.image_checks, n.image_bytes, n.streams, n.drains) == (0, 0, 0, 1)
+    })
+    .await;
+    let r = row_when(&pool, &cq, "the drain's proof recorded", |r| {
+        r.byte_size.is_some()
+    })
+    .await;
     assert_eq!(r.byte_size, Some(1024 * 1024 + 7));
     assert_eq!(r.sha256.as_deref(), Some(&cq.digest()[..]));
     assert_eq!(r.detected_type.as_deref(), Some("image/png"));
@@ -423,11 +451,13 @@ async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool:
 
 #[sqlx::test]
 async fn an_image_client_that_closes_with_no_drain_slot_closes_the_upstream(pool: PgPool) {
-    let p = png(1024 * 1024);
+    // Paced to take 25.6 s, longer than `until` waits: the upstream is seen
+    // closed only if it was closed, never because its body ran out.
+    let p = png(8 * 1024 * 1024);
     let c = cid_of(&p);
     let s = stub(Behaviour {
         chunk: 32 * 1024,
-        delay: Duration::from_millis(40),
+        delay: Duration::from_millis(100),
         ..Behaviour::serving(p)
     })
     .await;
@@ -439,14 +469,18 @@ async fn an_image_client_that_closes_with_no_drain_slot_closes_the_upstream(pool
         .map(|_| limits.drain(&host).expect("a drain slot"))
         .collect();
     let addr = front(Arc::new(f)).await;
-    close_mid_fetch(addr, &c, &limits, Duration::from_millis(400)).await;
-    let n = limits.counts();
-    assert_eq!(
-        (n.image_checks, n.image_bytes, n.streams, n.drains),
-        (0, 0, 0, super::limits::DRAINS_PER_HOST),
-        "{n:?}"
-    );
-    assert_eq!(s.seen.lock().unwrap().open, 0, "the upstream was closed");
+    close_mid_fetch(addr, &c, &limits).await;
+    counts_when(&limits, "released at the close, no drain", |n| {
+        (n.image_checks, n.image_bytes, n.streams, n.drains)
+            == (0, 0, 0, super::limits::DRAINS_PER_HOST)
+    })
+    .await;
+    // The stub sees the close when its connection goes, a little later.
+    until("the upstream closed", async || {
+        let open = s.seen.lock().unwrap().open;
+        if open == 0 { Ok(()) } else { Err(open) }
+    })
+    .await;
     assert!(row(&pool, &c).await.is_none_or(|r| r.byte_size.is_none()));
 }
 
@@ -464,8 +498,7 @@ async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
     .await;
     let g = fetch(addr, &c, Some("video/mp4"), None).await;
     assert_same(&g.body, &v);
-    settle().await;
-    let r = row(&pool, &c).await.expect("a row");
+    let r = row_when(&pool, &c, "the proof recorded", |r| r.sha256.is_some()).await;
     assert_eq!(r.detected_type.as_deref(), Some("video/mp4"));
     assert_eq!(r.declared_mime_type.as_deref(), Some("video/mp4"));
     assert_eq!(r.byte_size, Some(100_000));
@@ -481,8 +514,10 @@ async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
     )))
     .await;
     let _ = fetch(addr, &c, None, None).await;
-    settle().await;
-    let r = row(&pool, &c).await.unwrap();
+    let r = row_when(&pool, &c, "the failure recorded", |r| {
+        r.last_failure.is_some()
+    })
+    .await;
     assert_eq!(r.last_failure.as_deref(), Some("gone"));
     assert!(r.last_failed_at.is_some());
     assert_eq!(r.byte_size, Some(100_000), "facts unchanged");
@@ -530,8 +565,13 @@ async fn the_blob_check_proves_cap_and_type_and_views_are_then_refused(pool: PgP
     .await;
     let g = fetch(addr, &c, None, None).await;
     assert!(g.status >= 400 || g.broken);
-    settle().await;
-    let r = row(&pool, &c).await.unwrap();
+    // The view's failure stamps the time, off the request's path: wait for
+    // it, or it could land after the reset below and hide the row from the
+    // hash pass.
+    let r = row_when(&pool, &c, "the view's failure stamped", |r| {
+        r.last_failed_at.is_some()
+    })
+    .await;
     assert!(
         r.byte_size.is_none() && r.last_failure.as_deref() != Some("cap"),
         "{r:?}"
@@ -566,8 +606,10 @@ async fn the_blob_check_proves_cap_and_type_and_views_are_then_refused(pool: PgP
     let addr = front(Arc::new(fetcher(&pool, raised, &[], Bounds::default()))).await;
     let g = fetch(addr, &c, None, None).await;
     assert_same(&g.body, &v);
-    settle().await;
-    assert!(row(&pool, &c).await.unwrap().last_failure.is_none());
+    row_when(&pool, &c, "the proof clearing the cap", |r| {
+        r.last_failure.is_none()
+    })
+    .await;
     // The HTML blob (no source for it but its own stub).
     let mut cfgh = config(&[&sh]);
     cfgh.max_video_bytes = 1024 * 1024;

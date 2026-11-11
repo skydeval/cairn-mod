@@ -396,6 +396,50 @@ pub(crate) fn assert_same(got: &[u8], want: &[u8]) {
     );
 }
 
+/// How long [`until`] waits before it fails. Only a failing test waits this
+/// long: a passing one returns as soon as its condition holds. The work
+/// waited on (facts written off the request's path, slots released by a
+/// spawned task, a drain reading a paced body) has no deadline of its own
+/// in these tests, and a loaded test host can delay it by seconds.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Poll `probe` until it returns `Ok`, and return that value; panic with
+/// `what` and the last `Err` after [`PATIENCE`]. For effects that land
+/// asynchronously, in place of a fixed sleep that is too short under load.
+#[track_caller]
+pub(crate) fn until<T, E: std::fmt::Debug>(
+    what: &str,
+    mut probe: impl AsyncFnMut() -> Result<T, E>,
+) -> impl Future<Output = T> {
+    let at = std::panic::Location::caller();
+    async move {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match probe().await {
+                Ok(v) => return v,
+                Err(e) if Instant::now() >= deadline => {
+                    panic!("{at}: not {what} after {PATIENCE:?}; last seen {e:?}")
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+}
+
+/// `limits`' counts once `ok` holds for them (slots and copies are
+/// released by spawned tasks, a little after a response ends).
+#[track_caller]
+pub(crate) fn counts_when<'a>(
+    limits: &'a super::limits::Limits,
+    what: &'a str,
+    ok: impl Fn(&super::limits::Counts) -> bool + 'a,
+) -> impl Future<Output = super::limits::Counts> + 'a {
+    until(what, async move || {
+        let n = limits.counts();
+        if ok(&n) { Ok(n) } else { Err(n) }
+    })
+}
+
 fn sha(b: &[u8]) -> Vec<u8> {
     Sha256::digest(b).to_vec()
 }
