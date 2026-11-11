@@ -8,8 +8,9 @@
 {% if !view.purged.is_empty() %}<p class="purged">{{ view.purged }}</p>{% endif %}
 <h3>Current labels</h3>
 {% if view.labels.is_empty() %}<p class="empty">No labels.</p>{% else %}<ul>
-{% for l in view.labels %}<li class="label">{{ l.val }} ({{ l.labeler }} labeler){% if !l.cid.is_empty() %} on {{ l.cid }}{% endif %}{% if !l.exp.is_empty() %}, expires {{ l.exp }}{% endif %}</li>
+{% for l in view.labels %}{% if l.group_start %}<li class="label-source"><strong>{{ l.source }}</strong></li>{% endif %}<li class="label">{{ l.val }} ({{ l.labeler }} labeler){% if !l.cid.is_empty() %} on {{ l.cid }}{% endif %}{% if !l.exp.is_empty() %}, expires {{ l.exp }}{% endif %}</li>
 {% endfor %}</ul>{% endif %}
+{% if !view.other_cases.is_empty() %}<p class="other-cases">Also a case at: {% for o in view.other_cases %}{% if o.href.is_empty() %}{{ o.name }}{% else %}<a href="{{ o.href }}">{{ o.name }}</a>{% endif %}{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
 {% if !view.pending.is_empty() %}<p class="pending">{{ view.pending }}</p>{% endif %}
 {% if view.label_only %}<p class="label-only">A takedown of this subject had no matching PDS target: it is label only.</p>{% endif %}
 {% if !view.pds_rows.is_empty() %}<h3>At the PDS</h3><ul>

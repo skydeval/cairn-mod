@@ -153,6 +153,7 @@ type PanelRoute = EmitRoute<
     crate::intake::tests::Resolver,
 >;
 
+mod labeler_panel;
 mod strike_rules;
 
 fn with_targets() -> PanelConfig {

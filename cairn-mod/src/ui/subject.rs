@@ -112,6 +112,19 @@ pub struct LabelLine {
     pub cid: String,
     /// Its expiry, or empty.
     pub exp: String,
+    /// Its labeler and identity: `name · side · DID`.
+    pub source: String,
+    /// The first label of its labeler and identity (a group heading).
+    pub group_start: bool,
+}
+
+/// Another labeler with a case on the subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherCase {
+    /// Its name.
+    pub name: String,
+    /// Its link, or empty where the member has no role on it.
+    pub href: String,
 }
 
 /// One clear field of a version.
@@ -283,8 +296,10 @@ pub struct SubjectView {
     pub takendown: bool,
     /// Status details (suspend/mute end, sticky comment, tags).
     pub status_details: Vec<String>,
-    /// Current labels.
+    /// Current labels, of every labeler, grouped by labeler and identity.
     pub labels: Vec<LabelLine>,
+    /// The other labelers with a case on the subject.
+    pub other_cases: Vec<OtherCase>,
     /// The pending-negation or release note.
     pub pending: String,
     /// The account's rows at its PDS targets.
@@ -458,6 +473,26 @@ impl SubjectView {
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
+        // : every member has a role on every labeler until
+        // per-labeler roles (), so each is linked.
+        let others: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT l.id, l.display_name FROM labeler l
+             WHERE l.id <> $3 AND EXISTS (SELECT 1 FROM moderation_subject_status s
+                 WHERE s.labeler_id = l.id AND s.did = $1 AND s.record_path = $2)
+             ORDER BY l.id",
+        )
+        .bind(&did)
+        .bind(subject.status_path())
+        .bind(ctx.labeler_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        v.other_cases = others
+            .into_iter()
+            .map(|(id, name)| OtherCase {
+                name,
+                href: format!("/ui/labelers/{id}"),
+            })
+            .collect();
         v.pending = release::pending_note(conn, subject)
             .await?
             .map(|n| n.text().to_owned())
@@ -529,29 +564,55 @@ async fn labels(
     uri: &str,
     private_labeler: &str,
 ) -> Result<Vec<LabelLine>, sqlx::Error> {
-    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT src, cid, val, exp FROM (
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    // : every labeler's labels, grouped by labeler and
+    // identity (the primary first, the public identity before its twin).
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT latest.src, latest.cid, latest.val, latest.exp, l.display_name, i.side
+         FROM (
              SELECT DISTINCT ON (src, cid, val) src, cid, val, neg, exp, id
              FROM label WHERE uri = $1
              ORDER BY src, cid, val, id DESC
          ) latest
-         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
-         ORDER BY id",
+         LEFT JOIN labeler_identity i ON i.did = latest.src
+         LEFT JOIN labeler l ON l.id = i.labeler_id
+         WHERE NOT latest.neg
+           AND (latest.exp IS NULL OR latest.exp::timestamptz > clock_timestamp())
+         ORDER BY l.id NULLS LAST, i.side = 'private', latest.src, latest.id",
     )
     .bind(uri)
     .fetch_all(conn)
     .await?;
+    let mut last = None;
     Ok(rows
         .into_iter()
-        .map(|(src, cid, val, exp)| LabelLine {
-            val,
-            labeler: if src == private_labeler {
-                "private"
-            } else {
-                "public"
-            },
-            cid,
-            exp: exp.unwrap_or_default(),
+        .map(|(src, cid, val, exp, name, side)| {
+            let private = match side.as_deref() {
+                Some(s) => s == "private",
+                None => src == private_labeler,
+            };
+            let side_word = if private { "private" } else { "public" };
+            let source = format!(
+                "{} · {side_word} · {src}",
+                name.unwrap_or_else(|| "unknown labeler".into())
+            );
+            let group_start = last.as_ref() != Some(&src);
+            last = Some(src);
+            LabelLine {
+                val,
+                labeler: side_word,
+                cid,
+                exp: exp.unwrap_or_default(),
+                source,
+                group_start,
+            }
         })
         .collect())
 }

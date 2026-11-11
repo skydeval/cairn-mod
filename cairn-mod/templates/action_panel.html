@@ -1,5 +1,6 @@
 <section id="action-panel" class="card actions">
 <h2>Actions</h2>
+<p class="acting-as">Acting as {{ panel.labeler_name }}</p>
 {% macro hidden(action) %}<input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}">
 <input type="hidden" name="cid" value="{{ panel.cid }}">
@@ -14,6 +15,7 @@
 {% if rp.is_record %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
 {% when None %}{% endmatch %}{% endmacro %}
 {% macro target() %}{% match report %}{% when Some with (rp) %}{{ rp.path }}{% when None %}/ui/subject/action{% endmatch %}{% endmacro %}
+{% if !panel.moderation %}<p class="muted not-moderation">This labeler is labels-only: select a moderation labeler to act on a subject.</p>{% else if !panel.no_twin.is_empty() %}<p class="no-twin">{{ panel.no_twin }}</p>{% else %}
 <form method="post" action="{% call target() %}" class="action-acknowledge">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
 {% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
@@ -40,7 +42,10 @@
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form>
 {% if panel.enforce %}
 <form method="post" action="{% call target() %}" class="action-label">{% call hidden("modEventLabel") %}
-<label>Add labels <input name="create"></label> <label>Remove labels <input name="negate"></label>
+<fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
+{% endfor %}</fieldset>
+<fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
+{% endfor %}{% if panel.negations.is_empty() %}<p class="empty">None in force.</p>{% endif %}</fieldset>
 <label>Duration (hours) <input name="duration" inputmode="numeric"></label>
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
@@ -82,4 +87,5 @@
 <input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="id" value="{{ n }}">
 <label>Resolve re-index note #{{ n }}: reason <input name="reason" required></label><button class="secondary">Resolve</button></form>
 {% endfor %}{% endif %}
+{% endif %}
 </section>

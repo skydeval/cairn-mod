@@ -453,13 +453,15 @@ pub fn admit_parsed<M, I, R, A, D>(
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
     authorize(role, ev)?;
-    check_values(
-        ev,
-        raw_cids,
-        None,
-        &st.reasons.get(),
-        &st.label_values.get(),
-    )?;
+    // : a UI event acts for its selected labeler, so its
+    // values are that labeler's active definitions and reasons.
+    let (reasons, values) = match st.app.registry.entry(ev.labeler_id) {
+        Some(e) if ev.labeler_id != crate::model::labeler::PRIMARY => {
+            (e.reasons.get(), e.definitions.get())
+        }
+        _ => (st.reasons.get(), st.label_values.get()),
+    };
+    check_values(ev, raw_cids, None, &reasons, &values)?;
     // : the `reportAction` shape check (the report detail's
     // action form), as `admit_event` runs it.
     if let Some(ra) = &ev.report_action {

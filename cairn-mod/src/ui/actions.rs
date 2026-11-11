@@ -336,9 +336,46 @@ pub struct BlobChoice {
     pub gated: bool,
 }
 
+/// What the panel says on a private post of a labeler with no twin
+///.
+pub const NO_TWIN_PANEL: &str = "This labeler does not moderate private posts.";
+
+/// The `!` system values the label panel offers a member whose role may
+/// apply them (`design.md`; `!takedown` and `!suspend` are the
+/// takedown's own).
+pub const SYSTEM_VALUES: [(&str, &str); 3] = [
+    ("!hide", "Hide"),
+    ("!warn", "Warn"),
+    ("!no-unauthenticated", "No unauthenticated access"),
+];
+
+/// One label the label panel offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelChoice {
+    /// The value.
+    pub val: String,
+    /// Its locale name (English first).
+    pub name: String,
+    /// Its severity, or `system`.
+    pub severity: String,
+}
+
 /// Everything the action panels show; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionPanel {
+    /// The labeler the panel acts for: the session's
+    /// selected one.
+    pub labeler_name: String,
+    /// It is a moderation labeler (a labels-only one has no case space).
+    pub moderation: bool,
+    /// [`NO_TWIN_PANEL`] on a private post of a labeler with no twin, else
+    /// empty; then no label or takedown control is shown.
+    pub no_twin: String,
+    /// The labels the label panel offers: the labeler's active
+    /// definitions, then the system values the role allows.
+    pub label_choices: Vec<LabelChoice>,
+    /// The labeler's labels in force on the subject (the negation list).
+    pub negations: Vec<String>,
     /// The DID or at-URI.
     pub subject: String,
     /// The version a record event names (its current version), or empty.
@@ -417,15 +454,18 @@ impl ActionPanel {
             can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
             ..Self::default()
         };
-        // The primary's status row: the panel acts as the primary until the
-        // labeler-aware action panel ( ).
+        // : the panel acts for the session's selected labeler;
+        // its status row, definitions and labels are that labeler's. Each
+        // control shows by the member's role (per-labeler roles are issue
+        // 9-3a's), and the server checks again.
+        labeler_parts(&mut conn, s, subject, &mut p).await?;
         p.takendown = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
                               WHERE did = $1 AND record_path = $2 AND labeler_id = $3), false)",
         )
         .bind(did)
         .bind(subject.status_path())
-        .bind(crate::model::labeler::PRIMARY)
+        .bind(s.labeler_id)
         .fetch_one(&mut *conn)
         .await?;
         if has_private_view(&mut conn, &s.did, subject).await? {
@@ -516,6 +556,88 @@ impl ActionPanel {
         }
         Ok(p)
     }
+}
+
+/// The selected labeler's facts: its name and type, the no-twin
+/// refusal on a private post, its active definitions and the system values
+/// the role allows as the label choices, and its labels in force on the
+/// subject as the negation list.
+async fn labeler_parts(
+    conn: &mut PgConnection,
+    s: &Session,
+    subject: &Subject,
+    p: &mut ActionPanel,
+) -> Result<(), sqlx::Error> {
+    let row: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT l.display_name, l.kind,
+                EXISTS (SELECT 1 FROM labeler_identity i
+                        WHERE i.labeler_id = l.id AND i.side = 'private')
+         FROM labeler l WHERE l.id = $1",
+    )
+    .bind(s.labeler_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (name, kind, twin) = row.unwrap_or_else(|| (String::new(), "moderation".into(), true));
+    p.labeler_name = name;
+    p.moderation = kind == "moderation";
+    if !p.moderation {
+        // A labels-only labeler takes no moderation events.
+        p.enforce = false;
+        p.can_takedown = false;
+        return Ok(());
+    }
+    let private = crate::model::labels::identity::kind_for_subject(subject)
+        == crate::model::labels::LabelerKind::Private;
+    if private && !twin {
+        NO_TWIN_PANEL.clone_into(&mut p.no_twin);
+        p.enforce = false;
+        p.can_takedown = false;
+        return Ok(());
+    }
+    if p.enforce {
+        let defs = crate::model::labeler::store::definitions(&mut *conn, s.labeler_id).await?;
+        p.label_choices = defs
+            .values
+            .iter()
+            .map(|d| LabelChoice {
+                val: d.identifier.clone(),
+                name: d
+                    .locales
+                    .iter()
+                    .find(|l| l.lang == "en")
+                    .or_else(|| d.locales.first())
+                    .map_or_else(|| d.identifier.clone(), |l| l.name.clone()),
+                severity: serde_json::to_value(d.severity)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        if roles::authorize_label_event(Some(s.role), subject, ["!hide"], []).is_ok() {
+            p.label_choices
+                .extend(SYSTEM_VALUES.iter().map(|(val, name)| LabelChoice {
+                    val: (*val).to_owned(),
+                    name: (*name).to_owned(),
+                    severity: "system".into(),
+                }));
+        }
+    }
+    p.negations = sqlx::query_scalar(
+        "SELECT DISTINCT val FROM (
+             SELECT DISTINCT ON (l.src, l.cid, l.val) l.val, l.neg, l.exp
+             FROM label l JOIN labeler_identity i ON i.did = l.src
+             WHERE i.labeler_id = $1 AND l.uri = $2
+             ORDER BY l.src, l.cid, l.val, l.id DESC
+         ) latest
+         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+           AND val NOT IN ('!takedown', '!suspend')
+         ORDER BY val",
+    )
+    .bind(s.labeler_id)
+    .bind(subject.label_uri())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Whether the screen offers a manual re-read of `uri`: its E5 re-read has
@@ -661,6 +783,20 @@ impl Fields {
         matches!(self.get(name), "on" | "true" | "1")
     }
 
+    /// The comma-separated values of every `name` field, in order, each
+    /// once.
+    pub(crate) fn list_all(&self, name: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (_, v) in self.0.iter().filter(|(k, _)| k == name) {
+            for x in v.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                if !out.iter().any(|o| o == x) {
+                    out.push(x.to_owned());
+                }
+            }
+        }
+        out
+    }
+
     /// The comma-separated values of `name`.
     pub(crate) fn list(&self, name: &str) -> Vec<String> {
         self.get(name)
@@ -729,8 +865,10 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
             ev.acknowledge_account_subjects = !is_record && f.on("cascade");
         }
         EventType::Label => {
-            ev.create_label_vals = f.list("create");
-            ev.negate_label_vals = f.list("negate");
+            // Checkboxes, one value each; a comma-separated
+            // value is still read as a list.
+            ev.create_label_vals = f.list_all("create");
+            ev.negate_label_vals = f.list_all("negate");
         }
         EventType::Tag => {
             ev.add_tags = f.list("add");
@@ -762,10 +900,29 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         return r;
     }
     let f = Fields::parse(&body);
-    let (ev, blobs) = match build(&f, &s.did) {
+    let (mut ev, blobs) = match build(&f, &s.did) {
         Ok(x) => x,
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
+    // : the event is the selected labeler's, signed and
+    // recorded as it (the emit path routes it to that labeler's identity
+    // and refuses a private post of a labeler with no twin).
+    ev.labeler_id = s.labeler_id;
+    let kind: Option<String> = match sqlx::query_scalar("SELECT kind FROM labeler WHERE id = $1")
+        .bind(ev.labeler_id)
+        .fetch_optional(&st.pool)
+        .await
+    {
+        Ok(k) => k,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if kind.as_deref() != Some("moderation") {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Select a moderation labeler to act on a subject.",
+        ));
+    }
     let Some(svc) = &st.service else {
         return no_store(page(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -778,7 +935,6 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         q.append_pair("subject", &ev.subject.label_uri());
         format!("/ui/subject?{}", q.finish())
     };
-    let mut ev = ev;
     let follow = match super::strikes::prepare(&st, &f, &mut ev).await {
         Ok(Ok(x)) => x,
         Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
