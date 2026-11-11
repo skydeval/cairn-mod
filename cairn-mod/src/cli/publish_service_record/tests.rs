@@ -6,10 +6,16 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::clients::http::FetchPolicy;
-use crate::model::scope::{E1Failed, Memberships, ScopeWatcher};
+use crate::model::scope::{E1Failed, Memberships};
 use crate::testing::{Reply, StubServer, config_with};
 
 const SERVICE_DID: &str = "did:web:mod.example";
+const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
+const GET: &str = "/xrpc/com.atproto.repo.getRecord";
+const PUT: &str = "/xrpc/com.atproto.repo.putRecord";
+const CREATE: &str = "/xrpc/com.atproto.repo.createRecord";
+const LOGIN: &str = "/xrpc/com.atproto.server.createSession";
+const LOGOUT: &str = "/xrpc/com.atproto.server.deleteSession";
 
 /// E1 answering one scope, or failing.
 #[derive(Debug)]
@@ -64,38 +70,47 @@ async fn published(pool: &PgPool) -> Option<Value> {
         .unwrap()
 }
 
-fn pds_stub(stub: &StubServer, session_did: &str) {
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.server.createSession",
-        [Reply::json(
-            200,
-            &json!({"accessJwt": "ACCESS", "refreshJwt": "REFRESH", "did": session_did, "handle": "mod.example"}),
-        )],
-    );
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.repo.putRecord",
-        [
-            Reply::json(
-                200,
-                &json!({"uri": "at://x/app.bsky.labeler.service/self", "cid": "bafyservice"}),
-            ),
-            Reply::json(
-                200,
-                &json!({"uri": "at://x/tools.cairn.report.reasonSet/self", "cid": "bafyreasons"}),
-            ),
-        ],
-    );
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.server.deleteSession",
-        [Reply::status(200)],
-    );
-}
-
 fn body(r: &crate::testing::Recorded) -> Value {
     serde_json::from_slice(&r.body).unwrap()
+}
+
+fn not_found() -> Reply {
+    Reply::xrpc_error(400, "RecordNotFound", "no record")
+}
+
+/// A PDS whose account signs in as `dids` in turn, holding no record yet:
+/// every write is a create.
+fn empty_pds(stub: &StubServer, dids: &[&str], creates: usize) {
+    stub.script(
+        "POST",
+        LOGIN,
+        dids.iter()
+            .map(|d| {
+                Reply::json(
+                    200,
+                    &json!({"accessJwt": format!("ACCESS-{d}"), "refreshJwt": "REFRESH", "did": d}),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    stub.script("GET", GET, [not_found()]);
+    stub.script(
+        "POST",
+        CREATE,
+        (0..creates)
+            .map(|i| Reply::json(200, &json!({"uri": "u", "cid": format!("bafy{i}")})))
+            .collect::<Vec<_>>(),
+    );
+    stub.script("POST", LOGOUT, [Reply::status(200)]);
+}
+
+/// `loaded("")` with both labelers' `pds_url` at `stub`.
+fn loaded_at(stub: &StubServer) -> Loaded {
+    let mut l = loaded("");
+    let url = crate::config::NormalizedUrl::parse(&stub.url()).unwrap();
+    l.config.service.pds_url = Some(url.clone());
+    l.config.private_labeler.pds_url = Some(url);
+    l
 }
 
 #[test]
@@ -159,6 +174,9 @@ locales = [{ lang = "en", name = "x", description = "y" }]
         let r = service_record(mode, &reasons, &labels, "t");
         assert_eq!(r["subjectCollections"].as_array().unwrap().len(), 6);
     }
+    // A labeler with no twin leaves postPrivate out.
+    let r = service_record_for(Mode::KryphocronOnly, false, &reasons, &labels, "t");
+    assert_eq!(r["subjectCollections"], json!([]));
 }
 
 #[test]
@@ -171,6 +189,20 @@ fn the_password_file_must_be_0600_and_ours() {
     assert!(read_password(&empty).is_err());
     let err = read_password(Path::new("/nonexistent/pw")).unwrap_err();
     assert_eq!(err.exit_code(), ExitCode::from(78));
+}
+
+#[test]
+fn the_labeler_argument_takes_the_pair_or_a_did() {
+    assert_eq!(Which::parse("public"), Ok(Which::Public));
+    assert_eq!(Which::parse("private"), Ok(Which::Private));
+    assert_eq!(Which::parse("both"), Ok(Which::Both));
+    assert_eq!(
+        Which::parse("did:plc:eulabeler"),
+        Ok(Which::Did("did:plc:eulabeler".into()))
+    );
+    for bad in ["", "did:", "eu", "Public"] {
+        assert!(Which::parse(bad).is_err(), "{bad}");
+    }
 }
 
 #[sqlx::test]
@@ -200,59 +232,62 @@ async fn the_mode_is_read_as_serve_reads_it(pool: PgPool) {
     );
 }
 
+/// Before  first start: the TOML lists; each record read back
+/// first and, since none is published, created at `self`; the published
+/// mode recorded.
 #[sqlx::test]
-async fn both_records_are_written_and_the_mode_recorded(pool: PgPool) {
+async fn both_records_are_read_back_then_created_and_the_mode_recorded(pool: PgPool) {
     let stub = StubServer::start().await;
-    pds_stub(&stub, SERVICE_DID);
+    empty_pds(&stub, &[SERVICE_DID], 2);
     let l = loaded("");
-    let (reasons, labels) = load_lists(&l).unwrap();
+    let targets = targets(&l, &pool, &Which::Public).await.unwrap();
+    assert_eq!(targets.len(), 1);
     let pds = Url::parse(&stub.url()).unwrap();
-    // Before: drift with no publish recorded.
-    let (mut w, handle) = ScopeWatcher::new(
-        pool.clone(),
-        Arc::new(FakeE1(Some(Mode::KryphocronOnly))),
-        Some(Mode::Community),
-    );
-    w.startup().await;
-    assert_eq!(handle.current().drift, Some(None));
-    // Published while clamped: the clamped mode.
-    let mode = publish_mode(
-        &pool,
-        &FakeE1(Some(Mode::KryphocronOnly)),
-        Some(Mode::Community),
-    )
-    .await
-    .unwrap();
-    let p = write_records(
-        &l,
+    let w = write_identity(
         &pool,
         &stub_http(),
         &pds,
         "app-pass",
-        mode,
-        (&reasons, &labels),
+        &targets[0],
+        Some(Mode::KryphocronOnly),
     )
     .await
     .unwrap();
     assert_eq!(
-        p,
-        Published {
-            mode: Mode::KryphocronOnly,
-            service_cid: "bafyservice".into(),
-            reason_set_cid: "bafyreasons".into(),
-        }
+        w.records,
+        [
+            (SERVICE_COLLECTION, "bafy0".to_owned()),
+            (REASON_SET_COLLECTION, "bafy1".to_owned())
+        ]
     );
-    let session = stub.requests_to("/xrpc/com.atproto.server.createSession");
+    let session = stub.requests_to(LOGIN);
     assert_eq!(
         body(&session[0]),
         json!({"identifier": SERVICE_DID, "password": "app-pass"})
     );
-    let puts = stub.requests_to("/xrpc/com.atproto.repo.putRecord");
-    assert_eq!(puts.len(), 2);
-    for put in &puts {
-        assert_eq!(put.headers["authorization"], "Bearer ACCESS");
+    // Both reads come before any write, unauthenticated.
+    let log = stub.requests();
+    let first_write = log.iter().position(|r| r.path == CREATE).unwrap();
+    let reads: Vec<_> = log[..first_write]
+        .iter()
+        .filter(|r| r.path == GET)
+        .collect();
+    assert_eq!(reads.len(), 2);
+    for r in &reads {
+        assert!(r.headers.get("authorization").is_none());
+        assert_eq!(r.query_param("rkey").as_deref(), Some("self"));
+        assert_eq!(r.query_param("repo").as_deref(), Some(SERVICE_DID));
     }
-    let service = body(&puts[0]);
+    let creates = stub.requests_to(CREATE);
+    assert_eq!(creates.len(), 2);
+    assert!(stub.requests_to(PUT).is_empty());
+    for c in &creates {
+        assert_eq!(
+            c.headers["authorization"],
+            "Bearer ACCESS-did:web:mod.example"
+        );
+    }
+    let service = body(&creates[0]);
     assert_eq!(service["repo"], SERVICE_DID);
     assert_eq!(service["collection"], SERVICE_COLLECTION);
     assert_eq!(service["rkey"], "self");
@@ -260,83 +295,101 @@ async fn both_records_are_written_and_the_mode_recorded(pool: PgPool) {
         service["record"]["subjectCollections"],
         json!([POST_PRIVATE])
     );
-    assert_eq!(
-        service["record"]["reasonTypes"].as_array().unwrap().len(),
-        61
-    );
-    let set = body(&puts[1]);
+    let set = body(&creates[1]);
     assert_eq!(set["collection"], REASON_SET_COLLECTION);
-    assert_eq!(set["rkey"], "self");
-    assert_eq!(set["record"]["$type"], REASON_SET_COLLECTION);
     assert_eq!(set["record"]["createdAt"], service["record"]["createdAt"]);
-    let ended = stub.requests_to("/xrpc/com.atproto.server.deleteSession");
+    let ended = stub.requests_to(LOGOUT);
     assert_eq!(ended[0].headers["authorization"], "Bearer REFRESH");
     let v = published(&pool).await.unwrap();
     assert_eq!(v["mode"], "kryphocron_only");
-    assert_eq!(v["service_cid"], "bafyservice");
-    // The drift clears at the next watcher read.
-    w.tick().await;
-    assert_eq!(handle.current().drift, None);
+    assert_eq!(v["service_cid"], "bafy0");
+}
+
+/// A published record is swapped by the CID read first; one that changes
+/// between the read and the write is `InvalidSwap`: the command stops and
+/// records nothing.
+#[sqlx::test]
+async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPool) {
+    let stub = StubServer::start().await;
+    stub.script(
+        "POST",
+        LOGIN,
+        [Reply::json(
+            200,
+            &json!({"accessJwt": "A", "refreshJwt": "R", "did": PRIVATE_DID}),
+        )],
+    );
+    stub.script(
+        "GET",
+        GET,
+        [Reply::json(
+            200,
+            &json!({"uri": "at://x/app.bsky.labeler.service/self", "cid": "bafyold", "value": {"$type": SERVICE_COLLECTION}}),
+        )],
+    );
+    stub.script(
+        "POST",
+        PUT,
+        [
+            Reply::json(200, &json!({"uri": "u", "cid": "bafynew"})),
+            Reply::xrpc_error(400, "InvalidSwap", "the record changed"),
+        ],
+    );
+    stub.script("POST", LOGOUT, [Reply::status(200)]);
+    let l = loaded("");
+    let t = &targets(&l, &pool, &Which::Private).await.unwrap()[0];
+    let pds = Url::parse(&stub.url()).unwrap();
+    let w = write_identity(&pool, &stub_http(), &pds, "pw", t, None)
+        .await
+        .unwrap();
+    assert_eq!(w.records, [(SERVICE_COLLECTION, "bafynew".to_owned())]);
+    let put = body(&stub.requests_to(PUT)[0]);
+    assert_eq!(put["swapRecord"], "bafyold");
+    assert_eq!(put["record"]["subjectTypes"], json!([]));
+    assert!(stub.requests_to(CREATE).is_empty());
+    // The second run: the PDS answers InvalidSwap.
+    let err = write_identity(&pool, &stub_http(), &pds, "pw", t, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), CHANGED_AT_PDS);
+    assert_eq!(err.exit_code(), ExitCode::from(1));
+    assert_eq!(stub.requests_to(LOGOUT).len(), 2, "the session still ended");
+    assert_eq!(
+        published(&pool).await,
+        None,
+        "the private record sets no mode"
+    );
 }
 
 #[sqlx::test]
-async fn a_session_for_another_account_or_a_failed_write_records_nothing(pool: PgPool) {
+async fn a_session_for_another_account_or_a_failed_read_writes_nothing(pool: PgPool) {
     let l = loaded("");
-    let lists = load_lists(&l).unwrap();
+    let t = targets(&l, &pool, &Which::Public).await.unwrap().remove(0);
     let stub = StubServer::start().await;
-    pds_stub(&stub, "did:plc:someoneelse");
+    empty_pds(&stub, &["did:plc:someoneelse"], 2);
     let pds = Url::parse(&stub.url()).unwrap();
-    let err = write_records(
-        &l,
-        &pool,
-        &stub_http(),
-        &pds,
-        "pw",
-        Mode::Community,
-        (&lists.0, &lists.1),
-    )
-    .await
-    .unwrap_err();
-    assert!(err.to_string().contains("not the service DID"), "{err}");
-    assert!(
-        stub.requests_to("/xrpc/com.atproto.repo.putRecord")
-            .is_empty()
-    );
-    assert_eq!(
-        stub.requests_to("/xrpc/com.atproto.server.deleteSession")
-            .len(),
-        1
-    );
-    // The second write fails: nothing recorded.
+    let err = write_identity(&pool, &stub_http(), &pds, "pw", &t, Some(Mode::Community))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not did:web:mod.example"), "{err}");
+    assert!(stub.requests_to(GET).is_empty());
+    assert!(stub.requests_to(CREATE).is_empty());
+    assert_eq!(stub.requests_to(LOGOUT).len(), 1);
+    // A read that fails: nothing is written.
     let stub = StubServer::start().await;
-    pds_stub(&stub, SERVICE_DID);
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.repo.putRecord",
-        [
-            Reply::json(200, &json!({"uri": "u", "cid": "c"})),
-            Reply::xrpc_error(400, "InvalidRecord", "no"),
-        ],
-    );
+    empty_pds(&stub, &[SERVICE_DID], 2);
+    stub.script("GET", GET, [Reply::status(502)]);
     let pds = Url::parse(&stub.url()).unwrap();
-    let err = write_records(
-        &l,
-        &pool,
-        &stub_http(),
-        &pds,
-        "pw",
-        Mode::Community,
-        (&lists.0, &lists.1),
-    )
-    .await
-    .unwrap_err();
-    assert!(err.to_string().contains("InvalidRecord"), "{err}");
-    assert_eq!(err.exit_code(), ExitCode::from(1));
+    let err = write_identity(&pool, &stub_http(), &pds, "pw", &t, Some(Mode::Community))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("nothing was written"), "{err}");
+    assert!(stub.requests_to(CREATE).is_empty());
     // A refused login.
     let stub = StubServer::start().await;
     stub.script(
         "POST",
-        "/xrpc/com.atproto.server.createSession",
+        LOGIN,
         [Reply::xrpc_error(
             401,
             "AuthenticationRequired",
@@ -344,17 +397,9 @@ async fn a_session_for_another_account_or_a_failed_write_records_nothing(pool: P
         )],
     );
     let pds = Url::parse(&stub.url()).unwrap();
-    let err = write_records(
-        &l,
-        &pool,
-        &stub_http(),
-        &pds,
-        "pw",
-        Mode::Community,
-        (&lists.0, &lists.1),
-    )
-    .await
-    .unwrap_err();
+    let err = write_identity(&pool, &stub_http(), &pds, "pw", &t, Some(Mode::Community))
+        .await
+        .unwrap_err();
     assert!(
         err.to_string().contains("createSession failed: status 401"),
         "{err}"
@@ -383,7 +428,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
         &FakeE1(Some(Mode::Community)),
         &HttpClient::new(),
         both,
-        Which::Both,
+        &Which::Both,
     )
     .await
     .unwrap_err();
@@ -396,7 +441,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
         &FakeE1(None),
         &HttpClient::new(),
         both,
-        Which::Both,
+        &Which::Both,
     )
     .await
     .unwrap_err();
@@ -415,7 +460,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
             public: &pw,
             private: missing,
         },
-        Which::Public,
+        &Which::Public,
     )
     .await
     .unwrap_err();
@@ -429,14 +474,24 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
             public: &pw,
             private: missing,
         },
-        Which::Both,
+        &Which::Both,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), ExitCode::from(78), "{err}");
+    // A DID before the import: refused, exit 78.
+    let err = publish(
+        &loaded(""),
+        &pool,
+        &FakeE1(None),
+        &HttpClient::new(),
+        both,
+        &Which::Did("did:plc:eulabeler".into()),
     )
     .await
     .unwrap_err();
     assert_eq!(err.exit_code(), ExitCode::from(78), "{err}");
 }
-
-const PRIVATE_DID: &str = "did:web:labels-private.mod.example";
 
 /// The private labeler's record: the one label value set, and the
 /// three lists present and empty.
@@ -477,46 +532,10 @@ fn a_labeler_without_a_twin_offers_no_private_collection() {
     assert!(subject_collections_for(Mode::KryphocronOnly, false).is_empty());
 }
 
-/// `loaded("")` with both labelers' `pds_url` at `stub`.
-fn loaded_at(stub: &StubServer) -> Loaded {
-    let mut l = loaded("");
-    let url = crate::config::NormalizedUrl::parse(&stub.url()).unwrap();
-    l.config.service.pds_url = Some(url.clone());
-    l.config.private_labeler.pds_url = Some(url);
-    l
-}
-
-fn sessions(stub: &StubServer, dids: &[&str]) {
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.server.createSession",
-        dids.iter()
-            .map(|d| {
-                Reply::json(
-                    200,
-                    &json!({"accessJwt": format!("ACCESS-{d}"), "refreshJwt": "REFRESH", "did": d}),
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.repo.putRecord",
-        (0..3)
-            .map(|i| Reply::json(200, &json!({"uri": "u", "cid": format!("bafy{i}")})))
-            .collect::<Vec<_>>(),
-    );
-    stub.script(
-        "POST",
-        "/xrpc/com.atproto.server.deleteSession",
-        [Reply::status(200), Reply::status(200)],
-    );
-}
-
 #[sqlx::test]
 async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
     let stub = StubServer::start().await;
-    sessions(&stub, &[PRIVATE_DID, SERVICE_DID]);
+    empty_pds(&stub, &[PRIVATE_DID, SERVICE_DID], 3);
     let l = loaded_at(&stub);
     let pw = file("pw", "public-pass", 0o600);
     let ppw = file("ppw", "private-pass", 0o600);
@@ -529,13 +548,16 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
             public: &pw,
             private: &ppw,
         },
-        Which::Both,
+        &Which::Both,
     )
     .await
     .unwrap();
-    assert_eq!(out.private_cid.as_deref(), Some("bafy0"));
-    assert_eq!(out.public.as_ref().unwrap().service_cid, "bafy1");
-    let logins = stub.requests_to("/xrpc/com.atproto.server.createSession");
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].did, PRIVATE_DID);
+    assert_eq!(out[0].records[0].1, "bafy0");
+    assert_eq!(out[1].records[0].1, "bafy1");
+    assert_eq!(out[1].mode, Some(Mode::Community));
+    let logins = stub.requests_to(LOGIN);
     assert_eq!(
         body(&logins[0]),
         json!({"identifier": PRIVATE_DID, "password": "private-pass"})
@@ -544,19 +566,17 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
         body(&logins[1]),
         json!({"identifier": SERVICE_DID, "password": "public-pass"})
     );
-    let puts = stub.requests_to("/xrpc/com.atproto.repo.putRecord");
-    assert_eq!(puts.len(), 3);
-    let private = body(&puts[0]);
+    let creates = stub.requests_to(CREATE);
+    assert_eq!(creates.len(), 3);
+    let private = body(&creates[0]);
     assert_eq!(private["repo"], PRIVATE_DID);
-    assert_eq!(private["collection"], SERVICE_COLLECTION);
-    assert_eq!(private["rkey"], "self");
     assert_eq!(private["record"]["subjectTypes"], json!([]));
     assert_eq!(
-        puts[0].headers["authorization"],
+        creates[0].headers["authorization"],
         format!("Bearer ACCESS-{PRIVATE_DID}").as_str()
     );
-    assert_eq!(body(&puts[1])["repo"], SERVICE_DID);
-    assert_eq!(body(&puts[2])["collection"], REASON_SET_COLLECTION);
+    assert_eq!(body(&creates[1])["repo"], SERVICE_DID);
+    assert_eq!(body(&creates[2])["collection"], REASON_SET_COLLECTION);
     let v = published(&pool).await.unwrap();
     assert_eq!(v["mode"], "community");
     assert_eq!(v["service_cid"], "bafy1", "the public record's");
@@ -565,7 +585,7 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
 #[sqlx::test]
 async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPool) {
     let stub = StubServer::start().await;
-    sessions(&stub, &[PRIVATE_DID]);
+    empty_pds(&stub, &[PRIVATE_DID], 1);
     let l = loaded_at(&stub);
     let ppw = file("ppw", "private-pass", 0o600);
     let out = publish(
@@ -577,29 +597,21 @@ async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPo
             public: Path::new("/nonexistent/public.password"),
             private: &ppw,
         },
-        Which::Private,
+        &Which::Private,
     )
     .await
     .unwrap();
-    assert_eq!(
-        out,
-        Outcome {
-            private_cid: Some("bafy0".into()),
-            public: None
-        }
-    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].records, [(SERVICE_COLLECTION, "bafy0".to_owned())]);
+    assert_eq!(out[0].mode, None);
     assert_eq!(published(&pool).await, None, "published_mode untouched");
-    assert_eq!(
-        stub.requests_to("/xrpc/com.atproto.repo.putRecord").len(),
-        1
-    );
 }
 
 #[sqlx::test]
 async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     let stub = StubServer::start().await;
     // The private password signs in as the service account.
-    sessions(&stub, &[SERVICE_DID, SERVICE_DID]);
+    empty_pds(&stub, &[SERVICE_DID, SERVICE_DID], 3);
     let l = loaded_at(&stub);
     let pw = file("pw", "p", 0o600);
     let err = publish(
@@ -611,30 +623,145 @@ async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
             public: &pw,
             private: &pw,
         },
-        Which::Both,
+        &Which::Both,
     )
     .await
     .unwrap_err();
     assert!(
-        err.to_string().contains("not the private labeler's DID"),
+        err.to_string()
+            .contains("not did:web:labels-private.mod.example"),
         "{err}"
     );
-    assert!(
-        stub.requests_to("/xrpc/com.atproto.repo.putRecord")
-            .is_empty()
-    );
+    assert!(stub.requests_to(CREATE).is_empty());
     assert_eq!(
-        stub.requests_to("/xrpc/com.atproto.server.createSession")
-            .len(),
+        stub.requests_to(LOGIN).len(),
         1,
         "the public account was never signed in"
     );
-    assert_eq!(
-        stub.requests_to("/xrpc/com.atproto.server.deleteSession")
-            .len(),
-        1
-    );
+    assert_eq!(stub.requests_to(LOGOUT).len(), 1);
     assert_eq!(published(&pool).await, None);
+}
+
+/// , once imported: `--labeler <did>` names any identity; it
+/// reads its labeler's lists from the database, writes to its `pds_url`,
+/// and records the publish like the UI (`labeler_publish` via `cli`, a
+/// fresh read-back, and the `config_change` rows).
+#[sqlx::test]
+async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
+    use crate::model::labeler::registry::Kind;
+    use crate::testing::labelers::{NewIdentity, import_primary, insert_labeler};
+    let l = loaded("");
+    import_primary(&pool, &l.config).await;
+    let key = crate::auth::key::SigningKey::from_bytes([7; 32]);
+    let eu = "did:plc:eulabelsonly";
+    let id = insert_labeler(
+        &pool,
+        "eu",
+        Kind::LabelsOnly,
+        NewIdentity {
+            did: eu,
+            origin: "https://eu.example",
+            key: Some(&key),
+        },
+        None,
+    )
+    .await;
+    let stub = StubServer::start().await;
+    sqlx::query("UPDATE labeler_identity SET pds_url = $1 WHERE did = $2")
+        .bind(stub.url())
+        .bind(eu)
+        .execute(&pool)
+        .await
+        .unwrap();
+    empty_pds(&stub, &[eu], 1);
+    stub.script(
+        "GET",
+        GET,
+        [
+            not_found(),
+            Reply::json(
+                200,
+                &json!({"uri": "u", "cid": "bafy0", "value": {"$type": SERVICE_COLLECTION}}),
+            ),
+        ],
+    );
+    let pw = file("pw", "eu-pass", 0o600);
+    // No E1 and no scope: a labels-only record needs no mode.
+    let out = publish(
+        &l,
+        &pool,
+        &FakeE1(None),
+        &stub_http(),
+        PasswordFiles {
+            public: &pw,
+            private: Path::new("/nonexistent"),
+        },
+        &Which::Did(eu.into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out[0].records, [(SERVICE_COLLECTION, "bafy0".to_owned())]);
+    let created = body(&stub.requests_to(CREATE)[0]);
+    assert_eq!(created["record"]["reasonTypes"], json!([]));
+    assert_eq!(created["record"]["subjectCollections"], json!([]));
+    let row: (String, String, String, String, String) = sqlx::query_as(
+        "SELECT p.published_cid, p.published_via, p.published_by, p.read_state, p.read_cid
+         FROM labeler_publish p JOIN labeler_identity i ON i.id = p.identity_id
+         WHERE i.did = $1 AND p.record_kind = 'service'",
+    )
+    .bind(eu)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "bafy0".into(),
+            "cli".into(),
+            "operator".into(),
+            "ok".into(),
+            "bafy0".into()
+        )
+    );
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM config_change WHERE labeler_id = $1 ORDER BY id")
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kinds,
+        [
+            "publish_started",
+            "publish_record_written",
+            "publish_finished"
+        ]
+    );
+    let written: Value = sqlx::query_scalar(
+        "SELECT body FROM config_change WHERE labeler_id = $1 AND kind = 'publish_record_written'",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(written["cidBefore"], Value::Null);
+    assert_eq!(written["cidAfter"], "bafy0");
+    assert!(!written.to_string().contains("eu-pass"));
+    // An unknown DID.
+    let err = publish(
+        &l,
+        &pool,
+        &FakeE1(None),
+        &stub_http(),
+        PasswordFiles {
+            public: &pw,
+            private: &pw,
+        },
+        &Which::Did("did:plc:nobody".into()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.exit_code(), ExitCode::from(78));
 }
 
 #[test]

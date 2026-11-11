@@ -20,7 +20,11 @@
 //!   Each parsed document's `#atproto_label` also goes to the key ring
 //!  : naming a key the identity
 //!   rotated away from blocks its label writes, and the check then runs
-//!   every minute until a document names its active key again.
+//!   every minute until a document names its active key again. Every
+//!   further identity of the registry is checked the same way
+//!   ([`check_other_documents`]; a cairn-hosted `did:web` is served from the
+//!   registry and not fetched), and every identity's published records are
+//!   read back with the hourly check.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -144,6 +148,9 @@ pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
 #[derive(Debug, Default)]
 pub struct DocCheck {
     mismatch: Mutex<[Option<String>; 2]>,
+    /// Every further identity's verdict: DID → (its name in
+    /// the header, why).
+    others: Mutex<std::collections::BTreeMap<String, (String, String)>>,
 }
 
 fn slot(kind: LabelerKind) -> usize {
@@ -166,6 +173,100 @@ impl DocCheck {
             .into_iter()
             .filter_map(|k| m[slot(k)].clone().map(|why| (k, why)))
             .collect()
+    }
+
+    /// Record a further identity's verdict: `None` when it matched.
+    pub fn set_other(&self, did: &str, name: &str, mismatch: Option<String>) {
+        let mut o = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        match mismatch {
+            Some(why) => {
+                o.insert(did.to_owned(), (name.to_owned(), why));
+            }
+            None => {
+                o.remove(did);
+            }
+        }
+    }
+
+    /// The further identities whose last check did not match: `(name,
+    /// why)`.
+    pub fn other_mismatches(&self) -> Vec<(String, String)> {
+        self.others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+/// What the check needs beyond the primary pair: every
+/// further identity from the registry, and where the hourly read-back of
+/// every identity's records is stored.
+#[derive(Debug, Clone)]
+pub struct Others {
+    /// The registry.
+    pub registry: crate::model::labeler::Registry,
+    /// The database (the read-backs).
+    pub pool: sqlx::PgPool,
+    /// The hardened client the read-backs go through.
+    pub http: crate::clients::http::HttpClient,
+}
+
+/// The document check of every identity beyond the primary pair: a
+/// cairn-hosted `did:web` is served from the registry, so it is not fetched
+/// and never mismatches; any other
+/// is resolved fresh, its `#atproto_label` goes to the key ring, and its
+/// `#atproto_labeler` and `#atproto_label` are compared with its origin and
+/// active key.
+pub async fn check_other_documents(
+    resolver: &DidResolver,
+    registry: &crate::model::labeler::Registry,
+    status: &DocCheck,
+    ring: Option<&KeyRing>,
+) {
+    for l in registry.labelers().iter().filter(|l| !l.is_primary) {
+        for i in &l.identities {
+            let name = format!("{} ({})", l.display_name, i.side.as_str());
+            if i.doc_mode == DocMode::CairnWeb {
+                status.set_other(&i.did, &name, None);
+                continue;
+            }
+            let why = match resolver.resolve(&i.did, Freshness::Fresh).await {
+                Err(err) => Some(format!("the document cannot be resolved: {err}")),
+                Ok(doc) => {
+                    if let Some(ring) = ring {
+                        ring.observe_document(&i.did, doc.verification_key("atproto_label"))
+                            .await;
+                    }
+                    let origin = NormalizedUrl::parse(&i.origin).ok();
+                    let endpoint = doc
+                        .service_endpoint("atproto_labeler")
+                        .and_then(|u| NormalizedUrl::parse(u.as_str()).ok());
+                    let active = i.active_key.as_deref().and_then(multibase_of);
+                    if endpoint.is_none() || endpoint != origin {
+                        Some(format!(
+                            "#atproto_labeler is {}, not {}",
+                            endpoint.map_or_else(|| "absent".to_owned(), |u| u.to_string()),
+                            i.origin
+                        ))
+                    } else if active.is_some() && doc.verification_key("atproto_label") != active {
+                        Some("#atproto_label is not the active label key".to_owned())
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(why) = &why {
+                tracing::warn!(
+                    event = "labeler_did_document_mismatch",
+                    labeler = %l.display_name,
+                    did = %i.did,
+                    reason = %why,
+                );
+            }
+            status.set_other(&i.did, &name, why);
+        }
     }
 }
 
@@ -263,18 +364,34 @@ pub const BLOCKED_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// The check task: `first` after it starts (the listener is bound by then),
 /// then every `every`, or every minute while `ring` blocks an identity for
-/// a rotated-away document.
+/// a rotated-away document. With `others`, every further identity is
+/// checked too, and every identity's published records are read back at
+/// most once per `every`.
 pub async fn run_document_check(
     resolver: DidResolver,
     expected: [Expected; 2],
     status: Arc<DocCheck>,
     ring: Option<KeyRing>,
-    first: Duration,
-    every: Duration,
+    (first, every): (Duration, Duration),
+    others: Option<Others>,
 ) {
     tokio::time::sleep(first).await;
+    let mut last_read: Option<tokio::time::Instant> = None;
     loop {
         check_documents_with(&resolver, &expected, &status, ring.as_ref()).await;
+        if let Some(o) = &others {
+            check_other_documents(&resolver, &o.registry, &status, ring.as_ref()).await;
+            if last_read.is_none_or(|t| t.elapsed() >= every) {
+                crate::model::labeler::publish::read_back_all(
+                    &o.pool,
+                    &o.http,
+                    &resolver,
+                    &o.registry,
+                )
+                .await;
+                last_read = Some(tokio::time::Instant::now());
+            }
+        }
         let blocked = ring.as_ref().is_some_and(KeyRing::any_rotated_away);
         tokio::time::sleep(if blocked {
             every.min(BLOCKED_CHECK_EVERY)
@@ -481,8 +598,8 @@ mod tests {
             exp,
             status.clone(),
             None,
-            Duration::from_millis(500),
-            Duration::from_secs(3600),
+            (Duration::from_millis(500), Duration::from_secs(3600)),
+            None,
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(

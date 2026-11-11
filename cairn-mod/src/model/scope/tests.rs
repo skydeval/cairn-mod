@@ -408,7 +408,7 @@ async fn first_boot_with_e1_down_is_unscoped_until_a_read(pool: PgPool) {
     let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Community));
     w.startup().await;
     assert_eq!(h.current().mode, ModeView::Unscoped);
-    assert_eq!(h.current().drift, None, "no drift check while unscoped");
+    assert!(h.current().drift.is_empty(), "no registry: no drift");
     assert!(!w.tick().await);
     assert_eq!(h.current().mode, ModeView::Unscoped);
     e1.set(Some(Mode::Full));
@@ -482,24 +482,81 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     assert_eq!(effective(&h), Some(Mode::Full));
 }
 
+/// , T11: drift is the read-back diff per labeler; a mode
+/// change shows as drift in the moderation labeler's `subjectCollections`
+/// at the next tick, not in its twin's record; unscoped, the twin's drift is
+/// still computed.
 #[sqlx::test]
-async fn drift_against_the_published_mode(pool: PgPool) {
+async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
+    use crate::model::labeler::publish::{self, ReadBack};
+    let loaded = crate::testing::config_with("postgres://u@h/d", "/k", "");
+    let registry = crate::testing::labelers::import_primary(&pool, &loaded.config).await;
     let e1 = FakeE1::new(Some(Mode::Community));
-    let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    let (w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    let mut w = w.with_registry(registry.clone());
     w.startup().await;
-    assert_eq!(h.current().drift, Some(None), "no publish recorded");
-    sqlx::query(
-        "INSERT INTO service_state (key, value, updated_at)
-         VALUES ('published_mode', '{\"mode\": \"community\"}', clock_timestamp())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    assert!(h.current().drift.is_empty(), "never read back: not drift");
+    // The published records are what cairn writes for community.
+    let entry = registry.primary().unwrap();
+    let l = entry.labeler.get();
+    let (d, r) = (entry.definitions.get(), entry.reasons.get());
+    for i in &l.identities {
+        for (kind, rec) in publish::local_records(
+            &l,
+            i,
+            (&*d, &*r),
+            Some(Mode::Community),
+            "2026-01-01T00:00:00Z",
+        ) {
+            let read = ReadBack::Found {
+                cid: "bafyreadback".into(),
+                value: rec.unwrap(),
+            };
+            let mut c = pool.acquire().await.unwrap();
+            publish::store_read(&mut c, i.id, kind, &read)
+                .await
+                .unwrap();
+        }
+    }
     w.tick().await;
-    assert_eq!(h.current().drift, None);
+    assert!(h.current().drift.is_empty(), "{:?}", h.current().drift);
+    // full declares the same collections as community.
     e1.set(Some(Mode::Full));
     w.tick().await;
-    assert_eq!(h.current().drift, Some(Some(Mode::Community)));
+    assert!(h.current().drift.is_empty());
+    e1.set(Some(Mode::KryphocronOnly));
+    w.tick().await;
+    let drift = h.current().drift;
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert_eq!(drift[0].did, "did:web:mod.example");
+    assert_eq!(drift[0].record, "app.bsky.labeler.service");
+    assert_eq!(drift[0].state, "drift");
+    // The twin's record drifts in every mode, unscoped included.
+    let twin = l
+        .identity(crate::model::labeler::registry::Side::Private)
+        .unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    publish::store_read(
+        &mut c,
+        twin.id,
+        publish::RecordKind::Service,
+        &ReadBack::Missing,
+    )
+    .await
+    .unwrap();
+    e1.set(None);
+    let (w2, h2) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    sqlx::query("DELETE FROM service_state WHERE key = 'observed_scope'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut w2 = w2.with_registry(registry);
+    w2.startup().await;
+    assert_eq!(h2.current().mode, ModeView::Unscoped);
+    let drift = h2.current().drift;
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert_eq!(drift[0].did, "did:web:labels-private.mod.example");
+    assert_eq!(drift[0].state, "missing");
 }
 
 #[tokio::test(start_paused = true)]

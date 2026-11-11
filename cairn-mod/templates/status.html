@@ -11,11 +11,9 @@
 {% if status.endpoint_mismatch %}
   <p class="banner mismatch bad">prism_endpoint_mismatch: [prism] url does not match prism's #bsky_appview endpoint. Reads from prism fail until it does.</p>
 {% endif %}
-{% match status.drift %}
-{% when Some with (published) %}
-  <p class="banner drift">The published service record ({{ published }}) does not match the effective mode. Run cairn publish-service-record.</p>
-{% when None %}
-{% endmatch %}
+{% for d in status.drift %}
+  <p class="banner drift">Drift ({{ d.state }}): {{ d.labeler }}'s published {{ d.record }} at {{ d.did }} is not what cairn would write. An admin on {{ d.labeler }} publishes it from its Publish screen, or run cairn publish-service-record.</p>
+{% endfor %}
 {% if status.labels_held %}
   <p class="banner hold">Labels are held after a restore, on both labelers: no label is written until cairn admin release-labels.</p>
   <div class="connections">

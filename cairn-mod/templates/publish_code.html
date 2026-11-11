@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}PLC code{% endblock %}
+{% block content %}<h1>Confirm the DID document change</h1>
+{% if !notice.is_empty() %}<p class="banner publish-notice">{{ notice }}</p>{% endif %}
+<p>The labeler account's PDS has emailed a code to the account's address. Type it here to change <code>{{ did }}</code>'s DID document: {{ change }}.</p>
+<form method="post" action="{{ action }}" class="plc-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><label>Code <input name="code" required autocomplete="one-time-code"></label><button>Change the document</button></form>
+<form method="post" action="{{ cancel }}" class="cancel-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><button>Cancel</button></form>
+<p class="time-left">{{ minutes_left }} minutes left in this publish session.</p>{% endblock %}

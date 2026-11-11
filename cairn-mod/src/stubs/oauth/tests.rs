@@ -208,18 +208,20 @@ async fn a_token_for_another_account_is_refused_and_still_revoked() {
     assert_eq!(grants(&env)["access"].as_object().unwrap().len(), 1);
 }
 
-/// cairn's sign-in client metadata declares `atproto` only, so a request
-/// for the publish scopes is refused until the metadata lists them
-///.
+/// A request may ask only for scopes the client metadata declares (
+/// step 1): cairn's metadata declares the publish scopes (9-7), so they
+/// pass PAR, and anything else (`transition:generic`) is refused.
 #[tokio::test]
 async fn a_scope_the_client_metadata_does_not_declare_is_refused_at_par() {
     let env = env().await;
     let mut s = Session::new(&env);
-    let (status, body) = s.par(PUBLISH_SCOPE).await;
+    let (status, body) = s.par("atproto transition:generic").await;
     assert_eq!(
         (status, body["error"].as_str()),
         (400, Some("invalid_scope"))
     );
+    let (status, body) = s.par(PUBLISH_SCOPE).await;
+    assert_eq!(status, 201, "{body}");
 }
 
 /// A hand-driven client built from cairn's own primitives (its assertion,

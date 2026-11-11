@@ -1,25 +1,43 @@
-//! `cairn publish-service-record`: write the
-//! labeler service record and the reason definitions record to the service
-//! account's repo, for the effective mode, and record the published mode.
+//! `cairn publish-service-record`:
+//! write a labeler identity's records to its repo, and record the publish.
+//! The operator's path for automation and recovery (operator-tier,
+//! app-password files the operator keeps; cairn stores nothing). The UI's
+//! publish signs in as the labeler with OAuth instead ([`crate::ui::publish`]).
 //!
 //! Order:
 //!
-//! 1. Load the reason list and label definitions (the primary's, from the
-//!    database once `cairn serve` has imported them, ; the TOML
-//!    files before that); refuse (exit 78) if a reason token is malformed or
-//!    a label identifier collides with a system value (or either list has
-//!    another problem), before any call.
-//! 2. The effective mode as `serve` computes it: E1 (10 s), else the
-//!    persisted observed scope with a warning, else exit 69. A ceiling wider
-//!    than the reading clamps with `mode_ceiling_above_prism`. A
-//!    `[prism] url` that does not match prism's DID document is a failed
-//!    read.
-//! 3. Authenticate to the service account's PDS (the legacy flow, ported,
-//!    see below), write `app.bsky.labeler.service` and
-//!    `tools.cairn.report.reasonSet`, both at rkey `self`, then end the
-//!    session.
-//! 4. Record the published mode in `service_state` (`published_mode`),
-//!    which clears the drift banner at the next watcher tick.
+//! 1. Load each target identity's lists: its labeler's definitions and
+//!    reasons from the database once `cairn serve` has imported labeler 1
+//!   ; before that first start, the primary pair's TOML
+//!    files. Refuse (exit 78) a malformed reason token, a label identifier
+//!    that collides with a system value, or any other problem of either
+//!    list, before any call.
+//! 2. The effective mode as `serve` computes it, when a moderation
+//!    labeler's public record is written: E1 (10 s), else the persisted
+//!    observed scope with a warning, else exit 69. A ceiling wider than the
+//!    reading clamps with `mode_ceiling_above_prism`. A `[prism] url`
+//!    that does not match prism's DID document is a failed read (the E1
+//!    client's rule,).
+//! 3. Per identity: sign in to its account's PDS (the legacy flow, ported,
+//!    below), **read each record back first** (an unauthenticated
+//!    `getRecord`), then write it with `putRecord` and `swapRecord` = the CID
+//!    read, or `createRecord` at rkey `self` when there was none (
+//!   , closing survey); a changed record
+//!    (`InvalidSwap`, or one created meanwhile) stops with exit 1. Then end
+//!    the session.
+//! 4. Record the publish like the UI (once imported): each record's new CID
+//!    and its read-back in `labeler_publish` (`via` `cli`, by `operator`),
+//!    and `config_change` rows `publish_started`, `publish_record_written`
+//!    (the CID before and after) and `publish_finished` or `publish_stopped`.
+//!    The primary's public record also still sets `service_state`
+//!    `published_mode` (its import source before  first start).
+//!
+//! It never changes a DID document.
+//!
+//! **Which identities (`--labeler`).** `public`, `private` and `both`
+//! (default) still mean the primary pair; with both, the private record is
+//! written first. `--labeler <did>` names any identity in the database;
+//! it signs in with `--password-file`.
 //!
 //! **Authentication (gap choice).** The legacy command logged in with
 //! `com.atproto.server.createSession` (an app password, via a separate
@@ -27,24 +45,19 @@
 //! `com.atproto.repo.putRecord`. Ported as one step: the app password is
 //! read from a file (`--password-file`, mode 0600 and owned by the
 //! effective UID, as the key files,), the session is created with the
-//! service DID as the identifier, used for the two writes and deleted;
-//! nothing about it is kept. The PDS is `[service] pds_url` (the legacy
-//! `[operator] pds_url`) or, when unset, the service DID document's
-//! `#atproto_pds`. A session for any other DID is refused.
+//! identity's DID as the identifier, used for the reads and writes and
+//! deleted; nothing about it is kept. The PDS is the identity's `pds_url`
+//! (the TOML's `[service]` / `[private_labeler] pds_url` before the import)
+//! or, when unset, its DID document's `#atproto_pds`. A session for any
+//! other DID is refused.
 //!
-//! **Two labelers.** The private labeler publishes its own
-//! `app.bsky.labeler.service` (rkey `self`) in its own repo: the one label
-//! value set, with empty `subjectTypes`, `reasonTypes` and
-//! `subjectCollections`, independent of the mode. It signs in with
-//! `--private-password-file` as `[private_labeler] did`, at `[private_labeler]
-//! pds_url` or its DID document's `#atproto_pds`. `--labeler public|private|
-//! both` (default both) chooses which; with both, the private record is
-//! written first. `published_mode` stays the public record's: `--labeler
-//! private` records nothing, and the drift check concerns the public
-//! record only.
+//! The private labeler's `app.bsky.labeler.service` (and a twin's, and a
+//! labels-only labeler's) carries the one label value set, with empty
+//! `subjectTypes`, `reasonTypes` and `subjectCollections`, independent of
+//! the mode.
 //!
-//! The command takes no instance lock and writes nothing but
-//! `published_mode`. Neither the password nor a token is ever printed.
+//! The command takes no instance lock. Neither the password nor a token is
+//! ever printed or logged.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -57,11 +70,15 @@ use sqlx::PgPool;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::clients::did::Freshness;
+use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::http::{HttpClient, Limits};
 use crate::config::{Loaded, Mode};
 use crate::error::exit;
 use crate::model::label_values::LabelValues;
+use crate::model::labeler::publish::{
+    self, Publisher, ReadBack, RecordKind, get_record, store_published, store_read,
+};
+use crate::model::labeler::registry::{Identity, Kind, Labeler, Registry, Side};
 use crate::model::labels::LabelerKind;
 use crate::model::labels::identity::labeler_did;
 use crate::model::reasons::ReasonList;
@@ -76,23 +93,40 @@ pub const DEFAULT_PASSWORD_FILE: &str = "/etc/cairn/service-account.password";
 /// L66).
 pub const DEFAULT_PRIVATE_PASSWORD_FILE: &str = "/etc/cairn/private-labeler-account.password";
 
-/// Which labelers' records to write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+/// Which identities' records to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Which {
-    /// The public labeler's records only.
+    /// The primary's public identity.
     Public,
-    /// The private labeler's record only.
+    /// The primary's twin.
     Private,
     /// Both, the private record first.
     Both,
+    /// The identity with this DID.
+    Did(String),
 }
 
 impl Which {
-    fn public(self) -> bool {
+    /// Parse `public`, `private`, `both` or a DID.
+    ///
+    /// # Errors
+    ///
+    /// Anything else.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "public" => Ok(Self::Public),
+            "private" => Ok(Self::Private),
+            "both" => Ok(Self::Both),
+            d if d.starts_with("did:") && d.len() > 4 => Ok(Self::Did(d.to_owned())),
+            _ => Err("expected public, private, both or a DID".into()),
+        }
+    }
+
+    fn public(&self) -> bool {
         matches!(self, Self::Public | Self::Both)
     }
 
-    fn private(self) -> bool {
+    fn private(&self) -> bool {
         matches!(self, Self::Private | Self::Both)
     }
 }
@@ -124,6 +158,15 @@ pub enum PublishError {
     Pds(String),
 }
 
+impl From<crate::db::TxError> for PublishError {
+    fn from(e: crate::db::TxError) -> Self {
+        match e {
+            crate::db::TxError::Db(e) => Self::Database(e),
+            crate::db::TxError::Order(e) => Self::Config(e.to_string()),
+        }
+    }
+}
+
 impl PublishError {
     /// The process exit code.
     pub fn exit_code(&self) -> ExitCode {
@@ -134,17 +177,6 @@ impl PublishError {
             Self::Pds(_) => 1,
         })
     }
-}
-
-/// What was published.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Published {
-    /// The mode the record declares.
-    pub mode: Mode,
-    /// The service record's new CID.
-    pub service_cid: String,
-    /// The reason set record's new CID.
-    pub reason_set_cid: String,
 }
 
 /// `subjectCollections` for `mode`, for a labeler with a private
@@ -164,9 +196,21 @@ pub fn subject_collections_for(mode: Mode, has_twin: bool) -> Vec<&'static str> 
     }
 }
 
-/// The `app.bsky.labeler.service` record for `mode`.
+/// The primary's `app.bsky.labeler.service` record for `mode`.
 pub fn service_record(
     mode: Mode,
+    reasons: &ReasonList,
+    labels: &LabelValues,
+    created_at: &str,
+) -> Value {
+    service_record_for(mode, true, reasons, labels, created_at)
+}
+
+/// A moderation labeler's public `app.bsky.labeler.service` record for
+/// `mode`, with or without a twin.
+pub fn service_record_for(
+    mode: Mode,
+    has_twin: bool,
     reasons: &ReasonList,
     labels: &LabelValues,
     created_at: &str,
@@ -179,7 +223,7 @@ pub fn service_record(
         },
         "reasonTypes": reasons.tokens(),
         "subjectTypes": ["account", "record"],
-        "subjectCollections": subject_collections(mode),
+        "subjectCollections": subject_collections_for(mode, has_twin),
         "createdAt": created_at,
     })
 }
@@ -187,6 +231,8 @@ pub fn service_record(
 /// The private labeler's `app.bsky.labeler.service` record: the one
 /// label value set, and empty subject and reason lists (present, so no
 /// client offers it as a report target). It does not depend on the mode.
+/// A twin's and a labels-only labeler's record have this shape (
+///,).
 pub fn private_service_record(labels: &LabelValues, created_at: &str) -> Value {
     json!({
         "$type": SERVICE_COLLECTION,
@@ -216,7 +262,7 @@ pub fn load_lists(loaded: &Loaded) -> Result<(ReasonList, LabelValues), PublishE
     checked(reasons, labels)
 }
 
-/// The lists to publish (step 1): the primary's definitions and reasons
+/// The primary's lists to publish (step 1): its definitions and reasons
 /// from the database once `cairn serve` has imported them (,
 /// T1; a list file still set then logs `labeler_config_superseded` and is
 /// not read), else the TOML files as [`load_lists`] reads them.
@@ -344,7 +390,7 @@ pub fn read_password(path: &Path) -> Result<Zeroizing<String>, PublishError> {
 fn xrpc(pds: &Url, nsid: &str) -> Result<Url, PublishError> {
     let base = pds.as_str().trim_end_matches('/');
     Url::parse(&format!("{base}/xrpc/{nsid}"))
-        .map_err(|_| PublishError::Config("the service account's PDS URL is not usable".into()))
+        .map_err(|_| PublishError::Config("the labeler account's PDS URL is not usable".into()))
 }
 
 fn bearer(token: &str) -> Result<HeaderMap, PublishError> {
@@ -356,11 +402,18 @@ fn bearer(token: &str) -> Result<HeaderMap, PublishError> {
     Ok(h)
 }
 
+fn xrpc_error_of(body: &[u8]) -> (String, String) {
+    let v = serde_json::from_slice::<Value>(body).ok();
+    let field = |k: &str| {
+        v.as_ref()
+            .and_then(|v| v.get(k)?.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    (field("error"), field("message"))
+}
+
 fn pds_failure(call: &str, status: u16, body: &[u8]) -> PublishError {
-    let error = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("error")?.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let (error, _) = xrpc_error_of(body);
     PublishError::Pds(format!("{call} failed: status {status} {error}"))
 }
 
@@ -374,8 +427,8 @@ pub async fn service_pds(loaded: &Loaded, http: &HttpClient) -> Result<Url, Publ
     labeler_pds(loaded, http, LabelerKind::Public).await
 }
 
-/// A labeler account's PDS: its section's `pds_url`, else its DID
-/// document's `#atproto_pds`.
+/// A primary labeler account's PDS from the TOML: its section's `pds_url`,
+/// else its DID document's `#atproto_pds`.
 ///
 /// # Errors
 ///
@@ -395,14 +448,21 @@ pub async fn labeler_pds(
             .map_err(|_| PublishError::Config(format!("{section} pds_url is not usable")));
     }
     let resolver = super::serve::upstream_resolver(loaded, http.clone());
-    let did = labeler_did(c, kind);
+    resolved_pds(&resolver, labeler_did(c, kind), section).await
+}
+
+async fn resolved_pds(
+    resolver: &DidResolver,
+    did: &str,
+    setting: &str,
+) -> Result<Url, PublishError> {
     let doc = resolver
         .resolve(did, Freshness::Fresh)
         .await
         .map_err(|e| PublishError::Pds(format!("cannot resolve {did}'s DID document: {e}")))?;
     doc.pds_endpoint().ok_or_else(|| {
         PublishError::Pds(format!(
-            "{did}'s DID document names no #atproto_pds; set {section} pds_url"
+            "{did}'s DID document names no #atproto_pds; set {setting} pds_url"
         ))
     })
 }
@@ -459,27 +519,43 @@ async fn end_session(http: &HttpClient, pds: &Url, s: &Session) {
     }
 }
 
-/// `putRecord` at rkey `self` in `repo`; the new record's CID.
-async fn put_self(
+/// The text of a write refused because the record changed at the PDS.
+pub const CHANGED_AT_PDS: &str =
+    "the record changed at the PDS since it was read; run the command again";
+
+/// Write `record` at rkey `self` of `repo`'s `collection`, swapping `base`
+/// (the CID read back first), or creating it when `base` is `None`; the new
+/// CID.
+async fn write_self(
     http: &HttpClient,
     pds: &Url,
     s: &Session,
-    repo: &str,
-    collection: &str,
+    (repo, collection): (&str, &str),
     record: Value,
+    base: Option<&str>,
 ) -> Result<String, PublishError> {
+    let (nsid, input) = match base {
+        Some(cid) => (
+            "com.atproto.repo.putRecord",
+            json!({"repo": repo, "collection": collection, "rkey": "self", "record": record,
+                   "swapRecord": cid}),
+        ),
+        None => (
+            "com.atproto.repo.createRecord",
+            json!({"repo": repo, "collection": collection, "rkey": "self", "record": record}),
+        ),
+    };
     let put = http
-        .post_json(
-            &xrpc(pds, "com.atproto.repo.putRecord")?,
-            bearer(&s.access)?,
-            &json!({"repo": repo, "collection": collection, "rkey": "self", "record": record}),
-            LIMITS,
-        )
+        .post_json(&xrpc(pds, nsid)?, bearer(&s.access)?, &input, LIMITS)
         .await
-        .map_err(|e| PublishError::Pds(format!("putRecord {collection} failed: {e}")))?;
+        .map_err(|e| PublishError::Pds(format!("{nsid} {collection} failed: {e}")))?;
     if put.status != 200 {
+        let (error, message) = xrpc_error_of(&put.body);
+        if error == "InvalidSwap" || (base.is_none() && message.contains("already exists")) {
+            return Err(PublishError::Pds(CHANGED_AT_PDS.into()));
+        }
         return Err(pds_failure(
-            &format!("putRecord {collection}"),
+            &format!("{nsid} {collection}"),
             put.status,
             &put.body,
         ));
@@ -497,81 +573,302 @@ async fn db_time(pool: &PgPool) -> Result<String, PublishError> {
     Ok(crate::model::labels::label_time(t))
 }
 
-/// Write the private labeler's service record to its repo on `pds`,
-/// signed in as the private labeler's account. Nothing is recorded: the
-/// published mode is the public record's.
+/// One identity to publish: its DID, its records, where its repo is, and
+/// its registry row once imported.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// The identity's DID.
+    pub did: String,
+    /// Its labeler's id and name, once imported.
+    pub labeler: Option<(i64, String)>,
+    /// Its `labeler_identity.id`, once imported.
+    pub identity_id: Option<i64>,
+    /// Whether it is a moderation labeler's public identity (its records
+    /// depend on the mode).
+    pub public_moderation: bool,
+    /// Whether that labeler has a twin.
+    pub has_twin: bool,
+    /// Whether this is the primary's public identity (`published_mode`).
+    pub primary_public: bool,
+    /// Its side (which password file).
+    pub side: Side,
+    /// Its `pds_url`, when set.
+    pub pds_url: Option<String>,
+    /// Its labeler's lists.
+    pub lists: (ReasonList, LabelValues),
+}
+
+impl Target {
+    fn kinds(&self) -> Vec<RecordKind> {
+        if self.public_moderation {
+            vec![RecordKind::Service, RecordKind::ReasonSet]
+        } else {
+            vec![RecordKind::Service]
+        }
+    }
+
+    fn record(&self, kind: RecordKind, mode: Option<Mode>, created_at: &str) -> Value {
+        let (reasons, labels) = (&self.lists.0, &self.lists.1);
+        match (kind, mode) {
+            (RecordKind::Service, Some(mode)) if self.public_moderation => {
+                service_record_for(mode, self.has_twin, reasons, labels, created_at)
+            }
+            (RecordKind::Service, _) => private_service_record(labels, created_at),
+            (RecordKind::ReasonSet, _) => reasons.reason_set_record(created_at),
+        }
+    }
+}
+
+fn target_of(l: &Labeler, i: &Identity, lists: (ReasonList, LabelValues)) -> Target {
+    Target {
+        did: i.did.clone(),
+        labeler: Some((l.id, l.display_name.clone())),
+        identity_id: Some(i.id),
+        public_moderation: l.kind == Kind::Moderation && i.side == Side::Public,
+        has_twin: l.identity(Side::Private).is_some(),
+        primary_public: l.is_primary && i.side == Side::Public,
+        side: i.side,
+        pds_url: i.pds_url.clone(),
+        lists,
+    }
+}
+
+/// The identities `which` names, in write order (with both, the twin
+/// first), each with its checked lists (step 1).
 ///
 /// # Errors
 ///
-/// [`PublishError`]; a session for any other DID is refused before a write.
-pub async fn write_private_record(
+/// [`PublishError::Config`]: a list problem, a DID no identity has, or a
+/// DID named before the import; a database error.
+pub async fn targets(
     loaded: &Loaded,
+    pool: &PgPool,
+    which: &Which,
+) -> Result<Vec<Target>, PublishError> {
+    let imported = crate::model::labeler::import::imported(&mut *pool.acquire().await?).await?;
+    if !imported {
+        let Which::Did(_) = which else {
+            let (reasons, labels) = load_lists(loaded)?;
+            let c = &loaded.config;
+            let mut out = Vec::new();
+            if which.private() {
+                out.push(Target {
+                    did: c.private_labeler.did.as_str().to_owned(),
+                    labeler: None,
+                    identity_id: None,
+                    public_moderation: false,
+                    has_twin: true,
+                    primary_public: false,
+                    side: Side::Private,
+                    pds_url: c.private_labeler.pds_url.as_ref().map(|u| u.to_string()),
+                    lists: (reasons.clone(), labels.clone()),
+                });
+            }
+            if which.public() {
+                out.push(Target {
+                    did: c.service.did.as_str().to_owned(),
+                    labeler: None,
+                    identity_id: None,
+                    public_moderation: true,
+                    has_twin: true,
+                    primary_public: true,
+                    side: Side::Public,
+                    pds_url: c.service.pds_url.as_ref().map(|u| u.to_string()),
+                    lists: (reasons, labels),
+                });
+            }
+            return Ok(out);
+        };
+        return Err(PublishError::Config(
+            "--labeler <did> needs the labelers in the database: run cairn serve once first".into(),
+        ));
+    }
+    crate::model::labeler::import::log_superseded(&loaded.config);
+    let registry = Registry::load(pool).await?;
+    let lists_of = |id: i64| -> Result<(ReasonList, LabelValues), PublishError> {
+        let e = registry
+            .entry(id)
+            .ok_or_else(|| PublishError::Config(format!("labeler {id} is gone")))?;
+        checked((*e.reasons.get()).clone(), (*e.definitions.get()).clone())
+    };
+    let mut out = Vec::new();
+    match which {
+        Which::Did(did) => {
+            let found = registry.labelers().into_iter().find_map(|l| {
+                let i = l.identities.iter().find(|i| &i.did == did)?.clone();
+                Some((l, i))
+            });
+            let Some((l, i)) = found else {
+                return Err(PublishError::Config(format!(
+                    "no labeler identity has the DID {did}"
+                )));
+            };
+            out.push(target_of(&l, &i, lists_of(l.id)?));
+        }
+        _ => {
+            let primary = registry
+                .primary()
+                .ok_or_else(|| PublishError::Config("labeler 1 is missing".into()))?
+                .labeler
+                .get();
+            let lists = lists_of(primary.id)?;
+            for side in [Side::Private, Side::Public] {
+                let wanted = match side {
+                    Side::Private => which.private(),
+                    Side::Public => which.public(),
+                };
+                if wanted && let Some(i) = primary.identity(side) {
+                    out.push(target_of(&primary, i, lists.clone()));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What one identity's publish wrote: each record's collection and new CID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The identity's DID.
+    pub did: String,
+    /// `(collection, new CID)`, in write order.
+    pub records: Vec<(&'static str, String)>,
+    /// The mode its service record declares (a moderation public record).
+    pub mode: Option<Mode>,
+}
+
+/// Publish `t`'s records to `pds` signed in with `password`, reading each
+/// back first and writing with `swapRecord` (step 3), then record the
+/// publish (step 4).
+///
+/// # Errors
+///
+/// [`PublishError`]; a session for another DID is refused before any read
+/// or write, and a failed read before any write.
+pub async fn write_identity(
     pool: &PgPool,
     http: &HttpClient,
     pds: &Url,
     password: &str,
-    labels: &LabelValues,
-) -> Result<String, PublishError> {
-    let did = loaded.config.private_labeler.did.as_str();
+    t: &Target,
+    mode: Option<Mode>,
+) -> Result<Written, PublishError> {
+    let did = t.did.as_str();
     let s = create_session(http, pds, did, password).await?;
+    let audit = |kind: &'static str, body: Value| async move {
+        if let Some((id, _)) = &t.labeler {
+            publish::audit_logged(pool, *id, "operator", kind, body).await;
+        }
+    };
     let result = async {
         if s.did != did {
             return Err(PublishError::Pds(format!(
-                "the private password file signs in as {}, not the private labeler's DID {did}",
+                "the password file signs in as {}, not {did}",
                 s.did
             )));
         }
-        let created_at = db_time(pool).await?;
-        put_self(
-            http,
-            pds,
-            &s,
-            did,
-            SERVICE_COLLECTION,
-            private_service_record(labels, &created_at),
+        audit(
+            "publish_started",
+            json!({"did": did, "via": "cli", "records": t.kinds().iter().map(|k| k.collection()).collect::<Vec<_>>()}),
         )
-        .await
+        .await;
+        // Every read first: a failed read writes nothing.
+        let mut bases = Vec::new();
+        for kind in t.kinds() {
+            match get_record(http, pds, did, kind.collection()).await {
+                ReadBack::Found { cid, .. } => bases.push((kind, Some(cid))),
+                ReadBack::Missing => bases.push((kind, None)),
+                ReadBack::Failed(why) => {
+                    return Err(PublishError::Pds(format!(
+                        "{} could not be read back first ({why}); nothing was written",
+                        kind.collection()
+                    )));
+                }
+            }
+        }
+        let created_at = db_time(pool).await?;
+        let mut written = Vec::new();
+        for (kind, base) in bases {
+            let cid = write_self(
+                http,
+                pds,
+                &s,
+                (did, kind.collection()),
+                t.record(kind, mode, &created_at),
+                base.as_deref(),
+            )
+            .await?;
+            audit(
+                "publish_record_written",
+                json!({"did": did, "via": "cli", "collection": kind.collection(),
+                       "cidBefore": base, "cidAfter": cid}),
+            )
+            .await;
+            written.push((kind, cid));
+        }
+        Ok(written)
     }
     .await;
     end_session(http, pds, &s).await;
-    result
+    let written = match result {
+        Ok(w) => w,
+        Err(e) => {
+            audit(
+                "publish_stopped",
+                json!({"did": did, "via": "cli", "reason": e.to_string()}),
+            )
+            .await;
+            return Err(e);
+        }
+    };
+    record(pool, http, pds, t, &written, mode).await?;
+    audit(
+        "publish_finished",
+        json!({"did": did, "via": "cli",
+               "records": written.iter().map(|(k, c)| json!({"collection": k.collection(), "cid": c})).collect::<Vec<_>>()}),
+    )
+    .await;
+    Ok(Written {
+        did: did.to_owned(),
+        records: written
+            .into_iter()
+            .map(|(k, c)| (k.collection(), c))
+            .collect(),
+        mode: mode.filter(|_| t.public_moderation),
+    })
 }
 
-/// Write both records for `mode` to `pds` as the service account, then
-/// record the published mode (steps 3 and 4).
-///
-/// # Errors
-///
-/// [`PublishError`]; nothing is recorded unless both writes succeeded.
-pub async fn write_records(
-    loaded: &Loaded,
+/// Record what was written: `labeler_publish` (the new CIDs and a fresh
+/// read-back) once imported, and the primary public record's
+/// `published_mode`.
+async fn record(
     pool: &PgPool,
     http: &HttpClient,
     pds: &Url,
-    password: &str,
-    mode: Mode,
-    (reasons, labels): (&ReasonList, &LabelValues),
-) -> Result<Published, PublishError> {
-    let did = loaded.config.service.did.as_str();
-    let s = create_session(http, pds, did, password).await?;
-    let result = async {
-        if s.did != did {
-            return Err(PublishError::Pds(format!(
-                "the password file signs in as {}, not the service DID {did}",
-                s.did
-            )));
+    t: &Target,
+    written: &[(RecordKind, String)],
+    mode: Option<Mode>,
+) -> Result<(), PublishError> {
+    if let Some(identity_id) = t.identity_id {
+        let mut conn = pool.acquire().await?;
+        for (kind, cid) in written {
+            let who = Publisher {
+                by: "operator",
+                via: "cli",
+                plan_hash: None,
+            };
+            store_published(&mut conn, identity_id, *kind, cid, who, mode).await?;
+            let read = get_record(http, pds, &t.did, kind.collection()).await;
+            store_read(&mut conn, identity_id, *kind, &read).await?;
         }
-        let created_at = db_time(pool).await?;
-        let mut cids = Vec::new();
-        for (collection, record) in [
-            (
-                SERVICE_COLLECTION,
-                service_record(mode, reasons, labels, &created_at),
-            ),
-            (REASON_SET_COLLECTION, reasons.reason_set_record(&created_at)),
-        ] {
-            cids.push(put_self(http, pds, &s, did, collection, record).await?);
-        }
+    }
+    if t.primary_public
+        && let (Some(mode), Some(service), Some(reasons)) = (
+            mode,
+            written.iter().find(|(k, _)| *k == RecordKind::Service),
+            written.iter().find(|(k, _)| *k == RecordKind::ReasonSet),
+        )
+    {
         sqlx::query(
             "INSERT INTO service_state (key, value, updated_at)
              VALUES ($1, jsonb_build_object('mode', $2::text, 'service_cid', $3::text,
@@ -580,23 +877,16 @@ pub async fn write_records(
         )
         .bind(PUBLISHED_KEY)
         .bind(mode.as_str())
-        .bind(&cids[0])
-        .bind(&cids[1])
+        .bind(&service.1)
+        .bind(&reasons.1)
         .execute(pool)
         .await?;
-        Ok(Published {
-            mode,
-            service_cid: cids[0].clone(),
-            reason_set_cid: cids[1].clone(),
-        })
     }
-    .await;
-    end_session(http, pds, &s).await;
-    result
+    Ok(())
 }
 
-/// The password files: the service account's and the private labeler
-/// account's.
+/// The password files: the service account's (and any identity named by
+/// DID) and the private labeler account's.
 #[derive(Debug, Clone, Copy)]
 pub struct PasswordFiles<'a> {
     /// `--password-file`.
@@ -605,17 +895,8 @@ pub struct PasswordFiles<'a> {
     pub private: &'a Path,
 }
 
-/// What one run published.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome {
-    /// The private record's new CID, when it was written.
-    pub private_cid: Option<String>,
-    /// The public records, when they were written.
-    pub public: Option<Published>,
-}
-
 /// The whole command against `pool`, `e1` and `http`, for `which`
-/// labelers. Every local check (lists, password files, the mode) comes
+/// identities. Every local check (lists, password files, the mode) comes
 /// before any write; with both, the private record is written first, and a
 /// failure there stops before the public records.
 ///
@@ -628,51 +909,41 @@ pub async fn publish<M: MembershipSource>(
     e1: &M,
     http: &HttpClient,
     passwords: PasswordFiles<'_>,
-    which: Which,
-) -> Result<Outcome, PublishError> {
-    let (reasons, labels) = current_lists(loaded, pool).await?;
-    let private_password = which
-        .private()
-        .then(|| read_password(passwords.private))
-        .transpose()?;
-    let public_password = which
-        .public()
-        .then(|| read_password(passwords.public))
-        .transpose()?;
-    let mode = if which.public() {
+    which: &Which,
+) -> Result<Vec<Written>, PublishError> {
+    let targets = targets(loaded, pool, which).await?;
+    let mut passwords_read = Vec::new();
+    for t in &targets {
+        let file = match (which, t.side) {
+            (Which::Did(_), _) | (_, Side::Public) => passwords.public,
+            (_, Side::Private) => passwords.private,
+        };
+        passwords_read.push(read_password(file)?);
+    }
+    let mode = if targets.iter().any(|t| t.public_moderation) {
         Some(publish_mode(pool, e1, loaded.config.service.mode).await?)
     } else {
         None
     };
-    let mut out = Outcome {
-        private_cid: None,
-        public: None,
-    };
-    if let Some(password) = &private_password {
-        let pds = labeler_pds(loaded, http, LabelerKind::Private).await?;
-        out.private_cid =
-            Some(write_private_record(loaded, pool, http, &pds, password, &labels).await?);
-    }
-    if let (Some(password), Some(mode)) = (&public_password, mode) {
-        let pds = service_pds(loaded, http).await?;
-        out.public = Some(
-            write_records(
-                loaded,
-                pool,
-                http,
-                &pds,
-                password,
-                mode,
-                (&reasons, &labels),
-            )
-            .await?,
-        );
+    let resolver = super::serve::upstream_resolver(loaded, http.clone());
+    let mut out = Vec::new();
+    for (t, password) in targets.iter().zip(&passwords_read) {
+        let pds = match (&t.pds_url, t.identity_id) {
+            (Some(u), _) => Url::parse(u)
+                .map_err(|_| PublishError::Config(format!("{}'s pds_url is not usable", t.did)))?,
+            (None, None) if t.side == Side::Private => {
+                labeler_pds(loaded, http, LabelerKind::Private).await?
+            }
+            (None, None) => service_pds(loaded, http).await?,
+            (None, Some(_)) => resolved_pds(&resolver, &t.did, "its").await?,
+        };
+        out.push(write_identity(pool, http, &pds, password, t, mode).await?);
     }
     Ok(out)
 }
 
 /// Run `cairn publish-service-record`.
-pub fn run(config_path: &Path, passwords: PasswordFiles<'_>, which: Which) -> ExitCode {
+pub fn run(config_path: &Path, passwords: PasswordFiles<'_>, which: &Which) -> ExitCode {
     let loaded = match super::load_config(config_path) {
         Ok(l) => l,
         Err(code) => return code,
@@ -689,20 +960,24 @@ pub fn run(config_path: &Path, passwords: PasswordFiles<'_>, which: Which) -> Ex
         };
         let upstreams = super::serve::prism_upstreams(&loaded, key);
         let http = super::serve::upstream_http(&loaded);
-        match publish(&loaded, &pool, upstreams.e1.as_ref(), &http, passwords, which).await {
+        match publish(
+            &loaded,
+            &pool,
+            upstreams.e1.as_ref(),
+            &http,
+            passwords,
+            which,
+        )
+        .await
+        {
             Ok(out) => {
-                if let Some(cid) = &out.private_cid {
-                    tracing::info!(event = "private_service_record_published", cid = %cid);
-                    println!(
-                        "published the private labeler's {SERVICE_COLLECTION} (cid {cid})"
-                    );
-                }
-                if let Some(p) = &out.public {
-                    tracing::info!(event = "service_record_published", mode = p.mode.as_str(), service_cid = %p.service_cid, reason_set_cid = %p.reason_set_cid);
-                    println!(
-                        "published {SERVICE_COLLECTION} (cid {}) and {REASON_SET_COLLECTION} (cid {}) for mode {}",
-                        p.service_cid, p.reason_set_cid, p.mode
-                    );
+                for w in &out {
+                    for (collection, cid) in &w.records {
+                        tracing::info!(event = "service_record_published", did = %w.did,
+                                       collection, cid = %cid,
+                                       mode = w.mode.map_or("none", Mode::as_str));
+                        println!("published {collection} of {} (cid {cid})", w.did);
+                    }
                 }
                 ExitCode::SUCCESS
             }

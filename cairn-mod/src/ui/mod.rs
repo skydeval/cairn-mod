@@ -16,6 +16,10 @@
 //! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
 //! - [`context`]: the Context section and the Private posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
+//! - [`publish`]: a labeler's Publish screen and its publish sessions,
+//!   signed in as the labeler account, under
+//!   `/ui/labelers/{id}/publish`, `/ui/oauth/publish-callback` and
+//!   `/ui/publish/`;
 //! - [`safelink`]: the Configure screen's Link safety tab ();
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders;
@@ -73,6 +77,7 @@ pub mod email;
 pub mod inbox;
 pub mod oauth;
 pub mod outbox;
+pub mod publish;
 pub mod queues;
 pub mod relay_words;
 pub mod report;
@@ -102,7 +107,7 @@ use serde::Deserialize;
 use sqlx::PgPool;
 
 pub use self::oauth::Flows;
-use self::oauth::{CALLBACK_PATH, CLIENT_METADATA_PATH, JWKS_PATH};
+use self::oauth::{CALLBACK_PATH, CLIENT_METADATA_PATH, JWKS_PATH, PUBLISH_CALLBACK_PATH};
 use self::session::Session;
 use self::status::{StatusSources, StatusTemplate, StatusView};
 use crate::auth::roles;
@@ -261,6 +266,15 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
     };
     let did = match st.flows.finish(&state, &code, &iss).await {
         Ok(d) => d,
+        Err(e @ oauth::OAuthError::WrongFlow) => {
+            // A publish session's answer presented here:
+            // refused, and that publish ended; nothing was exchanged.
+            if let Some(p) = st.flows.publisher() {
+                p.abandon_state(&st.flows, &state).await;
+            }
+            tracing::warn!(event = "ui_sign_in_failed", stage = "finish", error = %e);
+            return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
+        }
         Err(e) => {
             tracing::warn!(event = "ui_sign_in_failed", stage = "finish", error = %e);
             return no_store(page(StatusCode::BAD_REQUEST, "sign in", &e.to_string()));
@@ -545,6 +559,25 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
+        )
+        // : the Publish screen and its session.
+        .route(
+            "/ui/labelers/{id}/publish",
+            get(publish::screen).post(publish::start),
+        )
+        .route(
+            "/ui/labelers/{id}/publish/refresh",
+            axum::routing::post(publish::refresh),
+        )
+        .route(PUBLISH_CALLBACK_PATH, get(publish::callback))
+        .route(
+            publish::CONTINUE_PATH,
+            axum::routing::post(publish::continue_post),
+        )
+        .route(publish::PLC_PATH, axum::routing::post(publish::plc_post))
+        .route(
+            publish::CANCEL_PATH,
+            axum::routing::post(publish::cancel_post),
         )
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", axum::routing::post(logout))

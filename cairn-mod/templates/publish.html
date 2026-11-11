@@ -1,0 +1,30 @@
+{% extends "screen.html" %}
+{% block title %}publish {{ view.name }}{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Labelers · {{ view.name }} · Publish{% endblock %}
+{% block content %}
+<h1>Publish {{ view.name }}</h1>
+{% if !notice.is_empty() %}<p class="banner publish-notice">{{ notice }}</p>{% endif %}
+<p>The records cairn would write now, the last read-back of the published ones, and the document change each identity needs. Publishing signs in as the labeler account; cairn keeps nothing of that session.</p>
+<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Refresh</button></form>
+{% for i in view.identities %}
+<section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity <code>{{ i.did }}</code></h2>
+{% for r in i.records %}
+<h3>{{ r.collection }}: <span class="record-status">{{ r.status }}</span></h3>
+{% if !r.read_cid.is_empty() %}<p class="read-cid">Published CID <code>{{ r.read_cid }}</code></p>{% endif %}
+{% if !r.diffs.is_empty() %}<table class="diff"><thead><tr><th>Field</th><th>cairn would write</th><th>Published</th></tr></thead><tbody>
+{% for d in r.diffs %}<tr><td><code>{{ d.field }}</code></td><td><code>{{ d.local }}</code></td><td><code>{{ d.published }}</code></td></tr>
+{% endfor %}</tbody></table>{% endif %}
+{% endfor %}
+<h3>DID document: {{ i.doc_how }}</h3>
+{% if !i.doc_unreadable.is_empty() %}<p class="doc-unreadable">{{ i.doc_unreadable }}</p>{% endif %}
+{% if i.doc_lines.is_empty() %}<p class="doc-in-sync">No change needed.</p>{% else %}<ul class="doc-change">{% for l in i.doc_lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
+{% if can_publish %}{% if i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ view.id }}/publish" class="publish-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button>Publish</button> <span class="scopes">signs in as {{ i.did }} asking for {{ i.scopes }}</span></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}
+</section>
+{% endfor %}
+<section class="card history"><h2>Publish history</h2>
+{% if view.history.is_empty() %}<p class="empty">None.</p>{% endif %}
+<ul>{% for h in view.history %}<li class="history-row">{{ h.at }} · {{ h.actor }} · {{ h.kind }} · <code>{{ h.body }}</code></li>
+{% endfor %}</ul></section>
+{% endblock %}

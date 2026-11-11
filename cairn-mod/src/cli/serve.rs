@@ -766,11 +766,14 @@ where
     let label_values = primary.definitions.clone();
 
     // The mode before anything is served; only the watcher changes it.
-    let (mut watcher, scope) = ScopeWatcher::new(
+    // Each tick also re-computes every labeler's records against their
+    // read-back.
+    let (watcher, scope) = ScopeWatcher::new(
         pool.clone(),
         upstreams.e1.clone(),
         loaded.config.service.mode,
     );
+    let mut watcher = watcher.with_registry(registry.clone());
     watcher.startup().await;
     let watcher_task = tokio::spawn(watcher.run());
     let intake_scope = scope.clone();
@@ -962,13 +965,23 @@ where
         .with_own_takedown(OwnTakedownRule::from_config(&loaded.config))
     };
     let ui_http = upstream_http(loaded);
+    // The publish sessions, in memory only, and their
+    // sweeper (it revokes what a timed-out session holds).
+    let publisher = Arc::new(ui::publish::Publisher::new(
+        pool.clone(),
+        registry.clone(),
+        scope.clone(),
+    ));
+    let flows = Flows::new(
+        Arc::new(Client::new(&loaded.config, oauth_key)),
+        ui_http.clone(),
+        upstream_resolver(loaded, ui_http),
+    )
+    .with_publisher(publisher.clone());
+    let sweeper_task = tokio::spawn(publisher.run_sweeper(flows.clone()));
     let mut ui_state = UiState {
         pool: pool.clone(),
-        flows: Flows::new(
-            Arc::new(Client::new(&loaded.config, oauth_key)),
-            ui_http.clone(),
-            upstream_resolver(loaded, ui_http),
-        ),
+        flows,
         status: StatusSources {
             scope,
             prism: upstreams.prism,
@@ -1336,8 +1349,13 @@ where
         ),
         doc_check,
         Some(ring),
-        discovery::FIRST_CHECK,
-        discovery::CHECK_EVERY,
+        (discovery::FIRST_CHECK, discovery::CHECK_EVERY),
+        // Every further identity, and the hourly read-back.
+        Some(discovery::Others {
+            registry: registry.clone(),
+            pool: pool.clone(),
+            http: upstream_http(loaded),
+        }),
     ));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
@@ -1349,6 +1367,7 @@ where
     };
     stop_background();
     doc_task.abort();
+    sweeper_task.abort();
     worker_task.abort();
     purge_check_task.abort();
     pusher_task.abort();

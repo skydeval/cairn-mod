@@ -19,10 +19,13 @@
 //!   operator's remedies ([`keys`]), and the key ring every label write
 //!   signs through, with each identity's unable-to-sign verdict
 //!   ([`keyring`]).
+//! - **Publishing**: the records each identity publishes, their
+//!   read-back, drift and the publish plan ([`publish`]).
 
 pub mod import;
 pub mod keyring;
 pub mod keys;
+pub mod publish;
 pub mod registry;
 pub mod store;
 

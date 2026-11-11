@@ -1,0 +1,1663 @@
+//! Publishing from the UI: an admin
+//! on a labeler publishes its records and its DID-document changes by
+//! **signing in as the labeler account** with atproto OAuth for this one
+//! publish (skydeval's S4). cairn writes, then revokes the tokens at once;
+//! no labeler secret is ever stored.
+//!
+//! **The screen** (`GET /ui/labelers/{id}/publish`): per identity, the plan
+//! ([`crate::model::labeler::publish`]): each record cairn would write, its
+//! last read-back and their diff as field lists, the document change and
+//! how it is made; Refresh (re-reads the published records); Publish, for a
+//! member who holds `labeler.publish` on it; the labeler's publish history
+//! (`config_change` rows, no secrets). Readable by every member.
+//!
+//! **A publish session**, one per labeler at a time, in memory only
+//! ([`Publisher`], L42):
+//!
+//! 1. **Start** (`POST /ui/labelers/{id}/publish`, CSRF): the plan is
+//!    re-computed and must hash to the one the member confirmed; cairn
+//!    starts an OAuth flow of kind `publish` ([`FlowKind::Publish`]) for the
+//!    identity's DID with the scopes the plan needs. A server that refuses
+//!    them (`invalid_scope`, or a token answer without them) stops the
+//!    publish, with no broader fallback: the admin uses `cairn
+//!    publish-service-record` for the records and the PDS's own tools for a
+//!    PLC change.
+//! 2. **Callback** (`GET /ui/oauth/publish-callback`): reached from the
+//!    authorization server's site, so the `SameSite=Strict` session cookie
+//!    is not sent. It only **parks the code**: checks `state`, the flow kind
+//!    and the issuer, keeps the code with the session, exchanges nothing,
+//!    and renders a same-site "Continue publishing" page. A parked code not
+//!    continued within 2 minutes is dropped (it lapses unused, so no token
+//!    was ever issued). The 15 minutes of the session start here.
+//! 3. **Continue** (`POST /ui/publish/continue`): the page's form, a
+//!    same-site POST that carries the session cookie and the publish
+//!    session's own CSRF token (the callback cannot know the UI session's).
+//!    It runs only if the cookie's UI session is the one that started the
+//!    publish and the member still holds `labeler.publish`. Then: the code
+//!    exchange; the token's `sub` must be the identity's DID and the issuer
+//!    its authority, from a fresh resolution, and the token's resource
+//!    server its `#atproto_pds`; every scope asked must be granted. Then the
+//!    writes (step 4): the plan re-computed and its hash compared; per
+//!    record, a fresh `getRecord` whose CID must be the plan's read-back
+//!    (else "the record changed at the PDS"), then `putRecord` with
+//!    `swapRecord`, or `createRecord` at `self` when there was none.
+//! 4. **The DID document**: for a `did:plc` with a change planned,
+//!    `requestPlcOperationSignature`; the code form (`POST /ui/publish/plc`,
+//!    the same checks) takes the emailed code; `signPlcOperation` with
+//!    `verificationMethods` and `services` as Ozone sets them (the PLC data
+//!    with `atproto_label` and `atproto_labeler` replaced); the signed
+//!    operation is compared with the DID's current PLC data and submitted
+//!    only if it changes nothing else (rotation keys, `alsoKnownAs`, other
+//!    methods and services). A cairn-hosted `did:web` needs no sign-in for
+//!    its document (cairn serves it from the registry); an external
+//!    `did:web` shows the entries to set.
+//! 5. **Revoke** at the authorization server's `revocation_endpoint` as soon
+//!    as the last write ends, on any error, on Cancel (`POST
+//!    /ui/publish/cancel`) and when the 15 minutes run out (the sweeper). A
+//!    failed revocation is logged (`oauth_revoke_failed`) and shown.
+//! 6. **Read back** every record written, and record the publish.
+//!
+//! Every step is a `config_change` row (`publish_started`,
+//! `publish_record_written` with the CID before and after,
+//! `plc_operation_submitted` with the operation's CID, `publish_revoked`,
+//! `publish_finished` or `publish_stopped` and why), holding no secret.
+//!
+//! **Nothing is stored.** The PKCE verifier, the DPoP key, the code and the
+//! tokens live only in the session, in process memory, and are zeroized
+//! when it ends. A process exit during a publish loses them unrevoked; they
+//! lapse at the server.
+//!
+//! **Permission.** `labeler.publish` on the labeler. Until the
+//! permission model lands () it is today's gate for it: an active
+//! admin ([`may_publish`]).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use askama::Template;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::time::Instant;
+use url::Url;
+use zeroize::Zeroizing;
+
+use super::oauth::{FLOW_TTL, FlowKind, Flows, Grant, OAuthError, Tokens};
+use super::status::StatusView;
+use super::{UiState, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{self, Role};
+use crate::clients::did::Freshness;
+use crate::error::Error;
+use crate::model::labeler::Registry;
+use crate::model::labeler::publish::{
+    self as model, DocHow, IdentityPlan, Publisher as Who, ReadBack, RecordKind, RecordStatus,
+    audit_logged, get_record, identity_plan, pds_of, read_back, store_published,
+};
+use crate::model::labeler::registry::Identity;
+use crate::model::scope::ScopeHandle;
+
+/// The Continue page's POST.
+pub const CONTINUE_PATH: &str = "/ui/publish/continue";
+/// The PLC code form's POST.
+pub const PLC_PATH: &str = "/ui/publish/plc";
+/// Cancel.
+pub const CANCEL_PATH: &str = "/ui/publish/cancel";
+/// How long a parked code waits for Continue.
+pub const PARK_TTL: Duration = Duration::from_secs(120);
+/// How long a session lasts from its callback.
+pub const SESSION_TTL: Duration = Duration::from_secs(900);
+
+/// What the admin is told when the server refuses the scopes ( step
+/// 1).
+pub const SCOPES_REFUSED: &str = "The labeler account's authorization server does not grant the \
+     scopes publishing needs. Publish the records with cairn publish-service-record, and make a \
+     PLC change with the PDS's own tools.";
+/// What the admin is told when a revocation failed.
+pub const REVOKE_FAILED: &str = "cairn could not revoke its session; revoke it in the labeler \
+     account's app settings at its PDS.";
+/// A write refused because the record changed meanwhile.
+pub const CHANGED_AT_PDS: &str = "The record changed at the PDS since you reviewed it; nothing more was written. Review the \
+     new diff and publish again.";
+
+/// Whether `did` holds `labeler.publish` on labeler `labeler_id`. Today's
+/// gate for it (until  permission check replaces this): an
+/// active admin, whose built-in role carries it.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn may_publish(pool: &PgPool, did: &str, labeler_id: i64) -> Result<bool, sqlx::Error> {
+    let _ = labeler_id;
+    Ok(matches!(roles::lookup(pool, did).await?, Some(Role::Admin)))
+}
+
+/// Where a session is.
+enum Stage {
+    /// Sent to the authorization server; the grant waits in [`Flows`].
+    Authorizing,
+    /// The callback parked the code.
+    Parked {
+        grant: Grant,
+        code: Zeroizing<String>,
+        callback_at: Instant,
+    },
+    /// The records are written; the PLC code is awaited.
+    AwaitingCode {
+        tokens: Tokens,
+        callback_at: Instant,
+        pds: Url,
+    },
+}
+
+/// One publish session. Its `Debug` shows nothing secret.
+struct PublishSession {
+    pid: String,
+    token: String,
+    ui_key: Vec<u8>,
+    actor: String,
+    labeler_id: i64,
+    labeler_name: String,
+    plan: IdentityPlan,
+    hash: String,
+    state: String,
+    started: Instant,
+    stage: Stage,
+}
+
+impl PublishSession {
+    fn did(&self) -> &str {
+        &self.plan.identity.did
+    }
+
+    /// Whether its time is up: before the callback, the flow's 10 minutes;
+    /// parked, 2 minutes; afterwards, 15 minutes from the callback.
+    fn expired(&self) -> bool {
+        match &self.stage {
+            Stage::Authorizing => self.started.elapsed() >= FLOW_TTL,
+            Stage::Parked { callback_at, .. } => callback_at.elapsed() >= PARK_TTL,
+            Stage::AwaitingCode { callback_at, .. } => callback_at.elapsed() >= SESSION_TTL,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    sessions: HashMap<String, PublishSession>,
+    /// Labeler id → the pid of its open session.
+    open: HashMap<i64, String>,
+}
+
+/// The publish sessions (memory only, L42).
+pub struct Publisher {
+    pool: PgPool,
+    registry: Registry,
+    scope: ScopeHandle,
+    inner: Mutex<Inner>,
+    /// Test builds only: every secret a session held (the verifier, the
+    /// code, the tokens, the PLC code), for the no-stored-secret greps.
+    #[cfg(test)]
+    seen: Mutex<Vec<String>>,
+}
+
+impl std::fmt::Debug for Publisher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sessions
+            .len();
+        f.debug_struct("Publisher")
+            .field("sessions", &n)
+            .finish_non_exhaustive()
+    }
+}
+
+fn random(n: usize) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(proto_blue::crypto::random_bytes(n))
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+/// How a session ended, for its last audit row and the page.
+struct Ending<'a> {
+    finished: bool,
+    reason: &'a str,
+}
+
+impl Publisher {
+    /// Sessions over `registry`, for the mode `scope` publishes.
+    pub fn new(pool: PgPool, registry: Registry, scope: ScopeHandle) -> Self {
+        Self {
+            pool,
+            registry,
+            scope,
+            inner: Mutex::default(),
+            #[cfg(test)]
+            seen: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn saw(&self, secret: &str) {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret.to_owned());
+    }
+
+    /// Test builds only: every secret a session held.
+    #[cfg(test)]
+    pub fn seen_for_tests(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether labeler `id` has an open session.
+    pub fn is_open(&self, id: i64) -> bool {
+        self.lock().open.contains_key(&id)
+    }
+
+    /// The number of sessions held (not counting one being processed).
+    pub fn held(&self) -> usize {
+        self.lock().sessions.len()
+    }
+
+    fn put(&self, s: PublishSession) {
+        self.lock().sessions.insert(s.pid.clone(), s);
+    }
+
+    fn take_pid(&self, pid: &str) -> Option<PublishSession> {
+        self.lock().sessions.remove(pid)
+    }
+
+    fn take_state(&self, state: &str) -> Option<PublishSession> {
+        let mut inner = self.lock();
+        let pid = inner
+            .sessions
+            .values()
+            .find(|s| s.state == state && matches!(s.stage, Stage::Authorizing))?
+            .pid
+            .clone();
+        inner.sessions.remove(&pid)
+    }
+
+    /// End `s`: revoke `tokens` when there are some, write the last audit
+    /// rows, and free its labeler. Returns whether a revocation failed.
+    async fn end(
+        &self,
+        flows: &Flows,
+        s: PublishSession,
+        tokens: Option<&Tokens>,
+        how: Ending<'_>,
+    ) -> bool {
+        let mut revoke_failed = false;
+        if let Some(t) = tokens {
+            let r = flows.revoke(t).await;
+            revoke_failed = !r.ok();
+            audit_logged(
+                &self.pool,
+                s.labeler_id,
+                &s.actor,
+                "publish_revoked",
+                json!({"did": s.did(), "access": r.access, "refresh": r.refresh}),
+            )
+            .await;
+        }
+        let kind = if how.finished {
+            "publish_finished"
+        } else {
+            "publish_stopped"
+        };
+        audit_logged(
+            &self.pool,
+            s.labeler_id,
+            &s.actor,
+            kind,
+            json!({"did": s.did(), "planHash": s.hash, "reason": how.reason}),
+        )
+        .await;
+        if how.finished {
+            tracing::info!(event = "publish_finished", did = %s.did(), plan = %s.hash);
+        } else {
+            tracing::warn!(event = "publish_stopped", did = %s.did(), reason = how.reason);
+        }
+        flows.forget(&s.state);
+        let mut inner = self.lock();
+        if inner.open.get(&s.labeler_id) == Some(&s.pid) {
+            inner.open.remove(&s.labeler_id);
+        }
+        revoke_failed
+    }
+
+    /// End every session whose time is up (revoking what it holds).
+    pub async fn sweep(&self, flows: &Flows) {
+        let expired: Vec<PublishSession> = {
+            let mut inner = self.lock();
+            let pids: Vec<String> = inner
+                .sessions
+                .values()
+                .filter(|s| s.expired())
+                .map(|s| s.pid.clone())
+                .collect();
+            pids.iter()
+                .filter_map(|p| inner.sessions.remove(p))
+                .collect()
+        };
+        for mut s in expired {
+            let stage = std::mem::replace(&mut s.stage, Stage::Authorizing);
+            let (tokens, reason) = match stage {
+                Stage::Authorizing => (None, "the sign-in was not completed in time"),
+                Stage::Parked { .. } => (None, "Continue was not pressed within 2 minutes"),
+                Stage::AwaitingCode { tokens, .. } => {
+                    (Some(tokens), "the session's 15 minutes ran out")
+                }
+            };
+            self.end(
+                flows,
+                s,
+                tokens.as_ref(),
+                Ending {
+                    finished: false,
+                    reason,
+                },
+            )
+            .await;
+        }
+    }
+
+    /// Sweep every 10 s, forever (`cairn serve`).
+    pub async fn run_sweeper(self: Arc<Self>, flows: Flows) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            self.sweep(&flows).await;
+        }
+    }
+
+    /// A publish `state` was presented to the sign-in route (whose flow
+    /// [`Flows::take`] has already dropped): end its session.
+    pub async fn abandon_state(&self, flows: &Flows, state: &str) {
+        if let Some(s) = self.take_state(state) {
+            self.end(
+                flows,
+                s,
+                None,
+                Ending {
+                    finished: false,
+                    reason: "its sign-in answer was presented to the member sign-in route",
+                },
+            )
+            .await;
+        }
+    }
+
+    fn mode(&self) -> Option<crate::config::Mode> {
+        self.scope.current().mode.effective()
+    }
+
+    /// The registry's current row of the session's identity.
+    fn identity_now(&self, s: &PublishSession) -> Option<Identity> {
+        let l = self.registry.entry(s.labeler_id)?.labeler.get();
+        l.identities
+            .iter()
+            .find(|i| i.id == s.plan.identity.id)
+            .cloned()
+    }
+}
+
+/// The screen's record row.
+#[derive(Debug, Clone)]
+pub struct RecordView {
+    /// Its collection.
+    pub collection: &'static str,
+    /// Its state, in words.
+    pub status: &'static str,
+    /// The read-back's CID, or empty.
+    pub read_cid: String,
+    /// The differing fields.
+    pub diffs: Vec<DiffView>,
+}
+
+/// One differing field, side by side (`absent` for a missing side).
+#[derive(Debug, Clone)]
+pub struct DiffView {
+    /// The field's path.
+    pub field: String,
+    /// What cairn would write.
+    pub local: String,
+    /// What is published.
+    pub published: String,
+}
+
+impl From<&model::FieldDiff> for DiffView {
+    fn from(d: &model::FieldDiff) -> Self {
+        let shown = |v: &Option<String>| v.clone().unwrap_or_else(|| "absent".into());
+        Self {
+            field: d.field.clone(),
+            local: shown(&d.local),
+            published: shown(&d.published),
+        }
+    }
+}
+
+/// The screen's identity section.
+#[derive(Debug, Clone)]
+pub struct IdentityView {
+    /// `public` or `private`.
+    pub side: &'static str,
+    /// The DID.
+    pub did: String,
+    /// Its records.
+    pub records: Vec<RecordView>,
+    /// How its document is changed.
+    pub doc_how: &'static str,
+    /// The document entries to change, as lines.
+    pub doc_lines: Vec<String>,
+    /// Why the document could not be read, or empty.
+    pub doc_unreadable: String,
+    /// Why Publish is not offered, or empty.
+    pub blocked: String,
+    /// The plan's hash (the Publish form confirms it).
+    pub hash: String,
+    /// The scopes a publish asks for.
+    pub scopes: String,
+}
+
+/// One history line.
+#[derive(Debug, Clone)]
+pub struct HistoryLine {
+    /// When.
+    pub at: String,
+    /// Who.
+    pub actor: String,
+    /// The step.
+    pub kind: String,
+    /// Its body (no secrets).
+    pub body: String,
+}
+
+/// The Publish screen's facts.
+#[derive(Debug, Clone)]
+pub struct ScreenView {
+    /// The labeler id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// Each identity.
+    pub identities: Vec<IdentityView>,
+    /// The last publish steps.
+    pub history: Vec<HistoryLine>,
+}
+
+fn doc_lines(p: &IdentityPlan) -> Vec<String> {
+    let c = &p.doc.change;
+    let shown = |v: &Option<String>| v.clone().unwrap_or_else(|| "absent".into());
+    let mut out = Vec::new();
+    if let Some((was, want)) = &c.labeler_endpoint {
+        out.push(format!("#atproto_labeler: {} → {want}", shown(was)));
+    }
+    if let Some((was, want)) = &c.label_key {
+        out.push(format!("#atproto_label: {} → {want}", shown(was)));
+    }
+    if p.doc.how == DocHow::HostPublishes && !out.is_empty() {
+        out.push(
+            "Set these at the document's host; cairn's document check shows when they are seen."
+                .into(),
+        );
+    }
+    out
+}
+
+fn identity_view(p: &IdentityPlan) -> IdentityView {
+    IdentityView {
+        side: p.identity.side.as_str(),
+        did: p.identity.did.clone(),
+        records: p
+            .records
+            .iter()
+            .map(|r| RecordView {
+                collection: r.kind.collection(),
+                status: r.status.word(),
+                read_cid: r.base_cid().unwrap_or_default().to_owned(),
+                diffs: match &r.status {
+                    RecordStatus::Drift(d) => d.iter().map(DiffView::from).collect(),
+                    _ => Vec::new(),
+                },
+            })
+            .collect(),
+        doc_how: p.doc.how.words(),
+        doc_lines: doc_lines(p),
+        doc_unreadable: p.doc.unreadable.clone().unwrap_or_default(),
+        blocked: p.blocked().unwrap_or_default(),
+        hash: p.hash(),
+        scopes: p.scopes().join(" "),
+    }
+}
+
+async fn history(pool: &PgPool, id: i64) -> Result<Vec<HistoryLine>, sqlx::Error> {
+    let rows: Vec<(chrono::DateTime<chrono::Utc>, String, String, Value)> = sqlx::query_as(
+        "SELECT created_at, actor, kind, body FROM config_change
+         WHERE labeler_id = $1 AND (kind LIKE 'publish%' OR kind = 'plc_operation_submitted')
+         ORDER BY id DESC LIMIT 50",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(at, actor, kind, body)| HistoryLine {
+            at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            actor,
+            kind,
+            body: body.to_string(),
+        })
+        .collect())
+}
+
+#[derive(Template)]
+#[template(path = "publish.html")]
+struct PublishTemplate<'a> {
+    status: &'a StatusView,
+    did: &'a str,
+    role: &'a str,
+    csrf: &'a str,
+    view: &'a ScreenView,
+    can_publish: bool,
+    notice: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "publish_continue.html")]
+struct ContinueTemplate<'a> {
+    did: &'a str,
+    labeler: &'a str,
+    pid: &'a str,
+    token: &'a str,
+    action: &'a str,
+    cancel: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "publish_code.html")]
+struct CodeTemplate<'a> {
+    did: &'a str,
+    change: &'a str,
+    pid: &'a str,
+    token: &'a str,
+    action: &'a str,
+    cancel: &'a str,
+    minutes_left: u64,
+    notice: &'a str,
+}
+
+fn unavailable() -> Response {
+    no_store(page(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "publish",
+        "Publishing is not available on this instance.",
+    ))
+}
+
+async fn screen_response(
+    st: &UiState,
+    s: &super::session::Session,
+    id: i64,
+    status: StatusCode,
+    notice: &str,
+) -> Response {
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    let gathered = async {
+        let plans = model::plan(&st.pool, st.flows.resolver(), &p.registry, id, p.mode()).await?;
+        let history = history(&st.pool, id).await?;
+        let can = may_publish(&st.pool, &s.did, id).await?;
+        let status = StatusView::gather(&st.pool, &st.status).await?;
+        Ok::<_, sqlx::Error>((plans, history, can, status))
+    };
+    let (plans, history, can_publish, header) = match gathered.await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let Some(plans) = plans else {
+        return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
+    };
+    let name = p
+        .registry
+        .entry(id)
+        .map(|e| e.labeler.get().display_name.clone())
+        .unwrap_or_default();
+    let view = ScreenView {
+        id,
+        name,
+        identities: plans.iter().map(identity_view).collect(),
+        history,
+    };
+    no_store(render(
+        status,
+        &PublishTemplate {
+            status: &header,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            view: &view,
+            can_publish,
+            notice,
+        },
+    ))
+}
+
+/// `GET /ui/labelers/{id}/publish`.
+pub async fn screen(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    screen_response(&st, &s, id, StatusCode::OK, "").await
+}
+
+fn form(body: &[u8]) -> HashMap<String, String> {
+    url::form_urlencoded::parse(body).into_owned().collect()
+}
+
+/// `POST /ui/labelers/{id}/publish/refresh`: read every identity's
+/// published records again.
+pub async fn refresh(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let f = form(&body);
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, f.get("csrf").map(String::as_str)) {
+        return r;
+    }
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    let Some(entry) = p.registry.entry(id) else {
+        return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
+    };
+    let l = entry.labeler.get();
+    for i in &l.identities {
+        if let Err(e) = read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, i).await {
+            return Error::from(e).into_response();
+        }
+    }
+    no_store(see_other(&format!("/ui/labelers/{id}/publish")))
+}
+
+/// `POST /ui/labelers/{id}/publish`: start a publish session for one
+/// identity (form: `csrf`, `identity` its DID, `plan` the confirmed hash).
+pub async fn start(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let f = form(&body);
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, f.get("csrf").map(String::as_str)) {
+        return r;
+    }
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    match may_publish(&st.pool, &s.did, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return no_store(page(
+                StatusCode::FORBIDDEN,
+                "publish",
+                "Publishing this labeler needs the labeler.publish permission.",
+            ));
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    p.sweep(&st.flows).await;
+    let Some(entry) = p.registry.entry(id) else {
+        return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
+    };
+    let l = entry.labeler.get();
+    let did = f.get("identity").cloned().unwrap_or_default();
+    let Some(identity) = l.identities.iter().find(|i| i.did == did).cloned() else {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "publish",
+            "That identity is not this labeler's.",
+        ));
+    };
+    let plan = match identity_plan(
+        &st.pool,
+        st.flows.resolver(),
+        &entry,
+        &identity,
+        p.mode(),
+        Freshness::Fresh,
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let hash = plan.hash();
+    if f.get("plan").map(String::as_str) != Some(hash.as_str()) {
+        return screen_response(
+            &st,
+            &s,
+            id,
+            StatusCode::CONFLICT,
+            "The plan changed since you reviewed it. Review the new plan and publish again.",
+        )
+        .await;
+    }
+    if let Some(why) = plan.blocked() {
+        return screen_response(&st, &s, id, StatusCode::BAD_REQUEST, &why).await;
+    }
+    let pid = random(24);
+    let busy = {
+        let mut inner = p.lock();
+        let busy = inner.open.contains_key(&id);
+        if !busy {
+            inner.open.insert(id, pid.clone());
+        }
+        busy
+    };
+    if busy {
+        return screen_response(
+            &st,
+            &s,
+            id,
+            StatusCode::CONFLICT,
+            "A publish of this labeler is already open.",
+        )
+        .await;
+    }
+    let scope = plan.scopes().join(" ");
+    let mut session = PublishSession {
+        pid: pid.clone(),
+        token: random(24),
+        ui_key: s.key(),
+        actor: s.did.clone(),
+        labeler_id: id,
+        labeler_name: l.display_name.clone(),
+        plan,
+        hash: hash.clone(),
+        state: String::new(),
+        started: Instant::now(),
+        stage: Stage::Authorizing,
+    };
+    audit_logged(
+        &st.pool,
+        id,
+        &s.did,
+        "publish_started",
+        json!({"did": did, "planHash": hash, "scope": scope,
+               "records": session.plan.records.iter().filter(|r| r.writes())
+                   .map(|r| r.kind.collection()).collect::<Vec<_>>(),
+               "plc": session.plan.plc_planned()}),
+    )
+    .await;
+    match st
+        .flows
+        .begin(FlowKind::Publish, &did, &scope, Freshness::Fresh)
+        .await
+    {
+        Ok((state, to)) => {
+            session.state = state;
+            p.put(session);
+            no_store(see_other(to.as_str()))
+        }
+        Err(e) => {
+            let refused = e == OAuthError::ScopeRefused;
+            let reason = if refused {
+                "the authorization server refused the scopes"
+            } else {
+                "the sign-in could not start"
+            };
+            p.end(
+                &st.flows,
+                session,
+                None,
+                Ending {
+                    finished: false,
+                    reason,
+                },
+            )
+            .await;
+            let message = if refused {
+                SCOPES_REFUSED.to_owned()
+            } else {
+                format!("The publish could not start: {e}.")
+            };
+            screen_response(&st, &s, id, StatusCode::BAD_GATEWAY, &message).await
+        }
+    }
+}
+
+/// The callback's query.
+#[derive(Deserialize)]
+pub struct Callback {
+    state: Option<String>,
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+}
+
+/// `GET /ui/oauth/publish-callback`: park the code and show the Continue
+/// page. No cookie is read or needed; nothing is exchanged here.
+pub async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Response {
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    let refused = |m: &str| no_store(page(StatusCode::BAD_REQUEST, "publish", m));
+    let Some(state) = q.state else {
+        return refused("The publish sign-in was not completed.");
+    };
+    let (Some(code), Some(iss)) = (q.code, q.iss) else {
+        // Denied, or no code: end it; nothing was issued.
+        st.flows.forget(&state);
+        if let Some(s) = p.take_state(&state) {
+            let reason = if q.error.as_deref() == Some("access_denied") {
+                "the labeler account did not approve"
+            } else {
+                "the authorization server answered no code"
+            };
+            p.end(
+                &st.flows,
+                s,
+                None,
+                Ending {
+                    finished: false,
+                    reason,
+                },
+            )
+            .await;
+        }
+        return refused("The publish sign-in was not completed; nothing was written.");
+    };
+    let code = Zeroizing::new(code);
+    let grant = match st.flows.take(&state, FlowKind::Publish, &iss) {
+        Ok(g) => g,
+        Err(e) => {
+            if let Some(s) = p.take_state(&state) {
+                p.end(
+                    &st.flows,
+                    s,
+                    None,
+                    Ending {
+                        finished: false,
+                        reason: "the sign-in answer did not match the flow",
+                    },
+                )
+                .await;
+            }
+            tracing::warn!(event = "publish_callback_refused", error = %e);
+            return refused(&format!("{e}; nothing was written."));
+        }
+    };
+    let Some(mut s) = p.take_state(&state) else {
+        return refused("The publish expired or was not started here.");
+    };
+    s.stage = Stage::Parked {
+        grant,
+        code,
+        callback_at: Instant::now(),
+    };
+    let t = ContinueTemplate {
+        did: s.did(),
+        labeler: &s.labeler_name,
+        pid: &s.pid,
+        token: &s.token,
+        action: CONTINUE_PATH,
+        cancel: CANCEL_PATH,
+    };
+    let r = no_store(render(StatusCode::OK, &t));
+    p.put(s);
+    r
+}
+
+/// The checks every publish POST makes: the session's
+/// own CSRF token, the cookie of the UI session that started it, and the
+/// permission still held. `Err` is the reason to stop.
+async fn bound(
+    st: &UiState,
+    headers: &HeaderMap,
+    s: &PublishSession,
+    token: &str,
+) -> Result<(), &'static str> {
+    if !same(token, &s.token) {
+        return Err("the request's CSRF token is not the session's");
+    }
+    let current = super::session::current(&st.pool, headers)
+        .await
+        .map_err(|_| "the session could not be checked")?;
+    match current {
+        Some(u) if u.key() == s.ui_key => {}
+        _ => return Err("the request did not carry the UI session that started the publish"),
+    }
+    match may_publish(&st.pool, &s.actor, s.labeler_id).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the member no longer holds labeler.publish"),
+        Err(_) => Err("the permission could not be checked"),
+    }
+}
+
+fn outcome_page(status: StatusCode, message: &str, revoke_failed: bool) -> Response {
+    let text = if revoke_failed {
+        format!("{message} {REVOKE_FAILED}")
+    } else {
+        message.to_owned()
+    };
+    no_store(page(status, "publish", &text))
+}
+
+/// Take the session a POST names and run [`bound`]; on a failed check the
+/// session is ended (revoking whatever it holds). `Err` is the answer.
+async fn admit(
+    st: &UiState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(Arc<Publisher>, PublishSession, HashMap<String, String>), Response> {
+    let Some(p) = st.flows.publisher().cloned() else {
+        return Err(unavailable());
+    };
+    p.sweep(&st.flows).await;
+    let f = form(body);
+    let Some(mut s) = f.get("pid").and_then(|pid| p.take_pid(pid)) else {
+        return Err(no_store(page(
+            StatusCode::BAD_REQUEST,
+            "publish",
+            "This publish has ended or was not started here.",
+        )));
+    };
+    let token = f.get("token").map(String::as_str).unwrap_or_default();
+    if let Err(why) = bound(st, headers, &s, token).await {
+        let tokens = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
+            Stage::AwaitingCode { tokens, .. } => Some(tokens),
+            _ => None,
+        };
+        let failed = p
+            .end(
+                &st.flows,
+                s,
+                tokens.as_ref(),
+                Ending {
+                    finished: false,
+                    reason: why,
+                },
+            )
+            .await;
+        return Err(outcome_page(
+            StatusCode::FORBIDDEN,
+            &format!("Refused: {why}. The publish was stopped; nothing more was written."),
+            failed,
+        ));
+    }
+    Ok((p, s, f))
+}
+
+/// `POST /ui/publish/continue`: exchange the parked code, check the
+/// answer, and write.
+pub async fn continue_post(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (p, mut s, _) = match admit(&st, &headers, &body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (grant, code, callback_at) = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
+        Stage::Parked {
+            grant,
+            code,
+            callback_at,
+        } => (grant, code, callback_at),
+        other => {
+            s.stage = other;
+            p.put(s);
+            return no_store(page(
+                StatusCode::CONFLICT,
+                "publish",
+                "This publish is not waiting to continue.",
+            ));
+        }
+    };
+    let stop = |reason: &'static str| Ending {
+        finished: false,
+        reason,
+    };
+    if callback_at.elapsed() >= PARK_TTL {
+        p.end(
+            &st.flows,
+            s,
+            None,
+            stop("Continue was not pressed within 2 minutes"),
+        )
+        .await;
+        return outcome_page(
+            StatusCode::GONE,
+            "The sign-in expired before Continue; nothing was written. Publish again.",
+            false,
+        );
+    }
+    let asked = grant.scope().to_owned();
+    let issuer = grant.server().issuer.clone();
+    let grant_pds = grant.pds().clone();
+    #[cfg(test)]
+    {
+        p.saw(&grant.verifier_for_tests());
+        p.saw(&code);
+    }
+    let tokens = match st.flows.exchange(grant, &code).await {
+        Ok(t) => t,
+        Err(_) => {
+            p.end(&st.flows, s, None, stop("the code exchange failed"))
+                .await;
+            return outcome_page(
+                StatusCode::BAD_GATEWAY,
+                "The authorization server did not issue tokens; nothing was written.",
+                false,
+            );
+        }
+    };
+    drop(code);
+    #[cfg(test)]
+    for v in tokens.values_for_tests() {
+        p.saw(&v);
+    }
+    let did = s.did().to_owned();
+    let fail = |reason: &'static str| (reason, StatusCode::BAD_GATEWAY);
+    let checked: Result<Url, (&'static str, StatusCode)> = async {
+        if tokens.sub != did {
+            return Err(fail("the token is for another account"));
+        }
+        if !tokens.covers(&asked) {
+            return Err((
+                "the authorization server refused the scopes",
+                StatusCode::BAD_GATEWAY,
+            ));
+        }
+        let (server, pds) = st
+            .flows
+            .discover(&did, Freshness::Fresh)
+            .await
+            .map_err(|_| fail("the account could not be resolved again"))?;
+        if server.issuer != issuer || pds != grant_pds {
+            return Err(fail("the authorization server is not the account's"));
+        }
+        let identity = p
+            .identity_now(&s)
+            .ok_or_else(|| fail("the identity is gone"))?;
+        let repo = pds_of(st.flows.resolver(), &identity)
+            .await
+            .map_err(|_| fail("the identity's PDS could not be found"))?;
+        if repo != pds {
+            return Err(fail(
+                "the token's resource server is not the identity's PDS",
+            ));
+        }
+        Ok(pds)
+    }
+    .await;
+    let pds = match checked {
+        Ok(pds) => pds,
+        Err((reason, status)) => {
+            let failed = p.end(&st.flows, s, Some(&tokens), stop(reason)).await;
+            let message = if reason == "the authorization server refused the scopes" {
+                SCOPES_REFUSED.to_owned()
+            } else {
+                format!("Refused: {reason}. Nothing was written.")
+            };
+            return outcome_page(status, &message, failed);
+        }
+    };
+    let mut tokens = tokens;
+    if let Err(why) = write_records(&st, &p, &s, &mut tokens, &pds).await {
+        let failed = p
+            .end(
+                &st.flows,
+                s,
+                Some(&tokens),
+                Ending {
+                    finished: false,
+                    reason: &why,
+                },
+            )
+            .await;
+        return outcome_page(StatusCode::CONFLICT, &why, failed);
+    }
+    if s.plan.plc_planned() {
+        let url = xrpc(&pds, "com.atproto.identity.requestPlcOperationSignature");
+        let asked_code = match &url {
+            Some(u) => {
+                matches!(st.flows.rs_post(&mut tokens, u, &json!({})).await, Ok(a) if a.status == 200)
+            }
+            None => false,
+        };
+        if !asked_code {
+            let failed = p
+                .end(
+                    &st.flows,
+                    s,
+                    Some(&tokens),
+                    stop("the PDS did not send the PLC code"),
+                )
+                .await;
+            return outcome_page(
+                StatusCode::BAD_GATEWAY,
+                "The records were written, but the PDS did not send the PLC code; the DID \
+                 document was not changed.",
+                failed,
+            );
+        }
+        s.stage = Stage::AwaitingCode {
+            tokens,
+            callback_at,
+            pds,
+        };
+        let r = code_page(&s, "");
+        p.put(s);
+        return r;
+    }
+    finish(&st, &p, s, tokens).await
+}
+
+fn code_page(s: &PublishSession, notice: &str) -> Response {
+    let left = match &s.stage {
+        Stage::AwaitingCode { callback_at, .. } => {
+            SESSION_TTL.saturating_sub(callback_at.elapsed()).as_secs() / 60
+        }
+        _ => 0,
+    };
+    let change = doc_lines(&s.plan).join("; ");
+    no_store(render(
+        StatusCode::OK,
+        &CodeTemplate {
+            did: s.did(),
+            change: &change,
+            pid: &s.pid,
+            token: &s.token,
+            action: PLC_PATH,
+            cancel: CANCEL_PATH,
+            minutes_left: left,
+            notice,
+        },
+    ))
+}
+
+fn xrpc(pds: &Url, nsid: &str) -> Option<Url> {
+    Url::parse(&format!(
+        "{}/xrpc/{nsid}",
+        pds.as_str().trim_end_matches('/')
+    ))
+    .ok()
+}
+
+fn error_of(body: &[u8]) -> (String, String) {
+    let v: Option<Value> = serde_json::from_slice(body).ok();
+    let f = |k: &str| {
+        v.as_ref()
+            .and_then(|v| v.get(k)?.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    (f("error"), f("message"))
+}
+
+/// Step 4: the plan re-computed and its hash compared, then each record
+/// read fresh, compared with the plan's read-back, and written with
+/// `swapRecord` (or created). `Err` is the reason, shown to the admin.
+async fn write_records(
+    st: &UiState,
+    p: &Publisher,
+    s: &PublishSession,
+    tokens: &mut Tokens,
+    pds: &Url,
+) -> Result<(), String> {
+    let changed_plan = "The plan changed since you confirmed it (a definition, a reason or the \
+                        document changed); nothing was written. Review the new plan."
+        .to_owned();
+    let entry = p
+        .registry
+        .entry(s.labeler_id)
+        .ok_or("the labeler is gone")?;
+    let identity = p.identity_now(s).ok_or("the identity is gone")?;
+    let fresh = identity_plan(
+        &st.pool,
+        st.flows.resolver(),
+        &entry,
+        &identity,
+        p.mode(),
+        Freshness::Fresh,
+    )
+    .await
+    .map_err(|_| "the plan could not be re-computed".to_owned())?;
+    if fresh.hash() != s.hash {
+        return Err(changed_plan);
+    }
+    let created_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&st.pool)
+        .await
+        .map_err(|_| "the database could not be read".to_owned())?;
+    let created_at = crate::model::labels::label_time(created_at);
+    let did = s.did();
+    for r in s.plan.records.iter().filter(|r| r.writes()) {
+        let collection = r.kind.collection();
+        let now = match get_record(st.flows.http(), pds, did, collection).await {
+            ReadBack::Found { cid, .. } => Some(cid),
+            ReadBack::Missing => None,
+            ReadBack::Failed(why) => {
+                return Err(format!(
+                    "{collection} could not be read before the write ({why}); nothing more was \
+                     written."
+                ));
+            }
+        };
+        if now.as_deref() != r.base_cid() {
+            return Err(CHANGED_AT_PDS.into());
+        }
+        let mut record = r.local.clone().unwrap_or(Value::Null);
+        record["createdAt"] = json!(created_at);
+        let (nsid, input) = match r.base_cid() {
+            Some(cid) => (
+                "com.atproto.repo.putRecord",
+                json!({"repo": did, "collection": collection, "rkey": "self", "record": record,
+                       "swapRecord": cid}),
+            ),
+            None => (
+                "com.atproto.repo.createRecord",
+                json!({"repo": did, "collection": collection, "rkey": "self", "record": record}),
+            ),
+        };
+        let url = xrpc(pds, nsid).ok_or("the PDS URL is not usable")?;
+        let a = st
+            .flows
+            .rs_post(tokens, &url, &input)
+            .await
+            .map_err(|e| format!("{nsid} failed: {e}; nothing more was written."))?;
+        if a.status != 200 {
+            let (error, message) = error_of(&a.body);
+            if error == "InvalidSwap"
+                || (r.base_cid().is_none() && message.contains("already exists"))
+            {
+                return Err(CHANGED_AT_PDS.into());
+            }
+            return Err(format!(
+                "{nsid} {collection} was refused (status {} {error}); nothing more was written.",
+                a.status
+            ));
+        }
+        let cid = serde_json::from_slice::<Value>(&a.body)
+            .ok()
+            .and_then(|v| v.get("cid")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        audit_logged(
+            &st.pool,
+            s.labeler_id,
+            &s.actor,
+            "publish_record_written",
+            json!({"did": did, "collection": collection, "cidBefore": r.base_cid(),
+                   "cidAfter": cid}),
+        )
+        .await;
+        let stored = async {
+            let mut conn = st.pool.acquire().await?;
+            store_published(
+                &mut conn,
+                identity.id,
+                r.kind,
+                &cid,
+                Who {
+                    by: &s.actor,
+                    via: "ui",
+                    plan_hash: Some(&s.hash),
+                },
+                s.plan.mode,
+            )
+            .await
+        };
+        if let Err(e) = stored.await {
+            tracing::error!(event = "publish_record_store_failed", error = %Error::from(e));
+        }
+    }
+    Ok(())
+}
+
+/// Revoke, read back what was written, and record the end.
+async fn finish(st: &UiState, p: &Publisher, s: PublishSession, tokens: Tokens) -> Response {
+    let written: Vec<RecordKind> = s
+        .plan
+        .records
+        .iter()
+        .filter(|r| r.writes())
+        .map(|r| r.kind)
+        .collect();
+    let labeler_id = s.labeler_id;
+    let identity = p.identity_now(&s);
+    let failed = p
+        .end(
+            &st.flows,
+            s,
+            Some(&tokens),
+            Ending {
+                finished: true,
+                reason: "published",
+            },
+        )
+        .await;
+    drop(tokens);
+    if let (Some(l), Some(i)) = (
+        p.registry.entry(labeler_id).map(|e| e.labeler.get()),
+        identity,
+    ) && !written.is_empty()
+        && let Err(e) = read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, &i).await
+    {
+        tracing::warn!(event = "service_record_read_failed", error = %Error::from(e));
+    }
+    outcome_page(
+        StatusCode::OK,
+        &format!(
+            "Published. cairn's session as the labeler account was revoked. Back to /ui/labelers/{labeler_id}/publish."
+        ),
+        failed,
+    )
+}
+
+/// What the signed operation must equal: the PLC data with
+/// `atproto_label` set to the active key and `atproto_labeler` to the
+/// origin.
+fn wanted(data: &Value, i: &Identity) -> (Value, Value) {
+    let mut methods = data
+        .get("verificationMethods")
+        .cloned()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(key) = &i.active_key {
+        methods["atproto_label"] = json!(key);
+    }
+    let mut services = data
+        .get("services")
+        .cloned()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    services["atproto_labeler"] = json!({"type": "AtprotoLabeler", "endpoint": i.origin});
+    (methods, services)
+}
+
+/// Why a signed operation may not be submitted, if it may not: anything it
+/// changes beyond `atproto_label` and `atproto_labeler`.
+pub fn operation_refusal(op: &Value, data: &Value, i: &Identity) -> Option<String> {
+    let (methods, services) = wanted(data, i);
+    let mut changed = Vec::new();
+    if op.get("type").and_then(Value::as_str) != Some("plc_operation") {
+        changed.push("type");
+    }
+    for (field, want) in [
+        ("rotationKeys", data.get("rotationKeys").cloned()),
+        ("alsoKnownAs", data.get("alsoKnownAs").cloned()),
+        ("verificationMethods", Some(methods)),
+        ("services", Some(services)),
+    ] {
+        if op.get(field) != want.as_ref() {
+            changed.push(field);
+        }
+    }
+    (!changed.is_empty()).then(|| changed.join(", "))
+}
+
+/// `POST /ui/publish/plc`: the emailed code; sign, compare, submit.
+pub async fn plc_post(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (p, mut s, f) = match admit(&st, &headers, &body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (mut tokens, callback_at, pds) = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
+        Stage::AwaitingCode {
+            tokens,
+            callback_at,
+            pds,
+        } => (tokens, callback_at, pds),
+        other => {
+            s.stage = other;
+            p.put(s);
+            return no_store(page(
+                StatusCode::CONFLICT,
+                "publish",
+                "This publish is not waiting for a PLC code.",
+            ));
+        }
+    };
+    let code = Zeroizing::new(
+        f.get("code")
+            .map(|c| c.trim().to_owned())
+            .unwrap_or_default(),
+    );
+    #[cfg(test)]
+    p.saw(&code);
+    let did = s.did().to_owned();
+    let stopped =
+        |p: Arc<Publisher>, s: PublishSession, tokens: Tokens, reason: String, message: String| {
+            let flows = st.flows.clone();
+            async move {
+                let failed = p
+                    .end(
+                        &flows,
+                        s,
+                        Some(&tokens),
+                        Ending {
+                            finished: false,
+                            reason: &reason,
+                        },
+                    )
+                    .await;
+                outcome_page(StatusCode::BAD_GATEWAY, &message, failed)
+            }
+        };
+    let Some(identity) = p.identity_now(&s) else {
+        return stopped(
+            p,
+            s,
+            tokens,
+            "the identity is gone".into(),
+            "The identity is gone.".into(),
+        )
+        .await;
+    };
+    let resolver = st.flows.resolver();
+    let data = match resolver.plc_data(&did).await {
+        Ok(d) => d,
+        Err(_) => {
+            return stopped(
+                p,
+                s,
+                tokens,
+                "the PLC directory could not be read".into(),
+                "The PLC directory could not be read; the DID document was not changed.".into(),
+            )
+            .await;
+        }
+    };
+    let (methods, services) = wanted(&data, &identity);
+    let Some(sign_url) = xrpc(&pds, "com.atproto.identity.signPlcOperation") else {
+        return stopped(
+            p,
+            s,
+            tokens,
+            "the PDS URL is not usable".into(),
+            "The PDS URL is not usable.".into(),
+        )
+        .await;
+    };
+    let signed = st
+        .flows
+        .rs_post(
+            &mut tokens,
+            &sign_url,
+            &json!({"token": code.as_str(), "verificationMethods": methods, "services": services}),
+        )
+        .await;
+    drop(code);
+    let op = match signed {
+        Ok(a) if a.status == 200 => serde_json::from_slice::<Value>(&a.body)
+            .ok()
+            .and_then(|v| v.get("operation").cloned())
+            .filter(Value::is_object),
+        Ok(a) if a.status == 400 && error_of(&a.body).0 == "InvalidToken" => {
+            // A wrong code: the form again, within the session's time.
+            s.stage = Stage::AwaitingCode {
+                tokens,
+                callback_at,
+                pds,
+            };
+            let r = code_page(
+                &s,
+                "That code was not accepted. Check the email and try again.",
+            );
+            p.put(s);
+            return r;
+        }
+        _ => None,
+    };
+    let Some(op) = op else {
+        return stopped(
+            p,
+            s,
+            tokens,
+            "the PDS did not sign the PLC operation".into(),
+            "The PDS did not sign the PLC operation; the DID document was not changed.".into(),
+        )
+        .await;
+    };
+    // Compared with the DID's PLC data as the directory holds it now.
+    let current = match resolver.plc_data(&did).await {
+        Ok(d) => d,
+        Err(_) => {
+            return stopped(
+                p,
+                s,
+                tokens,
+                "the PLC directory could not be read".into(),
+                "The PLC directory could not be read; the operation was not submitted.".into(),
+            )
+            .await;
+        }
+    };
+    if let Some(fields) = operation_refusal(&op, &current, &identity) {
+        tracing::warn!(event = "plc_operation_refused", did = %did, fields = %fields);
+        return stopped(
+            p,
+            s,
+            tokens,
+            format!("the signed operation also changes {fields}"),
+            format!(
+                "The PDS signed an operation that changes more than #atproto_label and \
+                 #atproto_labeler ({fields}); cairn did not submit it."
+            ),
+        )
+        .await;
+    }
+    let cid = crate::model::record::check_version(&op, None)
+        .map(|v| v.cid.canonical())
+        .unwrap_or_default();
+    let Some(submit_url) = xrpc(&pds, "com.atproto.identity.submitPlcOperation") else {
+        return stopped(
+            p,
+            s,
+            tokens,
+            "the PDS URL is not usable".into(),
+            "The PDS URL is not usable.".into(),
+        )
+        .await;
+    };
+    let submitted = st
+        .flows
+        .rs_post(&mut tokens, &submit_url, &json!({"operation": op}))
+        .await;
+    let status = submitted.as_ref().map_or(0, |a| a.status);
+    audit_logged(
+        &st.pool,
+        s.labeler_id,
+        &s.actor,
+        "plc_operation_submitted",
+        json!({"did": did, "cid": cid, "status": status}),
+    )
+    .await;
+    if status != 200 {
+        return stopped(
+            p,
+            s,
+            tokens,
+            format!("submitPlcOperation answered {status}"),
+            format!(
+                "The PDS did not confirm the PLC operation (status {status}); check the DID \
+                 document before publishing again."
+            ),
+        )
+        .await;
+    }
+    finish(&st, &p, s, tokens).await
+}
+
+/// `POST /ui/publish/cancel`: revoke and stop.
+pub async fn cancel_post(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (p, mut s, _) = match admit(&st, &headers, &body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let tokens = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
+        Stage::AwaitingCode { tokens, .. } => Some(tokens),
+        _ => None,
+    };
+    let failed = p
+        .end(
+            &st.flows,
+            s,
+            tokens.as_ref(),
+            Ending {
+                finished: false,
+                reason: "cancelled",
+            },
+        )
+        .await;
+    outcome_page(StatusCode::OK, "Cancelled.", failed)
+}
+
+#[cfg(test)]
+mod tests;

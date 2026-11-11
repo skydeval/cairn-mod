@@ -81,5 +81,33 @@ impl DidResolver {
     }
 }
 
+impl DidResolver {
+    /// A `did:plc`'s current PLC data: one `GET
+    /// <plc>/<did>/data` from the same directory, with [`AUDIT_LIMITS`]:
+    /// `rotationKeys`, `verificationMethods`, `alsoKnownAs` and `services`,
+    /// as the directory answers them. Never cached.
+    ///
+    /// # Errors
+    ///
+    /// A DID that is not `did:plc`, or any failure of the read.
+    pub async fn plc_data(&self, did: &str) -> Result<serde_json::Value, ResolveError> {
+        if !did.starts_with("did:plc:") {
+            return Err(ResolveError::Unsupported);
+        }
+        let mut url = self.document_url(did)?;
+        url.set_path(&format!("{}/data", url.path().trim_end_matches('/')));
+        let answer = self.http.get(&url, HeaderMap::new(), AUDIT_LIMITS).await?;
+        if answer.status != 200 {
+            return Err(ResolveError::Status(answer.status));
+        }
+        let v: serde_json::Value =
+            serde_json::from_slice(&answer.body).map_err(|_| ResolveError::Parse)?;
+        if !v.is_object() {
+            return Err(ResolveError::Parse);
+        }
+        Ok(v)
+    }
+}
+
 #[cfg(test)]
 mod tests;

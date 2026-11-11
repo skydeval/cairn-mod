@@ -4,7 +4,8 @@
 //! - the effective mode, prism's observed scope and when it was last
 //!   confirmed, the configured ceiling;
 //! - banners: unscoped, clamped, `prism_endpoint_mismatch`
-//!  , service-record drift, the label hold (one hold over
+//!  , service-record drift naming each drifting labeler (
+//!  , replacing mode-only banner), the label hold (one hold over
 //!   both labelers) and the subscribeLabels connections recorded during it,
 //!   each with its labeler, the timed-reversal hold, relays silent
 //!   for 5 minutes, relay log off, a labeler whose DID document
@@ -27,6 +28,7 @@ use tokio::time::Instant;
 
 use crate::clients::prism::PrismClient;
 use crate::model::labeler::keyring::{KeyHeader, KeyRing};
+use crate::model::labeler::publish::DriftLine;
 use crate::model::labels::sequencer::{CONNECTIONS_KEY, HOLD_KEY};
 use crate::model::scope::{ModeView, ScopeHandle};
 use crate::relay::RelayStatus;
@@ -70,8 +72,8 @@ pub struct StatusView {
     pub mode: Option<ModeLine>,
     /// The ceiling is wider than prism's scope.
     pub clamped: bool,
-    /// The published record's mode (or `none`), when it drifted.
-    pub drift: Option<String>,
+    /// Every drifting record, per labeler.
+    pub drift: Vec<DriftLine>,
     /// `[prism] url` differs from prism's DID document.
     pub endpoint_mismatch: bool,
     /// Labels are held after a restore.
@@ -123,9 +125,7 @@ impl StatusView {
         let state = src.scope.current();
         let mut v = Self {
             clamped: state.mode.clamped(),
-            drift: state
-                .drift
-                .map(|p| p.map_or_else(|| "none".to_owned(), |m| m.as_str().to_owned())),
+            drift: state.drift.clone(),
             endpoint_mismatch: src.prism.as_ref().is_some_and(|p| p.endpoint_mismatch()),
             relays_off: src.relays.disabled,
             relays_silent: src.relays.silent_for(RELAY_SILENCE, src.started),
@@ -133,6 +133,7 @@ impl StatusView {
                 d.mismatches()
                     .into_iter()
                     .map(|(k, why)| (k.as_str().to_owned(), why))
+                    .chain(d.other_mismatches())
                     .collect()
             }),
             keys: src.keys.as_ref().map(KeyRing::header).unwrap_or_default(),

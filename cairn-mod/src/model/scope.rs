@@ -8,9 +8,12 @@
 //!   [`ScopeHandle`]. Only the watcher changes the mode: membership answers'
 //!   `publicScope` is ignored. Clamping logs
 //!   `mode_ceiling_above_prism` once per change into the clamped state and
-//!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also compares
-//!   the effective mode with the mode `publish-service-record` recorded and
-//!   logs `service_record_drift` once per change into drift.
+//!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also
+//!   re-computes every labeler's records for the effective mode and compares
+//!   them with their last read-back (, T11, replacing the
+//!   mode-only comparison of), so a mode change shows as drift in every
+//!   moderation labeler's `subjectCollections` within 60 s; it logs
+//!   `service_record_drift` once per change into drift.
 //! - [`enforce`]: the path table, with `400 SubjectOutOfScope`, `503
 //!   MembershipUnavailable` (a 5 s E1 budget) and `503 ScopeUnavailable`
 //!   (unscoped: first boot with E1 unreachable). A request reads the mode
@@ -27,6 +30,8 @@ use tokio::sync::watch;
 use crate::config::Mode;
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType};
+use crate::model::labeler::Registry;
+use crate::model::labeler::publish::DriftLine;
 use crate::model::subject::{CollectionTier, Subject};
 
 /// The `service_state` key of the observed scope: `{"scope", "at"}`.
@@ -143,10 +148,9 @@ impl ModeView {
 pub struct ScopeState {
     /// The mode.
     pub mode: ModeView,
-    /// The published service record's mode, when it differs from the
-    /// effective mode (`Some(None)`: no publish recorded). `None` when in
-    /// step or unscoped.
-    pub drift: Option<Option<Mode>>,
+    /// Every drifting record of every labeler: a diff, a
+    /// missing record or a failed read. Empty with no registry attached.
+    pub drift: Vec<DriftLine>,
 }
 
 /// A read handle on the published mode.
@@ -164,7 +168,10 @@ impl ScopeHandle {
     /// A handle that always reads `mode` (no watcher: tests, and paths
     /// given a mode from elsewhere).
     pub fn fixed(mode: ModeView) -> Self {
-        let (_tx, rx) = watch::channel(ScopeState { mode, drift: None });
+        let (_tx, rx) = watch::channel(ScopeState {
+            mode,
+            drift: Vec::new(),
+        });
         Self { rx }
     }
 }
@@ -181,7 +188,8 @@ pub struct ScopeWatcher<S> {
     ceiling: Option<Mode>,
     tx: watch::Sender<ScopeState>,
     clamped: Option<(Mode, Mode)>,
-    drift_logged: Option<Option<Mode>>,
+    drift_logged: Vec<DriftLine>,
+    registry: Option<Registry>,
 }
 
 fn gauge(ceiling: Mode, observed: Mode, v: f64) {
@@ -199,7 +207,7 @@ impl<S: MembershipSource> ScopeWatcher<S> {
     pub fn new(pool: PgPool, source: Arc<S>, ceiling: Option<Mode>) -> (Self, ScopeHandle) {
         let (tx, rx) = watch::channel(ScopeState {
             mode: ModeView::Unscoped,
-            drift: None,
+            drift: Vec::new(),
         });
         (
             Self {
@@ -208,10 +216,19 @@ impl<S: MembershipSource> ScopeWatcher<S> {
                 ceiling,
                 tx,
                 clamped: None,
-                drift_logged: None,
+                drift_logged: Vec::new(),
+                registry: None,
             },
             ScopeHandle { rx },
         )
+    }
+
+    /// This watcher computing drift for every labeler of `registry` at each
+    /// tick.
+    #[must_use]
+    pub fn with_registry(mut self, registry: Registry) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     async fn read(&self, budget: Duration) -> Option<Mode> {
@@ -243,17 +260,6 @@ impl<S: MembershipSource> ScopeWatcher<S> {
                 .ok()?;
         let (v, at) = row?;
         Some((Mode::parse(v.get("scope")?.as_str()?)?, at))
-    }
-
-    async fn published(&self) -> Option<Mode> {
-        let v: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
-                .bind(PUBLISHED_KEY)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten();
-        v.and_then(|v| Mode::parse(v.get("mode")?.as_str()?))
     }
 
     /// The clamp bookkeeping for a new observed scope.
@@ -292,23 +298,33 @@ impl<S: MembershipSource> ScopeWatcher<S> {
     }
 
     async fn check_drift(&mut self) {
-        let Some(effective) = self.tx.borrow().mode.effective() else {
-            // Unscoped: no effective mode to compare.
-            self.tx.send_modify(|s| s.drift = None);
+        let Some(registry) = &self.registry else {
             return;
         };
-        let published = self.published().await;
-        let drift = (published != Some(effective)).then_some(published);
-        if drift.is_some() && drift != self.drift_logged {
-            tracing::warn!(
-                event = "service_record_drift",
-                published = published.map_or("none", Mode::as_str),
-                effective = effective.as_str(),
-                "the published service record does not match the effective mode; run cairn publish-service-record"
-            );
+        // Unscoped: no effective mode, so the moderation labelers' public
+        // records are not computed; the others' still are.
+        let mode = self.tx.borrow().mode.effective();
+        let lines = match crate::model::labeler::publish::drift(&self.pool, registry, mode).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(event = "service_record_drift_check_failed", error = %crate::error::Error::from(e));
+                return;
+            }
+        };
+        if lines != self.drift_logged {
+            for l in lines.iter().filter(|l| !self.drift_logged.contains(l)) {
+                tracing::warn!(
+                    event = "service_record_drift",
+                    labeler = %l.labeler,
+                    did = %l.did,
+                    record = l.record,
+                    state = l.state,
+                    "a published record is not what cairn would write; an admin on the labeler publishes from the UI, or run cairn publish-service-record"
+                );
+            }
         }
-        self.drift_logged = drift;
-        self.tx.send_modify(|s| s.drift = drift);
+        self.drift_logged = lines.clone();
+        self.tx.send_modify(|s| s.drift = lines);
     }
 
     /// The startup read (before the listener binds): a live read within

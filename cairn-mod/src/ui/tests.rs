@@ -119,11 +119,16 @@ fn each_banner_renders_from_its_state() {
         ),
         (
             StatusView {
-                drift: Some("kryphocron_only".into()),
+                drift: vec![crate::model::labeler::publish::DriftLine {
+                    labeler: "EU moderation".into(),
+                    did: "did:plc:eulabeler".into(),
+                    record: "app.bsky.labeler.service",
+                    state: "missing",
+                }],
                 ..scoped.clone()
             },
             "banner drift",
-            "(kryphocron_only)",
+            "Drift (missing): EU moderation's published app.bsky.labeler.service at did:plc:eulabeler",
         ),
         (
             StatusView {
@@ -671,9 +676,13 @@ async fn the_client_metadata_and_jwks_are_published(pool: PgPool) {
     );
     assert_eq!(m["token_endpoint_auth_method"], "private_key_jwt");
     assert_eq!(m["dpop_bound_access_tokens"], true);
+    // The member sign-in's and the publish session's.
     assert_eq!(
         m["redirect_uris"],
-        json!(["https://mod.example/ui/oauth/callback"])
+        json!([
+            "https://mod.example/ui/oauth/callback",
+            "https://mod.example/ui/oauth/publish-callback"
+        ])
     );
     assert_eq!(m["jwks_uri"], "https://mod.example/ui/oauth/jwks.json");
     let k: Value = e

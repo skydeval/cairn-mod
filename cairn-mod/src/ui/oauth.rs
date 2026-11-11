@@ -24,6 +24,20 @@
 //!
 //! Every call goes through the hardened client (https only, no redirects).
 //! A pending flow lives in memory for 10 minutes.
+//!
+//! **Flow kinds.** Each pending flow is tagged with its
+//! kind ([`FlowKind`]): a member sign-in, or a publish session's sign-in as
+//! a labeler account. Each kind has its own redirect URI
+//! ([`CALLBACK_PATH`], [`PUBLISH_CALLBACK_PATH`]), and a callback takes only
+//! a flow of the kind its route expects ([`Flows::take`]); a `state`
+//! presented to the other route is refused and the flow dropped, so one
+//! flow's `state` cannot complete another. The client metadata's `scope`
+//! declares the publish scopes too (`atproto`,
+//! `repo:app.bsky.labeler.service`, `repo:tools.cairn.report.reasonSet`,
+//! `identity:*`), since a request may ask only for scopes the metadata
+//! declares; a member sign-in still asks for `atproto` alone. The PKCE
+//! verifier, the DPoP key and the tokens live only in memory and are
+//! zeroized when dropped.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,13 +59,19 @@ use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::handle::HandleResolver;
 use crate::clients::http::{Answer, HttpClient, Limits};
 use crate::config::Config;
+use zeroize::Zeroizing;
 
 /// The client metadata path (also the `client_id`'s path).
 pub const CLIENT_METADATA_PATH: &str = "/ui/oauth/client-metadata.json";
 /// The JWKS path.
 pub const JWKS_PATH: &str = "/ui/oauth/jwks.json";
-/// The redirect path.
+/// The redirect path of a member sign-in.
 pub const CALLBACK_PATH: &str = "/ui/oauth/callback";
+/// The redirect path of a publish session.
+pub const PUBLISH_CALLBACK_PATH: &str = "/ui/oauth/publish-callback";
+/// Every scope the client metadata declares.
+pub const DECLARED_SCOPE: &str =
+    "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet identity:*";
 /// How long a started sign-in may take.
 pub const FLOW_TTL: Duration = Duration::from_secs(600);
 /// Each OAuth call's limits.
@@ -176,9 +196,22 @@ impl Client {
         format!("{}{CLIENT_METADATA_PATH}", self.base)
     }
 
-    /// The redirect URI.
+    /// The redirect URI of a member sign-in.
     pub fn redirect_uri(&self) -> String {
         format!("{}{CALLBACK_PATH}", self.base)
+    }
+
+    /// The redirect URI of a publish session.
+    pub fn publish_redirect_uri(&self) -> String {
+        format!("{}{PUBLISH_CALLBACK_PATH}", self.base)
+    }
+
+    /// The redirect URI of a flow of `kind`.
+    pub fn redirect_for(&self, kind: FlowKind) -> String {
+        match kind {
+            FlowKind::SignIn => self.redirect_uri(),
+            FlowKind::Publish => self.publish_redirect_uri(),
+        }
     }
 
     /// The client metadata document.
@@ -190,8 +223,8 @@ impl Client {
             "application_type": "web",
             "grant_types": ["authorization_code"],
             "response_types": ["code"],
-            "redirect_uris": [self.redirect_uri()],
-            "scope": "atproto",
+            "redirect_uris": [self.redirect_uri(), self.publish_redirect_uri()],
+            "scope": DECLARED_SCOPE,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
             "dpop_bound_access_tokens": true,
@@ -224,11 +257,26 @@ impl Client {
 /// A DPoP proof for `method url`, with the server's `nonce` when it gave
 /// one.
 pub fn dpop_proof(key: &EcKey, method: &str, url: &str, nonce: Option<&str>) -> String {
+    dpop_proof_for(key, method, url, nonce, None)
+}
+
+/// A DPoP proof for a resource-server call presenting `access` (its `ath`
+/// claim, RFC 9449), with the server's `nonce` when it gave one.
+pub fn dpop_proof_for(
+    key: &EcKey,
+    method: &str,
+    url: &str,
+    nonce: Option<&str>,
+    access: Option<&str>,
+) -> String {
     let mut claims = json!({
         "jti": random(16), "htm": method, "htu": url, "iat": Utc::now().timestamp(),
     });
     if let Some(n) = nonce {
         claims["nonce"] = Value::String(n.to_owned());
+    }
+    if let Some(t) = access {
+        claims["ath"] = Value::String(b64(&Sha256::digest(t.as_bytes())));
     }
     key.sign_jwt(
         &json!({"alg": "ES256", "typ": "dpop+jwt", "jwk": key.public_jwk()}),
@@ -255,6 +303,138 @@ pub enum OAuthError {
     /// The callback or token answer does not match the flow.
     #[error("the sign-in answer does not match")]
     Mismatch,
+    /// The authorization server does not grant the scopes asked for
+    /// (`invalid_scope` at PAR, or a token answer without them).
+    #[error("the authorization server does not grant the scopes this needs")]
+    ScopeRefused,
+    /// The callback's `state` belongs to a flow of another kind (
+    ///): refused, and that flow dropped.
+    #[error("this sign-in was started for something else")]
+    WrongFlow,
+}
+
+/// What a pending flow is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowKind {
+    /// A member signing in to the UI.
+    SignIn,
+    /// A publish session signing in as a labeler account.
+    Publish,
+}
+
+/// A started flow taken back at its callback ([`Flows::take`]): what the
+/// code exchange needs. The verifier and the DPoP key are held only here,
+/// in memory, and zeroized when it drops. Its `Debug` shows neither.
+pub struct Grant {
+    did: String,
+    server: Server,
+    pds: Url,
+    verifier: Zeroizing<String>,
+    dpop: EcKey,
+    nonce: Option<String>,
+    started: Instant,
+    kind: FlowKind,
+    scope: String,
+}
+
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grant")
+            .field("did", &self.did)
+            .field("issuer", &self.server.issuer)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens")
+            .field("sub", &self.sub)
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Grant {
+    /// The DID the flow started for.
+    pub fn did(&self) -> &str {
+        &self.did
+    }
+
+    /// Its authorization server.
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// The `#atproto_pds` the flow's server was discovered from.
+    pub fn pds(&self) -> &Url {
+        &self.pds
+    }
+
+    /// The scopes it asked for.
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    /// Test builds only: the PKCE verifier (the no-stored-secret tests grep
+    /// for it).
+    #[cfg(test)]
+    pub fn verifier_for_tests(&self) -> String {
+        self.verifier.to_string()
+    }
+}
+
+/// An exchanged code's tokens (zeroized when dropped), and the DPoP key and
+/// nonces they are used with. Never written anywhere; its `Debug` shows no
+/// token.
+pub struct Tokens {
+    access: Zeroizing<String>,
+    refresh: Option<Zeroizing<String>>,
+    dpop: EcKey,
+    as_nonce: Option<String>,
+    rs_nonce: Option<String>,
+    server: Server,
+    /// The token answer's `sub`.
+    pub sub: String,
+    /// The granted scopes.
+    pub scope: String,
+}
+
+impl Tokens {
+    /// Whether every scope of `asked` (space separated) was granted.
+    pub fn covers(&self, asked: &str) -> bool {
+        let granted: Vec<&str> = self.scope.split(' ').collect();
+        asked
+            .split(' ')
+            .filter(|s| !s.is_empty())
+            .all(|s| granted.contains(&s))
+    }
+
+    /// Test builds only: the token values (the no-stored-secret tests grep
+    /// for them).
+    #[cfg(test)]
+    pub fn values_for_tests(&self) -> Vec<String> {
+        std::iter::once(self.access.to_string())
+            .chain(self.refresh.as_ref().map(|r| r.to_string()))
+            .collect()
+    }
+}
+
+/// What a revocation did (RFC 7009): whether each token was revoked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Revoked {
+    /// The access token's revocation succeeded.
+    pub access: bool,
+    /// The refresh token's (true when none was issued).
+    pub refresh: bool,
+}
+
+impl Revoked {
+    /// Both succeeded.
+    pub fn ok(self) -> bool {
+        self.access && self.refresh
+    }
 }
 
 /// An authorization server's endpoints.
@@ -272,24 +452,17 @@ pub struct Server {
     pub revoke: Option<Url>,
 }
 
-#[derive(Debug)]
-struct Pending {
-    did: String,
-    server: Server,
-    verifier: String,
-    dpop: EcKey,
-    nonce: Option<String>,
-    started: Instant,
-}
-
-/// The sign-in flows: discovery, PAR, the token exchange and revocation.
+/// The sign-in flows: discovery, PAR, the token exchange and revocation;
+/// and, when `cairn serve` attached one, the publish sessions
+/// ([`crate::ui::publish`]).
 #[derive(Debug, Clone)]
 pub struct Flows {
     client: Arc<Client>,
     http: HttpClient,
     resolver: DidResolver,
     handles: HandleResolver,
-    pending: Arc<Mutex<HashMap<String, Pending>>>,
+    pending: Arc<Mutex<HashMap<String, Grant>>>,
+    publisher: Option<Arc<crate::ui::publish::Publisher>>,
 }
 
 fn url_field(v: &Value, k: &str) -> Option<Url> {
@@ -312,7 +485,21 @@ impl Flows {
             http,
             resolver,
             pending: Arc::default(),
+            publisher: None,
         }
+    }
+
+    /// These flows with the publish sessions of `publisher` (
+    ///).
+    #[must_use]
+    pub fn with_publisher(mut self, publisher: Arc<crate::ui::publish::Publisher>) -> Self {
+        self.publisher = Some(publisher);
+        self
+    }
+
+    /// The publish sessions, when attached.
+    pub fn publisher(&self) -> Option<&Arc<crate::ui::publish::Publisher>> {
+        self.publisher.as_ref()
     }
 
     /// Test builds only: these flows with handle resolver `handles`.
@@ -325,6 +512,11 @@ impl Flows {
     /// The client.
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// The hardened HTTP client every call goes through.
+    pub fn http(&self) -> &HttpClient {
+        &self.http
     }
 
     /// The DID resolver ( PLC directory): the account timeline's
@@ -360,12 +552,30 @@ impl Flows {
 
     /// The authorization server of `did`'s PDS.
     async fn server_of(&self, did: &str, freshness: Freshness) -> Result<Server, OAuthError> {
+        Ok(self.discover(did, freshness).await?.0)
+    }
+
+    /// `did`'s `#atproto_pds` and the authorization server it names.
+    ///
+    /// # Errors
+    ///
+    /// [`OAuthError::Resolve`], [`OAuthError::Metadata`].
+    pub async fn discover(
+        &self,
+        did: &str,
+        freshness: Freshness,
+    ) -> Result<(Server, Url), OAuthError> {
         let doc = self
             .resolver
             .resolve(did, freshness)
             .await
             .map_err(|_| OAuthError::Resolve)?;
         let pds = doc.pds_endpoint().ok_or(OAuthError::Resolve)?;
+        let server = self.server_at(&pds).await?;
+        Ok((server, pds))
+    }
+
+    async fn server_at(&self, pds: &Url) -> Result<Server, OAuthError> {
         let pr = pds
             .join("/.well-known/oauth-protected-resource")
             .map_err(|_| OAuthError::Metadata)?;
@@ -453,23 +663,51 @@ impl Flows {
     /// [`OAuthError`].
     pub async fn start(&self, who: &str) -> Result<Url, OAuthError> {
         let did = self.did_of(who).await?;
-        let server = self.server_of(&did, Freshness::Cached).await?;
+        Ok(self
+            .begin(FlowKind::SignIn, &did, "atproto", Freshness::Cached)
+            .await?
+            .1)
+    }
+
+    /// Start a flow of `kind` for `did` asking for `scope` (PAR, PKCE,
+    /// DPoP, `login_hint` the DID): its `state` and the URL to send the
+    /// browser to. A PAR answered `invalid_scope` is
+    /// [`OAuthError::ScopeRefused`].
+    ///
+    /// # Errors
+    ///
+    /// [`OAuthError`].
+    pub async fn begin(
+        &self,
+        kind: FlowKind,
+        did: &str,
+        scope: &str,
+        freshness: Freshness,
+    ) -> Result<(String, Url), OAuthError> {
+        let (server, pds) = self.discover(did, freshness).await?;
         let (verifier, challenge) = pkce();
+        let verifier = Zeroizing::new(verifier);
         let state = random(24);
         let dpop = EcKey::generate();
-        let redirect = self.client.redirect_uri();
+        let redirect = self.client.redirect_for(kind);
         let form = [
             ("response_type", "code"),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
             ("state", state.as_str()),
             ("redirect_uri", redirect.as_str()),
-            ("scope", "atproto"),
-            ("login_hint", did.as_str()),
+            ("scope", scope),
+            ("login_hint", did),
         ];
         let (a, nonce) = self.post(&server, &server.par, &dpop, None, &form).await?;
         if !(a.status == 200 || a.status == 201) {
-            return Err(OAuthError::Refused);
+            let error =
+                json_of(&a).and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned));
+            return Err(if error.as_deref() == Some("invalid_scope") {
+                OAuthError::ScopeRefused
+            } else {
+                OAuthError::Refused
+            });
         }
         let request_uri = json_of(&a)
             .and_then(|v| {
@@ -485,17 +723,183 @@ impl Flows {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|_, p| p.started.elapsed() < FLOW_TTL);
         pending.insert(
-            state,
-            Pending {
-                did,
+            state.clone(),
+            Grant {
+                did: did.to_owned(),
                 server,
+                pds,
                 verifier,
                 dpop,
                 nonce,
                 started: Instant::now(),
+                kind,
+                scope: scope.to_owned(),
             },
         );
-        Ok(to)
+        Ok((state, to))
+    }
+
+    /// Take the pending flow of the callback's `state` back, for a route
+    /// that expects a flow of `kind`, checking the callback's `iss`. The
+    /// flow is removed whatever the outcome, so a `state` is used once.
+    ///
+    /// # Errors
+    ///
+    /// [`OAuthError::UnknownState`] (none, or expired);
+    /// [`OAuthError::WrongFlow`] (a flow of another kind);
+    /// [`OAuthError::Mismatch`] (another issuer).
+    pub fn take(&self, state: &str, kind: FlowKind, iss: &str) -> Result<Grant, OAuthError> {
+        let g = self
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(state)
+            .filter(|p| p.started.elapsed() < FLOW_TTL)
+            .ok_or(OAuthError::UnknownState)?;
+        if g.kind != kind {
+            return Err(OAuthError::WrongFlow);
+        }
+        if iss != g.server.issuer {
+            return Err(OAuthError::Mismatch);
+        }
+        Ok(g)
+    }
+
+    /// Drop the pending flow of `state`, if any (a publish session ended
+    /// before its callback).
+    pub fn forget(&self, state: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(state);
+    }
+
+    /// Exchange `code` for the grant's tokens (the PKCE verifier, the
+    /// PAR's DPoP key). Nothing is revoked here: the caller revokes
+    /// ([`Flows::revoke`]) whatever happens next.
+    ///
+    /// # Errors
+    ///
+    /// [`OAuthError::Refused`] (no tokens were issued).
+    pub async fn exchange(&self, g: Grant, code: &str) -> Result<Tokens, OAuthError> {
+        let redirect = self.client.redirect_for(g.kind);
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect.as_str()),
+            ("code_verifier", g.verifier.as_str()),
+        ];
+        let (a, nonce) = self
+            .post(&g.server, &g.server.token, &g.dpop, g.nonce.clone(), &form)
+            .await?;
+        if a.status != 200 {
+            return Err(OAuthError::Refused);
+        }
+        let body: Zeroizing<Vec<u8>> = Zeroizing::new(a.body);
+        let body: Value = serde_json::from_slice(&body).map_err(|_| OAuthError::Refused)?;
+        let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_owned);
+        let access = text("access_token").ok_or(OAuthError::Refused)?;
+        Ok(Tokens {
+            access: Zeroizing::new(access),
+            refresh: text("refresh_token").map(Zeroizing::new),
+            dpop: g.dpop,
+            as_nonce: nonce,
+            rs_nonce: None,
+            server: g.server,
+            sub: text("sub").unwrap_or_default(),
+            scope: text("scope").unwrap_or_default(),
+        })
+    }
+
+    /// Revoke the access and refresh tokens at the authorization server's
+    /// `revocation_endpoint` (RFC 7009). A failure is logged
+    /// (`oauth_revoke_failed`) and returned, never fatal.
+    pub async fn revoke(&self, t: &Tokens) -> Revoked {
+        let Some(endpoint) = &t.server.revoke else {
+            tracing::warn!(event = "oauth_revoke_unavailable");
+            return Revoked {
+                access: false,
+                refresh: t.refresh.is_none(),
+            };
+        };
+        let mut out = Revoked {
+            access: false,
+            refresh: t.refresh.is_none(),
+        };
+        let mut nonce = t.as_nonce.clone();
+        let tokens = std::iter::once(("access_token", &t.access))
+            .chain(t.refresh.as_ref().map(|r| ("refresh_token", r)));
+        for (kind, token) in tokens {
+            let form = [("token", token.as_str()), ("token_type_hint", kind)];
+            let ok = match self
+                .post(&t.server, endpoint, &t.dpop, nonce.clone(), &form)
+                .await
+            {
+                Ok((a, n)) => {
+                    nonce = n;
+                    a.status == 200
+                }
+                Err(_) => false,
+            };
+            if !ok {
+                tracing::warn!(event = "oauth_revoke_failed", kind);
+            }
+            match kind {
+                "access_token" => out.access = ok,
+                _ => out.refresh = ok,
+            }
+        }
+        out
+    }
+
+    /// A resource-server `POST` of JSON `body` to `url` with the tokens
+    /// (`Authorization: DPoP`, a proof with `ath`), retried once with the
+    /// server's nonce when it asks for one.
+    ///
+    /// # Errors
+    ///
+    /// The fetch failed.
+    pub async fn rs_post(
+        &self,
+        t: &mut Tokens,
+        url: &Url,
+        body: &Value,
+    ) -> Result<Answer, crate::clients::http::FetchError> {
+        let mut last = None;
+        for _ in 0..2 {
+            let mut h = HeaderMap::new();
+            let proof = dpop_proof_for(
+                &t.dpop,
+                "POST",
+                url.as_str(),
+                t.rs_nonce.as_deref(),
+                Some(&t.access),
+            );
+            if let Ok(v) = HeaderValue::from_str(&proof) {
+                h.insert("dpop", v);
+            }
+            if let Ok(mut v) = HeaderValue::from_str(&format!("DPoP {}", t.access.as_str())) {
+                v.set_sensitive(true);
+                h.insert(reqwest::header::AUTHORIZATION, v);
+            }
+            let a = self.http.post_json(url, h, body, LIMITS).await?;
+            if let Some(n) = a.header("dpop-nonce") {
+                t.rs_nonce = Some(n.to_owned());
+            }
+            let wants_nonce = a.status == 401
+                && (a
+                    .header("www-authenticate")
+                    .is_some_and(|w| w.contains("use_dpop_nonce"))
+                    || json_of(&a)
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+                        .as_deref()
+                        == Some("use_dpop_nonce"));
+            if !wants_nonce {
+                return Ok(a);
+            }
+            last = Some(a);
+        }
+        Ok(last.expect("two tries"))
     }
 
     /// Finish a sign-in from the callback's `state`, `code` and `iss`:
@@ -503,69 +907,25 @@ impl Flows {
     ///
     /// # Errors
     ///
-    /// [`OAuthError`].
+    /// [`OAuthError`]; a `state` of a publish session is
+    /// [`OAuthError::WrongFlow`].
     pub async fn finish(&self, state: &str, code: &str, iss: &str) -> Result<String, OAuthError> {
-        let p = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(state)
-            .filter(|p| p.started.elapsed() < FLOW_TTL)
-            .ok_or(OAuthError::UnknownState)?;
-        if iss != p.server.issuer {
-            return Err(OAuthError::Mismatch);
-        }
-        let redirect = self.client.redirect_uri();
-        let form = [
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect.as_str()),
-            ("code_verifier", p.verifier.as_str()),
-        ];
-        let (a, nonce) = self
-            .post(&p.server, &p.server.token, &p.dpop, p.nonce.clone(), &form)
-            .await?;
-        if a.status != 200 {
-            return Err(OAuthError::Refused);
-        }
-        let body = json_of(&a).ok_or(OAuthError::Refused)?;
-        let sub = body.get("sub").and_then(Value::as_str).unwrap_or_default();
-        let scope_ok = body
-            .get("scope")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.split(' ').any(|t| t == "atproto"));
-        let tokens: Vec<(&str, String)> = ["access_token", "refresh_token"]
-            .into_iter()
-            .filter_map(|k| {
-                body.get(k)
-                    .and_then(Value::as_str)
-                    .map(|t| (k, t.to_owned()))
-            })
-            .collect();
+        let g = self.take(state, FlowKind::SignIn, iss)?;
+        let did = g.did.clone();
+        let issuer = g.server.issuer.clone();
+        let tokens = self.exchange(g, code).await?;
         // Identity only: revoke whatever was issued, whatever comes next.
-        if let Some(revoke) = &p.server.revoke {
-            for (kind, token) in &tokens {
-                let form = [("token", token.as_str()), ("token_type_hint", *kind)];
-                match self
-                    .post(&p.server, revoke, &p.dpop, nonce.clone(), &form)
-                    .await
-                {
-                    Ok((a, _)) if a.status == 200 => {}
-                    _ => tracing::warn!(event = "oauth_revoke_failed", kind = *kind),
-                }
-            }
-        } else {
-            tracing::warn!(event = "oauth_revoke_unavailable");
-        }
-        if sub != p.did || !scope_ok {
+        self.revoke(&tokens).await;
+        let scope_ok = tokens.scope.split(' ').any(|t| t == "atproto");
+        if tokens.sub != did || !scope_ok {
             return Err(OAuthError::Mismatch);
         }
         // The issuer must be the authority for this DID now.
-        let fresh = self.server_of(sub, Freshness::Fresh).await?;
-        if fresh.issuer != p.server.issuer {
+        let fresh = self.server_of(&tokens.sub, Freshness::Fresh).await?;
+        if fresh.issuer != issuer {
             return Err(OAuthError::Mismatch);
         }
-        Ok(sub.to_owned())
+        Ok(tokens.sub.clone())
     }
 }
 

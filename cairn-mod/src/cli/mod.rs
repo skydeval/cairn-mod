@@ -63,9 +63,10 @@ pub enum Command {
         /// 0600.
         #[arg(long, default_value = publish_service_record::DEFAULT_PRIVATE_PASSWORD_FILE)]
         private_password_file: std::path::PathBuf,
-        /// Which labelers' records to write; with both, the private one
-        /// first.
-        #[arg(long, value_enum, default_value = "both")]
+        /// Which labelers' records to write: public, private or both (the
+        /// primary pair; with both, the private one first), or any
+        /// identity's DID (signed in with --password-file).
+        #[arg(long, default_value = "both", value_parser = publish_service_record::Which::parse)]
         labeler: publish_service_record::Which,
     },
     /// verification probes (built with the `probe` feature only).
@@ -108,7 +109,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 public: &password_file,
                 private: &private_password_file,
             },
-            labeler,
+            &labeler,
         ),
         #[cfg(feature = "probe")]
         Command::Probe { command } => probe::run(*command),
