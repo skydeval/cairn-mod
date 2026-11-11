@@ -72,28 +72,32 @@ pub fn check_reporter(reporter: &str, subject: &Subject) -> Result<(), XrpcError
 
 const PENDING: &str = "SELECT EXISTS (
      SELECT 1 FROM moderation_subject_status
-     WHERE did = $1 AND appealed IS TRUE AND (record_path = '' OR record_path = $2))";
+     WHERE did = $1 AND appealed IS TRUE AND (record_path = '' OR record_path = $2)
+       AND labeler_id = $3)";
 
-/// Check 3's predicate: an appeal is pending on `subject`'s row or, for a
-/// record, on its author's account row. Read it on the event transaction's
-/// connection after the chain-tip lock ([`check_not_pending`]).
+/// Check 3's predicate in labeler `labeler_id`'s case space ( C1):
+/// an appeal is pending on `subject`'s row or, for a record, on its
+/// author's account row. Read it on the event transaction's connection
+/// after the chain-tip lock ([`check_not_pending`]).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn appeal_pending(
     conn: &mut PgConnection,
+    labeler_id: i64,
     subject: &Subject,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(PENDING)
         .bind(subject.did())
         .bind(subject.status_path())
+        .bind(labeler_id)
         .fetch_one(conn)
         .await
 }
 
-/// [`appeal_pending`] without a lock (what a page offers; the event's own
-/// check decides).
+/// [`appeal_pending`] without a lock, in the primary's case space (what a
+/// page offers; the event's own check decides).
 ///
 /// # Errors
 ///
@@ -105,20 +109,25 @@ pub async fn appeal_pending_now(
     sqlx::query_scalar(PENDING)
         .bind(subject.did())
         .bind(subject.status_path())
+        .bind(crate::model::labeler::PRIMARY)
         .fetch_one(pool)
         .await
 }
 
 /// Check 3 in `tx`, which holds the chain-tip lock
-/// ([`super::lock_for_event`]).
+/// ([`super::lock_for_event`]), in labeler `labeler_id`'s case space.
 ///
 /// # Errors
 ///
 /// [`EventError::Refused`] with `403 AlreadyAppealed`; the chain-tip lock
 /// not held; a database error.
-pub async fn check_not_pending(tx: &mut OrderedTx, subject: &Subject) -> Result<(), EventError> {
+pub async fn check_not_pending(
+    tx: &mut OrderedTx,
+    labeler_id: i64,
+    subject: &Subject,
+) -> Result<(), EventError> {
     let conn = tx.after_chain_tip()?;
-    if appeal_pending(conn, subject).await? {
+    if appeal_pending(conn, labeler_id, subject).await? {
         return Err(already_appealed().into());
     }
     Ok(())
@@ -142,9 +151,11 @@ pub async fn acknowledge_account_subjects(
     let rows: Vec<(String, Option<bool>)> = sqlx::query_as(
         "SELECT record_path, appealed FROM moderation_subject_status
          WHERE did = $1 AND record_path <> '' AND review_state IN ('open', 'escalated')
+           AND labeler_id = $2
          ORDER BY record_path",
     )
     .bind(did)
+    .bind(trigger.labeler_id)
     .fetch_all(conn)
     .await?;
     let mut written = Vec::new();
@@ -165,6 +176,7 @@ pub async fn acknowledge_account_subjects(
             let mut ev = Event::new(*kind, subject.clone(), &trigger.created_by);
             ev.comment = Some(AUTO_RESOLVE_COMMENT.to_owned());
             ev.trigger_event_id = Some(trigger_id);
+            ev.labeler_id = trigger.labeler_id;
             written.push(write_event(tx, &ev).await?);
         }
     }

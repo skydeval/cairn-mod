@@ -258,7 +258,8 @@ pub const OWN_TAKEDOWN_COVERING: &str = "Taken down with: ";
 ///   be applied, on any target, and the restore window is open (database
 ///   clock), only the window holds: [`OWN_TAKEDOWN_WINDOW`];
 /// - otherwise the "taken down by cairn" words, followed by the covering
-///   record URIs (the `parent_uris` of the blob rows that may be applied)
+///   record URIs (the URIs of the `parents` of the blob rows that may be
+///   applied, of any labeler)
 ///   whose stored versions name the CID in a clear field, or anywhere in a
 ///   public record, as the shared-blob list does.
 ///
@@ -279,13 +280,14 @@ pub(crate) async fn media_facts(
     let canonical = cid.canonical();
     let (any_row, parents, window): (bool, Vec<String>, bool) = sqlx::query_as(
         "WITH may AS (
-             SELECT kind, parent_uris FROM enforcement_outbox
+             SELECT kind, parents FROM enforcement_outbox
              WHERE did = $1 AND (kind = 'account' OR (kind = 'blob' AND blob_cid = $2))
                AND (applied OR pushed_applied OR pushed_generation < generation
                     OR uncertain_until <> '-infinity' OR dead OR reconcile_failed))
          SELECT EXISTS (SELECT 1 FROM may),
-                coalesce((SELECT array_agg(DISTINCT u ORDER BY u)
-                          FROM may, unnest(may.parent_uris) u WHERE may.kind = 'blob'),
+                coalesce((SELECT array_agg(DISTINCT substr(p, strpos(p, ' ') + 1)
+                                           ORDER BY substr(p, strpos(p, ' ') + 1))
+                          FROM may, unnest(may.parents) p WHERE may.kind = 'blob'),
                          '{}'::text[]),
                 coalesce((SELECT (value #>> '{}')::timestamptz + interval '7 days'
                                  > clock_timestamp()

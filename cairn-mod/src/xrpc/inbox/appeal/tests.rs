@@ -495,6 +495,7 @@ fn create_report_appeal(subject: Subject) -> crate::intake::Report {
         created_by: AUTHOR.into(),
         path: crate::model::scope::Path::CreateReport { appeal: true },
         mod_tool: None,
+        labeler_id: crate::model::labeler::PRIMARY,
     }
 }
 

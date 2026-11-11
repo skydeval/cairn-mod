@@ -147,13 +147,20 @@ pub struct Published {
     pub reason_set_cid: String,
 }
 
-/// `subjectCollections` for `mode`.
+/// `subjectCollections` for `mode`, for a labeler with a private
+/// twin (the primary).
 pub fn subject_collections(mode: Mode) -> Vec<&'static str> {
+    subject_collections_for(mode, true)
+}
+
+/// `subjectCollections` of a moderation labeler's public record for `mode`
+///: a labeler with no private twin leaves
+/// `tools.kryphocron.feed.postPrivate` out, since it refuses private posts.
+pub fn subject_collections_for(mode: Mode, has_twin: bool) -> Vec<&'static str> {
+    let private = has_twin.then_some(POST_PRIVATE);
     match mode {
-        Mode::KryphocronOnly => vec![POST_PRIVATE],
-        Mode::Community | Mode::Full => std::iter::once(POST_PRIVATE)
-            .chain(PUBLIC_MODERABLE)
-            .collect(),
+        Mode::KryphocronOnly => private.into_iter().collect(),
+        Mode::Community | Mode::Full => private.into_iter().chain(PUBLIC_MODERABLE).collect(),
     }
 }
 

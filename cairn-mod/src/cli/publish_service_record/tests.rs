@@ -456,6 +456,27 @@ fn the_private_record_lists_label_values_only() {
     assert_eq!(keys.len(), 6, "{keys:?}");
 }
 
+/// ,: a moderation labeler with no twin leaves
+/// `postPrivate` out of `subjectCollections` in every mode; with one (the
+/// primary) the list is today's.
+#[test]
+fn a_labeler_without_a_twin_offers_no_private_collection() {
+    for mode in [Mode::KryphocronOnly, Mode::Community, Mode::Full] {
+        assert_eq!(
+            subject_collections(mode),
+            subject_collections_for(mode, true)
+        );
+        let without = subject_collections_for(mode, false);
+        assert!(!without.contains(&POST_PRIVATE), "{mode:?}");
+        let with: Vec<&str> = subject_collections(mode)
+            .into_iter()
+            .filter(|c| *c != POST_PRIVATE)
+            .collect();
+        assert_eq!(without, with, "{mode:?}");
+    }
+    assert!(subject_collections_for(Mode::KryphocronOnly, false).is_empty());
+}
+
 /// `loaded("")` with both labelers' `pds_url` at `stub`.
 fn loaded_at(stub: &StubServer) -> Loaded {
     let mut l = loaded("");

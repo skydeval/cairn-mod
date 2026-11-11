@@ -653,8 +653,10 @@ pub async fn insert_report_row(
     reported_at: DateTime<Utc>,
 ) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(&format!(
-        "INSERT INTO report_snapshot (event_id, uri, reported_cid, status, next_attempt_at)
-         SELECT $1, $2::text, $3::text, {}, $4::timestamptz + interval '1 minute'
+        "INSERT INTO report_snapshot
+             (event_id, uri, reported_cid, status, next_attempt_at, labeler_id)
+         SELECT $1, $2::text, $3::text, {}, $4::timestamptz + interval '1 minute',
+                coalesce((SELECT labeler_id FROM moderation_event WHERE id = $1), 1)
          RETURNING status",
         status_case("$2::text", "$3::text")
     ))

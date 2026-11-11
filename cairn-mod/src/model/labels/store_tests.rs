@@ -310,9 +310,17 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(&uri).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
-    let n = negate_active(&mut tx, &labelers(), &uri, &["!hide"], Utc::now(), None)
-        .await
-        .unwrap();
+    let n = negate_active(
+        &mut tx,
+        &labelers(),
+        crate::model::labeler::PRIMARY,
+        &uri,
+        &["!hide"],
+        Utc::now(),
+        None,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].label.src, PRIV);
@@ -369,9 +377,17 @@ async fn labels_need_the_chain_tip(pool: PgPool) {
     .await
     .unwrap_err();
     assert!(matches!(err, LabelError::Tx(_)), "{err:?}");
-    let err = negate_active(&mut tx, &labelers, DID, &["!takedown"], Utc::now(), None)
-        .await
-        .unwrap_err();
+    let err = negate_active(
+        &mut tx,
+        &labelers,
+        crate::model::labeler::PRIMARY,
+        DID,
+        &["!takedown"],
+        Utc::now(),
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, LabelError::Tx(_)), "{err:?}");
 }
 

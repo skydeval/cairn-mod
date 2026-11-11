@@ -155,6 +155,7 @@ async fn takedown(
         &mut tx,
         target,
         &Takedown {
+            labeler_id: crate::model::labeler::PRIMARY,
             did: AUTHOR,
             uri,
             record_cid: subject_cid,
@@ -185,13 +186,17 @@ async fn reverse(pool: &PgPool, uri: Option<&str>) -> Done {
     }
     lock_for_event(&mut tx, AUTHOR).await.unwrap();
     let list = match uri {
-        Some(u) => reversal_blob_cids(tx.conn(), AUTHOR, u).await.unwrap(),
+        Some(u) => reversal_blob_cids(tx.conn(), crate::model::labeler::PRIMARY, AUTHOR, u)
+            .await
+            .unwrap(),
         None => Vec::new(),
     };
     let mut ev = Event::new(EventType::ReverseTakedown, subject, MODERATOR);
     ev.blob_cids = list;
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let rows = write_reversal_rows(&mut tx, AUTHOR, uri).await.unwrap();
+    let rows = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, uri)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     Done {
         event_id: w.event_id,
@@ -218,7 +223,10 @@ struct Row {
 
 async fn rows(pool: &PgPool) -> Vec<Row> {
     sqlx::query_as(
-        "SELECT id, kind, target_did, target_url, uri, blob_cid, record_cid, parent_uris,
+        "SELECT id, kind, target_did, target_url, uri, blob_cid, record_cid,
+                ARRAY(SELECT substr(p, strpos(p, ' ') + 1)
+                      FROM unnest(parents) WITH ORDINALITY AS t (p, n) ORDER BY n)
+                    AS parent_uris,
                 ref AS reference, applied, generation
          FROM enforcement_outbox ORDER BY kind DESC, target_did, uri, blob_cid",
     )
@@ -782,6 +790,7 @@ async fn outbox_rows_follow_the_lock_order(pool: PgPool) {
         &mut tx,
         &matched(),
         &Takedown {
+            labeler_id: crate::model::labeler::PRIMARY,
             did: AUTHOR,
             uri: None,
             record_cid: None,
@@ -887,7 +896,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     // A reversal of a row already lifted changes nothing.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     lock_for_event(&mut tx, AUTHOR).await.unwrap();
-    let r = write_reversal_rows(&mut tx, AUTHOR, Some(&p))
+    let r = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, Some(&p))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -937,6 +946,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
         &mut tx,
         &matched(),
         &Takedown {
+            labeler_id: crate::model::labeler::PRIMARY,
             did: AUTHOR,
             uri: None,
             record_cid: None,
@@ -957,7 +967,9 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     assert_eq!(ours.reference, "CAIRN-SUSPEND-0-77");
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     lock_for_event(&mut tx, AUTHOR).await.unwrap();
-    let r = write_reversal_rows(&mut tx, AUTHOR, None).await.unwrap();
+    let r = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, None)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(r.changed.len(), 2);
     assert!(
@@ -967,6 +979,29 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
             .filter(|r| r.kind == "account")
             .all(|r| !r.applied)
     );
+}
+
+/// : a join adds the newly named blob for **every** holder of
+/// the record row, so each labeler's takedown covers it on its own; a later
+/// version naming the same blob joins nothing more.
+#[sqlx::test]
+async fn a_join_adds_every_holder(pool: PgPool) {
+    let p = uri(POST, "3kjoin");
+    OutboxFixture::record(&TestSubject::public_post(AUTHOR, "3kjoin"), "bafyr")
+        .holders(&[1, 2])
+        .insert(&pool)
+        .await;
+    let (_, joined) = store(&pool, &p, &public_value(1, &[&blob(7)])).await;
+    assert_eq!(joined, 1, "one blob row");
+    let parents: Vec<String> =
+        sqlx::query_scalar("SELECT parents FROM enforcement_outbox WHERE kind = 'blob'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(parents, vec![format!("1 {p}"), format!("2 {p}")]);
+    assert!(blob_row(&pool, &blob(7)).await.unwrap().applied);
+    let (_, again) = store(&pool, &p, &public_value(2, &[&blob(7)])).await;
+    assert_eq!(again, 0);
 }
 
 /// post B is taken down naming Y; its next version names Y and X,

@@ -40,6 +40,22 @@
 //! transaction ([`crate::reindex::open_for_negations`]).
 //!
 //! Blob rows hold no negation (prism serves no blobs, L40).
+//!
+//! **Several labelers.** Entries belong to the reversing
+//! labeler (`labeler_id`), whose identity for the subject writes the
+//! negations. A reversal that leaves a row held by another labeler pushes
+//! nothing for it: when a prism-removing takedown of the instance still
+//! stands on the subject (an active `!takedown` from another identity
+//! confirmed at prism, [`crate::reindex::prism_removing_stands`]) the
+//! negations are written at once; otherwise the `!takedown` negation waits
+//! as an **`other_holder`** entry on the row, released when the row is
+//! confirmed lifted, when it is `dead` / `reconcile_failed` with desired
+//! `applied = false`, or once a prism-removing takedown stands. A takedown
+//! by M deletes only M's own entries on its subject; another labeler's
+//! `own` entry on a row M's takedown applied again waits for the PDS to
+//! confirm M's push (`confirm_applied`) when M's takedown is
+//! prism-removing, and becomes `other_holder` when it is not. "The DID
+//! carries an active `!takedown`" reads every identity.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,12 +66,10 @@ use tokio::sync::Notify;
 use crate::db::txn::{OrderedTx, TxError};
 use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
-use crate::model::labels::{
-    LabelError, Labelers, StoredLabel, emit_for_event, is_active, negate_active,
-};
+use crate::model::labels::{LabelError, Labelers, StoredLabel, emit_for_event, negate_active};
 use crate::model::snapshot::takedown_reread;
 use crate::model::subject::Subject;
-use crate::outbox::rows::{self, Changed};
+use crate::outbox::rows::{self, RowsWritten};
 
 /// How often the release checks the pending entries.
 pub const POLL: Duration = Duration::from_secs(30);
@@ -92,44 +106,45 @@ fn values(subject: &Subject) -> &'static [&'static str] {
 const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
       OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
 
-/// Whether `did` carries an active `!takedown` on the public labeler (L66:
-/// a DID's labels are the public labeler's).
-async fn did_taken_down(
-    conn: &mut PgConnection,
-    labelers: &Labelers,
-    did: &str,
-) -> Result<bool, sqlx::Error> {
-    is_active(conn, labelers.public.did.as_str(), did, TAKEDOWN).await
+/// Whether `did` carries an active `!takedown` from any identity of the
+/// instance.
+async fn did_taken_down(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
+    crate::reindex::takedown_active(conn, did, None).await
 }
 
 /// A reversal's labels, in its event transaction after its event and rows
-///: defer behind the rows `changed` bumped (the account and record
-/// rows among them; blob rows hold nothing) and, for a record, behind its
-/// author's account rows that may still be applied while the DID carries no
-/// active `!takedown`; or, with no entry, negate now.
+///: defer behind the rows the reversal bumped (the account and record
+/// rows among them; blob rows hold nothing), behind the rows another
+/// labeler still holds while no prism-removing takedown of the instance
+/// stands on the subject and, for a record,
+/// behind its author's account rows that may still be applied while the DID
+/// carries no active `!takedown`; or, with no entry, negate now. Entries
+/// carry the event's labeler.
 ///
 /// # Errors
 ///
-/// The chain-tip lock is not held; a signing or database error.
+/// The chain-tip lock is not held; the labeler has no identity for the
+/// subject; a signing or database error.
 pub async fn defer_or_negate(
     tx: &mut OrderedTx,
     labelers: &Labelers,
     ev: &Event,
     written: &Written,
-    changed: &[Changed],
+    rows: &RowsWritten,
 ) -> Result<Reversal, LabelError> {
     let subject = &ev.subject;
     let uri = subject.uri();
     let now = written.created_at;
+    let src = labelers.route(ev.labeler_id, subject)?.did.clone();
     let mut entries = 0;
     {
         let conn = tx.after_chain_tip()?;
-        for c in changed.iter().filter(|c| !c.blob) {
+        for c in rows.changed.iter().filter(|c| !c.blob) {
             sqlx::query(
                 "INSERT INTO label_negation_pending
                      (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,
-                      generation_at_reversal, created_at)
-                 VALUES ('own', $1, $2, $3, $4, $5, $6)",
+                      generation_at_reversal, created_at, labeler_id)
+                 VALUES ('own', $1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(subject.did())
             .bind(&uri)
@@ -137,11 +152,37 @@ pub async fn defer_or_negate(
             .bind(c.id)
             .bind(c.generation)
             .bind(now)
+            .bind(ev.labeler_id)
             .execute(&mut *conn)
             .await?;
             entries += 1;
         }
-        if uri.is_some() && !did_taken_down(conn, labelers, subject.did()).await? {
+        // : rows another labeler still holds. prism keeps the
+        // subject removed while a prism-removing takedown stands; otherwise
+        // the negation waits for the row's lift.
+        if !rows.held.is_empty()
+            && !crate::reindex::prism_removing_stands(conn, &subject.label_uri(), Some(&src))
+                .await?
+        {
+            for id in &rows.held {
+                sqlx::query(
+                    "INSERT INTO label_negation_pending
+                         (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,
+                          created_at, labeler_id)
+                     VALUES ('other_holder', $1, $2, $3, $4, $5, $6)",
+                )
+                .bind(subject.did())
+                .bind(&uri)
+                .bind(written.event_id)
+                .bind(id)
+                .bind(now)
+                .bind(ev.labeler_id)
+                .execute(&mut *conn)
+                .await?;
+                entries += 1;
+            }
+        }
+        if uri.is_some() && !did_taken_down(conn, subject.did()).await? {
             let held: Vec<i64> = sqlx::query_scalar(&format!(
                 "SELECT o.id FROM enforcement_outbox o
                  WHERE o.kind = 'account' AND o.did = $1 AND {MAY_BE_APPLIED}
@@ -154,14 +195,15 @@ pub async fn defer_or_negate(
                 sqlx::query(
                     "INSERT INTO label_negation_pending
                          (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,
-                          created_at)
-                     VALUES ('author_account', $1, $2, $3, $4, $5)",
+                          created_at, labeler_id)
+                     VALUES ('author_account', $1, $2, $3, $4, $5, $6)",
                 )
                 .bind(subject.did())
                 .bind(&uri)
                 .bind(written.event_id)
                 .bind(id)
                 .bind(now)
+                .bind(ev.labeler_id)
                 .execute(&mut *conn)
                 .await?;
                 entries += 1;
@@ -189,7 +231,7 @@ pub async fn set_reversal_cids(conn: &mut PgConnection, ev: &mut Event) -> Resul
     if ev.kind == EventType::ReverseTakedown
         && let Some(u) = ev.subject.uri()
     {
-        ev.blob_cids = rows::reversal_blob_cids(conn, ev.subject.did(), &u).await?;
+        ev.blob_cids = rows::reversal_blob_cids(conn, ev.labeler_id, ev.subject.did(), &u).await?;
     }
     Ok(())
 }
@@ -199,7 +241,7 @@ pub async fn set_reversal_cids(conn: &mut PgConnection, ev: &mut Event) -> Resul
 pub struct Reversed {
     /// The outbox rows whose desired state changed (the pusher has work
     /// when any did).
-    pub changed: Vec<Changed>,
+    pub changed: Vec<rows::Changed>,
     /// The labels: negated now, or deferred.
     pub labels: Reversal,
 }
@@ -222,8 +264,8 @@ pub async fn after_reversal(
 ) -> Result<Reversed, LabelError> {
     let did = ev.subject.did();
     let uri = ev.subject.uri();
-    let written_rows = rows::write_reversal_rows(tx, did, uri.as_deref()).await?;
-    let labels = defer_or_negate(tx, labelers, ev, written, &written_rows.changed).await?;
+    let written_rows = rows::write_reversal_rows(tx, ev.labeler_id, did, uri.as_deref()).await?;
+    let labels = defer_or_negate(tx, labelers, ev, written, &written_rows).await?;
     let conn = tx.after_chain_tip()?;
     match &uri {
         Some(u) => {
@@ -239,24 +281,57 @@ pub async fn after_reversal(
     })
 }
 
-/// A takedown of `subject` deletes its pending entries, in its event
-/// transaction after the chain-tip lock: the labels they would
-/// negate are in force again. Returns how many.
+/// A takedown of `subject` by labeler `labeler_id`, signed by its identity
+/// `src` (`takedown`: it writes a `!takedown`, not a `!suspend`), in its
+/// event transaction after the chain-tip lock and after its rows:
+/// the labeler's own pending entries on the subject are deleted, since the
+/// labels they would negate are in force again. Another labeler's `own`
+/// entry on a row this takedown applied again ( "A pending
+/// negation and another labeler's takedown") waits for the PDS to confirm
+/// this takedown's push at the row's new generation when the takedown is
+/// prism-removing (a `!takedown` from an identity confirmed at prism),
+/// and turns into `other_holder` otherwise. Returns how many entries were
+/// deleted.
 ///
 /// # Errors
 ///
 /// The chain-tip lock is not held, or a database error.
-pub async fn delete_for_takedown(tx: &mut OrderedTx, subject: &Subject) -> Result<u64, TxError> {
+pub async fn delete_for_takedown(
+    tx: &mut OrderedTx,
+    labeler_id: i64,
+    subject: &Subject,
+    src: &str,
+    takedown: bool,
+) -> Result<u64, TxError> {
     let conn = tx.after_chain_tip()?;
-    Ok(sqlx::query(
+    let deleted = sqlx::query(
         "DELETE FROM label_negation_pending
-         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2",
+         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2 AND labeler_id = $3",
     )
     .bind(subject.did())
     .bind(subject.uri())
-    .execute(conn)
+    .bind(labeler_id)
+    .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    let removing = takedown && crate::reindex::confirmed_at_prism(conn, src).await?;
+    sqlx::query(
+        "UPDATE label_negation_pending p SET
+             kind = CASE WHEN $4 THEN 'own' ELSE 'other_holder' END,
+             confirm_applied = $4,
+             generation_at_reversal = CASE WHEN $4 THEN o.generation END
+         FROM enforcement_outbox o
+         WHERE o.id = p.outbox_row_id AND o.applied AND p.kind = 'own'
+           AND p.subject_did = $1 AND p.subject_uri IS NOT DISTINCT FROM $2
+           AND p.labeler_id <> $3",
+    )
+    .bind(subject.did())
+    .bind(subject.uri())
+    .bind(labeler_id)
+    .bind(removing)
+    .execute(conn)
+    .await?;
+    Ok(deleted)
 }
 
 /// One pending entry with the facts its releasability depends on.
@@ -265,10 +340,14 @@ struct Entry {
     kind: String,
     subject_did: String,
     subject_uri: Option<String>,
+    /// The reversing labeler.
+    labeler_id: i64,
     /// The row exists.
     found: bool,
-    /// `own`: confirmed at or past the recorded generation, lifted, with no
-    /// outstanding push; `author_account`: no longer may be applied.
+    /// `own`: confirmed at or past the recorded generation, with no
+    /// outstanding push, at the state it waits for (lifted, or for
+    /// `confirm_applied` applied); `author_account` and `other_holder`: no
+    /// longer may be applied.
     confirmed: bool,
     /// The row is `dead` or `reconcile_failed`.
     failed: bool,
@@ -277,12 +356,13 @@ struct Entry {
 }
 
 impl Entry {
-    fn releasable(&self, did_taken_down: bool) -> bool {
+    fn releasable(&self, did_taken_down: bool, prism_removing: bool) -> bool {
         if !self.found {
             return true;
         }
         match self.kind.as_str() {
             "own" => self.confirmed || self.failed,
+            "other_holder" => self.confirmed || (self.failed && !self.applied) || prism_removing,
             _ => self.confirmed || (self.failed && !self.applied) || did_taken_down,
         }
     }
@@ -312,11 +392,11 @@ pub enum Released {
 
 async fn entries(conn: &mut PgConnection, reversal: i64) -> Result<Vec<Entry>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT p.kind, p.subject_did, p.subject_uri,
+        "SELECT p.kind, p.subject_did, p.subject_uri, p.labeler_id,
                 o.id IS NOT NULL AS found,
                 coalesce(CASE p.kind
                     WHEN 'own' THEN o.pushed_generation >= p.generation_at_reversal
-                                    AND NOT o.pushed_applied
+                                    AND (p.confirm_applied OR NOT o.pushed_applied)
                                     AND o.uncertain_until = '-infinity'
                     ELSE NOT {MAY_BE_APPLIED} END, false) AS confirmed,
                 coalesce(o.dead OR o.reconcile_failed, false) AS failed,
@@ -367,34 +447,45 @@ pub async fn release(
     if list.is_empty() {
         return Ok(Released::Waiting);
     }
-    let taken_down = did_taken_down(conn, labelers, &did).await?;
-    if !list.iter().all(|e| e.releasable(taken_down)) {
+    let labeler_id = list[0].labeler_id;
+    let subject = match &uri {
+        Some(u) => Subject::record(u),
+        None => Subject::account(&did),
+    }
+    .map_err(|_| sqlx::Error::Decode("a pending entry's subject does not parse".into()))?;
+    let src = labelers.route(labeler_id, &subject)?.did.clone();
+    let taken_down = did_taken_down(conn, &did).await?;
+    let prism_removing = list.iter().any(|e| e.kind == "other_holder")
+        && crate::reindex::prism_removing_stands(conn, &subject.label_uri(), Some(&src)).await?;
+    if !list
+        .iter()
+        .all(|e| e.releasable(taken_down, prism_removing))
+    {
         tx.rollback().await?;
         return Ok(Released::Waiting);
     }
     let unconfirmed = list.iter().any(Entry::unconfirmed);
-    // A later takedown of the subject: its labels are in force again.
+    // A later takedown of the subject by the same labeler: its labels are in
+    // force again.
     let later: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM moderation_event
                         WHERE id > $1 AND action = 'modEventTakedown'
-                          AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3)",
+                          AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3
+                          AND labeler_id = $4)",
     )
     .bind(reversal)
     .bind(&did)
     .bind(&uri)
+    .bind(labeler_id)
     .fetch_one(&mut *conn)
     .await?;
     let out = if later {
         Released::Superseded
     } else {
-        let subject = match &uri {
-            Some(u) => Subject::record(u),
-            None => Subject::account(&did),
-        }
-        .map_err(|_| sqlx::Error::Decode("a pending entry's subject does not parse".into()))?;
         let labels = negate_active(
             &mut tx,
             labelers,
+            labeler_id,
             &subject.label_uri(),
             values(&subject),
             now,

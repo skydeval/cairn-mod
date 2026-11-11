@@ -146,6 +146,10 @@ pub struct Report {
     /// `modTool`, checked before any read: its canonical
     /// DAG-CBOR, stored on the report event.
     pub mod_tool: Option<Vec<u8>>,
+    /// The moderation labeler reported to: the report goes
+    /// into its case space. The caller has routed the subject for it
+    /// ([`crate::model::labels::Labelers::route`]) before any read.
+    pub labeler_id: i64,
 }
 
 /// A filed report.
@@ -672,6 +676,9 @@ where
                 Path::CreateReport { appeal: true }
             },
             mod_tool,
+            // Inbox appeals are filed in the primary's case space until
+            //  files them per labeler.
+            labeler_id: crate::model::labeler::PRIMARY,
         };
         let mode = self.scope.current().mode;
         self.check_scope(&mode, &report).await?;
@@ -775,6 +782,7 @@ where
         ev.subject_cid = report.cid.clone();
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = report.reason.clone();
+        ev.labeler_id = report.labeler_id;
         let author_appeal = report.path == (Path::CreateReport { appeal: true });
         self.write_report_event(tx, &ev, reads, author_appeal, feed)
             .await
@@ -804,7 +812,7 @@ where
             lock_for_event(tx, ev.subject.did())
                 .await
                 .map_err(event_error)?;
-            appeal::check_not_pending(tx, &ev.subject)
+            appeal::check_not_pending(tx, ev.labeler_id, &ev.subject)
                 .await
                 .map_err(event_error)?;
         }

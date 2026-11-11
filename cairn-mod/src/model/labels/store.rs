@@ -49,6 +49,9 @@ pub enum LabelError {
     /// The label could not be signed.
     #[error(transparent)]
     Sign(#[from] LabelSignError),
+    /// The acting labeler has no identity for the subject.
+    #[error(transparent)]
+    Route(#[from] super::identity::RouteError),
 }
 
 impl From<sqlx::Error> for LabelError {
@@ -241,23 +244,26 @@ pub async fn is_active(
 }
 
 /// Negate every active row of each of `vals` on `uri`, each at its own CID
-///, stamped `cts`, on `uri`'s labeler (: the rows it negates
-/// are on that labeler, since every row has its subject's labeler as
-/// `src`). Returns the negation rows written (none when nothing was
-/// active). The transaction must hold the chain-tip lock.
+///, stamped `cts`, on labeler `labeler_id`'s identity for `uri`
+/// (: the rows it negates are that identity's, since every row
+/// has the acting labeler's identity for its subject as `src`). Returns the
+/// negation rows written (none when nothing was active). The transaction
+/// must hold the chain-tip lock.
 ///
 /// # Errors
 ///
-/// The chain-tip lock is not held; a signing or database error.
+/// The chain-tip lock is not held; the labeler has no identity for `uri`; a
+/// signing or database error.
 pub async fn negate_active(
     tx: &mut OrderedTx,
     labelers: &Labelers,
+    labeler_id: i64,
     uri: &str,
     vals: &[&str],
     now: DateTime<Utc>,
     event_id: Option<i64>,
 ) -> Result<Vec<StoredLabel>, LabelError> {
-    let labeler = labelers.for_uri(uri).labeler();
+    let labeler = labelers.route_uri(labeler_id, uri)?.labeler();
     negate_on(tx, labeler, uri, vals, now, event_id).await
 }
 
@@ -309,14 +315,16 @@ async fn negate_on(
 /// negations of are the caller's choice of not
 /// calling this for a reversal.
 ///
-/// Every label is signed and sequenced by the subject's labeler: the
-/// private one for a `tools.kryphocron.*` record, the public one for any
-/// other record and every account. A blob is never a label subject: a label
-/// event naming blobs labels the record, so it routes with the record.
+/// Every label is signed and sequenced by the event's labeler's identity for
+/// the subject: its private twin for a
+/// `tools.kryphocron.*` record, its public identity for any other record and
+/// every account. A blob is never a label subject: a label event naming
+/// blobs labels the record, so it routes with the record.
 ///
 /// # Errors
 ///
-/// The chain-tip lock is not held; a signing or database error.
+/// The chain-tip lock is not held; the labeler has no identity for the
+/// subject; a signing or database error.
 pub async fn emit_for_event(
     tx: &mut OrderedTx,
     labelers: &Labelers,
@@ -324,7 +332,7 @@ pub async fn emit_for_event(
     written: &Written,
 ) -> Result<Vec<StoredLabel>, LabelError> {
     tx.after_chain_tip()?;
-    let labeler = labelers.for_subject(&ev.subject).labeler();
+    let labeler = labelers.route(ev.labeler_id, &ev.subject)?.labeler();
     let now = written.created_at;
     let uri = ev.subject.label_uri();
     let cid = if ev.subject.is_record() {

@@ -41,15 +41,31 @@
 //! of an applied record row already holds every version stored before its
 //! takedown, so what joins is exactly what a version stored later names.
 //!
-//! **Desired state** is `applied` (for a blob row: `parent_uris` non-empty).
+//! **Desired state** is `applied` (for a blob row: `parents` non-empty).
 //! Every change of it bumps `generation` and resets the attempt counters,
 //! `dead`, `reconcile_failed` and `restore_frozen`, never the claim fields; a
 //! write that leaves it unchanged (a second record covering a blob already
-//! down, a reversal that leaves other URIs in `parent_uris`, a reversal of a
+//! down, a reversal that leaves other pairs in `parents`, a reversal of a
 //! row already lifted) bumps nothing. A blob row's ref is set when the row
 //! goes to `applied = true` (created, or after a lift), by the takedown or
 //! the join that did it, and kept otherwise: the ref names the push the PDS
 //! holds.
+//!
+//! **Holders.** Several moderation labelers may take
+//! one subject down at one target, which holds one takedown state, so rows
+//! stay one per `(target, subject)` and record whose takedowns hold them:
+//! an account or record row's `holders` (the labelers whose takedown of the
+//! subject is in force and pushed there), a blob row's `parents` (pairs
+//! `<labeler_id> <uri>`). `applied` is `holders ≠ ∅` (`parents ≠ ∅`), and a
+//! row is pushed only when that flips: a takedown by L adds L (a push only
+//! when the row was not applied), and its record takedown adds `(L, R)` to
+//! every covered blob row; a join adds `(h, R)` for every holder `h` of R's
+//! record row; a reversal by L removes L and `(L, R)`, and lifts only a row
+//! it leaves empty. While another labeler holds a row its ref and
+//! `record_cid` are those of the push the PDS holds. An applied row with no
+//! holder recorded (written before the backfill) counts as the primary's.
+//! `parent_uris` is no longer read or written (the contract step drops it,
+//!).
 //!
 //! **Label-only takedowns** ([`TargetMatch::Unmatched`]) write no row,
 //! whatever rows exist from earlier; they log `pds_target_unmatched` and
@@ -322,25 +338,43 @@ pub fn takedown_blob_cids(target: &TargetMatch, covered: &CoveredSet) -> Vec<Str
     }
 }
 
+/// A blob row's `parents` entry for labeler `labeler_id`'s takedown of the
+/// record `uri`: `<labeler_id> <uri>`.
+pub fn parent_pair(labeler_id: i64, uri: &str) -> String {
+    format!("{labeler_id} {uri}")
+}
+
+/// An applied account or record row's holders, with an applied row that
+/// records none (written before the backfill) counted as the primary's.
+fn effective_holders(applied: bool, holders: &[i64]) -> Vec<i64> {
+    if applied && holders.is_empty() {
+        vec![crate::model::labeler::PRIMARY]
+    } else {
+        holders.to_vec()
+    }
+}
+
 /// A record reversal's own `subjectBlobCids`: the CIDs of the blob
-/// rows, at every target, that list `uri`, deduplicated, in canonical
-/// order. Read in the event transaction before the event is written; empty
-/// when no row lists the URI (the event then carries no list).
+/// rows, at every target, that list labeler `labeler_id`'s takedown of
+/// `uri`, deduplicated, in canonical order. Read in the
+/// event transaction before the event is written; empty when no row lists
+/// it (the event then carries no list).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn reversal_blob_cids(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     uri: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     let cids: Vec<String> = sqlx::query_scalar(
         "SELECT blob_cid FROM enforcement_outbox
-         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parents)",
     )
     .bind(did)
-    .bind(uri)
+    .bind(parent_pair(labeler_id, uri))
     .fetch_all(conn)
     .await?;
     Ok(cids
@@ -396,11 +430,17 @@ pub struct RowsWritten {
     pub wrote: bool,
     /// The rows whose desired state changed, in write order.
     pub changed: Vec<Changed>,
+    /// A reversal's account or record rows that stay applied for another
+    /// labeler's takedown: the reversal's own lift is not
+    /// pushed, and its negation may have to wait (`other_holder`).
+    pub held: Vec<i64>,
 }
 
 /// One takedown's rows.
 #[derive(Debug, Clone, Copy)]
 pub struct Takedown<'a> {
+    /// The labeler whose takedown it is.
+    pub labeler_id: i64,
     /// The subject DID (the record's author).
     pub did: &'a str,
     /// The record URI; `None` for an account takedown.
@@ -420,7 +460,8 @@ pub struct Takedown<'a> {
 struct Existing {
     id: i64,
     applied: bool,
-    parent_uris: Vec<String>,
+    holders: Vec<i64>,
+    parents: Vec<String>,
 }
 
 /// A desired-state change's resets.
@@ -431,7 +472,8 @@ const RESETS: &str = ", generation = generation + 1, attempts = 0, next_attempt_
 /// One update of a locked row.
 struct Update<'a> {
     applied: bool,
-    parent_uris: Option<&'a [String]>,
+    holders: Option<&'a [i64]>,
+    parents: Option<&'a [String]>,
     reference: Option<&'a str>,
     record_cid: Option<&'a str>,
     target_url: Option<&'a str>,
@@ -448,35 +490,40 @@ async fn update(
     sqlx::query_scalar(&format!(
         "UPDATE enforcement_outbox SET
              applied = $2,
-             parent_uris = coalesce($3::text[], parent_uris),
+             parents = coalesce($3::text[], parents),
              ref = coalesce($4::text, ref),
              record_cid = coalesce($5::text, record_cid),
              target_url = coalesce($6::text, target_url),
-             updated_at = $7{resets}
+             updated_at = $7,
+             holders = coalesce($8::bigint[], holders){resets}
          WHERE id = $1 RETURNING generation"
     ))
     .bind(id)
     .bind(u.applied)
-    .bind(u.parent_uris)
+    .bind(u.parents)
     .bind(u.reference)
     .bind(u.record_cid)
     .bind(u.target_url)
     .bind(now)
+    .bind(u.holders)
     .fetch_one(conn)
     .await
 }
 
 async fn lock_by_id(conn: &mut PgConnection, id: i64) -> Result<Existing, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, applied, parent_uris FROM enforcement_outbox WHERE id = $1 FOR UPDATE",
+        "SELECT id, applied, holders, parents FROM enforcement_outbox WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
     .fetch_one(conn)
     .await
 }
 
-/// Upsert the account or record row of a matched takedown to `applied =
-/// true` with its ref (and, for a record, its `strongRef` cid).
+/// Upsert the account or record row of a matched takedown by `t.labeler_id`
+/// to `applied = true`, the labeler among its holders. A row
+/// that was not applied gets the takedown's ref (and, for a record, its
+/// `strongRef` cid) and a push; a row another labeler holds keeps the ref
+/// the PDS holds and is not pushed again.
 async fn upsert_subject_row(
     tx: &mut OrderedTx,
     target: &Target,
@@ -500,8 +547,8 @@ async fn upsert_subject_row(
     let inserted: Option<(i64, i64)> = sqlx::query_as(&format!(
         "INSERT INTO enforcement_outbox
              (kind, target_did, target_url, did, uri, record_cid, ref, applied,
-              created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $8)
+              created_at, updated_at, holders)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $8, ARRAY[$9::bigint])
          ON CONFLICT {conflict} DO NOTHING
          RETURNING id, generation"
     ))
@@ -513,6 +560,7 @@ async fn upsert_subject_row(
     .bind(t.record_cid)
     .bind(reference)
     .bind(now)
+    .bind(t.labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, generation)) = inserted {
@@ -523,7 +571,7 @@ async fn upsert_subject_row(
         }));
     }
     let existing: Existing = sqlx::query_as(
-        "SELECT id, applied, parent_uris FROM enforcement_outbox
+        "SELECT id, applied, holders, parents FROM enforcement_outbox
          WHERE kind = $1 AND target_did = $2
            AND ((kind = 'account' AND did = $3) OR (kind = 'record' AND uri = $4))
          FOR UPDATE",
@@ -535,14 +583,21 @@ async fn upsert_subject_row(
     .fetch_one(&mut *conn)
     .await?;
     let bump = !existing.applied;
+    let mut holders = effective_holders(existing.applied, &existing.holders);
+    // Held by another labeler: the PDS holds that push, whose ref stays.
+    let held_by_other = !bump && holders.iter().any(|h| *h != t.labeler_id);
+    if !holders.contains(&t.labeler_id) {
+        holders.push(t.labeler_id);
+    }
     let generation = update(
         conn,
         existing.id,
         Update {
             applied: true,
-            parent_uris: None,
-            reference: Some(reference),
-            record_cid: t.record_cid,
+            holders: Some(&holders),
+            parents: None,
+            reference: (!held_by_other).then_some(reference),
+            record_cid: if held_by_other { None } else { t.record_cid },
             target_url: Some(&target.url),
             bump,
         },
@@ -556,10 +611,10 @@ async fn upsert_subject_row(
     }))
 }
 
-/// What adding a URI to a blob row did.
+/// What adding pairs to a blob row did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Added {
-    /// The row already listed the URI.
+    /// The row already listed every pair.
     Listed,
     /// Added; the desired state was already `applied = true`.
     Joined,
@@ -568,9 +623,10 @@ enum Added {
     Changed(Changed),
 }
 
-/// Add `uri` to the blob row `(target, did, cid)`, creating it with
-/// `reference` when absent (the ref is set only when the row goes to
-/// `applied = true`).
+/// Add the `parents` pairs `pairs` ([`parent_pair`]) to the blob row
+/// `(target, did, cid)`, creating it with `reference` when absent (the ref
+/// is set only when the row goes to `applied = true`). One call per row, so
+/// the outbox lock order holds.
 #[allow(clippy::too_many_arguments)]
 async fn add_parent(
     tx: &mut OrderedTx,
@@ -578,7 +634,7 @@ async fn add_parent(
     target_url: &str,
     did: &str,
     cid: &str,
-    uri: &str,
+    pairs: &[String],
     reference: &str,
     now: DateTime<Utc>,
 ) -> Result<Added, TxError> {
@@ -589,9 +645,9 @@ async fn add_parent(
     })?;
     let inserted: Option<(i64, i64)> = sqlx::query_as(
         "INSERT INTO enforcement_outbox
-             (kind, target_did, target_url, did, blob_cid, parent_uris, ref, applied,
+             (kind, target_did, target_url, did, blob_cid, parents, ref, applied,
               created_at, updated_at)
-         VALUES ('blob', $1, $2, $3, $4, ARRAY[$5::text], $6, true, $7, $7)
+         VALUES ('blob', $1, $2, $3, $4, $5::text[], $6, true, $7, $7)
          ON CONFLICT (target_did, did, blob_cid) WHERE kind = 'blob' DO NOTHING
          RETURNING id, generation",
     )
@@ -599,7 +655,7 @@ async fn add_parent(
     .bind(target_url)
     .bind(did)
     .bind(cid)
-    .bind(uri)
+    .bind(pairs)
     .bind(reference)
     .bind(now)
     .fetch_optional(&mut *conn)
@@ -612,7 +668,7 @@ async fn add_parent(
         }));
     }
     let existing: Existing = sqlx::query_as(
-        "SELECT id, applied, parent_uris FROM enforcement_outbox
+        "SELECT id, applied, holders, parents FROM enforcement_outbox
          WHERE kind = 'blob' AND target_did = $1 AND did = $2 AND blob_cid = $3
          FOR UPDATE",
     )
@@ -621,18 +677,23 @@ async fn add_parent(
     .bind(cid)
     .fetch_one(&mut *conn)
     .await?;
-    if existing.parent_uris.iter().any(|u| u == uri) {
+    let missing: Vec<&String> = pairs
+        .iter()
+        .filter(|p| !existing.parents.contains(p))
+        .collect();
+    if missing.is_empty() {
         return Ok(Added::Listed);
     }
-    let mut parents = existing.parent_uris.clone();
-    parents.push(uri.to_owned());
+    let mut parents = existing.parents.clone();
+    parents.extend(missing.into_iter().cloned());
     let bump = !existing.applied;
     let generation = update(
         conn,
         existing.id,
         Update {
             applied: true,
-            parent_uris: Some(&parents),
+            holders: None,
+            parents: Some(&parents),
             reference: bump.then_some(reference),
             record_cid: None,
             target_url: Some(target_url),
@@ -767,6 +828,9 @@ pub async fn write_takedown_rows(
     out.changed
         .extend(upsert_subject_row(tx, target, t, &reference, now).await?);
     if let Some(uri) = t.uri {
+        // : each labeler's post takedown covers the post's
+        // blobs on its own, whether or not its record row push ran.
+        let pair = [parent_pair(t.labeler_id, uri)];
         for cid in &t.covered.cids {
             let added = add_parent(
                 tx,
@@ -774,7 +838,7 @@ pub async fn write_takedown_rows(
                 &target.url,
                 t.did,
                 cid,
-                uri,
+                &pair,
                 &reference,
                 now,
             )
@@ -787,18 +851,24 @@ pub async fn write_takedown_rows(
     Ok(out)
 }
 
-/// Write a reversal's rows, in its event transaction after
-/// the event is written: the subject's account rows (`uri` `None`) or record
-/// rows at every target go to `applied = false`; for a record, the URI is
-/// removed from every blob row listing it, in ascending order, and a row
-/// left with no parent goes to `applied = false`. A row already lifted, or a
-/// blob row other URIs still hold, changes no desired state.
+/// Write labeler `labeler_id`'s reversal's rows (, any mode; 
+///), in its event transaction after the event is written: the labeler
+/// leaves the holders of the subject's account rows (`uri` `None`) or
+/// record rows at every target, and a row it leaves with no holder goes to
+/// `applied = false`; one another labeler still holds changes no desired
+/// state and is listed in [`RowsWritten::held`] (so is an applied row the
+/// labeler never held: its own takedown there was label-only). For a
+/// record, the labeler's pair is removed from every blob row listing it, in
+/// ascending order, and a row left with no pair goes to `applied = false`.
+/// A row already lifted, or a blob row other pairs still hold, changes no
+/// desired state.
 ///
 /// # Errors
 ///
 /// A lock-order refusal or a database error.
 pub async fn write_reversal_rows(
     tx: &mut OrderedTx,
+    labeler_id: i64,
     did: &str,
     uri: Option<&str>,
 ) -> Result<RowsWritten, TxError> {
@@ -838,12 +908,42 @@ pub async fn write_reversal_rows(
         if !existing.applied {
             continue;
         }
+        let holders = effective_holders(existing.applied, &existing.holders);
+        let left: Vec<i64> = holders
+            .iter()
+            .copied()
+            .filter(|h| *h != labeler_id)
+            .collect();
+        if !left.is_empty() {
+            // Another labeler's takedown still holds it: no push, and the
+            // ref stays the one the PDS holds.
+            if left.len() != holders.len() {
+                update(
+                    conn,
+                    id,
+                    Update {
+                        applied: true,
+                        holders: Some(&left),
+                        parents: None,
+                        reference: None,
+                        record_cid: None,
+                        target_url: None,
+                        bump: false,
+                    },
+                    now,
+                )
+                .await?;
+            }
+            out.held.push(id);
+            continue;
+        }
         let generation = update(
             conn,
             id,
             Update {
                 applied: false,
-                parent_uris: None,
+                holders: Some(&[]),
+                parents: None,
                 reference: None,
                 record_cid: None,
                 target_url: None,
@@ -861,12 +961,13 @@ pub async fn write_reversal_rows(
     let Some(uri) = uri else {
         return Ok(out);
     };
+    let pair = parent_pair(labeler_id, uri);
     let mut blobs: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT target_did, blob_cid, id FROM enforcement_outbox
-         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
+         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parents)",
     )
     .bind(did)
-    .bind(uri)
+    .bind(&pair)
     .fetch_all(tx.conn())
     .await?;
     blobs.sort();
@@ -877,13 +978,13 @@ pub async fn write_reversal_rows(
             blob_cid: cid,
         })?;
         let existing = lock_by_id(conn, id).await?;
-        if !existing.parent_uris.iter().any(|u| u == uri) {
+        if !existing.parents.contains(&pair) {
             continue;
         }
         let parents: Vec<String> = existing
-            .parent_uris
+            .parents
             .into_iter()
-            .filter(|u| u != uri)
+            .filter(|p| *p != pair)
             .collect();
         let applied = existing.applied && !parents.is_empty();
         let bump = applied != existing.applied;
@@ -893,7 +994,8 @@ pub async fn write_reversal_rows(
             id,
             Update {
                 applied,
-                parent_uris: Some(&parents),
+                holders: None,
+                parents: Some(&parents),
                 reference: None,
                 record_cid: None,
                 target_url: None,
@@ -923,8 +1025,8 @@ pub async fn write_reversal_rows(
 ///
 /// A lock-order refusal (an out-of-order outbox row) or a database error.
 pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize, TxError> {
-    let mut records: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT target_did, target_url, ref FROM enforcement_outbox
+    let mut records: Vec<(String, String, String, Vec<i64>)> = sqlx::query_as(
+        "SELECT target_did, target_url, ref, holders FROM enforcement_outbox
          WHERE kind = 'record' AND uri = $1 AND applied",
     )
     .bind(uri)
@@ -938,21 +1040,40 @@ pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize,
     if covered.cids.is_empty() {
         return Ok(0);
     }
-    let listed: HashSet<(String, String)> = sqlx::query_as(
-        "SELECT target_did, blob_cid FROM enforcement_outbox
-         WHERE kind = 'blob' AND did = $1 AND $2 = ANY(parent_uris)",
-    )
-    .bind(did)
-    .bind(uri)
-    .fetch_all(tx.conn())
-    .await?
-    .into_iter()
-    .collect();
-    let mut todo: Vec<(&str, &str, &str, &str)> = Vec::new();
-    for (target_did, target_url, reference) in &records {
+    let cids: Vec<String> = covered.list();
+    let listed: HashSet<(String, String, String)> =
+        sqlx::query_as::<_, (String, String, Vec<String>)>(
+            "SELECT target_did, blob_cid, parents FROM enforcement_outbox
+         WHERE kind = 'blob' AND did = $1 AND blob_cid = ANY($2)",
+        )
+        .bind(did)
+        .bind(&cids)
+        .fetch_all(tx.conn())
+        .await?
+        .into_iter()
+        .flat_map(|(t, c, ps)| ps.into_iter().map(move |p| (t.clone(), c.clone(), p)))
+        .collect();
+    // : the blob joins for **every** holder of the record row.
+    let mut todo: Vec<(&str, &str, &str, &str, Vec<String>)> = Vec::new();
+    for (target_did, target_url, reference, holders) in &records {
+        let pairs: Vec<String> = effective_holders(true, holders)
+            .into_iter()
+            .map(|h| parent_pair(h, uri))
+            .collect();
         for cid in &covered.cids {
-            if !listed.contains(&(target_did.clone(), cid.clone())) {
-                todo.push((target_did.as_str(), cid.as_str(), target_url, reference));
+            let missing: Vec<String> = pairs
+                .iter()
+                .filter(|p| !listed.contains(&(target_did.clone(), cid.clone(), (*p).clone())))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                todo.push((
+                    target_did.as_str(),
+                    cid.as_str(),
+                    target_url,
+                    reference,
+                    missing,
+                ));
             }
         }
     }
@@ -962,8 +1083,9 @@ pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize,
     todo.sort_unstable();
     let now = tx.db_now().await?;
     let mut joined = 0;
-    for (target_did, cid, target_url, reference) in todo {
-        let added = add_parent(tx, target_did, target_url, did, cid, uri, reference, now).await?;
+    for (target_did, cid, target_url, reference, pairs) in todo {
+        let added =
+            add_parent(tx, target_did, target_url, did, cid, &pairs, reference, now).await?;
         if added == Added::Listed {
             continue;
         }

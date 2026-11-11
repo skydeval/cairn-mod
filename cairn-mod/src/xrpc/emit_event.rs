@@ -543,7 +543,10 @@ where
     D: AuthorResolver + TargetResolver + 'static,
 {
     let deadline = RequestBudget::start().deadline();
-    let (ev, role) = admit_event(&st, headers, body).await?;
+    let (mut ev, role) = admit_event(&st, headers, body).await?;
+    // : the event belongs to the origin's labeler's case
+    // space and is signed by its identity for the subject.
+    ev.labeler_id = st.app.origin.labeler_id;
     // The rest survives a client disconnect: axum drops this future, not
     // the task.
     let pool = st.app.pool.clone();

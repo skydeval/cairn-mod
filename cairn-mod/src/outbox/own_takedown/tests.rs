@@ -475,15 +475,41 @@ async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(poo
     assert!(at_prism(&pool, &other).await, "on the DID");
 }
 
-/// routing: a `tools.kryphocron.*` URI's rows are the private
-/// labeler's; the public labeler's rows on it do not count.
+///  rule 1: the rule asks what cairn as a whole may have caused
+/// at prism, so a `!takedown` from any identity of the instance counts: the
+/// primary's twin on a private post, and another labeler's twin.
 #[sqlx::test]
-async fn a_private_posts_label_is_read_on_the_private_labeler(pool: PgPool) {
+async fn a_takedown_from_any_identity_counts(pool: PgPool) {
     let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
-    label(&pool, TEST_PUBLIC_LABELER, &p, TAKEDOWN, false, Utc::now()).await;
-    assert!(!at_prism(&pool, &p).await, "not the URI's labeler");
+    assert!(!at_prism(&pool, &p).await);
     label(&pool, TEST_PRIVATE_LABELER, &p, TAKEDOWN, false, Utc::now()).await;
     assert!(at_prism(&pool, &p).await);
+    let q = TestSubject::private_post(DID, "3kother").uri().unwrap();
+    label(
+        &pool,
+        "did:web:l2-private.example",
+        &q,
+        TAKEDOWN,
+        false,
+        Utc::now(),
+    )
+    .await;
+    assert!(at_prism(&pool, &q).await, "another labeler's twin");
+    let other = TestSubject::public_post(DID, "x").uri().unwrap();
+    assert!(!at_prism(&pool, &other).await);
+    label(
+        &pool,
+        "did:web:l2.example",
+        DID,
+        TAKEDOWN,
+        false,
+        Utc::now(),
+    )
+    .await;
+    assert!(
+        at_prism(&pool, &other).await,
+        "another labeler's account takedown"
+    );
 }
 
 /// After the negation: until E5 serves a version again, or the grace (25 h)

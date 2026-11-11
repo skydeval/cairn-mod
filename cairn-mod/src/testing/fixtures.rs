@@ -335,13 +335,19 @@ pub struct OutboxFixture {
     uri: Option<String>,
     blob_cid: Option<String>,
     record_cid: Option<String>,
-    parent_uris: Vec<String>,
+    /// A blob row's `parents` pairs.
+    parents: Vec<String>,
+    /// An account or record row's holders; `None`: the primary's when
+    /// applied (as the  backfill leaves a row).
+    holders: Option<Vec<i64>>,
     target_did: String,
     target_url: String,
     applied: bool,
     generation: i64,
     pushed_generation: i64,
     pushed_applied: bool,
+    /// Written as the pre- binary writes it ([`Self::legacy`]).
+    legacy: bool,
 }
 
 impl OutboxFixture {
@@ -352,14 +358,24 @@ impl OutboxFixture {
             uri: None,
             blob_cid: None,
             record_cid: None,
-            parent_uris: Vec::new(),
+            parents: Vec::new(),
+            holders: None,
             target_did: "did:web:pds.example".to_owned(),
             target_url: "https://pds.example".to_owned(),
             applied: true,
             generation: 1,
             pushed_generation: 0,
             pushed_applied: false,
+            legacy: false,
         }
+    }
+
+    /// Write the row as the pre- binary does: `parent_uris` (the
+    /// URIs of the blob pairs) and no `holders` or `parents`, for the tests
+    /// of the  backfill (and of databases before its expand step).
+    pub fn legacy(mut self) -> Self {
+        self.legacy = true;
+        self
     }
 
     /// An account row.
@@ -379,8 +395,18 @@ impl OutboxFixture {
     pub fn blob(parent: &TestSubject, blob_cid: &str) -> Self {
         let mut row = Self::base("blob", &parent.did);
         row.blob_cid = Some(blob_cid.to_owned());
-        row.parent_uris = parent.uri().into_iter().collect();
+        row.parents = parent
+            .uri()
+            .into_iter()
+            .map(|u| format!("{} {u}", crate::model::labeler::PRIMARY))
+            .collect();
         row
+    }
+
+    /// Set an account or record row's holders.
+    pub fn holders(mut self, holders: &[i64]) -> Self {
+        self.holders = Some(holders.to_vec());
+        self
     }
 
     /// Set the target.
@@ -406,13 +432,44 @@ impl OutboxFixture {
 
     /// Insert the row and return its id.
     pub async fn insert(self, pool: &PgPool) -> i64 {
+        if self.legacy {
+            let uris: Vec<String> = self
+                .parents
+                .iter()
+                .map(|p| p.split_once(' ').map_or(p.as_str(), |(_, u)| u).to_owned())
+                .collect();
+            return sqlx::query_scalar(
+                "INSERT INTO enforcement_outbox
+                     (kind, target_did, target_url, did, uri, blob_cid, record_cid, parent_uris,
+                      ref, applied, generation, pushed_generation, pushed_applied,
+                      created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CAIRN-TAKEDOWN-0-0', $9, $10, $11,
+                         $12, clock_timestamp(), clock_timestamp())
+                 RETURNING id",
+            )
+            .bind(self.kind)
+            .bind(&self.target_did)
+            .bind(&self.target_url)
+            .bind(&self.did)
+            .bind(&self.uri)
+            .bind(&self.blob_cid)
+            .bind(&self.record_cid)
+            .bind(&uris)
+            .bind(self.applied)
+            .bind(self.generation)
+            .bind(self.pushed_generation)
+            .bind(self.pushed_applied)
+            .fetch_one(pool)
+            .await
+            .expect("insert legacy outbox fixture");
+        }
         sqlx::query_scalar(
             "INSERT INTO enforcement_outbox
-                 (kind, target_did, target_url, did, uri, blob_cid, record_cid, parent_uris,
+                 (kind, target_did, target_url, did, uri, blob_cid, record_cid, parents,
                   ref, applied, generation, pushed_generation, pushed_applied,
-                  created_at, updated_at)
+                  created_at, updated_at, holders)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CAIRN-TAKEDOWN-0-0', $9, $10, $11, $12,
-                     clock_timestamp(), clock_timestamp())
+                     clock_timestamp(), clock_timestamp(), $13)
              RETURNING id",
         )
         .bind(self.kind)
@@ -422,11 +479,18 @@ impl OutboxFixture {
         .bind(&self.uri)
         .bind(&self.blob_cid)
         .bind(&self.record_cid)
-        .bind(&self.parent_uris)
+        .bind(&self.parents)
         .bind(self.applied)
         .bind(self.generation)
         .bind(self.pushed_generation)
         .bind(self.pushed_applied)
+        .bind(self.holders.clone().unwrap_or_else(|| {
+            if self.applied && self.kind != "blob" {
+                vec![crate::model::labeler::PRIMARY]
+            } else {
+                Vec::new()
+            }
+        }))
         .fetch_one(pool)
         .await
         .expect("insert outbox fixture")
@@ -569,7 +633,7 @@ mod tests {
             .insert(&pool)
             .await;
         let kinds: Vec<(String, Vec<String>, i64)> = sqlx::query_as(
-            "SELECT kind, parent_uris, pushed_generation FROM enforcement_outbox ORDER BY id",
+            "SELECT kind, parents, pushed_generation FROM enforcement_outbox ORDER BY id",
         )
         .fetch_all(&pool)
         .await
@@ -580,7 +644,7 @@ mod tests {
             kinds[2],
             (
                 "blob".to_owned(),
-                vec!["at://did:plc:a/app.bsky.feed.post/1".to_owned()],
+                vec!["1 at://did:plc:a/app.bsky.feed.post/1".to_owned()],
                 0
             )
         );

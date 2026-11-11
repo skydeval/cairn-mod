@@ -895,6 +895,18 @@ where
             })
         });
     }
+    // : each identity's confirmation at prism, its own E6
+    // probe at start and then hourly. Further labelers' identities join
+    // once their keys are loaded ().
+    let prism_probe_task = restore.as_ref().map(|r| {
+        tokio::spawn(crate::reindex::probe::run(
+            pool.clone(),
+            vec![
+                (labelers.public.did.clone(), r.public.clone()),
+                (labelers.private.did.clone(), r.private.clone()),
+            ],
+        ))
+    });
     // The re-index check: E6 at most once a minute per subject, the
     // fallback steps on the background E5 class.
     {
@@ -1112,6 +1124,9 @@ where
     router_task.abort();
     strike_task.abort();
     stats_task.abort();
+    if let Some(t) = &prism_probe_task {
+        t.abort();
+    }
     match outcome {
         Ok(Ok(())) => {
             lock.release().await;

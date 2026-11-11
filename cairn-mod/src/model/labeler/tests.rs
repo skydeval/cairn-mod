@@ -130,13 +130,20 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     // The old binary's state.
     let post = TestSubject::public_post(AUTHOR, "1");
     let lifted = TestSubject::public_post(AUTHOR, "3");
-    let account_row = OutboxFixture::account(AUTHOR).insert(&pool).await;
-    let record_row = OutboxFixture::record(&post, "bafyv1").insert(&pool).await;
-    let lifted_row = OutboxFixture::record(&lifted, "bafyv3")
-        .applied(false)
+    let account_row = OutboxFixture::account(AUTHOR).legacy().insert(&pool).await;
+    let record_row = OutboxFixture::record(&post, "bafyv1")
+        .legacy()
         .insert(&pool)
         .await;
-    let blob_row = OutboxFixture::blob(&post, "bafkblob").insert(&pool).await;
+    let lifted_row = OutboxFixture::record(&lifted, "bafyv3")
+        .applied(false)
+        .legacy()
+        .insert(&pool)
+        .await;
+    let blob_row = OutboxFixture::blob(&post, "bafkblob")
+        .legacy()
+        .insert(&pool)
+        .await;
     let t = chrono::Utc::now();
     for (src, uri) in [
         (PUBLIC, AUTHOR.to_owned()),
@@ -167,7 +174,10 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     MIGRATOR.run(&pool).await.unwrap();
     indexes::build(&pool).await.unwrap();
     // The old binary keeps writing, in the old shapes.
-    let after_expand = OutboxFixture::account("did:plc:other").insert(&pool).await;
+    let after_expand = OutboxFixture::account("did:plc:other")
+        .legacy()
+        .insert(&pool)
+        .await;
     let account_check = reindex_check(&pool, None).await;
     takedown(&pool, Subject::account("did:plc:taken").unwrap()).await;
     takedown(
@@ -401,8 +411,11 @@ async fn a_fresh_install_imports_and_backfills_nothing(pool: PgPool) {
 #[sqlx::test]
 async fn the_backfill_resumes_and_is_idempotent(pool: PgPool) {
     import_defaults(&pool).await;
-    let a = OutboxFixture::account(AUTHOR).insert(&pool).await;
-    let b = OutboxFixture::account("did:plc:b").insert(&pool).await;
+    let a = OutboxFixture::account(AUTHOR).legacy().insert(&pool).await;
+    let b = OutboxFixture::account("did:plc:b")
+        .legacy()
+        .insert(&pool)
+        .await;
     // As if a first run had filled `a` and stopped before the marker.
     sqlx::query("UPDATE enforcement_outbox SET holders = '{1}' WHERE id = $1")
         .bind(a)

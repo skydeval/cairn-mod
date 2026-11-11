@@ -267,6 +267,11 @@ pub struct Event {
     /// `modEventEmail.isDelivered`: the send's outcome when `content` was
     /// sent, else the caller's value (`!!isDelivered`, Q3).
     pub email_is_delivered: bool,
+    /// The moderation labeler whose case space the event belongs to
+    ///, and whose identity
+    /// signs its labels. [`crate::model::labeler::PRIMARY`] unless
+    /// the caller acts for another labeler.
+    pub labeler_id: i64,
 }
 
 /// The three scheduling times of a `scheduleTakedownEvent`.
@@ -348,6 +353,7 @@ impl Event {
             email_subject_line: None,
             email_content: None,
             email_is_delivered: false,
+            labeler_id: crate::model::labeler::PRIMARY,
         }
     }
 

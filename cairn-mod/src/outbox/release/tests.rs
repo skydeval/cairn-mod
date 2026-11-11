@@ -54,12 +54,13 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
         ev.subject_cid = Some("bafyreicid".into());
     }
     let w = write_event(&mut tx, &ev).await.unwrap();
-    emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
+    let labels = emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
     let covered = CoveredSet::default();
     write_takedown_rows(
         &mut tx,
         target,
         &Takedown {
+            labeler_id: crate::model::labeler::PRIMARY,
             did: subject.did(),
             uri: subject.uri().as_deref(),
             record_cid: ev.subject_cid.as_deref(),
@@ -70,7 +71,15 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
     )
     .await
     .unwrap();
-    delete_for_takedown(&mut tx, subject).await.unwrap();
+    delete_for_takedown(
+        &mut tx,
+        crate::model::labeler::PRIMARY,
+        subject,
+        &labels[0].label.src,
+        duration.is_none() || subject.is_record(),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -82,10 +91,15 @@ async fn reverse(pool: &PgPool, subject: &Subject) -> (i64, Reversal) {
     }
     let ev = Event::new(EventType::ReverseTakedown, subject.clone(), MOD);
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let rows = write_reversal_rows(&mut tx, subject.did(), subject.uri().as_deref())
-        .await
-        .unwrap();
-    let r = defer_or_negate(&mut tx, &labelers(), &ev, &w, &rows.changed)
+    let rows = write_reversal_rows(
+        &mut tx,
+        crate::model::labeler::PRIMARY,
+        subject.did(),
+        subject.uri().as_deref(),
+    )
+    .await
+    .unwrap();
+    let r = defer_or_negate(&mut tx, &labelers(), &ev, &w, &rows)
         .await
         .unwrap();
     tx.commit().await.unwrap();

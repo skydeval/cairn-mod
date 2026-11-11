@@ -278,17 +278,23 @@ async fn a_record_takedown_and_its_reversal(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(label_cid, cid);
-    let outbox: Vec<(String, bool, Vec<String>)> = sqlx::query_as(
-        "SELECT kind, applied, parent_uris FROM enforcement_outbox ORDER BY kind DESC",
+    let outbox: Vec<(String, bool, Vec<String>, Vec<i64>)> = sqlx::query_as(
+        "SELECT kind, applied, parents, holders FROM enforcement_outbox ORDER BY kind DESC",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
+    // : the primary holds the record row and its blob pair.
     assert_eq!(
         outbox,
         [
-            ("record".to_owned(), true, Vec::new()),
-            ("blob".to_owned(), true, vec![uri.clone()]),
+            ("record".to_owned(), true, Vec::new(), vec![1]),
+            (
+                "blob".to_owned(),
+                true,
+                vec![format!("1 {uri}")],
+                Vec::new()
+            ),
         ]
     );
     let (capture, flagged): (Option<String>, bool) = sqlx::query_as(

@@ -626,7 +626,9 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
 
 async fn stored(pool: &PgPool, s: &Subject) -> Option<Status> {
     let mut c = pool.acquire().await.unwrap();
-    read_status(&mut c, s).await.unwrap()
+    read_status(&mut c, crate::model::labeler::PRIMARY, s)
+        .await
+        .unwrap()
 }
 
 #[sqlx::test]

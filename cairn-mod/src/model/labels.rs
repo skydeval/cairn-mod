@@ -20,7 +20,7 @@ mod store;
 #[cfg(test)]
 mod store_tests;
 
-pub use self::identity::{LabelerIdentity, LabelerKind, Labelers};
+pub use self::identity::{LabelerIdentity, LabelerKind, Labelers, RouteError};
 pub use self::store::{
     CurrentLabel, LabelError, Labeler, QUERY_DEFAULT, QUERY_MAX, QueryLabels, QueryLabelsPage,
     StoredLabel, active_rows, current_labels, emit_for_event, is_active, label_json, label_time,

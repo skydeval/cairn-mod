@@ -161,7 +161,8 @@ pub async fn expire_group(pool: &PgPool, g: &Group) -> Result<Option<i64>, Event
         tx.rollback().await?;
         return Ok(None);
     }
-    let status = read_status(conn, &subject).await?;
+    // The primary's case space;  partitions  tags.
+    let status = read_status(conn, crate::model::labeler::PRIMARY, &subject).await?;
     let mut kept: Vec<String> = Vec::new();
     for (_, tag) in &due {
         if status.as_ref().is_some_and(|s| s.tags.contains(tag)) && !kept.contains(tag) {

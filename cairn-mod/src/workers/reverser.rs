@@ -170,15 +170,17 @@ impl Reverser {
             return Ok(report);
         }
         for kind in [Expiry::Suspension, Expiry::Mute] {
-            let due: Vec<(String, String)> = sqlx::query_as(&format!(
-                "SELECT did, record_path FROM moderation_subject_status
+            // Each status row is one labeler's ( C1): its expiry is
+            // reversed in that labeler's case space, by its identity.
+            let due: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+                "SELECT labeler_id, did, record_path FROM moderation_subject_status
                  WHERE {} ORDER BY id LIMIT $1",
                 kind.due()
             ))
             .bind(BATCH)
             .fetch_all(&self.pool)
             .await?;
-            for (did, path) in due {
+            for (labeler_id, did, path) in due {
                 let subject = if path.is_empty() {
                     Subject::account(&did)
                 } else {
@@ -193,7 +195,7 @@ impl Reverser {
                     );
                     continue;
                 };
-                match self.reverse(&subject, kind).await {
+                match self.reverse(labeler_id, &subject, kind).await {
                     Ok(None) => {}
                     Ok(Some(orphan)) => {
                         report.orphans += usize::from(orphan);
@@ -233,14 +235,16 @@ impl Reverser {
         Ok(report)
     }
 
-    /// Reverse one expiry of `subject` in one event transaction. `None`
-    /// when it is no longer due; else whether it was an orphan.
+    /// Reverse one expiry of `subject` in labeler `labeler_id`'s case space,
+    /// in one event transaction. `None` when it is no longer due; else
+    /// whether it was an orphan.
     ///
     /// # Errors
     ///
     /// Any [`ReverseError`]; nothing is written.
     pub async fn reverse(
         &self,
+        labeler_id: i64,
         subject: &Subject,
         kind: Expiry,
     ) -> Result<Option<bool>, ReverseError> {
@@ -251,11 +255,12 @@ impl Reverser {
         }
         let due: bool = sqlx::query_scalar(&format!(
             "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                            WHERE did = $1 AND record_path = $2 AND {})",
+                            WHERE did = $1 AND record_path = $2 AND labeler_id = $3 AND {})",
             kind.due()
         ))
         .bind(subject.did())
         .bind(subject.status_path())
+        .bind(labeler_id)
         .fetch_one(tx.conn())
         .await?;
         if !due {
@@ -269,12 +274,14 @@ impl Reverser {
         };
         let by: Option<String> = sqlx::query_scalar(&format!(
             "SELECT created_by FROM moderation_event
-             WHERE action = $1 AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3 {which}
+             WHERE action = $1 AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3
+               AND labeler_id = $4 {which}
              ORDER BY id DESC LIMIT 1"
         ))
         .bind(action)
         .bind(subject.did())
         .bind(&uri)
+        .bind(labeler_id)
         .fetch_optional(tx.conn())
         .await?;
         let orphan = by.is_none();
@@ -296,6 +303,7 @@ impl Reverser {
             Expiry::Mute => Event::new(EventType::Unmute, subject.clone(), &created_by),
         };
         ev.subject_cid = None;
+        ev.labeler_id = labeler_id;
         // The same reversal steps as emitEvent's: a
         // record reversal's blob rows' CIDs before the event, then the rows,
         // the negations and the re-read flags cleared.

@@ -27,6 +27,7 @@
 //! settle-margin test reads `pushed_confirmed_at`, the process clock
 //!.
 
+pub mod probe;
 pub mod worker;
 
 #[cfg(test)]
@@ -179,10 +180,163 @@ fn did_of(subject: &str) -> &str {
         .map_or(subject, |r| r.split('/').next().unwrap_or(r))
 }
 
+/// Whether identity `did` is confirmed at prism (:
+/// `labeler_identity.prism_confirmed_at` is set).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn confirmed_at_prism(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM labeler_identity
+                        WHERE did = $1 AND prism_confirmed_at IS NOT NULL)",
+    )
+    .bind(did)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether an active (or pending) `!takedown` on the label subject `uri`
+/// stands from any identity of the instance but `except` (:
+/// the predicates about what cairn as a whole holds read every identity).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn takedown_active(
+    conn: &mut PgConnection,
+    uri: &str,
+    except: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM (
+                 SELECT DISTINCT ON (src, cid) src, neg FROM label
+                 WHERE uri = $1 AND val = $2 ORDER BY src, cid, id DESC) l
+             WHERE NOT l.neg AND l.src IS DISTINCT FROM $3)",
+    )
+    .bind(uri)
+    .bind(TAKEDOWN)
+    .bind(except)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether a **prism-removing takedown** of the instance stands on the
+/// label subject `uri`: an active or pending `!takedown`
+/// from an identity confirmed at prism, other than `except`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn prism_removing_stands(
+    conn: &mut PgConnection,
+    uri: &str,
+    except: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM (
+                 SELECT DISTINCT ON (src, cid) src, neg FROM label
+                 WHERE uri = $1 AND val = $2 ORDER BY src, cid, id DESC) l
+             JOIN labeler_identity i ON i.did = l.src AND i.prism_confirmed_at IS NOT NULL
+             WHERE NOT l.neg AND l.src IS DISTINCT FROM $3)",
+    )
+    .bind(uri)
+    .bind(TAKEDOWN)
+    .bind(except)
+    .fetch_one(conn)
+    .await
+}
+
+/// The identities (`labeler_identity.id`) to ask prism as for a check on
+/// the label subject `uri`: every identity that
+/// wrote a `!takedown` on it during the **overlap** that ends now, the run
+/// of time during which at least one `!takedown` of the instance stood on
+/// it (each label from its row to its negation's). Every identity's
+/// takedowns count toward the run, so the set is never smaller than the
+/// identities prism may count (asking as one more is correct either way,
+/// E9). An identity with no `labeler_identity` row is left out; an
+/// empty set makes the pass ask as the subject's routed identity.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn overlap_identities(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<Vec<i64>, sqlx::Error> {
+    let rows: Vec<(String, String, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT src, cid, neg, cts::timestamptz FROM label
+         WHERE uri = $1 AND val = $2 ORDER BY src, cid, id",
+    )
+    .bind(uri)
+    .bind(TAKEDOWN)
+    .fetch_all(&mut *conn)
+    .await?;
+    let srcs = overlap_srcs(&rows);
+    sqlx::query_scalar("SELECT id FROM labeler_identity WHERE did = ANY($1) ORDER BY id")
+        .bind(&srcs)
+        .fetch_all(conn)
+        .await
+}
+
+/// The `src`s of the overlap ending at the latest label time, from label
+/// rows `(src, cid, neg, time)` ordered by label then id.
+fn overlap_srcs(rows: &[(String, String, bool, DateTime<Utc>)]) -> Vec<String> {
+    // Each label's intervals: from a row to its negation (open: to the end).
+    let mut spans: Vec<(DateTime<Utc>, DateTime<Utc>, &str)> = Vec::new();
+    let end = DateTime::<Utc>::MAX_UTC;
+    let mut i = 0;
+    while i < rows.len() {
+        let key = (&rows[i].0, &rows[i].1);
+        let mut open: Option<DateTime<Utc>> = None;
+        while i < rows.len() && (&rows[i].0, &rows[i].1) == key {
+            match (open, rows[i].2) {
+                (None, false) => open = Some(rows[i].3),
+                (Some(from), true) => {
+                    spans.push((from, rows[i].3, rows[i].0.as_str()));
+                    open = None;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if let Some(from) = open {
+            spans.push((from, end, key.0.as_str()));
+        }
+    }
+    // Sweep the spans by start into runs; the last run ends last.
+    spans.sort_by_key(|s| (s.0, s.1));
+    let mut run_end: Option<DateTime<Utc>> = None;
+    let mut out: Vec<String> = Vec::new();
+    for (from, to, src) in &spans {
+        match run_end {
+            Some(e) if *from <= e => run_end = Some(e.max(*to)),
+            _ => {
+                out.clear();
+                run_end = Some(*to);
+            }
+        }
+        if !out.iter().any(|s| s == src) {
+            out.push((*src).to_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Open one check row per `!takedown` negation in `labels` (the negations a
 /// release or a reversal just wrote), in that transaction after the
 /// chain-tip lock. A subject has at most one row: an existing row is
-/// re-opened for the new negation. Returns how many rows were opened.
+/// re-opened for the new negation, with its `ask_as`
+/// ([`overlap_identities`]). Returns how many rows were opened.
+///
+/// : **only the negation that ends the overlap opens a
+/// check**: a negation from an identity confirmed at prism while a
+/// prism-removing takedown of another identity still stands on the subject
+/// opens none (prism keeps the subject removed for it). A negation from an
+/// identity not confirmed opens a check as any negation would.
 ///
 /// # Errors
 ///
@@ -198,14 +352,22 @@ pub async fn open_for_negations(
         .filter(|l| l.label.neg && l.label.val == TAKEDOWN)
     {
         let subject = l.label.uri.as_str();
+        let src = l.label.src.as_str();
+        if confirmed_at_prism(&mut *conn, src).await?
+            && prism_removing_stands(&mut *conn, subject, Some(src)).await?
+        {
+            continue;
+        }
+        let ask_as = overlap_identities(&mut *conn, subject).await?;
         let uri = subject.starts_with("at://").then_some(subject);
         opened += sqlx::query(
             "INSERT INTO prism_reindex_check
-                 (subject_did, subject_uri, negation_label_id, negated_at, due_at)
-             VALUES ($1, $2, $3, $4::timestamptz, $4::timestamptz)
+                 (subject_did, subject_uri, negation_label_id, negated_at, due_at, ask_as)
+             VALUES ($1, $2, $3, $4::timestamptz, $4::timestamptz, $5)
              ON CONFLICT (subject_did, coalesce(subject_uri, '')) DO UPDATE SET
                  negation_label_id = EXCLUDED.negation_label_id,
                  negated_at = EXCLUDED.negated_at, due_at = EXCLUDED.due_at,
+                 ask_as = EXCLUDED.ask_as,
                  attempts = 0, pds_step = false, follows_did = false,
                  prism_state = NULL, prism_last_answer = NULL, prism_changed_at = NULL,
                  prism_updated_at = NULL, prism_waiting_since = NULL,
@@ -217,6 +379,7 @@ pub async fn open_for_negations(
         .bind(uri)
         .bind(l.id)
         .bind(&l.label.cts)
+        .bind(&ask_as)
         .execute(&mut *conn)
         .await?
         .rows_affected();

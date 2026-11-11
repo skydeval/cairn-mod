@@ -752,9 +752,12 @@ async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPoo
     // A blob row covering both posts may be applied: the takedown words win
     // over the window, listing only the public (clear) match.
     let both = OutboxFixture::blob(&public, &cid).insert(&pool).await;
-    sqlx::query("UPDATE enforcement_outbox SET parent_uris = $2 WHERE id = $1")
+    sqlx::query("UPDATE enforcement_outbox SET parents = $2 WHERE id = $1")
         .bind(both)
-        .bind(vec![public.uri().unwrap(), private.uri().unwrap()])
+        .bind(vec![
+            format!("1 {}", public.uri().unwrap()),
+            format!("1 {}", private.uri().unwrap()),
+        ])
         .execute(&pool)
         .await
         .unwrap();

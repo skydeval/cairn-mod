@@ -109,6 +109,10 @@ pub struct NewEvent {
     pub email_content: Option<String>,
     /// : whether the email was delivered.
     pub email_is_delivered: Option<bool>,
+    /// : the event's labeler; `None` is the primary (1).
+    /// Hashed only when it is not 1, so every row written before 
+    /// hashes as it did.
+    pub labeler_id: Option<i64>,
 }
 
 /// A new `private_view` row.
@@ -284,6 +288,14 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "email_is_delivered",
         e.email_is_delivered.map(LexValue::Bool),
     );
+    // : the labeler, only when it is not the primary.
+    put_opt(
+        &mut m,
+        "labeler_id",
+        e.labeler_id
+            .filter(|id| *id != crate::model::labeler::PRIMARY)
+            .map(LexValue::Integer),
+    );
     LexValue::Map(m)
 }
 
@@ -401,11 +413,12 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
               target_services, severity_level, strike_count, strike_expires_at, policies,
               priority_score, reporter_muted, execute_at, execute_after, execute_until,
               email_subject_line, email_content, email_is_delivered,
-              mod_tool_name, mod_tool_batch_id)
+              mod_tool_name, mod_tool_batch_id, labeler_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
                  $33, $34, $35, $36, $37, $38, $39, $40,
-                 ($41::jsonb ->> 'name'), ($41::jsonb -> 'meta' ->> 'batchId'))
+                 ($41::jsonb ->> 'name'), ($41::jsonb -> 'meta' ->> 'batchId'),
+                 coalesce($42::bigint, 1))
          RETURNING id",
     )
     .bind(&e.action)
@@ -449,6 +462,7 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&e.email_content)
     .bind(e.email_is_delivered)
     .bind(mod_tool_json)
+    .bind(e.labeler_id)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -752,7 +766,8 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     appeal_label, appeal_submitted_by, target_services, severity_level,
                     strike_count, strike_expires_at, policies, priority_score, reporter_muted,
                     execute_at, execute_after, execute_until,
-                    email_subject_line, email_content, email_is_delivered
+                    email_subject_line, email_content, email_is_delivered,
+                    labeler_id AS e_labeler_id
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
@@ -762,7 +777,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text,
                     NULL::text, NULL::int, NULL::timestamptz, NULL::text, NULL::int,
                     NULL::boolean, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
-                    NULL::text, NULL::text, NULL::boolean
+                    NULL::text, NULL::text, NULL::boolean, NULL::bigint
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
         )
@@ -816,6 +831,7 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     email_subject_line: row.try_get("email_subject_line")?,
                     email_content: row.try_get("email_content")?,
                     email_is_delivered: row.try_get("email_is_delivered")?,
+                    labeler_id: row.try_get("e_labeler_id")?,
                 };
                 (ChainTable::Event, event_content(&e, created_at))
             } else {
@@ -1355,6 +1371,85 @@ mod tests {
             hex(&bare),
             "76135f540e6abffbdc2db41bb0c4ff198bb11ae9ef5481e775792fdac43e1512"
         );
+    }
+
+    /// : the event's labeler is in the hashed content only
+    /// when it is not the primary, so a primary event hashes exactly as
+    /// before  (the values above), and any other labeler's does not.
+    #[test]
+    fn the_primary_labeler_leaves_the_hash_unchanged() {
+        let (mut e, t) = full_event();
+        let before = link_hash(&GENESIS, &event_content(&e, t));
+        e.labeler_id = Some(crate::model::labeler::PRIMARY);
+        assert_eq!(link_hash(&GENESIS, &event_content(&e, t)), before);
+        e.labeler_id = Some(2);
+        let LexValue::Map(m) = event_content(&e, t) else {
+            panic!("a map");
+        };
+        assert_eq!(m.get("labeler_id"), Some(&LexValue::Integer(2)));
+        assert_ne!(link_hash(&GENESIS, &event_content(&e, t)), before);
+    }
+
+    /// : moving an event into another labeler's
+    /// case space by hand, either way, breaks `audit verify` on that row.
+    #[sqlx::test]
+    async fn a_hand_edited_labeler_breaks_the_chain(pool: PgPool) {
+        use crate::model::events::{Event, EventType};
+        use crate::model::subject::Subject;
+        sqlx::query(
+            "INSERT INTO labeler (id, slug, display_name, kind, state, created_at, created_by)
+             VALUES (2, 'eu', 'EU', 'moderation', 'active', clock_timestamp(), 'operator')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let primary = write(
+            &pool,
+            &Event::new(
+                EventType::Comment,
+                Subject::account("did:plc:a").unwrap(),
+                "did:plc:mod",
+            ),
+        )
+        .await;
+        let mut other = Event::new(
+            EventType::Comment,
+            Subject::account("did:plc:b").unwrap(),
+            "did:plc:mod",
+        );
+        other.labeler_id = 2;
+        let second = write(&pool, &other).await;
+        let stored: Vec<i64> =
+            sqlx::query_scalar("SELECT labeler_id FROM moderation_event ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, [1, 2]);
+        assert!(verify(&pool).await.unwrap().is_clean());
+        for (id, to) in [(primary, 2_i64), (second, 1)] {
+            sqlx::query("UPDATE moderation_event SET labeler_id = $2 WHERE id = $1")
+                .bind(id)
+                .bind(to)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let report = verify(&pool).await.unwrap();
+            assert_eq!(
+                report
+                    .broken
+                    .iter()
+                    .map(|b| (b.id, b.fault))
+                    .collect::<Vec<_>>(),
+                [(id, LinkFault::HashMismatch)]
+            );
+            sqlx::query("UPDATE moderation_event SET labeler_id = $2 WHERE id = $1")
+                .bind(id)
+                .bind(if to == 2 { 1_i64 } else { 2 })
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(verify(&pool).await.unwrap().is_clean());
+        }
     }
 
     async fn append_change(pool: &PgPool, c: &NewConfigChange) -> Appended {

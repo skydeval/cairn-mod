@@ -148,17 +148,23 @@ fn subject_json(subject: &Subject, cid: Option<&str>) -> Value {
     }
 }
 
-/// Whether `did`'s account status row is taken down.
+/// Whether `did`'s account status row in labeler `labeler_id`'s case space
+/// is taken down ( C1: Ozone's rule, per labeler).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn reporter_taken_down(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+pub async fn reporter_taken_down(
+    pool: &sqlx::PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                          WHERE did = $1 AND record_path = ''), false)",
+                          WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await
 }
@@ -189,8 +195,27 @@ where
     }
 }
 
+/// `createReport` on a moderation labeler's origin: the report goes into
+/// the origin's labeler's case space.
 async fn handle<M, I, R, A, D>(
     st: &ReportRoute<M, I, R, A, D>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver,
+{
+    handle_for(st, st.app.origin.labeler_id, headers, body).await
+}
+
+/// `createReport` to labeler `labeler_id` (the module docs' steps).
+pub(crate) async fn handle_for<M, I, R, A, D>(
+    st: &ReportRoute<M, I, R, A, D>,
+    labeler_id: i64,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Value, XrpcError>
@@ -205,6 +230,13 @@ where
     let caller = super::caller(&st.app, headers, CREATE_REPORT).await?;
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     let (subject, cid) = parse_subject(&input.subject)?;
+    // : the labeler reported to, and its identity for
+    // the subject, before any read or lock; a private post on a labeler
+    // with no twin is `400 SubjectOutOfScope`.
+    st.app
+        .labelers
+        .route(labeler_id, &subject)
+        .map_err(crate::model::labels::RouteError::to_xrpc)?;
     if let Some(r) = &input.reason {
         if r.len() > MAX_REASON_BYTES {
             return Err(invalid("reason is too long"));
@@ -226,7 +258,7 @@ where
     }
     st.reasons.get().check(&input.reason_type)?;
     if !appeal
-        && reporter_taken_down(&st.app.pool, &caller.did)
+        && reporter_taken_down(&st.app.pool, labeler_id, &caller.did)
             .await
             .map_err(|e| crate::error::Error::from(e).to_xrpc())?
     {
@@ -240,6 +272,7 @@ where
         created_by: caller.did,
         path: Path::CreateReport { appeal },
         mod_tool,
+        labeler_id,
     };
     let filed = st.intake.file_report(&report, budget.deadline()).await?;
     let mut out = json!({

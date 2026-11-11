@@ -11,8 +11,9 @@
 //!   `previous` identity, or a URL-only change that kept the DID) gets the
 //!   current `url` and `did`.
 //! - **Merge.** Rows that would land on one key are folded into one
-//!   **before** the update, so the unique indexes always hold: desired state
-//!   `applied` if any was (a blob row's `parent_uris` the union); the ref and
+//!   **before** the update, so the unique indexes always hold: the union of
+//!   their `holders` (a blob row's: of their `parents` pairs), and desired
+//!   state `applied` derived from it; the ref and
 //!   `record_cid` of the latest takedown still in force among them; the
 //!   **kept row** is the one already under the current identity, else the
 //!   one whose takedown is latest. When every folded row is confirmed at the
@@ -74,7 +75,8 @@ struct Row {
     uri: Option<String>,
     blob_cid: Option<String>,
     record_cid: Option<String>,
-    parent_uris: Vec<String>,
+    holders: Vec<i64>,
+    parents: Vec<String>,
     reference: String,
     applied: bool,
     generation: i64,
@@ -103,7 +105,8 @@ impl Row {
 /// The merged row's values.
 struct Merged {
     applied: bool,
-    parent_uris: Vec<String>,
+    holders: Vec<i64>,
+    parents: Vec<String>,
     reference: String,
     record_cid: Option<String>,
     generation: i64,
@@ -120,13 +123,32 @@ struct Merged {
 
 /// Fold `rows` (one key, all of one target) into the kept row's values.
 fn merge(rows: &[Row], kept: &Row) -> Merged {
-    let applied = rows.iter().any(|r| r.applied);
-    let mut parent_uris: Vec<String> = rows
+    // : the union of the holders and of the blob pairs, and
+    // the desired state derived from it (an applied row that records no
+    // holder counts as the primary's).
+    let mut holders: Vec<i64> = rows
         .iter()
-        .flat_map(|r| r.parent_uris.iter().cloned())
+        .flat_map(|r| {
+            if r.applied && r.holders.is_empty() && r.kind != "blob" {
+                vec![crate::model::labeler::PRIMARY]
+            } else {
+                r.holders.clone()
+            }
+        })
         .collect();
-    parent_uris.sort();
-    parent_uris.dedup();
+    holders.sort_unstable();
+    holders.dedup();
+    let mut parents: Vec<String> = rows
+        .iter()
+        .flat_map(|r| r.parents.iter().cloned())
+        .collect();
+    parents.sort();
+    parents.dedup();
+    let applied = if kept.kind == "blob" {
+        !parents.is_empty()
+    } else {
+        !holders.is_empty()
+    };
     // The latest takedown still in force (else the kept row's).
     let latest = rows
         .iter()
@@ -155,7 +177,8 @@ fn merge(rows: &[Row], kept: &Row) -> Merged {
     };
     Merged {
         applied,
-        parent_uris,
+        holders,
+        parents,
         reference: latest.reference.clone(),
         record_cid: latest.record_cid.clone(),
         generation,
@@ -227,8 +250,8 @@ async fn rewrite_target(
     let urls: Vec<String> = t.identities().map(|i| i.url.as_str().to_owned()).collect();
     let dids: Vec<String> = t.identities().map(|i| i.did.as_str().to_owned()).collect();
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, kind, target_did, target_url, did, uri, blob_cid, record_cid, parent_uris,
-                ref AS reference, applied, generation, pushed_generation, pushed_applied,
+        "SELECT id, kind, target_did, target_url, did, uri, blob_cid, record_cid, holders,
+                parents, ref AS reference, applied, generation, pushed_generation, pushed_applied,
                 CASE WHEN isfinite(pushed_confirmed_at) THEN pushed_confirmed_at END
                     AS pushed_confirmed_at,
                 CASE WHEN isfinite(uncertain_until) THEN uncertain_until END
@@ -270,7 +293,8 @@ async fn rewrite_target(
             let r = kept;
             Merged {
                 applied: r.applied,
-                parent_uris: r.parent_uris.clone(),
+                holders: r.holders.clone(),
+                parents: r.parents.clone(),
                 reference: r.reference.clone(),
                 record_cid: r.record_cid.clone(),
                 generation: r.generation,
@@ -305,7 +329,7 @@ async fn rewrite_target(
         }
         sqlx::query(
             "UPDATE enforcement_outbox SET
-                 target_url = $2, target_did = $3, applied = $4, parent_uris = $5, ref = $6,
+                 target_url = $2, target_did = $3, applied = $4, parents = $5, ref = $6,
                  record_cid = $7, generation = $8, pushed_generation = $9, pushed_applied = $10,
                  pushed_confirmed_at = coalesce($11, '-infinity'::timestamptz),
                  uncertain_until = CASE WHEN $16 THEN $17
@@ -313,14 +337,15 @@ async fn rewrite_target(
                  dead = false, attempts = 0, next_attempt_at = '-infinity',
                  reconcile_failed = $13, reconcile_attempts = $14,
                  reconcile_next_at = '-infinity', restore_frozen = $15,
-                 claim_token = NULL, claimed_until = '-infinity', updated_at = $17
+                 claim_token = NULL, claimed_until = '-infinity', updated_at = $17,
+                 holders = $18
              WHERE id = $1",
         )
         .bind(kept.id)
         .bind(url)
         .bind(did)
         .bind(m.applied)
-        .bind(&m.parent_uris)
+        .bind(&m.parents)
         .bind(&m.reference)
         .bind(&m.record_cid)
         .bind(m.generation)
@@ -333,6 +358,7 @@ async fn rewrite_target(
         .bind(m.restore_frozen)
         .bind(m.reconcile_due)
         .bind(now)
+        .bind(&m.holders)
         .execute(&mut *conn)
         .await?;
         if !others.is_empty() {

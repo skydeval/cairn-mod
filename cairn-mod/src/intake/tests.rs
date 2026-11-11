@@ -382,6 +382,7 @@ pub(crate) fn report(uri: &str, cid: Option<String>) -> Report {
         created_by: REPORTER.to_owned(),
         path: Path::CreateReport { appeal: false },
         mod_tool: None,
+        labeler_id: crate::model::labeler::PRIMARY,
     }
 }
 

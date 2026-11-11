@@ -44,7 +44,8 @@
 //!
 //! **The same rule at prism (L54, [`OwnTakedownRule::under_prism_takedown`]).**
 //! A URI is under cairn's takedown at prism while cairn has an active
-//! `!takedown` on the URI or on its DID (on the
+//! `!takedown` on the URI or on its DID from any identity of the instance
+//! (: with the primary pair alone, the URI's own labeler and the
 //! public labeler), and after that label's negation until E5 next serves a
 //! version of the URI (`subject_record_state.e5_served_at` later than the
 //! negation's row) or `[prism] restore_grace_hours` pass, whichever comes
@@ -59,7 +60,6 @@ use url::Url;
 
 use crate::config::{Config, PdsTarget, normalize_url};
 use crate::model::label_values::TAKEDOWN;
-use crate::model::labels::identity::{LabelerKind, kind_for_uri};
 
 /// The `service_state` key holding the time `cairn admin restored` ran, a
 /// JSON string in RFC 3339.
@@ -185,25 +185,24 @@ pub struct OwnTakedownRule {
     targets: Vec<PdsTarget>,
     settle: TimeDelta,
     public_labeler: String,
-    private_labeler: String,
     restore_grace: TimeDelta,
 }
 
 impl OwnTakedownRule {
-    /// The rule over `targets`, with the settle margin, both labelers' DIDs
-    /// and prism's restore grace.
+    /// The rule over `targets`, with the settle margin, the primary pair's
+    /// DIDs and prism's restore grace. (The label rules read every identity
+    /// of the instance, , so the twin's DID is not needed.)
     pub fn new(
         targets: Vec<PdsTarget>,
         reversal_settle_secs: u32,
         public_labeler: &str,
-        private_labeler: &str,
+        _private_labeler: &str,
         restore_grace_hours: u32,
     ) -> Self {
         Self {
             targets,
             settle: TimeDelta::seconds(i64::from(reversal_settle_secs)),
             public_labeler: public_labeler.to_owned(),
-            private_labeler: private_labeler.to_owned(),
             restore_grace: TimeDelta::hours(i64::from(restore_grace_hours)),
         }
     }
@@ -248,17 +247,12 @@ impl OwnTakedownRule {
         out
     }
 
-    /// The labeler whose `!takedown` on `uri` counts: the URI's own.
-    fn uri_labeler(&self, uri: &str) -> &str {
-        match kind_for_uri(uri) {
-            LabelerKind::Public => &self.public_labeler,
-            LabelerKind::Private => &self.private_labeler,
-        }
-    }
-
-    /// cairn's `!takedown` label rows on `uri` (its labeler) and on `did`
-    /// (the public labeler), oldest first per label, with their times
-    /// (database clock).
+    /// cairn's `!takedown` label rows on `uri` and on `did`, from **every**
+    /// identity of the instance (: these rules ask what cairn as
+    /// a whole may have caused at prism; the `label` table holds only
+    /// cairn's own identities' rows, and with the primary pair alone the
+    /// rows are exactly the routed labeler's), oldest first per label, with
+    /// their times (database clock).
     async fn takedown_rows(
         &self,
         conn: &mut PgConnection,
@@ -267,12 +261,10 @@ impl OwnTakedownRule {
     ) -> Result<Vec<LabelRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT src, uri, cid, neg, cts::timestamptz FROM label
-             WHERE val = $5 AND ((src = $1 AND uri = $2) OR (src = $3 AND uri = $4))
+             WHERE val = $3 AND (uri = $1 OR uri = $2)
              ORDER BY src, uri, cid, id",
         )
-        .bind(self.uri_labeler(uri))
         .bind(uri)
-        .bind(&self.public_labeler)
         .bind(did)
         .bind(TAKEDOWN)
         .fetch_all(conn)
@@ -435,30 +427,25 @@ impl OwnTakedownCheck for OwnTakedownRule {
         uri: &str,
         did: &str,
     ) -> Result<bool, sqlx::Error> {
-        let uri_src = match kind_for_uri(uri) {
-            LabelerKind::Public => &self.public_labeler,
-            LabelerKind::Private => &self.private_labeler,
-        };
+        // Every identity of the instance.
         let grace_secs = self.restore_grace.num_seconds();
         sqlx::query_scalar::<_, bool>(
             "WITH now AS (SELECT clock_timestamp() AS t),
-             served AS (SELECT e5_served_at FROM subject_record_state WHERE uri = $2),
+             served AS (SELECT e5_served_at FROM subject_record_state WHERE uri = $1),
              latest AS (
                  SELECT DISTINCT ON (src, uri, cid) neg, cts, exp
                  FROM label
-                 WHERE val = $5 AND ((src = $1 AND uri = $2) OR (src = $3 AND uri = $4))
+                 WHERE val = $3 AND (uri = $1 OR uri = $2)
                  ORDER BY src, uri, cid, id DESC)
              SELECT EXISTS (
                  SELECT 1 FROM latest, now
                  WHERE (NOT neg AND (exp IS NULL OR exp::timestamptz > now.t))
                     OR (neg
-                        AND cts::timestamptz + $6 * interval '1 second' > now.t
+                        AND cts::timestamptz + $4 * interval '1 second' > now.t
                         AND NOT coalesce(
                             (SELECT e5_served_at FROM served) > cts::timestamptz, false)))",
         )
-        .bind(uri_src)
         .bind(uri)
-        .bind(&self.public_labeler)
         .bind(did)
         .bind(TAKEDOWN)
         .bind(grace_secs)

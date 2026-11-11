@@ -228,7 +228,14 @@ fn label_error(e: LabelError) -> XrpcError {
             tracing::error!(event = "emit_failed", error = %e);
             XrpcError::internal()
         }
+        LabelError::Route(r) => r.to_xrpc(),
     }
+}
+
+/// The identity that signed a takedown's label (its `src`; a takedown
+/// writes exactly one).
+fn signer(labels: &[crate::model::labels::StoredLabel]) -> &str {
+    labels.first().map_or("", |l| l.label.src.as_str())
 }
 
 ///  report-row step: `reportAction`'s reports, locked
@@ -291,6 +298,12 @@ where
     /// account takedown's captures, committed before its event, excepted,
     ///).
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
+        // 0. : the event's labeler must have an identity for
+        // the subject (a private post needs its twin), before any read or
+        // lock: `400 SubjectOutOfScope`.
+        opts.labelers
+            .route(ev.labeler_id, &ev.subject)
+            .map_err(crate::model::labels::RouteError::to_xrpc)?;
         // 1. The label hold, before any read or lock.
         if writes_labels(ev.kind) {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
@@ -359,10 +372,12 @@ where
         if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
             let taken: bool = sqlx::query_scalar(
                 "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                                  WHERE did = $1 AND record_path = $2), false)",
+                                  WHERE did = $1 AND record_path = $2 AND labeler_id = $3),
+                                 false)",
             )
             .bind(ev.subject.did())
             .bind(ev.subject.status_path())
+            .bind(ev.labeler_id)
             .fetch_one(&mut *c)
             .await
             .map_err(db_error)?;
@@ -562,6 +577,7 @@ where
             tx,
             target,
             &Takedown {
+                labeler_id: ev.labeler_id,
                 did,
                 uri: Some(&reads.uri),
                 record_cid: ev.subject_cid.as_deref(),
@@ -572,10 +588,10 @@ where
         )
         .await
         .map_err(tx_error)?;
-        emit_for_event(tx, opts.labelers, &ev, &written)
+        let labels = emit_for_event(tx, opts.labelers, &ev, &written)
             .await
             .map_err(label_error)?;
-        release::delete_for_takedown(tx, &ev.subject)
+        release::delete_for_takedown(tx, ev.labeler_id, &ev.subject, signer(&labels), true)
             .await
             .map_err(tx_error)?;
         crate::reindex::delete_for_takedown(tx, &ev.subject)
@@ -639,6 +655,7 @@ where
             tx,
             target,
             &Takedown {
+                labeler_id: ev.labeler_id,
                 did,
                 uri: None,
                 record_cid: None,
@@ -649,10 +666,10 @@ where
         )
         .await
         .map_err(tx_error)?;
-        emit_for_event(tx, opts.labelers, ev, &written)
+        let labels = emit_for_event(tx, opts.labelers, ev, &written)
             .await
             .map_err(label_error)?;
-        release::delete_for_takedown(tx, &ev.subject)
+        release::delete_for_takedown(tx, ev.labeler_id, &ev.subject, signer(&labels), !suspend)
             .await
             .map_err(tx_error)?;
         // A `!suspend` never ends or deletes a re-index check.

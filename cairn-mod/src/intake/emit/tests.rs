@@ -187,6 +187,41 @@ async fn a_background_account_takedown(pool: PgPool) {
     assert_eq!(after, events);
 }
 
+/// , item 1a: an event of a moderation labeler with no
+/// private twin on a `postPrivate` is `400 SubjectOutOfScope` before any read
+/// or lock, every event type, and writes nothing; a public post routes to
+/// its public identity.
+#[sqlx::test]
+async fn a_labeler_without_a_twin_refuses_a_private_post(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let background = Index::default();
+    let labelers = labelers().with_labeler(
+        3,
+        (
+            "did:web:notwin.example",
+            Arc::new(SigningKey::from_bytes([5; 32])),
+        ),
+        None,
+    );
+    let opts = moderator_opts(&labelers, &background);
+    let private = Subject::record(&format!(
+        "at://{AUTHOR}/tools.kryphocron.feed.postPrivate/3kp"
+    ))
+    .unwrap();
+    for kind in [EventType::Takedown, EventType::Label, EventType::Comment] {
+        let mut ev = Event::new(kind, private.clone(), "did:plc:moderator");
+        ev.labeler_id = 3;
+        if kind == EventType::Label {
+            ev.create_label_vals = vec!["spam".to_owned()];
+        }
+        ev.comment = Some("x".to_owned());
+        let err = h.emit(&ev, &opts).await.unwrap_err();
+        assert_eq!(err.body().error, "SubjectOutOfScope", "{kind:?}");
+    }
+    crate::intake::tests::no_rows(&pool).await;
+    assert_eq!(*h.index.calls.lock().unwrap(), 0, "no read");
+}
+
 /// Wait until a session of this database waits on a lock in a statement
 /// matching `like`.
 async fn wait_for_lock(pool: &PgPool, like: &str) {

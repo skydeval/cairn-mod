@@ -397,7 +397,9 @@ async fn t1_r1_t2_ends_taken_down_and_a_held_push_stalls_nothing(pool: PgPool) {
         let r1 = tokio::time::timeout(Duration::from_secs(5), async {
             let mut tx = OrderedTx::begin(&pool).await.unwrap();
             lock_for_event(&mut tx, AUTHOR).await.unwrap();
-            write_reversal_rows(&mut tx, AUTHOR, None).await.unwrap();
+            write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, None)
+                .await
+                .unwrap();
             tx.commit().await.unwrap();
         })
         .await;

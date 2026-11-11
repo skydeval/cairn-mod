@@ -315,7 +315,7 @@ pub async fn run(
     feed: &Feed,
 ) -> Result<Option<i64>, EventError> {
     let conn = tx.after_chain_tip()?;
-    let status = read_status(conn, &ev.subject).await?;
+    let status = read_status(conn, ev.labeler_id, &ev.subject).await?;
     let present: Vec<String> = status.as_ref().map(|s| s.tags.clone()).unwrap_or_default();
     let tags = build(
         conn,
@@ -337,6 +337,8 @@ pub async fn run(
     let mut tag = Event::new(EventType::Tag, ev.subject.clone(), service_did);
     tag.subject_cid.clone_from(&ev.subject_cid);
     tag.add_tags = add;
+    // The tag event belongs to the triggering event's case space.
+    tag.labeler_id = ev.labeler_id;
     Ok(Some(write_event(tx, &tag).await?.event_id))
 }
 

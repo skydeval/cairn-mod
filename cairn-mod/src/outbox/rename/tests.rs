@@ -53,7 +53,11 @@ struct St {
 
 async fn all(pool: &PgPool) -> Vec<St> {
     sqlx::query_as(
-        "SELECT id, target_url, target_did, applied, parent_uris, ref AS reference, generation,
+        "SELECT id, target_url, target_did, applied,
+                ARRAY(SELECT substr(p, strpos(p, ' ') + 1)
+                      FROM unnest(parents) WITH ORDINALITY AS t (p, n) ORDER BY n)
+                    AS parent_uris,
+                ref AS reference, generation,
                 pushed_generation, dead, attempts, reconcile_failed,
                 uncertain_until <> '-infinity' AND uncertain_until <= clock_timestamp() AS due,
                 restore_frozen
@@ -185,6 +189,57 @@ async fn a_merge_revives_dead_rows_and_repoints_pending_negations(pool: PgPool) 
         },
         "the union"
     );
+}
+
+/// : a merge unions `holders` and `parents`
+/// and derives `applied` from the union, keeping  ref.
+#[sqlx::test]
+async fn a_merge_unions_holders_and_parents(pool: PgPool) {
+    let a = OutboxFixture::record(&post("r"), "bafyr")
+        .target(A_DID, A_URL)
+        .holders(&[1])
+        .insert(&pool)
+        .await;
+    set(&pool, a, "ref = 'CAIRN-TAKEDOWN-0-3'").await;
+    let b = OutboxFixture::record(&post("r"), "bafyr")
+        .target(B_DID, B_URL)
+        .holders(&[2])
+        .insert(&pool)
+        .await;
+    set(&pool, b, "ref = 'CAIRN-TAKEDOWN-0-8'").await;
+    let b1 = OutboxFixture::blob(&post("r"), "bafkreib")
+        .target(A_DID, A_URL)
+        .insert(&pool)
+        .await;
+    let b2 = OutboxFixture::blob(&post("r"), "bafkreib")
+        .target(B_DID, B_URL)
+        .insert(&pool)
+        .await;
+    set(
+        &pool,
+        b2,
+        &format!("parents = ARRAY['2 {}']", post("r").uri().unwrap()),
+    )
+    .await;
+    rewrite(&pool, &renamed()).await.unwrap();
+    let (holders, applied, reference): (Vec<i64>, bool, String) =
+        sqlx::query_as("SELECT holders, applied, ref FROM enforcement_outbox WHERE id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(holders, vec![1, 2], "the union");
+    assert!(applied);
+    assert_eq!(reference, "CAIRN-TAKEDOWN-0-8", "the latest takedown's ref");
+    assert!(!all(&pool).await.iter().any(|r| r.id == a || r.id == b1));
+    let parents: Vec<String> =
+        sqlx::query_scalar("SELECT parents FROM enforcement_outbox WHERE id = $1")
+            .bind(b2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let r = post("r").uri().unwrap();
+    assert_eq!(parents, vec![format!("1 {r}"), format!("2 {r}")]);
 }
 
 /// A merge whose folded rows are all confirmed at the merged state makes no

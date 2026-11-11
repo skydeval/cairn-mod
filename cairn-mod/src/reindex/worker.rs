@@ -80,7 +80,7 @@ const STEPS: [TimeDelta; 10] = [
 const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
       OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
 
-/// One labeler's poll state (in memory, reset by a restart).
+/// One identity's poll state (in memory, reset by a restart).
 #[derive(Debug, Default)]
 struct Poll {
     failures: u32,
@@ -88,55 +88,99 @@ struct Poll {
     failing: bool,
 }
 
-/// E6 for both labelers, with their poll state.
+/// Who a check asks prism as: the primary's two
+/// identities, or a further labeler's identity by its DID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Asker {
+    /// The primary's public identity.
+    Public,
+    /// The primary's private twin.
+    Private,
+    /// Another identity, by DID.
+    Did(String),
+}
+
+impl Asker {
+    fn name(&self) -> &str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+            Self::Did(d) => d,
+        }
+    }
+}
+
+/// E6 for every identity the instance asks as, with their poll state: the
+/// primary pair's clients, and each further identity's
+/// ([`Restore::with_identity`]), each its own bucket.
 #[derive(Debug)]
 pub struct Restore {
-    /// The public labeler's client (DIDs and public records).
+    /// The primary public identity's client (DIDs and public records).
     pub public: E6Client,
-    /// The private labeler's client (`tools.kryphocron.*` records).
+    /// The primary twin's client (`tools.kryphocron.*` records).
     pub private: E6Client,
-    polls: [Mutex<Poll>; 2],
+    others: std::collections::BTreeMap<String, E6Client>,
+    polls: Mutex<std::collections::HashMap<Asker, Poll>>,
 }
 
 impl Restore {
-    /// E6 over the two labelers' clients.
+    /// E6 over the primary pair's clients.
     pub fn new(public: E6Client, private: E6Client) -> Self {
         Self {
             public,
             private,
-            polls: Default::default(),
+            others: std::collections::BTreeMap::new(),
+            polls: Mutex::default(),
         }
     }
 
-    fn poll(&self, kind: LabelerKind) -> std::sync::MutexGuard<'_, Poll> {
-        let i = usize::from(kind == LabelerKind::Private);
-        self.polls[i]
+    /// These clients plus identity `did`'s (a further labeler's public
+    /// identity or twin, signed as it).
+    pub fn with_identity(mut self, did: &str, client: E6Client) -> Self {
+        self.others.insert(did.to_owned(), client);
+        self
+    }
+
+    fn client(&self, asker: &Asker) -> Option<&E6Client> {
+        match asker {
+            Asker::Public => Some(&self.public),
+            Asker::Private => Some(&self.private),
+            Asker::Did(d) => self.others.get(d),
+        }
+    }
+
+    fn polls(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Asker, Poll>> {
+        self.polls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether `kind` may ask now (not backing off).
-    fn may_ask(&self, kind: LabelerKind) -> bool {
-        self.poll(kind).next_at.is_none_or(|t| Instant::now() >= t)
+    /// Whether `asker` may ask now (not backing off).
+    fn may_ask(&self, asker: &Asker) -> bool {
+        self.polls()
+            .get(asker)
+            .and_then(|p| p.next_at)
+            .is_none_or(|t| Instant::now() >= t)
     }
 
-    fn failed(&self, kind: LabelerKind, error: &str) {
-        let mut p = self.poll(kind);
+    fn failed(&self, asker: &Asker, error: &str) {
+        let mut polls = self.polls();
+        let p = polls.entry(asker.clone()).or_default();
         p.failures += 1;
         let minutes = 1u64 << (p.failures - 1).min(6);
         p.next_at = Some(Instant::now() + std::time::Duration::from_secs(60 * minutes.min(60)));
         if !p.failing {
             p.failing = true;
-            let labeler = match kind {
-                LabelerKind::Public => "public",
-                LabelerKind::Private => "private",
-            };
-            tracing::warn!(event = "restore_states_unavailable", labeler, error);
+            tracing::warn!(
+                event = "restore_states_unavailable",
+                labeler = asker.name(),
+                error
+            );
         }
     }
 
-    fn succeeded(&self, kind: LabelerKind) {
-        *self.poll(kind) = Poll::default();
+    fn succeeded(&self, asker: &Asker) {
+        self.polls().remove(asker);
     }
 }
 
@@ -159,21 +203,47 @@ struct Row {
     prism_read_at: Option<DateTime<Utc>>,
     prism_failing_since: Option<DateTime<Utc>>,
     prism_cycle_seen: bool,
+    /// The identities to ask as; empty: the subject's routed
+    /// identity of the primary.
+    ask_as: Vec<i64>,
 }
 
 const ROW: &str = "id, subject_did, subject_uri, negation_label_id, negated_at, due_at, attempts,
      pds_step, follows_did, prism_state, prism_last_answer, prism_changed_at,
-     prism_next_attempt_at, prism_read_at, prism_failing_since, prism_cycle_seen";
+     prism_next_attempt_at, prism_read_at, prism_failing_since, prism_cycle_seen, ask_as";
 
 impl Row {
     fn subject(&self) -> &str {
         self.subject_uri.as_deref().unwrap_or(&self.subject_did)
     }
 
-    fn kind(&self) -> LabelerKind {
-        self.subject_uri
+    /// The primary identity the subject routes to: the default asker.
+    fn routed(&self) -> Asker {
+        match self
+            .subject_uri
             .as_deref()
             .map_or(LabelerKind::Public, kind_for_uri)
+        {
+            LabelerKind::Public => Asker::Public,
+            LabelerKind::Private => Asker::Private,
+        }
+    }
+
+    /// Who this check asks as: each identity of `ask_as` known to
+    /// `identities`, else the routed one.
+    fn askers(&self, identities: &std::collections::HashMap<i64, Asker>) -> Vec<Asker> {
+        let mut out: Vec<Asker> = Vec::new();
+        for id in &self.ask_as {
+            if let Some(a) = identities.get(id)
+                && !out.contains(a)
+            {
+                out.push(a.clone());
+            }
+        }
+        if out.is_empty() {
+            out.push(self.routed());
+        }
+        out
     }
 }
 
@@ -297,12 +367,44 @@ where
         .bind(ASK_EVERY)
         .fetch_all(&self.pool)
         .await?;
-        for (kind, client) in [
-            (LabelerKind::Public, &restore.public),
-            (LabelerKind::Private, &restore.private),
-        ] {
-            let mine: Vec<&Row> = rows.iter().filter(|r| r.kind() == kind).collect();
-            if mine.is_empty() || !restore.may_ask(kind) {
+        // : each check asks as every identity in its `ask_as`,
+        // each through its own client and bucket.
+        let wanted: Vec<i64> = rows.iter().flat_map(|r| r.ask_as.iter().copied()).collect();
+        let identities: std::collections::HashMap<i64, Asker> = if wanted.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            sqlx::query_as::<_, (i64, i64, String, String)>(
+                "SELECT id, labeler_id, side, did FROM labeler_identity WHERE id = ANY($1)",
+            )
+            .bind(&wanted)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|(id, labeler, side, did)| {
+                let a = match (labeler == crate::model::labeler::PRIMARY, side.as_str()) {
+                    (true, "private") => Asker::Private,
+                    (true, _) => Asker::Public,
+                    (false, _) => Asker::Did(did),
+                };
+                (id, a)
+            })
+            .collect()
+        };
+        let mut groups: std::collections::BTreeMap<Asker, Vec<&Row>> =
+            std::collections::BTreeMap::new();
+        for r in &rows {
+            for a in r.askers(&identities) {
+                groups.entry(a).or_default().push(r);
+            }
+        }
+        // Per check, each asker's answer: `None` for a failed or missing one.
+        let mut answers: std::collections::HashMap<i64, Vec<(Asker, Option<SubjectState>)>> =
+            std::collections::HashMap::new();
+        for (asker, mine) in &groups {
+            let Some(client) = restore.client(asker) else {
+                continue;
+            };
+            if !restore.may_ask(asker) {
                 continue;
             }
             let ids: Vec<i64> = mine.iter().map(|r| r.id).collect();
@@ -316,27 +418,34 @@ where
             let subjects: Vec<String> = mine.iter().map(|r| r.subject().to_owned()).collect();
             report.asked += subjects.len();
             match client.restore_states(&subjects).await {
-                Err(e) => restore.failed(kind, &e.to_string()),
+                Err(e) => restore.failed(asker, &e.to_string()),
                 Ok(states) => {
-                    restore.succeeded(kind);
-                    for s in states {
-                        let Some(row) = mine.iter().find(|r| r.subject() == s.subject) else {
-                            continue;
-                        };
-                        match self.apply_answer(row, &s).await {
-                            Ok(ended) => {
-                                report.answered += 1;
-                                report.ended += usize::from(ended);
-                            }
-                            Err(e) => tracing::warn!(
-                                event = "reindex_check_failed",
-                                id = row.id,
-                                subject = row.subject(),
-                                error = %e
-                            ),
-                        }
+                    restore.succeeded(asker);
+                    for row in mine {
+                        let s = states.iter().find(|s| s.subject == row.subject()).cloned();
+                        answers.entry(row.id).or_default().push((asker.clone(), s));
                     }
                 }
+            }
+        }
+        for row in &rows {
+            let Some(got) = answers.get(&row.id) else {
+                continue;
+            };
+            let Some(s) = combine(&row.askers(&identities), got) else {
+                continue;
+            };
+            match self.apply_answer(row, &s).await {
+                Ok(ended) => {
+                    report.answered += 1;
+                    report.ended += usize::from(ended);
+                }
+                Err(e) => tracing::warn!(
+                    event = "reindex_check_failed",
+                    id = row.id,
+                    subject = row.subject(),
+                    error = %e
+                ),
             }
         }
         Ok(())
@@ -468,7 +577,7 @@ where
                          OR (NOT $3 AND o.kind = 'record' AND o.uri = $2)
                       UNION ALL
                       SELECT l.cts::timestamptz FROM label l
-                      WHERE l.src = $5 AND l.uri = $1 AND l.val = '!takedown' AND l.neg) w)
+                      WHERE l.uri = $1 AND l.val = '!takedown' AND l.neg) w)
                      AS waits_end,
                  EXISTS (SELECT 1 FROM subject_record_state
                          WHERE e5_served_at IS NOT NULL AND (uri = $2 OR ($3 AND did = $1)))
@@ -481,7 +590,6 @@ where
         .bind(&probe)
         .bind(account)
         .bind(Utc::now() - settle)
-        .bind(self.own.public_labeler())
         .fetch_one(conn)
         .await
     }
@@ -505,6 +613,10 @@ where
             .takedown_labels_active(&mut c, &profile_uri(&row.subject_did), &row.subject_did)
             .await?
             .1;
+        // : the waits gain "while a prism-removing takedown of
+        // the instance stands on the subject", so another labeler's takedown
+        // is never read as "prism did not re-index".
+        let removing = super::prism_removing_stands(&mut c, row.subject(), None).await?;
         let has_fallback = Self::has_fallback(row, &w);
         let grace = self.grace();
         let mut due = row.due_at.max(row.negated_at + grace);
@@ -564,13 +676,15 @@ where
                         .await;
                 }
             }
-            return self.fallback(index, row, &w, did_down, due).await;
+            return self
+                .fallback(index, row, &w, did_down || removing, due)
+                .await;
         }
         drop(c);
         if row.pds_step {
             // prism finished without the subject: the PDS step alone, with
             // its waits but not the grace again.
-            if w.account_held || w.own_held || row.due_at > w.now {
+            if w.account_held || w.own_held || removing || row.due_at > w.now {
                 return Ok((false, false));
             }
             let s = self.pds_step(row).await;
@@ -605,7 +719,8 @@ where
         if fresh {
             return Ok((false, false));
         }
-        self.fallback(index, row, &w, did_down, due).await
+        self.fallback(index, row, &w, did_down || removing, due)
+            .await
     }
 
     /// The fallback steps, when due and not waiting.
@@ -838,6 +953,28 @@ where
         tx.commit().await?;
         Ok((ended, false))
     }
+}
+
+/// The answer a check uses: the first answer other than
+/// `none` from any identity asked, in ask order; `none` only when every
+/// identity answered `none`; else no answer this round.
+fn combine(askers: &[Asker], got: &[(Asker, Option<SubjectState>)]) -> Option<SubjectState> {
+    let mut all_answered = true;
+    let mut none = None;
+    for a in askers {
+        match got
+            .iter()
+            .find(|(g, _)| g == a)
+            .and_then(|(_, s)| s.as_ref())
+        {
+            Some(s) if s.state != RestoreState::None => return Some(s.clone()),
+            Some(s) => {
+                none.get_or_insert_with(|| s.clone());
+            }
+            None => all_answered = false,
+        }
+    }
+    if all_answered { none } else { None }
 }
 
 /// prism's last answer for a note: only when prism's answer led to it.

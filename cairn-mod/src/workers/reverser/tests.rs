@@ -61,6 +61,7 @@ async fn event(
             &mut tx,
             t,
             &Takedown {
+                labeler_id: crate::model::labeler::PRIMARY,
                 did: AUTHOR,
                 uri: None,
                 record_cid: None,
@@ -332,6 +333,7 @@ async fn timed_takedown(pool: &PgPool, subject: &Subject, flag_uri: &str) {
         &mut tx,
         &matched(),
         &Takedown {
+            labeler_id: crate::model::labeler::PRIMARY,
             did: AUTHOR,
             uri: uri.as_deref(),
             record_cid: None,

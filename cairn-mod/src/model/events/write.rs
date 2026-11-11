@@ -129,44 +129,50 @@ fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
     })
 }
 
-/// Whether `did`'s reporting is muted at `now`: its account
-/// row's `mute_reporting_until` is later.
+/// Whether `did`'s reporting is muted at `now` on labeler `labeler_id`
+///: its account row's `mute_reporting_until` is
+/// later.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn reporting_muted(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let muted: Option<bool> = sqlx::query_scalar(
         "SELECT mute_reporting_until > $2 FROM moderation_subject_status
-         WHERE did = $1 AND record_path = ''",
+         WHERE did = $1 AND record_path = '' AND labeler_id = $3",
     )
     .bind(did)
     .bind(now)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await?
     .flatten();
     Ok(muted.unwrap_or(false))
 }
 
-/// Read a subject's status row.
+/// Read a subject's status row in labeler `labeler_id`'s case space
+///.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn read_status(
     conn: &mut PgConnection,
+    labeler_id: i64,
     subject: &Subject,
 ) -> Result<Option<Status>, sqlx::Error> {
     let row: Option<StatusRow> = sqlx::query_as(&format!(
         "SELECT {STATUS_COLUMNS} FROM moderation_subject_status
-         WHERE did = $1 AND record_path = $2"
+         WHERE did = $1 AND record_path = $2 AND labeler_id = $3"
     ))
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await?;
     row.map(from_row).transpose()
@@ -174,7 +180,8 @@ pub async fn read_status(
 
 /// Whether the subject is muted now: `mute_until > now` on the database
 /// clock, so an expired mute reads
-/// unmuted before the timed reverser's unmute.
+/// unmuted before the timed reverser's unmute. The primary's case space
+/// ( inbox reads it;  makes that per labeler).
 ///
 /// # Errors
 ///
@@ -182,7 +189,7 @@ pub async fn read_status(
 pub async fn muted_now(conn: &mut PgConnection, subject: &Subject) -> Result<bool, sqlx::Error> {
     let muted: Option<bool> = sqlx::query_scalar(
         "SELECT mute_until IS NOT NULL AND mute_until > clock_timestamp()
-         FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = 1",
     )
     .bind(subject.did())
     .bind(subject.status_path())
@@ -285,6 +292,8 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .clone()
             .filter(|c| ev.kind == EventType::Email && !c.is_empty()),
         email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
+        // : hashed only when not the primary.
+        labeler_id: Some(ev.labeler_id),
     }
 }
 
@@ -342,12 +351,14 @@ pub async fn check_external_id(conn: &mut PgConnection, ev: &Event) -> Result<()
     let seen: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM moderation_event
          WHERE action = $1 AND external_id = $2 AND subject_did = $3
-           AND subject_record_path = $4",
+           AND subject_record_path = $4 AND labeler_id = $5
+         LIMIT 1",
     )
     .bind(ev.kind.action())
     .bind(external_id)
     .bind(ev.subject.did())
     .bind(ev.subject.status_path())
+    .bind(ev.labeler_id)
     .fetch_optional(conn)
     .await?;
     if seen.is_some() {
@@ -383,7 +394,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     let now = tx.db_now().await?;
 
     let conn = tx.after_chain_tip()?;
-    let current = read_status(conn, &ev.subject).await?;
+    let current = read_status(conn, ev.labeler_id, &ev.subject).await?;
     check_against_state(conn, ev, current.as_ref()).await?;
     // : a report by a reporter whose reporting is muted at
     // this transaction's clock read is written flagged and changes no
@@ -391,7 +402,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     let flagged;
     let ev = if ev.kind == EventType::Report
         && !ev.reporter_muted
-        && reporting_muted(conn, &ev.created_by, now).await?
+        && reporting_muted(conn, ev.labeler_id, &ev.created_by, now).await?
     {
         flagged = Event {
             reporter_muted: true,
@@ -421,7 +432,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
         current.clone().unwrap_or_else(|| fold(None, ev, now))
     } else {
         let status = fold(current.as_ref(), ev, now);
-        upsert_status(conn, &status).await?;
+        upsert_status(conn, ev.labeler_id, &status).await?;
         status
     };
     // : a tag event's expiring-tag rows.
@@ -496,31 +507,62 @@ pub async fn lock_for_event(tx: &mut OrderedTx, did: &str) -> Result<(), EventEr
 fn is_external_id_conflict(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .and_then(|d| d.constraint())
-        .is_some_and(|c| c == "moderation_event_external_id_idx")
+        .is_some_and(|c| {
+            c == "moderation_event_external_id_idx"
+                || c == "moderation_event_labeler_external_id_idx"
+        })
 }
 
-async fn upsert_status(conn: &mut PgConnection, s: &Status) -> Result<(), sqlx::Error> {
+/// Write the folded row of labeler `labeler_id` (: unique per
+/// `(labeler_id, did, record_path)`). An update, then an insert when no row
+/// was there: the caller holds the DID's `tracked_account` row and the
+/// chain-tip lock, which every event write takes, so no other writer can
+/// insert the row between the two. (An `ON CONFLICT` would have to name
+/// the old `(did, record_path)` key, which the contract step drops, or the
+/// new index, which `cairn migrate` builds outside the migration set.)
+async fn upsert_status(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    s: &Status,
+) -> Result<(), sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE moderation_subject_status SET
+             record_cid = $4, blob_cids = $5, review_state = $6, comment = $7,
+             mute_until = $8, suspend_until = $9, last_reviewed_by = $10,
+             last_reviewed_at = $11, last_reported_at = $12, last_appealed_at = $13,
+             takendown = $14, appealed = $15, tags = $16, updated_at = $17,
+             mute_reporting_until = $18, priority_score = $19
+         WHERE labeler_id = $1 AND did = $2 AND record_path = $3",
+    )
+    .bind(labeler_id)
+    .bind(&s.did)
+    .bind(&s.record_path)
+    .bind(&s.record_cid)
+    .bind(&s.blob_cids)
+    .bind(s.review_state.as_str())
+    .bind(&s.comment)
+    .bind(s.mute_until)
+    .bind(s.suspend_until)
+    .bind(&s.last_reviewed_by)
+    .bind(s.last_reviewed_at)
+    .bind(s.last_reported_at)
+    .bind(s.last_appealed_at)
+    .bind(s.takendown)
+    .bind(s.appealed)
+    .bind(&s.tags)
+    .bind(s.updated_at)
+    .bind(s.mute_reporting_until)
+    .bind(s.priority_score)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if updated > 0 {
+        return Ok(());
+    }
     sqlx::query(&format!(
-        "INSERT INTO moderation_subject_status ({STATUS_COLUMNS})
+        "INSERT INTO moderation_subject_status ({STATUS_COLUMNS}, labeler_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19)
-         ON CONFLICT (did, record_path) DO UPDATE SET
-             mute_reporting_until = EXCLUDED.mute_reporting_until,
-             priority_score = EXCLUDED.priority_score,
-             record_cid = EXCLUDED.record_cid,
-             blob_cids = EXCLUDED.blob_cids,
-             review_state = EXCLUDED.review_state,
-             comment = EXCLUDED.comment,
-             mute_until = EXCLUDED.mute_until,
-             suspend_until = EXCLUDED.suspend_until,
-             last_reviewed_by = EXCLUDED.last_reviewed_by,
-             last_reviewed_at = EXCLUDED.last_reviewed_at,
-             last_reported_at = EXCLUDED.last_reported_at,
-             last_appealed_at = EXCLUDED.last_appealed_at,
-             takendown = EXCLUDED.takendown,
-             appealed = EXCLUDED.appealed,
-             tags = EXCLUDED.tags,
-             updated_at = EXCLUDED.updated_at"
+                 $18, $19, $20)"
     ))
     .bind(&s.did)
     .bind(&s.record_path)
@@ -541,6 +583,7 @@ async fn upsert_status(conn: &mut PgConnection, s: &Status) -> Result<(), sqlx::
     .bind(s.updated_at)
     .bind(s.mute_reporting_until)
     .bind(s.priority_score)
+    .bind(labeler_id)
     .execute(conn)
     .await?;
     Ok(())

@@ -81,6 +81,42 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
     assert_eq!(status, "matched");
 }
 
+/// ,, item 1a: a moderation labeler with no private
+/// twin refuses a report on a `postPrivate` with `400 SubjectOutOfScope`,
+/// before any read, and writes nothing.
+#[sqlx::test]
+async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut app = e.state.clone();
+    app.labelers = app.labelers.clone().with_labeler(
+        3,
+        (
+            "did:web:notwin.example",
+            Arc::new(crate::auth::key::SigningKey::from_bytes([5; 32])),
+        ),
+        None,
+    );
+    let r = route(app, &pool);
+    let v1 = value(POST_PRIVATE, 1);
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let who = e.issuer(REPORTER);
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle_for(&r, 3, &headers, &body(REASON, post_subject(&cid_of(&v1))))
+        .await
+        .unwrap_err();
+    assert_eq!(err.body().error, "SubjectOutOfScope");
+    assert_eq!(
+        err.body().message.as_deref(),
+        Some(crate::model::labels::identity::NO_TWIN)
+    );
+    no_rows(&pool).await;
+    // The primary, with its twin, takes the same report.
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    handle(&r, &headers, &body(REASON, post_subject(&cid_of(&v1))))
+        .await
+        .unwrap();
+}
+
 ///  (third bullet),: a report's `modTool` is stored on
 /// its event as canonical DAG-CBOR, never in `meta`, and `getEvent` shows
 /// it.
