@@ -31,7 +31,10 @@
 //! `takedown_capture_at`. While a takedown of the subject (the record, or
 //! its account) stands, a `captured` or `captured_late` outcome is never
 //! replaced by `failed` or `deleted`, and a `version`, `failed` or `absent`
-//! E5 outcome never by `not_held`.
+//! E5 outcome never by `not_held`. The outcome columns are written only in
+//! the takedown's own event transaction ([`record_outcome`],
+//! [`record_account_outcomes`]), so a capture whose takedown never commits
+//! leaves them as they were.
 //!
 //! **An account takedown** ([`Intake::capture_account`]) captures the
 //! account's profile and every tracked record of the DID (a record with any
@@ -40,9 +43,10 @@
 //! At most 8 E5 calls and 8 PDS reads are in flight; the first
 //! `interactive_first` E5 calls take interactive prism tokens and the rest
 //! the background reserve; after a `429` from the author's PDS no further
-//! read is sent to it. The account check runs once for the DID. Each URI is
-//! stored in its own short transaction under its lock, before the event
-//! transaction; a transaction that fails leaves that URI `failed`.
+//! read is sent to it. The account check runs once for the DID. What each
+//! URI read is stored in its own short transaction under its lock, before
+//! the event transaction; a transaction that fails leaves that URI
+//! `failed`. Each URI's outcome is written by the event transaction.
 //!
 //! Each URI (and the DID) is pre-added to the relay log's tracked set
 //! before its read; the caller commits the returned [`PreAdd`]s with its
@@ -601,7 +605,8 @@ where
     }
 
     /// One URI's capture in its own short transaction under its lock;
-    /// `None` when the transaction failed.
+    /// `None` when the transaction failed. Its outcome columns are left to
+    /// the event transaction ([`record_account_outcomes`]).
     async fn store_capture(&self, reads: &Reads) -> Option<Captured> {
         let run = async {
             let mut tx = OrderedTx::begin(&self.pool).await.map_err(TxFail::Db)?;
@@ -612,7 +617,7 @@ where
             if tx.clear_purge_marks(&reads.did).await.map_err(TxFail::Tx)? {
                 tracing::info!(event = "purge_stopped_by_capture", did = %reads.did);
             }
-            let c = apply_capture(
+            let c = apply_capture_reads(
                 tx.conn(),
                 reads,
                 &self.config.snapshot.public_sources,
@@ -657,30 +662,135 @@ fn failed(uri: &str) -> Captured {
     }
 }
 
-/// Whether a takedown of the URI's record or of its account stands.
+/// Whether a takedown of the URI's record stands, or (with `account`) one of
+/// its account.
 async fn takedown_stands(
     conn: &mut PgConnection,
     did: &str,
     path: &str,
+    account: bool,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND takendown AND (record_path = '' OR record_path = $2))",
+                        WHERE did = $1 AND takendown
+                          AND (record_path = $2 OR ($3 AND record_path = '')))",
     )
     .bind(did)
     .bind(path)
+    .bind(account)
     .fetch_one(conn)
     .await
 }
 
+/// The record path (`collection/rkey`) of an `at://` URI.
+fn record_path(uri: &str) -> &str {
+    uri.strip_prefix("at://")
+        .and_then(|r| r.split_once('/'))
+        .map_or("", |(_, p)| p)
+}
+
 /// Apply a capture read under the URI's lock (in the caller's
-/// transaction): the answers, the agreement and disagreement marks, and the
-/// URI's outcome (module docs).
+/// transaction), then record the URI's outcome there: for a record
+/// takedown, whose event transaction this is (module docs).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn apply_capture<O: OwnTakedownCheck>(
+    conn: &mut PgConnection,
+    reads: &Reads,
+    public_sources: &[PublicSource],
+    own: &O,
+) -> Result<Captured, sqlx::Error> {
+    let c = apply_capture_reads(conn, reads, public_sources, own).await?;
+    let (collection, rkey) = reads.collection_rkey();
+    let stands = takedown_stands(conn, &reads.did, &format!("{collection}/{rkey}"), true).await?;
+    record_outcome(conn, &reads.did, &c, stands).await?;
+    Ok(c)
+}
+
+/// An account takedown's outcomes, written in its event transaction after
+/// its event (#330: a capture whose takedown never commits leaves them
+/// alone). The account takedown being written is this transaction's own, so
+/// the "a takedown stands" guard counts only a record takedown of the URI;
+/// rows are written in URI order.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn record_account_outcomes(
+    conn: &mut PgConnection,
+    did: &str,
+    captured: &[Captured],
+) -> Result<(), sqlx::Error> {
+    let mut sorted: Vec<&Captured> = captured.iter().collect();
+    sorted.sort_by(|a, b| a.uri.cmp(&b.uri));
+    for c in sorted {
+        let stands = takedown_stands(conn, did, record_path(&c.uri), false).await?;
+        record_outcome(conn, did, c, stands).await?;
+    }
+    Ok(())
+}
+
+/// Write one URI's `takedown_capture`, `takedown_capture_at`,
+/// `takedown_capture_e5` and `takedown_capture_pds` (module docs). While
+/// `stands` (another takedown of the subject stands), a `captured` or
+/// `captured_late` outcome is never replaced by `failed` or `deleted`, and a
+/// `version`, `failed` or `absent` E5 outcome never by `not_held`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn record_outcome(
+    conn: &mut PgConnection,
+    did: &str,
+    c: &Captured,
+    stands: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(&c.uri)
+    .bind(did)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE subject_record_state SET
+             takedown_capture_at = CASE
+                 WHEN $2 AND takedown_capture IN ('captured', 'captured_late')
+                      AND $3 IN ('failed', 'deleted') THEN takedown_capture_at
+                 ELSE clock_timestamp() END,
+             takedown_capture = CASE
+                 WHEN $2 AND takedown_capture IN ('captured', 'captured_late')
+                      AND $3 IN ('failed', 'deleted') THEN takedown_capture
+                 ELSE $3 END,
+             takedown_capture_e5 = CASE
+                 WHEN $4::text IS NULL THEN takedown_capture_e5
+                 WHEN $2 AND $4 = 'not_held'
+                      AND takedown_capture_e5 IN ('version', 'failed', 'absent')
+                     THEN takedown_capture_e5
+                 ELSE $4 END,
+             takedown_capture_pds = $5
+         WHERE uri = $1",
+    )
+    .bind(&c.uri)
+    .bind(stands)
+    .bind(c.outcome.as_str())
+    .bind(c.e5.map(E5Capture::as_str))
+    .bind(c.pds.as_str())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Apply a capture read under the URI's lock (in the caller's
+/// transaction): the answers and the agreement and disagreement marks; the
+/// URI's outcome is computed but not written (module docs).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn apply_capture_reads<O: OwnTakedownCheck>(
     conn: &mut PgConnection,
     reads: &Reads,
     public_sources: &[PublicSource],
@@ -763,41 +873,6 @@ pub async fn apply_capture<O: OwnTakedownCheck>(
     } else {
         CaptureOutcome::Failed
     };
-    let (collection, rkey) = reads.collection_rkey();
-    let stands = takedown_stands(conn, &reads.did, &format!("{collection}/{rkey}")).await?;
-    sqlx::query(
-        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
-    )
-    .bind(&reads.uri)
-    .bind(&reads.did)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "UPDATE subject_record_state SET
-             takedown_capture_at = CASE
-                 WHEN $2 AND takedown_capture IN ('captured', 'captured_late')
-                      AND $3 IN ('failed', 'deleted') THEN takedown_capture_at
-                 ELSE clock_timestamp() END,
-             takedown_capture = CASE
-                 WHEN $2 AND takedown_capture IN ('captured', 'captured_late')
-                      AND $3 IN ('failed', 'deleted') THEN takedown_capture
-                 ELSE $3 END,
-             takedown_capture_e5 = CASE
-                 WHEN $4::text IS NULL THEN takedown_capture_e5
-                 WHEN $2 AND $4 = 'not_held'
-                      AND takedown_capture_e5 IN ('version', 'failed', 'absent')
-                     THEN takedown_capture_e5
-                 ELSE $4 END,
-             takedown_capture_pds = $5
-         WHERE uri = $1",
-    )
-    .bind(&reads.uri)
-    .bind(stands)
-    .bind(outcome.as_str())
-    .bind(e5_capture.map(E5Capture::as_str))
-    .bind(pds_capture.as_str())
-    .execute(&mut *conn)
-    .await?;
     Ok(Captured {
         uri: reads.uri.clone(),
         outcome,

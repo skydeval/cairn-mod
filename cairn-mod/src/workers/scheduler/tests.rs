@@ -648,6 +648,94 @@ async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
     assert_eq!(r1.execution_event_id, Some(done.event_id));
 }
 
+/// The capture columns a URI's takedown recorded: `takedown_capture`,
+/// `takedown_capture_e5`, `takedown_capture_pds`, `takedown_capture_at`.
+type CaptureFields = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+);
+
+async fn capture_fields(pool: &PgPool, uri: &str) -> CaptureFields {
+    sqlx::query_as(
+        "SELECT takedown_capture, takedown_capture_e5, takedown_capture_pds, takedown_capture_at
+         FROM subject_record_state WHERE uri = $1",
+    )
+    .bind(uri)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .unwrap_or_default()
+}
+
+/// #330,  #192 (a): a moderator's account takedown commits
+/// while a scheduled fire is capturing. The fire fails "Account is already
+/// taken down", and its capture, whose takedown never commits, leaves the
+/// moderator's takedown's capture columns as they were.
+#[sqlx::test]
+async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    // The fire's E5 calls all take the background reserve, which stalls.
+    *r.background.delay.lock().unwrap() = Duration::from_millis(1500);
+    let s = scheduler(&r);
+    let account = crate::model::subject::Subject::account(AUTHOR).unwrap();
+    let fire = row(&pool, id)
+        .await
+        .takedown()
+        .takedown_event(account.clone(), MODERATOR);
+    let fire_opts = EmitOptions {
+        labelers: &s.route.app.labelers,
+        deadline: Instant::now() + Duration::from_secs(10),
+        interactive_first: 0,
+        background: &*s.route.background,
+        cascade: false,
+        caller: None,
+        scheduled: Some(id),
+        mailer: None,
+    };
+    let moderator = crate::model::events::Event::new(
+        crate::model::events::EventType::Takedown,
+        account,
+        MODERATOR,
+    );
+    let moderator_opts = EmitOptions {
+        labelers: &s.route.app.labelers,
+        deadline: Instant::now() + Duration::from_secs(10),
+        interactive_first: 8,
+        background: &*s.route.background,
+        cascade: false,
+        caller: None,
+        scheduled: None,
+        mailer: None,
+    };
+    let profile = crate::intake::profile_uri(AUTHOR);
+    let (fired, before) = tokio::join!(s.route.intake.emit(&fire, &fire_opts), async {
+        // The fire has passed its pre-checks and is capturing.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.route
+            .intake
+            .emit(&moderator, &moderator_opts)
+            .await
+            .unwrap();
+        capture_fields(&pool, &profile).await
+    });
+    let err = fired.unwrap_err();
+    assert!(is_already_taken_down(&err), "{err}");
+    assert_eq!(takedowns(&pool).await, 1, "only the moderator's");
+    assert!(
+        before.0.is_some() && before.3.is_some(),
+        "the moderator's takedown recorded its capture: {before:?}"
+    );
+    assert_eq!(
+        capture_fields(&pool, &profile).await,
+        before,
+        "the fire's capture left the moderator's takedown's columns alone"
+    );
+}
+
 /// pre-check 5: a batched answer is reused only while at most 10 s
 /// old and only for a DID it holds; an older one is not reused.
 #[sqlx::test]

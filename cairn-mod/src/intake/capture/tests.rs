@@ -568,7 +568,22 @@ async fn an_account_capture_orders_bounds_and_stores_each_uri(pool: PgPool) {
         13,
         "the rest on the reserve"
     );
-    // Each URI's outcome stored.
+    // No outcome is written yet: the takedown's event transaction writes
+    // them.
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM subject_record_state WHERE did = $1 AND takedown_capture IS NOT NULL",
+    )
+    .bind(AUTHOR)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 0);
+    // Written in a transaction, each URI's outcome is stored.
+    let mut c = pool.acquire().await.unwrap();
+    record_account_outcomes(&mut c, AUTHOR, &got.uris)
+        .await
+        .unwrap();
+    drop(c);
     let stored: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM subject_record_state WHERE did = $1 AND takedown_capture IS NOT NULL",
     )

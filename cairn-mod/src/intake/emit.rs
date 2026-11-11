@@ -58,7 +58,7 @@
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
-use super::capture::{CaptureOutcome, apply_capture};
+use super::capture::{self, CaptureOutcome, Captured, apply_capture};
 use super::{
     AuthorResolver, Filed, Intake, Reads, SnapshotStatus, db_error, event_error, is_tracked,
     tx_error,
@@ -414,11 +414,7 @@ where
                     .capture_account(did, opts.deadline, opts.interactive_first, opts.background)
                     .await
                     .map_err(db_error)?;
-                let uris: Vec<(String, CaptureOutcome)> = capture
-                    .uris
-                    .iter()
-                    .map(|c| (c.uri.clone(), c.outcome))
-                    .collect();
+                let uris = capture.uris;
                 // A fire does not run the auto-tagger, so
                 // it fetches no feed for it.
                 let feed = match opts.scheduled {
@@ -526,12 +522,13 @@ where
         })
     }
 
-    /// An account takedown's transaction (its captures are committed).
+    /// An account takedown's transaction (what its captures read is
+    /// committed; their outcomes are written here).
     async fn account_takedown(
         &self,
         tx: &mut OrderedTx,
         ev: &Event,
-        captured: &[(String, CaptureOutcome)],
+        captured: &[Captured],
         target: &TargetMatch,
         opts: &EmitOptions<'_, I>,
         feed: &Feed,
@@ -584,11 +581,19 @@ where
                 .await
                 .map_err(tx_error)?;
         }
-        for (uri, outcome) in captured {
-            if takedown_reread::should_flag(written_rows.wrote, *outcome == CaptureOutcome::Failed)
+        // The capture outcomes, only now that this takedown is written: a
+        // capture whose takedown never commits leaves them alone.
+        {
+            let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+            capture::record_account_outcomes(conn, did, captured)
+                .await
+                .map_err(db_error)?;
+        }
+        for c in captured {
+            if takedown_reread::should_flag(written_rows.wrote, c.outcome == CaptureOutcome::Failed)
             {
                 let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
-                takedown_reread::flag(conn, uri, did, *outcome == CaptureOutcome::Captured)
+                takedown_reread::flag(conn, &c.uri, did, c.outcome == CaptureOutcome::Captured)
                     .await
                     .map_err(db_error)?;
             }
