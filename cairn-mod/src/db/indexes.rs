@@ -18,8 +18,8 @@
 //!   run resumes.
 //!
 //! Each new unique index sits beside the old uniqueness it will replace,
-//! which stays until the contract step (`cairn migrate --contract`, issue
-//! 9-13) drops it: [`CONTRACT_DROPS`] lists each one, and whether it is a
+//! which stays until the contract step (`cairn migrate --contract`,
+//! [`super::contract`]) drops it: [`CONTRACT_DROPS`] lists each one, and whether it is a
 //! table constraint (`ALTER TABLE … DROP CONSTRAINT`) or a plain index
 //! (`DROP INDEX`). The old binary's writes satisfy both, since every row it
 //! writes gets `labeler_id` 1.

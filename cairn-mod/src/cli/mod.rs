@@ -46,7 +46,14 @@ pub enum Command {
         listen: SocketAddr,
     },
     /// Apply the database migrations.
-    Migrate,
+    Migrate {
+        /// Run  contract step instead: drop the old
+        /// single-labeler uniqueness and validate the new foreign keys,
+        /// while the new `cairn serve` serves. Refused until its first start
+        /// has backfilled and every  index is ready.
+        #[arg(long)]
+        contract: bool,
+    },
     /// Operator commands.
     Admin {
         /// The admin command to run.
@@ -97,7 +104,11 @@ pub enum Command {
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Serve { listen } => serve::run(&cli.config, listen),
-        Command::Migrate => migrate(&cli.config),
+        Command::Migrate { contract: false } => migrate(&cli.config),
+        Command::Migrate { contract: true } => match load_config(&cli.config) {
+            Ok(loaded) => runtime().block_on(contract_loaded(&loaded)),
+            Err(code) => code,
+        },
         Command::Admin { command } => admin::run(command, &cli.config),
         Command::PublishServiceRecord {
             password_file,
@@ -158,6 +169,52 @@ fn migrate(config_path: &Path) -> ExitCode {
         Err(code) => return code,
     };
     runtime().block_on(migrate_loaded(&loaded))
+}
+
+/// `cairn migrate --contract`: exit 0 when done (or
+/// already done), 65 when a precondition refuses it (nothing changed), 70
+/// for a database error (the next run resumes).
+async fn contract_loaded(loaded: &config::Loaded) -> ExitCode {
+    use crate::db::contract::{ContractError, contract};
+    let pool = match connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match contract(&pool).await {
+        Ok(done) => {
+            tracing::info!(
+                event = "labelers_contracted",
+                dropped = done.dropped.len(),
+                validated = done.validated.len(),
+                parent_uris = done.parent_uris_dropped
+            );
+            if done.is_noop() {
+                println!("cairn migrate --contract: already done; nothing changed");
+            } else {
+                println!(
+                    "cairn migrate --contract: dropped {} old uniqueness(es), validated {} foreign key(s){}",
+                    done.dropped.len(),
+                    done.validated.len(),
+                    if done.parent_uris_dropped {
+                        ", dropped enforcement_outbox.parent_uris"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e @ (ContractError::NotBackfilled | ContractError::IndexesNotReady(_))) => {
+            tracing::error!(event = "labelers_contract_refused", error = %e);
+            eprintln!("cairn migrate --contract: refused: {e}");
+            ExitCode::from(65)
+        }
+        Err(e) => {
+            tracing::error!(event = "labelers_contract_failed", error = %e);
+            eprintln!("cairn migrate --contract: {e}; run it again to resume");
+            ExitCode::from(exit::DATABASE)
+        }
+    }
 }
 
 async fn migrate_loaded(loaded: &config::Loaded) -> ExitCode {

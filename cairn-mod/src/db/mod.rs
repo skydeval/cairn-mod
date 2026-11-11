@@ -3,6 +3,7 @@
 //!).
 
 pub mod audit;
+pub mod contract;
 pub mod indexes;
 pub mod instance;
 pub mod locks;
