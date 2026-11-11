@@ -340,6 +340,8 @@ fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
         tabs.push(("twin", "Private twin"));
     } else {
         tabs.push(("requests", "Requests and rules"));
+        // Served by its own page (`super::labels`).
+        tabs.push(("labels", "Labels"));
     }
     tabs.extend([("keys", "Keys"), ("publish", "Publish"), ("team", "Team")]);
     tabs.into_iter()

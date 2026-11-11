@@ -139,6 +139,13 @@ pub trait UiService: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
         Box::pin(async { Err(XrpcError::internal()) })
     }
+
+    /// : every labeler identity whose key is
+    /// loaded, for a labels-only labeler's manual writes. A service without
+    /// them cannot write labels.
+    fn labelers(&self) -> Option<crate::model::labels::Labelers> {
+        None
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -288,6 +295,10 @@ where
         req: crate::model::scheduled::schedule::Request,
     ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
         Box::pin(crate::xrpc::scheduled::run_schedule(self, member, req))
+    }
+
+    fn labelers(&self) -> Option<crate::model::labels::Labelers> {
+        Some(self.app.labelers.clone())
     }
 }
 

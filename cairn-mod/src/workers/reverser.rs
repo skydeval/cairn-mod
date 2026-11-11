@@ -121,6 +121,8 @@ pub struct ReverserReport {
     pub orphans: usize,
     /// Tag-expiry reversals written.
     pub tags_expired: usize,
+    /// Labels-only manual expiries taken.
+    pub manual_expired: usize,
 }
 
 /// Why one expiry was not written (logged; it stays due).
@@ -227,6 +229,10 @@ impl Reverser {
                 ),
             }
         }
+        // : labels-only manual expiries leave their
+        // holdings; no event, no PDS push.
+        report.manual_expired =
+            crate::model::labels::holding::expire_due(&self.pool, &self.labelers).await?;
         if report.reversed > 0
             && let Some(p) = &self.pusher
         {

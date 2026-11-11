@@ -79,6 +79,7 @@ pub mod context;
 pub mod email;
 pub mod inbox;
 pub mod labelers;
+pub mod labels;
 pub mod oauth;
 pub mod outbox;
 pub mod publish;
@@ -523,6 +524,7 @@ pub fn router(state: UiState) -> Router {
         .route(reveal::REVEAL_PATH, axum::routing::post(reveal::reveal))
         .route(context::CONTEXT_PATH, get(context::context_listing))
         .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))
+        .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
         .route(outbox::OUTBOX_PATH, get(outbox::outbox))
         .route(outbox::RESOLVE_PATH, axum::routing::post(outbox::resolve))
         .route(safelink::CONFIGURE_PATH, get(safelink::configure))

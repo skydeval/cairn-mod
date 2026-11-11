@@ -12,6 +12,7 @@
 //! the chain-tip lock; see [`emit_for_event`], [`negate_active`],
 //! [`active_rows`] and [`query_labels`].
 
+pub mod holding;
 pub mod identity;
 pub mod sequencer;
 #[cfg(test)]

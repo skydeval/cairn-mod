@@ -157,6 +157,38 @@ async fn insert(
     })
 }
 
+/// Write one labels-only label: `val` on `uri` with no
+/// `cid` and no `exp` (a labels-only label never carries one), stamped
+/// `now`, negating when `neg`, signed and sequenced by `labeler`. No event
+/// wrote it. The transaction must hold the chain-tip lock (: the insert
+/// comes after it, so the commit-order invariant holds).
+///
+/// # Errors
+///
+/// The chain-tip lock is not held; the labeler is unable to sign; a signing
+/// or database error.
+pub(super) async fn write_plain(
+    tx: &mut OrderedTx,
+    labeler: Labeler<'_>,
+    uri: &str,
+    val: &str,
+    neg: bool,
+    now: DateTime<Utc>,
+) -> Result<StoredLabel, LabelError> {
+    let label = Label {
+        ver: 1,
+        src: String::new(),
+        uri: uri.to_owned(),
+        cid: None,
+        val: val.to_owned(),
+        neg,
+        cts: label_time(now),
+        exp: None,
+        sig: None,
+    };
+    insert(tx, labeler, label, None).await
+}
+
 /// The active `(cid, val)` pairs on `uri` among `vals` (all values when
 /// `vals` is empty), judged at `now` (or the database clock when `None`).
 /// `cid` is `None` for a label without one. `src` is `uri`'s labeler's DID
