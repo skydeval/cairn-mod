@@ -72,9 +72,16 @@ pub struct EventFixture {
     report_type: Option<String>,
     duration_in_hours: Option<i32>,
     mod_tool: Option<Vec<u8>>,
+    labeler_id: i64,
 }
 
 impl EventFixture {
+    /// Set the event's labeler (; default 1, the primary).
+    pub fn labeler(mut self, id: i64) -> Self {
+        self.labeler_id = id;
+        self
+    }
+
     /// An event of `action` (e.g. `modEventReport`) on `subject`.
     pub fn new(action: &str, subject: &TestSubject) -> Self {
         Self {
@@ -86,6 +93,7 @@ impl EventFixture {
             report_type: None,
             duration_in_hours: None,
             mod_tool: None,
+            labeler_id: 1,
         }
     }
 
@@ -136,12 +144,12 @@ impl EventFixture {
             "INSERT INTO moderation_event
                  (action, subject_type, subject_did, subject_record_path, subject_uri,
                   subject_cid, comment, report_type, created_by, duration_in_hours, mod_tool,
-                  created_at, chain_seq, prev_hash, hash)
+                  created_at, chain_seq, prev_hash, hash, labeler_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp(),
                      (SELECT 1 + greatest(
                           (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
                           (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
-                     decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))
+                     decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), $12)
              RETURNING id",
         )
         .bind(&self.action)
@@ -155,6 +163,7 @@ impl EventFixture {
         .bind(&self.created_by)
         .bind(self.duration_in_hours)
         .bind(&self.mod_tool)
+        .bind(self.labeler_id)
         .fetch_one(pool)
         .await
         .expect("insert event fixture")

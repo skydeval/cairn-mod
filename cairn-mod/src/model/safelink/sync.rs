@@ -131,14 +131,15 @@ const INCOMING: &str = "incoming AS (
     SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[])
         AS i(url, pattern, action, reason))";
 
-/// Replace `input.source`'s rules with `input.rules`, by `caller` with
-/// `role`.
+/// Replace `input.source`'s rules of labeler `labeler_id`
+/// with `input.rules`, by `caller` with `role`.
 ///
 /// # Errors
 ///
 /// `401`, the checks' `400`, or a database error; nothing is written.
 pub async fn sync_source(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Option<Role>,
     input: &SyncInput,
@@ -157,13 +158,15 @@ pub async fn sync_source(
                  created_by = $5, updated_at = $6
              FROM incoming
              WHERE cur.url = incoming.url AND cur.pattern = incoming.pattern
-               AND cur.source = $7
+               AND cur.source = $7 AND cur.labeler_id = $8
                AND (cur.action IS DISTINCT FROM incoming.action
                     OR cur.reason IS DISTINCT FROM incoming.reason)
              RETURNING cur.*)
          INSERT INTO safelink_event
-             (event_type, url, pattern, action, reason, source, created_by, created_at, comment)
-         SELECT 'updateRule', url, pattern, action, reason, source, created_by, $6, comment
+             (event_type, url, pattern, action, reason, source, created_by, created_at, comment,
+              labeler_id)
+         SELECT 'updateRule', url, pattern, action, reason, source, created_by, $6, comment,
+                labeler_id
          FROM changed
          RETURNING {EVENT_COLUMNS}"
     ))
@@ -174,6 +177,7 @@ pub async fn sync_source(
     .bind(caller)
     .bind(now)
     .bind(source)
+    .bind(labeler_id)
     .fetch_all(tx.conn())
     .await?;
 
@@ -182,16 +186,19 @@ pub async fn sync_source(
          inserted AS (
              INSERT INTO safelink_rule
                  (url, pattern, action, reason, source, created_by, created_at, updated_at,
-                  comment)
-             SELECT url, pattern, action, reason, $5, $6, $7, $7, NULL
+                  comment, labeler_id)
+             SELECT url, pattern, action, reason, $5, $6, $7, $7, NULL, $8
              FROM incoming
              WHERE NOT EXISTS (
                  SELECT 1 FROM safelink_rule AS r
-                 WHERE r.url = incoming.url AND r.pattern = incoming.pattern)
+                 WHERE r.url = incoming.url AND r.pattern = incoming.pattern
+                   AND r.labeler_id = $8)
              RETURNING *)
          INSERT INTO safelink_event
-             (event_type, url, pattern, action, reason, source, created_by, created_at, comment)
-         SELECT 'addRule', url, pattern, action, reason, source, created_by, $7, comment
+             (event_type, url, pattern, action, reason, source, created_by, created_at, comment,
+              labeler_id)
+         SELECT 'addRule', url, pattern, action, reason, source, created_by, $7, comment,
+                labeler_id
          FROM inserted
          RETURNING {EVENT_COLUMNS}"
     ))
@@ -202,6 +209,7 @@ pub async fn sync_source(
     .bind(source)
     .bind(caller)
     .bind(now)
+    .bind(labeler_id)
     .fetch_all(tx.conn())
     .await?;
 
@@ -209,14 +217,15 @@ pub async fn sync_source(
         "WITH {INCOMING},
          deleted AS (
              DELETE FROM safelink_rule AS old
-             WHERE old.source = $5
+             WHERE old.source = $5 AND old.labeler_id = $8
                AND NOT EXISTS (
                    SELECT 1 FROM incoming
                    WHERE incoming.url = old.url AND incoming.pattern = old.pattern)
              RETURNING old.*)
          INSERT INTO safelink_event
-             (event_type, url, pattern, action, reason, source, created_by, created_at, comment)
-         SELECT 'removeRule', url, pattern, action, reason, source, $6, $7, comment
+             (event_type, url, pattern, action, reason, source, created_by, created_at, comment,
+              labeler_id)
+         SELECT 'removeRule', url, pattern, action, reason, source, $6, $7, comment, labeler_id
          FROM deleted
          RETURNING {EVENT_COLUMNS}"
     ))
@@ -227,6 +236,7 @@ pub async fn sync_source(
     .bind(source)
     .bind(caller)
     .bind(now)
+    .bind(labeler_id)
     .fetch_all(tx.conn())
     .await?;
 

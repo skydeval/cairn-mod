@@ -269,7 +269,7 @@ impl Run<'_> {
                 is_automated: true,
                 meta: None,
             };
-            create_activity_as(&self.st.pool, &req, &self.s.did)
+            create_activity_as(&self.st.pool, self.s.labeler_id, &req, &self.s.did)
                 .await
                 .map_err(failed("the account-level note"))?;
             self.done.push("the account-level note");
@@ -317,7 +317,7 @@ impl Run<'_> {
             is_automated: false,
             meta: None,
         };
-        match create_activity_as(&self.st.pool, &req, &self.s.did).await {
+        match create_activity_as(&self.st.pool, self.s.labeler_id, &req, &self.s.did).await {
             Ok(_) => {}
             // A concurrent close by another member.
             Err(e) if e.body().error == "AlreadyInTargetState" => {}
@@ -328,9 +328,14 @@ impl Run<'_> {
     }
 }
 
-/// The report `id` and its subject, or the refusal.
-async fn report_and_subject(st: &UiState, id: i64) -> Result<(ReportRow, Subject), Response> {
-    let r = match report_by_id(&st.pool, id).await {
+/// The report `id` of the session's labeler and its subject, or the
+/// refusal.
+async fn report_and_subject(
+    st: &UiState,
+    s: &Session,
+    id: i64,
+) -> Result<(ReportRow, Subject), Response> {
+    let r = match report_by_id(&st.pool, s.labeler_id, id).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return Err(no_store(page(
@@ -366,7 +371,7 @@ pub async fn action(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let (r, report_subject) = match report_and_subject(&st, id).await {
+    let (r, report_subject) = match report_and_subject(&st, &s, id).await {
         Ok(x) => x,
         Err(resp) => return resp,
     };
@@ -496,7 +501,7 @@ pub async fn no_action(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let (r, subject) = match report_and_subject(&st, id).await {
+    let (r, subject) = match report_and_subject(&st, &s, id).await {
         Ok(x) => x,
         Err(resp) => return resp,
     };
@@ -542,7 +547,7 @@ pub async fn no_action(
             crate::model::reports::check_no_nul("internalNote", n)
                 .map_err(failed("closing the reports"))?;
         }
-        let closed = close_reports_as(&st.pool, &req, &s.did)
+        let closed = close_reports_as(&st.pool, s.labeler_id, &req, &s.did)
             .await
             .map_err(failed("closing the reports"))?;
         run.done.push("closing the reports");

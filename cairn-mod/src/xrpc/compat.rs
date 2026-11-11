@@ -195,10 +195,12 @@ pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.bl
      ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at";
 
 /// The status table with the stored handle and the DID's strike totals
-/// (joined on DID only, on record and account rows alike, as Ozone).
+/// (joined on DID only, on record and account rows alike, as Ozone), the
+/// totals of the status row's own labeler. Callers filter
+/// `s.labeler_id`.
 pub const STATUS_FROM: &str = "moderation_subject_status s \
      LEFT JOIN stored_did_document d ON d.did = s.did \
-     LEFT JOIN account_strike ast ON ast.did = s.did";
+     LEFT JOIN account_strike ast ON ast.did = s.did AND ast.labeler_id = s.labeler_id";
 
 /// `subjectStatusView`.
 pub fn status_view(r: &StatusRow) -> Value {
@@ -253,21 +255,25 @@ pub fn status_view(r: &StatusRow) -> Value {
     v
 }
 
-/// The status row of `(did, record_path)`, if any.
+/// Labeler `labeler_id`'s status row of `(did, record_path)`, if any
+///.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn status_row(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
 ) -> Result<Option<StatusRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.did = $1 AND s.record_path = $2"
+        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM}
+         WHERE s.did = $1 AND s.record_path = $2 AND s.labeler_id = $3"
     ))
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await
 }
@@ -346,18 +352,20 @@ pub async fn subject_labels(
         .collect())
 }
 
-/// `repoView` for `did` with `handle` and `indexed_at`, from stored rows.
+/// `repoView` for `did` with `handle` and `indexed_at`, from stored rows; its
+/// `moderation` is labeler `labeler_id`'s status.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn repo_view(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     handle: Option<&str>,
     indexed_at: DateTime<Utc>,
 ) -> Result<Value, sqlx::Error> {
-    let status = status_row(pool, did, "").await?;
+    let status = status_row(pool, labeler_id, did, "").await?;
     Ok(json!({
         "did": did,
         "handle": handle.unwrap_or(INVALID_HANDLE),
@@ -416,13 +424,15 @@ pub enum RecordForm {
 }
 
 /// The record view of `uri` (at `cid`, else its current version) from
-/// stored rows, value redacted. `None` when no such version is stored.
+/// stored rows, value redacted; its `moderation` (and its repo's) is labeler
+/// `labeler_id`'s status. `None` when no such version is stored.
 ///
 /// # Errors
 ///
 /// A database error; a stored block that no longer decodes is an error too.
 pub async fn record_view(
     pool: &PgPool,
+    labeler_id: i64,
     uri: &str,
     cid: Option<&str>,
     form: RecordForm,
@@ -436,10 +446,11 @@ pub async fn record_view(
     let value = decode_block(&version.value_cbor)
         .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))?;
     let value = compat_value(collection, value_to_json(&value));
-    let status = status_row(pool, did, &format!("{collection}/{rkey}")).await?;
+    let status = status_row(pool, labeler_id, did, &format!("{collection}/{rkey}")).await?;
     let identity = stored_identity(pool, did).await?;
     let repo = repo_view(
         pool,
+        labeler_id,
         did,
         identity.as_ref().and_then(|i| i.0.as_deref()),
         identity.as_ref().map_or(version.observed_at, |i| i.1),

@@ -47,7 +47,7 @@ fn named(name: &str) -> Group {
 }
 
 async fn refresh_rows(pool: &PgPool, d: NaiveDate) -> Vec<StatRow> {
-    compute_rows(pool, d, &Mode::Refresh { queue_ids: vec![] })
+    compute_rows(pool, 1, d, &Mode::Refresh { queue_ids: vec![] })
         .await
         .unwrap()
         .1
@@ -205,7 +205,7 @@ async fn today_counts_open_unmuted_reports_at_the_snapshot(pool: PgPool) {
         .insert(&pool)
         .await;
     let before = db_now(&pool).await;
-    let (t, rows) = compute_rows(&pool, now.date_naive(), &Mode::Today)
+    let (t, rows) = compute_rows(&pool, 1, now.date_naive(), &Mode::Today)
         .await
         .unwrap();
     let after = db_now(&pool).await;
@@ -241,7 +241,7 @@ async fn the_queries_run_in_one_snapshot(pool: PgPool) {
     )
     .insert(&pool)
     .await;
-    let b = batched(&mut tx, d, t).await.unwrap();
+    let b = batched(&mut tx, 1, d, t).await.unwrap();
     tx.commit().await.unwrap();
     let agg = b.get(&StatKey::Aggregate).copied().unwrap_or_default();
     assert_eq!((agg.inbound, agg.pending), (0, 0));
@@ -305,12 +305,12 @@ async fn skewed_child() {
     skew::assert_skewed(&pool, offset).await;
     let before = skew::db_clock(&pool).await;
     let today = before.date_naive();
-    let o = compute_date(&pool, today, &Mode::Refresh { queue_ids: vec![] })
+    let o = compute_date(&pool, 1, today, &Mode::Refresh { queue_ids: vec![] })
         .await
         .unwrap();
     let after = skew::db_clock(&pool).await;
     skew::assert_db_time(o.computed_at, before - TimeDelta::milliseconds(1), after);
-    let live = crate::stats::read::live(&pool, &Group::aggregate())
+    let live = crate::stats::read::live(&pool, 1, &Group::aggregate())
         .await
         .unwrap();
     assert!(live.is_some(), "today follows the database clock");
@@ -322,7 +322,9 @@ async fn skewed_child() {
 #[sqlx::test]
 async fn today_mode_writes_nothing_for_another_day(pool: PgPool) {
     let yesterday = db_today(&pool).await - TimeDelta::days(1);
-    let o = compute_date(&pool, yesterday, &Mode::Today).await.unwrap();
+    let o = compute_date(&pool, 1, yesterday, &Mode::Today)
+        .await
+        .unwrap();
     assert_eq!((o.computed, o.written), (0, 0));
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM report_stat")
         .fetch_one(&pool)
@@ -335,9 +337,9 @@ async fn today_mode_writes_nothing_for_another_day(pool: PgPool) {
 #[sqlx::test]
 async fn today_skips_rows_younger_than_the_ttl(pool: PgPool) {
     let today = db_today(&pool).await;
-    let first = compute_date(&pool, today, &Mode::Today).await.unwrap();
+    let first = compute_date(&pool, 1, today, &Mode::Today).await.unwrap();
     assert!(first.written > 10);
-    let again = compute_date(&pool, today, &Mode::Today).await.unwrap();
+    let again = compute_date(&pool, 1, today, &Mode::Today).await.unwrap();
     assert_eq!((again.computed, again.written), (0, 0));
     sqlx::query(
         "UPDATE report_stat SET computed_at = computed_at - interval '16 minutes'
@@ -347,7 +349,7 @@ async fn today_skips_rows_younger_than_the_ttl(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let third = compute_date(&pool, today, &Mode::Today).await.unwrap();
+    let third = compute_date(&pool, 1, today, &Mode::Today).await.unwrap();
     assert_eq!((third.computed, third.written), (1, 1));
     assert!(third.aggregate_written);
 }
@@ -367,24 +369,86 @@ async fn stored(pool: &PgPool) -> Vec<(String, chrono::DateTime<chrono::Utc>, bo
 async fn the_newer_computation_wins_per_group(pool: PgPool) {
     let d = day();
     let all = Mode::Refresh { queue_ids: vec![] };
-    let (t1, old) = compute_rows(&pool, d, &all).await.unwrap();
+    let (t1, old) = compute_rows(&pool, 1, d, &all).await.unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;
-    let (t2, new) = compute_rows(&pool, d, &all).await.unwrap();
+    let (t2, new) = compute_rows(&pool, 1, d, &all).await.unwrap();
     assert!(t2 > t1);
-    write_rows(&pool, new, false).await.unwrap();
+    write_rows(&pool, 1, new, false).await.unwrap();
     let ids: Vec<i64> = stored(&pool).await.iter().map(|r| r.3).collect();
-    let (written, agg) = write_rows(&pool, old, false).await.unwrap();
+    let (written, agg) = write_rows(&pool, 1, old, false).await.unwrap();
     assert_eq!((written, agg), (0, false));
     let after = stored(&pool).await;
     assert!(after.iter().all(|r| r.1 == t2), "{after:?}");
     assert_eq!(after.iter().map(|r| r.3).collect::<Vec<_>>(), ids);
 }
 
+/// : each labeler's computation counts only its own reports
+/// and writes its own rows; the same group key is a row per labeler, and a
+/// newer write of one labeler's row leaves the other's.
+#[sqlx::test]
+async fn each_labeler_has_its_own_stats(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let d = day();
+    R::new(&TestSubject::account("did:plc:one"), SPAM, at(d, 1, 0))
+        .insert(&pool)
+        .await;
+    for n in ["two", "three"] {
+        let r = R::new(
+            &TestSubject::account(&format!("did:plc:{n}")),
+            SPAM,
+            at(d, 2, 0),
+        )
+        .insert(&pool)
+        .await;
+        sqlx::query("UPDATE report SET labeler_id = $2 WHERE id = $1")
+            .bind(r)
+            .bind(l2)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let all = Mode::Refresh { queue_ids: vec![] };
+    compute_date(&pool, 1, d, &all).await.unwrap();
+    compute_date(&pool, l2, d, &all).await.unwrap();
+    let inbound = |l: i64| {
+        let pool = pool.clone();
+        async move {
+            crate::stats::read::on_date(&pool, l, &Group::aggregate(), d)
+                .await
+                .unwrap()
+                .unwrap()
+                .inbound_count
+        }
+    };
+    assert_eq!(inbound(1).await, Some(1));
+    assert_eq!(inbound(l2).await, Some(2));
+    // A second refresh of labeler 1 rewrites its rows only.
+    let before: Vec<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT computed_at FROM report_stat WHERE labeler_id = $1 ORDER BY group_key",
+    )
+    .bind(l2)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let o = compute_date(&pool, 1, d, &all).await.unwrap();
+    assert!(o.aggregate_written);
+    let after: Vec<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT computed_at FROM report_stat WHERE labeler_id = $1 ORDER BY group_key",
+    )
+    .bind(l2)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    assert_eq!(inbound(l2).await, Some(2));
+}
+
 /// `queueIds [9999, Q, Q]` writes those two groups once each.
 #[sqlx::test]
 async fn listed_queue_ids_write_only_their_groups_once(pool: PgPool) {
     let qid = queue(&pool, "Q").await;
-    let out = crate::stats::refresh::refresh(&pool, day(), day(), &[9999, qid, qid])
+    let out = crate::stats::refresh::refresh(&pool, 1, day(), day(), &[9999, qid, qid])
         .await
         .unwrap();
     assert_eq!(out.written, 2);
@@ -400,21 +464,21 @@ async fn listed_queue_ids_write_only_their_groups_once(pool: PgPool) {
 async fn only_finalization_sets_the_mark(pool: PgPool) {
     let d = day();
     let refresh = Mode::Refresh { queue_ids: vec![] };
-    compute_date(&pool, d, &refresh).await.unwrap();
+    compute_date(&pool, 1, d, &refresh).await.unwrap();
     assert!(
         stored(&pool).await.iter().all(|r| !r.2),
         "a refresh never sets it"
     );
-    let (t_fin, fin_rows) = compute_rows(&pool, d, &Mode::Finalize).await.unwrap();
+    let (t_fin, fin_rows) = compute_rows(&pool, 1, d, &Mode::Finalize).await.unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;
-    compute_date(&pool, d, &refresh).await.unwrap();
-    let (written, agg) = write_rows(&pool, fin_rows, true).await.unwrap();
+    compute_date(&pool, 1, d, &refresh).await.unwrap();
+    let (written, agg) = write_rows(&pool, 1, fin_rows, true).await.unwrap();
     assert_eq!((written, agg), (0, false), "lost to the newer refresh");
     assert!(stored(&pool).await.iter().all(|r| !r.2 && r.1 > t_fin));
-    let o = compute_date(&pool, d, &Mode::Finalize).await.unwrap();
+    let o = compute_date(&pool, 1, d, &Mode::Finalize).await.unwrap();
     assert!(o.aggregate_written);
     assert!(stored(&pool).await.iter().all(|r| r.2), "finalized");
-    compute_date(&pool, d, &refresh).await.unwrap();
+    compute_date(&pool, 1, d, &refresh).await.unwrap();
     assert!(
         stored(&pool).await.iter().all(|r| r.2),
         "a refresh keeps the mark"
@@ -440,10 +504,10 @@ async fn concurrent_writers_never_deadlock(pool: PgPool) {
         }
         tasks.push(tokio::spawn(async move {
             if k % 3 == 0 {
-                compute_date(&pool, today, &Mode::Refresh { queue_ids: vec![] }).await
+                compute_date(&pool, 1, today, &Mode::Refresh { queue_ids: vec![] }).await
             } else {
                 // Unsorted on purpose: the write sorts by key.
-                compute_date(&pool, today, &Mode::Refresh { queue_ids: list }).await
+                compute_date(&pool, 1, today, &Mode::Refresh { queue_ids: list }).await
             }
         }));
     }
@@ -459,7 +523,7 @@ async fn a_held_stats_write_blocks_no_report_write(pool: PgPool) {
     let r = R::new(&TestSubject::account("did:plc:w"), SPAM, at(d, 1, 0))
         .insert(&pool)
         .await;
-    compute_date(&pool, d, &Mode::Refresh { queue_ids: vec![] })
+    compute_date(&pool, 1, d, &Mode::Refresh { queue_ids: vec![] })
         .await
         .unwrap();
     let mut held = pool.begin().await.unwrap();

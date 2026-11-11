@@ -119,7 +119,7 @@ async fn events_relay_rows_and_plc_history(pool: PgPool) {
             ]),
         )],
     );
-    let tl = account_timeline(&pool, &r, DID).await.unwrap();
+    let tl = account_timeline(&pool, 1, &r, DID).await.unwrap();
     assert!(!tl.plc_failed);
     let v = tl.view();
     let d = "tools.ozone.moderation.defs#";
@@ -159,11 +159,11 @@ async fn plc_failures_contribute_nothing(pool: PgPool) {
         [Reply::status(200).delay(Duration::from_secs(8))],
     );
     let started = Instant::now();
-    let tl = account_timeline(&pool, &r, DID).await.unwrap();
+    let tl = account_timeline(&pool, 1, &r, DID).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(6));
     assert!(tl.plc_failed);
     assert_eq!(tl.view(), json!({"timeline": []}));
-    let tl = account_timeline(&pool, &r, "did:web:example.com")
+    let tl = account_timeline(&pool, 1, &r, "did:web:example.com")
         .await
         .unwrap();
     assert!(!tl.plc_failed);

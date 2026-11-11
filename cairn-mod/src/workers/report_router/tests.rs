@@ -228,6 +228,7 @@ async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
         async move {
             settings::upsert(
                 &pool,
+                crate::model::labeler::PRIMARY,
                 SERVICE,
                 "did:plc:admin",
                 Role::Admin,
@@ -290,7 +291,7 @@ async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    crate::xrpc::report::moves::route_reports_as(&pool, lo, hi, Role::Moderator, SERVICE)
+    crate::xrpc::report::moves::route_reports_as(&pool, 1, lo, hi, Role::Moderator, SERVICE)
         .await
         .unwrap();
     assert_eq!(stamp(spam).await, (Some("low".into()), Some(10), Some(600)));

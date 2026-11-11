@@ -219,3 +219,79 @@ async fn priority_levels_and_sets(pool: PgPool) {
         .await;
     assert_eq!(s, 303);
 }
+
+/// ,: the Configure tabs read and write the session's
+/// selected labeler's settings and sets; the primary's are untouched and
+/// not shown.
+#[sqlx::test]
+async fn tabs_follow_the_selected_labeler(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let c = a.csrf.as_str();
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/protected-tags",
+            &a,
+            &[("csrf", c), ("tag", "primary-tag"), ("roles", ROLE_ADMIN)],
+        )
+        .await;
+    assert_eq!(s, 303);
+    let select = |l: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
+                .bind(l)
+                .bind(ADMIN)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    select(l2).await;
+    let (s, body) = e.get("/ui/configure/protected-tags", &a).await;
+    assert_eq!(s, 200);
+    assert!(
+        !body.contains("primary-tag"),
+        "the primary's tag is not shown"
+    );
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/protected-tags",
+            &a,
+            &[("csrf", c), ("tag", "eu-tag"), ("roles", ROLE_ADMIN)],
+        )
+        .await;
+    assert_eq!(s, 303);
+    let (s, _, _) = e
+        .post(
+            "/ui/configure/sets",
+            &a,
+            &[("csrf", c), ("op", "create"), ("name", "eu-set")],
+        )
+        .await;
+    assert_eq!(s, 303);
+    let rows: Vec<(i64, Value)> =
+        sqlx::query_as("SELECT labeler_id, value FROM setting WHERE key = $1 ORDER BY labeler_id")
+            .bind(settings::PROTECTED_TAGS)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, json!({"primary-tag": {"roles": [ROLE_ADMIN]}})),
+            (l2, json!({"eu-tag": {"roles": [ROLE_ADMIN]}})),
+        ]
+    );
+    let sets: Vec<(i64, String)> = sqlx::query_as("SELECT labeler_id, name FROM set_detail")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sets, [(l2, "eu-set".to_owned())]);
+    select(1).await;
+    let (_, body) = e.get("/ui/configure/protected-tags", &a).await;
+    assert!(body.contains("primary-tag") && !body.contains("eu-tag"));
+    let (_, body) = e.get("/ui/configure/sets", &a).await;
+    assert!(!body.contains("eu-set"));
+}

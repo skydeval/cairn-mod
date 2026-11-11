@@ -259,25 +259,31 @@ fn rule_not_found() -> XrpcError {
     XrpcError::bad_request("RuleNotFound", "No active rule found for this URL/domain")
 }
 
-/// The rule at `(url, pattern)`, optionally `FOR UPDATE`.
+/// Labeler `labeler_id`'s rule at `(url, pattern)`,
+/// optionally `FOR UPDATE`.
 async fn rule_at(
     conn: &mut PgConnection,
+    labeler_id: i64,
     url: &str,
     pattern: &str,
     for_update: bool,
 ) -> Result<Option<RuleRow>, sqlx::Error> {
     let lock = if for_update { " FOR UPDATE" } else { "" };
     sqlx::query_as(&format!(
-        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE url = $1 AND pattern = $2{lock}"
+        "SELECT {RULE_COLUMNS} FROM safelink_rule
+         WHERE url = $1 AND pattern = $2 AND labeler_id = $3{lock}"
     ))
     .bind(url)
     .bind(pattern)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await
 }
 
 /// One `safelink_event` row's values.
 pub(crate) struct NewEvent<'a> {
+    /// The labeler whose audit log it is in.
+    pub(crate) labeler_id: i64,
     pub(crate) event_type: EventType,
     pub(crate) url: &'a str,
     pub(crate) pattern: &'a str,
@@ -296,8 +302,9 @@ pub(crate) async fn insert_event(
 ) -> Result<EventRow, sqlx::Error> {
     sqlx::query_as(&format!(
         "INSERT INTO safelink_event
-             (event_type, url, pattern, action, reason, source, created_by, created_at, comment)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             (event_type, url, pattern, action, reason, source, created_by, created_at, comment,
+              labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING {EVENT_COLUMNS}"
     ))
     .bind(e.event_type.as_str())
@@ -309,6 +316,7 @@ pub(crate) async fn insert_event(
     .bind(e.created_by)
     .bind(e.created_at)
     .bind(e.comment)
+    .bind(e.labeler_id)
     .fetch_one(conn)
     .await
 }
@@ -338,6 +346,7 @@ pub fn log_events(events: &[EventRow], caller: &str) {
 /// error; nothing is written.
 pub async fn add_rule(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Option<Role>,
     input: &RuleInput,
@@ -346,7 +355,7 @@ pub async fn add_rule(
     let c = check_rule(input)?;
     let mut tx = SafelinkTx::begin(pool).await?;
     let now = tx.db_now().await?;
-    let existing = rule_at(tx.conn(), c.url, c.pattern.as_str(), false).await?;
+    let existing = rule_at(tx.conn(), labeler_id, c.url, c.pattern.as_str(), false).await?;
     if let Some(r) = &existing
         && r.source != c.source
     {
@@ -355,6 +364,7 @@ pub async fn add_rule(
     let event = insert_event(
         tx.conn(),
         &NewEvent {
+            labeler_id,
             event_type: if existing.is_some() {
                 EventType::UpdateRule
             } else {
@@ -386,7 +396,7 @@ pub async fn add_rule(
         .execute(tx.conn())
         .await?;
     } else {
-        insert_rule(tx.conn(), &c, caller, now).await?;
+        insert_rule(tx.conn(), labeler_id, &c, caller, now).await?;
     }
     tx.commit().await?;
     log_events(std::slice::from_ref(&event), caller);
@@ -395,14 +405,16 @@ pub async fn add_rule(
 
 async fn insert_rule(
     conn: &mut PgConnection,
+    labeler_id: i64,
     c: &Checked<'_>,
     caller: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO safelink_rule
-             (url, pattern, action, reason, source, created_by, created_at, updated_at, comment)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8)",
+             (url, pattern, action, reason, source, created_by, created_at, updated_at, comment,
+              labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
     )
     .bind(c.url)
     .bind(c.pattern.as_str())
@@ -412,6 +424,7 @@ async fn insert_rule(
     .bind(caller)
     .bind(now)
     .bind(c.comment)
+    .bind(labeler_id)
     .execute(conn)
     .await?;
     Ok(())
@@ -425,6 +438,7 @@ async fn insert_rule(
 /// RuleSourceConflict`, or a database error; nothing is written.
 pub async fn update_rule(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Option<Role>,
     input: &RuleInput,
@@ -433,7 +447,7 @@ pub async fn update_rule(
     let c = check_rule(input)?;
     let mut tx = SafelinkTx::begin(pool).await?;
     let now = tx.db_now().await?;
-    let Some(r) = rule_at(tx.conn(), c.url, c.pattern.as_str(), true).await? else {
+    let Some(r) = rule_at(tx.conn(), labeler_id, c.url, c.pattern.as_str(), true).await? else {
         return Err(rule_not_found().into());
     };
     if r.source != c.source {
@@ -442,6 +456,7 @@ pub async fn update_rule(
     let event = insert_event(
         tx.conn(),
         &NewEvent {
+            labeler_id,
             event_type: EventType::UpdateRule,
             url: &r.url,
             pattern: &r.pattern,
@@ -479,6 +494,7 @@ pub async fn update_rule(
 /// nothing is written.
 pub async fn remove_rule(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Option<Role>,
     input: &RemoveInput,
@@ -491,20 +507,21 @@ pub async fn remove_rule(
     let comment = check_comment(input.comment.as_deref())?;
     let mut tx = SafelinkTx::begin(pool).await?;
     let now = tx.db_now().await?;
-    let r = match rule_at(tx.conn(), &input.url, pattern.as_str(), true).await? {
+    let r = match rule_at(tx.conn(), labeler_id, &input.url, pattern.as_str(), true).await? {
         Some(r) if r.source == source => r,
         // A source mismatch is RuleNotFound too.
         _ => return Err(rule_not_found().into()),
     };
-    let event = remove_in(tx.conn(), &r, caller, now, comment).await?;
+    let event = remove_in(tx.conn(), labeler_id, &r, caller, now, comment).await?;
     tx.commit().await?;
     log_events(std::slice::from_ref(&event), caller);
     Ok(event)
 }
 
-/// Write `r`'s `removeRule` event and delete it.
+/// Write `r`'s (labeler `labeler_id`'s) `removeRule` event and delete it.
 async fn remove_in(
     conn: &mut PgConnection,
+    labeler_id: i64,
     r: &RuleRow,
     caller: &str,
     now: chrono::DateTime<chrono::Utc>,
@@ -513,6 +530,7 @@ async fn remove_in(
     let event = insert_event(
         &mut *conn,
         &NewEvent {
+            labeler_id,
             event_type: EventType::RemoveRule,
             url: &r.url,
             pattern: &r.pattern,
@@ -543,6 +561,7 @@ async fn remove_in(
 /// or a database error; nothing is written.
 pub async fn replace_rule(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Option<Role>,
     rule_id: i64,
@@ -555,13 +574,22 @@ pub async fn replace_rule(
     let mut tx = SafelinkTx::begin(pool).await?;
     let now = tx.db_now().await?;
     let r: RuleRow = sqlx::query_as(&format!(
-        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE id = $1 FOR UPDATE"
+        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE id = $1 AND labeler_id = $2 FOR UPDATE"
     ))
     .bind(rule_id)
+    .bind(labeler_id)
     .fetch_optional(tx.conn())
     .await?
     .ok_or_else(rule_not_found)?;
-    let removed = remove_in(tx.conn(), &r, caller, now, Some(REPLACE_COMMENT)).await?;
+    let removed = remove_in(
+        tx.conn(),
+        labeler_id,
+        &r,
+        caller,
+        now,
+        Some(REPLACE_COMMENT),
+    )
+    .await?;
     let pattern = Pattern::parse(&r.pattern)?;
     let c = Checked {
         url: &r.url,
@@ -574,6 +602,7 @@ pub async fn replace_rule(
     let added = insert_event(
         tx.conn(),
         &NewEvent {
+            labeler_id,
             event_type: EventType::AddRule,
             url: c.url,
             pattern: c.pattern.as_str(),
@@ -586,7 +615,7 @@ pub async fn replace_rule(
         },
     )
     .await?;
-    insert_rule(tx.conn(), &c, caller, now).await?;
+    insert_rule(tx.conn(), labeler_id, &c, caller, now).await?;
     tx.commit().await?;
     let events = [removed, added];
     log_events(&events, caller);

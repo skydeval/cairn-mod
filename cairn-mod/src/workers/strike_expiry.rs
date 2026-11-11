@@ -17,6 +17,12 @@
 //!    `N` again, and one `standingChanged` on a change, `source_key`
 //!    `strike-expiry:<did>:<T in ms>`. No per-URI or `tracked_account` lock;
 //! 3. the cursor is set to `T`.
+//!
+//! Strikes and standing are per labeler: step 1
+//! selects distinct `(labeler, DID)` pairs, and step 2 recomputes and judges
+//! standing in that labeler's case space. The primary's notification keeps
+//! its `source_key`; another labeler's is `strike-expiry:<labeler>:<did>:<T
+//! in ms>`, so two labelers' changes at one `T` are two notifications.
 
 use std::time::Duration;
 
@@ -76,19 +82,19 @@ impl StrikeExpiry {
         .fetch_optional(tx.conn())
         .await?
         .flatten();
-        let dids: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT subject_did FROM moderation_event
+        let dids: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT labeler_id, subject_did FROM moderation_event
              WHERE strike_expires_at <= $1 AND strike_count <> 0
                AND ($2::timestamptz IS NULL OR strike_expires_at >= $2)
-             ORDER BY subject_did",
+             ORDER BY labeler_id, subject_did",
         )
         .bind(t)
         .bind(cursor)
         .fetch_all(tx.conn())
         .await?;
         tx.commit().await?;
-        for did in &dids {
-            report.notified += usize::from(self.one(did, t).await?);
+        for (labeler_id, did) in &dids {
+            report.notified += usize::from(self.one(*labeler_id, did, t).await?);
             report.dids += 1;
         }
         sqlx::query(
@@ -103,19 +109,25 @@ impl StrikeExpiry {
         Ok(report)
     }
 
-    async fn one(&self, did: &str, t: DateTime<Utc>) -> Result<bool, TxError> {
+    async fn one(&self, labeler_id: i64, did: &str, t: DateTime<Utc>) -> Result<bool, TxError> {
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_chain_tip().await?;
         let n = tx.db_now().await?;
         let conn = tx.conn();
-        let before = standing(&mut *conn, did, n).await?;
-        recompute(&mut *conn, did, n).await?;
-        let after = standing(&mut *conn, did, n).await?;
+        let before = standing(&mut *conn, labeler_id, did, n).await?;
+        recompute(&mut *conn, labeler_id, did, n).await?;
+        let after = standing(&mut *conn, labeler_id, did, n).await?;
+        let source_key = if labeler_id == crate::model::labeler::PRIMARY {
+            format!("strike-expiry:{did}:{}", t.timestamp_millis())
+        } else {
+            format!("strike-expiry:{labeler_id}:{did}:{}", t.timestamp_millis())
+        };
         let mut wrote = false;
         if after != before {
             wrote = insert_notification(
                 &mut *conn,
                 &NewNotification {
+                    labeler_id,
                     recipient: did,
                     reason: "standingChanged",
                     section: Section::AccountStatus,
@@ -124,7 +136,7 @@ impl StrikeExpiry {
                         "standing": after.as_str(),
                         "previousStanding": before.as_str(),
                     }),
-                    source_key: format!("strike-expiry:{did}:{}", t.timestamp_millis()),
+                    source_key,
                     created_at: n,
                 },
             )

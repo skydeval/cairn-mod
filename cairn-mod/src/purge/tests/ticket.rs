@@ -88,7 +88,7 @@ async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
         purge_pass(&pool, &fake, 1).await.unwrap(),
         [(DID.to_owned(), Purge::Held)]
     );
-    create_activity_as(&pool, &act(esc, ActivityType::Close), "did:plc:m")
+    create_activity_as(&pool, 1, &act(esc, ActivityType::Close), "did:plc:m")
         .await
         .unwrap();
     // A permanently claimed open ticket holds too.
@@ -112,7 +112,7 @@ async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
         [(DID.to_owned(), Purge::Held)]
     );
     // Unclaiming releases the hold (the ticket goes back to open).
-    unclaim_as(&pool, claimed, "did:plc:m").await.unwrap();
+    unclaim_as(&pool, 1, claimed, "did:plc:m").await.unwrap();
     due_now(&pool).await;
     assert_eq!(
         purge_pass(&pool, &fake, 1).await.unwrap(),
@@ -150,10 +150,10 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
         let p = pool.clone();
         let path = tokio::spawn(async move {
             match case {
-                0 => create_activity_as(&p, &act(open, ActivityType::Escalation), "did:plc:m")
+                0 => create_activity_as(&p, 1, &act(open, ActivityType::Escalation), "did:plc:m")
                     .await
                     .map(|_| ()),
-                1 => create_activity_as(&p, &act(open, ActivityType::Assignment), "did:plc:m")
+                1 => create_activity_as(&p, 1, &act(open, ActivityType::Assignment), "did:plc:m")
                     .await
                     .map(|_| ()),
                 2 => claim_as(
@@ -169,11 +169,14 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
                 )
                 .await
                 .map(|_| ()),
-                _ => {
-                    create_activity_as(&p, &act(closed_claimed, ActivityType::Reopen), "did:plc:m")
-                        .await
-                        .map(|_| ())
-                }
+                _ => create_activity_as(
+                    &p,
+                    1,
+                    &act(closed_claimed, ActivityType::Reopen),
+                    "did:plc:m",
+                )
+                .await
+                .map(|_| ()),
             }
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -189,7 +192,7 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
             // Back to closed for the next round (none follows).
             break;
         }
-        create_activity_as(&pool, &act(open, ActivityType::Close), "did:plc:m")
+        create_activity_as(&pool, 1, &act(open, ActivityType::Close), "did:plc:m")
             .await
             .unwrap();
     }

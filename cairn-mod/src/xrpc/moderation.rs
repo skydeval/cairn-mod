@@ -258,7 +258,9 @@ pub(crate) async fn record_detail(
     uri: &str,
     cid: Option<&str>,
 ) -> Result<Option<Value>, Error> {
-    let Some(mut v) = compat::record_view(&st.pool, uri, cid, RecordForm::Detail).await? else {
+    let Some(mut v) =
+        compat::record_view(&st.pool, st.origin.labeler_id, uri, cid, RecordForm::Detail).await?
+    else {
         return Ok(None);
     };
     v["labels"] = json!(compat::subject_labels(&st.pool, &st.origin, uri).await?);
@@ -311,7 +313,14 @@ pub(crate) async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value
             Err(_) => return Ok(None),
         },
     };
-    let mut v = compat::repo_view(&st.pool, did, handle.as_deref(), indexed_at).await?;
+    let mut v = compat::repo_view(
+        &st.pool,
+        st.origin.labeler_id,
+        did,
+        handle.as_deref(),
+        indexed_at,
+    )
+    .await?;
     v["labels"] = json!(compat::subject_labels(&st.pool, &st.origin, did).await?);
     Ok(Some(v))
 }
@@ -429,18 +438,19 @@ pub struct QueueFilter {
     pub reasons: Vec<String>,
 }
 
-/// The `queryStatuses` answer for `p`, judged at `now` (the request's one
-/// database clock read).
+/// The `queryStatuses` answer for `p` in labeler `labeler_id`'s case space
+///, judged at `now` (the request's one database clock read).
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_statuses_page(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
     now: DateTime<Utc>,
 ) -> Result<Value, Error> {
-    let (rows, next) = query_status_rows(pool, p, now, &QueueFilter::default()).await?;
+    let (rows, next) = query_status_rows(pool, labeler_id, p, now, &QueueFilter::default()).await?;
     let statuses: Vec<Value> = rows.iter().map(compat::status_view).collect();
     let mut body = json!({"subjectStatuses": statuses});
     if let Some(c) = next {
@@ -449,22 +459,25 @@ pub async fn query_statuses_page(
     Ok(body)
 }
 
-/// The status rows `queryStatuses` answers for `p` (plus `extra`), judged at
-/// `now`, and the next page's cursor when the page is full.
+/// The status rows `queryStatuses` answers for `p` (plus `extra`) in labeler
+/// `labeler_id`'s case space, judged at `now`, and the
+/// next page's cursor when the page is full.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_status_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
     now: DateTime<Utc>,
     extra: &QueueFilter,
 ) -> Result<(Vec<StatusRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE true"
+        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if !extra.review_states.is_empty() {
         qb.push(" AND s.review_state = ANY(")
             .push_bind(extra.review_states.clone())
@@ -473,7 +486,8 @@ pub async fn query_status_rows(
     if !extra.reasons.is_empty() {
         qb.push(
             " AND EXISTS (SELECT 1 FROM moderation_event r \
-             WHERE r.action = 'modEventReport' AND r.report_type = ANY(",
+             WHERE r.action = 'modEventReport' AND r.labeler_id = s.labeler_id \
+             AND r.report_type = ANY(",
         )
         .push_bind(extra.reasons.clone())
         .push(") AND r.subject_did = s.did AND r.subject_record_path = s.record_path)");
@@ -716,7 +730,7 @@ pub async fn query_statuses(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match query_statuses_page(&st.pool, &p, now).await {
+    match query_statuses_page(&st.pool, st.origin.labeler_id, &p, now).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -831,9 +845,12 @@ fn strike_fields(ev: &mut Value, r: &EventRow) {
     }
 }
 
+/// The event table with its subject's status row in the event's own
+/// labeler.
 const EVENT_FROM: &str = "moderation_event e \
      LEFT JOIN moderation_subject_status s \
        ON s.did = e.subject_did AND s.record_path = e.subject_record_path \
+          AND s.labeler_id = e.labeler_id \
      LEFT JOIN member m ON m.did = e.created_by \
      LEFT JOIN stored_did_document d ON d.did = e.subject_did";
 
@@ -999,13 +1016,18 @@ pub(crate) async fn event_rows_by_ids(
         .collect())
 }
 
-/// The `queryEvents` answer for `p`.
+/// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space
+///.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
-pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value, Error> {
-    let (rows, next) = query_event_rows(pool, p).await?;
+pub async fn query_events_page(
+    pool: &sqlx::PgPool,
+    labeler_id: i64,
+    p: &Params,
+) -> Result<Value, Error> {
+    let (rows, next) = query_event_rows(pool, labeler_id, p).await?;
     let events: Vec<Value> = rows.iter().map(event_view).collect();
     let mut body = json!({"events": events});
     if let Some(c) = next {
@@ -1014,17 +1036,19 @@ pub async fn query_events_page(pool: &sqlx::PgPool, p: &Params) -> Result<Value,
     Ok(body)
 }
 
-/// The event rows `queryEvents` answers for `p`, and the next page's cursor
-/// when the page is full.
+/// The event rows `queryEvents` answers for `p` in labeler `labeler_id`'s
+/// case space, and the next page's cursor when the page
+/// is full.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_event_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<EventRow>, Option<String>), Error> {
-    query_event_rows_with(pool, p, UiEventFilters::default()).await
+    query_event_rows_with(pool, labeler_id, p, UiEventFilters::default()).await
 }
 
 /// Filters cairn's own screens add to [`query_event_rows`]; no wire
@@ -1043,13 +1067,15 @@ pub struct UiEventFilters {
 /// A bad parameter (`400`) or a database error.
 pub async fn query_event_rows_with(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
     ui: UiEventFilters,
 ) -> Result<(Vec<EventRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE true"
+        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if ui.email_not_delivered {
         qb.push(
             " AND e.email_is_delivered = false AND e.action = 'modEventEmail' \
@@ -1205,7 +1231,7 @@ pub async fn query_events(
     if let Err(r) = viewer(&st, &headers, QUERY_EVENTS).await {
         return r;
     }
-    match query_events_page(&st.pool, &Params::parse(q.as_deref())).await {
+    match query_events_page(&st.pool, st.origin.labeler_id, &Params::parse(q.as_deref())).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -1227,9 +1253,10 @@ pub async fn get_event(
         Err(e) => return e.into_response(),
     };
     let row: Result<Option<EventRow>, _> = sqlx::query_as(&format!(
-        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = $1"
+        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = $1 AND e.labeler_id = $2"
     ))
     .bind(id)
+    .bind(st.origin.labeler_id)
     .fetch_optional(&st.pool)
     .await;
     let row = match row {
@@ -1252,7 +1279,9 @@ async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
     if r.subject_record_path.is_empty() {
         return Ok(match compat::stored_identity(&st.pool, did).await? {
             Some((handle, at)) => {
-                let mut v = compat::repo_view(&st.pool, did, handle.as_deref(), at).await?;
+                let mut v =
+                    compat::repo_view(&st.pool, st.origin.labeler_id, did, handle.as_deref(), at)
+                        .await?;
                 v["$type"] = format!("{DEFS}#repoView").into();
                 v
             }
@@ -1260,9 +1289,16 @@ async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
         });
     }
     let uri = format!("at://{did}/{}", r.subject_record_path);
+    let labeler_id = st.origin.labeler_id;
     Ok(
-        match compat::record_view(&st.pool, &uri, r.subject_cid.as_deref(), RecordForm::Plain)
-            .await?
+        match compat::record_view(
+            &st.pool,
+            labeler_id,
+            &uri,
+            r.subject_cid.as_deref(),
+            RecordForm::Plain,
+        )
+        .await?
         {
             Some(mut v) => {
                 v["$type"] = format!("{DEFS}#recordView").into();
@@ -1270,7 +1306,9 @@ async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
             }
             // The event's own version is not held: the current one, else
             // not found.
-            None => match compat::record_view(&st.pool, &uri, None, RecordForm::Plain).await? {
+            None => match compat::record_view(&st.pool, labeler_id, &uri, None, RecordForm::Plain)
+                .await?
+            {
                 Some(mut v) => {
                     v["$type"] = format!("{DEFS}#recordView").into();
                     v

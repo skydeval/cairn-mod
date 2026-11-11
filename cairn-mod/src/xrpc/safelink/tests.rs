@@ -40,6 +40,43 @@ async fn raw(e: &Env, nsid: &str, body: Vec<u8>, who: &Issuer, aud: &str) -> (u1
     (status, resp.json().await.unwrap_or(Value::Null))
 }
 
+/// : each moderation labeler's origin has its own
+/// rules and audit log: the same URL is a rule in each, an update or removal
+/// on one leaves the other's, and each `queryEvents` lists its own events.
+#[sqlx::test]
+async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = e.member("did:plc:m", Role::Moderator).await;
+    let l2 = e.second_labeler().await;
+    let (s, b) = e.post(ADD_RULE, &add_body("a.example"), Some(&m)).await;
+    assert_eq!(s, 200, "{b}");
+    let (s, b) = l2.post(ADD_RULE, &add_body("a.example"), Some(&m)).await;
+    assert_eq!((s, b["eventType"].as_str()), (200, Some("addRule")), "{b}");
+    assert_eq!(counts(&pool).await, (2, 2));
+    let remove = json!({"url": "a.example", "pattern": "domain"});
+    let (s, _) = l2.post(REMOVE_RULE, &remove, Some(&m)).await;
+    assert_eq!(s, 200);
+    let (s, b) = l2.post(REMOVE_RULE, &remove, Some(&m)).await;
+    assert_eq!((s, b["error"].as_str()), (400, Some("RuleNotFound")));
+    let rules = |v: &Value| v["rules"].as_array().unwrap().len();
+    let (_, v) = e.post(QUERY_RULES, &json!({}), Some(&m)).await;
+    assert_eq!(rules(&v), 1, "the primary's rule stands: {v}");
+    let (_, v) = l2.post(QUERY_RULES, &json!({}), Some(&m)).await;
+    assert_eq!(rules(&v), 0, "{v}");
+    let types = |v: &Value| -> Vec<String> {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["eventType"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, v) = e.post(QUERY_EVENTS, &json!({}), Some(&m)).await;
+    assert_eq!(types(&v), ["addRule"]);
+    let (_, v) = l2.post(QUERY_EVENTS, &json!({}), Some(&m)).await;
+    assert_eq!(types(&v), ["removeRule", "addRule"]);
+}
+
 /// verification  over HTTP.
 #[sqlx::test]
 async fn who_can_read_and_write(pool: PgPool) {

@@ -80,7 +80,7 @@ async fn live_stats(pool: PgPool) {
     .insert(&pool)
     .await;
     let today = db_today(&pool).await;
-    crate::stats::refresh::refresh(&pool, today, today, &[])
+    crate::stats::refresh::refresh(&pool, 1, today, today, &[])
         .await
         .unwrap();
     let (_, v) = e.get(GET_LIVE_STATS, "", Some(&a)).await;
@@ -102,6 +102,48 @@ async fn live_stats(pool: PgPool) {
     assert_eq!(v["stats"]["pendingCount"], 1);
 }
 
+/// : `refreshStats` on labeler 2's origin computes
+/// labeler 2's rows; each origin's `getLiveStats` serves its own.
+#[sqlx::test]
+async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
+    let e = env(&pool).await;
+    let a = e.member("did:plc:a", Role::Admin).await;
+    let l2 = e.second_labeler().await;
+    let now = db_now(&pool).await;
+    R::new(&TestSubject::account("did:plc:s"), SPAM, now)
+        .insert(&pool)
+        .await;
+    for n in ["t", "u"] {
+        let r = R::new(&TestSubject::account(&format!("did:plc:{n}")), SPAM, now)
+            .insert(&pool)
+            .await;
+        sqlx::query("UPDATE report SET labeler_id = 2 WHERE id = $1")
+            .bind(r)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let today = db_today(&pool).await.to_string();
+    let body = json!({"startDate": today, "endDate": today});
+    let (s, _) = l2.post(REFRESH_STATS, &body, Some(&a)).await;
+    assert_eq!(s, 200);
+    let labelers: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT labeler_id FROM report_stat")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(labelers, [2], "only labeler 2's rows");
+    let (_, v) = e.get(GET_LIVE_STATS, "", Some(&a)).await;
+    assert_eq!(v, json!({"stats": {}}), "the primary has none yet");
+    let (_, v) = l2.get(GET_LIVE_STATS, "", Some(&a)).await;
+    assert_eq!(v["stats"]["pendingCount"], 2);
+    let (s, _) = e.post(REFRESH_STATS, &body, Some(&a)).await;
+    assert_eq!(s, 200);
+    let (_, v) = e.get(GET_LIVE_STATS, "", Some(&a)).await;
+    assert_eq!(v["stats"]["pendingCount"], 1);
+    let (_, v) = l2.get(GET_LIVE_STATS, "", Some(&a)).await;
+    assert_eq!(v["stats"]["pendingCount"], 2);
+}
+
 ///: limit-2 pages walk every row once by (computedAt, id) desc; two
 /// rows sharing a computed_at page once each; bad cursors are 400.
 #[sqlx::test]
@@ -109,7 +151,7 @@ async fn historical_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
     let d = day();
-    crate::stats::refresh::refresh(&pool, d, d + TimeDelta::days(2), &[])
+    crate::stats::refresh::refresh(&pool, 1, d, d + TimeDelta::days(2), &[])
         .await
         .unwrap();
     // Two more aggregate rows sharing one computed_at, seeded directly.
@@ -252,7 +294,7 @@ async fn list_queues_serves_live_rows(pool: PgPool) {
     .insert(&pool)
     .await;
     let today = db_today(&pool).await;
-    crate::stats::refresh::refresh(&pool, today, today, &[])
+    crate::stats::refresh::refresh(&pool, 1, today, today, &[])
         .await
         .unwrap();
     let q2 = queue(&pool, "Q2").await;

@@ -64,18 +64,18 @@ async fn deleting(pool: PgPool) {
         (a, Some(999), "QueueNotFound"),
         (999, None, "QueueNotFound"),
     ] {
-        let e = delete_queue_as(&pool, q, target, "did:plc:m", Role::Moderator)
+        let e = delete_queue_as(&pool, 1, q, target, "did:plc:m", Role::Moderator)
             .await
             .unwrap_err();
         assert_eq!(&*e.body().error, err);
     }
-    let e = delete_queue_as(&pool, a, None, "did:plc:t", Role::Triage)
+    let e = delete_queue_as(&pool, 1, a, None, "did:plc:t", Role::Triage)
         .await
         .unwrap_err();
     assert_eq!(e.status().as_u16(), 401);
     assert_eq!(where_is(&pool, queued).await.0, a, "nothing moved");
 
-    let n = delete_queue_as(&pool, a, Some(b), "did:plc:m", Role::Moderator)
+    let n = delete_queue_as(&pool, 1, a, Some(b), "did:plc:m", Role::Moderator)
         .await
         .unwrap();
     assert_eq!(n, 2);
@@ -92,7 +92,7 @@ async fn deleting(pool: PgPool) {
             .await
             .unwrap();
     assert!(deleted);
-    let e = delete_queue_as(&pool, a, None, "did:plc:m", Role::Moderator)
+    let e = delete_queue_as(&pool, 1, a, None, "did:plc:m", Role::Moderator)
         .await
         .unwrap_err();
     assert_eq!(&*e.body().error, "QueueNotFound", "already deleted");
@@ -109,7 +109,7 @@ async fn deleting(pool: PgPool) {
                 .0,
         );
     }
-    let n = delete_queue_as(&pool, b, None, "did:plc:m", Role::Moderator)
+    let n = delete_queue_as(&pool, 1, b, None, "did:plc:m", Role::Moderator)
         .await
         .unwrap();
     assert_eq!(n, 1102);
@@ -133,12 +133,12 @@ async fn a_hidden_queue_is_not_found(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let e = delete_queue_as(&pool, a, None, "did:plc:m", Role::Moderator)
+    let e = delete_queue_as(&pool, 1, a, None, "did:plc:m", Role::Moderator)
         .await
         .unwrap_err();
     assert_eq!(&*e.body().error, "QueueNotFound");
     assert!(
-        delete_queue_as(&pool, a, None, "did:plc:admin", Role::Admin)
+        delete_queue_as(&pool, 1, a, None, "did:plc:admin", Role::Admin)
             .await
             .is_ok()
     );
@@ -224,17 +224,17 @@ async fn routing(pool: PgPool) {
         .await;
     let (closed, _) = ReportFixture::new(&s).status("closed").insert(&pool).await;
     for (a, b, err) in [(5, 4, "InvalidRequest"), (1, 5001, "OutOfRange")] {
-        let e = route_reports_as(&pool, a, b, Role::Moderator, "did:web:svc")
+        let e = route_reports_as(&pool, 1, a, b, Role::Moderator, "did:web:svc")
             .await
             .unwrap_err();
         assert_eq!(&*e.body().error, err);
     }
     assert!(
-        route_reports_as(&pool, 1, 5000, Role::Moderator, "did:web:svc")
+        route_reports_as(&pool, 1, 1, 5000, Role::Moderator, "did:web:svc")
             .await
             .is_ok()
     );
-    let e = route_reports_as(&pool, 1, 2, Role::Triage, "did:web:svc")
+    let e = route_reports_as(&pool, 1, 1, 2, Role::Triage, "did:web:svc")
         .await
         .unwrap_err();
     assert_eq!(e.status().as_u16(), 401);
@@ -247,7 +247,7 @@ async fn routing(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let r = route_reports_as(&pool, early, closed, Role::Moderator, "did:web:svc")
+    let r = route_reports_as(&pool, 1, early, closed, Role::Moderator, "did:web:svc")
         .await
         .unwrap();
     assert_eq!(

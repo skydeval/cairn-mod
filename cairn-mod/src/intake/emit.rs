@@ -412,7 +412,8 @@ where
                 .remove_tags
                 .iter()
                 .any(|t| t.starts_with(crate::model::autotag::LANG));
-        self.prefetch_feed(&ev.subject, removes).await
+        self.prefetch_feed(ev.labeler_id, &ev.subject, removes)
+            .await
     }
 
     async fn begin(&self) -> Result<OrderedTx, XrpcError> {

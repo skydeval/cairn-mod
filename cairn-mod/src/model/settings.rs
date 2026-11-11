@@ -154,15 +154,17 @@ pub struct ListQuery {
     pub keys: Vec<String>,
 }
 
-/// `listOptions` for `caller` on an instance whose service DID is
-/// `service_did`: the page and its cursor (the last row's id whenever the
-/// page is non-empty).
+/// `listOptions` for `caller` in labeler `labeler_id`'s settings (
+///: instance scope is the labeler's, personal scope is per member per
+/// labeler) on an instance whose service DID is `service_did`: the page and
+/// its cursor (the last row's id whenever the page is non-empty).
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest` ("invalid cursor"); a database error.
 pub async fn list(
     pool: &PgPool,
+    labeler_id: i64,
     service_did: &str,
     caller: &str,
     q: &ListQuery,
@@ -182,9 +184,11 @@ pub async fn list(
         })
         .transpose()?;
     let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-        "SELECT {COLUMNS} FROM setting WHERE scope = "
+        "SELECT {COLUMNS} FROM setting WHERE labeler_id = "
     ));
-    qb.push_bind(scope.as_str())
+    qb.push_bind(labeler_id)
+        .push(" AND scope = ")
+        .push_bind(scope.as_str())
         .push(" AND did = ")
         .push_bind(owner);
     match q.prefix.as_deref().filter(|p| !p.is_empty()) {
@@ -207,38 +211,43 @@ pub async fn list(
     Ok((rows, next))
 }
 
-/// One option by owner, scope and key.
+/// One option of labeler `labeler_id` by owner, scope and key.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn get(
     conn: &mut PgConnection,
+    labeler_id: i64,
     owner: &str,
     scope: Scope,
     key: &str,
 ) -> Result<Option<OptionRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM setting WHERE did = $1 AND scope = $2 AND key = $3"
+        "SELECT {COLUMNS} FROM setting
+         WHERE labeler_id = $4 AND did = $1 AND scope = $2 AND key = $3"
     ))
     .bind(owner)
     .bind(scope.as_str())
     .bind(key)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await
 }
 
-/// The instance value of `key`, if set (the readers' one unlocked read).
+/// Labeler `labeler_id`'s instance value of `key`, if set (the readers' one
+/// unlocked read).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn instance_value(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
     key: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
-    Ok(get(conn, service_did, Scope::Instance, key)
+    Ok(get(conn, labeler_id, service_did, Scope::Instance, key)
         .await?
         .map(|r| r.value))
 }
@@ -284,8 +293,9 @@ fn priority_gate(key_is_priority: bool, scope: Scope, role: Role) -> Result<(), 
     Ok(())
 }
 
-/// `upsertOption`, by `caller` with `role`: the gates in order,
-/// the validator, the upsert and its read-back. A refusal writes no row.
+/// `upsertOption` in labeler `labeler_id`'s settings, by `caller`
+/// with `role`: the gates in order, the validator, the upsert and its
+/// read-back. A refusal writes no row.
 ///
 /// # Errors
 ///
@@ -293,6 +303,7 @@ fn priority_gate(key_is_priority: bool, scope: Scope, role: Role) -> Result<(), 
 /// message); a database error.
 pub async fn upsert(
     pool: &PgPool,
+    labeler_id: i64,
     service_did: &str,
     caller: &str,
     role: Role,
@@ -308,7 +319,7 @@ pub async fn upsert(
             (caller, None)
         }
         Scope::Instance => {
-            let existing = get(&mut tx, service_did, Scope::Instance, &u.key).await?;
+            let existing = get(&mut tx, labeler_id, service_did, Scope::Instance, &u.key).await?;
             if let Some(m) = existing.as_ref().and_then(|e| e.manager_role.as_deref())
                 && !manageable_roles(role).contains(&m)
             {
@@ -328,6 +339,7 @@ pub async fn upsert(
             }
             validate(
                 &mut tx,
+                labeler_id,
                 service_did,
                 &u.key,
                 &u.value,
@@ -340,14 +352,13 @@ pub async fn upsert(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query(
+    // Insert, else update the labeler's row (: the uniqueness
+    // key gains `labeler_id`, so no key is named as a conflict target).
+    let inserted = sqlx::query(
         "INSERT INTO setting (key, did, value, description, manager_role, scope, created_by,
-                              last_updated_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $2, $2, $7, $7)
-         ON CONFLICT (did, scope, key) DO UPDATE SET
-             value = EXCLUDED.value, updated_at = EXCLUDED.updated_at,
-             description = EXCLUDED.description, manager_role = EXCLUDED.manager_role,
-             last_updated_by = EXCLUDED.last_updated_by",
+                              last_updated_by, created_at, updated_at, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $2, $2, $7, $7, $8)
+         ON CONFLICT DO NOTHING",
     )
     .bind(&u.key)
     .bind(owner)
@@ -356,9 +367,28 @@ pub async fn upsert(
     .bind(&manager_role)
     .bind(u.scope.as_str())
     .bind(now)
+    .bind(labeler_id)
     .execute(&mut *tx)
-    .await?;
-    let row = get(&mut tx, owner, u.scope, &u.key)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        sqlx::query(
+            "UPDATE setting SET value = $3, updated_at = $7, description = $4,
+                                manager_role = $5, last_updated_by = $2
+             WHERE labeler_id = $8 AND did = $2 AND scope = $6 AND key = $1",
+        )
+        .bind(&u.key)
+        .bind(owner)
+        .bind(&u.value)
+        .bind(u.description.as_deref().unwrap_or(""))
+        .bind(&manager_role)
+        .bind(u.scope.as_str())
+        .bind(now)
+        .bind(labeler_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let row = get(&mut tx, labeler_id, owner, u.scope, &u.key)
         .await?
         .ok_or_else(XrpcError::internal)?;
     tx.commit().await?;
@@ -372,15 +402,17 @@ pub async fn upsert(
     Ok(row)
 }
 
-/// `removeOptions`, by `caller` with `role`. Keys that are absent
-/// or not deletable by the caller are skipped silently; a row with a null
-/// `managerRole` is never deleted from the instance scope (as Ozone).
+/// `removeOptions` in labeler `labeler_id`'s settings, by `caller`
+/// with `role`. Keys that are absent or not deletable by the caller are
+/// skipped silently; a row with a null `managerRole` is never deleted from
+/// the instance scope (as Ozone).
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest`, `401 AuthenticationRequired`; a database error.
 pub async fn remove(
     pool: &PgPool,
+    labeler_id: i64,
     service_did: &str,
     caller: &str,
     role: Role,
@@ -391,17 +423,21 @@ pub async fn remove(
     let mut tx = pool.begin().await?;
     let removed = match scope {
         Scope::Personal => sqlx::query(
-            "DELETE FROM setting WHERE scope = 'personal' AND did = $1 AND key = ANY($2)",
+            "DELETE FROM setting
+             WHERE labeler_id = $3 AND scope = 'personal' AND did = $1 AND key = ANY($2)",
         )
         .bind(caller)
         .bind(keys)
+        .bind(labeler_id)
         .execute(&mut *tx)
         .await?
         .rows_affected(),
         Scope::Instance => {
             let has = |k: &str| keys.iter().any(|x| x == k);
             if has(PRIORITY_LEVELS) && !has(REPORT_PRIORITY_LEVELS) {
-                let mapping = instance_value(&mut tx, service_did, REPORT_PRIORITY_LEVELS).await?;
+                let mapping =
+                    instance_value(&mut tx, labeler_id, service_did, REPORT_PRIORITY_LEVELS)
+                        .await?;
                 if mapping
                     .as_ref()
                     .and_then(Value::as_object)
@@ -418,12 +454,14 @@ pub async fn remove(
                 .map(|r| (*r).to_owned())
                 .collect();
             sqlx::query(
-                "DELETE FROM setting WHERE scope = 'instance' AND did = $1 AND key = ANY($2)
+                "DELETE FROM setting
+                 WHERE labeler_id = $4 AND scope = 'instance' AND did = $1 AND key = ANY($2)
                    AND manager_role = ANY($3)",
             )
             .bind(service_did)
             .bind(keys)
             .bind(roles)
+            .bind(labeler_id)
             .execute(&mut *tx)
             .await?
             .rows_affected()
@@ -495,6 +533,7 @@ fn as_num(v: &Value) -> Option<f64> {
 /// reads of the priority pair).
 pub async fn validate(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
     key: &str,
     value: &Value,
@@ -729,7 +768,8 @@ pub async fn validate(
                     return Err(bad(format!("Priority level score {score} must be unique")).into());
                 }
             }
-            let mapping = instance_value(conn, service_did, REPORT_PRIORITY_LEVELS).await?;
+            let mapping =
+                instance_value(conn, labeler_id, service_did, REPORT_PRIORITY_LEVELS).await?;
             known_levels(mapping.as_ref(), Some(value))?;
             Ok(())
         }
@@ -748,7 +788,7 @@ pub async fn validate(
                     .into());
                 }
             }
-            let levels = instance_value(conn, service_did, PRIORITY_LEVELS).await?;
+            let levels = instance_value(conn, labeler_id, service_did, PRIORITY_LEVELS).await?;
             known_levels(Some(value), levels.as_ref())?;
             Ok(())
         }
@@ -808,16 +848,17 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
     })
 }
 
-/// The instance `protectedTags`, tag → rule.
+/// Labeler `labeler_id`'s instance `protectedTags`, tag → rule.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn protected_tags(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
 ) -> Result<std::collections::BTreeMap<String, TagRule>, sqlx::Error> {
-    let v = instance_value(conn, service_did, PROTECTED_TAGS).await?;
+    let v = instance_value(conn, labeler_id, service_did, PROTECTED_TAGS).await?;
     Ok(v.as_ref()
         .and_then(Value::as_object)
         .map(|m| {
@@ -836,34 +877,40 @@ pub async fn protected_tags(
         .unwrap_or_default())
 }
 
-/// The instance `policyList`, as stored (an object, else empty).
+/// Labeler `labeler_id`'s instance `policyList`, as stored (an object, else
+/// empty).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn policy_list(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
 ) -> Result<Map<String, Value>, sqlx::Error> {
-    Ok(instance_value(conn, service_did, POLICY_LIST)
+    Ok(instance_value(conn, labeler_id, service_did, POLICY_LIST)
         .await?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default())
 }
 
-/// The instance `severityLevels`, as stored (an object, else empty).
+/// Labeler `labeler_id`'s instance `severityLevels`, as stored (an object,
+/// else empty).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn severity_levels(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
 ) -> Result<Map<String, Value>, sqlx::Error> {
-    Ok(instance_value(conn, service_did, SEVERITY_LEVELS)
-        .await?
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default())
+    Ok(
+        instance_value(conn, labeler_id, service_did, SEVERITY_LEVELS)
+            .await?
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+    )
 }
 
 /// One priority level (`ozone/setting/types.ts`).
@@ -896,17 +943,20 @@ impl PriorityPair {
     }
 }
 
-/// The instance priority pair, read once per batch or request.
+/// Labeler `labeler_id`'s instance priority pair, read once per
+/// batch or request.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn priority_pair(
     conn: &mut PgConnection,
+    labeler_id: i64,
     service_did: &str,
 ) -> Result<PriorityPair, sqlx::Error> {
-    let levels = instance_value(conn, service_did, PRIORITY_LEVELS).await?;
-    let mapping = instance_value(&mut *conn, service_did, REPORT_PRIORITY_LEVELS).await?;
+    let levels = instance_value(conn, labeler_id, service_did, PRIORITY_LEVELS).await?;
+    let mapping =
+        instance_value(&mut *conn, labeler_id, service_did, REPORT_PRIORITY_LEVELS).await?;
     let num = |v: Option<&Value>| {
         v.and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok())

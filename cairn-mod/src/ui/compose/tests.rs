@@ -549,6 +549,7 @@ async fn configure_policies(pool: &PgPool) {
     ] {
         settings::upsert(
             pool,
+            crate::model::labeler::PRIMARY,
             &svc,
             "did:plc:configadmin",
             Role::Admin,
@@ -579,6 +580,7 @@ async fn the_automated_strike_email(pool: PgPool) {
     configure_policies(&pool).await;
     let t = crate::communication::templates::create(
         &pool,
+        1,
         MODERATOR,
         &crate::communication::templates::NewTemplate {
             name: "strike".into(),

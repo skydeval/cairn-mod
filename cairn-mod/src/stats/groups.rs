@@ -183,18 +183,19 @@ pub fn report_type_groups() -> Vec<Group> {
         .collect()
 }
 
-/// Every group a computation writes, in Ozone's order (`enumerateGroups`):
-/// the aggregate; each queue that is enabled and not deleted, strict queues
-/// included (by id); the unqueued reports (`-1`); each active member (not
-/// disabled) whose role is admin, moderator or triage (by DID); the nine
-/// report-type groups.
+/// Every group a computation of labeler `labeler_id` writes, in Ozone's
+/// order (`enumerateGroups`): the aggregate; each of its queues that is
+/// enabled and not deleted, strict queues included;
+/// the unqueued reports (`-1`); each active member (not disabled) whose role
+/// is admin, moderator or triage (by DID; the instance roster until roles
+/// are per labeler); the nine report-type groups.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn enumerate_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
+pub async fn enumerate_groups(pool: &PgPool, labeler_id: i64) -> Result<Vec<Group>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    enumerate_groups_on(&mut conn).await
+    enumerate_groups_on(&mut conn, labeler_id).await
 }
 
 /// [`enumerate_groups`] on one connection (a computation's snapshot).
@@ -202,10 +203,15 @@ pub async fn enumerate_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> 
 /// # Errors
 ///
 /// A database error.
-pub async fn enumerate_groups_on(conn: &mut sqlx::PgConnection) -> Result<Vec<Group>, sqlx::Error> {
+pub async fn enumerate_groups_on(
+    conn: &mut sqlx::PgConnection,
+    labeler_id: i64,
+) -> Result<Vec<Group>, sqlx::Error> {
     let queues: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM report_queue WHERE enabled AND deleted_at IS NULL ORDER BY id",
+        "SELECT id FROM report_queue
+         WHERE enabled AND deleted_at IS NULL AND labeler_id = $1 ORDER BY id",
     )
+    .bind(labeler_id)
     .fetch_all(&mut *conn)
     .await?;
     let members: Vec<String> = sqlx::query_scalar(

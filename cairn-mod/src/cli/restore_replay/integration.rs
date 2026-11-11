@@ -430,7 +430,7 @@ async fn the_parity_steps_replay_a_restored_database(pool: PgPool) {
         json!(a_start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
     );
     assert_eq!(
-        crate::ui::strikes::suspension_start(&pool, A)
+        crate::ui::strikes::suspension_start(&pool, 1, A)
             .await
             .unwrap(),
         Some(a_start),

@@ -72,13 +72,16 @@ fn rbac(caller: &str, role: Role, did: &str) -> Result<(), XrpcError> {
     Ok(())
 }
 
-/// Make `did` a member of queue `queue_id`, called by `caller` with `role`.
+/// Make `did` a member of queue `queue_id` of labeler `labeler_id` (another
+/// labeler's queue is `400 InvalidAssignment`, as a missing one, 
+///), called by `caller` with `role`.
 ///
 /// # Errors
 ///
 /// The refusals of the module docs, or `500`; nothing is written.
 pub async fn join_as(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Role,
     queue_id: i32,
@@ -94,9 +97,10 @@ pub async fn join_as(
         tx.lock_queue_rows(&[queue_id]).await.map_err(tx_error)?;
         let queue: Option<bool> = sqlx::query_scalar(
             "SELECT strict_access FROM report_queue
-             WHERE id = $1 AND enabled AND deleted_at IS NULL",
+             WHERE id = $1 AND enabled AND deleted_at IS NULL AND labeler_id = $2",
         )
         .bind(queue_id)
+        .bind(labeler_id)
         .fetch_optional(tx.conn())
         .await
         .map_err(db)?;
@@ -128,12 +132,13 @@ pub async fn join_as(
             .await
             .map_err(db),
             None => sqlx::query_as(&format!(
-                "INSERT INTO moderator_assignment (did, queue_id, start_at, end_at)
-                 VALUES ($1, $2, $3, NULL) RETURNING {ASSIGNMENT_COLUMNS}"
+                "INSERT INTO moderator_assignment (did, queue_id, start_at, end_at, labeler_id)
+                 VALUES ($1, $2, $3, NULL, $4) RETURNING {ASSIGNMENT_COLUMNS}"
             ))
             .bind(did)
             .bind(queue_id)
             .bind(now)
+            .bind(labeler_id)
             .fetch_one(tx.conn())
             .await
             .map_err(db),
@@ -152,14 +157,15 @@ pub async fn join_as(
     }
 }
 
-/// End `did`'s active membership of queue `queue_id`, called by `caller`
-/// with `role`.
+/// End `did`'s active membership of queue `queue_id` in labeler
+/// `labeler_id`, called by `caller` with `role`.
 ///
 /// # Errors
 ///
 /// `403 Forbidden`, `400 InvalidAssignment`, or `500`.
 pub async fn leave_as(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Role,
     queue_id: i32,
@@ -170,6 +176,7 @@ pub async fn leave_as(
         "WITH now AS (SELECT clock_timestamp() AS t),
               hit AS (SELECT m.id FROM moderator_assignment m, now
                       WHERE m.did = $1 AND m.queue_id = $2 AND m.report_id IS NULL
+                        AND m.labeler_id = $3
                         AND (m.end_at IS NULL OR m.end_at > now.t)
                       ORDER BY m.id LIMIT 1)
          UPDATE moderator_assignment SET end_at = (SELECT t FROM now)
@@ -177,6 +184,7 @@ pub async fn leave_as(
     )
     .bind(did)
     .bind(queue_id)
+    .bind(labeler_id)
     .execute(pool)
     .await
     .map_err(db)?;
@@ -200,7 +208,8 @@ pub async fn assign_moderator(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    let row = match join_as(&st.pool, &caller, role, input.queue_id, &input.did).await {
+    let l = st.origin.labeler_id;
+    let row = match join_as(&st.pool, l, &caller, role, input.queue_id, &input.did).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -225,19 +234,22 @@ pub async fn unassign_moderator(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    match leave_as(&st.pool, &caller, role, input.queue_id, &input.did).await {
+    let l = st.origin.labeler_id;
+    match leave_as(&st.pool, l, &caller, role, input.queue_id, &input.did).await {
         Ok(()) => axum::http::StatusCode::OK.into_response(),
         Err(e) => e.into_response(),
     }
 }
 
-/// The memberships `getAssignments` answers for `p`, and the next cursor.
+/// The memberships `getAssignments` answers for `p` in labeler
+/// `labeler_id`'s case space, and the next cursor.
 ///
 /// # Errors
 ///
 /// A bad parameter or a database error.
 pub async fn membership_rows(
     pool: &PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<AssignmentRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
@@ -251,8 +263,9 @@ pub async fn membership_rows(
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {ASSIGNMENT_COLUMNS} FROM moderator_assignment, \
          (SELECT clock_timestamp() AS t) now \
-         WHERE report_id IS NULL AND queue_id IS NOT NULL"
+         WHERE report_id IS NULL AND queue_id IS NOT NULL AND labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if p.bool("onlyActive")?.unwrap_or(true) {
         qb.push(" AND (end_at IS NULL OR end_at > now.t)");
     }
@@ -302,7 +315,7 @@ pub async fn get_assignments(
     }
     let p = Params::parse(q.as_deref());
     let r = async {
-        let (rows, next) = membership_rows(&st.pool, &p).await?;
+        let (rows, next) = membership_rows(&st.pool, st.origin.labeler_id, &p).await?;
         let mut out = Vec::with_capacity(rows.len());
         for a in &rows {
             // A membership whose queue is gone is left out (Ozone fails

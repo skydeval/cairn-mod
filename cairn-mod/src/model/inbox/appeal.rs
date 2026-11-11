@@ -116,32 +116,39 @@ impl Eligibility {
 const TICKET_COLUMNS: &str =
     "id, event_id, status, created_at, updated_at, closed_at, action_event_ids";
 
-/// The subject's newest open ticket and its latest closed one.
+/// The subject's newest open ticket and its latest closed one in labeler
+/// `labeler_id`'s case space (appeals are reports and follow them, 
+///).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn candidates(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
 ) -> Result<(Option<Ticket>, Option<Ticket>), sqlx::Error> {
     let open: Option<Ticket> = sqlx::query_as(&format!(
         "SELECT {TICKET_COLUMNS} FROM report
          WHERE did = $1 AND record_path = $2 AND {APPEAL_REPORT_SQL} AND status <> 'closed'
+           AND labeler_id = $3
          ORDER BY id DESC LIMIT 1"
     ))
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     let closed: Option<Ticket> = sqlx::query_as(&format!(
         "SELECT {TICKET_COLUMNS} FROM report
          WHERE did = $1 AND record_path = $2 AND {APPEAL_REPORT_SQL} AND status = 'closed'
+           AND labeler_id = $3
          ORDER BY closed_at DESC NULLS FIRST, id DESC LIMIT 1"
     ))
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     Ok((open, closed))
@@ -163,10 +170,11 @@ pub fn eligibility(open: Option<&Ticket>, closed: Option<&Ticket>) -> Eligibilit
 /// A database error.
 pub async fn ticket(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
 ) -> Result<Option<Ticket>, sqlx::Error> {
-    let (open, closed) = candidates(conn, did, record_path).await?;
+    let (open, closed) = candidates(conn, labeler_id, did, record_path).await?;
     Ok(open.or(closed))
 }
 
@@ -188,27 +196,31 @@ pub fn window_open(t: DateTime<Utc>, months: u32, now: DateTime<Utc>) -> bool {
 /// A database error.
 pub async fn latest_appealable_at(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(&format!(
         "SELECT max(created_at) FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}"
+         WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
+           AND labeler_id = $3"
     ))
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_one(conn)
     .await
 }
 
-/// The newest appealable event on the subject after `after` (step 9 with no
-/// `action`), if any.
+/// The newest appealable event of labeler `labeler_id` on the subject after
+/// `after` (step 9 with no `action`), if any.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn latest_appealable_after(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
     after: DateTime<Utc>,
@@ -216,11 +228,12 @@ pub async fn latest_appealable_after(
     sqlx::query_scalar(&format!(
         "SELECT max(created_at) FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
-           AND created_at > $3"
+           AND created_at > $3 AND labeler_id = $4"
     ))
     .bind(did)
     .bind(record_path)
     .bind(after)
+    .bind(labeler_id)
     .fetch_one(conn)
     .await
 }
@@ -303,16 +316,18 @@ pub async fn outcome_of(
 /// A database error.
 pub async fn flag_pending(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND appealed IS TRUE
+                        WHERE did = $1 AND appealed IS TRUE AND labeler_id = $3
                           AND (record_path = '' OR record_path = $2))",
     )
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_one(conn)
     .await
 }
@@ -385,31 +400,34 @@ impl AppealState {
     }
 }
 
-/// Derive the subject's appeal state at `now`.
+/// Derive the subject's appeal state in labeler `labeler_id`'s case space
+/// at `now`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn derive(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
     window_months: u32,
     reason_listed: bool,
     now: DateTime<Utc>,
 ) -> Result<AppealState, sqlx::Error> {
-    let (open, closed) = candidates(conn, did, record_path).await?;
+    let (open, closed) = candidates(conn, labeler_id, did, record_path).await?;
     let elig = eligibility(open.as_ref(), closed.as_ref());
     let ticket = open.or(closed);
-    let latest = latest_appealable_at(conn, did, record_path).await?;
+    let latest = latest_appealable_at(conn, labeler_id, did, record_path).await?;
     let until = latest.map(|t| window_end(t, window_months));
-    let flag = flag_pending(conn, did, record_path).await?;
+    let flag = flag_pending(conn, labeler_id, did, record_path).await?;
     let last_appealed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
         "SELECT last_appealed_at FROM moderation_subject_status
-         WHERE did = $1 AND record_path = $2",
+         WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
     )
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_optional(&mut *conn)
     .await?
     .flatten();

@@ -90,7 +90,7 @@ pub struct StatsComputer {
     pub interval_minutes: i64,
     /// `[stats] finalize_after_minutes`.
     pub finalize_after_minutes: u32,
-    abandoned: Mutex<HashSet<NaiveDate>>,
+    abandoned: Mutex<HashSet<(i64, NaiveDate)>>,
 }
 
 /// Whether the router has materialized every report event created before
@@ -123,12 +123,33 @@ async fn router_cursor(pool: &PgPool) -> Result<Option<i64>, sqlx::Error> {
     .map(Option::flatten)
 }
 
-/// Whether `date`'s aggregate row is marked final: `None` with no row.
-async fn aggregate_final(pool: &PgPool, date: NaiveDate) -> Result<Option<bool>, sqlx::Error> {
-    sqlx::query_scalar("SELECT finalized FROM report_stat WHERE date = $1 AND group_key = $2")
-        .bind(date)
-        .bind(Group::aggregate().key())
-        .fetch_optional(pool)
+/// Whether labeler `labeler_id`'s aggregate row of `date` is marked final:
+/// `None` with no row.
+async fn aggregate_final(
+    pool: &PgPool,
+    labeler_id: i64,
+    date: NaiveDate,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT finalized FROM report_stat
+         WHERE date = $1 AND group_key = $2 AND labeler_id = $3",
+    )
+    .bind(date)
+    .bind(Group::aggregate().key())
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Every moderation labeler, by id (: each has its own stats;
+/// a labels-only labeler has no reports).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn moderation_labelers(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM labeler WHERE kind = 'moderation' ORDER BY id")
+        .fetch_all(pool)
         .await
 }
 
@@ -147,22 +168,40 @@ impl StatsComputer {
         }
     }
 
-    /// Yesterday's step at `t0` (module docs).
+    /// Yesterday's step at `t0` (module docs) for every moderation labeler
+    ///, each on its own; the primary's outcome is returned
+    /// (the first labeler's error stops the step). The pending gauge is 1
+    /// while the router gate warns for any.
     ///
     /// # Errors
     ///
     /// A database error.
     pub async fn finalize_yesterday(&self, t0: DateTime<Utc>) -> Result<Finalization, sqlx::Error> {
+        let mut first = None;
+        let mut warned_any = false;
+        for l in moderation_labelers(&self.pool).await? {
+            let f = self.finalize_yesterday_of(l, t0).await?;
+            warned_any |= matches!(f, Finalization::RouterBehind { warned: true });
+            first.get_or_insert(f);
+        }
+        set_gauge(PENDING_GAUGE, if warned_any { 1.0 } else { 0.0 });
+        Ok(first.unwrap_or(Finalization::AlreadyFinal))
+    }
+
+    /// Labeler `labeler_id`'s yesterday step at `t0`.
+    async fn finalize_yesterday_of(
+        &self,
+        labeler_id: i64,
+        t0: DateTime<Utc>,
+    ) -> Result<Finalization, sqlx::Error> {
         let today = t0.date_naive();
         let yesterday = today - TimeDelta::days(1);
-        if aggregate_final(&self.pool, yesterday).await? == Some(true) {
-            set_gauge(PENDING_GAUGE, 0.0);
+        if aggregate_final(&self.pool, labeler_id, yesterday).await? == Some(true) {
             return Ok(Finalization::AlreadyFinal);
         }
         let (today_start, _) = day_bounds(today);
         let open_at = today_start + TimeDelta::minutes(i64::from(self.finalize_after_minutes));
         if t0 < open_at {
-            set_gauge(PENDING_GAUGE, 0.0);
             return Ok(Finalization::TooEarly);
         }
         // The gate is read before the finalization's snapshot (module docs).
@@ -173,15 +212,14 @@ impl StatsComputer {
                 tracing::warn!(
                     event = "stats_finalization_waiting",
                     date = %yesterday,
+                    labeler_id,
                     router_cursor = cursor,
                     "the queue router has not materialized every report event of the day"
                 );
             }
-            set_gauge(PENDING_GAUGE, if warned { 1.0 } else { 0.0 });
             return Ok(Finalization::RouterBehind { warned });
         }
-        set_gauge(PENDING_GAUGE, 0.0);
-        let out = compute_date(&self.pool, yesterday, &Mode::Finalize).await?;
+        let out = compute_date(&self.pool, labeler_id, yesterday, &Mode::Finalize).await?;
         Ok(if out.aggregate_written {
             Finalization::Finalized
         } else {
@@ -189,20 +227,35 @@ impl StatsComputer {
         })
     }
 
-    /// Log a day left unfinalized past the next midnight, once per date.
+    /// Log a day left unfinalized past the next midnight, once per labeler
+    /// and date.
     async fn note_abandoned(&self, today: NaiveDate) -> Result<(), sqlx::Error> {
         let day = today - TimeDelta::days(2);
-        if aggregate_final(&self.pool, day).await? == Some(false) {
-            let first = self.abandoned.lock().expect("lock").insert(day);
-            if first {
-                tracing::warn!(
-                    event = "stats_finalization_abandoned",
-                    date = %day,
-                    "a day was never finalized; refreshStats recomputes it"
-                );
+        for l in moderation_labelers(&self.pool).await? {
+            if aggregate_final(&self.pool, l, day).await? == Some(false) {
+                let first = self.abandoned.lock().expect("lock").insert((l, day));
+                if first {
+                    tracing::warn!(
+                        event = "stats_finalization_abandoned",
+                        date = %day,
+                        labeler_id = l,
+                        "a day was never finalized; refreshStats recomputes it"
+                    );
+                }
             }
         }
         Ok(())
+    }
+
+    /// Today's computation for every moderation labeler: the rows written.
+    async fn compute_today(&self, today: NaiveDate) -> Result<u64, sqlx::Error> {
+        let mut written = 0;
+        for l in moderation_labelers(&self.pool).await? {
+            written += compute_date(&self.pool, l, today, &Mode::Today)
+                .await?
+                .written;
+        }
+        Ok(written)
     }
 
     /// One cycle.
@@ -216,9 +269,9 @@ impl StatsComputer {
             .fetch_one(&self.pool)
             .await?;
         let today = t0.date_naive();
-        let today_step = compute_date(&self.pool, today, &Mode::Today)
+        let today_step = self
+            .compute_today(today)
             .await
-            .map(|o| o.written)
             .map_err(|e| crate::error::Error::from(e).to_string());
         let yesterday_step = self
             .finalize_yesterday(t0)

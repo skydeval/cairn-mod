@@ -84,16 +84,19 @@ fn closes(ev: &Event) -> bool {
     event_target(ev.kind).is_some_and(|(s, _)| s == ReportStatus::Closed)
 }
 
-/// The matching reports of `ev`'s subject for `spec`, `(id, status)` by
-/// ascending id; within `within` when given.
+/// The matching reports of `ev`'s subject in `ev`'s labeler's case space
+/// for `spec`,
+/// `(id, status)` by ascending id; within `within` when given.
 async fn matching(
     conn: &mut PgConnection,
     ev: &Event,
     spec: &ReportActionSpec,
     within: Option<&[i64]>,
 ) -> Result<Vec<(i64, String, String)>, sqlx::Error> {
-    let mut qb: QueryBuilder<Postgres> =
-        QueryBuilder::new("SELECT r.id, r.status, r.report_type FROM report r WHERE r.did = ");
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT r.id, r.status, r.report_type FROM report r WHERE r.labeler_id = ",
+    );
+    qb.push_bind(ev.labeler_id).push(" AND r.did = ");
     qb.push_bind(ev.subject.did().to_owned())
         .push(" AND r.record_path = ")
         .push_bind(ev.subject.status_path())
@@ -174,18 +177,23 @@ fn email_ids(spec: &ReportActionSpec) -> Option<Vec<i64>> {
     Some(ids)
 }
 
-/// The listed reports on the email's subject DID, whatever their
-/// `record_path` and status (), ascending.
+/// The listed reports on the email's subject DID in labeler `labeler_id`'s
+/// case space, whatever their `record_path` and status
+/// (), ascending.
 async fn email_matching(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     ids: &[i64],
 ) -> Result<Vec<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT id FROM report WHERE did = $1 AND id = ANY($2) ORDER BY id")
-        .bind(did)
-        .bind(ids)
-        .fetch_all(conn)
-        .await
+    sqlx::query_scalar(
+        "SELECT id FROM report WHERE did = $1 AND id = ANY($2) AND labeler_id = $3 ORDER BY id",
+    )
+    .bind(did)
+    .bind(ids)
+    .bind(labeler_id)
+    .fetch_all(conn)
+    .await
 }
 
 /// The email branch's id check ().
@@ -224,11 +232,13 @@ async fn apply_email(
         return Ok(0);
     };
     let did = ev.subject.did();
-    let candidates = email_matching(tx.conn(), did, &ids).await.map_err(db)?;
+    let candidates = email_matching(tx.conn(), ev.labeler_id, did, &ids)
+        .await
+        .map_err(db)?;
     tx.lock_report_rows(&candidates)
         .await
         .map_err(crate::intake::tx_error)?;
-    let found = email_matching(tx.conn(), did, &candidates)
+    let found = email_matching(tx.conn(), ev.labeler_id, did, &candidates)
         .await
         .map_err(db)?;
     check_email_ids(&ids, &found)?;
@@ -259,7 +269,7 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
             return Ok(());
         };
         let mut c = pool.acquire().await.map_err(db)?;
-        let found = email_matching(&mut c, ev.subject.did(), &ids)
+        let found = email_matching(&mut c, ev.labeler_id, ev.subject.did(), &ids)
             .await
             .map_err(db)?;
         return check_email_ids(&ids, &found);

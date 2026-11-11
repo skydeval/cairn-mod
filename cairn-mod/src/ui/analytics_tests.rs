@@ -183,7 +183,7 @@ fn other_reasons_are_derived_from_consistent_days_only() {
 
 async fn refresh_today(pool: &PgPool) {
     let t = db_today(pool).await;
-    crate::stats::refresh::refresh(pool, t, t, &[])
+    crate::stats::refresh::refresh(pool, 1, t, t, &[])
         .await
         .unwrap();
 }

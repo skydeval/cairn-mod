@@ -472,10 +472,12 @@ fn bad(msg: &str) -> Response {
     no_store(page(StatusCode::BAD_REQUEST, "refused", msg))
 }
 
-/// The page of the tab for one view.
+/// The page of the tab for one view, of the selected labeler `labeler_id`
+///.
 #[allow(clippy::too_many_arguments)]
 async fn tab(
     st: &UiState,
+    labeler_id: i64,
     did: &str,
     role: Role,
     csrf: &str,
@@ -486,12 +488,12 @@ async fn tab(
 ) -> Response {
     let r = async {
         if rules_view {
-            let p = read::query_rules(&st.pool, Some(role), &rf.query(cursor)).await?;
+            let p = read::query_rules(&st.pool, labeler_id, Some(role), &rf.query(cursor)).await?;
             let full = p.rows.len() as i64 == PAGE;
             let lines: Vec<RuleLine> = p.rows.iter().map(RuleLine::from).collect();
             Ok::<_, Error>((lines, Vec::new(), full.then_some(p.cursor).flatten()))
         } else {
-            let p = read::query_events(&st.pool, Some(role), &ef.query(cursor)).await?;
+            let p = read::query_events(&st.pool, labeler_id, Some(role), &ef.query(cursor)).await?;
             let full = p.rows.len() as i64 == PAGE;
             let lines: Vec<EventLine> = p.rows.iter().map(EventLine::from).collect();
             Ok((Vec::new(), lines, full.then_some(p.cursor).flatten()))
@@ -547,6 +549,7 @@ pub async fn rules_page(State(st): State<UiState>, headers: HeaderMap) -> Respon
     };
     tab(
         &st,
+        s.labeler_id,
         &s.did,
         s.role,
         &s.csrf,
@@ -577,6 +580,7 @@ pub async fn rules_filtered(
     }
     tab(
         &st,
+        s.labeler_id,
         &s.did,
         s.role,
         &s.csrf,
@@ -596,6 +600,7 @@ pub async fn events_page(State(st): State<UiState>, headers: HeaderMap) -> Respo
     };
     tab(
         &st,
+        s.labeler_id,
         &s.did,
         s.role,
         &s.csrf,
@@ -621,6 +626,7 @@ pub async fn events_filtered(
     let ef = EventFilter::parse(&f);
     tab(
         &st,
+        s.labeler_id,
         &s.did,
         s.role,
         &s.csrf,
@@ -642,7 +648,7 @@ pub async fn rule_page(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let rule = match read::rule_by_id(&st.pool, Some(s.role), id).await {
+    let rule = match read::rule_by_id(&st.pool, s.labeler_id, Some(s.role), id).await {
         Ok(Some(r)) => r,
         Ok(None) => return no_such_rule(),
         Err(e) => return failed(e),
@@ -730,7 +736,7 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
         comment: f.text("comment"),
         created_by: None,
     };
-    match write::add_rule(&st.pool, &s.did, Some(s.role), &input).await {
+    match write::add_rule(&st.pool, s.labeler_id, &s.did, Some(s.role), &input).await {
         Ok(_) => back(),
         Err(e) => failed(e),
     }
@@ -753,7 +759,7 @@ pub async fn edit(
     if let Err(r) = write::require_moderator(role, write::Verb::Update) {
         return refusal(&r);
     }
-    let rule = match read::rule_by_id(&st.pool, role, id).await {
+    let rule = match read::rule_by_id(&st.pool, s.labeler_id, role, id).await {
         Ok(Some(r)) => r,
         Ok(None) => return no_such_rule(),
         Err(e) => return failed(e),
@@ -764,6 +770,7 @@ pub async fn edit(
     let r = if rule.source == DEFAULT_SOURCE {
         write::update_rule(
             &st.pool,
+            s.labeler_id,
             &s.did,
             role,
             &RuleInput {
@@ -781,6 +788,7 @@ pub async fn edit(
     } else {
         write::replace_rule(
             &st.pool,
+            s.labeler_id,
             &s.did,
             role,
             id,
@@ -815,7 +823,7 @@ pub async fn remove(
     if let Err(r) = write::require_moderator(role, write::Verb::Remove) {
         return refusal(&r);
     }
-    let rule = match read::rule_by_id(&st.pool, role, id).await {
+    let rule = match read::rule_by_id(&st.pool, s.labeler_id, role, id).await {
         Ok(Some(r)) => r,
         Ok(None) => return no_such_rule(),
         Err(e) => return failed(e),
@@ -827,7 +835,7 @@ pub async fn remove(
         comment: f.text("comment"),
         created_by: None,
     };
-    match write::remove_rule(&st.pool, &s.did, role, &input).await {
+    match write::remove_rule(&st.pool, s.labeler_id, &s.did, role, &input).await {
         Ok(_) => back(),
         Err(e) => failed(e),
     }

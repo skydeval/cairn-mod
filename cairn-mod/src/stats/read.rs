@@ -78,36 +78,46 @@ pub async fn today(pool: &PgPool) -> Result<NaiveDate, sqlx::Error> {
         .await
 }
 
-/// `group`'s row for today (`getLiveStats`).
+/// Labeler `labeler_id`'s row of `group` for today (`getLiveStats`;
+/// : every read below is one labeler's).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn live(pool: &PgPool, group: &Group) -> Result<Option<StatRow>, sqlx::Error> {
+pub async fn live(
+    pool: &PgPool,
+    labeler_id: i64,
+    group: &Group,
+) -> Result<Option<StatRow>, sqlx::Error> {
     let row = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM report_stat s WHERE s.group_key = $1 AND s.date = {TODAY}"
+        "SELECT {COLUMNS} FROM report_stat s
+         WHERE s.group_key = $1 AND s.date = {TODAY} AND s.labeler_id = $2"
     ))
     .bind(group.key())
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?;
     row.map(|r| from_row(&r).map(|s| s.row)).transpose()
 }
 
-/// `group`'s row for `date`.
+/// Labeler `labeler_id`'s row of `group` for `date`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn on_date(
     pool: &PgPool,
+    labeler_id: i64,
     group: &Group,
     date: NaiveDate,
 ) -> Result<Option<StatRow>, sqlx::Error> {
     let row = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM report_stat s WHERE s.group_key = $1 AND s.date = $2"
+        "SELECT {COLUMNS} FROM report_stat s
+         WHERE s.group_key = $1 AND s.date = $2 AND s.labeler_id = $3"
     ))
     .bind(group.key())
     .bind(date)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?;
     row.map(|r| from_row(&r).map(|s| s.row)).transpose()
@@ -133,13 +143,14 @@ pub struct HistoryQuery {
 /// A database error.
 pub async fn history(
     pool: &PgPool,
+    labeler_id: i64,
     group: &Group,
     q: &HistoryQuery,
 ) -> Result<Vec<Stored>, sqlx::Error> {
     let (after_t, after_id) = q.after.map_or((None, None), |(t, i)| (Some(t), Some(i)));
     let rows = sqlx::query(&format!(
         "SELECT {COLUMNS} FROM report_stat s
-         WHERE s.group_key = $1
+         WHERE s.group_key = $1 AND s.labeler_id = $7
            AND ($2::date IS NULL OR s.date >= $2)
            AND ($3::date IS NULL OR s.date <= $3)
            AND ($4::timestamptz IS NULL OR (s.computed_at, s.id) < ($4, $5))
@@ -152,6 +163,7 @@ pub async fn history(
     .bind(after_t)
     .bind(after_id)
     .bind(q.limit)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     rows.iter().map(from_row).collect()
@@ -165,18 +177,20 @@ pub async fn history(
 /// A database error.
 pub async fn range(
     pool: &PgPool,
+    labeler_id: i64,
     keys: &[String],
     start: NaiveDate,
     end: NaiveDate,
 ) -> Result<Vec<StatRow>, sqlx::Error> {
     let rows = sqlx::query(&format!(
         "SELECT {COLUMNS}, s.group_key FROM report_stat s
-         WHERE s.group_key = ANY($1) AND s.date >= $2 AND s.date <= $3
+         WHERE s.group_key = ANY($1) AND s.date >= $2 AND s.date <= $3 AND s.labeler_id = $4
          ORDER BY s.date, s.id"
     ))
     .bind(keys)
     .bind(start)
     .bind(end)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     rows.iter().map(|r| from_row(r).map(|s| s.row)).collect()
@@ -188,7 +202,11 @@ pub async fn range(
 /// # Errors
 ///
 /// A database error.
-pub async fn queues_today(pool: &PgPool, ids: &[i32]) -> Result<Vec<StatRow>, sqlx::Error> {
+pub async fn queues_today(
+    pool: &PgPool,
+    labeler_id: i64,
+    ids: &[i32],
+) -> Result<Vec<StatRow>, sqlx::Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -203,9 +221,11 @@ pub async fn queues_today(pool: &PgPool, ids: &[i32]) -> Result<Vec<StatRow>, sq
         })
         .collect();
     let rows = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM report_stat s WHERE s.group_key = ANY($1) AND s.date = {TODAY}"
+        "SELECT {COLUMNS} FROM report_stat s
+         WHERE s.group_key = ANY($1) AND s.date = {TODAY} AND s.labeler_id = $2"
     ))
     .bind(keys)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     rows.iter().map(|r| from_row(r).map(|s| s.row)).collect()

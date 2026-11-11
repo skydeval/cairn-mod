@@ -142,7 +142,9 @@ where
     let deadline = RequestBudget::start().deadline();
     let intake = route.intake.clone();
     let did = did.to_owned();
-    tokio::spawn(async move { schedule::schedule(&intake, &did, &req, deadline).await })
+    // The route's origin labeler's case space.
+    let labeler_id = route.app.origin.labeler_id;
+    tokio::spawn(async move { schedule::schedule(&intake, labeler_id, &did, &req, deadline).await })
         .await
         .map_err(|e| {
             tracing::error!(event = "schedule_action_task_failed", error = %e);
@@ -198,7 +200,7 @@ pub async fn list_scheduled_actions(
         require(c.role, Capability::Triage)?;
         let raw: RawList = read_json(&body, DEFAULT_JSON_LIMIT)?;
         let q = ListQuery::parse(&raw)?;
-        let (rows, cursor) = scheduled::list(&st.pool, &q)
+        let (rows, cursor) = scheduled::list(&st.pool, st.origin.labeler_id, &q)
             .await
             .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
         let mut v = json!({"actions": rows.iter().map(scheduled::view).collect::<Vec<_>>()});
@@ -237,7 +239,14 @@ pub async fn cancel_scheduled_actions(
             crate::model::reports::check_no_nul("comment", comment)?;
         }
         Ok::<_, XrpcError>(
-            scheduled::cancel(&st.pool, &c.did, &input.subjects, input.comment.as_deref()).await,
+            scheduled::cancel(
+                &st.pool,
+                st.origin.labeler_id,
+                &c.did,
+                &input.subjects,
+                input.comment.as_deref(),
+            )
+            .await,
         )
     }
     .await;

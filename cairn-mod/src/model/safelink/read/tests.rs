@@ -3,7 +3,10 @@ use std::collections::HashSet;
 use sqlx::PgPool;
 
 use super::*;
-use crate::model::safelink::write::{RemoveInput, RuleInput, add_rule, remove_rule};
+use crate::model::safelink::primary::{
+    add_rule, query_events, query_rules, remove_rule, rule_by_id,
+};
+use crate::model::safelink::write::{RemoveInput, RuleInput};
 
 const MOD: &str = "did:plc:mod";
 const MOD2: &str = "did:plc:mod2";

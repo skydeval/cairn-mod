@@ -156,7 +156,9 @@ pub fn holds_purge(a: ActivityType) -> bool {
     )
 }
 
-/// Step 4 by `created_by`: the stored activity.
+/// Step 4 by `created_by`, on a report of labeler `labeler_id` (another
+/// labeler's report is `400 ReportNotFound`, ): the stored
+/// activity.
 ///
 /// # Errors
 ///
@@ -164,13 +166,14 @@ pub fn holds_purge(a: ActivityType) -> bool {
 /// written.
 pub async fn create_activity_as(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     req: &ActivityRequest,
     created_by: &str,
 ) -> Result<ActivityRow, XrpcError> {
     let mut tx = OrderedTx::begin(pool)
         .await
         .map_err(|e| Error::from(e).to_xrpc())?;
-    let r = write(&mut tx, req, created_by).await;
+    let r = write(&mut tx, labeler_id, req, created_by).await;
     match r {
         Ok(row) => {
             tx.commit().await.map_err(|e| Error::from(e).to_xrpc())?;
@@ -185,11 +188,12 @@ pub async fn create_activity_as(
 
 async fn write(
     tx: &mut OrderedTx,
+    labeler_id: i64,
     req: &ActivityRequest,
     created_by: &str,
 ) -> Result<ActivityRow, XrpcError> {
     let db = |e: sqlx::Error| Error::from(e).to_xrpc();
-    let (id, did) = find_report(tx.conn(), req.report)
+    let (id, did) = find_report(tx.conn(), labeler_id, req.report)
         .await
         .map_err(db)?
         .ok_or_else(|| report_not_found(req.report))?;
@@ -244,7 +248,7 @@ pub async fn create_activity(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let row = match create_activity_as(&st.pool, &req, &did).await {
+    let row = match create_activity_as(&st.pool, st.origin.labeler_id, &req, &did).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -254,14 +258,16 @@ pub async fn create_activity(
     }
 }
 
-/// One report's activities, newest first by `(created_at, id)`, after the
-/// cursor id; the next cursor when more follow.
+/// One report's activities (a report of labeler `labeler_id`: another
+/// labeler's report lists none), newest first by `(created_at, id)`, after
+/// the cursor id; the next cursor when more follow.
 ///
 /// # Errors
 ///
 /// A bad parameter or a database error.
 pub async fn list_activity_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<ActivityRow>, Option<String>), Error> {
     let report_id = p
@@ -269,8 +275,9 @@ pub async fn list_activity_rows(
         .ok_or_else(|| XrpcError::invalid_request("reportId is required"))?;
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {ACTIVITY_COLUMNS} FROM report_activity WHERE report_id = "
+        "SELECT {ACTIVITY_COLUMNS} FROM report_activity WHERE labeler_id = "
     ));
+    qb.push_bind(labeler_id).push(" AND report_id = ");
     qb.push_bind(report_id);
     // As Ozone: a cursor that is not a number is ignored.
     if let Some(c) = p.one("cursor").and_then(|c| c.parse::<i64>().ok()) {
@@ -287,14 +294,15 @@ pub async fn list_activity_rows(
     Ok((rows, next))
 }
 
-/// Every report's activities, filtered and keyset-paged on `(created_at,
-/// id)`; the next cursor when more follow.
+/// Every report's activities in labeler `labeler_id`'s case space, filtered
+/// and keyset-paged on `(created_at, id)`; the next cursor when more follow.
 ///
 /// # Errors
 ///
 /// A bad parameter or a database error.
 pub async fn query_activity_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<ActivityRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
@@ -306,8 +314,9 @@ pub async fn query_activity_rows(
         }
     };
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {ACTIVITY_COLUMNS} FROM report_activity WHERE true"
+        "SELECT {ACTIVITY_COLUMNS} FROM report_activity WHERE labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     let types = p.all("activityTypes");
     if !types.is_empty() {
         qb.push(" AND activity_type = ANY(")
@@ -369,7 +378,7 @@ pub async fn list_activities(
     }
     let p = Params::parse(q.as_deref());
     let r = async {
-        let (rows, next) = list_activity_rows(&st.pool, &p).await?;
+        let (rows, next) = list_activity_rows(&st.pool, st.origin.labeler_id, &p).await?;
         page(&st, &rows, next, false).await
     }
     .await;
@@ -390,7 +399,7 @@ pub async fn query_activities(
     }
     let p = Params::parse(q.as_deref());
     let r = async {
-        let (rows, next) = query_activity_rows(&st.pool, &p).await?;
+        let (rows, next) = query_activity_rows(&st.pool, st.origin.labeler_id, &p).await?;
         page(&st, &rows, next, true).await
     }
     .await;

@@ -59,6 +59,7 @@ async fn options_round_trip_and_list(pool: PgPool) {
     // The same write through the service layer, on this thread for certain.
     settings::upsert(
         &pool,
+        crate::model::labeler::PRIMARY,
         SVC,
         ADMIN,
         Role::Admin,
@@ -137,6 +138,77 @@ async fn options_round_trip_and_list(pool: PgPool) {
     assert_eq!(keys(&p2), [settings::PROTECTED_TAGS]);
     let (s, v) = e.get(LIST_OPTIONS, "cursor=abc", Some(&t)).await;
     assert_eq!((s, v["message"].as_str()), (400, Some("invalid cursor")));
+}
+
+/// ,: on labeler 2's origin the setting calls read and
+/// write labeler 2's options (instance and personal); the primary's origin
+/// never sees them, and labeler 2 never sees the primary's.
+#[sqlx::test]
+async fn each_labelers_origin_has_its_own_options(pool: PgPool) {
+    let e = env(&pool).await;
+    let a = e.member(ADMIN, Role::Admin).await;
+    let l2 = e.second_labeler().await;
+    let (s, v) = e
+        .post(
+            UPSERT_OPTION,
+            &opt(
+                "tools.ozone.primary.only",
+                "instance",
+                json!({"p": 1}),
+                Some(settings::ROLE_ADMIN),
+            ),
+            Some(&a),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = l2
+        .post(
+            UPSERT_OPTION,
+            &opt("tools.ozone.eu.only", "instance", json!({"e": 1}), None),
+            Some(&a),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = l2
+        .post(
+            UPSERT_OPTION,
+            &json!({"key": "tools.ozone.setting.client.x", "scope": "personal",
+                    "value": {"a": 2}}),
+            Some(&a),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let keys = |v: &Value| -> Vec<String> {
+        v["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, v) = e.get(LIST_OPTIONS, "scope=instance", Some(&a)).await;
+    assert_eq!(keys(&v), ["tools.ozone.primary.only"]);
+    let (_, v) = l2.get(LIST_OPTIONS, "scope=instance", Some(&a)).await;
+    assert_eq!(keys(&v), ["tools.ozone.eu.only"]);
+    let (_, v) = e.get(LIST_OPTIONS, "scope=personal", Some(&a)).await;
+    assert_eq!(
+        v["options"],
+        json!([]),
+        "the member's labeler-2 personal row"
+    );
+    let (_, v) = l2.get(LIST_OPTIONS, "scope=personal", Some(&a)).await;
+    assert_eq!(keys(&v), ["tools.ozone.setting.client.x"]);
+    // A removal on labeler 2 cannot reach the primary's key.
+    let (s, _) = l2
+        .post(
+            REMOVE_OPTIONS,
+            &json!({"keys": ["tools.ozone.primary.only"], "scope": "instance"}),
+            Some(&a),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (_, v) = e.get(LIST_OPTIONS, "scope=instance", Some(&a)).await;
+    assert_eq!(keys(&v), ["tools.ozone.primary.only"]);
 }
 
 /// : the gates, each refusal writing nothing; a moderator's remove

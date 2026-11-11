@@ -11,6 +11,7 @@ const SVC: &str = "did:web:mod.example";
 async fn set(pool: &PgPool, key: &str, value: Value) {
     settings::upsert(
         pool,
+        crate::model::labeler::PRIMARY,
         SVC,
         ADMIN,
         Role::Admin,
@@ -249,6 +250,7 @@ async fn expiring_tags_and_filters(pool: PgPool) {
             let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
             let (rows, _) = crate::xrpc::moderation::query_status_rows(
                 &pool,
+                crate::model::labeler::PRIMARY,
                 &p,
                 now,
                 &crate::xrpc::moderation::QueueFilter::default(),

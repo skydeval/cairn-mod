@@ -180,19 +180,24 @@ pub async fn read_status(
 
 /// Whether the subject is muted now: `mute_until > now` on the database
 /// clock, so an expired mute reads
-/// unmuted before the timed reverser's unmute. The primary's case space
-/// ( inbox reads it;  makes that per labeler).
+/// unmuted before the timed reverser's unmute. In labeler `labeler_id`'s
+/// case space.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn muted_now(conn: &mut PgConnection, subject: &Subject) -> Result<bool, sqlx::Error> {
+pub async fn muted_now(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    subject: &Subject,
+) -> Result<bool, sqlx::Error> {
     let muted: Option<bool> = sqlx::query_scalar(
         "SELECT mute_until IS NOT NULL AND mute_until > clock_timestamp()
-         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = 1",
+         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
     )
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await?;
     Ok(muted.unwrap_or(false))
@@ -440,7 +445,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     // : an event that stored a strike count recomputes the
     // DID's totals before standing is read again.
     if ev.kind.carries_strikes() && ev.strike_count.is_some() {
-        crate::model::strikes::recompute(conn, ev.subject.did(), now).await?;
+        crate::model::strikes::recompute(conn, ev.labeler_id, ev.subject.did(), now).await?;
     }
 
     // Steps 2 and 3: the action and standing notifications, in this

@@ -131,10 +131,16 @@ pub fn parse_request(body: &[u8]) -> Result<CloseRequest, XrpcError> {
     })
 }
 
-/// The SQL scope of `req` on `report r`, with its binds: the DID, then the
-/// record path (`''` for the account) unless `includeAllOwned`.
-fn candidates(req: &CloseRequest, after: i64) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
-    let mut qb = sqlx::QueryBuilder::new("SELECT r.id FROM report r WHERE r.did = ");
+/// The SQL scope of `req` on `report r` in labeler `labeler_id`'s case space,
+/// with its binds: the labeler, the DID, then the record path (`''` for the
+/// account) unless `includeAllOwned`.
+fn candidates(
+    labeler_id: i64,
+    req: &CloseRequest,
+    after: i64,
+) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
+    let mut qb = sqlx::QueryBuilder::new("SELECT r.id FROM report r WHERE r.labeler_id = ");
+    qb.push_bind(labeler_id).push(" AND r.did = ");
     qb.push_bind(req.did.clone());
     if !req.include_all_owned {
         qb.push(" AND r.record_path = ")
@@ -162,6 +168,7 @@ fn candidates(req: &CloseRequest, after: i64) -> sqlx::QueryBuilder<'static, sql
 /// when there was nothing left).
 async fn batch(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     req: &CloseRequest,
     after: i64,
     created_by: &str,
@@ -169,7 +176,7 @@ async fn batch(
     let db = |e: sqlx::Error| Error::from(e).to_xrpc();
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
     let r = async {
-        let ids: Vec<i64> = candidates(req, after)
+        let ids: Vec<i64> = candidates(labeler_id, req, after)
             .build_query_scalar()
             .fetch_all(tx.conn())
             .await
@@ -237,20 +244,21 @@ async fn batch(
     }
 }
 
-/// Close `req`'s reports by `created_by`, batch after batch; the ids
-/// closed, ascending.
+/// Close `req`'s reports in labeler `labeler_id`'s case space by
+/// `created_by`, batch after batch; the ids closed, ascending.
 ///
 /// # Errors
 ///
 /// A batch's error (`500`); earlier batches stay committed.
 pub async fn close_reports_as(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     req: &CloseRequest,
     created_by: &str,
 ) -> Result<Vec<i64>, XrpcError> {
     let mut all = Vec::new();
     let mut after = 0;
-    while let Some((closed, last)) = batch(pool, req, after, created_by).await? {
+    while let Some((closed, last)) = batch(pool, labeler_id, req, after, created_by).await? {
         all.extend(closed);
         after = last;
     }
@@ -271,7 +279,7 @@ pub async fn close_reports(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    match close_reports_as(&st.pool, &req, &did).await {
+    match close_reports_as(&st.pool, st.origin.labeler_id, &req, &did).await {
         Ok(ids) => axum::Json(json!({"closedCount": ids.len(), "reportIds": ids})).into_response(),
         Err(e) => e.into_response(),
     }

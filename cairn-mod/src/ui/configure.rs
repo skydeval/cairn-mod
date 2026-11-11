@@ -196,6 +196,8 @@ async fn view(
     let status = StatusView::gather(&st.pool, &st.status).await?;
     let mut conn = st.pool.acquire().await?;
     let svc = st.service_did.as_str();
+    // The selected labeler's settings and sets.
+    let lid = s.labeler_id;
     let mut t = ConfigureTemplate {
         status: &status,
         did: &s.did,
@@ -216,7 +218,7 @@ async fn view(
     match tab {
         "policies" => {
             t.heads = vec!["Key", "Name", "Description", "URL", "Severity levels"];
-            for (k, v) in settings::policy_list(&mut conn, svc).await? {
+            for (k, v) in settings::policy_list(&mut conn, lid, svc).await? {
                 let sev = v
                     .get("severityLevels")
                     .and_then(Value::as_object)
@@ -256,7 +258,7 @@ async fn view(
         }
         "protected-tags" => {
             t.heads = vec!["Tag", "Roles", "Moderators"];
-            for (tag, rule) in settings::protected_tags(&mut conn, svc).await? {
+            for (tag, rule) in settings::protected_tags(&mut conn, lid, svc).await? {
                 t.rows.push(Row {
                     cells: vec![
                         tag.clone(),
@@ -277,7 +279,7 @@ async fn view(
                 "Expiry (days)",
                 "Needs takedown",
             ];
-            for (k, v) in settings::severity_levels(&mut conn, svc).await? {
+            for (k, v) in settings::severity_levels(&mut conn, lid, svc).await? {
                 t.rows.push(Row {
                     cells: vec![
                         k.clone(),
@@ -294,7 +296,7 @@ async fn view(
         }
         "priority-levels" => {
             t.heads = vec!["Level", "Name", "Target (minutes)", "Score"];
-            let levels = settings::instance_value(&mut conn, svc, settings::PRIORITY_LEVELS)
+            let levels = settings::instance_value(&mut conn, lid, svc, settings::PRIORITY_LEVELS)
                 .await?
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
@@ -312,7 +314,7 @@ async fn view(
             }
             t.heads2 = vec!["Report reason", "Level"];
             let mapping =
-                settings::instance_value(&mut conn, svc, settings::REPORT_PRIORITY_LEVELS)
+                settings::instance_value(&mut conn, lid, svc, settings::REPORT_PRIORITY_LEVELS)
                     .await?
                     .and_then(|v| v.as_object().cloned())
                     .unwrap_or_default();
@@ -327,7 +329,7 @@ async fn view(
         "sets" => {
             t.heads = vec!["Name", "Description", "Values", "Updated"];
             let (rows, _) =
-                sets::query(&st.pool, 100, None, None, sets::SortBy::Name, true).await?;
+                sets::query(&st.pool, lid, 100, None, None, sets::SortBy::Name, true).await?;
             for r in rows {
                 t.rows.push(Row {
                     cells: vec![
@@ -342,7 +344,7 @@ async fn view(
             }
             if !q.set.is_empty() {
                 let cursor = (!q.cursor.is_empty()).then_some(q.cursor.as_str());
-                let (_, values, next) = sets::values(&st.pool, &q.set, 100, cursor).await?;
+                let (_, values, next) = sets::values(&st.pool, lid, &q.set, 100, cursor).await?;
                 t.set_name.clone_from(&q.set);
                 t.next = next
                     .filter(|_| values.len() == 100)
@@ -382,12 +384,14 @@ fn xrpc_refusal(e: &Error) -> Response {
     no_store(page(x.status(), "refused", &msg))
 }
 
-async fn current(st: &UiState, key: &str) -> Result<Map<String, Value>, Error> {
+async fn current(st: &UiState, s: &Session, key: &str) -> Result<Map<String, Value>, Error> {
     let mut c = st.pool.acquire().await?;
-    Ok(settings::instance_value(&mut c, &st.service_did, key)
-        .await?
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default())
+    Ok(
+        settings::instance_value(&mut c, s.labeler_id, &st.service_did, key)
+            .await?
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+    )
 }
 
 async fn write(
@@ -398,6 +402,7 @@ async fn write(
 ) -> Result<(), Error> {
     settings::upsert(
         &st.pool,
+        s.labeler_id,
         &st.service_did,
         &s.did,
         s.role,
@@ -466,7 +471,7 @@ pub async fn post(
 type Outcome = Result<Result<(), &'static str>, Error>;
 
 async fn policies(st: &UiState, s: &Session, f: &Fields) -> Outcome {
-    let mut list = current(st, settings::POLICY_LIST).await?;
+    let mut list = current(st, s, settings::POLICY_LIST).await?;
     if f.get("op") == "remove" {
         list.remove(f.get("key"));
         write(st, s, settings::POLICY_LIST, list).await?;
@@ -518,7 +523,7 @@ async fn policies(st: &UiState, s: &Session, f: &Fields) -> Outcome {
 }
 
 async fn protected(st: &UiState, s: &Session, f: &Fields) -> Outcome {
-    let mut tags = current(st, settings::PROTECTED_TAGS).await?;
+    let mut tags = current(st, s, settings::PROTECTED_TAGS).await?;
     if f.get("op") == "remove" {
         tags.remove(f.get("key"));
         write(st, s, settings::PROTECTED_TAGS, tags).await?;
@@ -548,7 +553,7 @@ async fn protected(st: &UiState, s: &Session, f: &Fields) -> Outcome {
 }
 
 async fn severity(st: &UiState, s: &Session, f: &Fields) -> Outcome {
-    let mut levels = current(st, settings::SEVERITY_LEVELS).await?;
+    let mut levels = current(st, s, settings::SEVERITY_LEVELS).await?;
     if f.get("op") == "remove" {
         levels.remove(f.get("key"));
         write(st, s, settings::SEVERITY_LEVELS, levels).await?;
@@ -579,8 +584,8 @@ async fn severity(st: &UiState, s: &Session, f: &Fields) -> Outcome {
 }
 
 async fn priority(st: &UiState, s: &Session, f: &Fields) -> Outcome {
-    let mut levels = current(st, settings::PRIORITY_LEVELS).await?;
-    let mut mapping = current(st, settings::REPORT_PRIORITY_LEVELS).await?;
+    let mut levels = current(st, s, settings::PRIORITY_LEVELS).await?;
+    let mut mapping = current(st, s, settings::REPORT_PRIORITY_LEVELS).await?;
     match f.get("op") {
         "remove" => {
             // The mapping first, then the levels (as the stock UI writes).
@@ -639,15 +644,23 @@ async fn sets_post(st: &UiState, s: &Session, f: &Fields) -> Response {
             if !(3..=128).contains(&name.chars().count()) {
                 return refused("A set name has 3 to 128 characters.");
             }
-            sets::upsert(&st.pool, &s.did, &name, f.text("description").as_deref())
-                .await
-                .map(|_| ())
+            sets::upsert(
+                &st.pool,
+                s.labeler_id,
+                &s.did,
+                &name,
+                f.text("description").as_deref(),
+            )
+            .await
+            .map(|_| ())
         }
-        "add" if !values.is_empty() => sets::add_values(&st.pool, &s.did, &name, &values).await,
+        "add" if !values.is_empty() => {
+            sets::add_values(&st.pool, s.labeler_id, &s.did, &name, &values).await
+        }
         "remove" if !values.is_empty() => {
-            sets::delete_values(&st.pool, &s.did, &name, &values).await
+            sets::delete_values(&st.pool, s.labeler_id, &s.did, &name, &values).await
         }
-        "delete" => sets::delete_set(&st.pool, &s.did, &name).await,
+        "delete" => sets::delete_set(&st.pool, s.labeler_id, &s.did, &name).await,
         _ => return refused("Nothing to do."),
     };
     match r {

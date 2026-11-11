@@ -95,7 +95,89 @@ pub(crate) async fn env(pool: &PgPool) -> Env {
     env_with(pool, "").await
 }
 
+/// The same instance on another moderation labeler's public origin
+///: that labeler's router, its state (`origin`, its `aud`, its
+/// reasons, its keys loaded), and tokens minted for its DID.
+pub(crate) struct LabelerEnv {
+    pub(crate) addr: SocketAddr,
+    pub(crate) state: AppState,
+}
+
+impl LabelerEnv {
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    fn token(&self, i: &Issuer, nsid: &str) -> String {
+        let aud = self.state.origin.did.clone();
+        i.token(|_, c| {
+            c.aud = aud.clone();
+            c.lxm = nsid.into();
+        })
+    }
+
+    pub(crate) async fn get(&self, nsid: &str, query: &str, who: Option<&Issuer>) -> (u16, Value) {
+        let mut req = reqwest::Client::new().get(self.url(&format!("/xrpc/{nsid}?{query}")));
+        if let Some(i) = who {
+            req = req.bearer_auth(self.token(i, nsid));
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
+    pub(crate) async fn post(
+        &self,
+        nsid: &str,
+        body: &Value,
+        who: Option<&Issuer>,
+    ) -> (u16, Value) {
+        let mut req = reqwest::Client::new()
+            .post(self.url(&format!("/xrpc/{nsid}")))
+            .json(body);
+        if let Some(i) = who {
+            req = req.bearer_auth(self.token(i, nsid));
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+}
+
 impl Env {
+    /// Labeler 2 ([`crate::testing::labelers::second_moderation_labeler`])
+    /// and its origin's surface.
+    pub(crate) async fn second_labeler(&self) -> LabelerEnv {
+        let id = crate::testing::labelers::second_moderation_labeler(&self.state.pool).await;
+        self.labeler_env(id).await
+    }
+
+    /// Labeler `id`'s origin: its state, as [`Surfaces::build`] makes it.
+    pub(crate) async fn labeler_env(&self, id: i64) -> LabelerEnv {
+        self.state.registry.reload(id).await.unwrap();
+        let entry = self.state.registry.entry(id).unwrap();
+        let labeler = entry.labeler.get();
+        let public = labeler.identity(Side::Public).unwrap().clone();
+        let state = AppState {
+            origin: Arc::new(Origin::of(&labeler, &public)),
+            auth: Arc::new(ServiceAuth::new(
+                &public.did,
+                self.state.auth.resolver().clone(),
+                Arc::new(ManualClock::at(Utc::now())),
+            )),
+            reasons: entry.reasons.clone(),
+            labelers: crate::testing::labelers::with_second(self.state.labelers.clone(), id),
+            ..self.state.clone()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        LabelerEnv { addr, state }
+    }
+
     /// An issuer whose DID document the PLC stub serves.
     pub(crate) fn issuer(&self, did: &str) -> Issuer {
         let (issuer, mb) = Issuer::k256(did);

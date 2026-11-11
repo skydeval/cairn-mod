@@ -455,9 +455,18 @@ async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
     let raw: Value = serde_json::from_slice(&body(repo(), Some(takedown_ref()), None)).unwrap();
     let input = AppealInput::parse(&raw).unwrap();
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
-    let plan = check(&pool, &input, AUTHOR, false, &e.state.reasons.get(), 6, now)
-        .await
-        .unwrap();
+    let plan = check(
+        &pool,
+        1,
+        &input,
+        AUTHOR,
+        false,
+        &e.state.reasons.get(),
+        6,
+        now,
+    )
+    .await
+    .unwrap();
     write(
         &pool,
         &Event::new(EventType::ReverseTakedown, account(), MOD),

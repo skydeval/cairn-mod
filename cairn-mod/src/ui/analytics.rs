@@ -670,7 +670,7 @@ pub async fn analytics(
         ));
     }
     let period = Period::parse(&q.period);
-    let data = match analytics_view(&st, &s.did, s.role, period, tab, admin).await {
+    let data = match analytics_view(&st, s.labeler_id, &s.did, s.role, period, tab, admin).await {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
@@ -690,13 +690,15 @@ pub async fn analytics(
     ))
 }
 
-/// What the analytics screen shows for a member with `role`.
+/// What the analytics screen shows for a member with `role`, of the
+/// selected labeler `labeler_id`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn analytics_view(
     st: &UiState,
+    labeler_id: i64,
     did: &str,
     role: Role,
     period: Period,
@@ -711,7 +713,7 @@ pub async fn analytics_view(
     let mut keys = vec![agg.key()];
     let queues = if tab == Tab::Queues {
         let access = QueueAccess::for_caller(&st.pool, did, role).await?;
-        visible_queues(&st.pool, &access).await?
+        visible_queues(&st.pool, labeler_id, &access).await?
     } else {
         Vec::new()
     };
@@ -757,7 +759,7 @@ pub async fn analytics_view(
         Tab::Moderators => keys.extend(member_groups.iter().map(Group::key)),
         Tab::Overview => {}
     }
-    let rows = crate::stats::read::range(&st.pool, &keys, w.start, w.end).await?;
+    let rows = crate::stats::read::range(&st.pool, labeler_id, &keys, w.start, w.end).await?;
     let live = live_of(&rows, &agg, today);
     let agg_rows = window_rows(&rows, &agg, &w);
     let summary = summarize(&agg_rows, live);
@@ -1060,6 +1062,7 @@ pub async fn detail(
     let r = async {
         let rows = crate::stats::read::history(
             &st.pool,
+            s.labeler_id,
             &group,
             &crate::stats::read::HistoryQuery {
                 start: Some(start),
@@ -1071,7 +1074,7 @@ pub async fn detail(
         .await?;
         let mut rows: Vec<StatRow> = rows.into_iter().map(|s| s.row).collect();
         rows.sort_by_key(|r| r.date);
-        let live = crate::stats::read::on_date(&st.pool, &group, today).await?;
+        let live = crate::stats::read::on_date(&st.pool, s.labeler_id, &group, today).await?;
         Ok::<_, Error>((rows, live))
     }
     .await;
@@ -1200,17 +1203,21 @@ pub struct AccountStatsTemplate<'a> {
     pub plc_failed: bool,
 }
 
-/// The account screen's panels for `did`, rendered: counts only, no
-/// subject, comment or record link.
+/// The account screen's panels for `did` in labeler `labeler_id` (the
+/// selected one, ), rendered: counts only, no subject, comment
+/// or record link.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn account_panels(st: &UiState, did: &str) -> Result<String, Error> {
+pub async fn account_panels(st: &UiState, labeler_id: i64, did: &str) -> Result<String, Error> {
     let window = st.panel.reporter_window_days;
     let reporter =
-        crate::stats::reporter::reporter_stats(&st.pool, &[did.to_owned()], window).await?;
-    let tl = crate::stats::timeline::account_timeline(&st.pool, st.flows.resolver(), did).await?;
+        crate::stats::reporter::reporter_stats(&st.pool, labeler_id, &[did.to_owned()], window)
+            .await?;
+    let tl =
+        crate::stats::timeline::account_timeline(&st.pool, labeler_id, st.flows.resolver(), did)
+            .await?;
     let timeline = tl
         .days
         .iter()
@@ -1277,7 +1284,7 @@ pub async fn refresh(State(st): State<UiState>, headers: HeaderMap, body: Bytes)
         ));
     }
     let queue: Vec<i32> = f.get("queue").parse::<i32>().into_iter().collect();
-    match crate::stats::refresh::refresh(&st.pool, start, end, &queue).await {
+    match crate::stats::refresh::refresh(&st.pool, s.labeler_id, start, end, &queue).await {
         Ok(out) => {
             tracing::info!(event = "ui_stats_refreshed", start = %start, end = %end, written = out.written, by = %s.did);
             // The detail's own group query, as the form carries it; anything

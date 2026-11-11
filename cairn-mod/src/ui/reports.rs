@@ -248,13 +248,17 @@ pub struct ReportsTemplate<'a> {
     pub next: Option<String>,
 }
 
-/// The live queues `access` lets the caller see, every page of
-/// `listQueues`' rows.
+/// Labeler `labeler_id`'s live queues `access` lets the caller see, every
+/// page of `listQueues`' rows.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn visible_queues(pool: &PgPool, access: &QueueAccess) -> Result<Vec<QueueRow>, Error> {
+pub async fn visible_queues(
+    pool: &PgPool,
+    labeler_id: i64,
+    access: &QueueAccess,
+) -> Result<Vec<QueueRow>, Error> {
     let mut all = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
@@ -262,7 +266,8 @@ pub async fn visible_queues(pool: &PgPool, access: &QueueAccess) -> Result<Vec<Q
         if let Some(c) = &cursor {
             p.push(("cursor".to_owned(), c.clone()));
         }
-        let (rows, next) = list_queue_rows(pool, &Params::from_pairs(p), access).await?;
+        let (rows, next) =
+            list_queue_rows(pool, labeler_id, &Params::from_pairs(p), access).await?;
         all.extend(rows);
         match next {
             Some(c) => cursor = Some(c),
@@ -456,7 +461,8 @@ pub async fn reports(
         if !f.cursor.is_empty() {
             p.push(("cursor".to_owned(), f.cursor.clone()));
         }
-        let (rows, next) = query_report_rows(&st.pool, &Params::from_pairs(p)).await?;
+        let (rows, next) =
+            query_report_rows(&st.pool, s.labeler_id, &Params::from_pairs(p)).await?;
         let now = compat::db_now(&st.pool).await?;
         let lines = lines(&st.pool, &rows, now, &f).await?;
         Ok::<_, Error>((access, lines, next))
@@ -477,7 +483,7 @@ pub async fn reports(
             &ReportsRowsTemplate { rows: &lines, next },
         ));
     }
-    let queues = match visible_queues(&st.pool, &access).await {
+    let queues = match visible_queues(&st.pool, s.labeler_id, &access).await {
         Ok(q) => q,
         Err(e) => return e.into_response(),
     };

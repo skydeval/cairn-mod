@@ -329,6 +329,8 @@ pub struct SubjectView {
 /// What [`SubjectView::gather`] needs besides the database.
 #[derive(Debug, Clone, Copy)]
 pub struct GatherCtx<'a> {
+    /// The selected labeler: its status row and its reports.
+    pub labeler_id: i64,
     /// The private labeler's DID (any other `src` is the public one's).
     pub private_labeler: &'a str,
     /// `[snapshot] public_sources`.
@@ -454,7 +456,7 @@ impl SubjectView {
         .await?
         .flatten()
         .unwrap_or_default();
-        self::status(conn, subject, &mut v).await?;
+        self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
         v.pending = release::pending_note(conn, subject)
             .await?
@@ -479,6 +481,7 @@ impl SubjectView {
 
 async fn status(
     conn: &mut PgConnection,
+    labeler_id: i64,
     subject: &Subject,
     v: &mut SubjectView,
 ) -> Result<(), sqlx::Error> {
@@ -493,10 +496,11 @@ async fn status(
     );
     let row: Option<Row> = sqlx::query_as(
         "SELECT review_state, takendown, suspend_until, mute_until, comment, tags, created_at
-         FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
     )
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((review, takendown, suspend, mute, comment, tags, created)) = row {
@@ -685,10 +689,12 @@ async fn record_parts(
          LEFT JOIN report_queue q ON q.id = t.queue_id
          LEFT JOIN member m ON m.did = t.assigned_to AND NOT m.disabled
          WHERE e.action = 'modEventReport' AND e.subject_did = $1 AND e.subject_uri = $2
+           AND e.labeler_id = $3
          ORDER BY e.id DESC",
     )
     .bind(subject.did())
     .bind(uri)
+    .bind(ctx.labeler_id)
     .fetch_all(&mut *conn)
     .await?;
     let mut reported = Vec::new();
@@ -1203,9 +1209,16 @@ pub(crate) fn refresh_url(subject: &str) -> String {
     format!("/ui/subject/refresh?{}", s.finish())
 }
 
-pub(crate) async fn view_for(st: &UiState, subject: &Subject) -> Result<SubjectView, Error> {
+/// The subject screen's panels for `subject`, in labeler `labeler_id`'s case
+/// space.
+pub(crate) async fn view_for(
+    st: &UiState,
+    labeler_id: i64,
+    subject: &Subject,
+) -> Result<SubjectView, Error> {
     let mut conn = st.pool.acquire().await?;
     let ctx = GatherCtx {
+        labeler_id,
         private_labeler: &st.private_labeler_did,
         public_sources: &st.public_sources,
         relay_reachable: st.status.relays.any_connected(),
@@ -1216,7 +1229,8 @@ pub(crate) async fn view_for(st: &UiState, subject: &Subject) -> Result<SubjectV
         ("limit".to_owned(), EVENT_LIMIT.to_string()),
         ("subject".to_owned(), v.subject.clone()),
     ];
-    let (rows, _) = moderation::query_event_rows(&st.pool, &Params::from_pairs(p)).await?;
+    let (rows, _) =
+        moderation::query_event_rows(&st.pool, labeler_id, &Params::from_pairs(p)).await?;
     v.events = rows.iter().map(event_line).collect();
     Ok(v)
 }
@@ -1242,7 +1256,7 @@ pub async fn subject(
     let Some(subject) = parse_subject(&q.subject) else {
         return bad_subject();
     };
-    let view = match view_for(&st, &subject).await {
+    let view = match view_for(&st, s.labeler_id, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -1303,7 +1317,7 @@ pub async fn subject(
     let account_stats = if subject.is_record() {
         String::new()
     } else {
-        match super::analytics::account_panels(&st, subject.did()).await {
+        match super::analytics::account_panels(&st, s.labeler_id, subject.did()).await {
             Ok(a) => a,
             Err(e) => return e.into_response(),
         }
@@ -1350,9 +1364,10 @@ pub async fn refresh(
     headers: HeaderMap,
     Query(q): Query<SubjectQuery>,
 ) -> Response {
-    if let Err(r) = signed_in(&st.pool, &headers).await {
-        return r;
-    }
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let Some(subject) = parse_subject(&q.subject) else {
         return bad_subject();
     };
@@ -1362,7 +1377,7 @@ pub async fn refresh(
     {
         tracing::warn!(event = "subject_refresh_failed", subject = %subject.label_uri(), status = %e.status());
     }
-    let view = match view_for(&st, &subject).await {
+    let view = match view_for(&st, s.labeler_id, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };

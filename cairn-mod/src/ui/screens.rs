@@ -195,26 +195,29 @@ pub struct QueueLine {
 /// The permanent assignees of the non-closed report tickets (`open`,
 /// `queued`, `assigned`, `escalated`) of each subject in `subjects`
 /// (`(did, record_path)`), in one read: each assignee with whether it is
-/// still an active member, by DID.
+/// still an active member, by DID; labeler `labeler_id`'s tickets only
+///.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn claims_by_subject(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     subjects: &[(String, String)],
 ) -> Result<HashMap<(String, String), Vec<(String, bool)>>, sqlx::Error> {
     let (dids, paths): (Vec<String>, Vec<String>) = subjects.iter().cloned().unzip();
     let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
         "SELECT DISTINCT r.did, r.record_path, r.assigned_to, m.did IS NOT NULL
          FROM unnest($1::text[], $2::text[]) AS k(did, path)
-         JOIN report r ON r.did = k.did AND r.record_path = k.path
+         JOIN report r ON r.did = k.did AND r.record_path = k.path AND r.labeler_id = $3
          LEFT JOIN member m ON m.did = r.assigned_to AND NOT m.disabled
          WHERE r.status <> 'closed' AND r.assigned_to IS NOT NULL
          ORDER BY r.did, r.record_path, r.assigned_to",
     )
     .bind(dids)
     .bind(paths)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     let mut out: HashMap<(String, String), Vec<(String, bool)>> = HashMap::new();
@@ -327,16 +330,23 @@ pub async fn queue(
             vec![f.reason.clone()]
         },
     };
-    let (rows, next) =
-        match moderation::query_status_rows(&st.pool, &Params::from_pairs(p), now, &extra).await {
-            Ok(r) => r,
-            Err(e) => return failed(e),
-        };
+    let (rows, next) = match moderation::query_status_rows(
+        &st.pool,
+        s.labeler_id,
+        &Params::from_pairs(p),
+        now,
+        &extra,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return failed(e),
+    };
     let keys: Vec<(String, String)> = rows
         .iter()
         .map(|r| (r.did.clone(), r.record_path.clone()))
         .collect();
-    let claims = match claims_by_subject(&st.pool, &keys).await {
+    let claims = match claims_by_subject(&st.pool, s.labeler_id, &keys).await {
         Ok(c) => c,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -663,7 +673,9 @@ async fn events_screen(
         email_not_delivered: !f.undelivered.is_empty(),
     };
     let (rows, next) =
-        match moderation::query_event_rows_with(&st.pool, &Params::from_pairs(p), ui).await {
+        match moderation::query_event_rows_with(&st.pool, s.labeler_id, &Params::from_pairs(p), ui)
+            .await
+        {
             Ok(r) => r,
             Err(e) => return failed(e),
         };

@@ -1132,6 +1132,129 @@ async fn read_time_on_a_skewed_host(pool: PgPool) {
     }
 }
 
+/// A status row for `s` in labeler `labeler`'s case space.
+async fn add_status_in(pool: &PgPool, labeler: i64, s: &TestSubject) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO moderation_subject_status
+             (did, record_path, review_state, last_reported_at, created_at, updated_at,
+              labeler_id)
+         VALUES ($1, $2, 'open', clock_timestamp(), clock_timestamp(), clock_timestamp(), $3)
+         RETURNING id",
+    )
+    .bind(&s.did)
+    .bind(&s.record_path)
+    .bind(labeler)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// , (9-6): every `tools.ozone.moderation.*` read on a
+/// moderation labeler's origin answers from its own case space: its events,
+/// its status rows (with its own strike totals), and another labeler's
+/// event id answers as a missing one.
+#[sqlx::test]
+async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
+    let e = env(&pool).await;
+    let t = e
+        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .await;
+    let l2 = e.second_labeler().await;
+    let a = TestSubject::account("did:plc:a");
+    let r = TestSubject::public_post("did:plc:a", "1");
+    identity(&pool, "did:plc:a", "a.example").await;
+    version(
+        &pool,
+        &r,
+        &json!({"$type": "app.bsky.feed.post", "text": "hi",
+                "createdAt": "2026-11-01T00:00:00.000Z"}),
+    )
+    .await;
+    let p_status = add_status_in(&pool, 1, &a).await;
+    let l2_status = add_status_in(&pool, 2, &a).await;
+    let l2_record = add_status_in(&pool, 2, &r).await;
+    sqlx::query(
+        "INSERT INTO account_strike (did, active_strike_count, total_strike_count, labeler_id)
+         VALUES ('did:plc:a', 3, 4, 2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let p_ev = EventFixture::new("modEventComment", &a)
+        .comment("primary")
+        .insert(&pool)
+        .await;
+    let l2_ev = EventFixture::new("modEventComment", &a)
+        .comment("eu")
+        .labeler(2)
+        .insert(&pool)
+        .await;
+    let ids = |v: &Value, key: &str| {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    // queryEvents.
+    let (_, v) = e.get(moderation::QUERY_EVENTS, "", Some(&t)).await;
+    assert_eq!(ids(&v, "events"), [p_ev]);
+    let (_, v) = l2.get(moderation::QUERY_EVENTS, "", Some(&t)).await;
+    assert_eq!(ids(&v, "events"), [l2_ev]);
+    // getEvent: another labeler's id is not found.
+    let (status, _) = e
+        .get(moderation::GET_EVENT, &format!("id={l2_ev}"), Some(&t))
+        .await;
+    assert_eq!(status, 400);
+    let (status, v) = l2
+        .get(moderation::GET_EVENT, &format!("id={l2_ev}"), Some(&t))
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["event"]["comment"], "eu");
+    // The event's subject view carries the event labeler's status.
+    assert_eq!(v["subject"]["moderation"]["subjectStatus"]["id"], l2_status);
+    let (status, _) = l2
+        .get(moderation::GET_EVENT, &format!("id={p_ev}"), Some(&t))
+        .await;
+    assert_eq!(status, 400);
+    // queryStatuses, with each labeler's own strike totals.
+    let (_, v) = e
+        .get(
+            moderation::QUERY_STATUSES,
+            "includeAllUserRecords=true&subject=did:plc:a",
+            Some(&t),
+        )
+        .await;
+    assert_eq!(ids(&v, "subjectStatuses"), [p_status]);
+    assert!(v["subjectStatuses"][0].get("accountStrike").is_none());
+    let (_, v) = l2.get(moderation::QUERY_STATUSES, "", Some(&t)).await;
+    let mut got = ids(&v, "subjectStatuses");
+    got.sort_unstable();
+    assert_eq!(got, [l2_status, l2_record]);
+    let (_, v) = l2
+        .get(moderation::QUERY_STATUSES, "subject=did:plc:a", Some(&t))
+        .await;
+    assert_eq!(
+        v["subjectStatuses"][0]["accountStrike"]["activeStrikeCount"],
+        3
+    );
+    // getRepo and getRecord: the origin's status row, or none.
+    let (_, v) = e.get(moderation::GET_REPO, "did=did:plc:a", Some(&t)).await;
+    assert_eq!(v["moderation"]["subjectStatus"]["id"], p_status);
+    let (_, v) = l2
+        .get(moderation::GET_REPO, "did=did:plc:a", Some(&t))
+        .await;
+    assert_eq!(v["moderation"]["subjectStatus"]["id"], l2_status);
+    let uri = format!("uri={}", enc(&r.uri().unwrap()));
+    let (status, v) = e.get(moderation::GET_RECORD, &uri, Some(&t)).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["moderation"], json!({}));
+    let (_, v) = l2.get(moderation::GET_RECORD, &uri, Some(&t)).await;
+    assert_eq!(v["moderation"]["subjectStatus"]["id"], l2_record);
+    assert_eq!(v["repo"]["moderation"]["subjectStatus"]["id"], l2_status);
+}
+
 #[tokio::test]
 #[ignore = "run by read_time_on_a_skewed_host in a child process"]
 async fn skewed_child() {

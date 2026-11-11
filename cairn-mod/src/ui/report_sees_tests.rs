@@ -19,7 +19,7 @@ const MOD: &str = "did:plc:seesmod";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
 async fn row(pool: &PgPool, id: i64) -> ReportRow {
-    report_by_id(pool, id).await.unwrap().unwrap()
+    report_by_id(pool, 1, id).await.unwrap().unwrap()
 }
 
 async fn close(pool: &PgPool, id: i64) {
@@ -31,7 +31,7 @@ async fn close(pool: &PgPool, id: i64) {
         is_automated: false,
         meta: None,
     };
-    create_activity_as(pool, &req, MOD).await.unwrap();
+    create_activity_as(pool, 1, &req, MOD).await.unwrap();
 }
 
 async fn filed(pool: &PgPool, s: &TestSubject, by: &str, reason: &str) -> i64 {
@@ -41,9 +41,14 @@ async fn filed(pool: &PgPool, s: &TestSubject, by: &str, reason: &str) -> i64 {
 }
 
 async fn sees(pool: &PgPool, id: i64) -> String {
-    reporter_sees(pool, SRC, &row(pool, id).await)
-        .await
-        .unwrap()
+    reporter_sees(
+        pool,
+        crate::model::labeler::PRIMARY,
+        SRC,
+        &row(pool, id).await,
+    )
+    .await
+    .unwrap()
 }
 
 #[sqlx::test]

@@ -523,7 +523,9 @@ async fn skewed_child() {
         meta: None,
     };
     let before = skew::db_clock(&pool).await;
-    let row = create_activity_as(&pool, &req, "did:plc:m").await.unwrap();
+    let row = create_activity_as(&pool, 1, &req, "did:plc:m")
+        .await
+        .unwrap();
     let after = skew::db_clock(&pool).await;
     let s = state(&pool, r).await;
     skew::assert_db_time(row.created_at, before, after);

@@ -235,7 +235,7 @@ async fn a_label_batch(pool: PgPool) {
     };
     assert_ne!(src_of(private), src_of(public), "two labelers");
     let p = crate::xrpc::moderation::Params::parse(Some("batchId=batch-1"));
-    let (found, _) = crate::xrpc::moderation::query_event_rows(&pool, &p)
+    let (found, _) = crate::xrpc::moderation::query_event_rows(&pool, 1, &p)
         .await
         .unwrap();
     assert_eq!(found.len(), 3);

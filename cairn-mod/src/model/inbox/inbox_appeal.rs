@@ -248,49 +248,56 @@ impl Resolved {
 const RESOLVED: &str = "SELECT id, action, subject_did, subject_record_path, subject_cid, \
      create_label_vals, created_at FROM moderation_event";
 
-/// Whether takedown `id` on `(did, path)` is still in force: the status row
-/// is `takendown` and no reverseTakedown on the subject has a higher id.
+/// Whether takedown `id` of labeler `labeler_id` on `(did, path)` is still
+/// in force: its status row there is `takendown` and no reverseTakedown of
+/// that labeler on the subject has a higher id.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn in_force(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     path: &str,
     id: i64,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                          WHERE did = $1 AND record_path = $2), false)
+                          WHERE did = $1 AND record_path = $2 AND labeler_id = $4), false)
             AND NOT EXISTS (SELECT 1 FROM moderation_event
                             WHERE subject_did = $1 AND subject_record_path = $2
-                              AND action = 'modEventReverseTakedown' AND id > $3)",
+                              AND action = 'modEventReverseTakedown' AND id > $3
+                              AND labeler_id = $4)",
     )
     .bind(did)
     .bind(path)
     .bind(id)
+    .bind(labeler_id)
     .fetch_one(conn)
     .await
 }
 
-/// Step 3: resolve `action` on the input subject `(did, path)`. "Newest" is
-/// the highest id: ids are drawn under the chain-tip lock, so they follow
-/// the one database clock's order.
+/// Step 3: resolve `action` on the input subject `(did, path)` in labeler
+/// `labeler_id`'s case space (another labeler's event resolves to nothing).
+/// "Newest" is the highest id: ids are drawn under the chain-tip lock, so
+/// they follow the one database clock's order.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn resolve(
     conn: &mut PgConnection,
+    labeler_id: i64,
     action: &ActionRef,
     did: &str,
     path: &str,
 ) -> Result<Option<Resolved>, sqlx::Error> {
     match action {
         ActionRef::Action(id) => {
-            sqlx::query_as(&format!("{RESOLVED} WHERE id = $1"))
+            sqlx::query_as(&format!("{RESOLVED} WHERE id = $1 AND labeler_id = $2"))
                 .bind(id)
+                .bind(labeler_id)
                 .fetch_optional(conn)
                 .await
         }
@@ -299,26 +306,29 @@ pub async fn resolve(
             sqlx::query_as(&format!(
                 "{RESOLVED} WHERE subject_did = $1 AND subject_record_path = $2
                    AND action = 'modEventLabel' AND $3 = ANY(create_label_vals)
+                   AND labeler_id = $4
                  ORDER BY id DESC LIMIT 1"
             ))
             .bind(did)
             .bind(path)
             .bind(v)
+            .bind(labeler_id)
             .fetch_optional(conn)
             .await
         }
         ActionRef::Takedown => {
             let t: Option<Resolved> = sqlx::query_as(&format!(
                 "{RESOLVED} WHERE subject_did = $1 AND subject_record_path = $2
-                   AND action = 'modEventTakedown'
+                   AND action = 'modEventTakedown' AND labeler_id = $3
                  ORDER BY id DESC LIMIT 1"
             ))
             .bind(did)
             .bind(path)
+            .bind(labeler_id)
             .fetch_optional(&mut *conn)
             .await?;
             match t {
-                Some(t) if in_force(conn, did, path, t.id).await? => Ok(Some(t)),
+                Some(t) if in_force(conn, labeler_id, did, path, t.id).await? => Ok(Some(t)),
                 _ => Ok(None),
             }
         }
@@ -328,6 +338,9 @@ pub async fn resolve(
 /// What the checks decided: the appeal to file.
 #[derive(Debug, Clone)]
 pub struct AppealPlan {
+    /// The labeler whose case space the appeal is filed in (
+    ///).
+    pub labeler_id: i64,
     /// The appealed subject.
     pub subject: Subject,
     /// Its CID (the resolved event's, else the input's).
@@ -371,15 +384,18 @@ fn subject_of(did: &str, path: &str) -> Result<Subject, XrpcError> {
     .map_err(|_: SubjectError| not_appealable())
 }
 
-/// Steps 1–7a (module docs). `member` is whether the caller is an active
-/// member; `now` the request's database clock read.
+/// Steps 1–7a (module docs), in labeler `labeler_id`'s case space with its
+/// `reasons`. `member` is whether the caller is an active member; `now` the
+/// request's database clock read.
 ///
 /// # Errors
 ///
 /// `403 NotAppealable`, `403 AppealWindowExpired`, `403 AlreadyAppealed`,
 /// `400` input errors, or `500`. None writes a row.
+#[allow(clippy::too_many_arguments)]
 pub async fn check(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     input: &AppealInput,
     caller: &str,
     member: bool,
@@ -399,7 +415,7 @@ pub async fn check(
     // 3. Resolve.
     let resolved = match &input.action {
         Some(a) => Some(
-            resolve(&mut c, a, &in_did, &in_path)
+            resolve(&mut c, labeler_id, a, &in_did, &in_path)
                 .await
                 .map_err(db)?
                 .ok_or_else(not_appealable)?,
@@ -439,13 +455,14 @@ pub async fn check(
     // 6. S7: a status row and a public action.
     let actioned: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND record_path = $2)
+                        WHERE did = $1 AND record_path = $2 AND labeler_id = $3)
             AND EXISTS (SELECT 1 FROM moderation_event
                         WHERE subject_did = $1 AND subject_record_path = $2
-                          AND action IN {PUBLIC_EVENTS_SQL})"
+                          AND action IN {PUBLIC_EVENTS_SQL} AND labeler_id = $3)"
     ))
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(labeler_id)
     .fetch_one(&mut *c)
     .await
     .map_err(db)?;
@@ -453,12 +470,19 @@ pub async fn check(
         return Err(not_appealable());
     }
     // 7. The queue, outside any transaction.
-    let assignment = select_queue(&mut c, &subject, resolved.as_ref(), input.action.as_ref())
-        .await
-        .map_err(db)?;
+    let assignment = select_queue(
+        &mut c,
+        labeler_id,
+        &subject,
+        resolved.as_ref(),
+        input.action.as_ref(),
+    )
+    .await
+    .map_err(db)?;
     // 7a. The lock-free pre-check of step 9's eligibility.
     eligible(
         &mut c,
+        labeler_id,
         &subject,
         resolved.as_ref().map(|r| r.created_at),
         window_months,
@@ -466,6 +490,7 @@ pub async fn check(
     )
     .await?;
     Ok(AppealPlan {
+        labeler_id,
         on_behalf: caller != subject.did(),
         subject,
         cid,
@@ -486,6 +511,7 @@ pub async fn check(
 /// `403 AlreadyAppealed`, or `500`.
 pub async fn eligible(
     conn: &mut PgConnection,
+    labeler_id: i64,
     subject: &Subject,
     action_at: Option<DateTime<Utc>>,
     window_months: u32,
@@ -493,14 +519,14 @@ pub async fn eligible(
 ) -> Result<(), XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
     let (did, path) = (subject.did(), subject.status_path());
-    let (open, closed) = candidates(conn, did, &path).await.map_err(db)?;
+    let (open, closed) = candidates(conn, labeler_id, did, &path).await.map_err(db)?;
     let e = eligibility(open.as_ref(), closed.as_ref());
     let mut at = action_at;
     if at.is_none()
         && !e.has_active
         && let Some(last) = e.last_closed_at
     {
-        at = latest_appealable_after(conn, did, &path, last)
+        at = latest_appealable_after(conn, labeler_id, did, &path, last)
             .await
             .map_err(db)?
             .filter(|t| window_open(*t, window_months, now));
@@ -508,7 +534,10 @@ pub async fn eligible(
     if e.exhausted(at) {
         return Err(already_appealed(e.has_active));
     }
-    if flag_pending(conn, did, &path).await.map_err(db)? {
+    if flag_pending(conn, labeler_id, did, &path)
+        .await
+        .map_err(db)?
+    {
         return Err(already_appealed(true));
     }
     Ok(())
@@ -521,6 +550,7 @@ pub async fn eligible(
 /// A database error.
 pub async fn select_queue(
     conn: &mut PgConnection,
+    labeler_id: i64,
     subject: &Subject,
     resolved: Option<&Resolved>,
     action: Option<&ActionRef>,
@@ -530,11 +560,12 @@ pub async fn select_queue(
         let queues: Vec<i32> = sqlx::query_scalar(&format!(
             "SELECT queue_id FROM report
              WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})
-               AND $3 = ANY(action_event_ids)"
+               AND $3 = ANY(action_event_ids) AND labeler_id = $4"
         ))
         .bind(did)
         .bind(&path)
         .bind(r.id)
+        .bind(labeler_id)
         .fetch_all(&mut *conn)
         .await?;
         if let Some(first) = queues.first()
@@ -547,7 +578,7 @@ pub async fn select_queue(
             });
         }
     }
-    let queues = enabled_queues(&mut *conn).await?;
+    let queues = enabled_queues(&mut *conn, labeler_id).await?;
     if let Some(ActionRef::Label(val)) = action {
         let mut matching = queues
             .iter()
@@ -561,7 +592,7 @@ pub async fn select_queue(
     }
     // 2b's matcher: the subject DID's account tags as both the reporter's
     // and the account's, also on behalf (Ozone passes the subject DID).
-    let tags = load_account_tags(&mut *conn, &queues, &[did]).await?;
+    let tags = load_account_tags(&mut *conn, labeler_id, &queues, &[did]).await?;
     let none = Vec::new();
     let mine = tags.get(did).unwrap_or(&none);
     let collection = subject.record_path().map(|p| p.collection().to_owned());
@@ -597,14 +628,21 @@ pub async fn under_lock(
         .after_chain_tip()
         .map_err(|e| crate::intake::tx_error(e.into()))?;
     if let (Some(ActionRef::Takedown), Some(r)) = (&plan.action, &plan.resolved)
-        && !in_force(conn, &r.subject_did, &r.subject_record_path, r.id)
-            .await
-            .map_err(db)?
+        && !in_force(
+            conn,
+            plan.labeler_id,
+            &r.subject_did,
+            &r.subject_record_path,
+            r.id,
+        )
+        .await
+        .map_err(db)?
     {
         return Err(not_appealable());
     }
     eligible(
         conn,
+        plan.labeler_id,
         &plan.subject,
         plan.resolved.as_ref().map(|r| r.created_at),
         window_months,
@@ -647,16 +685,17 @@ pub async fn insert_ticket(
             .fetch_one(tx.conn())
             .await?;
     let is_muted = reporter_muted == Some(true)
-        || crate::model::events::muted_now(tx.conn(), &account).await?;
+        || crate::model::events::muted_now(tx.conn(), plan.labeler_id, &account).await?;
     // : the report priority, from the settings read now.
-    let pair = crate::model::settings::priority_pair(tx.conn(), service_did).await?;
+    let pair =
+        crate::model::settings::priority_pair(tx.conn(), plan.labeler_id, service_did).await?;
     let level = pair.resolve(INBOX_APPEAL_REASON);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO report
              (event_id, queue_id, queued_at, action_event_ids, is_muted, is_automated, status,
               report_type, did, record_path, reporter_did, created_at, updated_at,
-              priority_level, priority_score, priority_target_minutes)
-         VALUES ($1, $2, $3, $4, $5, $11, $6, $7, $8, $9, $8, $10, $10, $12, $13, $14)
+              priority_level, priority_score, priority_target_minutes, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $11, $6, $7, $8, $9, $8, $10, $10, $12, $13, $14, $15)
          RETURNING id",
     )
     .bind(event_id)
@@ -673,6 +712,7 @@ pub async fn insert_ticket(
     .bind(level.map(|l| l.id.clone()))
     .bind(level.map(|l| l.score))
     .bind(level.map(|l| l.target_minutes))
+    .bind(plan.labeler_id)
     .fetch_one(tx.conn())
     .await?;
     if let Some(note) = &plan.assignment.routing_note {

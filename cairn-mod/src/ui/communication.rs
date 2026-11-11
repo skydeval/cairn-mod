@@ -182,7 +182,7 @@ fn form_error(e: Error) -> Result<String, Error> {
 }
 
 async fn list_page(st: &UiState, s: &Session, form: &EditorValues, code: StatusCode) -> Response {
-    let rows = match templates::list(&st.pool).await {
+    let rows = match templates::list(&st.pool, s.labeler_id).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -268,7 +268,7 @@ pub async fn create(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         subject: v.subject.clone(),
         lang: Some(v.lang.clone()),
     };
-    match templates::create(&st.pool, &s.did, &t).await {
+    match templates::create(&st.pool, s.labeler_id, &s.did, &t).await {
         Ok(_) => {
             after_write(&st).await;
             no_store(see_other(TEMPLATES_PATH))
@@ -300,7 +300,7 @@ pub async fn edit_form(
             "No such template.",
         ));
     };
-    match templates::get(&st.pool, id).await {
+    match templates::get(&st.pool, s.labeler_id, id).await {
         Ok(Some(t)) => edit_page(&st, &s, &EditorValues::from(&t), StatusCode::OK).await,
         Ok(None) => no_store(page(
             StatusCode::NOT_FOUND,
@@ -342,7 +342,7 @@ pub async fn edit(
         lang: Some(v.lang.clone()),
         disabled: Some(v.disabled),
     };
-    match templates::update(&st.pool, &s.did, id, &p).await {
+    match templates::update(&st.pool, s.labeler_id, &s.did, id, &p).await {
         Ok(_) => {
             after_write(&st).await;
             no_store(see_other(TEMPLATES_PATH))
@@ -386,7 +386,7 @@ pub async fn delete(
             "Tick the box to confirm the deletion.",
         ));
     }
-    match templates::delete(&st.pool, &s.did, id).await {
+    match templates::delete(&st.pool, s.labeler_id, &s.did, id).await {
         Ok(()) => {
             after_write(&st).await;
             no_store(see_other(TEMPLATES_PATH))

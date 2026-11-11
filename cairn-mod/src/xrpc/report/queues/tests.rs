@@ -276,8 +276,8 @@ async fn concurrent_creates_conflict(pool: PgPool) {
             ..a.clone()
         };
         let (ra, rb) = tokio::join!(
-            create_queue_as(&pool, &a, "did:plc:m", Role::Moderator),
-            create_queue_as(&pool, &b, "did:plc:m", Role::Moderator)
+            create_queue_as(&pool, 1, &a, "did:plc:m", Role::Moderator),
+            create_queue_as(&pool, 1, &b, "did:plc:m", Role::Moderator)
         );
         assert!(ra.is_ok() != rb.is_ok(), "{ra:?} {rb:?}");
         let err = ra.err().or(rb.err()).unwrap();
@@ -410,6 +410,7 @@ async fn recommended_policies_are_policy_list_keys(pool: PgPool) {
     assert_eq!(s, 200, "{v}");
     settings::upsert(
         &pool,
+        crate::model::labeler::PRIMARY,
         "did:web:mod.example",
         "did:plc:admin",
         Role::Admin,

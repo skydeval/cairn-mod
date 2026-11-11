@@ -424,12 +424,21 @@ const PATHS: Paths = Paths {
     email: EMAIL_PATH,
 };
 
-async fn instance_names(pool: &PgPool, key: &str, by_name: bool) -> Result<Vec<String>, Error> {
-    let v: Option<Value> =
-        sqlx::query_scalar("SELECT value FROM setting WHERE scope = 'instance' AND key = $1")
-            .bind(key)
-            .fetch_optional(pool)
-            .await?;
+/// Labeler `labeler_id`'s instance setting `key` (: instance
+/// scope is the labeler), as names or keys.
+async fn instance_names(
+    pool: &PgPool,
+    labeler_id: i64,
+    key: &str,
+    by_name: bool,
+) -> Result<Vec<String>, Error> {
+    let v: Option<Value> = sqlx::query_scalar(
+        "SELECT value FROM setting WHERE scope = 'instance' AND key = $1 AND labeler_id = $2",
+    )
+    .bind(key)
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await?;
     let map = v.and_then(|v| v.as_object().cloned()).unwrap_or_default();
     Ok(if by_name {
         map.values()
@@ -469,7 +478,8 @@ pub async fn screen(
             let account = parsed.as_ref().is_some_and(|p| !p.is_record());
             let mut scheduled = String::new();
             if account
-                && let Some(r) = crate::model::scheduled::pending_for(&st.pool, &subject).await?
+                && let Some(r) =
+                    crate::model::scheduled::pending_for(&st.pool, s.labeler_id, &subject).await?
             {
                 let c = super::scheduled::card(&st.pool, &r, now, None);
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
@@ -488,9 +498,20 @@ pub async fn screen(
             });
         }
         let all_accounts = !list.is_empty() && list.iter().all(|i| i.account);
-        let policies = instance_names(&st.pool, crate::model::settings::POLICY_LIST, true).await?;
-        let severities =
-            instance_names(&st.pool, crate::model::settings::SEVERITY_LEVELS, false).await?;
+        let policies = instance_names(
+            &st.pool,
+            s.labeler_id,
+            crate::model::settings::POLICY_LIST,
+            true,
+        )
+        .await?;
+        let severities = instance_names(
+            &st.pool,
+            s.labeler_id,
+            crate::model::settings::SEVERITY_LEVELS,
+            false,
+        )
+        .await?;
         let next = more.then(|| format!("{WORKSPACE_PATH}?page={}", page_no + 1));
         Ok::<_, Error>(no_store(render(
             StatusCode::OK,
@@ -705,15 +726,19 @@ async fn scheduled_strikes(
     action: &mut RawAction,
     start: DateTime<Utc>,
 ) -> Result<Result<(), &'static str>, Error> {
+    // The primary's lists: the workspace schedules through the primary's
+    // route until the labeler-aware action panel ( ).
+    let labeler = crate::model::labeler::PRIMARY;
     let mut c = st.pool.acquire().await?;
-    let list = crate::model::settings::policy_list(&mut c, &st.service_did).await?;
+    let list = crate::model::settings::policy_list(&mut c, labeler, &st.service_did).await?;
     let policy = f.text("policy");
     if !list.is_empty() && policy.is_none() {
         return Ok(Err("Pick a policy for the takedown."));
     }
     action.policies = policy.map(|p| vec![p]);
     if let Some(name) = f.text("severity") {
-        let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+        let levels =
+            crate::model::settings::severity_levels(&mut c, labeler, &st.service_did).await?;
         let Some(sev) = levels.get(&name).map(super::strikes::Severity::of) else {
             return Ok(Err("Unknown severity level."));
         };

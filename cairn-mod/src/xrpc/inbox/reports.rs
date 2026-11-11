@@ -34,7 +34,9 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use super::seen::{Section, watermarks};
 use super::subjects::takedown_scope;
 use super::time::{is_read, ms_sql, serve};
-use super::{GET_REPORT, LIST_REPORTS, access, cursor, internal, record};
+use super::{
+    GET_REPORT, InboxLabeler, LIST_REPORTS, access, cursor, ids, internal, list_scope, record,
+};
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::action_type;
 use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
@@ -44,6 +46,7 @@ use crate::xrpc::moderation::Params;
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Row {
     id: i64,
+    labeler_id: i64,
     status: String,
     report_type: String,
     created_at: DateTime<Utc>,
@@ -55,13 +58,14 @@ struct Row {
     subject_cid: Option<String>,
 }
 
-const COLUMNS: &str = "r.id, r.status, r.report_type, r.created_at, r.updated_at, r.closed_at, \
-     e.comment, e.subject_did, e.subject_uri, e.subject_cid";
+const COLUMNS: &str = "r.id, r.labeler_id, r.status, r.report_type, r.created_at, r.updated_at, \
+     r.closed_at, e.comment, e.subject_did, e.subject_uri, e.subject_cid";
 
 fn whose() -> String {
     format!(
         "FROM report r JOIN moderation_event e ON e.id = r.event_id
-         WHERE NOT (r.{APPEAL_REPORT_SQL}) AND r.reporter_did = $1 AND e.created_by = $1"
+         WHERE NOT (r.{APPEAL_REPORT_SQL}) AND r.reporter_did = $1 AND e.created_by = $1
+           AND r.labeler_id = $3"
     )
 }
 
@@ -149,12 +153,19 @@ fn base(src: &str, r: &Row) -> Value {
     v
 }
 
-/// The `listReports` answer for `did`.
+/// The `listReports` answer for `did` over the labelers of `scope`
+///: one stream by the sort field, ties broken by labeler
+/// id then report id, each report naming its labeler's public DID as `src`.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
-pub async fn list(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Value, Error> {
+pub async fn list(
+    pool: &PgPool,
+    scope: &[InboxLabeler],
+    did: &str,
+    p: &Params,
+) -> Result<Value, Error> {
     let limit = p.limit(50, 100)?;
     let filter = p.one("filter").unwrap_or("all");
     if !matches!(filter, "all" | "pending" | "resolved" | "unread") {
@@ -170,14 +181,16 @@ pub async fn list(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Val
         "asc" => true,
         _ => return Err(XrpcError::invalid_request("Invalid sortDirection").into()),
     };
-    let after = p.one("cursor").map(cursor::decode).transpose()?;
+    let after = p.one("cursor").map(cursor::decode_in).transpose()?;
     let w = watermarks(pool, did).await?.get(Section::Reports);
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {COLUMNS} FROM report r JOIN moderation_event e ON e.id = r.event_id
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND e.created_by = r.reporter_did
-           AND r.reporter_did = "
+           AND r.labeler_id = ANY("
     ));
-    qb.push_bind(did.to_owned());
+    qb.push_bind(ids(scope))
+        .push(") AND r.reporter_did = ")
+        .push_bind(did.to_owned());
     match filter {
         "pending" => {
             qb.push(" AND r.status <> 'closed'");
@@ -194,21 +207,28 @@ pub async fn list(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Val
         _ => {}
     }
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
-    if let Some((t, id)) = after {
-        qb.push(format!(" AND (r.{col}, r.id) {cmp} ("))
+    if let Some((t, labeler, id)) = after {
+        qb.push(format!(" AND (r.{col}, r.labeler_id, r.id) {cmp} ("))
             .push_bind(t)
+            .push(", ")
+            .push_bind(labeler)
             .push(", ")
             .push_bind(id)
             .push(")");
     }
-    qb.push(format!(" ORDER BY r.{col} {dir}, r.id {dir} LIMIT "))
-        .push_bind(limit + 1);
+    qb.push(format!(
+        " ORDER BY r.{col} {dir}, r.labeler_id {dir}, r.id {dir} LIMIT "
+    ))
+    .push_bind(limit + 1);
     let mut rows: Vec<Row> = qb.build_query_as().fetch_all(pool).await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let mut reports = Vec::with_capacity(rows.len());
     for r in &rows {
-        let mut v = base(src, r);
+        let Some(l) = scope.iter().find(|l| l.id == r.labeler_id) else {
+            continue;
+        };
+        let mut v = base(&l.public, r);
         v["isRead"] = is_read(r.updated_at, w).into();
         if let Link::Event {
             public: Some((t, scope)),
@@ -231,7 +251,7 @@ pub async fn list(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Val
         } else {
             last.created_at
         };
-        body["cursor"] = cursor::encode(t, last.id).into();
+        body["cursor"] = cursor::encode_in(t, last.labeler_id, last.id).into();
     }
     Ok(body)
 }
@@ -244,18 +264,27 @@ pub fn not_found() -> XrpcError {
     )
 }
 
-/// The `getReport` answer for `did`.
+/// The `getReport` answer for `did` in labeler `labeler_id` (`src` its
+/// public DID): another labeler's report is `400 NotFound`, as another
+/// reporter's is.
 ///
 /// # Errors
 ///
 /// `400 NotFound`; a bad parameter; a database error.
-pub async fn get(pool: &PgPool, src: &str, did: &str, p: &Params) -> Result<Value, Error> {
+pub async fn get(
+    pool: &PgPool,
+    labeler_id: i64,
+    src: &str,
+    did: &str,
+    p: &Params,
+) -> Result<Value, Error> {
     let id = p
         .int("id")?
         .ok_or_else(|| XrpcError::invalid_request("id is required"))?;
     let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} {} AND r.id = $2", whose()))
         .bind(did)
         .bind(id)
+        .bind(labeler_id)
         .fetch_optional(pool)
         .await?;
     let r = row.ok_or_else(not_found)?;
@@ -305,7 +334,7 @@ pub async fn list_reports(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    match list(&st.pool, st.config.service.did.as_str(), &v.did, &p).await {
+    match list(&st.pool, &list_scope(&st, &v), &v.did, &p).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -322,7 +351,7 @@ pub async fn get_report(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    match get(&st.pool, st.config.service.did.as_str(), &v.did, &p).await {
+    match get(&st.pool, st.origin.labeler_id, &st.origin.did, &v.did, &p).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }

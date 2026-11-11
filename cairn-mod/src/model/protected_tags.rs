@@ -126,7 +126,8 @@ pub async fn check(
     if !applies {
         return Ok(());
     }
-    let tags = settings::protected_tags(&mut *conn, service_did).await?;
+    // The setting and the status row of the event's labeler.
+    let tags = settings::protected_tags(&mut *conn, ev.labeler_id, service_did).await?;
     if tags.is_empty() {
         return Ok(());
     }
@@ -135,10 +136,12 @@ pub async fn check(
         return Ok(());
     }
     let subject_tags: Option<Vec<String>> = sqlx::query_scalar(
-        "SELECT tags FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+        "SELECT tags FROM moderation_subject_status
+         WHERE labeler_id = $3 AND did = $1 AND record_path = $2",
     )
     .bind(ev.subject.did())
     .bind(ev.subject.status_path())
+    .bind(ev.labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     assert_protected_action(&tags, &subject_tags.unwrap_or_default(), role, caller)?;

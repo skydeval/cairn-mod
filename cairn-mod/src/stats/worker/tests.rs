@@ -46,7 +46,7 @@ async fn unrouted_report_event(pool: &PgPool) -> i64 {
 
 async fn yesterday_final(pool: &PgPool) -> Option<bool> {
     let y = db_today(pool).await - TimeDelta::days(1);
-    aggregate_final(pool, y).await.unwrap()
+    aggregate_final(pool, 1, y).await.unwrap()
 }
 
 /// The gates: not before `finalize_after_minutes`; not while the router is
@@ -101,7 +101,7 @@ async fn a_refreshed_yesterday_is_still_finalized_later(pool: PgPool) {
     let today = db_today(&pool).await;
     let (start, _) = day_bounds(today);
     let y = today - TimeDelta::days(1);
-    crate::stats::refresh::refresh(&pool, y, y, &[])
+    crate::stats::refresh::refresh(&pool, 1, y, y, &[])
         .await
         .unwrap();
     assert_eq!(yesterday_final(&pool).await, Some(false));

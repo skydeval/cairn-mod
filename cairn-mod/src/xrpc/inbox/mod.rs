@@ -26,6 +26,8 @@ pub mod subjects;
 pub mod time;
 
 #[cfg(test)]
+mod labelers_tests;
+#[cfg(test)]
 mod tests;
 
 use axum::Router;
@@ -34,6 +36,9 @@ use axum::routing::{get, post};
 
 use super::AppState;
 use crate::error::Error;
+use crate::model::inbox::appeal::INBOX_APPEAL_REASON;
+use crate::model::labeler::PRIMARY;
+use crate::model::labeler::registry::{Kind, Side};
 
 pub use self::subjects::{GET_ACTIONED_SUBJECT, LIST_ACTIONED_SUBJECTS};
 
@@ -56,24 +61,75 @@ pub const GET_REPORT: &str = "tools.ozone.inbox.getReport";
 /// `tools.ozone.inbox.appealActionedSubject`.
 pub const APPEAL_ACTIONED_SUBJECT: &str = "tools.ozone.inbox.appealActionedSubject";
 
-/// Both labelers' DIDs: the public one is also the service DID every view
-/// names as `src`.
-#[derive(Debug, Clone, Copy)]
-pub struct Dids<'a> {
-    /// The public labeler (the service DID).
-    pub public: &'a str,
-    /// The private labeler.
-    pub private: &'a str,
+/// One moderation labeler as the inbox reads it: its items
+/// name its public DID as `src`, and a private post's labels are its
+/// twin's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxLabeler {
+    /// `labeler.id`.
+    pub id: i64,
+    /// Its public DID.
+    pub public: String,
+    /// Its twin's DID, when it has one.
+    pub private: Option<String>,
+    /// Whether `tools.ozone.report.defs#reasonAppeal` is one of its reasons
+    /// ( L24, per labeler).
+    pub reason_listed: bool,
 }
 
-impl<'a> Dids<'a> {
-    /// The two DIDs of `st`'s configuration.
-    pub fn of(st: &'a AppState) -> Self {
+impl InboxLabeler {
+    /// The labeler of `st`'s origin.
+    pub fn origin(st: &AppState) -> Self {
         Self {
-            public: st.config.service.did.as_str(),
-            private: st.config.private_labeler.did.as_str(),
+            id: st.origin.labeler_id,
+            public: st.origin.did.clone(),
+            private: st.origin.twin.clone(),
+            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
         }
     }
+}
+
+/// Every moderation labeler of the instance, by id (the origin's from
+/// `st` itself, the others from the registry).
+pub fn moderation_labelers(st: &AppState) -> Vec<InboxLabeler> {
+    let mut out = vec![InboxLabeler::origin(st)];
+    for l in st.registry.labelers() {
+        if l.id == st.origin.labeler_id || l.kind != Kind::Moderation {
+            continue;
+        }
+        let Some(public) = l.identity(Side::Public) else {
+            continue;
+        };
+        out.push(InboxLabeler {
+            id: l.id,
+            public: public.did.clone(),
+            private: l.identity(Side::Private).map(|i| i.did.clone()),
+            reason_listed: st
+                .registry
+                .entry(l.id)
+                .is_some_and(|e| e.reasons.get().accepts(INBOX_APPEAL_REASON)),
+        });
+    }
+    out.sort_by_key(|l| l.id);
+    out
+}
+
+/// The labelers a list call reads: on the primary's
+/// origin, a caller's own inbox aggregates every moderation labeler; on
+/// another labeler's origin, that labeler's items only. A member's preview
+/// of another account reads the origin's labeler only, so a preview never
+/// reaches a case space beyond the origin's.
+pub fn list_scope(st: &AppState, viewer: &access::Viewer) -> Vec<InboxLabeler> {
+    if st.origin.labeler_id == PRIMARY && !viewer.is_preview() {
+        moderation_labelers(st)
+    } else {
+        vec![InboxLabeler::origin(st)]
+    }
+}
+
+/// The ids of `scope`.
+pub fn ids(scope: &[InboxLabeler]) -> Vec<i64> {
+    scope.iter().map(|l| l.id).collect()
 }
 
 pub(crate) fn internal(e: impl Into<Error>) -> Response {

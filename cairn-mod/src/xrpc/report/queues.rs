@@ -74,22 +74,29 @@ pub fn is_nsid(s: &str) -> bool {
 ///): every key must be a key of the instance `policyList`; with no
 /// list every non-empty list is refused (R12's behaviour until one is
 /// configured). The instance rows are the service DID's alone (its DID
-/// never changes), so the row is read by key.
+/// never changes), so the row is read by key, in labeler
+/// `labeler_id`'s settings.
 ///
 /// # Errors
 ///
 /// `400 InvalidRecommendedPolicies` naming the unknown keys; a database
 /// error.
-pub async fn check_policies(conn: &mut PgConnection, policies: &[String]) -> Result<(), XrpcError> {
+pub async fn check_policies(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    policies: &[String],
+) -> Result<(), XrpcError> {
     if policies.is_empty() {
         return Ok(());
     }
-    let list: Option<Value> =
-        sqlx::query_scalar("SELECT value FROM setting WHERE scope = 'instance' AND key = $1")
-            .bind(crate::model::settings::POLICY_LIST)
-            .fetch_optional(conn)
-            .await
-            .map_err(db)?;
+    let list: Option<Value> = sqlx::query_scalar(
+        "SELECT value FROM setting WHERE scope = 'instance' AND key = $1 AND labeler_id = $2",
+    )
+    .bind(crate::model::settings::POLICY_LIST)
+    .bind(labeler_id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?;
     let keys = list.as_ref().and_then(Value::as_object);
     let unknown: Vec<&str> = policies
         .iter()
@@ -178,34 +185,40 @@ pub fn check_conflict(c: &Criteria<'_>, existing: &[QueueRow]) -> Result<(), Xrp
     Ok(())
 }
 
+/// Labeler `labeler_id`'s live queues but `except`: the conflict check
+/// compares a labeler's queues with its own only.
 async fn live_queues(
     conn: &mut PgConnection,
+    labeler_id: i64,
     except: Option<i32>,
 ) -> Result<Vec<QueueRow>, sqlx::Error> {
     sqlx::query_as(&format!(
         "SELECT {QUEUE_COLUMNS} FROM report_queue
-         WHERE deleted_at IS NULL AND id IS DISTINCT FROM $1 ORDER BY id"
+         WHERE deleted_at IS NULL AND id IS DISTINCT FROM $1 AND labeler_id = $2 ORDER BY id"
     ))
     .bind(except)
+    .bind(labeler_id)
     .fetch_all(conn)
     .await
 }
 
-/// The live queues `p` selects for a caller with `access`, and the next
-/// cursor when more follow.
+/// Labeler `labeler_id`'s live queues `p` selects for a caller with
+/// `access`, and the next cursor when more follow.
 ///
 /// # Errors
 ///
 /// A bad parameter or a database error.
 pub async fn list_queue_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
     access: &QueueAccess,
 ) -> Result<(Vec<QueueRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {QUEUE_COLUMNS} FROM report_queue WHERE deleted_at IS NULL"
+        "SELECT {QUEUE_COLUMNS} FROM report_queue WHERE deleted_at IS NULL AND labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if !access.hidden().is_empty() {
         qb.push(" AND NOT (id = ANY(")
             .push_bind(access.hidden().to_vec())
@@ -265,9 +278,9 @@ pub async fn list_queues(
     let p = Params::parse(q.as_deref());
     let r = async {
         let access = QueueAccess::for_caller(&st.pool, &did, role).await?;
-        let (rows, next) = list_queue_rows(&st.pool, &p, &access).await?;
+        let (rows, next) = list_queue_rows(&st.pool, st.origin.labeler_id, &p, &access).await?;
         let ids: Vec<i32> = rows.iter().map(|q| q.id).collect();
-        let stats = crate::stats::read::queues_today(&st.pool, &ids).await?;
+        let stats = crate::stats::read::queues_today(&st.pool, st.origin.labeler_id, &ids).await?;
         let queues: Vec<Value> = rows
             .iter()
             .map(|q| {
@@ -340,13 +353,14 @@ fn check_strings(q: &NewQueue) -> Result<(), XrpcError> {
     Ok(())
 }
 
-/// Create `q` by `created_by` with `role`.
+/// Create `q` in labeler `labeler_id` by `created_by` with `role`.
 ///
 /// # Errors
 ///
 /// The refusals of the module docs, or `500`; nothing is written.
 pub async fn create_queue_as(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     q: &NewQueue,
     created_by: &str,
     role: Role,
@@ -385,9 +399,9 @@ pub async fn create_queue_as(
     }
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
     let r = async {
-        check_policies(tx.conn(), &q.recommended_policies).await?;
+        check_policies(tx.conn(), labeler_id, &q.recommended_policies).await?;
         tx.lock_queue_config().await.map_err(tx_error)?;
-        let existing = live_queues(tx.conn(), None).await.map_err(db)?;
+        let existing = live_queues(tx.conn(), labeler_id, None).await.map_err(db)?;
         check_conflict(
             &Criteria {
                 name: &q.name,
@@ -405,8 +419,8 @@ pub async fn create_queue_as(
             "INSERT INTO report_queue
                  (name, subject_types, collection, report_types, reporter_tags, account_tags,
                   description, recommended_policies, recommended_labels, created_by,
-                  created_at, updated_at, enabled, strict_access)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, true, $12)
+                  created_at, updated_at, enabled, strict_access, labeler_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, true, $12, $13)
              RETURNING {QUEUE_COLUMNS}"
         ))
         .bind(&q.name)
@@ -421,6 +435,7 @@ pub async fn create_queue_as(
         .bind(created_by)
         .bind(now)
         .bind(q.strict_access)
+        .bind(labeler_id)
         .fetch_one(tx.conn())
         .await
         .map_err(|e| match &e {
@@ -454,7 +469,7 @@ pub async fn create_queue(State(st): State<AppState>, headers: HeaderMap, body: 
         Ok(q) => q,
         Err(e) => return e.into_response(),
     };
-    match create_queue_as(&st.pool, &q, &did, role).await {
+    match create_queue_as(&st.pool, st.origin.labeler_id, &q, &did, role).await {
         Ok(row) => {
             axum::Json(json!({"queue": queue_view(&row, QueueStats::Placeholder)})).into_response()
         }
@@ -488,13 +503,15 @@ pub struct QueueUpdate {
     pub recommended_labels: Option<Vec<String>>,
 }
 
-/// Apply `u` by a caller `did` with `role`.
+/// Apply `u` to a queue of labeler `labeler_id` (another labeler's queue is
+/// `400 QueueNotFound`, as a missing one) by a caller `did` with `role`.
 ///
 /// # Errors
 ///
 /// The refusals of the module docs, or `500`; nothing is written.
 pub async fn update_queue_as(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     u: &QueueUpdate,
     did: &str,
     role: Role,
@@ -532,9 +549,11 @@ pub async fn update_queue_as(
         tx.lock_queue_config().await.map_err(tx_error)?;
         tx.lock_queue_rows(&[u.queue_id]).await.map_err(tx_error)?;
         let existing: QueueRow = sqlx::query_as(&format!(
-            "SELECT {QUEUE_COLUMNS} FROM report_queue WHERE id = $1 AND deleted_at IS NULL"
+            "SELECT {QUEUE_COLUMNS} FROM report_queue
+             WHERE id = $1 AND deleted_at IS NULL AND labeler_id = $2"
         ))
         .bind(u.queue_id)
+        .bind(labeler_id)
         .fetch_optional(tx.conn())
         .await
         .map_err(db)?
@@ -546,9 +565,11 @@ pub async fn update_queue_as(
         })?;
         access.assert_queue(u.queue_id)?;
         if let Some(p) = &u.recommended_policies {
-            check_policies(tx.conn(), p).await?;
+            check_policies(tx.conn(), labeler_id, p).await?;
         }
-        let others = live_queues(tx.conn(), Some(u.queue_id)).await.map_err(db)?;
+        let others = live_queues(tx.conn(), labeler_id, Some(u.queue_id))
+            .await
+            .map_err(db)?;
         check_conflict(
             &Criteria {
                 name: u.name.as_deref().unwrap_or(&existing.name),
@@ -611,7 +632,7 @@ pub async fn update_queue(State(st): State<AppState>, headers: HeaderMap, body: 
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
-    match update_queue_as(&st.pool, &u, &did, role).await {
+    match update_queue_as(&st.pool, st.origin.labeler_id, &u, &did, role).await {
         Ok(row) => {
             axum::Json(json!({"queue": queue_view(&row, QueueStats::Placeholder)})).into_response()
         }

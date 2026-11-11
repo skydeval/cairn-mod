@@ -53,7 +53,7 @@ pub async fn list_templates(State(st): State<AppState>, headers: HeaderMap) -> R
     if let Err(r) = moderator(&st, &headers, LIST_TEMPLATES, Verb::List).await {
         return r;
     }
-    match templates::list(&st.pool).await {
+    match templates::list(&st.pool, st.origin.labeler_id).await {
         Ok(rows) => axum::Json(json!({
             "communicationTemplates": rows.iter().map(template_view).collect::<Vec<_>>(),
         }))
@@ -98,7 +98,7 @@ pub async fn create_template(
         subject: i.subject,
         lang: i.lang,
     };
-    match templates::create(&st.pool, &did, &t).await {
+    match templates::create(&st.pool, st.origin.labeler_id, &did, &t).await {
         Ok(row) => {
             after_write(&st).await;
             axum::Json(template_view(&row)).into_response()
@@ -153,7 +153,7 @@ pub async fn update_template(
         lang: i.lang,
         disabled: i.disabled,
     };
-    match templates::update(&st.pool, &did, id, &p).await {
+    match templates::update(&st.pool, st.origin.labeler_id, &did, id, &p).await {
         Ok(row) => {
             after_write(&st).await;
             axum::Json(template_view(&row)).into_response()
@@ -185,7 +185,7 @@ pub async fn delete_template(
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    match templates::delete(&st.pool, &did, id).await {
+    match templates::delete(&st.pool, st.origin.labeler_id, &did, id).await {
         Ok(()) => {
             after_write(&st).await;
             StatusCode::OK.into_response()

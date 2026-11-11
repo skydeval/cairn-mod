@@ -100,7 +100,7 @@ fn answer(r: Result<Value, Error>) -> Response {
 /// As [`requested_group`], or a database error.
 pub async fn live_stats_body(st: &AppState, role: Role, p: &Params) -> Result<Value, Error> {
     let group = requested_group(role, p)?;
-    let row = read::live(&st.pool, &group).await?;
+    let row = read::live(&st.pool, st.origin.labeler_id, &group).await?;
     Ok(json!({"stats": live_stats(row.as_ref())}))
 }
 
@@ -156,6 +156,7 @@ pub async fn historical_stats_body(st: &AppState, role: Role, p: &Params) -> Res
     let after = p.one("cursor").map(parse_history_cursor).transpose()?;
     let rows = read::history(
         &st.pool,
+        st.origin.labeler_id,
         &group,
         &HistoryQuery {
             start,
@@ -217,7 +218,14 @@ pub async fn refresh_stats(
     let r = async {
         let start = crate::stats::refresh::parse_date("startDate", &input.start_date)?;
         let end = crate::stats::refresh::parse_date("endDate", &input.end_date)?;
-        crate::stats::refresh::refresh(&st.pool, start, end, &input.queue_ids).await?;
+        crate::stats::refresh::refresh(
+            &st.pool,
+            st.origin.labeler_id,
+            start,
+            end,
+            &input.queue_ids,
+        )
+        .await?;
         Ok::<_, Error>(json!({}))
     }
     .await;
@@ -233,6 +241,7 @@ pub async fn refresh_stats(
 pub async fn reporter_stats_body(st: &AppState, dids: &[String]) -> Result<Value, Error> {
     let stats = crate::stats::reporter::reporter_stats(
         &st.pool,
+        st.origin.labeler_id,
         dids,
         st.config.stats.reporter_window_days,
     )
@@ -278,9 +287,14 @@ pub async fn get_account_timeline(
     let Some(did) = p.one("did").filter(|d| is_did(d)) else {
         return XrpcError::invalid_request("did must be a DID").into_response();
     };
-    let r = crate::stats::timeline::account_timeline(&st.pool, st.auth.resolver(), did)
-        .await
-        .map(|t| t.view())
-        .map_err(Error::from);
+    let r = crate::stats::timeline::account_timeline(
+        &st.pool,
+        st.origin.labeler_id,
+        st.auth.resolver(),
+        did,
+    )
+    .await
+    .map(|t| t.view())
+    .map_err(Error::from);
     answer(r)
 }

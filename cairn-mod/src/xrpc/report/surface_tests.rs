@@ -76,6 +76,156 @@ async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool
     }
 }
 
+/// ,: each moderation labeler's origin reads and
+/// writes its own report layer: its reports and activities, its queues
+/// (names unique per labeler), its claims; another labeler's ids answer as
+/// missing ones do.
+#[sqlx::test]
+async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
+    use serde_json::Value;
+    let e = env(&pool).await;
+    let l2 = e.second_labeler().await;
+    let l2_id = l2.state.origin.labeler_id;
+    let m = e.member("did:plc:m", Role::Admin).await;
+    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:s1"))
+        .insert(&pool)
+        .await;
+    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:s2"))
+        .insert(&pool)
+        .await;
+    for (table, id) in [("report", r2), ("moderation_event", ev2)] {
+        sqlx::query(&format!("UPDATE {table} SET labeler_id = $2 WHERE id = $1"))
+            .bind(id)
+            .bind(l2_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let ids = |v: &Value, key: &str| -> Vec<i64> {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect()
+    };
+    let q = "tools.ozone.report.queryReports";
+    let (s, v) = e.get(q, "status=open", Some(&m)).await;
+    assert_eq!((s, ids(&v, "reports")), (200, vec![r1]), "{v}");
+    let (s, v) = l2.get(q, "status=open", Some(&m)).await;
+    assert_eq!((s, ids(&v, "reports")), (200, vec![r2]), "{v}");
+    let (_, v) = l2
+        .get("tools.ozone.report.getLatestReport", "", Some(&m))
+        .await;
+    assert_eq!(v["report"]["id"], r2);
+    // getReport: another labeler's report is NotFound, as a missing one.
+    let get = "tools.ozone.report.getReport";
+    let (s, v) = l2.get(get, &format!("id={r1}"), Some(&m)).await;
+    assert_eq!((s, v["error"].as_str()), (400, Some("NotFound")), "{v}");
+    let (s, v) = e.get(get, &format!("id={r2}"), Some(&m)).await;
+    assert_eq!((s, v["error"].as_str()), (400, Some("NotFound")), "{v}");
+    let (s, v) = l2.get(get, &format!("id={r2}"), Some(&m)).await;
+    assert_eq!((s, v["id"].as_i64()), (200, Some(r2)), "{v}");
+    // createActivity on the other labeler's report writes nothing.
+    let note = json!({
+        "reportId": r1,
+        "activity": {"$type": format!("{}noteActivity", crate::model::reports::ACTIVITY_TYPE_PREFIX)},
+        "internalNote": "x",
+    });
+    let (s, v) = l2
+        .post("tools.ozone.report.createActivity", &note, Some(&m))
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("ReportNotFound")),
+        "{v}"
+    );
+    let (s, _) = e
+        .post("tools.ozone.report.createActivity", &note, Some(&m))
+        .await;
+    assert_eq!(s, 200);
+    let (_, v) = l2
+        .get("tools.ozone.report.queryActivities", "", Some(&m))
+        .await;
+    assert!(ids(&v, "activities").is_empty(), "{v}");
+    // A claim of the other labeler's report is refused.
+    let (s, v) = l2
+        .post(
+            "tools.ozone.report.assignModerator",
+            &json!({"reportId": r1}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("InvalidAssignment")),
+        "{v}"
+    );
+    // Queues: the same name in both labelers; each lists its own; another
+    // labeler's queue is QueueNotFound.
+    let queue = json!({
+        "name": "Spam",
+        "subjectTypes": ["account"],
+        "reportTypes": ["tools.ozone.report.defs#reasonMisleadingSpam"],
+    });
+    let create = "tools.ozone.queue.createQueue";
+    let (s, v1) = e.post(create, &queue, Some(&m)).await;
+    assert_eq!(s, 200, "{v1}");
+    let (s, v2) = l2.post(create, &queue, Some(&m)).await;
+    assert_eq!(s, 200, "{v2}");
+    let (q1, q2) = (
+        v1["queue"]["id"].as_i64().unwrap(),
+        v2["queue"]["id"].as_i64().unwrap(),
+    );
+    let owner: i64 = sqlx::query_scalar("SELECT labeler_id FROM report_queue WHERE id = $1")
+        .bind(i32::try_from(q2).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(owner, l2_id);
+    let list = "tools.ozone.queue.listQueues";
+    let (_, v) = e.get(list, "", Some(&m)).await;
+    assert_eq!(ids(&v, "queues"), [q1]);
+    let (_, v) = l2.get(list, "", Some(&m)).await;
+    assert_eq!(ids(&v, "queues"), [q2]);
+    let (s, v) = l2
+        .post(
+            "tools.ozone.queue.updateQueue",
+            &json!({"queueId": q1, "enabled": false}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("QueueNotFound")),
+        "{v}"
+    );
+    let (s, v) = l2
+        .post(
+            "tools.ozone.report.reassignQueue",
+            &json!({"reportId": r2, "queueId": q1}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("QueueNotFound")),
+        "{v}"
+    );
+    let (s, v) = l2
+        .post(
+            "tools.ozone.queue.assignModerator",
+            &json!({"queueId": q1, "did": "did:plc:m"}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (400, Some("InvalidAssignment")),
+        "{v}"
+    );
+}
+
 /// A member active only through a manual note is online; an automated
 /// activity does not count.
 #[sqlx::test]

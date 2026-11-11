@@ -33,6 +33,8 @@ pub struct ReportState {
     pub did: String,
     /// A queue id, or `-1`.
     pub queue_id: i32,
+    /// Its labeler.
+    pub labeler_id: i64,
 }
 
 impl ReportState {
@@ -51,27 +53,41 @@ pub async fn report_state(
     conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<ReportState>, sqlx::Error> {
-    sqlx::query_as("SELECT id, status, report_type, did, queue_id FROM report WHERE id = $1")
-        .bind(id)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_as(
+        "SELECT id, status, report_type, did, queue_id, labeler_id FROM report WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await
 }
 
-/// The report id and subject DID for a `reportId` or an `eventId`, read
-/// without a lock (neither ever changes).
+/// The report id and subject DID for a `reportId` or an `eventId` in labeler
+/// `labeler_id`'s case space, read without a lock (neither ever changes).
+/// Another labeler's report is `None`, as a missing one.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn find_report(
     conn: &mut PgConnection,
+    labeler_id: i64,
     by: ReportRef,
 ) -> Result<Option<(i64, String)>, sqlx::Error> {
     let (sql, key) = match by {
-        ReportRef::Id(id) => ("SELECT id, did FROM report WHERE id = $1", id),
-        ReportRef::Event(ev) => ("SELECT id, did FROM report WHERE event_id = $1", ev),
+        ReportRef::Id(id) => (
+            "SELECT id, did FROM report WHERE id = $1 AND labeler_id = $2",
+            id,
+        ),
+        ReportRef::Event(ev) => (
+            "SELECT id, did FROM report WHERE event_id = $1 AND labeler_id = $2",
+            ev,
+        ),
     };
-    sqlx::query_as(sql).bind(key).fetch_optional(conn).await
+    sqlx::query_as(sql)
+        .bind(key)
+        .bind(labeler_id)
+        .fetch_optional(conn)
+        .await
 }
 
 /// How a caller names a report.
@@ -150,8 +166,9 @@ pub async fn insert_activity(
     let row: ActivityRow = sqlx::query_as(&format!(
         "INSERT INTO report_activity
              (report_id, activity_type, previous_status, internal_note, public_note, meta,
-              is_automated, created_by, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+              is_automated, created_by, created_at, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                 (SELECT labeler_id FROM report WHERE id = $1))
          RETURNING {ACTIVITY_COLUMNS}"
     ))
     .bind(a.report_id)

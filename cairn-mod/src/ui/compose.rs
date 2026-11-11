@@ -318,7 +318,7 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
         ("types".to_owned(), "modEventEmail".to_owned()),
         ("limit".to_owned(), "25".to_owned()),
     ]);
-    let (rows, _) = crate::xrpc::moderation::query_event_rows(&st.pool, &p).await?;
+    let (rows, _) = crate::xrpc::moderation::query_event_rows(&st.pool, s.labeler_id, &p).await?;
     let emails: Vec<(String, EmailLine)> = rows
         .iter()
         .filter_map(|r| email_line(r).map(|l| (when(Some(r.created_at)), l)))
@@ -406,9 +406,13 @@ async fn receives(st: &UiState, did: &str) -> Result<bool, sqlx::Error> {
     ))
 }
 
-async fn choices(st: &UiState, draft: &Draft) -> Result<(Vec<Choice>, Vec<Choice>), sqlx::Error> {
+async fn choices(
+    st: &UiState,
+    labeler_id: i64,
+    draft: &Draft,
+) -> Result<(Vec<Choice>, Vec<Choice>), sqlx::Error> {
     let mut c = st.pool.acquire().await?;
-    let policies = policy_names(&mut c, &st.service_did)
+    let policies = policy_names(&mut c, labeler_id, &st.service_did)
         .await?
         .into_iter()
         .map(|p| Choice {
@@ -416,7 +420,7 @@ async fn choices(st: &UiState, draft: &Draft) -> Result<(Vec<Choice>, Vec<Choice
             value: p,
         })
         .collect();
-    let severities = crate::model::settings::severity_levels(&mut c, &st.service_did)
+    let severities = crate::model::settings::severity_levels(&mut c, labeler_id, &st.service_did)
         .await?
         .keys()
         .map(|s| Choice {
@@ -427,17 +431,21 @@ async fn choices(st: &UiState, draft: &Draft) -> Result<(Vec<Choice>, Vec<Choice
     Ok((policies, severities))
 }
 
-/// The instance policy names.
+/// The instance policy names of labeler `labeler_id` (the takedown
+/// picker's, ).
 async fn policy_names(
     c: &mut sqlx::PgConnection,
+    labeler_id: i64,
     service_did: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
-    Ok(crate::model::settings::policy_list(c, service_did)
-        .await?
-        .values()
-        .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str))
-        .map(str::to_owned)
-        .collect())
+    Ok(
+        crate::model::settings::policy_list(c, labeler_id, service_did)
+            .await?
+            .values()
+            .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 /// The composer box for `draft`, with the picker filtered by `pick` and,
@@ -452,7 +460,7 @@ pub(crate) async fn composer(
     guard: bool,
     error: &str,
 ) -> Result<String, Error> {
-    let all: Vec<TemplateRow> = templates::list(&st.pool)
+    let all: Vec<TemplateRow> = templates::list(&st.pool, s.labeler_id)
         .await?
         .into_iter()
         .filter(|t| !t.disabled)
@@ -496,7 +504,7 @@ pub(crate) async fn composer(
     }
     let receive = receives(st, &draft.did).await?;
     let (policies, severities) = if mode == Mode::Panel {
-        choices(st, &draft).await?
+        choices(st, s.labeler_id, &draft).await?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -656,7 +664,7 @@ async fn panel_strikes(
 ) -> Result<Result<(), &'static str>, Error> {
     if !draft.policy.is_empty() {
         let mut c = st.pool.acquire().await?;
-        let list = policy_names(&mut c, &st.service_did).await?;
+        let list = policy_names(&mut c, ev.labeler_id, &st.service_did).await?;
         if !list.contains(&draft.policy) {
             return Ok(Err("Unknown policy."));
         }
@@ -666,17 +674,18 @@ async fn panel_strikes(
         return Ok(Ok(()));
     }
     let mut c = st.pool.acquire().await?;
-    let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+    let levels =
+        crate::model::settings::severity_levels(&mut c, ev.labeler_id, &st.service_did).await?;
     let Some(sev) = levels.get(&draft.severity).map(Severity::of) else {
         return Ok(Err("Unknown severity level."));
     };
     ev.severity_level = Some(draft.severity.clone());
     let did = ev.subject.did().to_owned();
-    let active = strikes::live_active(&st.pool, &did).await?;
+    let active = strikes::live_active(&st.pool, ev.labeler_id, &did).await?;
     let previous = if draft.policy.is_empty() {
         0
     } else {
-        strikes::previous_occurrences(&st.pool, &did, &draft.policy).await?
+        strikes::previous_occurrences(&st.pool, ev.labeler_id, &did, &draft.policy).await?
     };
     let rec = strikes::recommend(&sev, previous, active, &st.panel.thresholds);
     ev.strike_count = i32::try_from(rec.strikes).ok();

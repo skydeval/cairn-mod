@@ -1188,21 +1188,21 @@ async fn check_one_clock(pool: &PgPool) {
     // Read-time mute expiry on the database clock: an unexpired mute reads
     // muted; one whose end is a moment past on the database clock does not.
     let mut c = pool.acquire().await.unwrap();
-    assert!(muted_now(&mut c, &post()).await.unwrap());
+    assert!(muted_now(&mut c, 1, &post()).await.unwrap());
     sqlx::query(
         "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '1 second'",
     )
     .execute(pool)
     .await
     .unwrap();
-    assert!(!muted_now(&mut c, &post()).await.unwrap());
+    assert!(!muted_now(&mut c, 1, &post()).await.unwrap());
     sqlx::query(
         "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes'",
     )
     .execute(pool)
     .await
     .unwrap();
-    assert!(muted_now(&mut c, &post()).await.unwrap());
+    assert!(muted_now(&mut c, 1, &post()).await.unwrap());
 }
 
 #[sqlx::test]

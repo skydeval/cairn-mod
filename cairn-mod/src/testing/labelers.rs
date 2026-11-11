@@ -115,3 +115,99 @@ pub async fn insert_labeler(
     tx.commit().await.unwrap();
     id
 }
+
+/// The second test moderation labeler's public DID ().
+pub const L2_DID: &str = "did:web:eu.mod.example";
+/// Its twin's DID.
+pub const L2_TWIN_DID: &str = "did:web:eu-private.mod.example";
+
+/// Labeler 2's public key.
+pub fn l2_key() -> SigningKey {
+    SigningKey::from_bytes([0x52; 32])
+}
+
+/// Labeler 2's twin key.
+pub fn l2_twin_key() -> SigningKey {
+    SigningKey::from_bytes([0x53; 32])
+}
+
+/// The contract step's uniqueness swap, which a
+/// second moderation labeler's rows need: the index step's indexes (a test
+/// database runs the sqlx files only), then every old uniqueness of
+/// [`crate::db::indexes::CONTRACT_DROPS`] dropped (a primary key swapped
+/// for its new index).
+pub async fn contract_uniqueness(pool: &PgPool) {
+    use crate::db::indexes::{CONTRACT_DROPS, OldUniqueness, build};
+    build(pool).await.unwrap();
+    for d in CONTRACT_DROPS {
+        let sqls = match d.kind {
+            OldUniqueness::Constraint => {
+                vec![format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old)]
+            }
+            OldUniqueness::Index => vec![format!("DROP INDEX {}", d.old)],
+            OldUniqueness::PrimaryKey => vec![
+                format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old),
+                format!(
+                    "ALTER TABLE {} ADD PRIMARY KEY USING INDEX {}",
+                    d.table, d.replaced_by
+                ),
+            ],
+        };
+        for sql in sqls {
+            sqlx::raw_sql(&sql).execute(pool).await.unwrap();
+        }
+    }
+}
+
+/// Labeler 2: an active moderation labeler with a twin ([`L2_DID`],
+/// [`L2_TWIN_DID`]), holding a copy of the primary's definitions and reasons
+/// (when the primary was imported), after the contract swap. Returns its id.
+pub async fn second_moderation_labeler(pool: &PgPool) -> i64 {
+    let id = insert_labeler(
+        pool,
+        "eu",
+        Kind::Moderation,
+        NewIdentity {
+            did: L2_DID,
+            origin: "https://eu.mod.example",
+            key: Some(&l2_key()),
+        },
+        Some(NewIdentity {
+            did: L2_TWIN_DID,
+            origin: "https://eu-private.mod.example",
+            key: Some(&l2_twin_key()),
+        }),
+    )
+    .await;
+    for sql in [
+        "INSERT INTO report_reason (labeler_id, token, group_id, group_position, group_locales,
+                                    locales, position, state, updated_at, updated_by)
+         SELECT $1, token, group_id, group_position, group_locales, locales, position, state,
+                updated_at, updated_by
+         FROM report_reason WHERE labeler_id = 1",
+        "INSERT INTO label_definition (labeler_id, identifier, severity, blurs, default_setting,
+                                       adult_only, locales, position, state, request_mode,
+                                       updated_at, updated_by)
+         SELECT $1, identifier, severity, blurs, default_setting, adult_only, locales, position,
+                state, request_mode, updated_at, updated_by
+         FROM label_definition WHERE labeler_id = 1",
+    ] {
+        sqlx::query(sql).bind(id).execute(pool).await.unwrap();
+    }
+    contract_uniqueness(pool).await;
+    id
+}
+
+/// `labelers` with labeler `id`'s keys loaded as [`second_moderation_labeler`]
+/// wrote them.
+pub fn with_second(
+    labelers: crate::model::labels::Labelers,
+    id: i64,
+) -> crate::model::labels::Labelers {
+    use std::sync::Arc;
+    labelers.with_labeler(
+        id,
+        (L2_DID, Arc::new(l2_key())),
+        Some((L2_TWIN_DID, Arc::new(l2_twin_key()))),
+    )
+}

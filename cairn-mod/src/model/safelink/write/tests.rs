@@ -3,6 +3,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
 
 use super::*;
+use crate::model::safelink::primary::{add_rule, remove_rule, replace_rule, update_rule};
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 

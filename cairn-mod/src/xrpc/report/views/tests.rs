@@ -95,7 +95,7 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
     let pool = &e.state.pool;
     let mut out = Vec::new();
     for id in reports {
-        let r = report_by_id(pool, *id).await.unwrap().unwrap();
+        let r = report_by_id(pool, 1, *id).await.unwrap().unwrap();
         out.push(report_view(&e.state, &r, true).await.unwrap());
         out.push(report_view(&e.state, &r, false).await.unwrap());
     }
@@ -215,7 +215,7 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     let s = seed(&pool).await;
     let q = queue(&pool, "q").await;
     let id = report(&pool, s.events[2], &s.public, q).await;
-    let r = report_by_id(&pool, id).await.unwrap().unwrap();
+    let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
 
     // The author has a stored DID document, no profile record yet.
     let v = report_view(&e.state, &r, false).await.unwrap();
@@ -271,7 +271,7 @@ async fn report_view_fields(pool: PgPool) {
     e.member(MOD, Role::Moderator).await;
     let q = queue(&pool, "q").await;
     let id = report(&pool, s.events[2], &s.public, q).await;
-    let r = report_by_id(&pool, id).await.unwrap().unwrap();
+    let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
     let v = report_view(&e.state, &r, true).await.unwrap();
     assert_eq!(v["id"], id);
     assert_eq!(v["eventId"], s.events[2]);
@@ -317,7 +317,7 @@ async fn report_view_fields(pool: PgPool) {
         i64::from(q),
     )
     .await;
-    let r = report_by_id(&pool, id).await.unwrap().unwrap();
+    let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
     let v = report_view(&e.state, &r, true).await.unwrap();
     assert_eq!(v["resolutionTimeSec"], 90);
     assert_eq!(v["priorityTargetMet"], false);

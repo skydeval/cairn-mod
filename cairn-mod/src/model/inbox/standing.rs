@@ -1,7 +1,8 @@
 //! Account standing (; ; T3,
 //! T4).
 //!
-//! From the account status row `(did, '')` against a given "now" (the
+//! From the account status row `(did, '')` of one labeler's case space
+//! against a given "now" (the
 //! database clock, S13):
 //!
 //! - `atRisk` when the account is `takendown` or `suspend_until > now`
@@ -109,34 +110,42 @@ pub fn updated_at(row: Option<&AccountState>, strikes: StrikeTerms) -> DateTime<
         .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
-/// `did`'s account status row, on `conn` (a pool connection for an
-/// endpoint, or an event transaction's, under its chain-tip lock).
+/// `did`'s account status row in labeler `labeler_id`'s case space (one
+/// standing per labeler, ), on `conn` (a pool connection for
+/// an endpoint, or an event transaction's, under its chain-tip lock).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn account_state(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
 ) -> Result<Option<AccountState>, sqlx::Error> {
     sqlx::query_as(
         "SELECT takendown, suspend_until, mute_until, mute_reporting_until, updated_at
-         FROM moderation_subject_status WHERE did = $1 AND record_path = ''",
+         FROM moderation_subject_status
+         WHERE did = $1 AND record_path = '' AND labeler_id = $2",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await
 }
 
-/// `did`'s strike terms: its stored count and the instance thresholds
-/// (P12, [`crate::model::strikes::load_thresholds`]).
+/// `did`'s strike terms in labeler `labeler_id`: its stored count there and
+/// the instance thresholds (P12, [`crate::model::strikes::load_thresholds`]).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn strike_terms(conn: &mut PgConnection, did: &str) -> Result<StrikeTerms, sqlx::Error> {
+pub async fn strike_terms(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    did: &str,
+) -> Result<StrikeTerms, sqlx::Error> {
     let t = crate::model::strikes::load_thresholds(&mut *conn).await?;
-    let row = crate::model::strikes::account_strike(&mut *conn, did).await?;
+    let row = crate::model::strikes::account_strike(&mut *conn, labeler_id, did).await?;
     Ok(StrikeTerms {
         count: row.as_ref().map_or(0, |r| r.active_strike_count),
         warning: t.warning(),
@@ -145,18 +154,19 @@ pub async fn strike_terms(conn: &mut PgConnection, did: &str) -> Result<StrikeTe
     })
 }
 
-/// `did`'s standing at `now`.
+/// `did`'s standing in labeler `labeler_id` at `now`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn standing(
     conn: &mut PgConnection,
+    labeler_id: i64,
     did: &str,
     now: DateTime<Utc>,
 ) -> Result<Standing, sqlx::Error> {
-    let row = account_state(&mut *conn, did).await?;
-    let strikes = strike_terms(conn, did).await?;
+    let row = account_state(&mut *conn, labeler_id, did).await?;
+    let strikes = strike_terms(conn, labeler_id, did).await?;
     Ok(derive(row.as_ref(), strikes, now))
 }
 

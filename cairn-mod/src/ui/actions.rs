@@ -417,12 +417,15 @@ impl ActionPanel {
             can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
             ..Self::default()
         };
+        // The primary's status row: the panel acts as the primary until the
+        // labeler-aware action panel ( ).
         p.takendown = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = $2), false)",
+                              WHERE did = $1 AND record_path = $2 AND labeler_id = $3), false)",
         )
         .bind(did)
         .bind(subject.status_path())
+        .bind(crate::model::labeler::PRIMARY)
         .fetch_one(&mut *conn)
         .await?;
         if has_private_view(&mut conn, &s.did, subject).await? {
@@ -468,9 +471,11 @@ impl ActionPanel {
         // service DID owns them; they are read by key.
         let read = |key: &'static str| async move {
             let v: Option<serde_json::Value> = sqlx::query_scalar(
-                "SELECT value FROM setting WHERE scope = 'instance' AND key = $1",
+                "SELECT value FROM setting
+                 WHERE scope = 'instance' AND key = $1 AND labeler_id = $2",
             )
             .bind(key)
+            .bind(s.labeler_id)
             .fetch_optional(pool)
             .await?;
             Ok::<_, sqlx::Error>(v.and_then(|v| v.as_object().cloned()).unwrap_or_default())
@@ -493,7 +498,8 @@ impl ActionPanel {
         };
         if p.takendown && p.is_record && p.can_takedown {
             p.reversal_preview =
-                super::strikes::reversal_preview(pool, subject, &cfg.thresholds).await?;
+                super::strikes::reversal_preview(pool, s.labeler_id, subject, &cfg.thresholds)
+                    .await?;
         }
         // : the automated strike email on the takedown form.
         if p.can_takedown && !p.takendown && super::compose::may_email(s.role) {

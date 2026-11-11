@@ -218,6 +218,7 @@ fn the_view() {
         last_executed_at: None,
         last_failure_reason: None,
         execution_event_id: None,
+        labeler_id: 1,
     };
     let v = view(&r);
     assert_eq!(v["executeAt"], "2030-03-17T17:46:40.123Z");
@@ -379,7 +380,7 @@ async fn the_two_event_types_fold_as_nothing(pool: PgPool) {
     let p = crate::xrpc::moderation::Params::parse(Some(
         "types=tools.ozone.moderation.defs%23scheduleTakedownEvent",
     ));
-    let (rows, _) = crate::xrpc::moderation::query_event_rows(&pool, &p)
+    let (rows, _) = crate::xrpc::moderation::query_event_rows(&pool, 1, &p)
         .await
         .unwrap();
     assert_eq!(rows.len(), 2);
@@ -436,7 +437,7 @@ async fn one_pending_row_per_subject(pool: PgPool) {
 async fn the_lock_step(pool: PgPool) {
     // Before the chain tip: the chain tip is then out of order.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    tx.lock_pending_scheduled(DID).await.unwrap();
+    tx.lock_pending_scheduled(1, DID).await.unwrap();
     assert!(matches!(
         tx.lock_chain_tip().await,
         Err(TxError::Order(LockOrderError::OutOfOrder { .. }))
@@ -445,7 +446,7 @@ async fn the_lock_step(pool: PgPool) {
     // After the chain tip, then an outbox row: allowed.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
-    tx.lock_pending_scheduled(DID).await.unwrap();
+    tx.lock_pending_scheduled(1, DID).await.unwrap();
     tx.outbox_row(&crate::db::OutboxKey::Account).unwrap();
     // After an outbox row: refused.
     assert!(matches!(
@@ -491,7 +492,7 @@ async fn list_predicates_and_paging(pool: PgPool) {
     let ids = |q: ListQuery| {
         let pool = pool.clone();
         async move {
-            list(&pool, &q)
+            list(&pool, 1, &q)
                 .await
                 .unwrap()
                 .0
@@ -540,15 +541,63 @@ async fn list_predicates_and_paging(pool: PgPool) {
         limit: 2,
         ..base.clone()
     };
-    let (p1, c1) = list(&pool, &q).await.unwrap();
+    let (p1, c1) = list(&pool, 1, &q).await.unwrap();
     assert_eq!(p1.len(), 2);
     q.cursor = c1.map(|c| c.parse().unwrap());
-    let (p2, c2) = list(&pool, &q).await.unwrap();
+    let (p2, c2) = list(&pool, 1, &q).await.unwrap();
     assert_eq!(p2.len(), 1);
     assert_eq!(c2.as_deref(), Some(exact.to_string().as_str()), "Q7");
     q.cursor = c2.map(|c| c.parse().unwrap());
-    let (p3, c3) = list(&pool, &q).await.unwrap();
+    let (p3, c3) = list(&pool, 1, &q).await.unwrap();
     assert!(p3.is_empty() && c3.is_none());
+}
+
+/// : each labeler lists, finds and locks only its own rows;
+/// a pending row in one labeler does not block the same DID in another.
+#[sqlx::test]
+async fn each_labeler_sees_only_its_own_scheduled_actions(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let mine = insert(&pool, DID, "pending", "2030-01-10T00:00:00Z").await;
+    let theirs: i64 = sqlx::query_scalar(
+        "INSERT INTO scheduled_action (action, did, execute_at, created_by, created_at, updated_at,
+                                       status, labeler_id)
+         VALUES ('takedown', $1, '2030-01-11T00:00:00Z', $2, clock_timestamp(),
+                 clock_timestamp(), 'pending', $3)
+         RETURNING id",
+    )
+    .bind(DID)
+    .bind(MOD)
+    .bind(l2)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let q = ListQuery {
+        statuses: vec!["pending".into()],
+        limit: 50,
+        ..ListQuery::default()
+    };
+    let ids = |l| {
+        let (pool, q) = (pool.clone(), q.clone());
+        async move {
+            list(&pool, l, &q)
+                .await
+                .unwrap()
+                .0
+                .iter()
+                .map(|r| (r.id, r.labeler_id))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(ids(1).await, [(mine, 1)]);
+    assert_eq!(ids(l2).await, [(theirs, l2)]);
+    assert_eq!(pending_for(&pool, 1, DID).await.unwrap().unwrap().id, mine);
+    assert_eq!(
+        pending_for(&pool, l2, DID).await.unwrap().unwrap().id,
+        theirs
+    );
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    tx.lock_chain_tip().await.unwrap();
+    assert_eq!(tx.lock_pending_scheduled(l2, DID).await.unwrap(), [theirs]);
 }
 
 ///: the failure mark never overwrites a settled row; its stamps are
@@ -592,7 +641,7 @@ async fn the_failure_mark(pool: PgPool) {
 /// row; nothing pending is `NoPendingActions` with nothing written.
 #[sqlx::test]
 async fn cancel_rows_and_events(pool: PgPool) {
-    let out = cancel(&pool, MOD, &["did:plc:never".to_owned()], None).await;
+    let out = cancel(&pool, 1, MOD, &["did:plc:never".to_owned()], None).await;
     assert_eq!(
         out.failed[0].error_code.as_deref(),
         Some("NoPendingActions")
@@ -610,7 +659,7 @@ async fn cancel_rows_and_events(pool: PgPool) {
         .await
         .unwrap();
     let id = insert(&pool, DID, "pending", "2030-01-01T00:00:00Z").await;
-    let out = cancel(&pool, MOD, &[DID.to_owned()], Some("restore")).await;
+    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], Some("restore")).await;
     assert_eq!(out.succeeded, [DID]);
     let status: String = sqlx::query_scalar("SELECT status FROM scheduled_action WHERE id = $1")
         .bind(id)
@@ -642,7 +691,7 @@ async fn cancel_rows_and_events(pool: PgPool) {
             ),
         ]
     );
-    let out = cancel(&pool, MOD, &[DID.to_owned()], None).await;
+    let out = cancel(&pool, 1, MOD, &[DID.to_owned()], None).await;
     assert_eq!(
         out.failed[0].error_code.as_deref(),
         Some("NoPendingActions")

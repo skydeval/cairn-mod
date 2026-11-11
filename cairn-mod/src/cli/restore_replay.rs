@@ -2049,10 +2049,17 @@ pub async fn execute_with(
             .map(|()| Sent::Written),
             Action::Link(item) => link_item(exec, item).await,
             Action::RefreshStats { start, end } => match exec.pool {
-                Some(pool) => crate::stats::refresh::refresh(pool, *start, *end, &[])
-                    .await
-                    .map(|_| Sent::Written)
-                    .map_err(|e| CallError(format!("refreshStats {start}..{end}: {e}"))),
+                // The replay's calls are the primary's (its origin).
+                Some(pool) => crate::stats::refresh::refresh(
+                    pool,
+                    crate::model::labeler::PRIMARY,
+                    *start,
+                    *end,
+                    &[],
+                )
+                .await
+                .map(|_| Sent::Written)
+                .map_err(|e| CallError(format!("refreshStats {start}..{end}: {e}"))),
                 None => Err(CallError("refreshStats needs the database".into())),
             },
             _ => {

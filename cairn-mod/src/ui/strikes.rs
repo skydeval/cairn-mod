@@ -128,39 +128,46 @@ pub fn recommend(sev: &Severity, previous: usize, active: i64, t: &Thresholds) -
     }
 }
 
-/// The DID's live active strike total at the database clock (not the
+/// The DID's live active strike total in labeler `labeler_id`'s case space
+/// at the database clock (not the
 /// hourly-lagged stored count,).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn live_active(pool: &PgPool, did: &str) -> Result<i64, sqlx::Error> {
+pub async fn live_active(pool: &PgPool, labeler_id: i64, did: &str) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT coalesce(sum(strike_count::bigint)
                          FILTER (WHERE strike_expires_at IS NULL
                                     OR strike_expires_at > clock_timestamp()), 0)::bigint
-         FROM moderation_event WHERE subject_did = $1 AND strike_count <> 0",
+         FROM moderation_event
+         WHERE labeler_id = $2 AND subject_did = $1 AND strike_count <> 0",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await
 }
 
-/// How many earlier takedowns of the DID's subjects named `policy`.
+/// How many earlier takedowns by labeler `labeler_id` of the DID's subjects
+/// named `policy`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn previous_occurrences(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     policy: &str,
 ) -> Result<usize, sqlx::Error> {
     let js: Vec<String> = sqlx::query_scalar(
         "SELECT policies FROM moderation_event
-         WHERE subject_did = $1 AND action = 'modEventTakedown' AND policies IS NOT NULL",
+         WHERE labeler_id = $2 AND subject_did = $1 AND action = 'modEventTakedown'
+           AND policies IS NOT NULL",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     Ok(js
@@ -180,17 +187,23 @@ pub enum AccountState {
     Suspended(DateTime<Utc>),
 }
 
-/// The account's state by its stored columns, not the clock.
+/// The account's state in labeler `labeler_id`'s status row by its stored
+/// columns, not the clock.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn account_state(pool: &PgPool, did: &str) -> Result<AccountState, sqlx::Error> {
+pub async fn account_state(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<AccountState, sqlx::Error> {
     let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(
         "SELECT takendown, suspend_until FROM moderation_subject_status
-         WHERE did = $1 AND record_path = ''",
+         WHERE labeler_id = $2 AND did = $1 AND record_path = ''",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?;
     Ok(match row {
@@ -240,24 +253,26 @@ fn account_reversal(did: &str, by: &str, comment: &str) -> Event {
     ev
 }
 
-/// The start `S` of the account's continuous suspension: the
-/// `suspensionStart` marker of its latest account takedown with a
-/// duration, else that takedown's own time.
+/// The start `S` of the account's continuous suspension in labeler
+/// `labeler_id`'s case space: the `suspensionStart` marker of its latest
+/// account takedown with a duration, else that takedown's own time.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn suspension_start(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     let row: Option<(DateTime<Utc>, Option<Vec<u8>>)> = sqlx::query_as(
         "SELECT created_at, mod_tool FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = '' AND action = 'modEventTakedown'
-           AND duration_in_hours > 0
+         WHERE labeler_id = $2 AND subject_did = $1 AND subject_record_path = ''
+           AND action = 'modEventTakedown' AND duration_in_hours > 0
          ORDER BY id DESC LIMIT 1",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|(at, tool)| {
@@ -346,17 +361,19 @@ pub enum CrossingPlan {
     AlreadyLonger,
 }
 
-/// The [`CrossingPlan`] for a crossing with suspension `hours` on `did`.
+/// The [`CrossingPlan`] for a crossing with suspension `hours` on `did` in
+/// labeler `labeler_id`'s case space.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn crossing_plan(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     hours: Hours,
 ) -> Result<CrossingPlan, sqlx::Error> {
-    Ok(match account_state(pool, did).await? {
+    Ok(match account_state(pool, labeler_id, did).await? {
         AccountState::Up => CrossingPlan::Takedown,
         AccountState::Permanent => CrossingPlan::AlreadyPermanent,
         AccountState::Suspended(until) => {
@@ -422,11 +439,14 @@ pub async fn after_record_takedown<E: Emit>(
 ) -> Result<Steps, sqlx::Error> {
     let did = record.subject.did();
     let by = &record.created_by;
+    // The follow-ups stay in the record event's labeler.
+    let labeler = record.labeler_id;
     let mut steps = Steps::default();
     let mut takedown = account_takedown(did, by, record.comment.clone(), hours);
+    takedown.labeler_id = labeler;
     takedown.policies.clone_from(&record.policies);
     takedown.severity_level.clone_from(&record.severity_level);
-    match crossing_plan(pool, did, hours).await? {
+    match crossing_plan(pool, labeler, did, hours).await? {
         CrossingPlan::AlreadyPermanent => {
             steps.say("The account is already permanently taken down: no account event.");
         }
@@ -440,15 +460,10 @@ pub async fn after_record_takedown<E: Emit>(
         }
         CrossingPlan::Escalate => {
             steps.say("The suspension is escalated: an account reversal, then the new takedown (the author is told of both).");
-            let start = suspension_start(pool, did).await?;
-            if steps
-                .send(
-                    e,
-                    account_reversal(did, by, ESCALATION),
-                    "The account reversal",
-                )
-                .await
-            {
+            let start = suspension_start(pool, labeler, did).await?;
+            let mut reversal = account_reversal(did, by, ESCALATION);
+            reversal.labeler_id = labeler;
+            if steps.send(e, reversal, "The account reversal").await {
                 takedown.mod_tool = start.and_then(marker);
                 steps
                     .send_takedown(e, takedown, "The escalated account takedown")
@@ -468,17 +483,20 @@ pub async fn after_record_takedown<E: Emit>(
 /// A database error.
 pub async fn reversal_strikes(
     pool: &PgPool,
+    labeler_id: i64,
     subject: &Subject,
 ) -> Result<Option<(i32, Option<DateTime<Utc>>)>, sqlx::Error> {
     let row: Option<(Option<i32>, Option<DateTime<Utc>>, bool)> = sqlx::query_as(
         "SELECT strike_count, strike_expires_at,
                 strike_expires_at IS NULL OR strike_expires_at > clock_timestamp()
          FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND action = 'modEventTakedown'
+         WHERE labeler_id = $3 AND subject_did = $1 AND subject_record_path = $2
+           AND action = 'modEventTakedown'
          ORDER BY id DESC LIMIT 1",
     )
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(n, exp, active)| n.filter(|n| *n != 0 && active).map(|n| (-n, exp))))
@@ -503,22 +521,18 @@ pub async fn after_record_reversal<E: Emit>(
     let mut steps = Steps::default();
     let did = record.subject.did();
     let by = &record.created_by;
+    let labeler = record.labeler_id;
     let Some(lower) = tier_drop(before, removed, t) else {
         return Ok(steps);
     };
-    match account_state(pool, did).await? {
+    match account_state(pool, labeler, did).await? {
         AccountState::Up => steps.say(ENDED),
         AccountState::Permanent => steps.say(NOT_REDUCED),
         AccountState::Suspended(_) => {
-            let start = suspension_start(pool, did).await?;
-            if !steps
-                .send(
-                    e,
-                    account_reversal(did, by, REDUCTION),
-                    "The account reversal",
-                )
-                .await
-            {
+            let start = suspension_start(pool, labeler, did).await?;
+            let mut reversal = account_reversal(did, by, REDUCTION);
+            reversal.labeler_id = labeler;
+            if !steps.send(e, reversal, "The account reversal").await {
                 return Ok(steps);
             }
             let Some(Hours::Finite(h)) = lower else {
@@ -533,6 +547,7 @@ pub async fn after_record_reversal<E: Emit>(
             };
             let mut again =
                 account_takedown(did, by, Some(REAPPLY.to_owned()), Hours::Finite(hours));
+            again.labeler_id = labeler;
             again.mod_tool = marker(s);
             steps
                 .send_takedown(e, again, "The re-applied suspension")
@@ -579,14 +594,15 @@ pub fn remainder(start: DateTime<Utc>, hours: u32, now: DateTime<Utc>) -> Option
 /// A database error.
 pub async fn reversal_preview(
     pool: &PgPool,
+    labeler_id: i64,
     subject: &Subject,
     t: &Thresholds,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let Some((n, _)) = reversal_strikes(pool, subject).await? else {
+    let Some((n, _)) = reversal_strikes(pool, labeler_id, subject).await? else {
         return Ok(Vec::new());
     };
     let did = subject.did();
-    let before = live_active(pool, did).await?;
+    let before = live_active(pool, labeler_id, did).await?;
     let mut out = vec![format!(
         "This reversal removes the takedown's {} active strikes ({before} active now).",
         -n
@@ -594,14 +610,16 @@ pub async fn reversal_preview(
     let Some(lower) = tier_drop(before, i64::from(n), t) else {
         return Ok(out);
     };
-    out.push(match account_state(pool, did).await? {
+    out.push(match account_state(pool, labeler_id, did).await? {
         AccountState::Up => ENDED.to_owned(),
         AccountState::Permanent => NOT_REDUCED.to_owned(),
         AccountState::Suspended(_) => {
             let re = match lower {
                 Some(Hours::Finite(h)) => {
                     let now = db_now(pool).await?;
-                    let s = suspension_start(pool, did).await?.unwrap_or(now);
+                    let s = suspension_start(pool, labeler_id, did)
+                        .await?
+                        .unwrap_or(now);
                     match remainder(s, h, now) {
                         Some(r) => format!(
                             "then the lower tier re-applied for {r} hours after time served"
@@ -629,6 +647,7 @@ pub async fn reversal_preview(
 /// A database error.
 pub async fn takedown_preview(
     st: &super::UiState,
+    labeler_id: i64,
     subject: &Subject,
     policy: Option<&str>,
     sev_name: Option<&str>,
@@ -638,15 +657,16 @@ pub async fn takedown_preview(
     };
     let pool = &st.pool;
     let mut c = pool.acquire().await?;
-    let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+    let levels =
+        crate::model::settings::severity_levels(&mut c, labeler_id, &st.service_did).await?;
     drop(c);
     let Some(sev) = levels.get(sev_name).map(Severity::of) else {
         return Ok(vec!["Unknown severity level.".to_owned()]);
     };
     let did = subject.did();
-    let active = live_active(pool, did).await?;
+    let active = live_active(pool, labeler_id, did).await?;
     let previous = match policy {
-        Some(p) => previous_occurrences(pool, did, p).await?,
+        Some(p) => previous_occurrences(pool, labeler_id, did, p).await?,
         None => 0,
     };
     let rec = recommend(&sev, previous, active, &st.panel.thresholds);
@@ -657,7 +677,10 @@ pub async fn takedown_preview(
     if let Some(h) = rec.crossed
         && subject.is_record()
     {
-        out.push(crossing_words(crossing_plan(pool, did, h).await?, h));
+        out.push(crossing_words(
+            crossing_plan(pool, labeler_id, did, h).await?,
+            h,
+        ));
     }
     Ok(out)
 }
@@ -715,10 +738,13 @@ pub(crate) async fn prepare(
     ev: &mut Event,
 ) -> Result<Result<Follow, &'static str>, crate::error::Error> {
     let pool = &st.pool;
+    // The event's labeler's settings and case space.
+    let labeler = ev.labeler_id;
     match ev.kind {
         EventType::Takedown => {
             let mut c = pool.acquire().await?;
-            let list = crate::model::settings::policy_list(&mut c, &st.service_did).await?;
+            let list =
+                crate::model::settings::policy_list(&mut c, labeler, &st.service_did).await?;
             let policy = f.text("policy");
             if !list.is_empty() && policy.is_none() {
                 return Ok(Err("Pick a policy for the takedown."));
@@ -729,15 +755,16 @@ pub(crate) async fn prepare(
             let Some(sev_name) = f.text("severity") else {
                 return Ok(Ok(Follow::Nothing));
             };
-            let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+            let levels =
+                crate::model::settings::severity_levels(&mut c, labeler, &st.service_did).await?;
             let Some(sev) = levels.get(&sev_name).map(Severity::of) else {
                 return Ok(Err("Unknown severity level."));
             };
             ev.severity_level = Some(sev_name);
             let did = ev.subject.did().to_owned();
-            let active = live_active(pool, &did).await?;
+            let active = live_active(pool, labeler, &did).await?;
             let previous = match &policy {
-                Some(p) => previous_occurrences(pool, &did, p).await?,
+                Some(p) => previous_occurrences(pool, labeler, &did, p).await?,
                 None => 0,
             };
             let rec = recommend(&sev, previous, active, &st.panel.thresholds);
@@ -758,10 +785,10 @@ pub(crate) async fn prepare(
             }))
         }
         EventType::ReverseTakedown if ev.subject.is_record() => {
-            let Some((n, exp)) = reversal_strikes(pool, &ev.subject).await? else {
+            let Some((n, exp)) = reversal_strikes(pool, labeler, &ev.subject).await? else {
                 return Ok(Ok(Follow::Nothing));
             };
-            let before = live_active(pool, ev.subject.did()).await?;
+            let before = live_active(pool, labeler, ev.subject.did()).await?;
             ev.strike_count = Some(n);
             ev.strike_expires_at = exp;
             Ok(Ok(Follow::Reduced {
@@ -828,9 +855,10 @@ pub async fn preview(
     axum::extract::Query(q): axum::extract::Query<PreviewQuery>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if let Err(r) = super::signed_in(&st.pool, &headers).await {
-        return r;
-    }
+    let s = match super::signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let Some(subject) = super::subject::parse_subject(&q.subject) else {
         return super::no_store(super::page(
             axum::http::StatusCode::BAD_REQUEST,
@@ -840,7 +868,15 @@ pub async fn preview(
     };
     let some = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
     let (policy, severity) = (some(&q.policy), some(&q.severity));
-    match takedown_preview(&st, &subject, policy.as_deref(), severity.as_deref()).await {
+    match takedown_preview(
+        &st,
+        s.labeler_id,
+        &subject,
+        policy.as_deref(),
+        severity.as_deref(),
+    )
+    .await
+    {
         Ok(lines) => super::no_store(super::render(
             axum::http::StatusCode::OK,
             &PreviewTemplate { lines: &lines },
@@ -958,6 +994,7 @@ pub async fn retry(
         },
     };
     let mut ev = account_takedown(subject.did(), &s.did, f.text("comment"), hours);
+    ev.labeler_id = s.labeler_id;
     ev.policies = f.all("policy");
     ev.severity_level = f.text("severity");
     if let Some(start) = f.text("suspension_start") {

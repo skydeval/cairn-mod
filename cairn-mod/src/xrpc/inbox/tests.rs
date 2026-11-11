@@ -240,12 +240,12 @@ async fn standing_child() {
     .await
     .unwrap();
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
-    let v = status::account_status(&pool, "did:web:x", "did:plc:susp", now)
+    let v = status::account_status(&pool, 1, "did:web:x", "did:plc:susp", now)
         .await
         .unwrap();
     assert_eq!(v["standing"], "atRisk");
     assert!(v.get("expiresAt").is_some());
-    let v = status::account_status(&pool, "did:web:x", "did:plc:muted", now)
+    let v = status::account_status(&pool, 1, "did:web:x", "did:plc:muted", now)
         .await
         .unwrap();
     assert_eq!(v["standing"], "good");
@@ -533,10 +533,12 @@ async fn seen_child() {
         .await
         .unwrap();
     take_down(&pool, 1).await;
-    let (_, subjects, _) = notifications::unread_counts(&pool, AUTHOR).await.unwrap();
+    let (_, subjects, _) = notifications::unread_counts(&pool, &[1], AUTHOR)
+        .await
+        .unwrap();
     assert_eq!(subjects, 1, "a takedown after mark-all-read is unread");
     let p = crate::xrpc::moderation::Params::parse(Some("section=subjects"));
-    let v = notifications::list(&pool, AUTHOR, &p).await.unwrap();
+    let v = notifications::list(&pool, &[1], AUTHOR, &p).await.unwrap();
     let n = &v["notifications"][0];
     assert_eq!(n["isRead"], false);
     let body = format!(
@@ -546,7 +548,9 @@ async fn seen_child() {
     notifications::update_seen_as(&pool, AUTHOR, body.as_bytes())
         .await
         .unwrap();
-    let (_, subjects, _) = notifications::unread_counts(&pool, AUTHOR).await.unwrap();
+    let (_, subjects, _) = notifications::unread_counts(&pool, &[1], AUTHOR)
+        .await
+        .unwrap();
     assert_eq!(subjects, 0, "the echoed createdAt marks it read");
     skew::ok();
 }
@@ -1030,7 +1034,7 @@ pub(crate) async fn activity(
         is_automated: false,
         meta: None,
     };
-    crate::xrpc::report::activities::create_activity_as(pool, &req, MOD)
+    crate::xrpc::report::activities::create_activity_as(pool, 1, &req, MOD)
         .await
         .unwrap();
 }

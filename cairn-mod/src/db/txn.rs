@@ -506,21 +506,28 @@ impl OrderedTx {
         self.chain_tip
     }
 
-    /// : lock `did`'s pending `scheduled_action` rows (`FOR
-    /// UPDATE`), after the chain-tip lock and before any outbox row and the
-    /// clock read; returns their ids. Scheduling and cancelling take this
-    /// step; inserts and updates of those rows then use [`Self::conn`].
+    /// : lock `did`'s pending `scheduled_action` rows of
+    /// labeler `labeler_id`, after the
+    /// chain-tip lock and before any outbox row and the clock read; returns
+    /// their ids. Scheduling and cancelling take this step; inserts and
+    /// updates of those rows then use [`Self::conn`].
     ///
     /// # Errors
     ///
     /// Out of order, or a database error.
-    pub async fn lock_pending_scheduled(&mut self, did: &str) -> Result<Vec<i64>, TxError> {
+    pub async fn lock_pending_scheduled(
+        &mut self,
+        labeler_id: i64,
+        did: &str,
+    ) -> Result<Vec<i64>, TxError> {
         self.advance(Step::ScheduledAction)?;
         Ok(sqlx::query_scalar(
-            "SELECT id FROM scheduled_action WHERE did = $1 AND status = 'pending'
+            "SELECT id FROM scheduled_action
+             WHERE did = $1 AND status = 'pending' AND labeler_id = $2
              ORDER BY id FOR UPDATE",
         )
         .bind(did)
+        .bind(labeler_id)
         .fetch_all(&mut *self.tx)
         .await?)
     }

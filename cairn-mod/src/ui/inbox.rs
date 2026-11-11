@@ -51,7 +51,7 @@ use crate::model::inbox::appeal::{APPEALABLE_SQL, INBOX_APPEAL_REASON};
 use crate::model::inbox::inbox_appeal::NSID as APPEAL_NSID;
 use crate::model::subject::Subject;
 use crate::xrpc::inbox::subjects::{Ctx, detail, list_page};
-use crate::xrpc::inbox::{Dids, notifications, reports, status};
+use crate::xrpc::inbox::{InboxLabeler, notifications, reports, status};
 use crate::xrpc::moderation::Params;
 
 /// The tab's path.
@@ -334,13 +334,17 @@ pub async fn form_for(
 ) -> Result<Option<AppealForm>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     type Row = (i64, String, Vec<String>, Option<String>, DateTime<Utc>);
+    // The primary's events: the UI files its appeals through the primary's
+    // route until the labeler-aware action panel ( ).
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT id, action, create_label_vals, subject_cid, created_at FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
+           AND labeler_id = $3
          ORDER BY id DESC"
     ))
     .bind(subject.did())
     .bind(subject.status_path())
+    .bind(crate::model::labeler::PRIMARY)
     .fetch_all(&mut *conn)
     .await?;
     if rows.is_empty() {
@@ -382,24 +386,62 @@ fn params(pairs: &[(&str, &str)]) -> Params {
     )
 }
 
+/// Labeler `labeler_id` as the inbox reads it: the primary's from the UI's
+/// state, another's from its registry rows (: the screens read
+/// the selected labeler's case space).
+async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sqlx::Error> {
+    if labeler_id == crate::model::labeler::PRIMARY {
+        return Ok(InboxLabeler {
+            id: labeler_id,
+            public: st.service_did.clone(),
+            private: Some(st.private_labeler_did.clone()),
+            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
+        });
+    }
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT side, did FROM labeler_identity WHERE labeler_id = $1")
+            .bind(labeler_id)
+            .fetch_all(&st.pool)
+            .await?;
+    let did_of = |side: &str| rows.iter().find(|(s, _)| s == side).map(|(_, d)| d.clone());
+    let reason_listed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM report_reason
+                        WHERE labeler_id = $1 AND token = $2 AND state = 'active')",
+    )
+    .bind(labeler_id)
+    .bind(INBOX_APPEAL_REASON)
+    .fetch_one(&st.pool)
+    .await?;
+    Ok(InboxLabeler {
+        id: labeler_id,
+        public: did_of("public").unwrap_or_default(),
+        private: did_of("private"),
+        reason_listed,
+    })
+}
+
 impl InboxView {
-    /// Read the tab for `did` as member `member` (read-only: no watermark,
-    /// no row).
+    /// Read the tab for `did` in labeler `labeler_id`'s case space as member
+    /// `member` (read-only: no watermark, no row).
     ///
     /// # Errors
     ///
     /// A bad filter (`400`) or a database error.
-    pub async fn gather(st: &UiState, member: &str, q: &InboxQuery) -> Result<Self, Error> {
+    pub async fn gather(
+        st: &UiState,
+        labeler_id: i64,
+        member: &str,
+        q: &InboxQuery,
+    ) -> Result<Self, Error> {
         let pool = &st.pool;
         let did = q.did.as_str();
         let now = crate::xrpc::compat::db_now(pool).await?;
+        let labeler = inbox_labeler(st, labeler_id).await?;
+        let scope = [labeler.clone()];
         let ctx = Ctx {
-            labelers: Dids {
-                public: &st.service_did,
-                private: &st.private_labeler_did,
-            },
+            labeler: labeler.clone(),
+            service_did: &st.service_did,
             window_months: st.panel.appeal_window_months,
-            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
             now,
             policy_default_url: &st.panel.policy_default_url,
         };
@@ -422,7 +464,7 @@ impl InboxView {
             .to_owned(),
             ..Self::default()
         };
-        let s = status::account_status(pool, &st.service_did, did, now).await?;
+        let s = status::account_status(pool, labeler.id, &labeler.public, did, now).await?;
         v.standing = text(&s["standing"]);
         v.standing_updated = text(&s["updatedAt"]);
         v.standing_expires = text(&s["expiresAt"]);
@@ -430,6 +472,7 @@ impl InboxView {
         let list = list_page(
             pool,
             &ctx,
+            &scope,
             did,
             &params(&[
                 ("filter", v.filter.as_str()),
@@ -497,13 +540,14 @@ impl InboxView {
             });
         }
 
-        let filed = reports::list(pool, &st.service_did, did, &params(&[])).await?;
+        let filed = reports::list(pool, &scope, did, &params(&[])).await?;
         for item in filed["reports"].as_array().into_iter().flatten() {
             let id = item["id"].as_i64().unwrap_or_default();
             let id_text = id.to_string();
             let g = reports::get(
                 pool,
-                &st.service_did,
+                labeler.id,
+                &labeler.public,
                 did,
                 &params(&[("id", id_text.as_str())]),
             )
@@ -534,6 +578,7 @@ impl InboxView {
         let unread = if v.unread { "true" } else { "" };
         let notes = notifications::list(
             pool,
+            &[labeler.id],
             did,
             &params(&[
                 ("section", v.section.as_str()),
@@ -558,7 +603,7 @@ impl InboxView {
                 at: text(&n["createdAt"]),
             });
         }
-        let (r, s, a) = notifications::unread_counts(pool, did).await?;
+        let (r, s, a) = notifications::unread_counts(pool, &[labeler.id], did).await?;
         (v.unread_reports, v.unread_subjects, v.unread_account) = (r, s, a);
         let p = notifications::preferences(pool, did).await?;
         v.pref_reports = p["preferences"]["reports"] == true;
@@ -611,7 +656,7 @@ pub async fn inbox(
             "Not an account DID.",
         ));
     }
-    let mut v = match InboxView::gather(&st, &s.did, &q).await {
+    let mut v = match InboxView::gather(&st, s.labeler_id, &s.did, &q).await {
         Ok(v) => v,
         Err(e) => return super::screens::failed(e),
     };

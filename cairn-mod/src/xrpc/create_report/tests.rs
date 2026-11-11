@@ -176,6 +176,56 @@ async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
     assert_eq!(bytes, None);
 }
 
+/// , : a report the reporter's PDS proxies to L2
+/// (its token's `aud` L2) lands in L2's case space only: its event, status
+/// row, snapshot row and, after the router, its report; the primary's case
+/// space holds nothing. A token for the primary is refused on L2's origin.
+#[sqlx::test]
+async fn a_report_to_a_second_labeler_lands_in_its_case_space_only(pool: PgPool) {
+    use crate::testing::labelers::L2_DID;
+    let e = env(&pool).await;
+    let l2 = e.second_labeler().await;
+    let id2 = l2.state.origin.labeler_id;
+    let mut r = route(l2.state.clone(), &pool);
+    r.reasons = l2.state.reasons.clone();
+    let v1 = value(POST_PRIVATE, 1);
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let who = e.issuer(REPORTER);
+    let primary_token = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(
+        &r,
+        &primary_token,
+        &body(REASON, post_subject(&cid_of(&v1))),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status().as_u16(), 401);
+    no_rows(&pool).await;
+    let headers = bearer(&who.token(|_, c| {
+        c.lxm = CREATE_REPORT.into();
+        c.aud = L2_DID.into();
+    }));
+    handle(&r, &headers, &body(REASON, post_subject(&cid_of(&v1))))
+        .await
+        .unwrap();
+    crate::model::reports::router::run_batch(&pool, "did:web:mod.example")
+        .await
+        .unwrap();
+    for table in [
+        "moderation_event",
+        "moderation_subject_status",
+        "report_snapshot",
+        "report",
+    ] {
+        let labelers: Vec<i64> =
+            sqlx::query_scalar(&format!("SELECT DISTINCT labeler_id FROM {table}"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(labelers, [id2], "{table}");
+    }
+}
+
 #[sqlx::test]
 async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
     let e = env(&pool).await;

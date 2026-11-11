@@ -651,3 +651,51 @@ async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
     let (_, _, body) = e.get("/ui/subject", &uri).await;
     assert!(!body.contains(subject::DID_UNRESOLVED), "cleared");
 }
+
+///  (9-6): the subject screen shows the session's selected
+/// labeler's status and events only; the primary's by default.
+#[sqlx::test]
+async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool) {
+    let e = env(&pool).await;
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let account = TestSubject::account(AUTHOR);
+    for (labeler, comment) in [(1_i64, "PRIMARY-STICKY"), (l2, "EU-STICKY")] {
+        sqlx::query(
+            "INSERT INTO moderation_subject_status
+                 (did, record_path, review_state, comment, created_at, updated_at, labeler_id)
+             VALUES ($1, '', 'open', $2, clock_timestamp(), clock_timestamp(), $3)",
+        )
+        .bind(AUTHOR)
+        .bind(comment)
+        .bind(labeler)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    EventFixture::new("modEventComment", &account)
+        .by("did:plc:primarymoderator")
+        .insert(&pool)
+        .await;
+    EventFixture::new("modEventComment", &account)
+        .by("did:plc:eumoderator")
+        .labeler(l2)
+        .insert(&pool)
+        .await;
+    let (status, _, body) = e.get("/ui/subject", AUTHOR).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("sticky comment: PRIMARY-STICKY"), "{body}");
+    assert!(body.contains("did:plc:primarymoderator"));
+    assert!(!body.contains("EU-STICKY"));
+    assert!(!body.contains("did:plc:eumoderator"));
+    sqlx::query("UPDATE ui_session SET labeler_id = $1")
+        .bind(l2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, body) = e.get("/ui/subject", AUTHOR).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("sticky comment: EU-STICKY"), "{body}");
+    assert!(body.contains("did:plc:eumoderator"));
+    assert!(!body.contains("PRIMARY-STICKY"));
+    assert!(!body.contains("did:plc:primarymoderator"));
+}

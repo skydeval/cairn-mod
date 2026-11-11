@@ -107,7 +107,8 @@ async fn scope<M: MembershipSource>(
     refused
 }
 
-/// Run `req` for `caller` (module docs). `deadline` is the request's.
+/// Run `req` for `caller` in labeler `labeler_id`'s case space (module
+/// docs; ). `deadline` is the request's.
 ///
 /// # Errors
 ///
@@ -115,6 +116,7 @@ async fn scope<M: MembershipSource>(
 /// listed in the answer instead.
 pub async fn schedule<M, I, R, A, D>(
     intake: &Intake<M, I, R, A, D>,
+    labeler_id: i64,
     caller: &str,
     req: &Request,
     deadline: Instant,
@@ -177,6 +179,7 @@ where
         }
         schedule_did(
             &intake.pool,
+            labeler_id,
             caller,
             did,
             &req.action,

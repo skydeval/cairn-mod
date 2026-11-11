@@ -109,17 +109,22 @@ pub async fn require_active_member(pool: &PgPool, did: &str) -> Result<(), XrpcE
     }
 }
 
-/// Whether queue `id` is live and enabled.
+/// Whether queue `id` is one of labeler `labeler_id`'s, live and enabled.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn queue_live_enabled(pool: &PgPool, id: i32) -> Result<bool, sqlx::Error> {
+pub async fn queue_live_enabled(
+    pool: &PgPool,
+    labeler_id: i64,
+    id: i32,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM report_queue
-                        WHERE id = $1 AND enabled AND deleted_at IS NULL)",
+                        WHERE id = $1 AND enabled AND deleted_at IS NULL AND labeler_id = $2)",
     )
     .bind(id)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await
 }
@@ -149,11 +154,20 @@ pub struct Claim {
     pub permanent: bool,
 }
 
-async fn report_did(pool: &PgPool, id: i64) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT did FROM report WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+/// Report `id`'s subject DID; with `labeler_id`, only a report of that
+/// labeler.
+async fn report_did(
+    pool: &PgPool,
+    labeler_id: Option<i64>,
+    id: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT did FROM report WHERE id = $1 AND ($2::bigint IS NULL OR labeler_id = $2)",
+    )
+    .bind(id)
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await
 }
 
 /// The active claims on a report (permanent, or ending after `now`; `now`
@@ -201,8 +215,9 @@ async fn new_claim(
     end_at: Option<DateTime<Utc>>,
 ) -> Result<AssignmentRow, sqlx::Error> {
     sqlx::query_as(&format!(
-        "INSERT INTO moderator_assignment (did, report_id, queue_id, start_at, end_at)
-         VALUES ($1, $2, $3, $4, $5) RETURNING {ASSIGNMENT_COLUMNS}"
+        "INSERT INTO moderator_assignment (did, report_id, queue_id, start_at, end_at, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, (SELECT labeler_id FROM report WHERE id = $2))
+         RETURNING {ASSIGNMENT_COLUMNS}"
     ))
     .bind(&c.did)
     .bind(c.report_id)
@@ -215,7 +230,8 @@ async fn new_claim(
 
 /// Make `c` by `created_by`, temporary claims lasting `minutes` (the
 /// transaction part of `assignModerator`; the caller ran the role, member,
-/// report and queue checks).
+/// report and queue checks, [`check_claim`] in its labeler). The claim
+/// belongs to its report's labeler.
 ///
 /// # Errors
 ///
@@ -227,7 +243,7 @@ pub async fn claim_as(
     created_by: &str,
     minutes: u32,
 ) -> Result<AssignmentRow, XrpcError> {
-    let did = report_did(pool, c.report_id)
+    let did = report_did(pool, None, c.report_id)
         .await
         .map_err(db)?
         .ok_or_else(|| invalid_assignment("Invalid report"))?;
@@ -334,18 +350,23 @@ pub async fn claim_as(
 }
 
 /// End report `report_id`'s active claim by `created_by` (the transaction
-/// part of `unassignModerator`).
+/// part of `unassignModerator`), on a report of labeler `labeler_id`.
 ///
 /// # Errors
 ///
-/// `400 InvalidAssignment` (no report, no active claim), or `500`; nothing
-/// is written.
+/// `400 InvalidAssignment` (no report, or another labeler's, no active
+/// claim), or `500`; nothing is written.
 pub async fn unclaim_as(
     pool: &PgPool,
+    labeler_id: i64,
     report_id: i64,
     created_by: &str,
 ) -> Result<AssignmentRow, XrpcError> {
-    if report_did(pool, report_id).await.map_err(db)?.is_none() {
+    if report_did(pool, Some(labeler_id), report_id)
+        .await
+        .map_err(db)?
+        .is_none()
+    {
         return Err(invalid_assignment("Invalid report"));
     }
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
@@ -452,13 +473,16 @@ pub async fn unclaim_as(
 }
 
 /// The `assignModerator` checks before the transaction, for the caller
-/// `caller` with `role`: the claim to make.
+/// `caller` with `role` in labeler `labeler_id` (its report and its queue
+/// only, ): the claim to make.
 ///
 /// # Errors
 ///
 /// `403 Forbidden`, `400 InvalidAssignment`, or `500`.
+#[allow(clippy::too_many_arguments)]
 pub async fn check_claim(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     role: Role,
     report_id: i64,
@@ -471,11 +495,15 @@ pub async fn check_claim(
         return Err(forbidden("Unauthorized"));
     }
     require_active_member(pool, &did).await?;
-    if report_did(pool, report_id).await.map_err(db)?.is_none() {
+    if report_did(pool, Some(labeler_id), report_id)
+        .await
+        .map_err(db)?
+        .is_none()
+    {
         return Err(invalid_assignment("Invalid report"));
     }
     if let Some(q) = queue_id
-        && !queue_live_enabled(pool, q).await.map_err(db)?
+        && !queue_live_enabled(pool, labeler_id, q).await.map_err(db)?
     {
         return Err(invalid_assignment("Invalid queue"));
     }
@@ -510,6 +538,7 @@ pub async fn assign_moderator(
     };
     let claim = match check_claim(
         &st.pool,
+        st.origin.labeler_id,
         &caller,
         role,
         input.report_id,
@@ -549,21 +578,22 @@ pub async fn unassign_moderator(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    match unclaim_as(&st.pool, input.report_id, &caller).await {
+    match unclaim_as(&st.pool, st.origin.labeler_id, input.report_id, &caller).await {
         Ok(row) => view(&st, &row).await,
         Err(e) => e.into_response(),
     }
 }
 
-/// The claims `getAssignments` answers for `p`, keyset on `(end_at, id)`
-/// descending (a permanent claim's null `end_at` first), and the next
-/// cursor when more follow.
+/// The claims `getAssignments` answers for `p` in labeler `labeler_id`'s case
+/// space, keyset on `(end_at, id)` descending (a permanent claim's null
+/// `end_at` first), and the next cursor when more follow.
 ///
 /// # Errors
 ///
 /// A bad parameter or a database error.
 pub async fn assignment_rows(
     pool: &PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<AssignmentRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
@@ -579,8 +609,9 @@ pub async fn assignment_rows(
     }
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {ASSIGNMENT_COLUMNS} FROM moderator_assignment, \
-         (SELECT clock_timestamp() AS t) now WHERE report_id IS NOT NULL"
+         (SELECT clock_timestamp() AS t) now WHERE report_id IS NOT NULL AND labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if p.bool("onlyActive")?.unwrap_or(true) {
         qb.push(" AND (end_at IS NULL OR end_at > now.t)");
     }
@@ -630,7 +661,7 @@ pub async fn get_assignments(
     }
     let p = Params::parse(q.as_deref());
     let r = async {
-        let (rows, next) = assignment_rows(&st.pool, &p).await?;
+        let (rows, next) = assignment_rows(&st.pool, st.origin.labeler_id, &p).await?;
         let mut out = Vec::with_capacity(rows.len());
         for a in &rows {
             out.push(report_assignment_view(&st.pool, a).await?);

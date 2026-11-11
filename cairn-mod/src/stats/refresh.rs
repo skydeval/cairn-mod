@@ -44,8 +44,8 @@ pub struct Refreshed {
     pub written: u64,
 }
 
-/// Recompute `start..=end`, only `queue_ids`' groups when non-empty
-/// (de-duplicated).
+/// Recompute labeler `labeler_id`'s `start..=end`, only
+/// `queue_ids`' groups when non-empty (de-duplicated).
 ///
 /// # Errors
 ///
@@ -53,6 +53,7 @@ pub struct Refreshed {
 /// a database error (dates before it stay written).
 pub async fn refresh(
     pool: &PgPool,
+    labeler_id: i64,
     start: NaiveDate,
     end: NaiveDate,
     queue_ids: &[i32],
@@ -79,7 +80,7 @@ pub async fn refresh(
     let mode = Mode::Refresh { queue_ids: ids };
     let mut d = start;
     while d <= end {
-        let o = compute_date(pool, d, &mode).await?;
+        let o = compute_date(pool, labeler_id, d, &mode).await?;
         out.written += o.written;
         out.dates.push(d);
         d += TimeDelta::days(1);

@@ -3,7 +3,9 @@
 //! active member may file on an author's behalf.
 //!
 //! The checks and rows are [`crate::model::inbox::inbox_appeal`]; the
-//! transaction is [`crate::intake::Intake::file_inbox_appeal`]. After the
+//! transaction is [`crate::intake::Intake::file_inbox_appeal`]. The appeal
+//! is filed in the origin's labeler, except the taken-down screen's account
+//! appeal on the primary's origin. After the
 //! commit, the answer is the subject's `subjectView` itself, `isRead`
 //! against the subject DID's `subjects` watermark, its `subject` the
 //! appealed subject with the step-5 CID (step 10). The appeal writes no
@@ -19,13 +21,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::Value;
 
-use super::APPEAL_ACTIONED_SUBJECT;
 use super::seen::{Section, watermarks};
 use super::subjects::{Ctx, action_view, full_subject};
+use super::{APPEAL_ACTIONED_SUBJECT, InboxLabeler, moderation_labelers};
 use crate::clients::pds::RecordSource;
 use crate::error::{Error, XrpcError};
 use crate::intake::{AuthorResolver, Intake};
-use crate::model::inbox::inbox_appeal::{AppealInput, check};
+use crate::model::inbox::inbox_appeal::{
+    ActionRef, AppealInput, AppealPlan, check, not_appealable, resolve,
+};
+use crate::model::labeler::PRIMARY;
+use crate::model::reasons::ReasonList;
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
@@ -67,6 +73,53 @@ where
         .with_state(route)
 }
 
+/// The reasons of labeler `id`: the origin's own, or the registry's.
+fn reasons_of(app: &AppState, id: i64) -> Option<Arc<ReasonList>> {
+    if id == app.origin.labeler_id {
+        return Some(app.reasons.get());
+    }
+    app.registry.entry(id).map(|e| e.reasons.get())
+}
+
+/// The labelers an appeal is filed in. On the primary's
+/// origin, an account `takedownRef` (Horizon's taken-down screen, which
+/// cannot tell which labeler acted, since every PDS takedown is pushed by
+/// the service identity) is filed in every moderation labeler whose
+/// takedown of the account is in force; with none, in the primary, whose
+/// checks refuse it as before. Every other appeal, and every appeal on
+/// another labeler's origin, is filed in the origin's labeler.
+///
+/// # Errors
+///
+/// A database error.
+async fn filing_labelers<M, I, R, A, D>(
+    st: &AppealRoute<M, I, R, A, D>,
+    input: &AppealInput,
+) -> Result<Vec<InboxLabeler>, sqlx::Error> {
+    let origin = InboxLabeler::origin(&st.app);
+    let account = match (&input.action, &input.subject) {
+        (Some(ActionRef::Takedown), Some((s, _))) if !s.is_record() => s,
+        _ => return Ok(vec![origin]),
+    };
+    if st.app.origin.labeler_id != PRIMARY {
+        return Ok(vec![origin]);
+    }
+    let mut conn = st.app.pool.acquire().await?;
+    let mut out = Vec::new();
+    for l in moderation_labelers(&st.app) {
+        if resolve(&mut conn, l.id, &ActionRef::Takedown, account.did(), "")
+            .await?
+            .is_some()
+        {
+            out.push(l);
+        }
+    }
+    if out.is_empty() {
+        out.push(origin);
+    }
+    Ok(out)
+}
+
 /// The appeal by `caller` (`member`: an active member) from `body`; the
 /// response `subjectView`.
 ///
@@ -93,21 +146,55 @@ where
     let pool = &st.app.pool;
     let window = st.app.config.inbox.appeal_window_months;
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
-    let reasons = st.app.reasons.get();
-    let plan = check(pool, &input, caller, member, &reasons, window, now).await?;
-    st.intake
-        .file_inbox_appeal(
-            &plan,
-            input.reason.clone(),
-            input.mod_tool.clone(),
-            window,
-            st.app.config.service.did.as_str(),
-            budget.deadline(),
-        )
-        .await?;
-    // Step 10: read back after the commit.
+    let labelers = filing_labelers(st, &input).await.map_err(db)?;
+    // Each labeler's checks and filing, in id order: a
+    // filing in one labeler never depends on another's. The first refusal
+    // is the answer when none files.
+    let mut filed: Option<(AppealPlan, InboxLabeler)> = None;
+    let mut refused: Option<XrpcError> = None;
+    for l in &labelers {
+        let Some(reasons) = reasons_of(&st.app, l.id) else {
+            refused.get_or_insert_with(not_appealable);
+            continue;
+        };
+        let plan = match check(pool, l.id, &input, caller, member, &reasons, window, now).await {
+            Ok(p) => p,
+            Err(e) => {
+                refused.get_or_insert(e);
+                continue;
+            }
+        };
+        match st
+            .intake
+            .file_inbox_appeal(
+                &plan,
+                input.reason.clone(),
+                input.mod_tool.clone(),
+                window,
+                st.app.config.service.did.as_str(),
+                budget.deadline(),
+            )
+            .await
+        {
+            Ok(_) => {
+                if filed.is_none() {
+                    filed = Some((plan, l.clone()));
+                }
+            }
+            // A refusal under the lock (step 9) is that labeler's; any other
+            // error ends the request.
+            Err(e) if e.status().is_client_error() => {
+                refused.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let Some((plan, l)) = filed else {
+        return Err(refused.unwrap_or_else(not_appealable));
+    };
+    // Step 10: read back after the commit, in the first filing's labeler.
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
-    let ctx = Ctx::of(&st.app, now);
+    let ctx = Ctx::of(&st.app, now).with(&l);
     let did = plan.subject.did();
     let s = full_subject(pool, &ctx, did, &plan.subject.status_path())
         .await
@@ -117,7 +204,7 @@ where
         .await
         .map_err(db)?
         .get(Section::Subjects);
-    let mut v = s.base_view(ctx.labelers.public, w, plan.cid.as_deref());
+    let mut v = s.base_view(&ctx.labeler.public, w, plan.cid.as_deref());
     if let Some(a) = s.actions.last() {
         v["latestAction"] = action_view(a);
     }

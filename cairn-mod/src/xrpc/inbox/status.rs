@@ -18,20 +18,22 @@ use crate::model::inbox::standing::{account_state, derive, strike_terms, updated
 use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
-/// The answer for `did` at `now`, with `src` the service DID.
+/// The answer for `did` at `now` in labeler `labeler_id` (one standing per
+/// labeler, ), with `src` its public DID.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn account_status(
     pool: &PgPool,
+    labeler_id: i64,
     src: &str,
     did: &str,
     now: DateTime<Utc>,
 ) -> Result<Value, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    let row = account_state(&mut conn, did).await?;
-    let strikes = strike_terms(&mut conn, did).await?;
+    let row = account_state(&mut conn, labeler_id, did).await?;
+    let strikes = strike_terms(&mut conn, labeler_id, did).await?;
     let standing = derive(row.as_ref(), strikes, now);
     let updated = updated_at(row.as_ref(), strikes);
     let mut v = json!({
@@ -60,7 +62,7 @@ pub async fn get_account_status(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match account_status(&st.pool, st.config.service.did.as_str(), &v.did, now).await {
+    match account_status(&st.pool, st.origin.labeler_id, &st.origin.did, &v.did, now).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }

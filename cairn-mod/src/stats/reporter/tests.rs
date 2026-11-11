@@ -56,7 +56,7 @@ async fn a_reporters_figures(pool: PgPool) {
     .insert(&pool)
     .await;
 
-    let got = reporter_stats(&pool, &[ME.to_owned(), "did:plc:nobody".to_owned()], 180)
+    let got = reporter_stats(&pool, 1, &[ME.to_owned(), "did:plc:nobody".to_owned()], 180)
         .await
         .unwrap();
     assert_eq!(
@@ -74,9 +74,11 @@ async fn a_reporters_figures(pool: PgPool) {
         }]
     );
     // A window of 182 days takes the old report too.
-    let wide = reporter_stats(&pool, &[ME.to_owned()], 182).await.unwrap();
+    let wide = reporter_stats(&pool, 1, &[ME.to_owned()], 182)
+        .await
+        .unwrap();
     assert_eq!(wide[0].account_report_count, 2);
-    assert_eq!(reporter_stats(&pool, &[], 180).await.unwrap(), []);
+    assert_eq!(reporter_stats(&pool, 1, &[], 180).await.unwrap(), []);
     let v = got[0].view();
     assert_eq!(v["recordReportCount"], 3);
     assert_eq!(v["did"], ME);
@@ -92,7 +94,9 @@ async fn a_reversed_takedown_still_counts(pool: PgPool) {
     let takedown = event(&pool, "modEventTakedown", &account).await;
     close(&pool, r, now, &[takedown], "linked").await;
     event(&pool, "modEventReverseTakedown", &account).await;
-    let got = reporter_stats(&pool, &[ME.to_owned()], 180).await.unwrap();
+    let got = reporter_stats(&pool, 1, &[ME.to_owned()], 180)
+        .await
+        .unwrap();
     assert_eq!(got[0].takendown_account_count, 1);
 }
 
@@ -107,6 +111,7 @@ async fn the_read_uses_the_reporter_index(pool: PgPool) {
     let plan: Vec<(String,)> = sqlx::query_as(&format!("EXPLAIN {SQL}"))
         .bind(vec![ME.to_owned()])
         .bind(86_400_i64)
+        .bind(1_i64)
         .fetch_all(&mut *conn)
         .await
         .unwrap();

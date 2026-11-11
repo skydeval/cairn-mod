@@ -98,23 +98,34 @@ async fn now(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
         .await
 }
 
-async fn locked(conn: &mut PgConnection, name: &str) -> Result<Option<i32>, sqlx::Error> {
-    sqlx::query_scalar("SELECT id FROM set_detail WHERE name = $1 FOR UPDATE")
+async fn locked(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    name: &str,
+) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM set_detail WHERE labeler_id = $2 AND name = $1 FOR UPDATE")
         .bind(name)
+        .bind(labeler_id)
         .fetch_optional(conn)
         .await
 }
 
-/// One set by name, with its size.
+/// One set of labeler `labeler_id` by name, with its size (:
+/// sets are per labeler).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn get(conn: &mut PgConnection, name: &str) -> Result<Option<SetRow>, sqlx::Error> {
+pub async fn get(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    name: &str,
+) -> Result<Option<SetRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {SET_COLUMNS} FROM set_detail s WHERE s.name = $1"
+        "SELECT {SET_COLUMNS} FROM set_detail s WHERE s.labeler_id = $2 AND s.name = $1"
     ))
     .bind(name)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await
 }
@@ -152,22 +163,25 @@ impl SortBy {
     }
 }
 
-/// `querySets`: a page and the next cursor (whenever the page is
-/// non-empty).
+/// `querySets` over labeler `labeler_id`'s sets: a page and the next cursor
+/// (whenever the page is non-empty).
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest` (a malformed cursor); a database error.
 pub async fn query(
     pool: &PgPool,
+    labeler_id: i64,
     limit: i64,
     cursor: Option<&str>,
     name_prefix: Option<&str>,
     sort: SortBy,
     asc: bool,
 ) -> Result<(Vec<SetRow>, Option<String>), Error> {
-    let mut qb: QueryBuilder<Postgres> =
-        QueryBuilder::new(format!("SELECT {SET_COLUMNS} FROM set_detail s WHERE true"));
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {SET_COLUMNS} FROM set_detail s WHERE s.labeler_id = "
+    ));
+    qb.push_bind(labeler_id);
     if let Some(p) = name_prefix.filter(|p| !p.is_empty()) {
         qb.push(" AND s.name LIKE ").push_bind(like_prefix(p));
     }
@@ -205,12 +219,15 @@ pub async fn query(
 /// `400 SetNotFound`, `400 InvalidRequest`; a database error.
 pub async fn values(
     pool: &PgPool,
+    labeler_id: i64,
     name: &str,
     limit: i64,
     cursor: Option<&str>,
 ) -> Result<(SetRow, Vec<String>, Option<String>), Error> {
     let mut conn = pool.acquire().await?;
-    let set = get(&mut conn, name).await?.ok_or_else(set_not_found)?;
+    let set = get(&mut conn, labeler_id, name)
+        .await?
+        .ok_or_else(set_not_found)?;
     let mut qb: QueryBuilder<Postgres> =
         QueryBuilder::new("SELECT value, created_at, id FROM set_value WHERE set_id = ");
     qb.push_bind(set.id);
@@ -238,26 +255,44 @@ pub async fn values(
 /// A database error.
 pub async fn upsert(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     name: &str,
     description: Option<&str>,
 ) -> Result<SetRow, Error> {
     let mut tx = pool.begin().await?;
     let t = now(&mut tx).await?;
-    sqlx::query(
-        "INSERT INTO set_detail (name, description, created_at, updated_at)
-         VALUES ($1, $2, $3, $3)
-         ON CONFLICT (name) DO UPDATE SET updated_at = EXCLUDED.updated_at,
-             description = CASE WHEN $4 THEN EXCLUDED.description
-                                ELSE set_detail.description END",
+    // Insert, else update the labeler's set (: the name's
+    // uniqueness gains `labeler_id`, so no key is named as a conflict target).
+    let inserted = sqlx::query(
+        "INSERT INTO set_detail (name, description, created_at, updated_at, labeler_id)
+         VALUES ($1, $2, $3, $3, $4)
+         ON CONFLICT DO NOTHING",
     )
     .bind(name)
     .bind(description)
     .bind(t)
-    .bind(description.is_some())
+    .bind(labeler_id)
     .execute(&mut *tx)
-    .await?;
-    let row = get(&mut tx, name).await?.ok_or_else(XrpcError::internal)?;
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        sqlx::query(
+            "UPDATE set_detail SET updated_at = $3,
+                 description = CASE WHEN $4 THEN $2 ELSE description END
+             WHERE labeler_id = $5 AND name = $1",
+        )
+        .bind(name)
+        .bind(description)
+        .bind(t)
+        .bind(description.is_some())
+        .bind(labeler_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let row = get(&mut tx, labeler_id, name)
+        .await?
+        .ok_or_else(XrpcError::internal)?;
     tx.commit().await?;
     tracing::info!(event = "set_changed", op = "upsertSet", by = %caller);
     Ok(row)
@@ -272,25 +307,28 @@ pub async fn upsert(
 /// `400 InvalidRequest`; a database error.
 pub async fn add_values(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     name: &str,
     values: &[String],
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let Some(id) = locked(&mut tx, name).await? else {
+    let Some(id) = locked(&mut tx, labeler_id, name).await? else {
         return Err(
             XrpcError::invalid_request(format!("Set with name \"{name}\" does not exist")).into(),
         );
     };
     let t = now(&mut tx).await?;
+    // A value belongs to its set's labeler.
     sqlx::query(
-        "INSERT INTO set_value (set_id, value, created_at)
-         SELECT $1, v, $3 FROM unnest($2::text[]) WITH ORDINALITY AS u(v, n) ORDER BY n
+        "INSERT INTO set_value (set_id, value, created_at, labeler_id)
+         SELECT $1, v, $3, $4 FROM unnest($2::text[]) WITH ORDINALITY AS u(v, n) ORDER BY n
          ON CONFLICT (set_id, value) DO NOTHING",
     )
     .bind(id)
     .bind(values)
     .bind(t)
+    .bind(labeler_id)
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE set_detail SET updated_at = $2 WHERE id = $1")
@@ -311,12 +349,15 @@ pub async fn add_values(
 /// `400 SetNotFound`; a database error.
 pub async fn delete_values(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     name: &str,
     values: &[String],
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let id = locked(&mut tx, name).await?.ok_or_else(set_not_found)?;
+    let id = locked(&mut tx, labeler_id, name)
+        .await?
+        .ok_or_else(set_not_found)?;
     let t = now(&mut tx).await?;
     sqlx::query("DELETE FROM set_value WHERE set_id = $1 AND value = ANY($2)")
         .bind(id)
@@ -339,9 +380,16 @@ pub async fn delete_values(
 /// # Errors
 ///
 /// `400 SetNotFound`; a database error.
-pub async fn delete_set(pool: &PgPool, caller: &str, name: &str) -> Result<(), Error> {
+pub async fn delete_set(
+    pool: &PgPool,
+    labeler_id: i64,
+    caller: &str,
+    name: &str,
+) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let id = locked(&mut tx, name).await?.ok_or_else(set_not_found)?;
+    let id = locked(&mut tx, labeler_id, name)
+        .await?
+        .ok_or_else(set_not_found)?;
     sqlx::query("DELETE FROM set_value WHERE set_id = $1")
         .bind(id)
         .execute(&mut *tx)

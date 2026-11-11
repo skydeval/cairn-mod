@@ -88,7 +88,9 @@ pub async fn standing_before(
     if !standing_applies(ev) {
         return Ok(None);
     }
-    Ok(Some(standing(conn, ev.subject.did(), now).await?))
+    Ok(Some(
+        standing(conn, ev.labeler_id, ev.subject.did(), now).await?,
+    ))
 }
 
 /// Steps 2 and 3 for `ev`, written as `event_id` at `now`, after the fold.
@@ -117,6 +119,7 @@ pub async fn after_event(
         &ev.negate_label_vals,
     ) {
         let n = NewNotification {
+            labeler_id: ev.labeler_id,
             recipient: did,
             reason: reason_for(t),
             section: Section::Subjects,
@@ -132,9 +135,10 @@ pub async fn after_event(
         written += usize::from(insert_notification(conn, &n).await?);
     }
     if let Some(before) = before {
-        let after = standing(conn, did, now).await?;
+        let after = standing(conn, ev.labeler_id, did, now).await?;
         if after != before {
             let n = NewNotification {
+                labeler_id: ev.labeler_id,
                 recipient: did,
                 reason: "standingChanged",
                 section: Section::AccountStatus,
@@ -156,6 +160,7 @@ pub async fn after_event(
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct ActivityReport {
     id: i64,
+    labeler_id: i64,
     event_id: i64,
     status: String,
     report_type: String,
@@ -203,7 +208,7 @@ pub async fn after_activity(
         _ => return Ok(0),
     };
     let r: Option<ActivityReport> = sqlx::query_as(
-        "SELECT r.id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
+        "SELECT r.id, r.labeler_id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
                 r.closed_at, r.action_event_ids, e.action, e.created_by, e.subject_did,
                 e.subject_uri, e.subject_cid
          FROM report r JOIN moderation_event e ON e.id = r.event_id
@@ -256,6 +261,7 @@ pub async fn after_activity(
         (reason, Section::Reports, target)
     };
     let n = NewNotification {
+        labeler_id: r.labeler_id,
         recipient: &r.created_by,
         reason,
         section,

@@ -10,6 +10,16 @@ use crate::model::subject::Subject;
 const DID: &str = "did:plc:author";
 
 async fn takedown(pool: &PgPool, rkey: &str, strikes: i32, expires_in: Option<i64>) -> i64 {
+    takedown_by(pool, 1, rkey, strikes, expires_in).await
+}
+
+async fn takedown_by(
+    pool: &PgPool,
+    labeler_id: i64,
+    rkey: &str,
+    strikes: i32,
+    expires_in: Option<i64>,
+) -> i64 {
     let uri = format!("at://{DID}/app.bsky.feed.post/{rkey}");
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     tx.lock_uri(&uri).await.unwrap();
@@ -18,6 +28,7 @@ async fn takedown(pool: &PgPool, rkey: &str, strikes: i32, expires_in: Option<i6
         Subject::record(&uri).unwrap(),
         "did:plc:mod",
     );
+    ev.labeler_id = labeler_id;
     ev.strike_count = Some(strikes);
     if let Some(h) = expires_in {
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
@@ -117,4 +128,39 @@ async fn held_during_a_restore(pool: PgPool) {
         .unwrap();
     assert_eq!(w.pass().await.unwrap().dids, 1);
     assert_eq!(counts(&pool).await, (0, 2));
+}
+
+/// : strikes are per labeler. Labeler 2's strikes on the same
+/// DID count in its own `account_strike` row only, and its expiry
+/// recomputes only that row.
+#[sqlx::test]
+async fn each_labeler_keeps_its_own_strikes(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    takedown_by(&pool, 1, "a", 3, None).await;
+    let b = takedown_by(&pool, l2, "b", 2, Some(1)).await;
+    let by = |l: i64| {
+        let pool = pool.clone();
+        async move {
+            let mut c = pool.acquire().await.unwrap();
+            let r = crate::model::strikes::account_strike(&mut c, l, DID)
+                .await
+                .unwrap()
+                .unwrap();
+            (r.active_strike_count, r.total_strike_count)
+        }
+    };
+    assert_eq!(by(1).await, (3, 3));
+    assert_eq!(by(l2).await, (2, 2));
+    sqlx::query(
+        "UPDATE moderation_event SET strike_expires_at = clock_timestamp() - interval '1 minute'
+         WHERE id = $1",
+    )
+    .bind(b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let w = StrikeExpiry { pool: pool.clone() };
+    assert_eq!(w.pass().await.unwrap().dids, 1, "one (labeler, DID) pair");
+    assert_eq!(by(1).await, (3, 3));
+    assert_eq!(by(l2).await, (0, 2));
 }

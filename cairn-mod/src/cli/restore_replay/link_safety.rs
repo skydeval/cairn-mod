@@ -106,8 +106,10 @@ pub async fn extract(pool: &PgPool) -> Result<Extract, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, event_type, url, pattern, action, reason, source, created_by, created_at,
                 comment
-         FROM safelink_event ORDER BY id",
+         FROM safelink_event WHERE labeler_id = $1 ORDER BY id",
     )
+    // The primary's log: the one the replay's origin serves.
+    .bind(crate::model::labeler::PRIMARY)
     .fetch_all(pool)
     .await?;
     let epoch: String = sqlx::query_scalar(

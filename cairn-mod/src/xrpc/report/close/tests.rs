@@ -205,7 +205,7 @@ async fn batches_commit_separately(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(close_reports_as(&pool, &req, "did:plc:m").await.is_err());
+    assert!(close_reports_as(&pool, 1, &req, "did:plc:m").await.is_err());
     assert_eq!(
         count(&pool, "SELECT count(*) FROM report WHERE status = 'closed'").await,
         500,
@@ -219,7 +219,7 @@ async fn batches_commit_separately(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let rest = close_reports_as(&pool, &req, "did:plc:m").await.unwrap();
+    let rest = close_reports_as(&pool, 1, &req, "did:plc:m").await.unwrap();
     assert_eq!(rest, all[500..].to_vec());
     assert_eq!(
         count(&pool, "SELECT count(*) FROM report WHERE status = 'closed'").await,
@@ -233,7 +233,7 @@ async fn batches_commit_separately(pool: PgPool) {
     .await;
     assert_eq!(times, 3, "batch 1, and the retry's two");
     assert!(
-        close_reports_as(&pool, &req, "did:plc:m")
+        close_reports_as(&pool, 1, &req, "did:plc:m")
             .await
             .unwrap()
             .is_empty()

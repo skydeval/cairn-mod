@@ -496,6 +496,45 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     assert_eq!(all, made, "no row twice, none lost");
 }
 
+/// : the reports screens show the session's selected labeler's
+/// case space only: its reports in the list, its report's detail, another
+/// labeler's report answered as a missing one.
+#[sqlx::test]
+async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:one"))
+        .insert(&pool)
+        .await;
+    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:two"))
+        .insert(&pool)
+        .await;
+    for (table, id) in [("report", r2), ("moderation_event", ev2)] {
+        sqlx::query(&format!("UPDATE {table} SET labeler_id = $2 WHERE id = $1"))
+            .bind(id)
+            .bind(l2)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert_eq!(ids(&html), [r1]);
+    let (status, _) = e.get(&format!("/ui/reports/{r2}"), &t).await;
+    assert_eq!(status, 400, "another labeler's report is not found");
+    // The session selects labeler 2.
+    sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
+        .bind(l2)
+        .bind(TRIAGE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, html) = e.get("/ui/reports", &t).await;
+    assert_eq!(ids(&html), [r2]);
+    let (status, _) = e.get(&format!("/ui/reports/{r1}"), &t).await;
+    assert_eq!(status, 400);
+}
+
 /// R5,: a row shows a record's clear fields only; a private post's
 /// gated fields never reach any response, and it is marked private.
 #[sqlx::test]

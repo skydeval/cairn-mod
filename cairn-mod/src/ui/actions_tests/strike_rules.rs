@@ -55,6 +55,7 @@ async fn configure(pool: &PgPool) {
     ] {
         settings::upsert(
             pool,
+            crate::model::labeler::PRIMARY,
             &svc,
             ADMIN,
             Role::Admin,
@@ -668,7 +669,7 @@ async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
         ],
         "the author's records in order"
     );
-    assert_eq!(rules::live_active(&pool, AUTHOR).await.unwrap(), 7);
+    assert_eq!(rules::live_active(&pool, 1, AUTHOR).await.unwrap(), 7);
     let acct = account_events(&pool, AUTHOR, before).await;
     assert_eq!(
         acct,
@@ -701,7 +702,7 @@ async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(rules::live_active(&pool, AUTHOR).await.unwrap(), 5);
+    assert_eq!(rules::live_active(&pool, 1, AUTHOR).await.unwrap(), 5);
     let acct = account_events(&pool, AUTHOR, before).await;
     let actions: Vec<&str> = acct.iter().map(|(a, _)| a.as_str()).collect();
     assert_eq!(
@@ -844,7 +845,7 @@ async fn a_reversal_that_drops_a_tier(pool: PgPool) {
     assert!(body.contains(ENDED), "not suspended: {body}");
     assert_eq!(reversal_strikes(&pool, live).await, (Some(-3), expires));
     assert_eq!(
-        rules::live_active(&pool, live).await.unwrap(),
+        rules::live_active(&pool, 1, live).await.unwrap(),
         0,
         "the negative row is active exactly while the positive one is"
     );

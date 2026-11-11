@@ -277,7 +277,9 @@ where
             .read(&report.subject, report.cid.as_deref(), deadline)
             .await
             .map_err(db_error)?;
-        let feed = self.prefetch_feed(&report.subject, false).await?;
+        let feed = self
+            .prefetch_feed(report.labeler_id, &report.subject, false)
+            .await?;
         let filed = self.commit_report(report, &reads, &feed).await?;
         pre.committed();
         Ok(filed)
@@ -296,6 +298,7 @@ where
     /// `500` on a database error reading the status row.
     pub async fn prefetch_feed(
         &self,
+        labeler_id: i64,
         subject: &Subject,
         removes_lang: bool,
     ) -> Result<crate::model::autotag::Feed, XrpcError> {
@@ -308,10 +311,12 @@ where
         }
         if !removes_lang {
             let tags: Option<Vec<String>> = sqlx::query_scalar(
-                "SELECT tags FROM moderation_subject_status WHERE did = $1 AND record_path = $2",
+                "SELECT tags FROM moderation_subject_status
+                 WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
             )
             .bind(subject.did())
             .bind(subject.status_path())
+            .bind(labeler_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(db_error)?;
@@ -676,9 +681,8 @@ where
                 Path::CreateReport { appeal: true }
             },
             mod_tool,
-            // Inbox appeals are filed in the primary's case space until
-            //  files them per labeler.
-            labeler_id: crate::model::labeler::PRIMARY,
+            // The labeler the checks filed it in.
+            labeler_id: plan.labeler_id,
         };
         let mode = self.scope.current().mode;
         self.check_scope(&mode, &report).await?;
@@ -709,6 +713,7 @@ where
             ev.comment = report.reason.clone();
             ev.mod_tool = report.mod_tool.clone();
             ev.appeal = Some(plan.columns());
+            ev.labeler_id = plan.labeler_id;
             let written = write_event(&mut tx, &ev).await.map_err(event_error)?;
             insert_ticket(
                 &mut tx,

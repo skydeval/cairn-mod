@@ -423,6 +423,7 @@ pub async fn offered(
 /// A database error.
 pub async fn input_for(
     st: &UiState,
+    labeler_id: i64,
     subject: &Subject,
     policy: &str,
     severity: &str,
@@ -432,7 +433,7 @@ pub async fn input_for(
         return Ok(None);
     }
     let mut c = st.pool.acquire().await?;
-    let list = crate::model::settings::policy_list(&mut c, &st.service_did).await?;
+    let list = crate::model::settings::policy_list(&mut c, labeler_id, &st.service_did).await?;
     let Some(policy) = list
         .values()
         .map(PolicyConfig::of)
@@ -440,7 +441,8 @@ pub async fn input_for(
     else {
         return Ok(None);
     };
-    let levels = crate::model::settings::severity_levels(&mut c, &st.service_did).await?;
+    let levels =
+        crate::model::settings::severity_levels(&mut c, labeler_id, &st.service_did).await?;
     drop(c);
     let severity = levels.get(severity).map(|v| SeverityConfig {
         account_summary: v
@@ -456,8 +458,9 @@ pub async fn input_for(
         strikes: Severity::of(v),
     });
     let did = subject.did();
-    let previous = strikes::live_active(&st.pool, did).await?;
-    let occurrences = strikes::previous_occurrences(&st.pool, did, &policy.name).await?;
+    let previous = strikes::live_active(&st.pool, labeler_id, did).await?;
+    let occurrences =
+        strikes::previous_occurrences(&st.pool, labeler_id, did, &policy.name).await?;
     let t = &st.panel.thresholds;
     let rec = severity
         .as_ref()
@@ -658,6 +661,7 @@ pub async fn automated(
         }
         input_for(
             &st,
+            s.labeler_id,
             &subject,
             q.policy.trim(),
             q.severity.trim(),

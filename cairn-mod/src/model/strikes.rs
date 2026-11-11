@@ -149,56 +149,77 @@ pub struct AccountStrike {
     pub total_strike_count: i64,
 }
 
-/// `did`'s `account_strike` row, if any.
+/// `did`'s `account_strike` row in labeler `labeler_id`'s case space (one
+/// standing per labeler, ,), if any.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn account_strike(
     conn: &mut sqlx::PgConnection,
+    labeler_id: i64,
     did: &str,
 ) -> Result<Option<AccountStrike>, sqlx::Error> {
     sqlx::query_as(
         "SELECT first_strike_at, last_strike_at, active_strike_count, total_strike_count
-         FROM account_strike WHERE did = $1",
+         FROM account_strike WHERE labeler_id = $2 AND did = $1",
     )
     .bind(did)
+    .bind(labeler_id)
     .fetch_optional(conn)
     .await
 }
 
-/// The recompute: over every
-/// event of `did` (record and account subjects pooled) with a non-zero
-/// `strike_count`, the total, the active sum (no expiry, or one later than
-/// `now`, the caller's one clock read), and the first and last times, summed
-/// in `bigint`; upserted on `did`. With no such event nothing is written.
+/// The recompute in labeler
+/// `labeler_id`'s case space: over every event of that labeler on `did`
+/// (record and account subjects pooled) with a non-zero `strike_count`, the
+/// total, the active sum (no expiry, or one later than `now`, the caller's
+/// one clock read), and the first and last times, summed in `bigint`;
+/// upserted on `(labeler_id, did)`. With no such event nothing is written.
+///
+/// The upsert is an update, else an insert, in one statement: no uniqueness
+/// key is named as a conflict target, since the key gains `labeler_id`
+/// and differs before and after the contract step.
 ///
 /// # Errors
 ///
 /// A database error, which fails the caller's transaction.
 pub async fn recompute(
     conn: &mut sqlx::PgConnection,
+    labeler_id: i64,
     did: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO account_strike
-             (did, first_strike_at, last_strike_at, active_strike_count, total_strike_count)
-         SELECT $1, min(created_at), max(created_at),
-                coalesce(sum(strike_count::bigint)
-                         FILTER (WHERE strike_expires_at IS NULL OR strike_expires_at > $2), 0),
-                coalesce(sum(strike_count::bigint), 0)
-         FROM moderation_event
-         WHERE subject_did = $1 AND strike_count <> 0
-         HAVING count(*) > 0
-         ON CONFLICT (did) DO UPDATE SET
-             first_strike_at = EXCLUDED.first_strike_at,
-             last_strike_at = EXCLUDED.last_strike_at,
-             active_strike_count = EXCLUDED.active_strike_count,
-             total_strike_count = EXCLUDED.total_strike_count",
+        "WITH agg AS (
+             SELECT min(created_at) AS first_at, max(created_at) AS last_at,
+                    coalesce(sum(strike_count::bigint)
+                             FILTER (WHERE strike_expires_at IS NULL
+                                        OR strike_expires_at > $2), 0) AS active,
+                    coalesce(sum(strike_count::bigint), 0) AS total
+             FROM moderation_event
+             WHERE labeler_id = $3 AND subject_did = $1 AND strike_count <> 0
+             HAVING count(*) > 0
+         ), upd AS (
+             UPDATE account_strike a SET
+                 first_strike_at = agg.first_at,
+                 last_strike_at = agg.last_at,
+                 active_strike_count = agg.active,
+                 total_strike_count = agg.total
+             FROM agg
+             WHERE a.labeler_id = $3 AND a.did = $1
+             RETURNING 1
+         )
+         INSERT INTO account_strike
+             (labeler_id, did, first_strike_at, last_strike_at, active_strike_count,
+              total_strike_count)
+         SELECT $3, $1, first_at, last_at, active, total FROM agg
+         WHERE NOT EXISTS (SELECT 1 FROM upd)
+         ON CONFLICT DO NOTHING",
     )
     .bind(did)
     .bind(now)
+    .bind(labeler_id)
     .execute(conn)
     .await?;
     Ok(())

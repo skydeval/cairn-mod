@@ -99,7 +99,7 @@ const EVENTS: &str = "WITH events AS (
                      ELSE 'tools.ozone.moderation.defs#' || action END AS event_type,
                 count(*) AS n
          FROM moderation_event
-         WHERE subject_did = $1
+         WHERE subject_did = $1 AND labeler_id = $2
          GROUP BY 1, 2, 3
      ), relay_records AS (
          SELECT to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
@@ -139,19 +139,23 @@ pub fn plc_event_type(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// `did`'s timeline; `resolver` reads the PLC audit log.
+/// `did`'s timeline, its event history labeler `labeler_id`'s (
+///; the relay and PLC history is shared); `resolver` reads the PLC
+/// audit log.
 ///
 /// # Errors
 ///
 /// The event-history query failed.
 pub async fn account_timeline(
     pool: &PgPool,
+    labeler_id: i64,
     resolver: &DidResolver,
     did: &str,
 ) -> Result<Timeline, sqlx::Error> {
     let (events, plc) = tokio::join!(
         sqlx::query_as::<_, (String, bool, String, i64)>(EVENTS)
             .bind(did)
+            .bind(labeler_id)
             .fetch_all(pool),
         resolver.plc_audit_log(did)
     );

@@ -552,6 +552,7 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
         async move {
             crate::xrpc::moderation::query_event_rows(
                 &pool,
+                crate::model::labeler::PRIMARY,
                 &crate::xrpc::moderation::Params::parse(Some(&q)),
             )
             .await

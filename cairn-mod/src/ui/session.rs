@@ -76,6 +76,9 @@ pub struct Session {
     pub role: Role,
     /// The CSRF token to render into forms.
     pub csrf: String,
+    /// The selected labeler: the
+    /// moderation screens read and write its case space.
+    pub labeler_id: i64,
     token: String,
 }
 
@@ -126,13 +129,14 @@ pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Sessio
     let Some(token) = token_of(headers) else {
         return Ok(None);
     };
-    let did: Option<String> = sqlx::query_scalar(
-        "SELECT did FROM ui_session WHERE token_hash = $1 AND expires_at > clock_timestamp()",
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT did, labeler_id FROM ui_session
+         WHERE token_hash = $1 AND expires_at > clock_timestamp()",
     )
     .bind(hash(&token))
     .fetch_optional(pool)
     .await?;
-    let Some(did) = did else {
+    let Some((did, labeler_id)) = row else {
         return Ok(None);
     };
     match roles::lookup(pool, &did).await? {
@@ -140,6 +144,7 @@ pub async fn current(pool: &PgPool, headers: &HeaderMap) -> Result<Option<Sessio
             did,
             role,
             csrf: csrf_of(&token),
+            labeler_id,
             token,
         })),
         None => {

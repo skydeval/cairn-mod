@@ -43,7 +43,7 @@ async fn activity(pool: &PgPool, id: i64, a: ActivityType) {
         is_automated: false,
         meta: None,
     };
-    create_activity_as(pool, &req, MOD).await.unwrap();
+    create_activity_as(pool, 1, &req, MOD).await.unwrap();
 }
 
 /// `(recipient, reason, target, source_key, created_at == its activity's)`.
@@ -128,7 +128,10 @@ async fn close_reports_writes_one_each(pool: PgPool) {
         is_automated: false,
         meta: None,
     };
-    assert_eq!(close_reports_as(&pool, &req, MOD).await.unwrap().len(), 3);
+    assert_eq!(
+        close_reports_as(&pool, 1, &req, MOD).await.unwrap().len(),
+        3
+    );
     let got = notes(&pool).await;
     assert_eq!(got.len(), 3);
     let mut to: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
@@ -158,7 +161,7 @@ async fn batched_closes_and_a_failed_batch(pool: PgPool) {
         is_automated: false,
         meta: None,
     };
-    assert!(close_reports_as(&pool, &req, MOD).await.is_err());
+    assert!(close_reports_as(&pool, 1, &req, MOD).await.is_err());
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM inbox_notification),
                 (SELECT count(*) FROM report WHERE status = 'closed'),
@@ -195,7 +198,7 @@ async fn a_failed_notification_fails_the_activity(pool: PgPool) {
         is_automated: false,
         meta: None,
     };
-    assert!(create_activity_as(&pool, &req, MOD).await.is_err());
+    assert!(create_activity_as(&pool, 1, &req, MOD).await.is_err());
     let (status, acts): (String, i64) = sqlx::query_as(
         "SELECT status, (SELECT count(*) FROM report_activity) FROM report WHERE id = $1",
     )
@@ -257,7 +260,7 @@ async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
     assert_eq!(mine[1].2["appealOutcome"], "approved");
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
-    let s = appeal::derive(&mut c, AUTHOR, "app.bsky.feed.post/1", 6, true, now)
+    let s = appeal::derive(&mut c, 1, AUTHOR, "app.bsky.feed.post/1", 6, true, now)
         .await
         .unwrap();
     assert_eq!(s.outcome, Some(Outcome::Approved));

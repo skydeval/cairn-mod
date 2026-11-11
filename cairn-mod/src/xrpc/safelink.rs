@@ -123,7 +123,7 @@ pub async fn add_rule(State(st): State<AppState>, headers: HeaderMap, body: Byte
         Err(e) => return e.into_response(),
     };
     answer(
-        write::add_rule(&st.pool, &c.did, c.role, &input).await,
+        write::add_rule(&st.pool, st.origin.labeler_id, &c.did, c.role, &input).await,
         |e| json!(EventView::from(&e)),
     )
 }
@@ -144,7 +144,7 @@ pub async fn update_rule(State(st): State<AppState>, headers: HeaderMap, body: B
         Err(e) => return e.into_response(),
     };
     answer(
-        write::update_rule(&st.pool, &c.did, c.role, &input).await,
+        write::update_rule(&st.pool, st.origin.labeler_id, &c.did, c.role, &input).await,
         |e| json!(EventView::from(&e)),
     )
 }
@@ -165,7 +165,7 @@ pub async fn remove_rule(State(st): State<AppState>, headers: HeaderMap, body: B
         Err(e) => return e.into_response(),
     };
     answer(
-        write::remove_rule(&st.pool, &c.did, c.role, &input).await,
+        write::remove_rule(&st.pool, st.origin.labeler_id, &c.did, c.role, &input).await,
         |e| json!(EventView::from(&e)),
     )
 }
@@ -186,7 +186,7 @@ pub async fn sync_source(State(st): State<AppState>, headers: HeaderMap, body: B
         Err(e) => return e.into_response(),
     };
     answer(
-        sync::sync_source(&st.pool, &c.did, c.role, &input).await,
+        sync::sync_source(&st.pool, st.origin.labeler_id, &c.did, c.role, &input).await,
         |r| json!(r),
     )
 }
@@ -206,14 +206,17 @@ pub async fn query_rules(State(st): State<AppState>, headers: HeaderMap, body: B
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    answer(read::query_rules(&st.pool, c.role, &q).await, |p| {
-        let rules: Vec<RuleView> = p.rows.iter().map(RuleView::from).collect();
-        let mut body = json!({"rules": rules});
-        if let Some(cur) = p.cursor {
-            body["cursor"] = cur.into();
-        }
-        body
-    })
+    answer(
+        read::query_rules(&st.pool, st.origin.labeler_id, c.role, &q).await,
+        |p| {
+            let rules: Vec<RuleView> = p.rows.iter().map(RuleView::from).collect();
+            let mut body = json!({"rules": rules});
+            if let Some(cur) = p.cursor {
+                body["cursor"] = cur.into();
+            }
+            body
+        },
+    )
 }
 
 /// `POST /xrpc/tools.ozone.safelink.queryEvents`.
@@ -231,12 +234,15 @@ pub async fn query_events(State(st): State<AppState>, headers: HeaderMap, body: 
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    answer(read::query_events(&st.pool, c.role, &q).await, |p| {
-        let events: Vec<EventView> = p.rows.iter().map(EventView::from).collect();
-        let mut body = json!({"events": events});
-        if let Some(cur) = p.cursor {
-            body["cursor"] = cur.into();
-        }
-        body
-    })
+    answer(
+        read::query_events(&st.pool, st.origin.labeler_id, c.role, &q).await,
+        |p| {
+            let events: Vec<EventView> = p.rows.iter().map(EventView::from).collect();
+            let mut body = json!({"events": events});
+            if let Some(cur) = p.cursor {
+                body["cursor"] = cur.into();
+            }
+            body
+        },
+    )
 }

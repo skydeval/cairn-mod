@@ -157,13 +157,15 @@ fn page<T>(rows: Vec<T>, id: impl Fn(&T) -> i64) -> Page<T> {
     Page { rows, cursor }
 }
 
-/// `queryRules` for a caller with `role`.
+/// `queryRules` over labeler `labeler_id`'s rules for a
+/// caller with `role`.
 ///
 /// # Errors
 ///
 /// `401` for a non-member, a filter's `400`, or a database error.
 pub async fn query_rules(
     pool: &PgPool,
+    labeler_id: i64,
     role: Option<Role>,
     q: &RulesQuery,
 ) -> Result<Page<RuleRow>, Error> {
@@ -191,8 +193,9 @@ pub async fn query_rules(
     }
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE TRUE"
+        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if let Some(u) = urls {
         qb.push(" AND url = ANY(").push_bind(u).push(")");
     }
@@ -216,13 +219,15 @@ pub async fn query_rules(
     Ok(page(rows, |r| r.id))
 }
 
-/// `queryEvents` for a caller with `role`.
+/// `queryEvents` over labeler `labeler_id`'s audit log for a
+/// caller with `role`.
 ///
 /// # Errors
 ///
 /// `401` for a non-member, a filter's `400`, or a database error.
 pub async fn query_events(
     pool: &PgPool,
+    labeler_id: i64,
     role: Option<Role>,
     q: &EventsQuery,
 ) -> Result<Page<EventRow>, Error> {
@@ -234,8 +239,9 @@ pub async fn query_events(
     let pattern = filter(q.pattern_type.as_deref(), Pattern::parse)?;
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {EVENT_COLUMNS} FROM safelink_event WHERE TRUE"
+        "SELECT {EVENT_COLUMNS} FROM safelink_event WHERE labeler_id = "
     ));
+    qb.push_bind(labeler_id);
     if let Some(u) = urls {
         qb.push(" AND url = ANY(").push_bind(u).push(")");
     }
@@ -247,22 +253,24 @@ pub async fn query_events(
     Ok(page(rows, |e| e.id))
 }
 
-/// One rule by its internal id, for
-/// a caller with `role`.
+/// One of labeler `labeler_id`'s rules by its internal id (the UI's edit
+/// and remove pages,), for a caller with `role`.
 ///
 /// # Errors
 ///
 /// `401` for a non-member, or a database error.
 pub async fn rule_by_id(
     pool: &PgPool,
+    labeler_id: i64,
     role: Option<Role>,
     id: i64,
 ) -> Result<Option<RuleRow>, Error> {
     require(role, Capability::View)?;
     Ok(sqlx::query_as(&format!(
-        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE id = $1"
+        "SELECT {RULE_COLUMNS} FROM safelink_rule WHERE id = $1 AND labeler_id = $2"
     ))
     .bind(id)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?)
 }

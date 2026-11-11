@@ -173,10 +173,15 @@ fn duplicate(name: &str) -> XrpcError {
     )
 }
 
+/// A duplicate `(name, disabled)`: the old uniqueness, or the per-labeler
+/// index that replaces it.
 fn is_unique_name(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .and_then(|d| d.constraint())
-        .is_some_and(|c| c == "communication_template_unique_name")
+        .is_some_and(|c| {
+            c == "communication_template_unique_name"
+                || c == "communication_template_labeler_unique_name"
+        })
 }
 
 async fn now(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
@@ -185,29 +190,32 @@ async fn now(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
         .await
 }
 
-/// `listTemplates`: every row, `id` ascending, no paging.
+/// `listTemplates`: every row of labeler `labeler_id` (
+///), `id` ascending, no paging.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn list(pool: &PgPool) -> Result<Vec<Template>, Error> {
+pub async fn list(pool: &PgPool, labeler_id: i64) -> Result<Vec<Template>, Error> {
     Ok(sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM communication_template ORDER BY id"
+        "SELECT {COLUMNS} FROM communication_template WHERE labeler_id = $1 ORDER BY id"
     ))
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?)
 }
 
-/// One template by id.
+/// One template of labeler `labeler_id` by id; another labeler's is `None`.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn get(pool: &PgPool, id: i64) -> Result<Option<Template>, Error> {
+pub async fn get(pool: &PgPool, labeler_id: i64, id: i64) -> Result<Option<Template>, Error> {
     Ok(sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM communication_template WHERE id = $1"
+        "SELECT {COLUMNS} FROM communication_template WHERE id = $1 AND labeler_id = $2"
     ))
     .bind(id)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await?)
 }
@@ -231,7 +239,12 @@ pub struct NewTemplate {
 ///
 /// `400 InvalidRequest` (bounds), `400 DuplicateTemplateName`, or a
 /// database error; nothing is written.
-pub async fn create(pool: &PgPool, caller: &str, t: &NewTemplate) -> Result<Template, Error> {
+pub async fn create(
+    pool: &PgPool,
+    labeler_id: i64,
+    caller: &str,
+    t: &NewTemplate,
+) -> Result<Template, Error> {
     bounded("name", &t.name, MAX_NAME_BYTES)?;
     bounded("subject", &t.subject, MAX_NAME_BYTES)?;
     bounded("contentMarkdown", &t.content_markdown, MAX_CONTENT_BYTES)?;
@@ -241,8 +254,8 @@ pub async fn create(pool: &PgPool, caller: &str, t: &NewTemplate) -> Result<Temp
     let row = sqlx::query_as(&format!(
         "INSERT INTO communication_template
              (name, content_markdown, subject, lang, disabled, created_at, updated_at,
-              last_updated_by)
-         VALUES ($1, $2, $3, $4, false, $5, $5, $6)
+              last_updated_by, labeler_id)
+         VALUES ($1, $2, $3, $4, false, $5, $5, $6, $7)
          RETURNING {COLUMNS}"
     ))
     .bind(&t.name)
@@ -251,6 +264,7 @@ pub async fn create(pool: &PgPool, caller: &str, t: &NewTemplate) -> Result<Temp
     .bind(lang)
     .bind(n)
     .bind(caller)
+    .bind(labeler_id)
     .fetch_one(&mut *tx)
     .await;
     let row: Template = match row {
@@ -304,6 +318,7 @@ impl TemplatePatch {
 /// row's resulting name, or a database error; nothing is written.
 pub async fn update(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     id: i64,
     p: &TemplatePatch,
@@ -323,9 +338,11 @@ pub async fn update(
     let lang = check_lang(p.lang.as_deref())?;
     let mut tx = pool.begin().await?;
     let current: Option<Template> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM communication_template WHERE id = $1 FOR UPDATE"
+        "SELECT {COLUMNS} FROM communication_template WHERE id = $1 AND labeler_id = $2
+         FOR UPDATE"
     ))
     .bind(id)
+    .bind(labeler_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(current) = current else {
@@ -369,9 +386,10 @@ pub async fn update(
 /// # Errors
 ///
 /// A database error.
-pub async fn delete(pool: &PgPool, caller: &str, id: i64) -> Result<(), Error> {
-    let n = sqlx::query("DELETE FROM communication_template WHERE id = $1")
+pub async fn delete(pool: &PgPool, labeler_id: i64, caller: &str, id: i64) -> Result<(), Error> {
+    let n = sqlx::query("DELETE FROM communication_template WHERE id = $1 AND labeler_id = $2")
         .bind(id)
+        .bind(labeler_id)
         .execute(pool)
         .await?
         .rows_affected();
@@ -384,12 +402,14 @@ pub async fn delete(pool: &PgPool, caller: &str, id: i64) -> Result<(), Error> {
 ///: a `[ui] strike_email_template_id` that names no template turns the
 /// automated email off; log it (`strike_email_template_missing`, the id
 /// only). Run at startup and after every template write. Returns whether
-/// the configured template exists (`true` when none is configured).
+/// the configured template exists (`true` when none is configured). The id
+/// names one of the primary's templates (: the setting is the
+/// instance configuration's, read as the primary's).
 pub async fn check_strike_template(pool: &PgPool, configured: Option<i64>) -> bool {
     let Some(id) = configured else {
         return true;
     };
-    match get(pool, id).await {
+    match get(pool, crate::model::labeler::PRIMARY, id).await {
         Ok(Some(_)) => true,
         Ok(None) => {
             tracing::warn!(event = "strike_email_template_missing", id);

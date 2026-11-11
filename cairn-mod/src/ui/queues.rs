@@ -199,6 +199,7 @@ pub fn collection_options(mode: Option<Mode>) -> Vec<CollectionOption> {
 
 async fn lines(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     queues: Vec<QueueRow>,
     me: &str,
     role: Role,
@@ -217,7 +218,7 @@ async fn lines(
             if let Some(c) = &cursor {
                 p.push(("cursor".to_owned(), c.clone()));
             }
-            let (rows, next) = membership_rows(pool, &Params::from_pairs(p)).await?;
+            let (rows, next) = membership_rows(pool, labeler_id, &Params::from_pairs(p)).await?;
             members.extend(
                 rows.into_iter()
                     .filter_map(|a| a.queue_id.map(|q| (q, a.did))),
@@ -231,7 +232,7 @@ async fn lines(
     let dids: Vec<String> = members.iter().map(|(_, d)| d.clone()).collect();
     let active = active_members(pool, &dids).await?;
     let qids: Vec<i32> = queues.iter().map(|q| q.id).collect();
-    let stats = crate::stats::read::queues_today(pool, &qids).await?;
+    let stats = crate::stats::read::queues_today(pool, labeler_id, &qids).await?;
     let edit = require(Some(role), Capability::Enforce).is_ok();
     Ok(queues
         .into_iter()
@@ -286,8 +287,8 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
     let mode = st.status.scope.current().mode.effective();
     let r = async {
         let access = QueueAccess::for_caller(&st.pool, &s.did, s.role).await?;
-        let rows = visible_queues(&st.pool, &access).await?;
-        let lines = lines(&st.pool, rows, &s.did, s.role, mode).await?;
+        let rows = visible_queues(&st.pool, s.labeler_id, &access).await?;
+        let lines = lines(&st.pool, s.labeler_id, rows, &s.did, s.role, mode).await?;
         let team: Vec<String> = if s.role == Role::Admin {
             crate::xrpc::team::all_members(&st.pool)
                 .await?
@@ -366,7 +367,7 @@ pub async fn create(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     if q.name.is_empty() {
         return bad("A queue needs a name.");
     }
-    match create_queue_as(&st.pool, &q, &s.did, s.role).await {
+    match create_queue_as(&st.pool, s.labeler_id, &q, &s.did, s.role).await {
         Ok(row) => {
             tracing::info!(event = "ui_queue_created", queue = row.id, by = %s.did);
             back()
@@ -401,7 +402,7 @@ pub async fn update(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         recommended_policies: None,
         recommended_labels: f.text("recommended_labels").map(|v| list(&v)),
     };
-    match update_queue_as(&st.pool, &u, &s.did, s.role).await {
+    match update_queue_as(&st.pool, s.labeler_id, &u, &s.did, s.role).await {
         Ok(_) => {
             tracing::info!(event = "ui_queue_updated", queue = queue_id, by = %s.did);
             back()
@@ -427,7 +428,7 @@ pub async fn delete(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             Err(_) => return bad("The target must be a queue."),
         },
     };
-    match delete_queue_as(&st.pool, queue_id, target, &s.did, s.role).await {
+    match delete_queue_as(&st.pool, s.labeler_id, queue_id, target, &s.did, s.role).await {
         Ok(moved) => {
             tracing::info!(event = "ui_queue_deleted", queue = queue_id, moved, by = %s.did);
             back()
@@ -449,7 +450,7 @@ pub async fn route(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -
     ) else {
         return bad("The range is two report ids.");
     };
-    match route_reports_as(&st.pool, start, end, s.role, &st.service_did).await {
+    match route_reports_as(&st.pool, s.labeler_id, start, end, s.role, &st.service_did).await {
         Ok(r) => {
             tracing::info!(event = "ui_reports_routed", start, end, assigned = r.assigned, unmatched = r.unmatched, by = %s.did);
             back()
@@ -469,7 +470,7 @@ pub async fn join(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         return bad("Choose a queue.");
     };
     let did = f.text("did").unwrap_or_else(|| s.did.clone());
-    match join_as(&st.pool, &s.did, s.role, queue_id, &did).await {
+    match join_as(&st.pool, s.labeler_id, &s.did, s.role, queue_id, &did).await {
         Ok(_) => {
             tracing::info!(event = "ui_queue_joined", queue = queue_id, member = %did, by = %s.did);
             back()
@@ -489,7 +490,7 @@ pub async fn leave(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -
         return bad("Choose a queue.");
     };
     let did = f.text("did").unwrap_or_else(|| s.did.clone());
-    match leave_as(&st.pool, &s.did, s.role, queue_id, &did).await {
+    match leave_as(&st.pool, s.labeler_id, &s.did, s.role, queue_id, &did).await {
         Ok(()) => {
             tracing::info!(event = "ui_queue_left", queue = queue_id, member = %did, by = %s.did);
             back()

@@ -107,6 +107,13 @@ pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
 /// The fail message for a departed member.
 pub const OUT_OF_SCOPE: &str = "SubjectOutOfScope: the account is not a member of the community";
+/// The labeler-key refusals A7's retry list gains: a
+/// fire refused with one of these leaves the row `pending`.
+pub const KEY_RETRYABLE: [&str; 3] = [
+    "LabelerRotating",
+    "LabelerKeyUnavailable",
+    "LabelerKeyMismatch",
+];
 
 /// Ozone's gate for a randomized row at `t`, with `draw` uniform in
 /// `[0, 1)`: `until` is `execute_until`, or `execute_after + 30 s`; before
@@ -242,6 +249,8 @@ pub const EMAIL_FAILED: &str = "Communication attached to scheduled action.Email
 /// A fired row's email.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredEmail {
+    /// The row's labeler: its email event's case space.
+    pub labeler_id: i64,
     /// The `scheduled_action` row.
     pub row_id: i64,
     /// The fired takedown's event id.
@@ -481,12 +490,14 @@ where
         if status.as_deref() != Some("pending") {
             return Ok(Fire::Skipped);
         }
-        // 3. Taken down: confirm under the event locks at once.
+        // 3. Taken down: confirm under
+        // the event locks at once.
         let taken: bool = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = ''), false)",
+                              WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
         )
         .bind(&row.did)
+        .bind(row.labeler_id)
         .fetch_one(pool)
         .await?;
         // Reversed in between (`None`): go on from pre-check 4.
@@ -497,13 +508,15 @@ where
         {
             let mut c = pool.acquire().await?;
             let service = self.route.intake.config.service.did.as_str();
-            let tags = crate::model::settings::protected_tags(&mut c, service).await?;
+            let tags =
+                crate::model::settings::protected_tags(&mut c, row.labeler_id, service).await?;
             if !tags.is_empty() {
                 let subject_tags: Option<Vec<String>> = sqlx::query_scalar(
                     "SELECT tags FROM moderation_subject_status
-                     WHERE did = $1 AND record_path = ''",
+                     WHERE did = $1 AND record_path = '' AND labeler_id = $2",
                 )
                 .bind(&row.did)
+                .bind(row.labeler_id)
                 .fetch_optional(&mut *c)
                 .await?;
                 if let Err(e) = crate::model::protected_tags::assert_protected_action(
@@ -531,7 +544,10 @@ where
         }
         // 6 and the fire:  account takedown.
         let action = row.takedown();
-        let ev = action.takedown_event(subject, &row.created_by);
+        let mut ev = action.takedown_event(subject, &row.created_by);
+        // The row's labeler acts: its case space and its
+        // identities' labels.
+        ev.labeler_id = row.labeler_id;
         let opts = EmitOptions {
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
@@ -553,6 +569,7 @@ where
                 }
                 if action.has_email() {
                     let email = FiredEmail {
+                        labeler_id: row.labeler_id,
                         row_id: row.id,
                         event_id: emitted.event_id,
                         did: row.did.clone(),
@@ -614,6 +631,7 @@ where
             return;
         };
         let mut ev = Event::new(EventType::Email, subject, &email.created_by);
+        ev.labeler_id = email.labeler_id;
         ev.email_subject_line = Some(email.subject.clone());
         ev.email_content = Some(email.content.clone());
         ev.email_is_delivered = delivered;
@@ -666,6 +684,9 @@ where
         if let Some(reason) = e.retryable() {
             return Fire::Deferred(reason.to_owned());
         }
+        if KEY_RETRYABLE.contains(&name) {
+            return Fire::Deferred(name.to_owned());
+        }
         match e.status().as_u16() {
             503 => Fire::Deferred(name.to_owned()),
             500..=599 => {
@@ -700,9 +721,10 @@ where
         }
         let taken: bool = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = ''), false)",
+                              WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
         )
         .bind(&row.did)
+        .bind(row.labeler_id)
         .fetch_one(tx.conn())
         .await?;
         tx.rollback().await?;

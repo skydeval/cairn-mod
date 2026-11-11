@@ -79,9 +79,15 @@ async fn sched(r: &Route, did: &str, action: Value, scheduling: Value) -> i64 {
     let req =
         parse_schedule(&serde_json::to_vec(&body(&[did], action, scheduling)).unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let out = schedule(&r.intake, MODERATOR, &req, deadline)
-        .await
-        .unwrap();
+    let out = schedule(
+        &r.intake,
+        r.app.origin.labeler_id,
+        MODERATOR,
+        &req,
+        deadline,
+    )
+    .await
+    .unwrap();
     assert_eq!(out.succeeded, [did], "{:?}", out.failed);
     sqlx::query_scalar("SELECT max(id) FROM scheduled_action WHERE did = $1")
         .bind(did)
@@ -441,6 +447,49 @@ async fn a_scheduled_suspension(pool: PgPool) {
     assert_eq!(until, Some(created + TimeDelta::hours(1)));
 }
 
+/// : one scheduler (on the primary's route, as `cairn
+/// serve` runs it) fires each row in its own labeler: labeler 2's row writes
+/// labeler 2's takedown, signed by its public identity, beside the primary's
+/// row on the same account.
+#[sqlx::test]
+async fn each_row_fires_in_its_own_labeler(pool: PgPool) {
+    let e = env(&pool).await;
+    e.member(MODERATOR, Role::Moderator).await;
+    let l2 = e.second_labeler().await;
+    let primary = route(e.state.clone(), &pool, scoped(Mode::Full));
+    let theirs = route(l2.state.clone(), &pool, scoped(Mode::Full));
+    let a = sched(&primary, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    let b = sched(&theirs, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
+    assert_eq!(
+        (
+            row(&pool, a).await.labeler_id,
+            row(&pool, b).await.labeler_id
+        ),
+        (1, 2)
+    );
+    // The scheduler runs on the primary's route, with every labeler's keys.
+    let app = crate::xrpc::AppState {
+        labelers: l2.state.labelers.clone(),
+        ..e.state.clone()
+    };
+    let r = route(app, &pool, scoped(Mode::Full));
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 2, "{report:?}");
+    let by: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT e.labeler_id, s.labeler_id FROM scheduled_action s
+         JOIN moderation_event e ON e.id = s.execution_event_id ORDER BY s.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(by, [(1, 1), (2, 2)]);
+    assert_eq!(labels(&pool, PUB, AUTHOR).await, ["!takedown"]);
+    assert_eq!(
+        labels(&pool, crate::testing::labelers::L2_DID, AUTHOR).await,
+        ["!takedown"]
+    );
+}
+
 /// items 5 and 6: a cancel that committed first leaves no takedown;
 /// an already taken-down account fails "Account is already taken down"; a
 /// protected tag whose `roles` lack `roleAdmin` fails its row.
@@ -450,7 +499,7 @@ async fn skips_and_fails(pool: PgPool) {
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
     // The cancel race, settled in the fire's transaction.
     let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
-    let out = scheduled::cancel(&pool, MODERATOR, &[AUTHOR.to_owned()], None).await;
+    let out = scheduled::cancel(&pool, 1, MODERATOR, &[AUTHOR.to_owned()], None).await;
     assert_eq!(out.succeeded, [AUTHOR]);
     let ev = row(&pool, id).await.takedown().takedown_event(
         crate::model::subject::Subject::account(AUTHOR).unwrap(),
@@ -1020,6 +1069,7 @@ async fn skewed_child() {
     .unwrap();
     let out = schedule(
         &h,
+        1,
         MODERATOR,
         &req,
         Instant::now() + Duration::from_secs(10),

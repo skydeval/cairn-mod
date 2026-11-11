@@ -194,11 +194,13 @@ async fn equal_times_page_without_skips(pool: PgPool) {
 async fn delete_and_add_race_cleanly(pool: PgPool) {
     for round in 0..10 {
         let name = format!("race{round}");
-        sets::upsert(&pool, "did:plc:m", &name, None).await.unwrap();
+        sets::upsert(&pool, 1, "did:plc:m", &name, None)
+            .await
+            .unwrap();
         let vals = vec!["v".to_owned()];
         let (a, d) = tokio::join!(
-            sets::add_values(&pool, "did:plc:m", &name, &vals),
-            sets::delete_set(&pool, "did:plc:m", &name),
+            sets::add_values(&pool, 1, "did:plc:m", &name, &vals),
+            sets::delete_set(&pool, 1, "did:plc:m", &name),
         );
         d.unwrap();
         if let Err(e) = a {
@@ -206,4 +208,57 @@ async fn delete_and_add_race_cleanly(pool: PgPool) {
             assert_eq!(x.body().error, "InvalidRequest", "{round}");
         }
     }
+}
+
+/// ,: each labeler's origin has its own sets. The same
+/// name may be a set on both; values, sizes, queries and deletes on one
+/// never touch the other's.
+#[sqlx::test]
+async fn each_labelers_origin_has_its_own_sets(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = e.member("did:plc:m", Role::Moderator).await;
+    let l2 = e.second_labeler().await;
+    for (env_post, vals) in [(false, json!(["p1", "p2"])), (true, json!(["e1"]))] {
+        let up = json!({"name": "shared"});
+        let add = json!({"name": "shared", "values": vals});
+        if env_post {
+            assert_eq!(l2.post(UPSERT_SET, &up, Some(&m)).await.0, 200);
+            assert_eq!(l2.post(ADD_VALUES, &add, Some(&m)).await.0, 200);
+        } else {
+            assert_eq!(e.post(UPSERT_SET, &up, Some(&m)).await.0, 200);
+            assert_eq!(e.post(ADD_VALUES, &add, Some(&m)).await.0, 200);
+        }
+    }
+    assert_eq!(
+        l2.post(UPSERT_SET, &json!({"name": "eu_only"}), Some(&m))
+            .await
+            .0,
+        200
+    );
+    let (_, v) = e.get(GET_VALUES, "name=shared", Some(&m)).await;
+    assert_eq!(v["values"], json!(["p1", "p2"]));
+    assert_eq!(v["set"]["setSize"], 2);
+    let (_, v) = l2.get(GET_VALUES, "name=shared", Some(&m)).await;
+    assert_eq!(v["values"], json!(["e1"]));
+    assert_eq!(v["set"]["setSize"], 1);
+    let (_, v) = e.get(QUERY_SETS, "", Some(&m)).await;
+    assert_eq!(names(&v), ["shared"]);
+    let (_, v) = l2.get(QUERY_SETS, "", Some(&m)).await;
+    assert_eq!(names(&v), ["eu_only", "shared"]);
+    // The primary's origin does not know labeler 2's set.
+    let (s, v) = e.get(GET_VALUES, "name=eu_only", Some(&m)).await;
+    assert_eq!((s, v["error"].as_str()), (400, Some("SetNotFound")));
+    // Deleting labeler 2's set leaves the primary's of the same name.
+    let (s, _) = l2
+        .post(DELETE_SET, &json!({"name": "shared"}), Some(&m))
+        .await;
+    assert_eq!(s, 200);
+    let (_, v) = e.get(GET_VALUES, "name=shared", Some(&m)).await;
+    assert_eq!(v["values"], json!(["p1", "p2"]));
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT labeler_id, value FROM set_value ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [(1, "p1".to_owned()), (1, "p2".to_owned())]);
 }

@@ -33,7 +33,7 @@ use super::seen::{Section, watermarks};
 use super::time::{is_read, ms, serve};
 use super::{
     GET_NOTIFICATION_PREFERENCES, GET_UNREAD_COUNT, LIST_NOTIFICATIONS,
-    PUT_NOTIFICATION_PREFERENCES, UPDATE_SEEN, access, cursor, internal,
+    PUT_NOTIFICATION_PREFERENCES, UPDATE_SEEN, access, cursor, ids, internal, list_scope,
 };
 use crate::error::{Error, XrpcError};
 use crate::xrpc::AppState;
@@ -60,18 +60,21 @@ const UNREAD_SQL: &str = "date_trunc('milliseconds', n.created_at) > coalesce(
 #[derive(sqlx::FromRow)]
 struct Row {
     id: i64,
+    labeler_id: i64,
     reason: String,
     section: String,
     target: Value,
     created_at: DateTime<Utc>,
 }
 
-/// The `listNotifications` answer for `did`.
+/// The `listNotifications` answer for `did` over the labelers `labelers`
+/// (: one newest-first stream, ties broken by labeler id then
+/// row id).
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
-pub async fn list(pool: &PgPool, did: &str, p: &Params) -> Result<Value, Error> {
+pub async fn list(pool: &PgPool, labelers: &[i64], did: &str, p: &Params) -> Result<Value, Error> {
     let limit = p.limit(50, 100)?;
     let section = p.one("section").map(Section::parse_input).transpose()?;
     let reasons = p.all("reasons");
@@ -80,12 +83,14 @@ pub async fn list(pool: &PgPool, did: &str, p: &Params) -> Result<Value, Error> 
         Some("true") => true,
         Some(_) => return Err(XrpcError::invalid_request("Invalid unreadOnly").into()),
     };
-    let after = p.one("cursor").map(cursor::decode).transpose()?;
+    let after = p.one("cursor").map(cursor::decode_in).transpose()?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT n.id, n.reason, n.section, n.target, n.created_at
-         FROM inbox_notification n WHERE n.recipient_did = ",
+        "SELECT n.id, n.labeler_id, n.reason, n.section, n.target, n.created_at
+         FROM inbox_notification n WHERE n.labeler_id = ANY(",
     );
-    qb.push_bind(did.to_owned());
+    qb.push_bind(labelers.to_vec())
+        .push(") AND n.recipient_did = ")
+        .push_bind(did.to_owned());
     if let Some(s) = section {
         qb.push(" AND n.section = ").push_bind(s.as_str());
     }
@@ -95,14 +100,16 @@ pub async fn list(pool: &PgPool, did: &str, p: &Params) -> Result<Value, Error> 
     if unread_only {
         qb.push(format!(" AND {UNREAD_SQL}"));
     }
-    if let Some((t, id)) = after {
-        qb.push(" AND (n.created_at, n.id) < (")
+    if let Some((t, labeler, id)) = after {
+        qb.push(" AND (n.created_at, n.labeler_id, n.id) < (")
             .push_bind(t)
+            .push(", ")
+            .push_bind(labeler)
             .push(", ")
             .push_bind(id)
             .push(")");
     }
-    qb.push(" ORDER BY n.created_at DESC, n.id DESC LIMIT ")
+    qb.push(" ORDER BY n.created_at DESC, n.labeler_id DESC, n.id DESC LIMIT ")
         .push_bind(limit + 1);
     let mut rows: Vec<Row> = qb.build_query_as().fetch_all(pool).await?;
     let more = rows.len() as i64 > limit;
@@ -123,23 +130,29 @@ pub async fn list(pool: &PgPool, did: &str, p: &Params) -> Result<Value, Error> 
         .collect();
     let mut body = json!({"notifications": items});
     if more && let Some(last) = rows.last() {
-        body["cursor"] = cursor::encode(last.created_at, last.id).into();
+        body["cursor"] = cursor::encode_in(last.created_at, last.labeler_id, last.id).into();
     }
     Ok(body)
 }
 
-/// The unread count of each section for `did`: `(reports, subjects,
-/// accountStatus)`, the last capped at 1.
+/// The unread count of each section for `did` over the labelers
+/// `labelers`: `(reports, subjects, accountStatus)`, the last capped at 1.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn unread_counts(pool: &PgPool, did: &str) -> Result<(i64, i64, i64), sqlx::Error> {
+pub async fn unread_counts(
+    pool: &PgPool,
+    labelers: &[i64],
+    did: &str,
+) -> Result<(i64, i64, i64), sqlx::Error> {
     let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
         "SELECT n.section, count(*) FROM inbox_notification n
-         WHERE n.recipient_did = $1 AND {UNREAD_SQL} GROUP BY n.section"
+         WHERE n.recipient_did = $1 AND n.labeler_id = ANY($2) AND {UNREAD_SQL}
+         GROUP BY n.section"
     ))
     .bind(did)
+    .bind(labelers)
     .fetch_all(pool)
     .await?;
     let n = |s: Section| {
@@ -154,14 +167,19 @@ pub async fn unread_counts(pool: &PgPool, did: &str) -> Result<(i64, i64, i64), 
     ))
 }
 
-/// The `getUnreadCount` answer for `did`.
+/// The `getUnreadCount` answer for `did` over the labelers `labelers`.
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest` ("Invalid section"), or a database error.
-pub async fn unread(pool: &PgPool, did: &str, p: &Params) -> Result<Value, Error> {
+pub async fn unread(
+    pool: &PgPool,
+    labelers: &[i64],
+    did: &str,
+    p: &Params,
+) -> Result<Value, Error> {
     let section = p.one("section").map(Section::parse_input).transpose()?;
-    let (reports, subjects, account) = unread_counts(pool, did).await?;
+    let (reports, subjects, account) = unread_counts(pool, labelers, did).await?;
     let counts = match section {
         None => json!({
             "total": reports + subjects + account,
@@ -303,7 +321,7 @@ pub async fn list_notifications(
 ) -> Response {
     let p = Params::parse(q.as_deref());
     match access::viewer(&st, &headers, LIST_NOTIFICATIONS, &p).await {
-        Ok(v) => answer(list(&st.pool, &v.did, &p).await),
+        Ok(v) => answer(list(&st.pool, &ids(&list_scope(&st, &v)), &v.did, &p).await),
         Err(e) => e.into_response(),
     }
 }
@@ -316,7 +334,7 @@ pub async fn get_unread_count(
 ) -> Response {
     let p = Params::parse(q.as_deref());
     match access::viewer(&st, &headers, GET_UNREAD_COUNT, &p).await {
-        Ok(v) => answer(unread(&st.pool, &v.did, &p).await),
+        Ok(v) => answer(unread(&st.pool, &ids(&list_scope(&st, &v)), &v.did, &p).await),
         Err(e) => e.into_response(),
     }
 }

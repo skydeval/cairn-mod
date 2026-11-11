@@ -6,8 +6,13 @@ use super::*;
 const SVC: &str = "did:web:svc";
 
 async fn put(pool: &PgPool, key: &str, value: Value) {
+    put_in(pool, crate::model::labeler::PRIMARY, key, value).await;
+}
+
+async fn put_in(pool: &PgPool, labeler_id: i64, key: &str, value: Value) {
     upsert(
         pool,
+        labeler_id,
         SVC,
         "did:plc:admin",
         Role::Admin,
@@ -52,8 +57,14 @@ fn javascript_truthiness() {
 #[sqlx::test]
 async fn the_typed_readers(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
-    assert!(protected_tags(&mut c, SVC).await.unwrap().is_empty());
-    assert!(priority_pair(&mut c, SVC).await.unwrap().levels.is_empty());
+    assert!(protected_tags(&mut c, 1, SVC).await.unwrap().is_empty());
+    assert!(
+        priority_pair(&mut c, 1, SVC)
+            .await
+            .unwrap()
+            .levels
+            .is_empty()
+    );
     put(
         &pool,
         PROTECTED_TAGS,
@@ -72,11 +83,11 @@ async fn the_typed_readers(pool: PgPool) {
         json!({"com.atproto.moderation.defs#reasonSpam": "high"}),
     )
     .await;
-    let tags = protected_tags(&mut c, SVC).await.unwrap();
+    let tags = protected_tags(&mut c, 1, SVC).await.unwrap();
     assert_eq!(tags["vip"].roles, Some(vec![ROLE_ADMIN.to_owned()]));
     assert_eq!(tags["vip"].moderators, None);
     assert_eq!(tags["m"].moderators, Some(vec!["did:plc:m".to_owned()]));
-    let pair = priority_pair(&mut c, SVC).await.unwrap();
+    let pair = priority_pair(&mut c, 1, SVC).await.unwrap();
     let l = pair
         .resolve("com.atproto.moderation.defs#reasonSpam")
         .unwrap();
@@ -89,6 +100,7 @@ async fn the_typed_readers(pool: PgPool) {
     // A level still mapped cannot be removed by rewriting the levels.
     let e = upsert(
         &pool,
+        1,
         SVC,
         "did:plc:admin",
         Role::Admin,
@@ -107,4 +119,73 @@ async fn the_typed_readers(pool: PgPool) {
         x.body().message.as_deref(),
         Some("Unknown priority levels: com.atproto.moderation.defs#reasonSpam -> high")
     );
+}
+
+/// : each moderation labeler has its own instance settings,
+/// and an upsert of one labeler's key leaves the other's row as it was.
+#[sqlx::test]
+async fn each_labeler_has_its_own_settings(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    put(
+        &pool,
+        PROTECTED_TAGS,
+        json!({"vip": {"roles": [ROLE_ADMIN]}}),
+    )
+    .await;
+    put_in(
+        &pool,
+        l2,
+        PROTECTED_TAGS,
+        json!({"eu": {"moderators": ["did:plc:m"]}}),
+    )
+    .await;
+    // The second upsert of the same key on labeler 2 updates its own row.
+    put_in(
+        &pool,
+        l2,
+        PROTECTED_TAGS,
+        json!({"eu2": {"moderators": ["did:plc:m"]}}),
+    )
+    .await;
+    let mut c = pool.acquire().await.unwrap();
+    let p: Vec<String> = protected_tags(&mut c, 1, SVC)
+        .await
+        .unwrap()
+        .into_keys()
+        .collect();
+    let e: Vec<String> = protected_tags(&mut c, l2, SVC)
+        .await
+        .unwrap()
+        .into_keys()
+        .collect();
+    assert_eq!(p, ["vip"]);
+    assert_eq!(e, ["eu2"]);
+    let q = ListQuery {
+        limit: 50,
+        cursor: None,
+        scope: None,
+        prefix: None,
+        keys: Vec::new(),
+    };
+    let (rows, _) = list(&pool, l2, SVC, "did:plc:admin", &q).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, json!({"eu2": {"moderators": ["did:plc:m"]}}));
+    let (rows, _) = list(&pool, 1, SVC, "did:plc:admin", &q).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, json!({"vip": {"roles": [ROLE_ADMIN]}}));
+    // A removal on labeler 2 leaves the primary's key.
+    let gone = remove(
+        &pool,
+        l2,
+        SVC,
+        "did:plc:admin",
+        Role::Admin,
+        &[PROTECTED_TAGS.to_owned()],
+        Scope::Instance,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone, 1);
+    assert_eq!(protected_tags(&mut c, 1, SVC).await.unwrap().len(), 1);
+    assert!(protected_tags(&mut c, l2, SVC).await.unwrap().is_empty());
 }

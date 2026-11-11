@@ -245,7 +245,9 @@ pub fn queue_view(q: &QueueRow, stats: QueueStats<'_>) -> Value {
     v
 }
 
-/// The queue `id`, deleted or not.
+/// The queue `id`, deleted or not. A view's hydration of a queue id its own
+/// (already labeler-scoped) row names: a report, a claim and a membership
+/// name only queues of their own labeler.
 ///
 /// # Errors
 ///
@@ -259,16 +261,22 @@ pub async fn queue_by_id(pool: &PgPool, id: i32) -> Result<Option<QueueRow>, sql
     .await
 }
 
-/// The report `id`.
+/// The report `id` in labeler `labeler_id`'s case space; another labeler's
+/// report is `None`, as a missing one.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn report_by_id(pool: &PgPool, id: i64) -> Result<Option<ReportRow>, sqlx::Error> {
+pub async fn report_by_id(
+    pool: &PgPool,
+    labeler_id: i64,
+    id: i64,
+) -> Result<Option<ReportRow>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.id = $1"
+        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.id = $1 AND r.labeler_id = $2"
     ))
     .bind(id)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await
 }
@@ -332,7 +340,9 @@ pub async fn subject_view(st: &AppState, did: &str, record_path: &str) -> Result
     if let Some(profile) = profile_view(&st.pool, did).await? {
         v["profile"] = profile;
     }
-    if let Some(status) = compat::status_row(&st.pool, did, record_path).await? {
+    if let Some(status) =
+        compat::status_row(&st.pool, st.origin.labeler_id, did, record_path).await?
+    {
         v["status"] = compat::status_view(&status);
     }
     Ok(v)
@@ -472,7 +482,9 @@ pub async fn activity_view(
     if let Some(m) = team::member_view_of(&st.pool, &a.created_by).await? {
         v["moderator"] = m;
     }
-    if with_report && let Some(r) = report_by_id(&st.pool, a.report_id).await? {
+    if with_report
+        && let Some(r) = report_by_id(&st.pool, st.origin.labeler_id, a.report_id).await?
+    {
         v["report"] = report_view(st, &r, false).await?;
     }
     Ok(v)

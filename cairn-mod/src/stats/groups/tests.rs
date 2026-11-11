@@ -142,7 +142,7 @@ async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgP
         .await
         .unwrap();
     }
-    let keys: Vec<String> = enumerate_groups(&pool)
+    let keys: Vec<String> = enumerate_groups(&pool, 1)
         .await
         .unwrap()
         .iter()

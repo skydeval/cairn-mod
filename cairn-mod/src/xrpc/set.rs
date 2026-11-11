@@ -74,6 +74,7 @@ pub async fn query_sets(
         };
         sets::query(
             &st.pool,
+            st.origin.labeler_id,
             limit,
             p.one("cursor"),
             p.one("namePrefix"),
@@ -112,7 +113,7 @@ pub async fn get_values(
         Ok(l) => l,
         Err(e) => return e.into_response(),
     };
-    match sets::values(&st.pool, name, limit, p.one("cursor")).await {
+    match sets::values(&st.pool, st.origin.labeler_id, name, limit, p.one("cursor")).await {
         Ok((set, values, cursor)) => {
             let mut v = json!({"set": set_view(&set), "values": values});
             if let Some(c) = cursor {
@@ -154,7 +155,15 @@ pub async fn upsert_set(State(st): State<AppState>, headers: HeaderMap, body: By
     if i.name.contains('\0') || i.description.as_deref().is_some_and(|d| d.contains('\0')) {
         return XrpcError::invalid_request("no U+0000 allowed").into_response();
     }
-    match sets::upsert(&st.pool, &did, &i.name, i.description.as_deref()).await {
+    match sets::upsert(
+        &st.pool,
+        st.origin.labeler_id,
+        &did,
+        &i.name,
+        i.description.as_deref(),
+    )
+    .await
+    {
         Ok(row) => axum::Json(set_view(&row)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -190,7 +199,7 @@ pub async fn add_values(State(st): State<AppState>, headers: HeaderMap, body: By
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    match sets::add_values(&st.pool, &did, &i.name, &i.values).await {
+    match sets::add_values(&st.pool, st.origin.labeler_id, &did, &i.name, &i.values).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => e.into_response(),
     }
@@ -210,7 +219,7 @@ pub async fn delete_values(
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    match sets::delete_values(&st.pool, &did, &i.name, &i.values).await {
+    match sets::delete_values(&st.pool, st.origin.labeler_id, &did, &i.name, &i.values).await {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => e.into_response(),
     }
@@ -231,7 +240,7 @@ pub async fn delete_set(State(st): State<AppState>, headers: HeaderMap, body: By
         Ok(i) => i,
         Err(e) => return e.into_response(),
     };
-    match sets::delete_set(&st.pool, &did, &i.name).await {
+    match sets::delete_set(&st.pool, st.origin.labeler_id, &did, &i.name).await {
         Ok(()) => axum::Json(json!({})).into_response(),
         Err(e) => e.into_response(),
     }

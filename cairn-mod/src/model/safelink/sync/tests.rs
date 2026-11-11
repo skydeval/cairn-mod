@@ -3,7 +3,8 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::model::safelink::RuleRow;
-use crate::model::safelink::write::{RULE_COLUMNS, RuleInput, add_rule};
+use crate::model::safelink::primary::{add_rule, sync_source};
+use crate::model::safelink::write::{RULE_COLUMNS, RuleInput};
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 

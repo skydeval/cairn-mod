@@ -91,6 +91,7 @@ async fn finish<T>(tx: OrderedTx, r: Result<T, XrpcError>) -> Result<T, XrpcErro
 /// soft-delete on the last. Returns the ids moved.
 async fn delete_batch(
     pool: &PgPool,
+    labeler_id: i64,
     queue_id: i32,
     target: Option<i32>,
     access: &QueueAccess,
@@ -102,10 +103,13 @@ async fn delete_batch(
         let mut ids = vec![queue_id];
         ids.extend(target);
         tx.lock_queue_rows(&ids).await.map_err(tx_error)?;
+        // Another labeler's queue is missing here.
         let live: Vec<i32> = sqlx::query_scalar(
-            "SELECT id FROM report_queue WHERE id = ANY($1) AND deleted_at IS NULL",
+            "SELECT id FROM report_queue
+             WHERE id = ANY($1) AND deleted_at IS NULL AND labeler_id = $2",
         )
         .bind(&ids)
+        .bind(labeler_id)
         .fetch_all(tx.conn())
         .await
         .map_err(db)?;
@@ -169,8 +173,9 @@ async fn delete_batch(
     finish(tx, r).await
 }
 
-/// Delete queue `queue_id`, moving its reports to `target`, for a caller
-/// `did` with `role`. Returns the number of reports moved.
+/// Delete queue `queue_id` of labeler `labeler_id`, moving its reports to
+/// `target` (also its), for a caller `did` with `role`. Returns the number
+/// of reports moved.
 ///
 /// # Errors
 ///
@@ -178,6 +183,7 @@ async fn delete_batch(
 /// committed.
 pub async fn delete_queue_as(
     pool: &PgPool,
+    labeler_id: i64,
     queue_id: i32,
     target: Option<i32>,
     did: &str,
@@ -193,11 +199,11 @@ pub async fn delete_queue_as(
     let mut moved = 0;
     let mut after = 0;
     loop {
-        let ids = delete_batch(pool, queue_id, target, &access, after, false).await?;
+        let ids = delete_batch(pool, labeler_id, queue_id, target, &access, after, false).await?;
         if (ids.len() as i64) < BATCH {
             // The last batch: every non-closed report still in the queue
             // (including any routed in since) and the soft-delete, together.
-            let rest = delete_batch(pool, queue_id, target, &access, 0, true).await?;
+            let rest = delete_batch(pool, labeler_id, queue_id, target, &access, 0, true).await?;
             return Ok(moved + ids.len() + rest.len());
         }
         moved += ids.len();
@@ -225,6 +231,7 @@ pub async fn delete_queue(State(st): State<AppState>, headers: HeaderMap, body: 
     };
     match delete_queue_as(
         &st.pool,
+        st.origin.labeler_id,
         input.queue_id,
         input.migrate_to_queue_id,
         &did,
@@ -241,13 +248,15 @@ pub async fn delete_queue(State(st): State<AppState>, headers: HeaderMap, body: 
 // reassignQueue
 // ---------------------------------------------------------------------------
 
-/// Move report `report_id` to `to` (`-1` for none) by `created_by`.
+/// Move report `report_id` of labeler `labeler_id` to `to` (`-1` for none,
+/// else one of its queues) by `created_by`.
 ///
 /// # Errors
 ///
 /// The refusals of the module docs, or `500`; nothing is written.
 pub async fn reassign_as(
     pool: &PgPool,
+    labeler_id: i64,
     report_id: i64,
     to: i32,
     comment: Option<&str>,
@@ -258,9 +267,11 @@ pub async fn reassign_as(
     }
     if to != -1 {
         let q: Option<bool> = sqlx::query_scalar(
-            "SELECT enabled FROM report_queue WHERE id = $1 AND deleted_at IS NULL",
+            "SELECT enabled FROM report_queue
+             WHERE id = $1 AND deleted_at IS NULL AND labeler_id = $2",
         )
         .bind(to)
+        .bind(labeler_id)
         .fetch_optional(pool)
         .await
         .map_err(db)?;
@@ -286,6 +297,7 @@ pub async fn reassign_as(
         let state = report_state(tx.conn(), report_id)
             .await
             .map_err(db)?
+            .filter(|s| s.labeler_id == labeler_id)
             .ok_or_else(|| {
                 XrpcError::bad_request("ReportNotFound", format!("Report {report_id} not found"))
             })?;
@@ -367,6 +379,7 @@ pub async fn reassign_queue(
     };
     if let Err(e) = reassign_as(
         &st.pool,
+        st.origin.labeler_id,
         input.report_id,
         input.queue_id,
         input.comment.as_deref(),
@@ -377,7 +390,7 @@ pub async fn reassign_queue(
         return e.into_response();
     }
     let r = async {
-        let row = report_by_id(&st.pool, input.report_id)
+        let row = report_by_id(&st.pool, st.origin.labeler_id, input.report_id)
             .await?
             .ok_or_else(XrpcError::internal)?;
         Ok::<_, Error>(json!({"report": report_view(&st, &row, true).await?}))
@@ -415,6 +428,7 @@ pub struct Routed {
 
 async fn route_batch(
     pool: &PgPool,
+    labeler_id: i64,
     start: i64,
     end: i64,
     service_did: &str,
@@ -423,11 +437,12 @@ async fn route_batch(
     let r = async {
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM report WHERE id >= $1 AND id <= $2 AND status <> 'closed'
-               AND queue_id = -1 ORDER BY id LIMIT $3",
+               AND queue_id = -1 AND labeler_id = $4 ORDER BY id LIMIT $3",
         )
         .bind(start)
         .bind(end)
         .bind(BATCH)
+        .bind(labeler_id)
         .fetch_all(tx.conn())
         .await
         .map_err(db)?;
@@ -447,19 +462,19 @@ async fn route_batch(
         .await
         .map_err(db)?;
         let now = tx.report_now().await.map_err(db)?;
-        let queues = enabled_queues(tx.conn()).await.map_err(db)?;
+        let queues = enabled_queues(tx.conn(), labeler_id).await.map_err(db)?;
         let dids: Vec<&str> = rows
             .iter()
             .flat_map(|r| [r.did.as_str(), r.reporter_did.as_str()])
             .collect();
-        let tags = load_account_tags(tx.conn(), &queues, &dids)
+        let tags = load_account_tags(tx.conn(), labeler_id, &queues, &dids)
             .await
             .map_err(db)?;
         let none = Vec::new();
         let mut out = Routed::default();
         // : every report re-resolved is re-stamped with the
         // priority settings read once for the batch.
-        let priorities = crate::model::settings::priority_pair(tx.conn(), service_did)
+        let priorities = crate::model::settings::priority_pair(tx.conn(), labeler_id, service_did)
             .await
             .map_err(db)?;
         for r in &rows {
@@ -535,8 +550,9 @@ async fn route_batch(
     finish(tx, r).await
 }
 
-/// Re-route the unmatched, non-closed reports with ids in `start..=end`,
-/// routing notes written by `service_did`, for a caller with `role`.
+/// Re-route labeler `labeler_id`'s unmatched, non-closed reports with ids in
+/// `start..=end` into its own queues, routing notes written by
+/// `service_did`, for a caller with `role`.
 ///
 /// # Errors
 ///
@@ -544,6 +560,7 @@ async fn route_batch(
 /// committed.
 pub async fn route_reports_as(
     pool: &PgPool,
+    labeler_id: i64,
     start: i64,
     end: i64,
     role: Role,
@@ -564,7 +581,7 @@ pub async fn route_reports_as(
     let mut total = Routed::default();
     let mut from = start;
     for _ in 0..(MAX_ROUTE / BATCH) {
-        let (r, last) = route_batch(pool, from, end, service_did).await?;
+        let (r, last) = route_batch(pool, labeler_id, from, end, service_did).await?;
         total.assigned += r.assigned;
         total.unmatched += r.unmatched;
         match last {
@@ -598,6 +615,7 @@ pub async fn route_reports(
     };
     match route_reports_as(
         &st.pool,
+        st.origin.labeler_id,
         input.start_report_id,
         input.end_report_id,
         role,

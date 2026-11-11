@@ -315,14 +315,14 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
 async fn the_pending_predicate_reads_the_account_row_for_a_record(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
     let record = Subject::record(&post("a")).unwrap();
-    assert!(!appeal_pending_now(&pool, &record).await.unwrap());
+    assert!(!appeal_pending_now(&pool, 1, &record).await.unwrap());
     let mut ev = Event::new(EventType::Report, account.clone(), AUTHOR);
     ev.report_type = Some(APPEAL.into());
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     write_event(&mut tx, &ev).await.unwrap();
     tx.commit().await.unwrap();
-    assert!(appeal_pending_now(&pool, &record).await.unwrap());
-    assert!(appeal_pending_now(&pool, &account).await.unwrap());
+    assert!(appeal_pending_now(&pool, 1, &record).await.unwrap());
+    assert!(appeal_pending_now(&pool, 1, &account).await.unwrap());
     // A record's pending appeal is not the account's.
     let other = "did:plc:other";
     let mut ev = Event::new(
@@ -335,7 +335,7 @@ async fn the_pending_predicate_reads_the_account_row_for_a_record(pool: PgPool) 
     write_event(&mut tx, &ev).await.unwrap();
     tx.commit().await.unwrap();
     assert!(
-        !appeal_pending_now(&pool, &Subject::account(other).unwrap())
+        !appeal_pending_now(&pool, 1, &Subject::account(other).unwrap())
             .await
             .unwrap()
     );

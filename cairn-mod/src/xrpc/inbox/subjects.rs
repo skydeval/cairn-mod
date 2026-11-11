@@ -52,10 +52,10 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 
 use super::seen::{Section, watermarks};
 use super::time::{is_read, ms_sql, serve};
-use super::{Dids, access, cursor, internal};
+use super::{InboxLabeler, access, cursor, ids, internal, list_scope};
 use crate::error::{Error, XrpcError};
 use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
-use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState, INBOX_APPEAL_REASON};
+use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
 use crate::xrpc::AppState;
@@ -73,15 +73,17 @@ pub const LIST_EVENTS: i64 = 50;
 /// Label values never shown as labels (they are the takedown itself).
 const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
 
-/// What a subject view is read against.
-#[derive(Debug, Clone, Copy)]
+/// What a subject view is read against: one labeler's case space (
+///).
+#[derive(Debug, Clone)]
 pub struct Ctx<'a> {
-    /// Both labelers (`src` is the public one).
-    pub labelers: Dids<'a>,
+    /// The labeler (`src` is its public DID).
+    pub labeler: InboxLabeler,
+    /// The service DID, which owns the instance-scope settings (the
+    /// policy list).
+    pub service_did: &'a str,
     /// `[inbox] appeal_window_months`.
     pub window_months: u32,
-    /// Whether `tools.ozone.report.defs#reasonAppeal` is a configured reason.
-    pub reason_listed: bool,
     /// The request's one database clock read.
     pub now: DateTime<Utc>,
     /// `[inbox] policy_default_url`.
@@ -89,14 +91,22 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// The context of `st` at `now`.
+    /// The context of `st`'s origin labeler at `now`.
     pub fn of(st: &'a AppState, now: DateTime<Utc>) -> Self {
         Self {
-            labelers: Dids::of(st),
+            labeler: InboxLabeler::origin(st),
+            service_did: st.config.service.did.as_str(),
             window_months: st.config.inbox.appeal_window_months,
-            reason_listed: st.reasons.get().accepts(INBOX_APPEAL_REASON),
             now,
             policy_default_url: st.config.inbox.policy_default_url.as_str(),
+        }
+    }
+
+    /// This context for labeler `l`.
+    pub fn with(&self, l: &InboxLabeler) -> Self {
+        Self {
+            labeler: l.clone(),
+            ..self.clone()
         }
     }
 }
@@ -326,14 +336,15 @@ impl Subject {
     }
 }
 
-/// The subject's public events, oldest first: the newest `limit` of them,
-/// or all with `None`.
+/// The subject's public events in labeler `labeler_id`'s case space, oldest
+/// first: the newest `limit` of them, or all with `None`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn public_events(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     record_path: &str,
     limit: Option<i64>,
@@ -343,11 +354,13 @@ pub async fn public_events(
                 target_services, created_at, policies
          FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
+           AND labeler_id = $4
          ORDER BY created_at DESC, id DESC LIMIT $3"
     ))
     .bind(did)
     .bind(record_path)
     .bind(limit.unwrap_or(i64::MAX))
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     events.reverse();
@@ -355,11 +368,17 @@ pub async fn public_events(
 }
 
 /// The number of listed actions over the whole history (`actionCount` is
-/// exact).
-async fn action_count(pool: &PgPool, did: &str, record_path: &str) -> Result<i64, sqlx::Error> {
+/// exact), in labeler `labeler_id`'s case space.
+async fn action_count(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+    record_path: &str,
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(&format!(
         "SELECT count(*) FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
+           AND labeler_id = $3
            AND action <> 'modEventReverseTakedown'
            AND (action <> 'modEventLabel'
                 OR EXISTS (SELECT 1 FROM unnest(create_label_vals || negate_label_vals) v
@@ -367,6 +386,7 @@ async fn action_count(pool: &PgPool, did: &str, record_path: &str) -> Result<i64
     ))
     .bind(did)
     .bind(record_path)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await
 }
@@ -384,19 +404,24 @@ async fn enforcement(
     } else {
         format!("at://{}/{}", status.did, status.record_path)
     };
-    // The subject's labeler's rows: a private post's labels are the
-    // private labeler's. Values only.
+    // The labeler's own rows for the subject: a private
+    // post's labels are its twin's. Values only.
     let src = match kind_for_uri(&label_uri) {
-        LabelerKind::Public => ctx.labelers.public,
-        LabelerKind::Private => ctx.labelers.private,
+        LabelerKind::Public => Some(ctx.labeler.public.as_str()),
+        LabelerKind::Private => ctx.labeler.private.as_deref(),
     };
-    let mut conn = pool.acquire().await?;
-    let mut labels: Vec<String> = active_rows(&mut conn, src, &label_uri, &[], Some(ctx.now))
-        .await?
-        .into_iter()
-        .map(|(_, v)| v)
-        .filter(|v| !ENFORCEMENT_VALUES.contains(&v.as_str()))
-        .collect();
+    let mut labels: Vec<String> = match src {
+        Some(src) => {
+            let mut conn = pool.acquire().await?;
+            active_rows(&mut conn, src, &label_uri, &[], Some(ctx.now))
+                .await?
+                .into_iter()
+                .map(|(_, v)| v)
+                .filter(|v| !ENFORCEMENT_VALUES.contains(&v.as_str()))
+                .collect()
+        }
+        None => Vec::new(),
+    };
     labels.sort();
     labels.dedup();
     let running = status.suspend_until.filter(|t| *t > ctx.now);
@@ -449,7 +474,8 @@ pub async fn load_subject(
     // instance list; strings that resolve to nothing are not served.
     if acts.iter().any(|a| a.policies_joined.is_some()) {
         let mut conn = pool.acquire().await?;
-        let list = crate::model::settings::policy_list(&mut conn, ctx.labelers.public).await?;
+        let list =
+            crate::model::settings::policy_list(&mut conn, ctx.labeler.id, ctx.service_did).await?;
         for a in &mut acts {
             a.policies = crate::model::inbox::policies::policy_views(
                 &list,
@@ -467,10 +493,11 @@ pub async fn load_subject(
     let mut conn = pool.acquire().await?;
     let appeal = appeal::derive(
         &mut conn,
+        ctx.labeler.id,
         &status.did,
         &status.record_path,
         ctx.window_months,
-        ctx.reason_listed,
+        ctx.labeler.reason_listed,
         ctx.now,
     )
     .await?;
@@ -485,11 +512,13 @@ pub async fn load_subject(
 }
 
 /// The SQL of the viewer's actioned subjects with their sort values: `id`,
-/// `created` (first public non-reversal event), `updated` (module docs) and
-/// `ticket_status`.
+/// `labeler_id`, `created` (first public non-reversal event of the status
+/// row's labeler), `updated` (module docs) and `ticket_status`, each status
+/// row read in its own labeler's case space. It ends at the
+/// labeler filter, `= ANY(`.
 fn listed_sql() -> String {
     format!(
-        "SELECT s.id, x.created,
+        "SELECT s.id, s.labeler_id, x.created,
                 GREATEST(x.newest, s.updated_at, t.updated_at,
                          CASE WHEN t.id IS NOT NULL THEN coalesce(s.last_appealed_at, t.created_at) END,
                          t.closed_at) AS updated,
@@ -500,27 +529,34 @@ fn listed_sql() -> String {
                     max(e.created_at) AS newest
              FROM moderation_event e
              WHERE e.subject_did = s.did AND e.subject_record_path = s.record_path
+               AND e.labeler_id = s.labeler_id
                AND e.action IN {PUBLIC_EVENTS_SQL}
          ) x ON x.created IS NOT NULL
          LEFT JOIN LATERAL (
              SELECT r.id, r.status, r.created_at, r.updated_at, r.closed_at FROM report r
              WHERE r.did = s.did AND r.record_path = s.record_path AND r.{APPEAL_REPORT_SQL}
+               AND r.labeler_id = s.labeler_id
              ORDER BY (r.status = 'closed'), CASE WHEN r.status <> 'closed' THEN r.id END DESC,
                       r.closed_at DESC NULLS FIRST, r.id DESC
              LIMIT 1
          ) t ON true
-         WHERE s.did = "
+         WHERE s.labeler_id = ANY("
     )
 }
 
 #[derive(sqlx::FromRow)]
 struct Listed {
     id: i64,
+    labeler_id: i64,
     created: DateTime<Utc>,
     updated: DateTime<Utc>,
 }
 
-/// The `listActionedSubjects` answer for `did`.
+/// The `listActionedSubjects` answer for `did` over the labelers of
+/// `scope`: one newest-first stream by the sort field,
+/// ties broken by labeler id then status row id, each item read in its own
+/// labeler's context and naming its public DID as `src`. `ctx` gives the
+/// request's values; its labeler is replaced by each item's.
 ///
 /// # Errors
 ///
@@ -528,6 +564,7 @@ struct Listed {
 pub async fn list_page(
     pool: &PgPool,
     ctx: &Ctx<'_>,
+    scope: &[InboxLabeler],
     did: &str,
     p: &Params,
 ) -> Result<Value, Error> {
@@ -546,13 +583,16 @@ pub async fn list_page(
         "asc" => true,
         _ => return Err(XrpcError::invalid_request("Invalid sortDirection").into()),
     };
-    let after = p.one("cursor").map(cursor::decode).transpose()?;
+    let after = p.one("cursor").map(cursor::decode_in).transpose()?;
     let w = watermarks(pool, did).await?.get(Section::Subjects);
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT q.id, q.created, q.updated FROM ({}",
+        "SELECT q.id, q.labeler_id, q.created, q.updated FROM ({}",
         listed_sql()
     ));
-    qb.push_bind(did.to_owned()).push(") q WHERE true");
+    qb.push_bind(ids(scope))
+        .push(") AND s.did = ")
+        .push_bind(did.to_owned())
+        .push(") q WHERE true");
     match filter {
         "pending" => {
             qb.push(" AND q.ticket_status IS NOT NULL AND q.ticket_status <> 'closed'");
@@ -569,34 +609,48 @@ pub async fn list_page(
         _ => {}
     }
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
-    if let Some((t, id)) = after {
-        qb.push(format!(" AND (q.{col}, q.id) {cmp} ("))
+    if let Some((t, labeler, id)) = after {
+        qb.push(format!(" AND (q.{col}, q.labeler_id, q.id) {cmp} ("))
             .push_bind(t)
+            .push(", ")
+            .push_bind(labeler)
             .push(", ")
             .push_bind(id)
             .push(")");
     }
-    qb.push(format!(" ORDER BY q.{col} {dir}, q.id {dir} LIMIT "))
-        .push_bind(limit + 1);
+    qb.push(format!(
+        " ORDER BY q.{col} {dir}, q.labeler_id {dir}, q.id {dir} LIMIT "
+    ))
+    .push_bind(limit + 1);
     let mut rows: Vec<Listed> = qb.build_query_as().fetch_all(pool).await?;
     let more = rows.len() as i64 > limit;
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let mut subjects = Vec::with_capacity(rows.len());
     for r in &rows {
+        let Some(l) = scope.iter().find(|l| l.id == r.labeler_id) else {
+            continue;
+        };
+        let ctx = ctx.with(l);
         let status: StatusRow = sqlx::query_as(&format!(
             "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.id = $1"
         ))
         .bind(r.id)
         .fetch_one(pool)
         .await?;
-        let events =
-            public_events(pool, &status.did, &status.record_path, Some(LIST_EVENTS)).await?;
+        let events = public_events(
+            pool,
+            l.id,
+            &status.did,
+            &status.record_path,
+            Some(LIST_EVENTS),
+        )
+        .await?;
         let (did, path) = (status.did.clone(), status.record_path.clone());
-        if let Some(mut s) = load_subject(pool, ctx, status, &events).await? {
+        if let Some(mut s) = load_subject(pool, &ctx, status, &events).await? {
             // The list's own values: the first action over the whole history.
             s.created_at = r.created;
-            let mut v = s.list_view(ctx.labelers.public, w);
-            v["actionCount"] = action_count(pool, &did, &path).await?.into();
+            let mut v = s.list_view(&l.public, w);
+            v["actionCount"] = action_count(pool, l.id, &did, &path).await?.into();
             v["updatedAt"] = serve(r.updated).into();
             v["isRead"] = is_read(r.updated, w).into();
             subjects.push(v);
@@ -609,7 +663,7 @@ pub async fn list_page(
         } else {
             last.created
         };
-        body["cursor"] = cursor::encode(t, last.id).into();
+        body["cursor"] = cursor::encode_in(t, last.labeler_id, last.id).into();
     }
     Ok(body)
 }
@@ -629,7 +683,8 @@ pub async fn list_actioned_subjects(
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    match list_page(&st.pool, &Ctx::of(&st, now), &v.did, &p).await {
+    let scope = list_scope(&st, &v);
+    match list_page(&st.pool, &Ctx::of(&st, now), &scope, &v.did, &p).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -661,8 +716,8 @@ pub fn parse_own_subject(subject: &str, viewer: &str) -> Result<(String, String)
     Ok((did, path))
 }
 
-/// The whole history of `(did, path)`'s subject, computed; `None` when it
-/// has no status row or no listed action.
+/// The whole history of `(did, path)`'s subject in `ctx`'s labeler,
+/// computed; `None` when it has no status row there or no listed action.
 ///
 /// # Errors
 ///
@@ -673,10 +728,10 @@ pub async fn full_subject(
     did: &str,
     path: &str,
 ) -> Result<Option<Subject>, sqlx::Error> {
-    let Some(status) = compat::status_row(pool, did, path).await? else {
+    let Some(status) = compat::status_row(pool, ctx.labeler.id, did, path).await? else {
         return Ok(None);
     };
-    let events = public_events(pool, did, path, None).await?;
+    let events = public_events(pool, ctx.labeler.id, did, path, None).await?;
     load_subject(pool, ctx, status, &events).await
 }
 
@@ -708,7 +763,7 @@ pub async fn detail(
     }
     let more = page.len() > limit;
     page.truncate(limit);
-    let mut v = s.base_view(ctx.labelers.public, w, None);
+    let mut v = s.base_view(&ctx.labeler.public, w, None);
     v["actions"] = json!(page.iter().map(|a| action_view(a)).collect::<Vec<_>>());
     if more && let Some(last) = page.last() {
         v["cursor"] = cursor::encode(last.created_at, last.id).into();
@@ -719,22 +774,23 @@ pub async fn detail(
             v["record"] = r;
         }
     }
-    if let Some(r) = reports_summary(pool, &did, &path).await? {
+    if let Some(r) = reports_summary(pool, ctx.labeler.id, &did, &path).await? {
         v["reports"] = r;
     }
     Ok(v)
 }
 
-/// The `reportsSummary` of the subject's non-appeal reports (,
-/// ): distinct reason types and the first and last
-/// report days, truncated to midnight UTC; `None` when never reported. No
-/// ids, counts or reporters.
+/// The `reportsSummary` of the subject's non-appeal reports in labeler
+/// `labeler_id`: distinct reason types and the
+/// first and last report days, truncated to midnight UTC; `None` when never
+/// reported. No ids, counts or reporters.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn reports_summary(
     pool: &PgPool,
+    labeler_id: i64,
     did: &str,
     path: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
@@ -747,10 +803,12 @@ pub async fn reports_summary(
         "SELECT array_agg(DISTINCT report_type ORDER BY report_type),
                 date_trunc('day', min(created_at), 'UTC'),
                 date_trunc('day', max(created_at), 'UTC')
-         FROM report WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})"
+         FROM report WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})
+           AND labeler_id = $3"
     ))
     .bind(did)
     .bind(path)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await?;
     Ok(match (types, first, last) {

@@ -70,15 +70,16 @@ fn like_escape(s: &str) -> String {
         .replace('_', "\\_")
 }
 
-/// The report rows `queryReports` answers for `p`, and the next page's
-/// cursor when more rows follow. The strict-access check on `queueId` is
-/// the caller's.
+/// The report rows `queryReports` answers for `p` in labeler `labeler_id`'s
+/// case space, and the next page's cursor when more rows
+/// follow. The strict-access check on `queueId` is the caller's.
 ///
 /// # Errors
 ///
 /// A bad parameter (`400`) or a database error.
 pub async fn query_report_rows(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     p: &Params,
 ) -> Result<(Vec<ReportRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
@@ -102,8 +103,9 @@ pub async fn query_report_rows(
         }
     };
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.status = "
+        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = "
     ));
+    qb.push_bind(labeler_id).push(" AND r.status = ");
     qb.push_bind(status.to_owned());
     if let Some(q) = p.int("queueId")? {
         let q = i32::try_from(q).unwrap_or(i32::MIN);
@@ -222,7 +224,7 @@ pub async fn query_reports_page(
         let access = QueueAccess::for_caller(&st.pool, did, role).await?;
         access.assert_queue(i32::try_from(q).unwrap_or(i32::MIN))?;
     }
-    let (rows, next) = query_report_rows(&st.pool, p).await?;
+    let (rows, next) = query_report_rows(&st.pool, st.origin.labeler_id, p).await?;
     let mut reports = Vec::with_capacity(rows.len());
     for r in &rows {
         reports.push(report_view(st, r, false).await?);
@@ -249,7 +251,7 @@ pub async fn get_report_view(
     role: Role,
     id: i64,
 ) -> Result<Value, Error> {
-    let report = report_by_id(&st.pool, id).await?;
+    let report = report_by_id(&st.pool, st.origin.labeler_id, id).await?;
     let access = QueueAccess::for_caller(&st.pool, did, role).await?;
     match report {
         Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, true).await?),
@@ -294,15 +296,17 @@ pub async fn get_report(
     }
 }
 
-/// The `getLatestReport` answer.
+/// The `getLatestReport` answer: the origin labeler's latest report.
 ///
 /// # Errors
 ///
 /// `400 NotFound` when there is no report, or a database error.
 pub async fn latest_report_view(st: &AppState) -> Result<Value, Error> {
     let row: Option<ReportRow> = sqlx::query_as(&format!(
-        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} ORDER BY r.id DESC LIMIT 1"
+        "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = $1
+         ORDER BY r.id DESC LIMIT 1"
     ))
+    .bind(st.origin.labeler_id)
     .fetch_optional(&st.pool)
     .await?;
     match row {

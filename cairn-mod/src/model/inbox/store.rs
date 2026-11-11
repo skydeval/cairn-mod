@@ -20,6 +20,9 @@ use crate::xrpc::inbox::seen::Section;
 /// A notification to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewNotification<'a> {
+    /// The labeler whose case space caused it (: each
+    /// notification carries its labeler).
+    pub labeler_id: i64,
     /// The recipient.
     pub recipient: &'a str,
     /// The reason.
@@ -73,8 +76,8 @@ pub async fn insert_notification(
     }
     let done = sqlx::query(
         "INSERT INTO inbox_notification
-             (recipient_did, reason, section, target, source_key, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             (recipient_did, reason, section, target, source_key, created_at, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (source_key) DO NOTHING",
     )
     .bind(n.recipient)
@@ -83,6 +86,7 @@ pub async fn insert_notification(
     .bind(&n.target)
     .bind(&n.source_key)
     .bind(n.created_at)
+    .bind(n.labeler_id)
     .execute(conn)
     .await?;
     Ok(done.rows_affected() == 1)

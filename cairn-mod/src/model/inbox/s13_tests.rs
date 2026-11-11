@@ -81,7 +81,7 @@ async fn closed_at(pool: &PgPool, id: i64) -> DateTime<Utc> {
 async fn state(pool: &PgPool) -> appeal::AppealState {
     let now = crate::xrpc::compat::db_now(pool).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
-    appeal::derive(&mut c, AUTHOR, PATH, 6, true, now)
+    appeal::derive(&mut c, 1, AUTHOR, PATH, 6, true, now)
         .await
         .unwrap()
 }
@@ -152,7 +152,7 @@ async fn a_takedown_held_while_the_ticket_closes(pool: PgPool) {
         is_automated: false,
         meta: None,
     };
-    create_activity_as(&pool, &req, MOD).await.unwrap();
+    create_activity_as(&pool, 1, &req, MOD).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     release.send(()).unwrap();
     let (_, td_at) = td.await.unwrap();

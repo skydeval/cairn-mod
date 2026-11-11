@@ -8,7 +8,8 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::Role;
-use crate::model::safelink::write::{RuleInput, add_rule};
+use crate::model::safelink::primary::add_rule;
+use crate::model::safelink::write::RuleInput;
 use crate::ui::reports_tests::{MODERATOR, TRIAGE, Who, env, signed_in_as};
 
 const M: Option<Role> = Some(Role::Moderator);

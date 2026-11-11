@@ -6,7 +6,11 @@
 //!   and with a non-zero duration one row per added tag not removed is
 //!   inserted, expiring at the event's `created_at` plus the hours;
 //! - [`expire_group`]: the timed reverser's tag-expiry pass, one group
-//!   `(did, record_path, created_by)` per event transaction.
+//!   `(labeler_id, did, record_path, created_by)` per event transaction.
+//!
+//! Rows are per labeler: a tag event's rows belong to its
+//! labeler, and expiry removes the tags from that labeler's status row,
+//! written as that labeler's event.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgConnection, PgPool};
@@ -41,11 +45,13 @@ pub async fn apply(
     let touched: Vec<String> = ev.add_tags.iter().chain(&ev.remove_tags).cloned().collect();
     if !touched.is_empty() {
         sqlx::query(
-            "DELETE FROM expiring_tag WHERE did = $1 AND record_path = $2 AND tag = ANY($3)",
+            "DELETE FROM expiring_tag
+             WHERE labeler_id = $4 AND did = $1 AND record_path = $2 AND tag = ANY($3)",
         )
         .bind(ev.subject.did())
         .bind(ev.subject.status_path())
         .bind(&touched)
+        .bind(ev.labeler_id)
         .execute(&mut *conn)
         .await?;
     }
@@ -60,8 +66,9 @@ pub async fn apply(
         }
         seen.push(tag);
         sqlx::query(
-            "INSERT INTO expiring_tag (event_id, did, record_path, tag, expires_at, created_by)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO expiring_tag (event_id, did, record_path, tag, expires_at, created_by,
+                                       labeler_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(event_id)
         .bind(ev.subject.did())
@@ -69,6 +76,7 @@ pub async fn apply(
         .bind(tag)
         .bind(expires)
         .bind(&ev.created_by)
+        .bind(ev.labeler_id)
         .execute(&mut *conn)
         .await?;
     }
@@ -78,6 +86,8 @@ pub async fn apply(
 /// One group of due rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
+    /// The labeler whose tags these are.
+    pub labeler_id: i64,
     /// The subject DID.
     pub did: String,
     /// `''` or `collection/rkey`.
@@ -89,27 +99,30 @@ pub struct Group {
 }
 
 /// Step 1 of: up to [`BATCH`] rows due on the database clock, by
-/// `expires_at`, grouped by `(did, record_path, created_by)`.
+/// `expires_at`, grouped by `(labeler_id, did, record_path, created_by)`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn due_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT id, did, record_path, created_by FROM expiring_tag
+    let rows: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, labeler_id, did, record_path, created_by FROM expiring_tag
          WHERE expires_at <= clock_timestamp() ORDER BY expires_at, id LIMIT $1",
     )
     .bind(BATCH)
     .fetch_all(pool)
     .await?;
     let mut groups: Vec<Group> = Vec::new();
-    for (id, did, record_path, created_by) in rows {
-        match groups
-            .iter_mut()
-            .find(|g| g.did == did && g.record_path == record_path && g.created_by == created_by)
-        {
+    for (id, labeler_id, did, record_path, created_by) in rows {
+        match groups.iter_mut().find(|g| {
+            g.labeler_id == labeler_id
+                && g.did == did
+                && g.record_path == record_path
+                && g.created_by == created_by
+        }) {
             Some(g) => g.ids.push(id),
             None => groups.push(Group {
+                labeler_id,
                 did,
                 record_path,
                 created_by,
@@ -161,8 +174,8 @@ pub async fn expire_group(pool: &PgPool, g: &Group) -> Result<Option<i64>, Event
         tx.rollback().await?;
         return Ok(None);
     }
-    // The primary's case space;  partitions  tags.
-    let status = read_status(conn, crate::model::labeler::PRIMARY, &subject).await?;
+    // The group's labeler's status row.
+    let status = read_status(conn, g.labeler_id, &subject).await?;
     let mut kept: Vec<String> = Vec::new();
     for (_, tag) in &due {
         if status.as_ref().is_some_and(|s| s.tags.contains(tag)) && !kept.contains(tag) {
@@ -177,6 +190,7 @@ pub async fn expire_group(pool: &PgPool, g: &Group) -> Result<Option<i64>, Event
     let mut written = None;
     if !kept.is_empty() {
         let mut ev = Event::new(EventType::Tag, subject.clone(), &g.created_by);
+        ev.labeler_id = g.labeler_id;
         ev.subject_cid = status.as_ref().and_then(|s| s.record_cid.clone());
         ev.remove_tags = kept;
         ev.comment = Some(COMMENT.to_owned());

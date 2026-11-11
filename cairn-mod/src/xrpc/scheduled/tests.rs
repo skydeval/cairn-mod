@@ -223,6 +223,7 @@ async fn schedule_in_community(pool: PgPool) {
     // The row.
     let (q, _) = scheduled::list(
         &pool,
+        1,
         &ListQuery {
             statuses: vec!["pending".into()],
             limit: 50,
@@ -532,6 +533,74 @@ async fn list_and_cancel(pool: PgPool) {
     .unwrap();
     assert!(tags.is_empty(), "{tags:?}");
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// : `scheduleAction` on labeler 2's origin writes a
+/// row, its events and its status in labeler 2's case space; each origin
+/// lists only its own rows; a cancel on the primary's origin finds nothing
+/// of labeler 2's to cancel.
+#[sqlx::test]
+async fn each_labeler_schedules_lists_and_cancels_its_own(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let l2 = e.second_labeler().await;
+    let r = route(l2.state.clone(), &pool, scoped(Mode::Full));
+    let mut h = HeaderMap::new();
+    let token = m.token(|_, c| {
+        c.aud = crate::testing::labelers::L2_DID.into();
+        c.lxm = SCHEDULE_ACTION.into();
+    });
+    h.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+    );
+    let b = body(
+        &[AUTHOR],
+        json!({}),
+        json!({"executeAt": "2030-01-01T00:00:00Z"}),
+    );
+    let out = handle_schedule(&r, &h, &serde_json::to_vec(&b).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(out.succeeded, [AUTHOR], "{:?}", out.failed);
+    let labelers: Vec<i64> = sqlx::query_scalar(
+        "SELECT labeler_id FROM scheduled_action
+         UNION ALL SELECT labeler_id FROM moderation_event
+         UNION ALL SELECT labeler_id FROM moderation_subject_status",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !labelers.is_empty() && labelers.iter().all(|l| *l == 2),
+        "{labelers:?}"
+    );
+    let list = json!({"statuses": ["pending"]});
+    let (s, v) = l2.post(LIST_SCHEDULED_ACTIONS, &list, Some(&m)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["actions"].as_array().unwrap().len(), 1);
+    let (s, v) = e.post(LIST_SCHEDULED_ACTIONS, &list, Some(&m)).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["actions"].as_array().unwrap().is_empty(), "{v}");
+    // The primary's origin has nothing pending for the DID.
+    let (s, v) = e
+        .post(
+            CANCEL_SCHEDULED_ACTIONS,
+            &json!({"subjects": [AUTHOR]}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["failed"][0]["errorCode"], "NoPendingActions");
+    let (s, v) = l2
+        .post(
+            CANCEL_SCHEDULED_ACTIONS,
+            &json!({"subjects": [AUTHOR]}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["succeeded"], json!([AUTHOR]));
 }
 
 /// The three methods are on the public origin only: the private

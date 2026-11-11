@@ -330,7 +330,7 @@ pub async fn screen(
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
-        let (rows, cursor) = scheduled::list(&st.pool, &lq).await?;
+        let (rows, cursor) = scheduled::list(&st.pool, s.labeler_id, &lq).await?;
         let dids: Vec<String> = rows.iter().map(|r| r.did.clone()).collect();
         let names = handles(&st.pool, &dids).await?;
         let cards: Vec<Card> = rows
@@ -426,7 +426,7 @@ pub async fn cancel(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             "The comment holds U+0000.",
         ));
     }
-    let out = scheduled::cancel(&st.pool, &s.did, &dids, comment.as_deref()).await;
+    let out = scheduled::cancel(&st.pool, s.labeler_id, &s.did, &dids, comment.as_deref()).await;
     tracing::info!(event = "ui_cancel_scheduled", by = %s.did, cancelled = out.succeeded.len(), failed = out.failed.len());
     let back = f.get("back");
     if out.failed.is_empty() && back.starts_with("/ui/") && !back.starts_with("//") {
@@ -483,7 +483,7 @@ pub async fn subject_section(
     let pending = if subject.is_record() {
         None
     } else {
-        match scheduled::pending_for(pool, subject.did()).await? {
+        match scheduled::pending_for(pool, s.labeler_id, subject.did()).await? {
             Some(r) => {
                 let now = crate::xrpc::compat::db_now(pool).await?;
                 Some(card(pool, &r, now, None))

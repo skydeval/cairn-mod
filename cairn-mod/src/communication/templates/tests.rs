@@ -58,6 +58,54 @@ async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
     assert!(insert("a", true).await.is_err());
 }
 
+/// : each labeler's origin lists, updates and deletes
+/// only its own templates, and a name taken in one labeler is free in
+/// another.
+#[sqlx::test]
+async fn each_labeler_has_its_own_templates(pool: PgPool) {
+    let e = env(&pool).await;
+    let m = e.member(MOD, Role::Moderator).await;
+    let l2 = e.second_labeler().await;
+    let (s, mine) = e.post(CREATE_TEMPLATE, &body("same"), Some(&m)).await;
+    assert_eq!(s, 200, "{mine}");
+    let (s, theirs) = l2.post(CREATE_TEMPLATE, &body("same"), Some(&m)).await;
+    assert_eq!(s, 200, "the name is per labeler: {theirs}");
+    let names = |v: Value| -> Vec<String> {
+        v["communicationTemplates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, v) = e.get(LIST_TEMPLATES, "", Some(&m)).await;
+    assert_eq!(names(v), [mine["id"].as_str().unwrap()]);
+    let (_, v) = l2.get(LIST_TEMPLATES, "", Some(&m)).await;
+    assert_eq!(names(v), [theirs["id"].as_str().unwrap()]);
+    // Labeler 2's id on the primary's origin: not found, and not deleted.
+    let (s, v) = e
+        .post(
+            UPDATE_TEMPLATE,
+            &json!({"id": theirs["id"], "subject": "x", "updatedBy": MOD}),
+            Some(&m),
+        )
+        .await;
+    assert_eq!(
+        (s, v["message"].as_str()),
+        (400, Some("Template not found"))
+    );
+    let (s, _) = e
+        .post(DELETE_TEMPLATE, &json!({"id": theirs["id"]}), Some(&m))
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(count(&pool).await, 2);
+    let (s, _) = l2
+        .post(DELETE_TEMPLATE, &json!({"id": theirs["id"]}), Some(&m))
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(count(&pool).await, 1);
+}
+
 #[test]
 fn language_tags() {
     for ok in [
@@ -288,6 +336,7 @@ async fn no_template_text_in_logs(pool: PgPool) {
     let _guard = logs.install();
     create(
         &pool,
+        1,
         MOD,
         &NewTemplate {
             name: "n".into(),
@@ -308,6 +357,7 @@ async fn check_stamps(pool: &PgPool) {
     let before: DateTime<Utc> = skew::db_clock(pool).await;
     let t = create(
         pool,
+        1,
         MOD,
         &NewTemplate {
             name: "s".into(),
@@ -321,6 +371,7 @@ async fn check_stamps(pool: &PgPool) {
     assert_eq!(t.created_at, t.updated_at);
     let u = update(
         pool,
+        1,
         MOD,
         t.id,
         &TemplatePatch {

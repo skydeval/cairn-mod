@@ -52,8 +52,14 @@ pub async fn list_page(st: &AppState, caller: &str, p: &Params) -> Result<Value,
         prefix: p.one("prefix").map(str::to_owned),
         keys,
     };
-    let (rows, cursor) =
-        settings::list(&st.pool, st.config.service.did.as_str(), caller, &q).await?;
+    let (rows, cursor) = settings::list(
+        &st.pool,
+        st.origin.labeler_id,
+        st.config.service.did.as_str(),
+        caller,
+        &q,
+    )
+    .await?;
     let mut v = json!({"options": rows.iter().map(option_view).collect::<Vec<_>>()});
     if let Some(c) = cursor {
         v["cursor"] = c.into();
@@ -139,7 +145,16 @@ pub async fn upsert_option(
         description: input.description,
         manager_role: input.manager_role,
     };
-    match settings::upsert(&st.pool, st.config.service.did.as_str(), &did, role, &u).await {
+    match settings::upsert(
+        &st.pool,
+        st.origin.labeler_id,
+        st.config.service.did.as_str(),
+        &did,
+        role,
+        &u,
+    )
+    .await
+    {
         Ok(row) => axum::Json(json!({"option": option_view(&row)})).into_response(),
         Err(e) => e.into_response(),
     }
@@ -176,6 +191,7 @@ pub async fn remove_options(
     }
     match settings::remove(
         &st.pool,
+        st.origin.labeler_id,
         st.config.service.did.as_str(),
         &did,
         role,

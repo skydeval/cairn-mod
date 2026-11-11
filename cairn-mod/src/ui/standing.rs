@@ -107,8 +107,9 @@ pub async fn standing(
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut conn = st.pool.acquire().await?;
-        let row = account_state(&mut conn, &q.did).await?;
-        let terms = strike_terms(&mut conn, &q.did).await?;
+        // The selected labeler's standing.
+        let row = account_state(&mut conn, s.labeler_id, &q.did).await?;
+        let terms = strike_terms(&mut conn, s.labeler_id, &q.did).await?;
         let standing = derive(row.as_ref(), terms, now).as_str();
         let mut lines = Vec::new();
         if let Some(r) = &row {
@@ -132,7 +133,7 @@ pub async fn standing(
             th(terms.warning),
             th(terms.at_risk)
         ));
-        let strike = match account_strike(&mut conn, &q.did).await? {
+        let strike = match account_strike(&mut conn, s.labeler_id, &q.did).await? {
             Some(a) => vec![
                 ("Active", a.active_strike_count.to_string()),
                 ("Total", a.total_strike_count.to_string()),
@@ -147,7 +148,7 @@ pub async fn standing(
             ("withStrike".into(), "true".into()),
             ("limit".into(), "100".into()),
         ]);
-        let (rows, _) = query_event_rows(&st.pool, &p).await?;
+        let (rows, _) = query_event_rows(&st.pool, s.labeler_id, &p).await?;
         let history = rows
             .iter()
             .map(|r| StrikeLine {

@@ -488,6 +488,94 @@ async fn another_error_rolls_the_batch_back(pool: PgPool) {
     assert_eq!(out.inserted, 2);
 }
 
+/// : the router reads the event log once and routes each
+/// event into its own labeler's case space: the report row carries the
+/// event's labeler, and only that labeler's queues, account tags and mutes
+/// decide its queue and `isMuted`.
+#[sqlx::test]
+async fn each_event_routes_into_its_own_labelers_queues(pool: PgPool) {
+    let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let to_labeler = |table: &'static str, id: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(&format!("UPDATE {table} SET labeler_id = $2 WHERE id = $1"))
+                .bind(id)
+                .bind(l2)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    // The same queue in both labelers (one name per labeler), and a tagged
+    // queue in labeler 2 only.
+    let p2 = queue(&pool, "Spam", &["account"], None, &[SPAM], &[], true).await;
+    to_labeler("report_queue", i64::from(p2)).await;
+    let p1 = queue(&pool, "Spam", &["account"], None, &[SPAM], &[], true).await;
+    let t2 = queue(&pool, "VIP", &["account"], None, &[HARASS], &["vip"], true).await;
+    to_labeler("report_queue", i64::from(t2)).await;
+    // VIP is tagged in labeler 1 only, VIP2 in labeler 2.
+    tag_account(&pool, VIP, &["vip"]).await;
+    const VIP2: &str = "did:plc:vip2";
+    sqlx::query(
+        "INSERT INTO moderation_subject_status
+             (labeler_id, did, record_path, review_state, tags, created_at, updated_at)
+         VALUES ($1, $2, '', 'none', '{vip}', clock_timestamp(), clock_timestamp())",
+    )
+    .bind(l2)
+    .bind(VIP2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Labeler 1 mutes PLAIN's account.
+    EventFixture::new("modEventMute", &TestSubject::account(PLAIN))
+        .duration(5)
+        .insert(&pool)
+        .await;
+    let e1 = report_on(&pool, &TestSubject::account(PLAIN), SPAM).await;
+    let e2 = report_on(&pool, &TestSubject::account(PLAIN), SPAM).await;
+    to_labeler("moderation_event", e2).await;
+    let e3 = report_on(&pool, &TestSubject::account(VIP), HARASS).await;
+    to_labeler("moderation_event", e3).await;
+    let e4 = report_on(&pool, &TestSubject::account(VIP2), HARASS).await;
+    to_labeler("moderation_event", e4).await;
+
+    let out = run_batch(&pool, SERVICE).await.unwrap();
+    assert_eq!(out.inserted, 4);
+    let labeler = |ev: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT labeler_id FROM report WHERE event_id = $1")
+                .bind(ev)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let (r1, r2, r3, r4) = (
+        row(&pool, e1).await,
+        row(&pool, e2).await,
+        row(&pool, e3).await,
+        row(&pool, e4).await,
+    );
+    assert_eq!((r1.queue_id, labeler(e1).await, r1.is_muted), (p1, 1, true));
+    // Labeler 1's mute does not mute labeler 2's report.
+    assert_eq!(
+        (r2.queue_id, labeler(e2).await, r2.is_muted),
+        (p2, l2, false)
+    );
+    // Labeler 1's tag does not route a labeler-2 report.
+    assert_eq!((r3.queue_id, labeler(e3).await), (-1, l2));
+    assert_eq!((r4.queue_id, labeler(e4).await), (t2, l2));
+    // The routing note is the report's labeler's.
+    let note_labelers: Vec<i64> =
+        sqlx::query_scalar("SELECT labeler_id FROM report_activity WHERE report_id = $1")
+            .bind(r4.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(note_labelers, [l2]);
+}
+
 /// R8 and S13 on a host whose clock is 5 minutes ahead, then behind:
 /// `created_at` is the event's, `updated_at`/`queued_at` the database
 /// clock's.

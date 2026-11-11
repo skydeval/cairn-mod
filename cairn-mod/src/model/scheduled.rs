@@ -472,6 +472,7 @@ impl From<sqlx::Error> for DidRefusal {
 /// (no label, outbox row, notification, auto-tagger or protected-tag check).
 async fn schedule_one(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     did: &str,
     action: &TakedownAction,
@@ -480,7 +481,7 @@ async fn schedule_one(
     let subject = subject_of(did).map_err(|_| DidRefusal::Invalid("subjects must be DIDs"))?;
     let mut tx = OrderedTx::begin(pool).await?;
     lock_for_event(&mut tx, did).await?;
-    let pending = tx.lock_pending_scheduled(did).await?;
+    let pending = tx.lock_pending_scheduled(labeler_id, did).await?;
     let now = tx.db_now().await?;
     if !pending.is_empty() {
         return Err(DidRefusal::Invalid(ALREADY_PENDING));
@@ -494,8 +495,8 @@ async fn schedule_one(
     sqlx::query(
         "INSERT INTO scheduled_action
              (action, event_data, mod_tool, did, execute_at, execute_after, execute_until,
-              randomize_execution, created_by, created_at, updated_at, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, 'pending')",
+              randomize_execution, created_by, created_at, updated_at, status, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, 'pending', $11)",
     )
     .bind(ACTION_TAKEDOWN)
     .bind(action.event_data())
@@ -507,30 +508,35 @@ async fn schedule_one(
     .bind(randomize)
     .bind(caller)
     .bind(now)
+    .bind(labeler_id)
     .execute(tx.conn())
     .await?;
     let mut ev = Event::new(EventType::ScheduleTakedown, subject.clone(), caller);
+    ev.labeler_id = labeler_id;
     ev.comment.clone_from(&action.comment);
     ev.schedule = scheduling.given;
     ev.mod_tool = action.mod_tool.as_ref().map(|(b, _)| b.clone());
     write_event(&mut tx, &ev).await?;
     let mut tag = Event::new(EventType::Tag, subject, caller);
+    tag.labeler_id = labeler_id;
     tag.add_tags = vec![SCHEDULED_TAG.to_owned()];
     write_event(&mut tx, &tag).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Run [`schedule_one`] for `did` and list its result in `out`.
+/// Run [`schedule_one`] for `did` in labeler `labeler_id`'s case space
+/// and list its result in `out`.
 pub(crate) async fn schedule_did(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     did: &str,
     action: &TakedownAction,
     scheduling: &Scheduling,
     out: &mut Outcome,
 ) {
-    match schedule_one(pool, caller, did, action, scheduling).await {
+    match schedule_one(pool, labeler_id, caller, did, action, scheduling).await {
         Ok(()) => out.succeeded.push(did.to_owned()),
         Err(DidRefusal::Invalid(m)) => out.fail(did, m, Some("InvalidRequest")),
         Err(DidRefusal::Db(detail)) => {
@@ -553,13 +559,14 @@ pub(crate) async fn schedule_did(
 /// None: every DID's failure is listed.
 pub async fn cancel(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     subjects: &[String],
     comment: Option<&str>,
 ) -> Outcome {
     let mut out = Outcome::default();
     for did in subjects {
-        match cancel_one(pool, caller, did, comment).await {
+        match cancel_one(pool, labeler_id, caller, did, comment).await {
             Ok(true) => out.succeeded.push(did.clone()),
             Ok(false) => out.fail(did, NOTHING_PENDING, Some("NoPendingActions")),
             Err(detail) => {
@@ -573,6 +580,7 @@ pub async fn cancel(
 
 async fn cancel_one(
     pool: &PgPool,
+    labeler_id: i64,
     caller: &str,
     did: &str,
     comment: Option<&str>,
@@ -596,7 +604,7 @@ async fn cancel_one(
             .await
             .map_err(|e| e.to_string())?;
         let ids = tx
-            .lock_pending_scheduled(did)
+            .lock_pending_scheduled(labeler_id, did)
             .await
             .map_err(|e| e.to_string())?;
         let now = tx.db_now().await.map_err(db)?;
@@ -613,9 +621,11 @@ async fn cancel_one(
         .await
         .map_err(db)?;
         let mut ev = Event::new(EventType::CancelScheduledTakedown, subject.clone(), caller);
+        ev.labeler_id = labeler_id;
         ev.comment = comment.map(str::to_owned);
         write_event(&mut tx, &ev).await.map_err(|e| e.to_string())?;
         let mut tag = Event::new(EventType::Tag, subject, caller);
+        tag.labeler_id = labeler_id;
         tag.remove_tags = vec![SCHEDULED_TAG.to_owned()];
         write_event(&mut tx, &tag)
             .await
@@ -670,12 +680,15 @@ pub struct Row {
     pub last_failure_reason: Option<String>,
     /// `execution_event_id`.
     pub execution_event_id: Option<i64>,
+    /// `labeler_id`: the case space it was scheduled in, and the labeler its
+    /// fire acts as.
+    pub labeler_id: i64,
 }
 
 /// The columns of [`Row`].
 pub const COLUMNS: &str = "id, action, event_data, mod_tool, did, execute_at, execute_after, \
      execute_until, randomize_execution, created_by, created_at, updated_at, status, \
-     last_executed_at, last_failure_reason, execution_event_id";
+     last_executed_at, last_failure_reason, execution_event_id, labeler_id";
 
 impl Row {
     /// The stored action, read back.
@@ -817,10 +830,15 @@ impl ListQuery {
 /// # Errors
 ///
 /// A database error.
-pub async fn list(pool: &PgPool, q: &ListQuery) -> Result<(Vec<Row>, Option<String>), sqlx::Error> {
+pub async fn list(
+    pool: &PgPool,
+    labeler_id: i64,
+    q: &ListQuery,
+) -> Result<(Vec<Row>, Option<String>), sqlx::Error> {
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {COLUMNS} FROM scheduled_action WHERE status = ANY("
+        "SELECT {COLUMNS} FROM scheduled_action WHERE labeler_id = "
     ));
+    qb.push_bind(labeler_id).push(" AND status = ANY(");
     qb.push_bind(q.statuses.clone()).push(")");
     if !q.subjects.is_empty() {
         qb.push(" AND did = ANY(")
@@ -852,17 +870,24 @@ pub async fn list(pool: &PgPool, q: &ListQuery) -> Result<(Vec<Row>, Option<Stri
     Ok((rows, cursor))
 }
 
-/// `did`'s pending row, if any (the account screen and the workspace).
+/// `did`'s pending row in labeler `labeler_id`, if any (the account screen
+/// and the workspace).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn pending_for(pool: &PgPool, did: &str) -> Result<Option<Row>, sqlx::Error> {
+pub async fn pending_for(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<Option<Row>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM scheduled_action WHERE did = $1 AND status = 'pending'
+        "SELECT {COLUMNS} FROM scheduled_action
+         WHERE did = $1 AND status = 'pending' AND labeler_id = $2
          ORDER BY id LIMIT 1"
     ))
     .bind(did)
+    .bind(labeler_id)
     .fetch_optional(pool)
     .await
 }

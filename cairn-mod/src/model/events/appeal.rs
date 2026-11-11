@@ -96,20 +96,21 @@ pub async fn appeal_pending(
         .await
 }
 
-/// [`appeal_pending`] without a lock, in the primary's case space (what a
-/// page offers; the event's own check decides).
+/// [`appeal_pending`] without a lock, in labeler `labeler_id`'s case space
+/// (what a page offers; the event's own check decides).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn appeal_pending_now(
     pool: &sqlx::PgPool,
+    labeler_id: i64,
     subject: &Subject,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(PENDING)
         .bind(subject.did())
         .bind(subject.status_path())
-        .bind(crate::model::labeler::PRIMARY)
+        .bind(labeler_id)
         .fetch_one(pool)
         .await
 }

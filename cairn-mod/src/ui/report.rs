@@ -240,11 +240,16 @@ pub struct ReportDetail {
 /// # Errors
 ///
 /// A database error.
-pub async fn reporter_sees(pool: &PgPool, src: &str, r: &ReportRow) -> Result<String, Error> {
+pub async fn reporter_sees(
+    pool: &PgPool,
+    labeler_id: i64,
+    src: &str,
+    r: &ReportRow,
+) -> Result<String, Error> {
     use crate::model::inbox::appeal::{closing_activity, outcome_of, ticket};
     if crate::model::reports::is_appeal(&r.report_type) {
         let mut c = pool.acquire().await?;
-        let current = ticket(&mut c, &r.did, &r.record_path).await?;
+        let current = ticket(&mut c, labeler_id, &r.did, &r.record_path).await?;
         let mut line = match current {
             Some(t) if t.id == r.id && t.is_closed() => {
                 let outcome = match closing_activity(&mut c, t.id).await? {
@@ -270,7 +275,8 @@ pub async fn reporter_sees(pool: &PgPool, src: &str, r: &ReportRow) -> Result<St
         return Ok(line);
     }
     let p = Params::from_pairs(vec![("id".to_owned(), r.id.to_string())]);
-    let v = match crate::xrpc::inbox::reports::get(pool, src, &r.reporter_did, &p).await {
+    let v = match crate::xrpc::inbox::reports::get(pool, labeler_id, src, &r.reporter_did, &p).await
+    {
         Ok(v) => v,
         Err(Error::Xrpc(_)) => {
             return Ok("The reporter's inbox does not list this report.".to_owned());
@@ -345,21 +351,27 @@ async fn permanent_claim(pool: &PgPool, id: i64) -> Result<Option<String>, sqlx:
     .await
 }
 
-/// The other members' active temporary claims on report `id` (the
-/// database clock).
+/// The other members' active temporary claims on report `id` of labeler
+/// `labeler_id` (the database clock).
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn viewers(pool: &PgPool, id: i64, me: &str) -> Result<Vec<String>, sqlx::Error> {
+pub async fn viewers(
+    pool: &PgPool,
+    labeler_id: i64,
+    id: i64,
+    me: &str,
+) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT DISTINCT did FROM moderator_assignment
-         WHERE report_id = $1 AND did <> $2
+         WHERE report_id = $1 AND did <> $2 AND labeler_id = $3
            AND end_at IS NOT NULL AND end_at > clock_timestamp()
          ORDER BY did",
     )
     .bind(id)
     .bind(me)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await
 }
@@ -411,14 +423,16 @@ pub fn detail_link(id: i64, list: &ReportsForm) -> String {
     list.link(&format!("{REPORTS_PATH}/{id}"))
 }
 
-/// The report before and after `r` in the list `list` selects for `me`:
-/// `(previous, next)` ids, by the list's sort, `id` breaking ties.
+/// The report before and after `r` in the list `list` selects for `me` in
+/// labeler `labeler_id`'s case space: `(previous, next)` ids, by the list's
+/// sort, `id` breaking ties.
 ///
 /// # Errors
 ///
 /// A bad filter or a database error.
 pub async fn neighbours(
     pool: &PgPool,
+    labeler_id: i64,
     r: &ReportRow,
     list: &ReportsForm,
     me: &str,
@@ -438,19 +452,20 @@ pub async fn neighbours(
         }
         Params::from_pairs(p)
     };
-    let (before, _) = query_report_rows(pool, &one(true)).await?;
-    let (after, _) = query_report_rows(pool, &one(false)).await?;
+    let (before, _) = query_report_rows(pool, labeler_id, &one(true)).await?;
+    let (after, _) = query_report_rows(pool, labeler_id, &one(false)).await?;
     Ok((before.first().map(|x| x.id), after.first().map(|x| x.id)))
 }
 
-/// The report `id` the member may see: `None` when it is missing or in a
-/// queue strict access hides from them (`getReport`'s `NotFound`).
+/// The report `id` the member may see: `None` when it is missing, another
+/// labeler's than the session's, or in a queue strict access
+/// hides from them (`getReport`'s `NotFound`).
 async fn visible_report(
     pool: &PgPool,
     s: &Session,
     id: i64,
 ) -> Result<Option<(ReportRow, QueueAccess)>, Error> {
-    let report = report_by_id(pool, id).await?;
+    let report = report_by_id(pool, s.labeler_id, id).await?;
     let access = QueueAccess::for_caller(pool, &s.did, s.role).await?;
     Ok(report
         .filter(|r| access.can_access(r.queue_id))
@@ -508,7 +523,7 @@ pub async fn gather(
     if !q.activities.is_empty() {
         ap.push(("cursor".to_owned(), q.activities.clone()));
     }
-    let (acts, older) = list_activity_rows(pool, &Params::from_pairs(ap)).await?;
+    let (acts, older) = list_activity_rows(pool, s.labeler_id, &Params::from_pairs(ap)).await?;
     let back = href("", &q.list.pairs()).trim_start_matches('?').to_owned();
     let older = older
         .map(|c| {
@@ -531,7 +546,7 @@ pub async fn gather(
             id: -1,
             name: "Unmatched".to_owned(),
         });
-        for qr in visible_queues(pool, access).await? {
+        for qr in visible_queues(pool, s.labeler_id, access).await? {
             if qr.enabled && qr.id != r.queue_id {
                 moves.push(MoveOption {
                     id: qr.id,
@@ -541,7 +556,7 @@ pub async fn gather(
         }
         moves.retain(|m| m.id != r.queue_id);
     }
-    let (prev, next) = neighbours(pool, r, &q.list, &s.did).await?;
+    let (prev, next) = neighbours(pool, s.labeler_id, r, &q.list, &s.did).await?;
     let queue_types = queue_types(pool, r).await?;
     let cid: Option<String> = match subject.as_ref().and_then(Subject::uri) {
         Some(uri) => {
@@ -558,7 +573,7 @@ pub async fn gather(
         None => None,
     };
     Ok(ReportDetail {
-        sees: reporter_sees(pool, &st.service_did, r).await?,
+        sees: reporter_sees(pool, s.labeler_id, &st.service_did, r).await?,
         actionable: actionable(&r.status),
         no_action_scope: no_action_scope(&r.report_type, &queue_types),
         types: default_report_types(&r.report_type, &queue_types).join(", "),
@@ -582,7 +597,7 @@ pub async fn gather(
         claimed_by_former: former,
         admin,
         members,
-        viewers: viewers(pool, r.id, &s.did).await?,
+        viewers: viewers(pool, s.labeler_id, r.id, &s.did).await?,
         can_escalate: matches!(status, Some(ReportStatus::Open | ReportStatus::Assigned)),
         can_reopen: status == Some(ReportStatus::Closed),
         can_move: status != Some(ReportStatus::Closed),
@@ -622,7 +637,7 @@ pub async fn report(
     let Some(subject) = parse_subject(&detail.subject) else {
         return XrpcError::internal().into_response();
     };
-    let view = match view_for(&st, &subject).await {
+    let view = match view_for(&st, s.labeler_id, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -820,7 +835,17 @@ pub async fn claim(
         Err(r) => return r,
     };
     let r = async {
-        let c = check_claim(&st.pool, &s.did, s.role, id, f.text("did"), None, true).await?;
+        let c = check_claim(
+            &st.pool,
+            s.labeler_id,
+            &s.did,
+            s.role,
+            id,
+            f.text("did"),
+            None,
+            true,
+        )
+        .await?;
         claim_as(&st.pool, &c, &s.did, st.panel.report_claim_minutes).await
     }
     .await;
@@ -844,7 +869,7 @@ pub async fn unclaim(
         Ok(x) => x,
         Err(r) => return r,
     };
-    match unclaim_as(&st.pool, id, &s.did).await {
+    match unclaim_as(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(_) => {
             tracing::info!(event = "ui_report_unclaimed", report = id, by = %s.did);
             back_to(id, f.get("back"))
@@ -868,7 +893,17 @@ pub async fn view(
         Err(r) => return r,
     };
     let r = async {
-        let c = check_claim(&st.pool, &s.did, s.role, id, None, None, false).await?;
+        let c = check_claim(
+            &st.pool,
+            s.labeler_id,
+            &s.did,
+            s.role,
+            id,
+            None,
+            None,
+            false,
+        )
+        .await?;
         claim_as(&st.pool, &c, &s.did, st.panel.report_claim_minutes).await
     }
     .await;
@@ -888,7 +923,7 @@ pub async fn viewers_partial(
         Ok(s) => s,
         Err(r) => return r,
     };
-    match viewers(&st.pool, id, &s.did).await {
+    match viewers(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(v) => no_store(render(
             StatusCode::OK,
             &ViewersTemplate {
@@ -959,7 +994,7 @@ pub async fn activity(
         is_automated: false,
         meta: None,
     };
-    match create_activity_as(&st.pool, &req, &s.did).await {
+    match create_activity_as(&st.pool, s.labeler_id, &req, &s.did).await {
         Ok(_) => {
             tracing::info!(event = "ui_report_activity", report = id, activity = activity.as_str(), by = %s.did);
             back_to(id, f.get("back"))
@@ -984,7 +1019,7 @@ pub async fn reassign(
         return no_store(page(StatusCode::BAD_REQUEST, "refused", "Choose a queue."));
     };
     let comment = f.text("comment");
-    match reassign_as(&st.pool, id, to, comment.as_deref(), &s.did).await {
+    match reassign_as(&st.pool, s.labeler_id, id, to, comment.as_deref(), &s.did).await {
         Ok(()) => {
             tracing::info!(event = "ui_report_reassigned", report = id, to, by = %s.did);
             back_to(id, f.get("back"))

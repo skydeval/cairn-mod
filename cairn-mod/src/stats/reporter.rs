@@ -60,7 +60,7 @@ impl ReporterStats {
 const SQL: &str = "WITH reports AS MATERIALIZED (
          SELECT r.reporter_did AS reporter, r.did, r.record_path, r.action_event_ids
          FROM report r
-         WHERE r.reporter_did = ANY($1)
+         WHERE r.reporter_did = ANY($1) AND r.labeler_id = $3
            AND r.created_at >= clock_timestamp() - $2::bigint * interval '1 second'
            AND r.report_type NOT IN ('tools.ozone.report.defs#reasonAppeal',
                                      'com.atproto.moderation.defs#reasonAppeal')
@@ -97,13 +97,15 @@ const SQL: &str = "WITH reports AS MATERIALIZED (
      GROUP BY s.reporter
      ORDER BY s.reporter";
 
-/// The figures of each of `dids` with a report in the last `window_days`.
+/// The figures of each of `dids` with a report to labeler `labeler_id`
+/// in the last `window_days`.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn reporter_stats(
     pool: &PgPool,
+    labeler_id: i64,
     dids: &[String],
     window_days: u32,
 ) -> Result<Vec<ReporterStats>, sqlx::Error> {
@@ -113,6 +115,7 @@ pub async fn reporter_stats(
     sqlx::query_as(SQL)
         .bind(dids)
         .bind(i64::from(window_days) * 86_400)
+        .bind(labeler_id)
         .fetch_all(pool)
         .await
 }

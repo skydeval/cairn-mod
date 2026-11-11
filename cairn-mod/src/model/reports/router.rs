@@ -19,6 +19,11 @@
 //!    routing note for each new row routed by tag criteria;
 //! 6. advance the cursor to the batch's highest event id.
 //!
+//! **Per labeler**: the router reads the event log once
+//! and routes each event into its own labeler's case space: the report row
+//! carries the event's `labeler_id`, and steps 3–4 (queues, tags, priority
+//! settings) and the mute derivation read that labeler's rows only.
+//!
 //! **Routing never depends on content**: the router reads the event's
 //! subject (DID, collection), its reason, `modTool.meta`, and account status
 //! tags; it reads no snapshot table.
@@ -55,6 +60,7 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::db::{OrderedTx, TxError};
 use crate::model::events::mod_tool;
+use crate::model::settings::PriorityPair;
 use crate::model::subject::Subject;
 use crate::xrpc::report::views::{QUEUE_COLUMNS, QueueRow};
 
@@ -235,6 +241,8 @@ pub(crate) fn resolve_assignment(
 pub(crate) struct ReportEvent {
     /// The event id.
     pub id: i64,
+    /// The labeler whose case space the event is in.
+    pub labeler_id: i64,
     /// The reporter.
     pub created_by: String,
     /// `account` or `record`.
@@ -260,6 +268,9 @@ pub(crate) struct ReportEvent {
 pub(crate) struct NewReport {
     /// The report event.
     pub event_id: i64,
+    /// The event's labeler: the report lands in its case space (
+    ///).
+    pub labeler_id: i64,
     /// The destination.
     pub assignment: Assignment,
     /// The reason.
@@ -329,6 +340,7 @@ pub(crate) fn build_row(
     );
     Some(NewReport {
         event_id: ev.id,
+        labeler_id: ev.labeler_id,
         assignment,
         report_type,
         is_automated: routing.is_automated,
@@ -341,28 +353,35 @@ pub(crate) fn build_row(
     })
 }
 
-/// The enabled, live queues.
+/// Labeler `labeler_id`'s enabled, live queues (: routing rules
+/// are per labeler).
 ///
 /// # Errors
 ///
 /// A database error.
-pub(crate) async fn enabled_queues(conn: &mut PgConnection) -> Result<Vec<QueueRow>, sqlx::Error> {
+pub(crate) async fn enabled_queues(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Vec<QueueRow>, sqlx::Error> {
     sqlx::query_as(&format!(
         "SELECT {QUEUE_COLUMNS} FROM report_queue
-         WHERE enabled AND deleted_at IS NULL ORDER BY created_at, id"
+         WHERE enabled AND deleted_at IS NULL AND labeler_id = $1 ORDER BY created_at, id"
     ))
+    .bind(labeler_id)
     .fetch_all(conn)
     .await
 }
 
-/// `loadAccountTags`: the account status-row tags of `dids`, read only
-/// when some queue has tag criteria and non-empty subject and report types.
+/// `loadAccountTags`: the account status-row tags of `dids` in labeler
+/// `labeler_id`'s case space, read only when some queue has tag criteria and
+/// non-empty subject and report types.
 ///
 /// # Errors
 ///
 /// A database error.
 pub(crate) async fn load_account_tags(
     conn: &mut PgConnection,
+    labeler_id: i64,
     queues: &[QueueRow],
     dids: &[&str],
 ) -> Result<AccountTags, sqlx::Error> {
@@ -377,9 +396,10 @@ pub(crate) async fn load_account_tags(
     list.dedup();
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
         "SELECT did, tags FROM moderation_subject_status
-         WHERE did = ANY($1) AND record_path = ''",
+         WHERE did = ANY($1) AND record_path = '' AND labeler_id = $2",
     )
     .bind(&list)
+    .bind(labeler_id)
     .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().collect())
@@ -403,8 +423,8 @@ pub(crate) async fn insert_row(
         "INSERT INTO report
              (event_id, queue_id, queued_at, is_muted, is_automated, status, report_type,
               did, record_path, reporter_did, created_at, updated_at, priority_level,
-              priority_score, priority_target_minutes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+              priority_score, priority_target_minutes, labeler_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          ON CONFLICT (event_id) DO NOTHING
          RETURNING id",
     )
@@ -423,6 +443,7 @@ pub(crate) async fn insert_row(
     .bind(row.priority.as_ref().map(|p| p.id.clone()))
     .bind(row.priority.as_ref().map(|p| p.score))
     .bind(row.priority.as_ref().map(|p| p.target_minutes))
+    .bind(row.labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
     if let (Some(id), Some(note)) = (id, &row.assignment.routing_note) {
@@ -431,7 +452,7 @@ pub(crate) async fn insert_row(
     Ok(id)
 }
 
-/// `insertRoutingNotes` for one report.
+/// `insertRoutingNotes` for one report (in its report's labeler).
 ///
 /// # Errors
 ///
@@ -446,8 +467,9 @@ pub(crate) async fn insert_routing_note(
     sqlx::query(
         "INSERT INTO report_activity
              (report_id, activity_type, previous_status, internal_note, public_note, meta,
-              is_automated, created_by, created_at)
-         VALUES ($1, 'noteActivity', NULL, $2, NULL, NULL, true, $3, $4)",
+              is_automated, created_by, created_at, labeler_id)
+         VALUES ($1, 'noteActivity', NULL, $2, NULL, NULL, true, $3, $4,
+                 (SELECT labeler_id FROM report WHERE id = $1))",
     )
     .bind(report_id)
     .bind(note)
@@ -480,8 +502,8 @@ async fn read_events(
     cursor: i64,
 ) -> Result<Vec<ReportEvent>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT e.id, e.created_by, e.subject_type, e.subject_did, e.subject_record_path,
-                e.subject_uri, e.report_type, e.mod_tool, e.created_at,
+        "SELECT e.id, e.labeler_id, e.created_by, e.subject_type, e.subject_did,
+                e.subject_record_path, e.subject_uri, e.report_type, e.mod_tool, e.created_at,
                 -- : a muted reporter's report, from the
                 -- event's own flag, or 2b's subject-mute derivation.
                 coalesce(e.reporter_muted, false) OR coalesce((
@@ -491,6 +513,7 @@ async fn read_events(
                                > e.created_at
                     FROM moderation_event m
                     WHERE m.subject_did = e.subject_did AND m.subject_record_path = ''
+                      AND m.labeler_id = e.labeler_id
                       AND m.action IN ('modEventMute', 'modEventUnmute') AND m.id < e.id
                     ORDER BY m.id DESC LIMIT 1
                 ), false) AS is_muted
@@ -525,16 +548,29 @@ pub async fn materialize_batch(
         return Ok(out);
     };
     let now = tx.report_now().await?;
-    let queues = enabled_queues(tx.conn()).await?;
-    let dids: Vec<&str> = events
-        .iter()
-        .flat_map(|e| [e.created_by.as_str(), e.subject_did.as_str()])
-        .collect();
-    let tags = load_account_tags(tx.conn(), &queues, &dids).await?;
-    // : the priority settings, once per batch.
-    let priorities = crate::model::settings::priority_pair(tx.conn(), service_did).await?;
+    // Each event routes into its own labeler's queues, by that labeler's
+    // tags and priority settings, each read once per
+    // batch.
+    let mut by_labeler: HashMap<i64, (Vec<QueueRow>, AccountTags, PriorityPair)> = HashMap::new();
     for ev in &events {
-        let Some(mut row) = build_row(ev, &queues, &tags) else {
+        if by_labeler.contains_key(&ev.labeler_id) {
+            continue;
+        }
+        let l = ev.labeler_id;
+        let queues = enabled_queues(tx.conn(), l).await?;
+        let dids: Vec<&str> = events
+            .iter()
+            .filter(|e| e.labeler_id == l)
+            .flat_map(|e| [e.created_by.as_str(), e.subject_did.as_str()])
+            .collect();
+        let tags = load_account_tags(tx.conn(), l, &queues, &dids).await?;
+        // : the priority settings.
+        let priorities = crate::model::settings::priority_pair(tx.conn(), l, service_did).await?;
+        by_labeler.insert(l, (queues, tags, priorities));
+    }
+    for ev in &events {
+        let (queues, tags, priorities) = &by_labeler[&ev.labeler_id];
+        let Some(mut row) = build_row(ev, queues, tags) else {
             tracing::warn!(event = "report_router_skipped", event_id = ev.id);
             metrics::counter!(SKIPPED_METRIC).increment(1);
             out.skipped += 1;

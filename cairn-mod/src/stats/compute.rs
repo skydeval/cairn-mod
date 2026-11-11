@@ -21,8 +21,9 @@
 //!
 //! **Write.** One `READ COMMITTED` transaction per computation
 //! upserts its rows de-duplicated by `group_key` and in ascending byte order
-//! of it (sorted in Rust), `ON CONFLICT (date, group_key) DO UPDATE … WHERE
-//! report_stat.computed_at <= EXCLUDED.computed_at`, so an older computation
+//! of it (sorted in Rust), each an insert or, for a row that exists (per
+//! labeler, ), an update `… WHERE computed_at <= T`, so an older
+//! computation
 //! committing after a newer one leaves the newer row, and two stats writers
 //! lock their common rows in one order. A row keeps its `id`. The
 //! `finalized` mark is the one thing exclusive to finalization: only
@@ -196,6 +197,7 @@ fn inbound_sql() -> String {
         "SELECT {GROUP4}, {}
          FROM report r
          WHERE r.created_at >= $1 AND r.created_at < $2 AND NOT r.is_muted
+           AND r.labeler_id = $3
          {SETS4}",
         metrics(&[("inbound", "count(*)")])
     )
@@ -214,11 +216,12 @@ fn pending_sql() -> String {
              SELECT id, queue_id, report_type, created_at, priority_target_minutes
              FROM report
              WHERE $3 AND status <> 'closed' AND NOT is_muted AND created_at < $1
+               AND labeler_id = $4
              UNION ALL
              SELECT id, queue_id, report_type, created_at, priority_target_minutes
              FROM report
              WHERE $3 AND status = 'closed' AND closed_at >= $1 AND NOT is_muted
-               AND created_at < $1
+               AND created_at < $1 AND labeler_id = $4
          ), pending AS (
              SELECT c.queue_id, c.report_type, c.created_at, c.priority_target_minutes
              FROM candidates c
@@ -227,7 +230,7 @@ fn pending_sql() -> String {
              UNION ALL
              SELECT queue_id, report_type, created_at, priority_target_minutes
              FROM report
-             WHERE NOT $3 AND status <> 'closed' AND NOT is_muted
+             WHERE NOT $3 AND status <> 'closed' AND NOT is_muted AND labeler_id = $4
          )
          SELECT {GROUP3}, {}
          FROM pending r
@@ -257,7 +260,7 @@ fn closures_sql() -> String {
                          ELSE r.action_event_ids[cardinality(r.action_event_ids)]
                     END AS action_event_id
              FROM report r
-             WHERE r.closed_at >= $1 AND r.closed_at < $2
+             WHERE r.closed_at >= $1 AND r.closed_at < $2 AND r.labeler_id = $3
          ), outcomes AS (
              SELECT c.*,
                     CASE me.action
@@ -314,7 +317,7 @@ fn escalations_sql() -> String {
          FROM report_activity ra
          JOIN report r ON r.id = ra.report_id
          WHERE ra.activity_type = 'escalationActivity'
-           AND ra.created_at >= $1 AND ra.created_at < $2
+           AND ra.created_at >= $1 AND ra.created_at < $2 AND r.labeler_id = $3
          {SETS4}",
         metrics(&[("escalated", "count(*)")])
     )
@@ -328,14 +331,16 @@ fn merge(into: &mut Batched, rows: &[GroupedRow]) {
     }
 }
 
-/// The four queries for `d` in the caller's snapshot, whose `computed_at`
-/// is `t` (`computeBatchedStats`).
+/// The four queries for `d` over labeler `labeler_id`'s reports (
+///) in the caller's snapshot, whose `computed_at` is `t`
+/// (`computeBatchedStats`).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn batched(
     conn: &mut PgConnection,
+    labeler_id: i64,
     d: NaiveDate,
     t: DateTime<Utc>,
 ) -> Result<Batched, sqlx::Error> {
@@ -346,6 +351,7 @@ pub async fn batched(
     let inbound: Vec<GroupedRow> = sqlx::query_as(&inbound_sql())
         .bind(start)
         .bind(end)
+        .bind(labeler_id)
         .fetch_all(&mut *conn)
         .await?;
     merge(&mut out, &inbound);
@@ -353,18 +359,21 @@ pub async fn batched(
         .bind(end)
         .bind(pending_as_of)
         .bind(past)
+        .bind(labeler_id)
         .fetch_all(&mut *conn)
         .await?;
     merge(&mut out, &pending);
     let closures: Vec<GroupedRow> = sqlx::query_as(&closures_sql())
         .bind(start)
         .bind(end)
+        .bind(labeler_id)
         .fetch_all(&mut *conn)
         .await?;
     merge(&mut out, &closures);
     let escalations: Vec<GroupedRow> = sqlx::query_as(&escalations_sql())
         .bind(start)
         .bind(end)
+        .bind(labeler_id)
         .fetch_all(&mut *conn)
         .await?;
     merge(&mut out, &escalations);
@@ -376,6 +385,7 @@ pub async fn batched(
 /// date).
 async fn groups_for(
     conn: &mut PgConnection,
+    labeler_id: i64,
     d: NaiveDate,
     t: DateTime<Utc>,
     mode: &Mode,
@@ -385,23 +395,26 @@ async fn groups_for(
             if d != t.date_naive() {
                 return Ok(None);
             }
-            let existing: Vec<(String, DateTime<Utc>)> =
-                sqlx::query_as("SELECT group_key, computed_at FROM report_stat WHERE date = $1")
-                    .bind(d)
-                    .fetch_all(&mut *conn)
-                    .await?;
+            let existing: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT group_key, computed_at FROM report_stat
+                 WHERE date = $1 AND labeler_id = $2",
+            )
+            .bind(d)
+            .bind(labeler_id)
+            .fetch_all(&mut *conn)
+            .await?;
             let fresh: HashMap<String, DateTime<Utc>> = existing.into_iter().collect();
             let ttl = chrono::TimeDelta::from_std(LIVE_TTL).expect("ttl");
-            let all = enumerate_groups_on(conn).await?;
+            let all = enumerate_groups_on(conn, labeler_id).await?;
             Ok(Some(
                 all.into_iter()
                     .filter(|g| fresh.get(&g.key()).is_none_or(|c| t - *c >= ttl))
                     .collect(),
             ))
         }
-        Mode::Finalize => Ok(Some(enumerate_groups_on(conn).await?)),
+        Mode::Finalize => Ok(Some(enumerate_groups_on(conn, labeler_id).await?)),
         Mode::Refresh { queue_ids } if queue_ids.is_empty() => {
-            Ok(Some(enumerate_groups_on(conn).await?))
+            Ok(Some(enumerate_groups_on(conn, labeler_id).await?))
         }
         Mode::Refresh { queue_ids } => Ok(Some(
             queue_ids
@@ -415,14 +428,16 @@ async fn groups_for(
     }
 }
 
-/// Compute the rows of `d` under `mode` in one snapshot: the snapshot's
-/// `computed_at` and the rows (none when there is nothing to write).
+/// Compute labeler `labeler_id`'s rows of `d` under `mode` in one snapshot:
+/// the snapshot's `computed_at` and the rows (none when there is nothing to
+/// write).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn compute_rows(
     pool: &PgPool,
+    labeler_id: i64,
     d: NaiveDate,
     mode: &Mode,
 ) -> Result<(DateTime<Utc>, Vec<StatRow>), sqlx::Error> {
@@ -434,7 +449,7 @@ pub async fn compute_rows(
         sqlx::query_scalar("SELECT date_trunc('milliseconds', clock_timestamp())")
             .fetch_one(&mut *tx)
             .await?;
-    let Some(groups) = groups_for(&mut tx, d, t, mode).await? else {
+    let Some(groups) = groups_for(&mut tx, labeler_id, d, t, mode).await? else {
         tx.commit().await?;
         return Ok((t, Vec::new()));
     };
@@ -442,7 +457,7 @@ pub async fn compute_rows(
         tx.commit().await?;
         return Ok((t, Vec::new()));
     }
-    let b = batched(&mut tx, d, t).await?;
+    let b = batched(&mut tx, labeler_id, d, t).await?;
     tx.commit().await?;
     let rows = groups
         .into_iter()
@@ -454,19 +469,22 @@ pub async fn compute_rows(
     Ok((t, rows))
 }
 
-/// One computation of `d` under `mode`: compute, then write.
+/// One computation of labeler `labeler_id`'s `d` under `mode`: compute,
+/// then write.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn compute_date(
     pool: &PgPool,
+    labeler_id: i64,
     d: NaiveDate,
     mode: &Mode,
 ) -> Result<Outcome, sqlx::Error> {
-    let (t, rows) = compute_rows(pool, d, mode).await?;
+    let (t, rows) = compute_rows(pool, labeler_id, d, mode).await?;
     let computed = rows.len();
-    let (written, aggregate_written) = write_rows(pool, rows, *mode == Mode::Finalize).await?;
+    let (written, aggregate_written) =
+        write_rows(pool, labeler_id, rows, *mode == Mode::Finalize).await?;
     Ok(Outcome {
         computed_at: t,
         computed,
@@ -475,54 +493,65 @@ pub async fn compute_date(
     })
 }
 
-const UPSERT: &str = "INSERT INTO report_stat AS s
+/// A row's insert; a row that exists already (any uniqueness: the old
+/// `(date, group_key)` or  `(labeler_id, date, group_key)`,)
+/// is left to [`UPDATE`].
+const INSERT: &str = "INSERT INTO report_stat
      (date, group_key, queue_id, moderator_did, report_types,
       inbound_count, pending_count, closure_target_overdue_count, closure_target_met_count,
       closure_target_missed_count, closed_count, actioned_count, acknowledged_count,
       escalated_count, label_action_count, tag_action_count, takedown_action_count,
       aht_sample_count, resolution_sample_count, aht_duration_sec, resolution_duration_sec,
-      action_rate, avg_handling_time_sec, avg_resolution_time_sec, computed_at, finalized)
+      action_rate, avg_handling_time_sec, avg_resolution_time_sec, computed_at, finalized,
+      labeler_id)
      VALUES ($1, $2, $3, $4, $5,
              $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, $13::int,
              $14::int, $15::int, $16::int, $17::int, $18::int, $19::int, $20, $21,
-             $22::int, $23::int, $24::int, $25, $26)
-     ON CONFLICT (date, group_key) DO UPDATE SET
-         queue_id = EXCLUDED.queue_id,
-         moderator_did = EXCLUDED.moderator_did,
-         report_types = EXCLUDED.report_types,
-         inbound_count = EXCLUDED.inbound_count,
-         pending_count = EXCLUDED.pending_count,
-         closure_target_overdue_count = EXCLUDED.closure_target_overdue_count,
-         closure_target_met_count = EXCLUDED.closure_target_met_count,
-         closure_target_missed_count = EXCLUDED.closure_target_missed_count,
-         closed_count = EXCLUDED.closed_count,
-         actioned_count = EXCLUDED.actioned_count,
-         acknowledged_count = EXCLUDED.acknowledged_count,
-         escalated_count = EXCLUDED.escalated_count,
-         label_action_count = EXCLUDED.label_action_count,
-         tag_action_count = EXCLUDED.tag_action_count,
-         takedown_action_count = EXCLUDED.takedown_action_count,
-         aht_sample_count = EXCLUDED.aht_sample_count,
-         resolution_sample_count = EXCLUDED.resolution_sample_count,
-         aht_duration_sec = EXCLUDED.aht_duration_sec,
-         resolution_duration_sec = EXCLUDED.resolution_duration_sec,
-         action_rate = EXCLUDED.action_rate,
-         avg_handling_time_sec = EXCLUDED.avg_handling_time_sec,
-         avg_resolution_time_sec = EXCLUDED.avg_resolution_time_sec,
-         computed_at = EXCLUDED.computed_at,
-         finalized = s.finalized OR EXCLUDED.finalized
-     WHERE s.computed_at <= EXCLUDED.computed_at";
+             $22::int, $23::int, $24::int, $25, $26, $27)
+     ON CONFLICT DO NOTHING";
 
-/// Write `rows` in one `READ COMMITTED` transaction, de-duplicated by
-/// `group_key` and in ascending byte order of it; `finalized` only from the
-/// gated finalization. Returns the rows written and whether the aggregate
-/// row was one of them.
+/// The existing row's replacement, kept only when it is not newer
+/// (`computed_at <= T`); an existing `finalized` stays.
+const UPDATE: &str = "UPDATE report_stat SET
+         queue_id = $3,
+         moderator_did = $4,
+         report_types = $5,
+         inbound_count = $6::int,
+         pending_count = $7::int,
+         closure_target_overdue_count = $8::int,
+         closure_target_met_count = $9::int,
+         closure_target_missed_count = $10::int,
+         closed_count = $11::int,
+         actioned_count = $12::int,
+         acknowledged_count = $13::int,
+         escalated_count = $14::int,
+         label_action_count = $15::int,
+         tag_action_count = $16::int,
+         takedown_action_count = $17::int,
+         aht_sample_count = $18::int,
+         resolution_sample_count = $19::int,
+         aht_duration_sec = $20,
+         resolution_duration_sec = $21,
+         action_rate = $22::int,
+         avg_handling_time_sec = $23::int,
+         avg_resolution_time_sec = $24::int,
+         computed_at = $25,
+         finalized = finalized OR $26
+     WHERE date = $1 AND group_key = $2 AND labeler_id = $27 AND computed_at <= $25";
+
+/// Write labeler `labeler_id`'s `rows` in one `READ COMMITTED` transaction,
+/// de-duplicated by `group_key` and in ascending byte order of it;
+/// `finalized` only from the gated finalization. Each row is an insert, or
+/// when the row exists the guarded update (: the per-labeler key is
+/// never named as a conflict target,). Returns the rows written and
+/// whether the aggregate row was one of them.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn write_rows(
     pool: &PgPool,
+    labeler_id: i64,
     mut rows: Vec<StatRow>,
     finalized: bool,
 ) -> Result<(u64, bool), sqlx::Error> {
@@ -541,36 +570,43 @@ pub async fn write_rows(
     let mut aggregate_written = false;
     for r in &rows {
         let key = r.group.key();
-        let n = sqlx::query(UPSERT)
-            .bind(r.date)
-            .bind(&key)
-            .bind(r.group.queue_id)
-            .bind(&r.group.moderator_did)
-            .bind(&r.group.report_types)
-            .bind(r.inbound_count)
-            .bind(r.pending_count)
-            .bind(r.closure_target_overdue_count)
-            .bind(r.closure_target_met_count)
-            .bind(r.closure_target_missed_count)
-            .bind(r.closed_count)
-            .bind(r.actioned_count)
-            .bind(r.acknowledged_count)
-            .bind(r.escalated_count)
-            .bind(r.label_action_count)
-            .bind(r.tag_action_count)
-            .bind(r.takedown_action_count)
-            .bind(r.aht_sample_count)
-            .bind(r.resolution_sample_count)
-            .bind(r.aht_duration_sec)
-            .bind(r.resolution_duration_sec)
-            .bind(r.action_rate)
-            .bind(r.avg_handling_time_sec)
-            .bind(r.avg_resolution_time_sec)
-            .bind(r.computed_at)
-            .bind(finalized)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        let mut n = 0;
+        for sql in [INSERT, UPDATE] {
+            n = sqlx::query(sql)
+                .bind(r.date)
+                .bind(&key)
+                .bind(r.group.queue_id)
+                .bind(&r.group.moderator_did)
+                .bind(&r.group.report_types)
+                .bind(r.inbound_count)
+                .bind(r.pending_count)
+                .bind(r.closure_target_overdue_count)
+                .bind(r.closure_target_met_count)
+                .bind(r.closure_target_missed_count)
+                .bind(r.closed_count)
+                .bind(r.actioned_count)
+                .bind(r.acknowledged_count)
+                .bind(r.escalated_count)
+                .bind(r.label_action_count)
+                .bind(r.tag_action_count)
+                .bind(r.takedown_action_count)
+                .bind(r.aht_sample_count)
+                .bind(r.resolution_sample_count)
+                .bind(r.aht_duration_sec)
+                .bind(r.resolution_duration_sec)
+                .bind(r.action_rate)
+                .bind(r.avg_handling_time_sec)
+                .bind(r.avg_resolution_time_sec)
+                .bind(r.computed_at)
+                .bind(finalized)
+                .bind(labeler_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            if n > 0 {
+                break;
+            }
+        }
         written += n;
         if n > 0 && key == aggregate {
             aggregate_written = true;
