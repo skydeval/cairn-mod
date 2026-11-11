@@ -186,3 +186,241 @@ async fn a_background_account_takedown(pool: PgPool) {
         .unwrap();
     assert_eq!(after, events);
 }
+
+/// Wait until a session of this database waits on a lock in a statement
+/// matching `like`.
+async fn wait_for_lock(pool: &PgPool, like: &str) {
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND query LIKE $1)",
+        )
+        .bind(like)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        assert!(Instant::now() < until, "no session waited on {like}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// A moderator's options (no scheduler row).
+fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOptions<'a, Index> {
+    EmitOptions {
+        labelers,
+        deadline: Instant::now() + std::time::Duration::from_secs(10),
+        interactive_first: 8,
+        background,
+        cascade: false,
+        caller: None,
+        scheduled: None,
+        mailer: None,
+    }
+}
+
+/// Post 1 of the author, reported (so tracked, and captured by an account
+/// takedown), with its `subject_record_state` row. Returns its URI.
+async fn reported_post(
+    h: &crate::intake::tests::FakeIntake,
+    opts: &EmitOptions<'_, Index>,
+) -> String {
+    let uri = format!("at://{AUTHOR}/app.bsky.feed.post/1");
+    let mut report = Event::new(
+        EventType::Report,
+        Subject::record(&uri).unwrap(),
+        "did:plc:reporter",
+    );
+    report.subject_cid = Some(crate::intake::tests::cid_of(&crate::intake::tests::value(
+        "app.bsky.feed.post",
+        1,
+    )));
+    report.report_type = Some(crate::intake::tests::REASON.to_owned());
+    h.emit(&report, opts).await.unwrap();
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(&uri)
+    .bind(AUTHOR)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    uri
+}
+
+async fn takedown_events(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM moderation_event WHERE action = 'modEventTakedown'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Hold the chain-tip lock in a transaction of its own.
+async fn hold_chain_tip(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    use crate::db::locks::{CHAIN_TIP_CLASS, CHAIN_TIP_KEY};
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(CHAIN_TIP_CLASS)
+        .bind(CHAIN_TIP_KEY)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    gate
+}
+
+/// #346: an account takedown's event transaction never waits on a captured
+/// URI's `subject_record_state` row while it holds the chain tip. Another
+/// transaction takes post 1's row (as a record takedown or report of it
+/// does under its URI lock) once the takedown's capture is stored and its
+/// event transaction waits on the chain tip, then asks for the chain-tip
+/// lock: the order that deadlocked with the outcome writes. It gets the
+/// lock with no deadlock, and the takedown, run again, commits once with
+/// post 1's outcome.
+#[sqlx::test]
+async fn an_account_takedown_never_waits_on_a_held_row(pool: PgPool) {
+    use crate::db::locks::{CHAIN_TIP_CLASS, CHAIN_TIP_KEY};
+    let h = intake(&pool, scoped(Mode::Community));
+    let background = Index::default();
+    let labelers = labelers();
+    let opts = moderator_opts(&labelers, &background);
+    let post = reported_post(&h, &opts).await;
+    let gate = hold_chain_tip(&pool).await;
+    let ev = Event::new(
+        EventType::Takedown,
+        Subject::account(AUTHOR).unwrap(),
+        SCHEDULER,
+    );
+    let driver = async {
+        wait_for_lock(&pool, "SELECT pg_advisory_xact_lock%").await;
+        let mut other = pool.begin().await.unwrap();
+        // This side checks for a cycle first where the role may say so, so
+        // a takedown that waited on the row would make it the victim.
+        let superuser: bool =
+            sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+                .fetch_one(&mut *other)
+                .await
+                .unwrap();
+        if superuser {
+            sqlx::query("SET LOCAL deadlock_timeout = '10ms'")
+                .execute(&mut *other)
+                .await
+                .unwrap();
+        }
+        sqlx::query("SELECT 1 FROM subject_record_state WHERE uri = $1 FOR UPDATE")
+            .bind(&post)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        gate.rollback().await.unwrap();
+        // Time for the takedown to reach its outcome writes.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+            .bind(CHAIN_TIP_CLASS)
+            .bind(CHAIN_TIP_KEY)
+            .execute(&mut *other)
+            .await
+            .expect("no deadlock: the takedown never waited on the row");
+        other.rollback().await.unwrap();
+    };
+    let (done, ()) = tokio::join!(h.emit(&ev, &opts), driver);
+    done.expect("the takedown commits on a later run");
+    assert_eq!(takedown_events(&pool).await, 1);
+    let outcome: Option<String> =
+        sqlx::query_scalar("SELECT takedown_capture FROM subject_record_state WHERE uri = $1")
+            .bind(&post)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(outcome.is_some(), "post 1's outcome is written");
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// #346: while another transaction keeps holding a captured URI's row, every
+/// run of the account takedown's event transaction is refused at once, and
+/// the moderator gets `503 SubjectBusy` with nothing written (never a
+/// `500`). Once the row is free the takedown commits.
+#[sqlx::test]
+async fn an_account_takedown_on_a_row_held_throughout_is_busy(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let background = Index::default();
+    let labelers = labelers();
+    let opts = moderator_opts(&labelers, &background);
+    let post = reported_post(&h, &opts).await;
+    let gate = hold_chain_tip(&pool).await;
+    let ev = Event::new(
+        EventType::Takedown,
+        Subject::account(AUTHOR).unwrap(),
+        SCHEDULER,
+    );
+    let driver = async {
+        wait_for_lock(&pool, "SELECT pg_advisory_xact_lock%").await;
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM subject_record_state WHERE uri = $1 FOR UPDATE")
+            .bind(&post)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        gate.rollback().await.unwrap();
+        other
+    };
+    let emit = tokio::time::timeout(std::time::Duration::from_secs(5), h.emit(&ev, &opts));
+    let (done, other) = tokio::join!(emit, driver);
+    let err = done.expect("never waits on the row").unwrap_err();
+    assert_eq!(err.status().as_u16(), 503);
+    assert_eq!(err.body().error, "SubjectBusy");
+    assert_eq!(takedown_events(&pool).await, 0);
+    other.rollback().await.unwrap();
+    let opts = moderator_opts(&labelers, &background);
+    h.emit(&ev, &opts).await.unwrap();
+    assert_eq!(takedown_events(&pool).await, 1);
+}
+
+/// #346: a record takedown that is a deadlock's victim (SQLSTATE `40P01`)
+/// runs again and commits; the moderator never sees the deadlock. The
+/// deadlock is forced: another transaction holds the chain-tip lock the
+/// takedown waits on while it holds post 1's row, then asks for that row.
+#[sqlx::test]
+async fn a_record_takedown_that_loses_a_deadlock_runs_again(pool: PgPool) {
+    let h = intake(&pool, scoped(Mode::Community));
+    let background = Index::default();
+    let labelers = labelers();
+    let opts = moderator_opts(&labelers, &background);
+    let post = reported_post(&h, &opts).await;
+    let mut gate = hold_chain_tip(&pool).await;
+    // The takedown's backend is the one that detects the cycle (it waits
+    // first, and this one waits longer before checking where the role may
+    // say so).
+    let superuser: bool =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&mut *gate)
+            .await
+            .unwrap();
+    if superuser {
+        sqlx::query("SET LOCAL deadlock_timeout = '30s'")
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+    }
+    let ev = Event::new(
+        EventType::Takedown,
+        Subject::record(&post).unwrap(),
+        SCHEDULER,
+    );
+    let driver = async {
+        wait_for_lock(&pool, "SELECT pg_advisory_xact_lock%").await;
+        sqlx::query("UPDATE subject_record_state SET did = did WHERE uri = $1")
+            .bind(&post)
+            .execute(&mut *gate)
+            .await
+            .expect("the takedown is the deadlock's victim");
+        gate.rollback().await.unwrap();
+    };
+    let (done, ()) = tokio::join!(h.emit(&ev, &opts), driver);
+    done.expect("the takedown commits on a later run");
+    assert_eq!(takedown_events(&pool).await, 1);
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}

@@ -625,6 +625,11 @@ where
             )
             .await
             .map_err(TxFail::Db)?;
+            // The URI's row exists before the event transaction, which locks
+            // it `NOWAIT` (#346, [`record_account_outcomes`]).
+            ensure_row(tx.conn(), &reads.uri, &reads.did)
+                .await
+                .map_err(TxFail::Db)?;
             // A snapshot transaction (no chain-tip lock): a URI whose record
             // takedown stands joins what it stored.
             crate::outbox::rows::join_uri(&mut tx, &reads.uri, &reads.did)
@@ -715,9 +720,21 @@ pub async fn apply_capture<O: OwnTakedownCheck>(
 /// the "a takedown stands" guard counts only a record takedown of the URI;
 /// rows are written in URI order.
 ///
+/// **No wait on a row.** This transaction holds the DID's
+/// `tracked_account` row and the chain-tip lock, which a record transaction
+/// of the same DID (a record takedown, a report, a reveal) asks for while it
+/// holds the URI's row, so waiting here could deadlock. The URIs' rows are
+/// first locked `FOR UPDATE NOWAIT`, in URI order: a row another transaction
+/// holds fails this one with `55P03` at once, never a cycle, and the emit
+/// path runs the transaction again ([`crate::error::retryable_sqlstate`]).
+/// The same rows carry the takedown re-read flags written after this. Each
+/// row is created by the URI's capture transaction ([`Intake::capture_account`]);
+/// a URI whose capture transaction failed may have none, and is inserted
+/// here.
+///
 /// # Errors
 ///
-/// A database error.
+/// A database error; `55P03` when another transaction holds a row.
 pub async fn record_account_outcomes(
     conn: &mut PgConnection,
     did: &str,
@@ -725,10 +742,30 @@ pub async fn record_account_outcomes(
 ) -> Result<(), sqlx::Error> {
     let mut sorted: Vec<&Captured> = captured.iter().collect();
     sorted.sort_by(|a, b| a.uri.cmp(&b.uri));
+    let uris: Vec<String> = sorted.iter().map(|c| c.uri.clone()).collect();
+    sqlx::query(
+        "SELECT uri FROM subject_record_state WHERE uri = ANY($1)
+         ORDER BY uri FOR UPDATE NOWAIT",
+    )
+    .bind(&uris)
+    .execute(&mut *conn)
+    .await?;
     for c in sorted {
         let stands = takedown_stands(conn, did, record_path(&c.uri), false).await?;
         record_outcome(conn, did, c, stands).await?;
     }
+    Ok(())
+}
+
+/// Create `uri`'s `subject_record_state` row if absent.
+async fn ensure_row(conn: &mut PgConnection, uri: &str, did: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
+    )
+    .bind(uri)
+    .bind(did)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -747,13 +784,7 @@ pub async fn record_outcome(
     c: &Captured,
     stands: bool,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO subject_record_state (uri, did) VALUES ($1, $2) ON CONFLICT (uri) DO NOTHING",
-    )
-    .bind(&c.uri)
-    .bind(did)
-    .execute(&mut *conn)
-    .await?;
+    ensure_row(conn, &c.uri, did).await?;
     sqlx::query(
         "UPDATE subject_record_state SET
              takedown_capture_at = CASE

@@ -160,12 +160,14 @@ impl XrpcError {
 }
 
 /// Whether a database error is one a retry of the whole transaction can
-/// clear: a serialization failure (SQLSTATE `40001`) or a deadlock
-/// (`40P01`). Returns the reason, with its code.
+/// clear: a serialization failure (SQLSTATE `40001`), a deadlock (`40P01`),
+/// or a row a `NOWAIT` lock found held (`55P03`, an account takedown's
+/// `subject_record_state` rows). Returns the reason, with its code.
 pub fn retryable_sqlstate(e: &sqlx::Error) -> Option<&'static str> {
     match e.as_database_error().and_then(|d| d.code()).as_deref() {
         Some("40001") => Some("serialization failure (40001)"),
         Some("40P01") => Some("deadlock detected (40P01)"),
+        Some("55P03") => Some("lock not available (55P03)"),
         _ => None,
     }
 }

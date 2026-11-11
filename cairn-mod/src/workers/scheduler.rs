@@ -38,7 +38,8 @@
 //! an unexpected error stores "Unknown error" and logs
 //! `scheduled_action_failed`. The labels hold, E1 unavailable, unscoped, PDS
 //! resolution unavailable, a database connection loss, a serialization
-//! failure or deadlock (SQLSTATE `40001`, `40P01`, carried out of
+//! failure, deadlock or held `NOWAIT` row (SQLSTATE `40001`, `40P01`,
+//! `55P03`, carried out of
 //! [`crate::intake::Intake::emit`] as [`XrpcError::retryable`]) and a due
 //! test that fails at the after-lock clock read leave the row `pending`, logged
 //! `scheduled_action_deferred` at most once per row per hour; the first

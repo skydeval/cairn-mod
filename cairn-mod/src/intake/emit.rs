@@ -50,6 +50,11 @@
 //!      `acknowledgeAccountSubjects`: the cascade, when
 //!      [`EmitOptions::cascade`] is set.
 //!
+//! A caller-sent event's transaction that fails in a way a new run can
+//! clear (a deadlock, a serialization failure, a row a `NOWAIT` lock found
+//! held) runs again, up to [`TX_ATTEMPTS`] times; when no run commits the
+//! answer is `503 SubjectBusy` ([`busy_error`]), never a `500`.
+//!
 //! Author notifications are written by [`write_event`] alone. A
 //! version stored here joins its URI's applied takedowns after the event
 //!. `durationInHours` 0 is permanent (,
@@ -182,19 +187,31 @@ pub fn writes_labels(kind: EventType) -> bool {
     )
 }
 
-/// End an event transaction: commit `result`'s work and then the
-/// tracked-set entries with it, or roll it all back.
-async fn finish(
-    tx: OrderedTx,
-    result: Result<Wrote, XrpcError>,
-    pre: Vec<PreAdd>,
-) -> Result<Wrote, XrpcError> {
+/// How many times a caller-sent event's transaction runs when it fails in a
+/// way a new run can clear (#346, [`crate::error::retryable_sqlstate`]).
+pub const TX_ATTEMPTS: u32 = 6;
+
+/// The pause before run `n + 1` of an event transaction: 20 ms, doubled
+/// after each run (20, 40, 80, 160, 320 ms).
+fn retry_pause(n: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(20 << (n - 1).min(8))
+}
+
+/// The answer once every run of a caller-sent event's transaction failed
+/// in a retryable way: nothing was written.
+pub fn busy_error() -> XrpcError {
+    XrpcError::unavailable(
+        "SubjectBusy",
+        "the subject is being written by another request; try again",
+    )
+}
+
+/// End one run of an event transaction: commit `result`'s work, or roll it
+/// back.
+async fn commit(tx: OrderedTx, result: Result<Wrote, XrpcError>) -> Result<Wrote, XrpcError> {
     match result {
         Ok(w) => {
             tx.commit().await.map_err(db_error)?;
-            for p in pre {
-                p.committed();
-            }
             Ok(w)
         }
         Err(e) => {
@@ -269,7 +286,8 @@ where
     ///
     /// # Errors
     ///
-    /// Every refusal of the module docs, or `500`; none writes a row (an
+    /// Every refusal of the module docs, `503 SubjectBusy`, or `500`; none
+    /// writes a row (an
     /// account takedown's captures, committed before its event, excepted,
     ///).
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
@@ -376,6 +394,62 @@ where
         OrderedTx::begin(&self.pool).await.map_err(db_error)
     }
 
+    /// Run an event transaction, `body` on a fresh transaction each run,
+    /// and commit it, then the tracked-set entries `pre` with it.
+    ///
+    /// A run that fails in a way a new run can clear (a deadlock, a
+    /// serialization failure, a row a `NOWAIT` lock found held;
+    /// [`XrpcError::retryable`]) is rolled back and run again, up to
+    /// [`TX_ATTEMPTS`] runs within the request's deadline; when none
+    /// commits, the answer is [`busy_error`], never a `500`. A
+    /// scheduler's run (`opts.scheduled`) runs once and returns the error as
+    /// it is: the scheduler leaves the row pending.
+    async fn run_tx<F, Fut>(
+        &self,
+        opts: &EmitOptions<'_, I>,
+        pre: Vec<PreAdd>,
+        mut body: F,
+    ) -> Result<Wrote, XrpcError>
+    where
+        F: FnMut(OrderedTx) -> Fut,
+        Fut: Future<Output = (OrderedTx, Result<Wrote, XrpcError>)>,
+    {
+        let attempts = if opts.scheduled.is_some() {
+            1
+        } else {
+            TX_ATTEMPTS
+        };
+        let mut n = 1;
+        loop {
+            let tx = self.begin().await?;
+            let (tx, r) = body(tx).await;
+            match commit(tx, r).await {
+                Ok(w) => {
+                    for p in pre {
+                        p.committed();
+                    }
+                    return Ok(w);
+                }
+                Err(e) => {
+                    let Some(reason) = e.retryable() else {
+                        return Err(e);
+                    };
+                    if attempts == 1 {
+                        return Err(e);
+                    }
+                    let pause = retry_pause(n);
+                    if n >= attempts || Instant::now() + pause > opts.deadline {
+                        tracing::warn!(event = "event_tx_busy", attempts = n, reason);
+                        return Err(busy_error());
+                    }
+                    tracing::info!(event = "event_tx_retried", attempt = n, reason);
+                    tokio::time::sleep(pause).await;
+                    n += 1;
+                }
+            }
+        }
+    }
+
     /// A takedown: target, capture, transaction.
     async fn emit_takedown(
         &self,
@@ -403,11 +477,14 @@ where
                     .await
                     .map_err(db_error)?;
                 let feed = self.feed_for(ev).await?;
-                let mut tx = self.begin().await?;
-                let r = self
-                    .record_takedown(&mut tx, ev, &reads, &target, opts, &feed)
-                    .await;
-                finish(tx, r, vec![pre]).await?
+                let (reads, target, feed) = (&reads, &target, &feed);
+                self.run_tx(opts, vec![pre], |mut tx| async move {
+                    let r = self
+                        .record_takedown(&mut tx, ev, reads, target, opts, feed)
+                        .await;
+                    (tx, r)
+                })
+                .await?
             }
             None => {
                 let capture = self
@@ -421,11 +498,14 @@ where
                     Some(_) => None,
                     None => self.feed_for(ev).await?,
                 };
-                let mut tx = self.begin().await?;
-                let r = self
-                    .account_takedown(&mut tx, ev, &uris, &target, opts, &feed)
-                    .await;
-                finish(tx, r, capture.pre_adds).await?
+                let (uris, target, feed) = (&uris, &target, &feed);
+                self.run_tx(opts, capture.pre_adds, |mut tx| async move {
+                    let r = self
+                        .account_takedown(&mut tx, ev, uris, target, opts, feed)
+                        .await;
+                    (tx, r)
+                })
+                .await?
             }
         };
         Ok(Emitted {
@@ -583,6 +663,8 @@ where
         }
         // The capture outcomes, only now that this takedown is written: a
         // capture whose takedown never commits leaves them alone.
+        // Their rows are locked `NOWAIT` first, so this transaction never
+        // waits on one while it holds the chain tip.
         {
             let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
             capture::record_account_outcomes(conn, did, captured)
@@ -625,17 +707,21 @@ where
             .await
             .map_err(db_error)?;
         let feed = self.feed_for(ev).await?;
-        let mut tx = self.begin().await?;
-        let r = self
-            .write_report_event(&mut tx, ev, &reads, false, &feed)
-            .await
-            .map(|f: Filed| Wrote {
-                event_id: f.event_id,
-                created_at: f.created_at,
-                outbox_changed: false,
-                snapshot: f.snapshot,
-            });
-        let wrote = finish(tx, r, vec![pre]).await?;
+        let (reads, feed) = (&reads, &feed);
+        let wrote = self
+            .run_tx(opts, vec![pre], |mut tx| async move {
+                let r = self
+                    .write_report_event(&mut tx, ev, reads, false, feed)
+                    .await
+                    .map(|f: Filed| Wrote {
+                        event_id: f.event_id,
+                        created_at: f.created_at,
+                        outbox_changed: false,
+                        snapshot: f.snapshot,
+                    });
+                (tx, r)
+            })
+            .await?;
         Ok(Emitted {
             event_id: wrote.event_id,
             created_at: wrote.created_at,
@@ -666,11 +752,13 @@ where
             (Some(reads), vec![pre])
         };
         let feed = self.feed_for(ev).await?;
-        let mut tx = self.begin().await?;
-        let r = self
-            .other_tx(&mut tx, ev, reads.as_ref(), opts, &feed)
-            .await;
-        let wrote = finish(tx, r, pre).await?;
+        let (reads, feed) = (reads.as_ref(), &feed);
+        let wrote = self
+            .run_tx(opts, pre, |mut tx| async move {
+                let r = self.other_tx(&mut tx, ev, reads, opts, feed).await;
+                (tx, r)
+            })
+            .await?;
         Ok(Emitted {
             event_id: wrote.event_id,
             created_at: wrote.created_at,
@@ -768,11 +856,12 @@ where
                 )
                 .await?;
             }
-            let mut tx = self.begin().await?;
-            let r = self
-                .other_tx(&mut tx, &ev, reads.as_ref(), opts, &feed)
-                .await;
-            finish(tx, r, pre).await
+            let (ev, reads, feed) = (&ev, reads.as_ref(), &feed);
+            self.run_tx(opts, pre, |mut tx| async move {
+                let r = self.other_tx(&mut tx, ev, reads, opts, feed).await;
+                (tx, r)
+            })
+            .await
         }
         .await;
         match result {
