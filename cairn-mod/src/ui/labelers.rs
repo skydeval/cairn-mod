@@ -1680,6 +1680,10 @@ pub async fn step_post(
                 (_, 10) => format!("/ui/labelers/{id}"),
                 (Side::Private, 6) => format!("/ui/labelers/{id}/setup/8"),
                 (Side::Private, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
+                // A labels-only labeler has no twin step.
+                (Side::Public, 7) if l.kind == Kind::LabelsOnly => {
+                    format!("/ui/labelers/{id}/setup/9")
+                }
                 (Side::Public, n) => format!("/ui/labelers/{id}/setup/{}", n + 1),
             };
             no_store(see_other(&next))
