@@ -77,7 +77,18 @@ fn defaults_round_trip() {
     );
     assert_eq!(
         c.private_labeler.signing_key_path,
-        std::path::PathBuf::from("/etc/cairn/private-label.key")
+        Some(std::path::PathBuf::from("/etc/cairn/private-label.key"))
+    );
+    assert_eq!(c.labelers.key_dir, None);
+    assert_eq!(
+        ok(&set(
+            "labelers",
+            "key_dir = \"/var/lib/cairn/labeler-keys\""
+        ))
+        .config
+        .labelers
+        .key_dir,
+        Some(std::path::PathBuf::from("/var/lib/cairn/labeler-keys"))
     );
     assert_eq!(c.private_labeler.pds_url, None);
     assert_eq!(c.private_labeler.repo_key, None);
@@ -232,9 +243,12 @@ fn exit_78_cases() {
             |e| *e == ConfigError::Missing("service.public_url".into()),
         ),
         (
-            "missing service.signing_key_path",
-            MINIMAL.replace("signing_key_path = \"/etc/cairn/label.key\"\n", ""),
-            |e| *e == ConfigError::Missing("service.signing_key_path".into()),
+            "service.signing_key_path not a string",
+            MINIMAL.replace(
+                "signing_key_path = \"/etc/cairn/label.key\"",
+                "signing_key_path = 3",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "service.signing_key_path"),
         ),
         (
             "missing [prism] section",
@@ -353,11 +367,6 @@ fn exit_78_cases() {
             |e| *e == ConfigError::Missing("private_labeler.public_url".into()),
         ),
         (
-            "missing private_labeler.signing_key_path",
-            MINIMAL.replace("signing_key_path = \"/etc/cairn/private-label.key\"\n", ""),
-            |e| *e == ConfigError::Missing("private_labeler.signing_key_path".into()),
-        ),
-        (
             "private_labeler.did not a DID",
             MINIMAL.replace(
                 "did = \"did:web:labels-private.mod.example\"",
@@ -439,6 +448,19 @@ fn exit_78_cases() {
         assert!(check(&e), "{name}: wrong error {e:?}");
         assert_eq!(e.exit_code(), 78, "{name}");
     }
+}
+
+/// ,: a missing `signing_key_path` loads (`cairn serve`
+/// checks it once the database has been read); two missing paths are not
+/// "the same file".
+#[test]
+fn a_missing_signing_key_path_is_checked_at_the_start_not_here() {
+    let none = MINIMAL
+        .replace("signing_key_path = \"/etc/cairn/label.key\"\n", "")
+        .replace("signing_key_path = \"/etc/cairn/private-label.key\"\n", "");
+    let c = ok(&none).config;
+    assert_eq!(c.service.signing_key_path, None);
+    assert_eq!(c.private_labeler.signing_key_path, None);
 }
 
 #[test]

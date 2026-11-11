@@ -30,6 +30,7 @@ use crate::auth::key::SigningKey;
 use crate::config::Config;
 use crate::error::XrpcError;
 use crate::model::labeler::PRIMARY;
+use crate::model::labeler::keyring::{Blocked, KeyRing};
 use crate::model::subject::Subject;
 
 /// The `service_state` key holding both labelers' DIDs.
@@ -102,6 +103,10 @@ pub struct LabelerIdentity {
     pub key: Arc<SigningKey>,
     /// Its labeler (`labeler.id`; [`PRIMARY`] for the primary pair).
     pub labeler_id: i64,
+    /// The key ring, when `cairn serve` attached one: the
+    /// label store signs with the ring's key for this DID and refuses a
+    /// write while the ring says it cannot sign.
+    pub ring: Option<KeyRing>,
 }
 
 impl LabelerIdentity {
@@ -110,6 +115,20 @@ impl LabelerIdentity {
         Labeler {
             src: &self.did,
             key: &self.key,
+            ring: self.ring.as_ref(),
+        }
+    }
+
+    /// Whether this labeler can sign now: a label write
+    /// for it is refused, writing nothing, when it cannot.
+    ///
+    /// # Errors
+    ///
+    /// Why it is unable to sign.
+    pub fn can_sign(&self) -> Result<(), Blocked> {
+        match &self.ring {
+            Some(ring) => ring.signer(&self.did).map(|_| ()),
+            None => Ok(()),
         }
     }
 }
@@ -182,12 +201,14 @@ impl Labelers {
                 did: public_did.to_owned(),
                 key: public_key,
                 labeler_id: PRIMARY,
+                ring: None,
             },
             private: LabelerIdentity {
                 kind: LabelerKind::Private,
                 did: private_did.to_owned(),
                 key: private_key,
                 labeler_id: PRIMARY,
+                ring: None,
             },
             others: Arc::default(),
         }
@@ -201,11 +222,13 @@ impl Labelers {
         public: (&str, Arc<SigningKey>),
         private: Option<(&str, Arc<SigningKey>)>,
     ) -> Self {
+        let ring = self.public.ring.clone();
         let identity = |kind, (did, key): (&str, Arc<SigningKey>)| LabelerIdentity {
             kind,
             did: did.to_owned(),
             key,
             labeler_id,
+            ring: ring.clone(),
         };
         Arc::make_mut(&mut self.others).insert(
             labeler_id,
@@ -278,6 +301,21 @@ impl Labelers {
             out.extend(p.private.as_ref());
         }
         out
+    }
+
+    /// Every identity with `ring` attached, and every
+    /// labeler added afterwards too.
+    #[must_use]
+    pub fn with_ring(mut self, ring: KeyRing) -> Self {
+        self.public.ring = Some(ring.clone());
+        self.private.ring = Some(ring.clone());
+        for p in Arc::make_mut(&mut self.others).values_mut() {
+            p.public.ring = Some(ring.clone());
+            if let Some(t) = &mut p.private {
+                t.ring = Some(ring.clone());
+            }
+        }
+        self
     }
 
     /// The labeler of `kind`.

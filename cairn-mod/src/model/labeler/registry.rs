@@ -14,6 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use sqlx::{PgConnection, PgPool};
 
+use super::keyring::ReloadHook;
 use super::{Live, PRIMARY, store};
 use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
@@ -140,10 +141,20 @@ pub struct Entry {
 }
 
 /// The registry; cloning shares the cache.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Registry {
     pool: PgPool,
     entries: Arc<RwLock<BTreeMap<i64, Entry>>>,
+    /// Run after each notification's reload.
+    hooks: Arc<RwLock<Vec<ReloadHook>>>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("entries", &self.entries)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Read one labeler, or `None` when no row has `id`.
@@ -247,6 +258,7 @@ impl Registry {
         let registry = Self {
             pool: pool.clone(),
             entries: Arc::default(),
+            hooks: Arc::default(),
         };
         registry.reload_all().await?;
         Ok(registry)
@@ -341,6 +353,23 @@ impl Registry {
         if let Err(e) = r {
             tracing::warn!(event = "labeler_config_reload_failed", payload, error = %crate::error::Error::from(e));
         }
+        let hooks = self
+            .hooks
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for hook in hooks {
+            hook().await;
+        }
+    }
+
+    /// Run `hook` after each notification's reload (the key ring joins a
+    /// new key this way, without a restart,).
+    pub fn on_reload(&self, hook: ReloadHook) {
+        self.hooks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(hook);
     }
 }
 

@@ -5,13 +5,17 @@
 //!
 //! 1. [`crate::process::harden`]: no core dumps, crash handlers on alternate
 //!    stacks;
-//! 2. the config and the two labelers' signing key
-//!    files (exit 78 unless each is mode 0600 and owned by the effective UID,
-//!   , or if both hold the same key,);
+//! 2. the config and the two labelers' TOML
+//!    signing key files, read under rules (exit 78 if both hold the
+//!    same key,; a file that does not load is judged once the
+//!    database has been read, );
 //! 3. the instance lock, waited for without exiting;
 //! 4. the database pool, then the labeler DIDs recorded at the first start
 //!   , then  indexes, the import
-//!    of labeler 1 and its backfill;
+//!    of labeler 1 and its backfill,
+//!    then the key ring ([`KeyRing::start`]): a primary identity whose
+//!    active key does not load is exit 78, unless a newer key exists in
+//!    `key_dir`, when it starts unable to sign;
 //! 5. the scope watcher's startup read (E1 within 10 s, else the persisted
 //!    scope, else unscoped,) and the E5 instance clock from
 //!    `service_state`;
@@ -31,7 +35,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use crate::auth::key::SigningKey;
+use crate::auth::key::{KeyFileError, SigningKey};
 use crate::auth::outbound::ServiceSigner;
 use crate::auth::service::ServiceAuth;
 use crate::clients::appview::AppviewClient;
@@ -48,7 +52,9 @@ use crate::db::instance::{self, InstanceLock};
 use crate::error::exit;
 use crate::intake::Intake;
 use crate::model::label_values::LabelValues;
-use crate::model::labeler::Registry;
+use crate::model::labeler::keyring::{KeyRing, TomlKeys};
+use crate::model::labeler::keys::{self, KeyDir};
+use crate::model::labeler::{Live, Registry};
 use crate::model::labels::Labelers;
 use crate::model::labels::identity::{RecordedDids, check_recorded_dids};
 use crate::model::labels::sequencer::Sequencer;
@@ -205,9 +211,22 @@ pub fn outbound_signer(
 /// The production upstreams: the prism clients over the hardened client,
 /// signing as the service with the public labeler's key.
 pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Client, E5Client> {
+    prism_upstreams_with(loaded, Live::from_arc(key))
+}
+
+/// [`prism_upstreams`], signing with the key in `slot` (: the
+/// primary's active key, filled once the key ring has read the database).
+pub fn prism_upstreams_with(
+    loaded: &Loaded,
+    slot: Live<SigningKey>,
+) -> Upstreams<E1Client, E5Client> {
     let http = upstream_http(loaded);
     let resolver = upstream_resolver(loaded, http.clone());
-    let signer = outbound_signer(loaded, key, Arc::new(SystemClock));
+    let signer = ServiceSigner::with_slot(
+        loaded.config.service.did.as_str(),
+        slot,
+        Arc::new(SystemClock),
+    );
     let prism = Arc::new(PrismClient::new(
         http,
         resolver,
@@ -243,8 +262,8 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
         Ok(l) => l,
         Err(code) => return code,
     };
-    let labelers = match load_labelers(&loaded) {
-        Ok(l) => l,
+    let keys = match load_toml_keys(&loaded) {
+        Ok(k) => k,
         Err(code) => return code,
     };
     process::runtime().block_on(async move {
@@ -255,23 +274,47 @@ pub fn run(config_path: &Path, listen: SocketAddr) -> ExitCode {
                 return ExitCode::from(STARTUP_FAILED);
             }
         };
-        serve_until(&loaded, labelers, listen, metrics, shutdown_signal()).await
+        serve_until(&loaded, keys, listen, metrics, shutdown_signal()).await
     })
 }
 
 /// Load `[service] signing_key_path`, the public labeler's key, or
 /// the exit-78 answer: a key file with the wrong mode or owner, or unusable
-/// contents, refuses the start.
+/// contents, or no path set, refuses the command.
 pub fn load_signing_key(loaded: &Loaded) -> Result<SigningKey, ExitCode> {
-    load_key_file(&loaded.config.service.signing_key_path, "service")
+    load_key_file(loaded.config.service.signing_key_path.as_deref(), "service")
 }
 
-fn load_key_file(path: &Path, labeler: &'static str) -> Result<SigningKey, ExitCode> {
-    SigningKey::load(path).map_err(|e| {
-        tracing::error!(event = "signing_key_refused", labeler, error = %e);
-        eprintln!("cairn serve: {e}");
-        ExitCode::from(exit::CONFIG)
-    })
+fn key_setting(labeler: &'static str) -> &'static str {
+    if labeler == "private_labeler" {
+        "[private_labeler] signing_key_path"
+    } else {
+        "[service] signing_key_path"
+    }
+}
+
+/// Load a TOML key file (`labeler`: `service` or `private_labeler`), or
+/// why not; no path set is [`KeyFileError::NotConfigured`].
+pub(crate) fn try_key_file(
+    path: Option<&Path>,
+    labeler: &'static str,
+) -> Result<SigningKey, KeyFileError> {
+    match path {
+        None => Err(KeyFileError::NotConfigured {
+            setting: key_setting(labeler),
+        }),
+        Some(p) => SigningKey::load(p),
+    }
+}
+
+fn load_key_file(path: Option<&Path>, labeler: &'static str) -> Result<SigningKey, ExitCode> {
+    try_key_file(path, labeler).map_err(|e| key_refused(labeler, &e))
+}
+
+fn key_refused(labeler: &str, e: &dyn std::fmt::Display) -> ExitCode {
+    tracing::error!(event = "signing_key_refused", labeler, error = %e);
+    eprintln!("cairn serve: {e}");
+    ExitCode::from(exit::CONFIG)
 }
 
 /// Load both labelers' keys, or the exit-78 answer:
@@ -279,10 +322,71 @@ fn load_key_file(path: &Path, labeler: &'static str) -> Result<SigningKey, ExitC
 pub fn load_labelers(loaded: &Loaded) -> Result<Labelers, ExitCode> {
     let public = load_signing_key(loaded)?;
     let private = load_key_file(
-        &loaded.config.private_labeler.signing_key_path,
+        loaded.config.private_labeler.signing_key_path.as_deref(),
         "private_labeler",
     )?;
     labelers_from(loaded, public, private)
+}
+
+/// The keys `cairn serve` starts with: the TOML
+/// `signing_key_path`s as loaded (or why not; checked once the database has
+/// been read), and the slot every outbound service JWT is signed from,
+/// which the key ring fills with the primary's active key.
+#[derive(Debug, Clone)]
+pub struct StartKeys {
+    /// The TOML keys.
+    pub toml: TomlKeys,
+    /// The outbound signer's key slot.
+    pub outbound: Live<SigningKey>,
+}
+
+impl StartKeys {
+    /// The start's keys from the TOML keys; the slot holds the `[service]`
+    /// key until the ring has read the database (nothing calls out before).
+    pub fn new(toml: TomlKeys) -> Self {
+        let first = toml
+            .public
+            .clone()
+            .unwrap_or_else(|_| Arc::new(SigningKey::generate()));
+        Self {
+            toml,
+            outbound: Live::from_arc(first),
+        }
+    }
+}
+
+impl From<Labelers> for StartKeys {
+    fn from(l: Labelers) -> Self {
+        Self::new(l.into())
+    }
+}
+
+/// Load the TOML keys leniently: a key that does
+/// not load is kept as its error, since the database decides whether it is
+/// needed. Two files holding the same key are still exit 78.
+pub fn load_toml_keys(loaded: &Loaded) -> Result<StartKeys, ExitCode> {
+    let public = try_key_file(loaded.config.service.signing_key_path.as_deref(), "service");
+    let private = try_key_file(
+        loaded.config.private_labeler.signing_key_path.as_deref(),
+        "private_labeler",
+    );
+    if let (Ok(p), Ok(q)) = (&public, &private)
+        && p.same_key(q)
+    {
+        tracing::error!(
+            event = "signing_key_refused",
+            labeler = "private_labeler",
+            error = "the same key as [service] signing_key_path"
+        );
+        eprintln!(
+            "cairn serve: [private_labeler] signing_key_path holds the same key as [service] signing_key_path; each labeler needs its own key"
+        );
+        return Err(ExitCode::from(exit::CONFIG));
+    }
+    Ok(StartKeys::new(TomlKeys {
+        public: public.map(Arc::new),
+        private: private.map(Arc::new),
+    }))
 }
 
 /// The two labelers from their loaded keys, refusing one key for both
@@ -318,12 +422,17 @@ pub fn labelers_from(
 ///    `cairn migrate`);
 /// 2. on the first start, the import of labeler 1, reading `[reports]
 ///    reasons_file` and `[labels] definitions_file` as today's start does
-///    (a file that does not load is exit 78);
+///    (a file that does not load is exit 78), with each identity's uuid
+///    from a `key_dir` sidecar naming its DID, and its TOML key, or no key
+///    row when that key did not load and the sidecar's uuid has a key file
+///    (; a TOML key that did not load with no such fallback is exit
+///    78, as today);
 /// 3. the database's primary pair against the TOML (exit 78 on a
 ///    difference), and `labeler_config_superseded` for a list file still
 ///    set after the import;
-/// 4. the backfill, resumed until its marker is set;
-/// 5. the registry.
+/// 4. a missing sidecar for every identity;
+/// 5. the backfill, resumed until its marker is set;
+/// 6. the registry.
 ///
 /// # Errors
 ///
@@ -332,9 +441,10 @@ pub fn labelers_from(
 pub async fn labeler_start(
     pool: &sqlx::PgPool,
     loaded: &Loaded,
-    labelers: &Labelers,
+    toml: &TomlKeys,
 ) -> Result<Registry, ExitCode> {
     use crate::model::labeler::import;
+    let key_dir = KeyDir::open(loaded.config.labelers.key_dir.as_deref());
     let db_failed = |e: crate::error::Error| {
         tracing::error!(event = "database_unreachable", error = %e);
         ExitCode::from(exit::DATABASE)
@@ -370,12 +480,55 @@ pub async fn labeler_start(
                 eprintln!("cairn serve: [labels] definitions_file: {e}");
                 ExitCode::from(exit::CONFIG)
             })?;
-        let sources = import::Sources::from_config(
+        // The key directory's sidecars: their uuids, and the
+        // no-key-row fallback.
+        let (sidecars, files) = if key_dir.readable() {
+            (
+                key_dir.sidecars().unwrap_or_default(),
+                key_dir.key_files().unwrap_or_default(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let plan = |did: &str, key: &Result<Arc<SigningKey>, KeyFileError>, side: &'static str| {
+            import::plan_keys(did, key.is_ok(), &sidecars, &files).ok_or_else(|| match key {
+                Err(e) => key_refused(side, e),
+                Ok(_) => ExitCode::from(exit::CONFIG),
+            })
+        };
+        let public_plan = plan(config.service.did.as_str(), &toml.public, "service")?;
+        let private_plan = plan(
+            config.private_labeler.did.as_str(),
+            &toml.private,
+            "private_labeler",
+        )?;
+        fn key_of<'k>(
+            k: &'k Result<Arc<SigningKey>, KeyFileError>,
+            p: &import::KeyPlan,
+        ) -> Option<&'k SigningKey> {
+            k.as_ref().ok().filter(|_| p.write_key).map(|k| &**k)
+        }
+        let mut sources = import::Sources::from_config(
             config,
-            (&labelers.public.key, &labelers.private.key),
+            (
+                key_of(&toml.public, &public_plan),
+                key_of(&toml.private, &private_plan),
+            ),
             &definitions,
             &reasons,
         );
+        sources.public.uuid = public_plan.uuid.as_deref();
+        sources.private.uuid = private_plan.uuid.as_deref();
+        for (side, p) in [("public", &public_plan), ("private", &private_plan)] {
+            if !p.write_key {
+                tracing::warn!(
+                    event = "labeler_imported_without_key",
+                    side,
+                    uuid = p.uuid.as_deref(),
+                    "its TOML key did not load and key_dir holds a newer key: it starts unable to sign until cairn admin key adopt"
+                );
+            }
+        }
         match import::import(pool, &sources).await {
             Ok(import::Imported::Now {
                 definitions,
@@ -413,6 +566,11 @@ pub async fn labeler_start(
     if was_imported {
         import::log_superseded(config);
     }
+    match keys::write_missing_sidecars(pool, &key_dir).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(event = "labeler_sidecars_written", count = n),
+        Err(e) => tracing::warn!(event = "labeler_sidecar_write_failed", error = %e),
+    }
     match import::backfill(pool).await {
         Ok(b) if !b.already => tracing::info!(
             event = "labelers_backfill_done",
@@ -447,13 +605,13 @@ async fn shutdown_signal() {
 /// production upstreams ([`prism_upstreams`]).
 pub async fn serve_until(
     loaded: &Loaded,
-    labelers: Labelers,
+    keys: StartKeys,
     listen: SocketAddr,
     metrics: Metrics,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> ExitCode {
-    let upstreams = prism_upstreams(loaded, labelers.public.key.clone());
-    serve_with(loaded, labelers, listen, None, metrics, upstreams, shutdown).await
+    let upstreams = prism_upstreams_with(loaded, keys.outbound.clone());
+    serve_with(loaded, keys, listen, None, metrics, upstreams, shutdown).await
 }
 
 /// Wait for the instance lock, connect, start the scope watcher and the E5
@@ -465,7 +623,7 @@ pub async fn serve_until(
 /// unsent when the start fails before binding.
 pub async fn serve_with<M, I>(
     loaded: &Loaded,
-    labelers: Labelers,
+    keys: impl Into<StartKeys>,
     listen: SocketAddr,
     bound: Option<tokio::sync::oneshot::Sender<SocketAddr>>,
     metrics: Metrics,
@@ -476,6 +634,7 @@ where
     M: MembershipSource + 'static,
     I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
 {
+    let keys: StartKeys = keys.into();
     // The UI's OAuth client key: the same file rules as the signing key
     //; a refused file is a configuration error.
     let oauth_key = match EcKey::load(&loaded.config.ui.oauth_key_path) {
@@ -503,15 +662,19 @@ where
 
     // The labeler DIDs are fixed once used: recorded on the first
     // start, compared on every later one.
-    match check_recorded_dids(&pool, &labelers.public.did, &labelers.private.did).await {
+    let (public_did, private_did) = (
+        loaded.config.service.did.as_str(),
+        loaded.config.private_labeler.did.as_str(),
+    );
+    match check_recorded_dids(&pool, public_did, private_did).await {
         Ok(RecordedDids::Recorded | RecordedDids::Match) => {}
         Ok(RecordedDids::Changed { public, private }) => {
             tracing::error!(
                 event = "labeler_dids_changed",
                 recorded_public = %public,
                 recorded_private = %private,
-                configured_public = %labelers.public.did,
-                configured_private = %labelers.private.did,
+                configured_public = %public_did,
+                configured_private = %private_did,
             );
             eprintln!(
                 "cairn serve: the labeler DIDs differ from those recorded at the first start (public {public}, private {private}); a labeler's DID cannot change once cairn has run"
@@ -523,7 +686,6 @@ where
             return ExitCode::from(exit::DATABASE);
         }
     }
-    let key = labelers.public.key.clone();
 
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
@@ -541,9 +703,55 @@ where
     // : the indexes, the import of labeler 1
     // and the backfill, then the registry the definitions and reasons are
     // read from.
-    let registry = match labeler_start(&pool, loaded, &labelers).await {
+    let registry = match labeler_start(&pool, loaded, &keys.toml).await {
         Ok(r) => r,
         Err(code) => return code,
+    };
+    // The key ring: every identity's active key, loaded and
+    // checked; the primary pair's failure is exit 78 unless a newer key
+    // exists, when it starts unable to sign.
+    let ring = match KeyRing::start(
+        &pool,
+        loaded.config.labelers.key_dir.clone(),
+        keys.toml.clone(),
+        [
+            loaded.config.service.signing_key_path.is_some(),
+            loaded.config.private_labeler.signing_key_path.is_some(),
+        ],
+    )
+    .await
+    {
+        Ok((ring, refusals)) => {
+            if let Some(r) = refusals.first() {
+                tracing::error!(
+                    event = "signing_key_refused",
+                    labeler = %r.side,
+                    did = %r.did,
+                    error = %r.why
+                );
+                eprintln!(
+                    "cairn serve: the {} labeler {} cannot load its active key: {}",
+                    r.side, r.did, r.why
+                );
+                return ExitCode::from(exit::CONFIG);
+            }
+            ring
+        }
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    registry.on_reload(ring.hook());
+    let labelers = ring.primary_labelers(public_did, private_did);
+    // Every outbound service JWT is signed with the primary's active key
+    // (a fresh in-memory key while it has none: its calls then fail at
+    // their receivers,).
+    keys.outbound.set(labelers.public.key.clone());
+    let key = labelers.public.key.clone();
+    let outbound = keys.outbound.clone();
+    let signer = move |clock: Arc<dyn crate::clock::Clock>| {
+        ServiceSigner::with_slot(public_did, outbound.clone(), clock)
     };
     let Some(primary) = registry.primary() else {
         tracing::error!(
@@ -609,7 +817,7 @@ where
         // author's PDS, under the shared own-takedown rule.
         let http = upstream_http(loaded);
         let clock = Arc::new(SystemClock);
-        let signer = outbound_signer(loaded, key.clone(), clock.clone());
+        let signer = signer(clock.clone());
         // The deferral worker in its own
         // task: a slow document fetch never delays the relay passes below.
         background.push(relay::start_verifier(
@@ -708,11 +916,36 @@ where
             loaded.config.prism.did.as_str(),
             loaded.config.prism.url.clone(),
         );
-        Arc::new(Restore::new(
-            E6Client::new(public),
-            E6Client::new(Arc::new(private)),
-        ))
+        // Every further identity whose key loaded asks as itself (
+        //); one with no loaded key is not asked as.
+        let others: Vec<(String, E6Client)> = labelers
+            .identities()
+            .into_iter()
+            .filter(|i| i.labeler_id != crate::model::labeler::PRIMARY)
+            .filter_map(|i| {
+                let key = ring.active_key(&i.did)?;
+                let http = upstream_http(loaded);
+                let resolver = upstream_resolver(loaded, http.clone());
+                let client = PrismClient::private_labeler(
+                    http,
+                    resolver,
+                    ServiceSigner::new(&i.did, key, Arc::new(SystemClock)),
+                    loaded.config.prism.did.as_str(),
+                    loaded.config.prism.url.clone(),
+                );
+                Some((i.did.clone(), E6Client::new(Arc::new(client))))
+            })
+            .collect();
+        let restore = others.iter().fold(
+            Restore::new(E6Client::new(public), E6Client::new(Arc::new(private))),
+            |r, (did, client)| r.with_identity(did, client.clone()),
+        );
+        (Arc::new(restore), others)
     });
+    let (restore, other_e6) = match restore {
+        Some((r, o)) => (Some(r), o),
+        None => (None, Vec::new()),
+    };
     // Media: the author's PDS and `[media] sources`, through the SSRF
     // client rebuilt HTTP/1.1-only; one fetcher (its limits and failure
     // memory) for views and the worker's blob check.
@@ -742,6 +975,7 @@ where
             relays: relay_status,
             started: tokio::time::Instant::now(),
             doc_check: Some(doc_check.clone()),
+            keys: Some(ring.clone()),
         },
         reasons: reasons.clone(),
         service_did: loaded.config.service.did.as_str().to_owned(),
@@ -765,7 +999,7 @@ where
         index: upstreams.e5,
         pds: Arc::new(PdsClient::new(
             intake_http.clone(),
-            outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+            signer(Arc::new(SystemClock)),
             Arc::new(SystemClock),
         )),
         appview: Arc::new(AppviewClient::new(intake_http)),
@@ -804,7 +1038,7 @@ where
         Arc::new(crate::communication::send::SendPath::new(
             PdsClient::new(
                 http.clone(),
-                outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+                signer(Arc::new(SystemClock)),
                 Arc::new(SystemClock),
             ),
             upstream_resolver(loaded, http),
@@ -896,16 +1130,15 @@ where
         });
     }
     // : each identity's confirmation at prism, its own E6
-    // probe at start and then hourly. Further labelers' identities join
-    // once their keys are loaded ().
+    // probe at start and then hourly: the primary pair, and every further
+    // identity whose key loaded at the start.
     let prism_probe_task = restore.as_ref().map(|r| {
-        tokio::spawn(crate::reindex::probe::run(
-            pool.clone(),
-            vec![
-                (labelers.public.did.clone(), r.public.clone()),
-                (labelers.private.did.clone(), r.private.clone()),
-            ],
-        ))
+        let mut probed = vec![
+            (labelers.public.did.clone(), r.public.clone()),
+            (labelers.private.did.clone(), r.private.clone()),
+        ];
+        probed.extend(other_e6.iter().cloned());
+        tokio::spawn(crate::reindex::probe::run(pool.clone(), probed))
     });
     // The re-index check: E6 at most once a minute per subject, the
     // fallback steps on the background E5 class.
@@ -944,7 +1177,7 @@ where
             resolver: upstream_resolver(loaded, purge_http.clone()),
             pds: Arc::new(PdsClient::new(
                 purge_http,
-                outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+                signer(Arc::new(SystemClock)),
                 Arc::new(SystemClock),
             )),
         });
@@ -1007,7 +1240,7 @@ where
         pool: pool.clone(),
         pds: Arc::new(PdsClient::new(
             pusher_http,
-            outbound_signer(loaded, key.clone(), Arc::new(SystemClock)),
+            signer(Arc::new(SystemClock)),
             Arc::new(SystemClock),
         )),
         clock: Arc::new(SystemClock),
@@ -1080,9 +1313,9 @@ where
             }
         })
     };
-    // The key directory's lost hosts join here once its sidecars are
-    // read ().
-    let lost = crate::model::labeler::Live::new(xrpc::hosts::LostHosts::default());
+    // The key directory's lost hosts and its verdict, kept by the
+    // key ring at each of its loads.
+    let lost = ring.lost_hosts();
     let app = xrpc::hosts::dispatch(
         registry.clone(),
         lost,
@@ -1102,6 +1335,7 @@ where
             &loaded.config.private_labeler.public_url,
         ),
         doc_check,
+        Some(ring),
         discovery::FIRST_CHECK,
         discovery::CHECK_EVERY,
     ));
@@ -1424,6 +1658,22 @@ mod tests {
         ),
         ExitCode,
     > {
+        start_with(pool, extra, test_labelers().into()).await
+    }
+
+    /// [`start`] with `keys` as the TOML keys.
+    async fn start_with(
+        pool: &sqlx::PgPool,
+        extra: &str,
+        keys: StartKeys,
+    ) -> Result<
+        (
+            SocketAddr,
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<ExitCode>,
+        ),
+        ExitCode,
+    > {
         let url = db_url(pool).await;
         let oauth = crate::testing::key_file();
         let loaded = crate::testing::config_with_oauth(
@@ -1438,7 +1688,7 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_with(
                 &loaded,
-                test_labelers(),
+                keys,
                 any_port(),
                 Some(bound_tx),
                 metrics,
@@ -1722,6 +1972,209 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(start(&pool, "").await.unwrap_err(), ExitCode::from(78));
+    }
+
+    fn key_dir_toml(dir: &Path) -> String {
+        format!("[labelers]\nkey_dir = \"{}\"", dir.display())
+    }
+
+    /// The public identity's uuid, `can_sign`, and its key rows' states.
+    async fn public_identity(pool: &sqlx::PgPool) -> (String, bool, Vec<String>) {
+        let (uuid, can): (String, bool) = sqlx::query_as(
+            "SELECT uuid::text, can_sign FROM labeler_identity WHERE did = 'did:web:mod.example'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT k.state FROM labeler_key k JOIN labeler_identity i ON i.id = k.identity_id
+             WHERE i.did = 'did:web:mod.example' ORDER BY k.n",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        (uuid, can, states)
+    }
+
+    ///   ("Primary imported with `key_dir` unset"),:
+    /// the primary imported while `key_dir` is unset gets its sidecars at
+    /// the first start after `key_dir` is set.
+    #[sqlx::test]
+    async fn a_primary_imported_without_key_dir_gets_its_sidecars_once_it_is_set(
+        pool: sqlx::PgPool,
+    ) {
+        use crate::model::labeler::keys::KeyDir;
+        db::indexes::build(&pool).await.unwrap();
+        let (_addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        stop(stop_tx, task).await;
+        let dir = crate::testing::key_dir();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let (_addr, stop_tx, task) = start(&pool, &key_dir_toml(&dir)).await.unwrap();
+        stop(stop_tx, task).await;
+        let d = KeyDir::open(Some(&dir));
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT uuid::text, did, host FROM labeler_identity ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows.len(), 2);
+        for (uuid, did, host) in rows {
+            let s = d.read_sidecar(&uuid).unwrap().expect("its sidecar");
+            assert_eq!((s.did, s.host), (did, host));
+            assert!(s.keys.is_empty(), "the TOML key is never listed");
+        }
+    }
+
+    /// , items 1 and 11: a pre-migration database restored
+    /// after the primary's rotation, with the TOML key removed: the import
+    /// reuses the sidecar's uuid and writes no key row, serve starts (twice)
+    /// with the primary unable to sign, never exiting, and `cairn admin key
+    /// adopt` fixes it; the served document then names the adopted key.
+    #[sqlx::test]
+    async fn a_pre_migration_restore_without_the_toml_key_starts_unable_to_sign(
+        pool: sqlx::PgPool,
+    ) {
+        use crate::model::labeler::keys::{KeyDir, Sidecar, SidecarKey};
+        db::indexes::build(&pool).await.unwrap();
+        let dir = crate::testing::key_dir();
+        let uuid = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+        let file = format!("{uuid}-1.key");
+        let rotated = SigningKey::generate();
+        rotated.write_new(&dir.join(&file)).unwrap();
+        KeyDir::open(Some(&dir))
+            .write_sidecar(&Sidecar {
+                uuid: uuid.into(),
+                did: "did:web:mod.example".into(),
+                host: "mod.example".into(),
+                keys: vec![SidecarKey {
+                    n: 1,
+                    file: file.clone(),
+                    public_key: Some(rotated.did_key()),
+                    state: "active".into(),
+                }],
+                forgotten: false,
+            })
+            .unwrap();
+        let keys = StartKeys::new(TomlKeys {
+            public: Err(KeyFileError::NotConfigured {
+                setting: "[service] signing_key_path",
+            }),
+            private: Ok(Arc::new(SigningKey::from_bytes([0x43; 32]))),
+        });
+        let extra = key_dir_toml(&dir);
+        for start_n in 0..2 {
+            let (addr, stop_tx, task) = start_with(&pool, &extra, keys.clone())
+                .await
+                .unwrap_or_else(|code| panic!("start {start_n} exited {code:?}"));
+            let (got, can, states) = public_identity(&pool).await;
+            assert_eq!(got, uuid, "the sidecar's uuid");
+            assert!(!can, "unable to sign");
+            assert!(states.is_empty(), "no key row");
+            // Everything else is served.
+            let resp = reqwest::Client::new()
+                .get(format!("http://{addr}/metrics"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            stop(stop_tx, task).await;
+        }
+        let url = db_url(&pool).await;
+        let loaded = config_with(&url, "/k", &extra);
+        let code = crate::cli::key::run_loaded(
+            &loaded,
+            crate::cli::key::KeyCommand::Adopt {
+                did: "did:web:mod.example".into(),
+                file: file.clone(),
+                yes: false,
+            },
+        )
+        .await;
+        assert_eq!(
+            code,
+            ExitCode::SUCCESS,
+            "the sidecar says active: no prompt"
+        );
+        let (addr, stop_tx, task) = start_with(&pool, &extra, keys).await.unwrap();
+        let (_, can, states) = public_identity(&pool).await;
+        assert!(can, "it signs once adopted");
+        assert_eq!(states, ["active"]);
+        let doc: serde_json::Value =
+            serde_json::from_slice(&did_json(addr, "mod.example").await).unwrap();
+        let label = doc["verificationMethod"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "did:web:mod.example#atproto_label")
+            .unwrap();
+        assert_eq!(label["publicKeyMultibase"], rotated.public_multibase());
+        stop(stop_tx, task).await;
+    }
+
+    /// , : a further identity whose key file is
+    /// swapped while serving is unable to sign, and serve keeps serving.
+    #[sqlx::test]
+    async fn a_swapped_key_file_never_stops_serve(pool: sqlx::PgPool) {
+        use crate::model::labeler::registry::Kind;
+        use crate::testing::labelers::{NewIdentity, insert_labeler};
+        db::indexes::build(&pool).await.unwrap();
+        let dir = crate::testing::key_dir();
+        let (addr, stop_tx, task) = start(&pool, &key_dir_toml(&dir)).await.unwrap();
+        let k2 = SigningKey::generate();
+        let id = insert_labeler(
+            &pool,
+            "eu",
+            Kind::Moderation,
+            NewIdentity {
+                did: "did:web:eu.mod.example",
+                origin: "https://eu.mod.example",
+                key: Some(&k2),
+            },
+            None,
+        )
+        .await;
+        let uuid: String = sqlx::query_scalar(
+            "SELECT uuid::text FROM labeler_identity WHERE did = 'did:web:eu.mod.example'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let path = dir.join(format!("{uuid}-1.key"));
+        let wait_for = |want: bool| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("SELECT pg_notify('cairn_labeler_config', $1)")
+                    .bind(id.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                for _ in 0..200 {
+                    let can: bool = sqlx::query_scalar(
+                        "SELECT can_sign FROM labeler_identity
+                         WHERE did = 'did:web:eu.mod.example'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if can == want {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                false
+            }
+        };
+        // Its file, then a swapped one (another key).
+        k2.write_new(&path).unwrap();
+        assert!(wait_for(true).await, "its own key signs");
+        std::fs::remove_file(&path).unwrap();
+        SigningKey::generate().write_new(&path).unwrap();
+        assert!(wait_for(false).await, "the swapped file: unable to sign");
+        assert!(listening(addr).await, "serve keeps serving");
+        assert!(!did_json(addr, "eu.mod.example").await.is_empty());
+        let (_, can, _) = public_identity(&pool).await;
+        assert!(can, "the primary still signs");
+        stop(stop_tx, task).await;
     }
 
     #[test]

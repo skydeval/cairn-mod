@@ -37,6 +37,38 @@ fn header_of(v: &status::StatusView) -> String {
     status::StatusTemplate { status: v }.render().unwrap()
 }
 
+/// ,: the header names each identity unable to sign and
+/// each lost identity, and says when `key_dir` cannot be read or written;
+/// with none of it, no such line.
+#[test]
+fn the_key_banners_render_from_the_key_ring() {
+    use crate::model::labeler::keyring::KeyHeader;
+    let none = header_of(&status::StatusView::default());
+    for class in [
+        "unable-to-sign",
+        "lost-identity",
+        "key-dir-unreadable",
+        "key-dir-unusable",
+    ] {
+        assert!(!none.contains(class), "{class}");
+    }
+    let h = header_of(&status::StatusView {
+        keys: KeyHeader {
+            unable: vec![("did:web:eu.mod.example".into(), "<b>why</b>".into())],
+            lost: vec![("did:web:gone.example".into(), "gone.example".into())],
+            dir_unreadable: Some("keys: not found".into()),
+            dir_unusable: Some("keys has mode 755".into()),
+        },
+        ..status::StatusView::default()
+    });
+    assert!(h.contains("Unable to sign: did:web:eu.mod.example"), "{h}");
+    assert!(h.contains("&lt;b&gt;why&lt;") && !h.contains("<b>why"));
+    assert!(h.contains("Lost identity: did:web:gone.example (gone.example)"));
+    assert!(h.contains("restored from an older backup?"));
+    assert!(h.contains("The key directory cannot be read (keys: not found)"));
+    assert!(h.contains("labeler_key_dir_unusable: keys has mode 755"));
+}
+
 #[test]
 fn each_banner_renders_from_its_state() {
     use status::{ConnLine, ModeLine, StatusView};
@@ -195,6 +227,7 @@ async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgP
         relays: Arc::new(crate::relay::RelayStatus::new(false)),
         started: tokio::time::Instant::now(),
         doc_check: Some(doc_check.clone()),
+        keys: None,
     };
     let v = status::StatusView::gather(&pool, &src).await.unwrap();
     assert!(v.labels_held && v.timed_held);
@@ -314,6 +347,7 @@ async fn env(pool: &PgPool) -> Env {
             relays: Arc::new(crate::relay::RelayStatus::new(true)),
             started: tokio::time::Instant::now(),
             doc_check: None,
+            keys: None,
         },
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),

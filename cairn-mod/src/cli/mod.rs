@@ -5,6 +5,7 @@
 //! builds what it drives.
 
 pub mod admin;
+pub mod key;
 #[cfg(feature = "probe")]
 pub mod probe;
 pub mod publish_service_record;

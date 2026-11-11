@@ -32,6 +32,22 @@
 {% for (labeler, why) in status.doc_mismatch %}
   <p class="banner doc-mismatch bad">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
 {% endfor %}
+{% for (did, why) in status.keys.unable %}
+  <p class="banner unable-to-sign bad">Unable to sign: {{ did }} writes no label until this is fixed ({{ why }}). Its labels will not verify at consumers while its key and its DID document disagree.</p>
+{% endfor %}
+{% for (did, host) in status.keys.lost %}
+  <p class="banner lost-identity bad">Lost identity: {{ did }} ({{ host }}) is an identity this database does not know; restored from an older backup? Its host answers 404. cairn admin key list shows it.</p>
+{% endfor %}
+{% match status.keys.dir_unreadable %}
+{% when Some with (why) %}
+  <p class="banner key-dir-unreadable bad">The key directory cannot be read ({{ why }}): hosts of no known identity answer 404, and identities whose keys live there are unable to sign.</p>
+{% when None %}
+{% endmatch %}
+{% match status.keys.dir_unusable %}
+{% when Some with (why) %}
+  <p class="banner key-dir-unusable">labeler_key_dir_unusable: {{ why }}. Creating labelers and rotating keys is disabled; keys cairn can read keep working.</p>
+{% when None %}
+{% endmatch %}
 {% if status.timed_held %}
   <p class="banner hold">Timed reversals are held after a restore; scheduled takedowns are held.</p>
 {% endif %}

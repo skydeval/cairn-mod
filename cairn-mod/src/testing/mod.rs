@@ -57,6 +57,16 @@ pub fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("cairn-test-{}-{n}-{name}", std::process::id()))
 }
 
+/// A fresh, empty key directory: mode 0700, owned by this
+/// process's user.
+pub fn key_dir() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_path("labeler-keys");
+    std::fs::create_dir(&path).expect("create key_dir");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    path
+}
+
 /// Write a valid signing key file with mode 0600 and return its path.
 pub fn key_file() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;

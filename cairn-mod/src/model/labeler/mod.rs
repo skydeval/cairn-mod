@@ -15,8 +15,14 @@
 //! - **The first start** of the  binary imports labeler 1 from
 //!   `[service]` and `[private_labeler]`, then backfills the shared tables
 //!  .
+//! - **Keys**: the key directory, its sidecars, generation and the
+//!   operator's remedies ([`keys`]), and the key ring every label write
+//!   signs through, with each identity's unable-to-sign verdict
+//!   ([`keyring`]).
 
 pub mod import;
+pub mod keyring;
+pub mod keys;
 pub mod registry;
 pub mod store;
 
@@ -54,7 +60,12 @@ impl<T> Clone for Live<T> {
 impl<T> Live<T> {
     /// A slot holding `value`.
     pub fn new(value: T) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(value))))
+        Self::from_arc(Arc::new(value))
+    }
+
+    /// A slot holding the shared `value`.
+    pub fn from_arc(value: Arc<T>) -> Self {
+        Self(Arc::new(RwLock::new(value)))
     }
 
     /// The current value.

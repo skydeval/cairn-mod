@@ -65,7 +65,7 @@ async fn import_lists(
     let l = labelers();
     let sources = Sources::from_config(
         &loaded.config,
-        (&l.public.key, &l.private.key),
+        (Some(&*l.public.key), Some(&*l.private.key)),
         definitions,
         reasons,
     );

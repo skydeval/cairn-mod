@@ -15,7 +15,9 @@
 //!
 //! 1. **The label hold**: a takedown, reverseTakedown or label event
 //!    while labels are held after a restore is `503 LabelsHeldAfterRestore`,
-//!    before any read or lock;
+//!    before any read or lock; and such an event whose subject's labeler is
+//!    unable to sign is `503 LabelerKeyUnavailable` or
+//!    `503 LabelerKeyMismatch`;
 //! 2. **scope**: the mode read once, the subject's path
 //!    ([`scope::emit_path`]) and whether it is tracked;
 //! 3. **the lock-free pre-check**: a takedown of a taken-down subject or a
@@ -229,6 +231,7 @@ fn label_error(e: LabelError) -> XrpcError {
             XrpcError::internal()
         }
         LabelError::Route(r) => r.to_xrpc(),
+        LabelError::Unable { did, blocked } => blocked.to_xrpc(&did),
     }
 }
 
@@ -301,7 +304,8 @@ where
         // 0. : the event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
         // lock: `400 SubjectOutOfScope`.
-        opts.labelers
+        let identity = opts
+            .labelers
             .route(ev.labeler_id, &ev.subject)
             .map_err(crate::model::labels::RouteError::to_xrpc)?;
         // 1. The label hold, before any read or lock.
@@ -309,6 +313,12 @@ where
             let mut c = self.pool.acquire().await.map_err(db_error)?;
             if restore::labels_held(&mut c).await.map_err(db_error)? {
                 return Err(restore::held_error());
+            }
+            // : the identity it signs as unable to sign,
+            // before any read or lock (the label store checks again under
+            // the chain-tip lock).
+            if let Err(blocked) = identity.can_sign() {
+                return Err(blocked.to_xrpc(&identity.did));
             }
         }
         // 2. Scope, with the mode read once.

@@ -30,7 +30,12 @@ pub async fn import_primary(pool: &PgPool, config: &Config) -> Registry {
     let reasons = ReasonList::default_list();
     import::import(
         pool,
-        &Sources::from_config(config, (&public, &private), &definitions, &reasons),
+        &Sources::from_config(
+            config,
+            (Some(&public), Some(&private)),
+            &definitions,
+            &reasons,
+        ),
     )
     .await
     .unwrap();

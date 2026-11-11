@@ -17,6 +17,10 @@
 //!   the loaded keys ([`check_documents`]); a mismatch or an unresolvable
 //!   document logs `event = "labeler_did_document_mismatch"` and is shown by
 //!   the status header ([`DocCheck`]) until a check matches. Never an exit.
+//!   Each parsed document's `#atproto_label` also goes to the key ring
+//!  : naming a key the identity
+//!   rotated away from blocks its label writes, and the check then runs
+//!   every minute until a document names its active key again.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -25,6 +29,7 @@ use serde_json::json;
 
 use crate::clients::did::{DidResolver, Freshness};
 use crate::config::NormalizedUrl;
+use crate::model::labeler::keyring::KeyRing;
 use crate::model::labeler::registry::{DocMode, Identity};
 use crate::model::labels::{LabelerKind, Labelers};
 
@@ -203,10 +208,27 @@ pub fn expected(
 /// its origin and `#atproto_label` with its key; record and log each
 /// verdict.
 pub async fn check_documents(resolver: &DidResolver, expected: &[Expected], status: &DocCheck) {
+    check_documents_with(resolver, expected, status, None).await;
+}
+
+/// [`check_documents`], also telling the key ring each parsed document's
+/// `#atproto_label` (: a document naming a key the identity
+/// rotated away from blocks its label writes; any other mismatch stays this
+/// banner).
+pub async fn check_documents_with(
+    resolver: &DidResolver,
+    expected: &[Expected],
+    status: &DocCheck,
+    ring: Option<&KeyRing>,
+) {
     for e in expected {
         let why = match resolver.resolve(&e.did, Freshness::Fresh).await {
             Err(err) => Some(format!("the document cannot be resolved: {err}")),
             Ok(doc) => {
+                if let Some(ring) = ring {
+                    ring.observe_document(&e.did, doc.verification_key("atproto_label"))
+                        .await;
+                }
                 let endpoint = doc
                     .service_endpoint("atproto_labeler")
                     .and_then(|u| NormalizedUrl::parse(u.as_str()).ok());
@@ -235,19 +257,31 @@ pub async fn check_documents(resolver: &DidResolver, expected: &[Expected], stat
     }
 }
 
+/// How often a document is checked while the key ring blocks an identity
+/// for a rotated-away document.
+pub const BLOCKED_CHECK_EVERY: Duration = Duration::from_secs(60);
+
 /// The check task: `first` after it starts (the listener is bound by then),
-/// then every `every`.
+/// then every `every`, or every minute while `ring` blocks an identity for
+/// a rotated-away document.
 pub async fn run_document_check(
     resolver: DidResolver,
     expected: [Expected; 2],
     status: Arc<DocCheck>,
+    ring: Option<KeyRing>,
     first: Duration,
     every: Duration,
 ) {
     tokio::time::sleep(first).await;
     loop {
-        check_documents(&resolver, &expected, &status).await;
-        tokio::time::sleep(every).await;
+        check_documents_with(&resolver, &expected, &status, ring.as_ref()).await;
+        let blocked = ring.as_ref().is_some_and(KeyRing::any_rotated_away);
+        tokio::time::sleep(if blocked {
+            every.min(BLOCKED_CHECK_EVERY)
+        } else {
+            every
+        })
+        .await;
     }
 }
 
@@ -446,6 +480,7 @@ mod tests {
             resolver(&stub).await,
             exp,
             status.clone(),
+            None,
             Duration::from_millis(500),
             Duration::from_secs(3600),
         ));

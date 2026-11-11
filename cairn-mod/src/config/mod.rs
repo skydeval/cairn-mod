@@ -8,9 +8,12 @@
 //! the errors of, none of which depend on prism's live state:
 //!
 //! - a file that cannot be read or parsed;
-//! - a missing or unusable required key (`[service] did`, `public_url`,
-//!   `signing_key_path`; the same three of `[private_labeler]`; `[prism]
-//!   did`; `[ui] oauth_key_path`; the database URL in the environment);
+//! - a missing or unusable required key (`[service] did`, `public_url`;
+//!   the same two of `[private_labeler]`; `[prism] did`; `[ui]
+//!   oauth_key_path`; the database URL in the environment). A missing
+//!   `signing_key_path` is checked by `cairn serve` once the database has
+//!   been read: it is exit 78 there unless the
+//!   identity's key no longer comes from it;
 //! - a labeler identity key (`did`, `public_url`, `signing_key_path`,
 //!   `pds_url`, `repo_key` of `[service]` or `[private_labeler]`) with a bad
 //!   value, a `public_url` that is not an https origin (no path), or the two
@@ -158,6 +161,8 @@ pub struct Config {
     pub reports: ReportsConfig,
     /// `[labels]`.
     pub labels: LabelsConfig,
+    /// `[labelers]`.
+    pub labelers: LabelersConfig,
     /// `[assignments]`.
     pub assignments: AssignmentsConfig,
     /// `[inbox]`.
@@ -205,8 +210,10 @@ pub struct ServiceConfig {
     pub did: Did,
     /// cairn's public https URL. Required.
     pub public_url: NormalizedUrl,
-    /// The label signing key file. Required.
-    pub signing_key_path: PathBuf,
+    /// The label signing key file. Checked once the database has
+    /// been read: required until the identity's first
+    /// rotation, neither read nor required after it.
+    pub signing_key_path: Option<PathBuf>,
     /// Optional: the PDS hosting the service account's repo, where
     /// `publish-service-record` writes (else the service DID document's
     /// `#atproto_pds`). For a `did:web` service DID it is also published
@@ -227,8 +234,9 @@ pub struct PrivateLabelerConfig {
     pub did: Did,
     /// Its https origin, on a different host from `[service] public_url`.
     pub public_url: NormalizedUrl,
-    /// Its label signing key file: a different file and key.
-    pub signing_key_path: PathBuf,
+    /// Its label signing key file: a different file and key. Checked
+    /// as `[service] signing_key_path` is.
+    pub signing_key_path: Option<PathBuf>,
     /// Optional: the PDS hosting its repo (its service record).
     pub pds_url: Option<NormalizedUrl>,
     /// Optional: its repo's `#atproto` key (multibase), for a `did:web`
@@ -394,6 +402,15 @@ pub struct ReportsConfig {
 pub struct LabelsConfig {
     /// Optional label definitions file.
     pub definitions_file: Option<PathBuf>,
+}
+
+/// `[labelers]`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LabelersConfig {
+    /// The key directory: generated keys and every identity's
+    /// sidecar. Unset: no new labelers or rotations; the primary pair keeps
+    /// working.
+    pub key_dir: Option<PathBuf>,
 }
 
 /// `[assignments]`.

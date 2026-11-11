@@ -22,8 +22,8 @@
 //! moderation labeler's public identity, its twin's DID) stay the same.
 //!
 //! The lost hosts and the `key_dir` verdict ([`LostHosts`]) are a [`Live`]
-//! slot that the key directory's sidecar reader fills (); until it
-//! does, no host is lost.
+//! slot that the key ring fills from the key directory's sidecars at each
+//! of its loads ([`crate::model::labeler::keyring::KeyRing::lost_hosts`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;

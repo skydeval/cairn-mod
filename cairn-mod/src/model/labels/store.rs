@@ -28,6 +28,7 @@ use crate::db::txn::{LockOrderError, OrderedTx, TxError};
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
+use crate::model::labeler::keyring::{Blocked, KeyRing};
 
 /// One labeler's signer: its DID (`src`) and `#atproto_label` key (L66,
 ///). The write entry points take both labelers and route each label
@@ -38,6 +39,9 @@ pub struct Labeler<'a> {
     pub src: &'a str,
     /// The label key.
     pub key: &'a SigningKey,
+    /// The key ring, when attached: its key for `src`
+    /// signs, and its verdict refuses a write while `src` cannot sign.
+    pub ring: Option<&'a KeyRing>,
 }
 
 /// A label write failure.
@@ -52,6 +56,14 @@ pub enum LabelError {
     /// The acting labeler has no identity for the subject.
     #[error(transparent)]
     Route(#[from] super::identity::RouteError),
+    /// The labeler is unable to sign: nothing is written.
+    #[error("the labeler {did} is unable to sign: {}", blocked.why())]
+    Unable {
+        /// The labeler's DID.
+        did: String,
+        /// Why.
+        blocked: Blocked,
+    },
 }
 
 impl From<sqlx::Error> for LabelError {
@@ -93,9 +105,22 @@ async fn insert(
     event_id: Option<i64>,
 ) -> Result<StoredLabel, LabelError> {
     let conn = tx.after_chain_tip()?;
+    // The ring's verdict, under the chain-tip lock: an
+    // identity unable to sign writes nothing.
+    let ring_key = match labeler.ring.map(|r| r.signer(labeler.src)) {
+        Some(Err(blocked)) => {
+            return Err(LabelError::Unable {
+                did: labeler.src.to_owned(),
+                blocked,
+            });
+        }
+        Some(Ok(k)) => k,
+        None => None,
+    };
+    let key = ring_key.as_deref().unwrap_or(labeler.key);
     label.src = labeler.src.to_owned();
     label.ver = 1;
-    let sig = sign_label(labeler.key, &label)?;
+    let sig = sign_label(key, &label)?;
     label.sig = Some(sig);
     // `seq`: one more than the labeler's highest (1 for its first label).
     // The chain-tip lock serializes every insert, so no two take the same

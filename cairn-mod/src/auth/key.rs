@@ -24,11 +24,17 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::config::SIGNING_KEY_ENV;
 
 /// Why a key file was refused.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum KeyFileError {
     /// `CAIRN_SIGNING_KEY` is set.
     #[error("{SIGNING_KEY_ENV} is set; the signing key must be a file")]
     EnvironmentSet,
+    /// The setting that names the file is not set.
+    #[error("{setting} is not set")]
+    NotConfigured {
+        /// The setting.
+        setting: &'static str,
+    },
     /// The file or its metadata could not be read.
     #[error("cannot read signing key file {path}: {kind}")]
     Io {
@@ -153,6 +159,48 @@ impl SigningKey {
 
     fn keypair(&self) -> K256Keypair {
         K256Keypair::from_private_key(&self.0).expect("checked at load")
+    }
+
+    /// A fresh key: 32 bytes from the OS random
+    /// source, drawn again until they are a valid secp256k1 scalar (non-zero
+    /// and below the group order). Every buffer is zeroed.
+    pub fn generate() -> Self {
+        loop {
+            let mut raw = proto_blue::crypto::random_bytes(32);
+            let mut bytes = [0u8; 32];
+            bytes.copy_from_slice(&raw);
+            raw.zeroize();
+            if K256Keypair::from_private_key(&bytes).is_ok() {
+                return Self(bytes);
+            }
+            bytes.zeroize();
+        }
+    }
+
+    /// Write the key to a new file at `path` as 64 hex characters: created
+    /// with `O_CREAT | O_EXCL | O_WRONLY` and mode `0600` (so it never
+    /// exists at a looser mode, and an existing file is never overwritten),
+    /// set to exactly `0600` whatever the umask, then `fsync`ed. The caller
+    /// `fsync`s the directory.
+    ///
+    /// # Errors
+    ///
+    /// An I/O error; `AlreadyExists` when `path` exists.
+    pub fn write_new(&self, path: &Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let mut text = hex::encode(self.0);
+        text.push('\n');
+        let written = file.write_all(text.as_bytes());
+        text.zeroize();
+        written?;
+        file.sync_all()
     }
 }
 
@@ -320,6 +368,33 @@ mod tests {
             SigningKey::load_with_env(&missing, &no_env).unwrap_err(),
             KeyFileError::Io { .. }
         ));
+    }
+
+    /// : a fresh key is a valid scalar from the OS
+    /// random source, written once (never over an existing file) with mode
+    /// exactly 0600, and reads back through the loader as the same key.
+    #[test]
+    fn a_generated_key_is_written_0600_once_and_reads_back() {
+        let a = SigningKey::generate();
+        let b = SigningKey::generate();
+        assert!(!a.same_key(&b), "two draws differ");
+        assert!(K256Keypair::from_private_key(&a.0).is_ok());
+        let path = crate::testing::temp_path("generated.key");
+        a.write_new(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let loaded = SigningKey::load_with_env(&path, &no_env).unwrap();
+        assert!(loaded.same_key(&a));
+        assert_eq!(loaded.did_key(), a.did_key());
+        // Never overwritten: the second write is refused and the file is
+        // still the first key.
+        let err = b.write_new(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            SigningKey::load_with_env(&path, &no_env)
+                .unwrap()
+                .same_key(&a)
+        );
     }
 
     #[test]

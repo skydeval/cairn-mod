@@ -29,11 +29,15 @@
 //! sequence and every subscriber's cursor continue, and the documents built
 //! from the imported rows are the ones served today.
 //!
-//! **The import without a key**. An
-//! identity may be imported with no key row, and with a given uuid, when its
-//! TOML key file is missing and its `key_dir` sidecar lists a newer key; the
-//! sidecar and its rule come with the key directory. Until then every
-//! import writes both keys.
+//! **Sidecars and the import without a key**.
+//! The import reuses the uuid of a `key_dir` sidecar naming the DID it
+//! imports, so a database restored from before the migration, re-imported,
+//! still matches its rotated key files. When an identity's TOML key file
+//! (or its `signing_key_path` setting) is missing and that sidecar's uuid
+//! has a key file in `key_dir`, the identity is written with no key row
+//! ([`plan_keys`]): the files are named by no row, the "newer key exists"
+//! rule holds, and serve starts with it unable to sign until `cairn admin
+//! key adopt` gives it an active key.
 
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
@@ -101,10 +105,11 @@ pub struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
-    /// The primary pair from `config`, with the loaded keys and lists.
+    /// The primary pair from `config`, with the loaded keys (`None`: the
+    /// sidecar fallback, no key row) and lists.
     pub fn from_config(
         config: &'a Config,
-        keys: (&'a SigningKey, &'a SigningKey),
+        keys: (Option<&'a SigningKey>, Option<&'a SigningKey>),
         definitions: &'a LabelValues,
         reasons: &'a ReasonList,
     ) -> Self {
@@ -114,7 +119,7 @@ impl<'a> Sources<'a> {
                 origin: &config.service.public_url,
                 pds_url: config.service.pds_url.as_ref(),
                 repo_key: config.service.repo_key.as_deref(),
-                key: Some(keys.0),
+                key: keys.0,
                 uuid: None,
             },
             private: TomlIdentity {
@@ -122,7 +127,7 @@ impl<'a> Sources<'a> {
                 origin: &config.private_labeler.public_url,
                 pds_url: config.private_labeler.pds_url.as_ref(),
                 repo_key: config.private_labeler.repo_key.as_deref(),
-                key: Some(keys.1),
+                key: keys.1,
                 uuid: None,
             },
             definitions,
@@ -139,6 +144,47 @@ impl<'a> Sources<'a> {
             },
         }
     }
+}
+
+/// One identity's key for the import, from its TOML key and
+/// the key directory's sidecars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyPlan {
+    /// The uuid of a sidecar naming the DID, reused.
+    pub uuid: Option<String>,
+    /// Whether the TOML key is written as its `n = 0` row (`false`: the
+    /// sidecar fallback, no key row).
+    pub write_key: bool,
+}
+
+/// Plan identity `did`'s import: reuse the uuid of a sidecar naming it;
+/// write its TOML key when it loaded (`toml_loaded`); otherwise fall back to
+/// no key row when that sidecar's uuid has a key file in `key_dir`
+/// (`files`). `None`: the TOML key did not load and there is no fallback
+/// (the start exits 78, as today).
+pub fn plan_keys(
+    did: &str,
+    toml_loaded: bool,
+    sidecars: &[super::keys::Sidecar],
+    files: &[super::keys::KeyFileName],
+) -> Option<KeyPlan> {
+    let uuid = sidecars
+        .iter()
+        .find(|s| s.did == did)
+        .map(|s| s.uuid.clone());
+    if toml_loaded {
+        return Some(KeyPlan {
+            uuid,
+            write_key: true,
+        });
+    }
+    let has_file = uuid
+        .as_ref()
+        .is_some_and(|u| files.iter().any(|f| &f.uuid == u));
+    has_file.then_some(KeyPlan {
+        uuid,
+        write_key: false,
+    })
 }
 
 /// How an identity's document is published, from its DID and origin: a

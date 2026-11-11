@@ -7,8 +7,10 @@
 //!  , service-record drift, the label hold (one hold over
 //!   both labelers) and the subscribeLabels connections recorded during it,
 //!   each with its labeler, the timed-reversal hold, relays silent
-//!   for 5 minutes, relay log off, and a labeler whose DID document
-//!   did not match at the last check.
+//!   for 5 minutes, relay log off, a labeler whose DID document
+//!   did not match at the last check, and, from the key ring
+//!  , each identity unable to sign, each lost
+//!   identity, and a key directory that cannot be read or written.
 //!
 //! [`StatusView::gather`] reads the live sources; the view itself is plain
 //! data, so each banner renders from a fixture. Also served alone at
@@ -24,6 +26,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 
 use crate::clients::prism::PrismClient;
+use crate::model::labeler::keyring::{KeyHeader, KeyRing};
 use crate::model::labels::sequencer::{CONNECTIONS_KEY, HOLD_KEY};
 use crate::model::scope::{ModeView, ScopeHandle};
 use crate::relay::RelayStatus;
@@ -84,6 +87,9 @@ pub struct StatusView {
     pub relays_off: bool,
     /// No relay frame for 5 minutes.
     pub relays_silent: bool,
+    /// The keys: identities unable to sign, lost
+    /// identities, and the key directory's state.
+    pub keys: KeyHeader,
 }
 
 /// Where the header's facts come from.
@@ -99,6 +105,8 @@ pub struct StatusSources {
     pub started: Instant,
     /// The labeler DID-document check, when one runs.
     pub doc_check: Option<Arc<DocCheck>>,
+    /// The key ring, when `cairn serve` runs one.
+    pub keys: Option<KeyRing>,
 }
 
 fn time(t: DateTime<Utc>) -> String {
@@ -127,6 +135,7 @@ impl StatusView {
                     .map(|(k, why)| (k.as_str().to_owned(), why))
                     .collect()
             }),
+            keys: src.keys.as_ref().map(KeyRing::header).unwrap_or_default(),
             ..Self::default()
         };
         if let ModeView::Scoped {

@@ -14,6 +14,7 @@ use chrono::TimeDelta;
 use super::jwt::{self, Claims, Header};
 use super::key::SigningKey;
 use crate::clock::Clock;
+use crate::model::labeler::Live;
 
 /// The lifetime of every token cairn signs.
 pub const TOKEN_LIFETIME: TimeDelta = TimeDelta::seconds(60);
@@ -22,16 +23,23 @@ pub const TOKEN_LIFETIME: TimeDelta = TimeDelta::seconds(60);
 #[derive(Debug, Clone)]
 pub struct ServiceSigner {
     iss: String,
-    key: Arc<SigningKey>,
+    key: Live<SigningKey>,
     clock: Arc<dyn Clock>,
 }
 
 impl ServiceSigner {
     /// A signer for `service_did`, with the label key.
     pub fn new(service_did: &str, key: Arc<SigningKey>, clock: Arc<dyn Clock>) -> Self {
+        Self::with_slot(service_did, Live::from_arc(key), clock)
+    }
+
+    /// A signer for `service_did` with the key in `slot`: every token is
+    /// signed with the slot's key at that moment (`cairn serve` fills it
+    /// once the key ring has read the database, ).
+    pub fn with_slot(service_did: &str, slot: Live<SigningKey>, clock: Arc<dyn Clock>) -> Self {
         Self {
             iss: format!("{service_did}#atproto_labeler"),
-            key,
+            key: slot,
             clock,
         }
     }
@@ -56,7 +64,8 @@ impl ServiceSigner {
             jti: hex::encode(proto_blue::crypto::random_bytes(16)),
             lxm: lxm.to_owned(),
         };
-        jwt::assemble(&header, &claims, |input| self.key.sign(input).to_vec())
+        let key = self.key.get();
+        jwt::assemble(&header, &claims, |input| key.sign(input).to_vec())
     }
 
     /// The `Authorization` header value for a token for `aud` and `lxm`.

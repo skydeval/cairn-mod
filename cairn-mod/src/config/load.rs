@@ -67,6 +67,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out, rules)?;
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
+    let labelers = load_labelers(Section::take(&mut root, "labelers", out), out);
     let assignments = load_assignments(Section::take(&mut root, "assignments", out), out);
     let inbox = load_inbox(Section::take(&mut root, "inbox", out), out)?;
     let strikes = load_strikes(Section::take(&mut root, "strikes", out), out)?;
@@ -99,6 +100,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             enforcement,
             reports,
             labels,
+            labelers,
             assignments,
             inbox,
             strikes,
@@ -230,7 +232,15 @@ fn load_labeler_identity(
             "must be an https origin (scheme, host, optional port), with no path",
         ));
     }
-    let signing_key_path = s.req_str("signing_key_path")?.into();
+    // Optional here: `cairn serve` checks it once the database has been read
+    //. A value that is not a string still fails.
+    let signing_key_path = s.strict_opt("signing_key_path", |v| {
+        if v.is_empty() {
+            Err("empty".to_owned())
+        } else {
+            Ok(std::path::PathBuf::from(v))
+        }
+    })?;
     let pds_url = s.strict_opt("pds_url", |v| rules.https(v))?;
     let repo_key = s.strict_opt("repo_key", |v| {
         let mb = v.strip_prefix("did:key:").unwrap_or(v);
@@ -274,7 +284,7 @@ fn check_labelers(
             "the same host as [service] public_url; the private labeler needs its own host",
         ));
     }
-    if public.signing_key_path == private.signing_key_path {
+    if public.signing_key_path.is_some() && public.signing_key_path == private.signing_key_path {
         return Err(ConfigError::invalid(
             "private_labeler.signing_key_path",
             "the same file as [service] signing_key_path; the private labeler needs its own key",
@@ -653,6 +663,14 @@ fn load_labels(mut s: Section, out: &mut Vec<SetAside>) -> LabelsConfig {
     let definitions_file = s.opt_path("definitions_file", out);
     s.finish(out);
     LabelsConfig { definitions_file }
+}
+
+/// `[labelers]`: `key_dir`, a path. Whether it is usable is
+/// checked at startup, not here.
+fn load_labelers(mut s: Section, out: &mut Vec<SetAside>) -> LabelersConfig {
+    let key_dir = s.opt_path("key_dir", out);
+    s.finish(out);
+    LabelersConfig { key_dir }
 }
 
 fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigError> {

@@ -23,6 +23,7 @@ use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
 mod email;
+mod keys;
 mod policy;
 mod strikes;
 

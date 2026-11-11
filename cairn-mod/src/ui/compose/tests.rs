@@ -95,6 +95,7 @@ async fn env_with(pool: &PgPool, panel: PanelConfig) -> Env {
             relays: Arc::new(crate::relay::RelayStatus::new(false)),
             started: tokio::time::Instant::now(),
             doc_check: None,
+            keys: None,
         },
         reasons: ReasonList::default_list().into(),
         service_did: loaded.config.service.did.as_str().to_owned(),

@@ -140,6 +140,13 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: LabelerCommand,
     },
+    /// Labeler keys and the key directory (): list, adopt, dismiss,
+    /// forget.
+    Key {
+        /// The key command to run.
+        #[command(subcommand)]
+        command: super::key::KeyCommand,
+    },
 }
 
 /// `cairn admin labeler …`.
@@ -295,6 +302,7 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             };
             super::runtime().block_on(reindex_note_resolve(&loaded, id, &reason))
         }
+        AdminCommand::Key { command } => super::key::run(command, config_path),
         AdminCommand::Labeler {
             command: LabelerCommand::Probe { did },
         } => {
@@ -308,9 +316,8 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
 }
 
 /// `cairn admin labeler probe <did>` (operator tier; ,
-/// ): the identity's E6 probe, signed with its key. The primary
-/// pair's keys are the TOML's; a further labeler's key lives in the key
-/// directory, which this command does not load yet ().
+/// ): the identity's E6 probe, signed with its active key (the
+/// TOML's for the primary pair's imported keys, else its `key_dir` file).
 async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
     use std::sync::Arc;
 
@@ -319,13 +326,15 @@ async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let row: Result<Option<(i64, String)>, sqlx::Error> =
-        sqlx::query_as("SELECT labeler_id, side FROM labeler_identity WHERE did = $1")
-            .bind(did)
-            .fetch_optional(&pool)
-            .await;
-    let (labeler_id, side) = match row {
-        Ok(Some(r)) => r,
+    // The identity's active key, loaded as the key ring loads it (
+    //): the TOML key for the primary pair's imported keys, a key_dir
+    // file otherwise.
+    let key = match super::key::active_key(&pool, loaded, did).await {
+        Ok(Some(Ok(k))) => k,
+        Ok(Some(Err(why))) => {
+            eprintln!("cairn admin labeler probe: {did}: its key is not available: {why}");
+            return ExitCode::from(PROBE_UNAVAILABLE);
+        }
         Ok(None) => {
             eprintln!("cairn admin labeler probe: no labeler identity has the DID {did}");
             return ExitCode::from(BAD_ARGUMENT);
@@ -338,31 +347,10 @@ async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
             return ExitCode::from(exit::DATABASE);
         }
     };
-    if labeler_id != crate::model::labeler::PRIMARY {
-        eprintln!(
-            "cairn admin labeler probe: {did}: this identity's key is not available to cairn admin yet"
-        );
-        return ExitCode::from(PROBE_UNAVAILABLE);
-    }
-    let path = if side == "private" {
-        &loaded.config.private_labeler.signing_key_path
-    } else {
-        &loaded.config.service.signing_key_path
-    };
-    let key = match crate::auth::key::SigningKey::load(path) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("cairn admin labeler probe: {e}");
-            return ExitCode::from(exit::CONFIG);
-        }
-    };
     let http = super::serve::upstream_http(loaded);
     let resolver = super::serve::upstream_resolver(loaded, http.clone());
-    let signer = crate::auth::outbound::ServiceSigner::new(
-        did,
-        Arc::new(key),
-        Arc::new(crate::clock::SystemClock),
-    );
+    let signer =
+        crate::auth::outbound::ServiceSigner::new(did, key, Arc::new(crate::clock::SystemClock));
     let client = crate::clients::prism::e6::E6Client::new(Arc::new(
         crate::clients::prism::PrismClient::private_labeler(
             http,
