@@ -68,3 +68,60 @@
 		reverse_proxy cairn:8080
 	}
 }
+
+# Further labelers. Each identity has its own host; add a
+# site per host, as its labeler's Overview shows it, and route the host to
+# cairn in DNS. cairn tells the hosts apart by Host, so pass it through as
+# is. The UI is the primary's only (the {$CAIRN_DOMAIN} site above).
+#
+# A moderation labeler's public host proxies everything:
+#
+# eu.cairn.example {
+#	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#
+#	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats
+#	handle @long {
+#		reverse_proxy cairn:8080 {
+#			transport http {
+#				response_header_timeout 200s
+#				read_timeout 200s
+#			}
+#		}
+#	}
+#
+#	handle {
+#		reverse_proxy cairn:8080
+#	}
+# }
+#
+# A twin's host proxies its DID document and the two label routes only,
+# with no access log (prism's Authorization header is never logged):
+#
+# eu-private.cairn.example {
+#	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#
+#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels
+#	handle @labels {
+#		reverse_proxy cairn:8080
+#	}
+#
+#	handle {
+#		respond 404
+#	}
+# }
+#
+# A labels-only labeler's host adds createReport, so a report sent to it
+# gets cairn's 400:
+#
+# pronouns.cairn.example {
+#	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#
+#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/com.atproto.moderation.createReport
+#	handle @labels {
+#		reverse_proxy cairn:8080
+#	}
+#
+#	handle {
+#		respond 404
+#	}
+# }

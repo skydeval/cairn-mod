@@ -57,10 +57,54 @@ pub const MAX_RECORDED: i32 = 1000;
 
 const POLL: Duration = Duration::from_secs(5);
 
-/// The process's label fan-out: one channel per labeler.
+/// One labeler identity's fan-out channel.
+type Channel = (String, broadcast::Sender<Arc<StoredLabel>>);
+
+/// The process's label fan-out: one channel per labeler identity. With the
+/// registry, an identity created after the start gets its channel on the
+/// registry's change notification, before the registry reloads, so its
+/// origin is never served before its stream exists.
 #[derive(Debug, Clone)]
 pub struct Sequencer {
-    channels: Arc<Vec<(String, broadcast::Sender<Arc<StoredLabel>>)>>,
+    channels: Arc<std::sync::RwLock<Vec<Channel>>>,
+}
+
+/// Add a channel, starting at its head, for every identity in
+/// `labeler_identity` that has none yet.
+async fn add_identities(
+    pool: &PgPool,
+    channels: &std::sync::RwLock<Vec<Channel>>,
+    lasts: &mut std::collections::HashMap<String, i64>,
+    buffer: usize,
+) {
+    let dids: Vec<String> = match sqlx::query_scalar("SELECT did FROM labeler_identity")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
+            return;
+        }
+    };
+    for did in dids {
+        if lasts.contains_key(&did) {
+            continue;
+        }
+        let h = match head(pool, &did).await {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(event = "label_sequencer_read_failed", error = %crate::error::Error::from(e));
+                continue;
+            }
+        };
+        lasts.insert(did.clone(), h);
+        let (tx, _) = broadcast::channel(buffer);
+        channels
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((did, tx));
+    }
 }
 
 /// `src`'s rows with `after < seq <= upto`, in `seq` order, at most
@@ -149,13 +193,19 @@ impl Sequencer {
             listener.listen(CONFIG_CHANNEL).await?;
         }
         let mut channels = Vec::with_capacity(srcs.len());
-        let mut lasts = Vec::with_capacity(srcs.len());
+        let mut lasts = std::collections::HashMap::with_capacity(srcs.len());
         for src in srcs {
+            if lasts.contains_key(*src) {
+                continue;
+            }
             let (tx, _) = broadcast::channel(buffer);
             channels.push(((*src).to_owned(), tx));
-            lasts.push(head(&pool, src).await?);
+            lasts.insert((*src).to_owned(), head(&pool, src).await?);
         }
-        let channels = Arc::new(channels);
+        let channels = Arc::new(std::sync::RwLock::new(channels));
+        if registry.is_some() {
+            add_identities(&pool, &channels, &mut lasts, buffer).await;
+        }
         let out = channels.clone();
         tokio::spawn(async move {
             loop {
@@ -164,6 +214,9 @@ impl Sequencer {
                         Ok(Some(n)) => {
                             if n.channel() == CONFIG_CHANNEL {
                                 if let Some(registry) = &registry {
+                                    // A new identity's stream first, then
+                                    // the registry that serves its origin.
+                                    add_identities(&pool, &out, &mut lasts, buffer).await;
                                     registry.on_notification(n.payload()).await;
                                 }
                                 // A configuration change commits no label.
@@ -175,6 +228,7 @@ impl Sequencer {
                         // gone, so reload every labeler.
                         Ok(None) => {
                             if let Some(registry) = &registry {
+                                add_identities(&pool, &out, &mut lasts, buffer).await;
                                 registry.on_notification("").await;
                             }
                         }
@@ -183,9 +237,16 @@ impl Sequencer {
                     () = tokio::time::sleep(POLL) => {}
                 }
                 // Drain everything committed above each labeler's `last`.
-                // (The notification names the labeler; draining both is as
-                // cheap and also covers a lost one.)
-                for ((src, tx), last) in out.iter().zip(lasts.iter_mut()) {
+                // (The notification names the labeler; draining every one
+                // is as cheap and also covers a lost one.)
+                let snapshot: Vec<Channel> = out
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                for (src, tx) in &snapshot {
+                    let Some(last) = lasts.get_mut(src) else {
+                        continue;
+                    };
                     loop {
                         let rows = match page(&pool, src, *last, i64::MAX).await {
                             Ok(r) => r,
@@ -215,6 +276,8 @@ impl Sequencer {
     /// nothing committed between the two is missed.
     pub fn subscribe(&self, src: &str) -> Option<broadcast::Receiver<Arc<StoredLabel>>> {
         self.channels
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .find(|(s, _)| s == src)
             .map(|(_, tx)| tx.subscribe())

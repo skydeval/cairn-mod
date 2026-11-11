@@ -829,7 +829,8 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
         .await
         .unwrap();
     let report = audit::verify(&pool).await.unwrap();
-    assert_eq!(report.rows, 3);
+    // The three events and the env's import `config_change` row ().
+    assert_eq!(report.rows, 4);
     assert_eq!(report.broken.len(), 1, "{:?}", report.broken);
     assert_eq!(report.broken[0].id, with);
     assert_eq!(report.broken[0].fault, audit::LinkFault::HashMismatch);

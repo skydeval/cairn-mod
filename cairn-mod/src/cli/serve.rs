@@ -629,12 +629,16 @@ where
     // The XRPC surface: label fan-out and inbound service auth.
     // The registry's change notifications arrive on the sequencer's LISTEN
     // connection.
-    let sequencer = match Sequencer::start_with_registry(
-        pool.clone(),
-        &[&labelers.public.did, &labelers.private.did],
-        registry.clone(),
-    )
-    .await
+    // Every identity's stream; one created later gets its own
+    // on the registry's notification.
+    let srcs: Vec<String> = registry
+        .labelers()
+        .iter()
+        .flat_map(|l| l.identities.iter().map(|i| i.did.clone()))
+        .collect();
+    let srcs: Vec<&str> = srcs.iter().map(String::as_str).collect();
+    let sequencer = match Sequencer::start_with_registry(pool.clone(), &srcs, registry.clone())
+        .await
     {
         Ok(s) => s,
         Err(e) => {
@@ -648,6 +652,8 @@ where
         pool: pool.clone(),
         config: Arc::new(loaded.config.clone()),
         labelers: labelers.clone(),
+        origin: Arc::new(xrpc::Origin::primary(&loaded.config)),
+        registry: registry.clone(),
         auth: Arc::new(ServiceAuth::new(
             loaded.config.service.did.as_str(),
             upstream_resolver(loaded, upstream_http(loaded)),
@@ -769,16 +775,18 @@ where
         e5_clock,
         tracked: tracked.clone(),
     });
-    let reports = xrpc::create_report::routes(ReportRoute {
+    let report_route = ReportRoute {
         app: state.clone(),
         intake: intake.clone(),
         reasons: reasons.clone(),
-    });
+    };
+    let reports = xrpc::create_report::routes(report_route.clone());
     // Inbox appeals run the same intake.
-    let appeals = xrpc::inbox::appeal::routes(xrpc::inbox::appeal::AppealRoute {
+    let appeal_route = xrpc::inbox::appeal::AppealRoute {
         app: state.clone(),
         intake: intake.clone(),
-    });
+    };
+    let appeals = xrpc::inbox::appeal::routes(appeal_route.clone());
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
@@ -822,6 +830,35 @@ where
     let schedule = xrpc::scheduled::routes(emit_route.clone());
     let scheduler = crate::workers::scheduler::Scheduler::new(emit_route.clone())
         .with_background(upstreams.e5_scheduler);
+    // The same intake routes on every other moderation labeler's origin, in
+    // its context: its state (its `aud`) and its own
+    // reasons and definitions.
+    let moderation_routes: xrpc::ModerationRoutes = {
+        let emit_route = emit_route.clone();
+        Arc::new(
+            move |st: &AppState, entry: &crate::model::labeler::registry::Entry| {
+                let emit = EmitRoute {
+                    app: st.clone(),
+                    reasons: entry.reasons.clone(),
+                    label_values: entry.definitions.clone(),
+                    ..emit_route.clone()
+                };
+                xrpc::create_report::routes(ReportRoute {
+                    app: st.clone(),
+                    reasons: entry.reasons.clone(),
+                    ..report_route.clone()
+                })
+                .merge(xrpc::inbox::appeal::routes(
+                    xrpc::inbox::appeal::AppealRoute {
+                        app: st.clone(),
+                        ..appeal_route.clone()
+                    },
+                ))
+                .merge(xrpc::scheduled::routes(emit.clone()))
+                .merge(xrpc::emit_event::routes(emit))
+            },
+        )
+    };
     let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
@@ -1011,8 +1048,9 @@ where
         crate::stats::worker::StatsComputer::new(pool.clone(), &loaded.config.stats).run(),
     );
     let pusher_task = tokio::spawn(pusher.run());
-    // Two origins, told apart by `Host`: the private one serves its
-    // DID document and two label routes only; every other host is public.
+    // One origin per identity, told apart by `Host`:
+    // the host map picks the identity; every unknown host is the primary's
+    // public origin, which alone carries the UI and `/metrics`.
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
@@ -1021,10 +1059,27 @@ where
         .merge(emit)
         .merge(schedule)
         .merge(ui::router(ui_state));
-    let app = discovery::by_host(
-        loaded.config.private_labeler.public_url.clone(),
-        public,
-        xrpc::private_router(state),
+    let verifier: xrpc::Verifier = {
+        let resolver = upstream_resolver(loaded, upstream_http(loaded));
+        Arc::new(move |aud: &str, iss: Option<&str>| match iss {
+            None => ServiceAuth::new(aud, resolver.clone(), Arc::new(SystemClock)),
+            Some(prism) => {
+                ServiceAuth::private_labels(aud, prism, resolver.clone(), Arc::new(SystemClock))
+            }
+        })
+    };
+    // The key directory's lost hosts join here once its sidecars are
+    // read ().
+    let lost = crate::model::labeler::Live::new(xrpc::hosts::LostHosts::default());
+    let app = xrpc::hosts::dispatch(
+        registry.clone(),
+        lost,
+        Arc::new(xrpc::Surfaces {
+            primary: state,
+            primary_router: public,
+            verifier,
+            moderation_routes: Some(moderation_routes),
+        }),
     );
     // The labeler DID-document check, once the listener is bound.
     let doc_task = tokio::spawn(discovery::run_document_check(
@@ -1484,7 +1539,7 @@ mod tests {
                 &discovery::served_document(discovery::Published {
                     did,
                     origin,
-                    key,
+                    label_key: Some(&key.public_multibase()),
                     repo_key: None,
                     pds_url: None,
                 })
@@ -1529,6 +1584,112 @@ mod tests {
         stop(stop_tx, task).await;
         assert_eq!(changes().await, 1, "the second start imported nothing");
         assert!(db::audit::verify(&pool).await.unwrap().is_clean());
+    }
+
+    /// ,: a labeler written while `cairn serve` runs is
+    /// served on its hosts without a restart (the registry's notification),
+    /// a moderation labeler with its own intake routes, a labels-only one
+    /// with `createReport` refused; `/metrics` and the UI stay the
+    /// primary's.
+    #[sqlx::test]
+    async fn a_labeler_added_while_serving_is_served_on_its_hosts(pool: sqlx::PgPool) {
+        use crate::model::labeler::registry::Kind;
+        use crate::testing::labelers::{NewIdentity, insert_labeler};
+        db::indexes::build(&pool).await.unwrap();
+        let (addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        let (k2, k3) = (
+            SigningKey::from_bytes([0x52; 32]),
+            SigningKey::from_bytes([0x54; 32]),
+        );
+        insert_labeler(
+            &pool,
+            "eu",
+            Kind::Moderation,
+            NewIdentity {
+                did: "did:web:eu.mod.example",
+                origin: "https://eu.mod.example",
+                key: Some(&k2),
+            },
+            None,
+        )
+        .await;
+        insert_labeler(
+            &pool,
+            "pronouns",
+            Kind::LabelsOnly,
+            NewIdentity {
+                did: "did:web:pronouns.example",
+                origin: "https://pronouns.example",
+                key: Some(&k3),
+            },
+            None,
+        )
+        .await;
+        let send = |method: reqwest::Method, host: &'static str, path: &'static str| async move {
+            let resp = reqwest::Client::new()
+                .request(method, format!("http://{addr}{path}"))
+                .header("host", host)
+                .header("content-type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        };
+        let get = reqwest::Method::GET;
+        let post = reqwest::Method::POST;
+        let mut served = false;
+        // Until then an unknown host is the primary's origin, so wait for
+        // each host's own document.
+        for _ in 0..200 {
+            let (_, a) = send(get.clone(), "pronouns.example", "/.well-known/did.json").await;
+            let (_, b) = send(get.clone(), "eu.mod.example", "/.well-known/did.json").await;
+            if a.contains("\"did:web:pronouns.example\"")
+                && b.contains("\"did:web:eu.mod.example\"")
+            {
+                served = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(served, "both hosts served without a restart");
+        let (_, body) = send(
+            get.clone(),
+            "eu.mod.example",
+            "/.well-known/ozone-metadata.json",
+        )
+        .await;
+        let m: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(m["did"], "did:web:eu.mod.example");
+        assert_eq!(m["publicKey"], k2.did_key());
+        // L2's intake routes exist on its origin (a missing token is the
+        // 401 of, not a 404 or 501).
+        for path in [
+            "/xrpc/com.atproto.moderation.createReport",
+            "/xrpc/tools.ozone.moderation.emitEvent",
+            "/xrpc/tools.ozone.moderation.scheduleAction",
+        ] {
+            let (status, body) = send(post.clone(), "eu.mod.example", path).await;
+            assert_eq!(status, 401, "{path}: {body}");
+        }
+        let (status, body) = send(
+            post.clone(),
+            "pronouns.example",
+            "/xrpc/com.atproto.moderation.createReport",
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            body.contains("this labeler does not take reports"),
+            "{body}"
+        );
+        for host in ["eu.mod.example", "pronouns.example"] {
+            for path in ["/metrics", "/ui", "/ui/oauth/login"] {
+                assert_eq!(send(get.clone(), host, path).await.0, 404, "{host}{path}");
+            }
+        }
+        assert_eq!(send(get.clone(), "mod.example", "/metrics").await.0, 200);
+        stop(stop_tx, task).await;
     }
 
     /// : once imported, the primary pair's origin is checked

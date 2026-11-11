@@ -2,15 +2,24 @@
 //! `com.atproto.label`, the Ozone-compatible `tools.ozone.*` calls, and
 //! `tools.cairn.*`.
 //!
-//! **Two origins.** [`router`] is the public labeler's origin
-//! (cairn's service identity) and [`private_router`] the private labeler's;
-//! [`discovery::by_host`] picks one per request by `Host`.
+//! **One origin per identity.** The
+//! host map ([`hosts`]) picks an identity per request by `Host`, and
+//! [`Surfaces::build`] makes its surface:
+//!
+//! - a moderation labeler's public identity: [`router`], in that labeler's
+//!   context ([`AppState::origin`]): its own Ozone instance, with
+//!   inbound service JWTs addressed to its DID only. The primary's
+//!   also carries the UI, `/metrics` and the OAuth client;
+//! - a twin, any labeler's: [`twin_router`], its DID document and two label
+//!   routes, prism's service JWT required on both, `404` for everything
+//!   else;
+//! - a labels-only labeler: [`labels_only_router`].
 //!
 //! [`router`] serves:
 //!
-//! - `GET /.well-known/did.json` when the service DID is
-//!   `did:web:<public_url host>`: the `#atproto_label` key and the
-//!   `#atproto_labeler` endpoint;
+//! - `GET /.well-known/did.json` when the labeler's DID is
+//!   `did:web:<its host>` and cairn hosts its document: the `#atproto_label`
+//!   key and the `#atproto_labeler` endpoint, from the registry;
 //! - `GET /.well-known/ozone-metadata.json`: `{did, url, publicKey}`, the
 //!   label key as a `did:key`, for the stock Ozone UI's bootstrap;
 //! - `com.atproto.label.queryLabels` and `subscribeLabels` (public);
@@ -44,10 +53,12 @@ pub mod create_report;
 pub mod discovery;
 pub mod emit_event;
 pub mod get_subjects;
+pub mod hosts;
 pub mod inbox;
 pub mod input;
 pub mod label;
 pub mod moderation;
+pub mod proxy;
 pub mod report;
 pub mod safelink;
 pub mod scheduled;
@@ -63,7 +74,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use serde_json::json;
 use sqlx::PgPool;
 
 use crate::auth::key::SigningKey;
@@ -71,8 +81,55 @@ use crate::auth::roles::{self, Role};
 use crate::auth::service::ServiceAuth;
 use crate::config::Config;
 use crate::error::XrpcError;
+use crate::model::labeler::registry::{Entry, Identity, Kind, Labeler, Side};
+use crate::model::labeler::{PRIMARY, Registry};
 use crate::model::labels::sequencer::Sequencer;
 use crate::model::labels::{LabelerKind, Labelers};
+
+/// The moderation labeler whose origin a request arrived on:
+/// the context its `tools.ozone.*` calls are served in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// `labeler.id`.
+    pub labeler_id: i64,
+    /// Its public identity's DID: the `aud` its inbound service JWTs carry
+    ///, and the `src` its compat views show.
+    pub did: String,
+    /// Its public origin (`https://host[:port]`).
+    pub url: String,
+    /// Its twin's DID, when it has one.
+    pub twin: Option<String>,
+}
+
+impl Origin {
+    /// The primary's, from `[service]` and `[private_labeler]` (which the
+    /// database's primary pair equals, checked at every start,).
+    pub fn primary(config: &Config) -> Self {
+        Self {
+            labeler_id: PRIMARY,
+            did: config.service.did.as_str().to_owned(),
+            url: config.service.public_url.as_str().to_owned(),
+            twin: Some(config.private_labeler.did.as_str().to_owned()),
+        }
+    }
+
+    /// `labeler`'s, with `public` its public identity.
+    pub fn of(labeler: &Labeler, public: &Identity) -> Self {
+        Self {
+            labeler_id: labeler.id,
+            did: public.did.clone(),
+            url: public.origin.clone(),
+            twin: labeler.identity(Side::Private).map(|t| t.did.clone()),
+        }
+    }
+
+    /// The DIDs of its labels: its public identity's and its twin's.
+    pub fn srcs(&self) -> Vec<&str> {
+        std::iter::once(self.did.as_str())
+            .chain(self.twin.as_deref())
+            .collect()
+    }
+}
 
 /// What the handlers share.
 #[derive(Debug, Clone)]
@@ -84,10 +141,15 @@ pub struct AppState {
     /// Both labelers: their DIDs and label keys (each public half is
     /// published in its own DID document).
     pub labelers: Labelers,
-    /// The inbound service-JWT verifier (the service identity, the public
-    /// labeler).
+    /// The moderation labeler of this origin; the primary's
+    /// unless [`Surfaces::build`] made the state for another.
+    pub origin: Arc<Origin>,
+    /// The labeler registry: every identity's row, live.
+    pub registry: Registry,
+    /// The inbound service-JWT verifier: `aud` is this origin's labeler
+    ///.
     pub auth: Arc<ServiceAuth>,
-    /// The private labeler's label endpoints' verifier (prism only).
+    /// The primary twin's label endpoints' verifier (prism only).
     pub private_auth: Arc<ServiceAuth>,
     /// The label fan-out.
     pub sequencer: Sequencer,
@@ -141,100 +203,217 @@ pub async fn caller(
 /// `[service] pds_url` and `#atproto` from `[service] repo_key`, each when
 /// set.
 pub fn did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
-    discovery::did_document(public_published(config, key))
-}
-
-fn public_published<'a>(config: &'a Config, key: &'a SigningKey) -> discovery::Published<'a> {
-    discovery::Published {
+    let label_key = key.public_multibase();
+    discovery::did_document(discovery::Published {
         did: config.service.did.as_str(),
         origin: &config.service.public_url,
-        key,
+        label_key: Some(&label_key),
         repo_key: config.service.repo_key.as_deref(),
         pds_url: config.service.pds_url.as_ref(),
+    })
+}
+
+/// One identity, by its registry ids: its row is read live at each request.
+#[derive(Debug, Clone)]
+struct IdentityRef {
+    registry: Registry,
+    labeler: i64,
+    identity: i64,
+}
+
+impl IdentityRef {
+    fn new(registry: &Registry, labeler: i64, identity: i64) -> Self {
+        Self {
+            registry: registry.clone(),
+            labeler,
+            identity,
+        }
+    }
+
+    fn row(&self) -> Option<Identity> {
+        let entry = self.registry.entry(self.labeler)?;
+        let labeler = entry.labeler.get();
+        labeler
+            .identities
+            .iter()
+            .find(|i| i.id == self.identity)
+            .cloned()
     }
 }
 
-/// The private labeler's DID document, with `key` as its label key.
-pub fn private_did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
-    discovery::did_document(private_published(config, key))
+/// `GET /.well-known/did.json` on an identity's origin: its document
+/// from its registry row, or `404` when cairn does not host it.
+async fn identity_did_json(State(r): State<IdentityRef>) -> Response {
+    r.row()
+        .as_ref()
+        .and_then(discovery::identity_document)
+        .map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |d| axum::Json(d).into_response(),
+        )
 }
 
-fn private_published<'a>(config: &'a Config, key: &'a SigningKey) -> discovery::Published<'a> {
-    let p = &config.private_labeler;
-    discovery::Published {
-        did: p.did.as_str(),
-        origin: &p.public_url,
-        key,
-        repo_key: p.repo_key.as_deref(),
-        pds_url: p.pds_url.as_ref(),
-    }
-}
-
-fn served(doc: Option<serde_json::Value>) -> Response {
-    doc.map_or_else(
-        || StatusCode::NOT_FOUND.into_response(),
-        |d| axum::Json(d).into_response(),
-    )
-}
-
-async fn did_json(State(st): State<AppState>) -> Response {
-    served(discovery::served_document(public_published(
-        &st.config,
-        &st.labelers.public.key,
-    )))
-}
-
-async fn private_did_json(State(st): State<AppState>) -> Response {
-    served(discovery::served_document(private_published(
-        &st.config,
-        &st.labelers.private.key,
-    )))
-}
-
+/// `GET /.well-known/ozone-metadata.json`: `{did, url,
+/// publicKey}` of this origin's labeler, from its public identity's row
+/// (`publicKey` its active key's `did:key`, left out while it has none).
 async fn ozone_metadata(State(st): State<AppState>) -> Response {
-    axum::Json(json!({
-        "did": st.config.service.did.as_str(),
-        "url": st.config.service.public_url.as_str(),
-        "publicKey": st.labelers.public.key.did_key(),
-    }))
-    .into_response()
+    let row = st
+        .registry
+        .entry(st.origin.labeler_id)
+        .and_then(|e| e.labeler.get().identity(Side::Public).cloned());
+    let Some(i) = row else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("did".into(), i.did.into());
+    m.insert("url".into(), i.origin.into());
+    if let Some(k) = i.active_key {
+        m.insert("publicKey".into(), k.into());
+    }
+    axum::Json(serde_json::Value::Object(m)).into_response()
 }
 
-/// The private labeler's origin: `/.well-known/did.json` and its two
-/// label routes, prism's service JWT required on both; every other path is
-/// `404` with an empty body.
-pub fn private_router(state: AppState) -> Router {
-    let src = state.labelers.private.did.clone();
-    let auth = Some(state.private_auth.clone());
+fn did_json_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
+    Router::new()
+        .route("/.well-known/did.json", get(identity_did_json))
+        .with_state(IdentityRef::new(registry, labeler, identity))
+}
+
+/// A twin's origin (`design.md`, for every
+/// twin, ): `/.well-known/did.json` and its two label routes,
+/// `auth` (prism's service JWT, `aud` the twin) required on both; every
+/// other path is `404` with an empty body.
+pub fn twin_router(
+    state: &AppState,
+    labeler: i64,
+    twin: &Identity,
+    auth: Arc<ServiceAuth>,
+) -> Router {
+    let auth = Some(auth);
     label::routes(
         label::LabelStream {
             pool: state.pool.clone(),
             sequencer: state.sequencer.clone(),
-            src: src.clone(),
+            src: twin.did.clone(),
             kind: LabelerKind::Private,
             auth: auth.clone(),
         },
         label::LabelQuery {
             pool: state.pool.clone(),
-            src,
+            src: twin.did.clone(),
             auth,
         },
     )
-    .merge(
-        Router::new()
-            .route("/.well-known/did.json", get(private_did_json))
-            .with_state(state),
+    .merge(did_json_route(&state.registry, labeler, twin.id))
+    .fallback(|| async { StatusCode::NOT_FOUND })
+}
+
+/// `com.atproto.moderation.createReport` on a labels-only labeler's origin
+///: `400`, nothing read or written.
+async fn takes_no_reports() -> Response {
+    XrpcError::invalid_request("this labeler does not take reports").into_response()
+}
+
+/// A labels-only labeler's origin: `/.well-known/did.json` and
+/// its two public label routes; `createReport` answers `400
+/// InvalidRequest`; every other path is `404` with an empty body.
+pub fn labels_only_router(state: &AppState, labeler: i64, public: &Identity) -> Router {
+    label::routes(
+        label::LabelStream {
+            pool: state.pool.clone(),
+            sequencer: state.sequencer.clone(),
+            src: public.did.clone(),
+            kind: LabelerKind::Public,
+            auth: None,
+        },
+        label::LabelQuery {
+            pool: state.pool.clone(),
+            src: public.did.clone(),
+            auth: None,
+        },
+    )
+    .merge(did_json_route(&state.registry, labeler, public.id))
+    .route(
+        &format!("/xrpc/{}", create_report::CREATE_REPORT),
+        any(takes_no_reports),
     )
     .fallback(|| async { StatusCode::NOT_FOUND })
+}
+
+/// Builds a verifier: `aud`, and the one issuer it accepts (`Some` for a
+/// twin's label routes: `[prism] did`, [`ServiceAuth::private_labels`]).
+pub type Verifier = Arc<dyn Fn(&str, Option<&str>) -> ServiceAuth + Send + Sync>;
+
+/// The routes `cairn serve` merges onto a moderation labeler's [`router`]
+/// (`createReport`, `emitEvent`, the inbox appeal, `scheduleAction`), given
+/// that labeler's state and registry entry.
+pub type ModerationRoutes = Arc<dyn Fn(&AppState, &Entry) -> Router + Send + Sync>;
+
+/// What every identity's surface is built from.
+pub struct Surfaces {
+    /// The primary's state.
+    pub primary: AppState,
+    /// The primary's public origin, as `cairn serve` assembles it (the UI,
+    /// `/metrics` and the intake routes included).
+    pub primary_router: Router,
+    /// Verifiers for the other identities.
+    pub verifier: Verifier,
+    /// The intake routes of a moderation labeler other than the primary.
+    pub moderation_routes: Option<ModerationRoutes>,
+}
+
+impl std::fmt::Debug for Surfaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Surfaces").finish_non_exhaustive()
+    }
+}
+
+impl Surfaces {
+    /// The surface of `identity`, of `labeler`.
+    pub fn build(&self, labeler: &Labeler, identity: &Identity) -> Router {
+        let p = &self.primary;
+        match (identity.side, labeler.kind) {
+            (Side::Private, _) => {
+                let auth = if labeler.is_primary {
+                    p.private_auth.clone()
+                } else {
+                    Arc::new((self.verifier)(
+                        &identity.did,
+                        Some(p.config.prism.did.as_str()),
+                    ))
+                };
+                twin_router(p, labeler.id, identity, auth)
+            }
+            (Side::Public, _) if labeler.is_primary => self.primary_router.clone(),
+            (Side::Public, Kind::LabelsOnly) => labels_only_router(p, labeler.id, identity),
+            (Side::Public, Kind::Moderation) => {
+                let Some(entry) = p.registry.entry(labeler.id) else {
+                    return Router::new().fallback(|| async { StatusCode::NOT_FOUND });
+                };
+                let st = AppState {
+                    origin: Arc::new(Origin::of(labeler, identity)),
+                    auth: Arc::new((self.verifier)(&identity.did, None)),
+                    reasons: entry.reasons.clone(),
+                    ..p.clone()
+                };
+                let r = router(st.clone());
+                match &self.moderation_routes {
+                    Some(f) => r.merge(f(&st, &entry)),
+                    None => r,
+                }
+            }
+        }
+    }
 }
 
 async fn not_implemented(Path(_nsid): Path<String>) -> Response {
     XrpcError::method_not_implemented().into_response()
 }
 
-/// The XRPC and discovery routes.
+/// A moderation labeler's public origin: the XRPC and discovery routes, in
+/// [`AppState::origin`]'s context.
 pub fn router(state: AppState) -> Router {
-    let public_src = state.labelers.public.did.clone();
+    let public_src = state.origin.did.clone();
     let labels = label::routes(
         label::LabelStream {
             pool: state.pool.clone(),
@@ -249,8 +428,12 @@ pub fn router(state: AppState) -> Router {
             auth: None,
         },
     );
-    safelink::routes(report::routes(Router::new()))
-        .route("/.well-known/did.json", get(did_json))
+    let did_json = state
+        .registry
+        .entry(state.origin.labeler_id)
+        .and_then(|e| e.labeler.get().identity(Side::Public).map(|i| i.id))
+        .map(|id| did_json_route(&state.registry, state.origin.labeler_id, id));
+    let r = safelink::routes(report::routes(Router::new()))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
             &format!("/xrpc/{}", server::GET_CONFIG),
@@ -358,10 +541,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)
-        .merge(labels)
+        .merge(labels);
+    match did_json {
+        Some(d) => r.merge(d),
+        None => r.route(
+            "/.well-known/did.json",
+            get(|| async { StatusCode::NOT_FOUND }),
+        ),
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod compat_tests;
+#[cfg(test)]
+mod hosts_tests;
 #[cfg(test)]
 pub(crate) mod tests;

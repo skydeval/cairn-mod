@@ -261,8 +261,7 @@ pub(crate) async fn record_detail(
     let Some(mut v) = compat::record_view(&st.pool, uri, cid, RecordForm::Detail).await? else {
         return Ok(None);
     };
-    v["labels"] =
-        json!(compat::subject_labels(&st.pool, st.config.service.did.as_str(), uri).await?);
+    v["labels"] = json!(compat::subject_labels(&st.pool, &st.origin, uri).await?);
     Ok(Some(v))
 }
 
@@ -313,8 +312,7 @@ pub(crate) async fn repo_detail(st: &AppState, did: &str) -> Result<Option<Value
         },
     };
     let mut v = compat::repo_view(&st.pool, did, handle.as_deref(), indexed_at).await?;
-    v["labels"] =
-        json!(compat::subject_labels(&st.pool, st.config.service.did.as_str(), did).await?);
+    v["labels"] = json!(compat::subject_labels(&st.pool, &st.origin, did).await?);
     Ok(Some(v))
 }
 

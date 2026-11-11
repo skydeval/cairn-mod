@@ -471,7 +471,8 @@ async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
     // The row is a link of the one audit chain.
     let report = crate::db::audit::verify(&pool).await.unwrap();
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(report.rows, 2);
+    // With the env's import `config_change` row ().
+    assert_eq!(report.rows, 3);
     // The row was committed before the decode ran.
     let log = cap.text();
     let written = log.find("private_view_written").expect("row logged");

@@ -32,8 +32,15 @@ pub fn role_token(role: Role) -> &'static str {
     }
 }
 
-/// The getConfig body for a caller of `role`.
+/// The getConfig body for a caller of `role` on the primary's origin.
 pub fn config_body(config: &Config, role: Role) -> serde_json::Value {
+    config_body_on(config, config.service.public_url.as_str(), role)
+}
+
+/// The getConfig body for a caller of `role` on the moderation labeler
+/// whose origin is `origin`: `pds.url` falls back to that
+/// origin.
+pub fn config_body_on(config: &Config, origin: &str, role: Role) -> serde_json::Value {
     let appview = config
         .hydration
         .appview_url
@@ -43,10 +50,10 @@ pub fn config_body(config: &Config, role: Role) -> serde_json::Value {
         .enforcement
         .pds
         .first()
-        .map_or(&config.service.public_url, |t| &t.current.url);
+        .map_or(origin, |t| t.current.url.as_str());
     json!({
         "appview": {"url": appview.as_str()},
-        "pds": {"url": pds.as_str()},
+        "pds": {"url": pds},
         "viewer": {"role": role_token(role)},
     })
 }
@@ -58,7 +65,7 @@ pub async fn get_config(State(st): State<AppState>, headers: HeaderMap) -> Respo
         Err(e) => return e.into_response(),
     };
     match require(c.role, Capability::View) {
-        Ok(role) => axum::Json(config_body(&st.config, role)).into_response(),
+        Ok(role) => axum::Json(config_body_on(&st.config, &st.origin.url, role)).into_response(),
         Err(e) => e.into_response(),
     }
 }

@@ -295,33 +295,37 @@ pub async fn stored_identity(
         .await
 }
 
-/// The `labels` of a moderation view:
-/// cairn's current labels on the subject `uri` from its own `label` rows, of
-/// either labeler (the latest row per `(src, cid, val)` that is not negated
-/// and not expired, on the database clock), each presented with `src` =
-/// `service_did` (the stock UI's `config.did`) and without `sig`; `uri`,
-/// `cid`, `val`, `cts` and `exp` as stored. Callers pass the team role
-/// check first.
+/// The `labels` of a moderation view (, L66;
+/// , T6): the current labels on the subject `uri` of the
+/// origin's moderation labeler, from its public identity and its twin (the
+/// latest row per `(src, cid, val)` that is not negated and not expired, on
+/// the database clock), each presented with `src` = its public DID (the
+/// stock UI's `config.did`) and without `sig`; `uri`, `cid`, `val`, `cts`
+/// and `exp` as stored. Other labelers' labels are not listed. Callers pass
+/// the team role check first.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn subject_labels(
     pool: &PgPool,
-    service_did: &str,
+    origin: &super::Origin,
     uri: &str,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    let srcs = origin.srcs();
+    let service_did = origin.did.as_str();
     let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT cid, val, cts, exp FROM (
              SELECT DISTINCT ON (src, cid, val) cid, val, neg, cts, exp, id
              FROM label
-             WHERE uri = $1
+             WHERE uri = $1 AND src = ANY($2)
              ORDER BY src, cid, val, id DESC
          ) latest
          WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
          ORDER BY id",
     )
     .bind(uri)
+    .bind(&srcs)
     .fetch_all(pool)
     .await?;
     Ok(rows

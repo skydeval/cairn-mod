@@ -583,9 +583,16 @@ pub const LONG_READ_TIMEOUT_SECS: u64 = 200;
 mod proxy_template_tests {
     use super::*;
 
+    /// A template's active lines: comment lines (the commented per-labeler
+    /// examples among them, `xrpc::proxy`) are left out.
     fn read(rel: &str) -> String {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+        std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("{rel}: {e}"))
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect()
     }
 
     #[test]

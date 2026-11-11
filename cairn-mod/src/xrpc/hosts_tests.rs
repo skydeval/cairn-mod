@@ -1,0 +1,648 @@
+//!   as tests: the host map serving every identity's
+//! surface.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::Method;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::tests::{Env, env_of};
+use super::*;
+use crate::auth::service::tests::Issuer;
+use crate::config::{Did, NormalizedUrl};
+use crate::model::labeler::registry::Kind;
+use crate::testing::labelers::{NewIdentity, insert_labeler, primary_key, twin_key};
+use crate::testing::{LabelFixture, Reply, config_with};
+
+const PRIMARY_DID: &str = "did:web:mod.example";
+const PRIMARY_TWIN: &str = super::tests::PRIVATE_DID;
+const L2: &str = "did:web:eu.mod.example";
+const L2_TWIN: &str = "did:web:eu-private.mod.example";
+const L3: &str = "did:web:pronouns.example";
+const PRISM: &str = "did:plc:prismprismprismprismpris";
+
+fn l2_key() -> SigningKey {
+    SigningKey::from_bytes([0x52; 32])
+}
+
+fn l2_twin_key() -> SigningKey {
+    SigningKey::from_bytes([0x53; 32])
+}
+
+fn l3_key() -> SigningKey {
+    SigningKey::from_bytes([0x54; 32])
+}
+
+/// The env, with prism a PLC DID the stub can serve (its tokens then
+/// verify).
+async fn env(pool: &PgPool) -> Env {
+    let mut config = config_with("postgres://u@h/d", "/k", "").config;
+    config.prism.did = Did::parse(PRISM).unwrap();
+    env_of(pool, config).await
+}
+
+/// Wait until the registry (reloaded on the change notification) holds
+/// labeler `id`; its identities' streams exist by then.
+async fn known(e: &Env, id: i64) {
+    for _ in 0..200 {
+        if let Some(entry) = e.state.registry.entry(id) {
+            for i in &entry.labeler.get().identities {
+                assert!(
+                    e.state.sequencer.subscribe(&i.did).is_some(),
+                    "{}: the stream exists before the origin is served",
+                    i.did
+                );
+            }
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("labeler {id} never reached the registry");
+}
+
+/// A second moderation labeler, cairn-hosted `did:web`, with a twin.
+async fn add_l2(e: &Env) -> i64 {
+    let id = insert_labeler(
+        &e.state.pool,
+        "eu",
+        Kind::Moderation,
+        NewIdentity {
+            did: L2,
+            origin: "https://eu.mod.example",
+            key: Some(&l2_key()),
+        },
+        Some(NewIdentity {
+            did: L2_TWIN,
+            origin: "https://eu-private.mod.example",
+            key: Some(&l2_twin_key()),
+        }),
+    )
+    .await;
+    known(e, id).await;
+    id
+}
+
+/// A labels-only labeler.
+async fn add_l3(e: &Env) -> i64 {
+    let id = insert_labeler(
+        &e.state.pool,
+        "pronouns",
+        Kind::LabelsOnly,
+        NewIdentity {
+            did: L3,
+            origin: "https://pronouns.example",
+            key: Some(&l3_key()),
+        },
+        None,
+    )
+    .await;
+    known(e, id).await;
+    id
+}
+
+async fn call(
+    e: &Env,
+    method: Method,
+    host: &str,
+    path: &str,
+    bearer: Option<&str>,
+) -> (u16, String) {
+    let mut req = reqwest::Client::new()
+        .request(method.clone(), e.url(path))
+        .header("host", host);
+    if method == Method::POST {
+        req = req.json(&json!({}));
+    }
+    if let Some(t) = bearer {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.text().await.unwrap())
+}
+
+async fn get(e: &Env, host: &str, path: &str) -> (u16, String) {
+    call(e, Method::GET, host, path, None).await
+}
+
+fn token(i: &Issuer, aud: &str, lxm: &str) -> String {
+    i.token(|_, c| {
+        c.aud = aud.into();
+        c.lxm = lxm.into();
+    })
+}
+
+fn doc_of(did: &str, origin: &str, key: &SigningKey) -> Value {
+    discovery::did_document(discovery::Published {
+        did,
+        origin: &NormalizedUrl::parse(origin).unwrap(),
+        label_key: Some(&key.public_multibase()),
+        repo_key: None,
+        pds_url: None,
+    })
+}
+
+///, , 9-1's note: the primary pair's served documents (and
+/// `ozone-metadata.json`) are byte-identical to what the TOML-built
+/// documents were, `pds_url` and `repo_key` included; after the import
+/// they come from the database, so an edited `pds_url` is what is served.
+#[sqlx::test]
+async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(pool: PgPool) {
+    let mut config = config_with("postgres://u@h/d", "/k", "").config;
+    config.service.pds_url = Some(NormalizedUrl::https("https://pds.mod.example").unwrap());
+    config.service.repo_key = Some("zQ3shPublicRepoKey".into());
+    config.private_labeler.pds_url =
+        Some(NormalizedUrl::https("https://pds-private.mod.example").unwrap());
+    config.private_labeler.repo_key = Some("zQ3shPrivateRepoKey".into());
+    // What the binary before this issue served, built from the TOML.
+    let toml_doc = |did: &str,
+                    origin: &NormalizedUrl,
+                    key: &SigningKey,
+                    pds: Option<&NormalizedUrl>,
+                    repo: Option<&str>| {
+        serde_json::to_vec(
+            &discovery::served_document(discovery::Published {
+                did,
+                origin,
+                label_key: Some(&key.public_multibase()),
+                repo_key: repo,
+                pds_url: pds,
+            })
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let public_before = toml_doc(
+        config.service.did.as_str(),
+        &config.service.public_url,
+        &primary_key(),
+        config.service.pds_url.as_ref(),
+        config.service.repo_key.as_deref(),
+    );
+    let private_before = toml_doc(
+        config.private_labeler.did.as_str(),
+        &config.private_labeler.public_url,
+        &twin_key(),
+        config.private_labeler.pds_url.as_ref(),
+        config.private_labeler.repo_key.as_deref(),
+    );
+    let metadata_before = serde_json::to_vec(&json!({
+        "did": config.service.did.as_str(),
+        "url": config.service.public_url.as_str(),
+        "publicKey": primary_key().did_key(),
+    }))
+    .unwrap();
+    let e = env_of(&pool, config).await;
+    let bytes = |host: &'static str, path: &'static str| {
+        let e = &e;
+        async move {
+            let resp = reqwest::Client::new()
+                .get(e.url(path))
+                .header("host", host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200, "{host}{path}");
+            resp.bytes().await.unwrap().to_vec()
+        }
+    };
+    assert_eq!(
+        bytes("mod.example", "/.well-known/did.json").await,
+        public_before
+    );
+    assert!(String::from_utf8_lossy(&public_before).contains("#atproto_pds"));
+    assert_eq!(
+        bytes("labels-private.mod.example", "/.well-known/did.json").await,
+        private_before
+    );
+    assert_eq!(
+        bytes("mod.example", "/.well-known/ozone-metadata.json").await,
+        metadata_before
+    );
+    // An unknown host is the primary's origin: the same bytes.
+    assert_eq!(
+        bytes("elsewhere.example", "/.well-known/did.json").await,
+        public_before
+    );
+
+    // From the database: a changed row is served without a restart.
+    sqlx::query(
+        "UPDATE labeler_identity SET pds_url = 'https://new-pds.mod.example' WHERE side = 'public'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    e.state.registry.reload(1).await.unwrap();
+    let d: Value =
+        serde_json::from_slice(&bytes("mod.example", "/.well-known/did.json").await).unwrap();
+    assert_eq!(
+        d["service"][0]["serviceEndpoint"],
+        "https://new-pds.mod.example"
+    );
+}
+
+///,, : a second moderation labeler's public origin
+/// serves its own `did.json` and `ozone-metadata.json`, names no other
+/// identity, and has no UI.
+#[sqlx::test]
+async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    let (status, body) = get(&e, "eu.mod.example", "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+    let d: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(d, doc_of(L2, "https://eu.mod.example", &l2_key()));
+    for other in [PRIMARY_DID, PRIMARY_TWIN, L2_TWIN] {
+        assert!(
+            !body.contains(&format!("{other}\"")),
+            "names {other}: {body}"
+        );
+    }
+    let (status, body) = get(&e, "EU.mod.example:443", "/.well-known/ozone-metadata.json").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"did": L2, "url": "https://eu.mod.example", "publicKey": l2_key().did_key()})
+    );
+    // The UI, the request pages and /metrics are the primary's only.
+    for path in ["/ui", "/ui/", "/ui/oauth/login", "/requests/x", "/metrics"] {
+        let (status, body) = get(&e, "eu.mod.example", path).await;
+        assert_eq!((status, body.as_str()), (404, ""), "{path}");
+    }
+    // The primary's documents are unchanged beside it.
+    let (_, body) = get(&e, "mod.example", "/.well-known/did.json").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        doc_of(PRIMARY_DID, "https://mod.example", &primary_key())
+    );
+}
+
+///,, : inbound service JWTs are per labeler: on each
+/// moderation origin `aud` must be that labeler's DID (bare or
+/// `#atproto_labeler`); a token for L2 is refused on the primary's origin,
+/// and one for the primary on L2's.
+#[sqlx::test]
+async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let nsid = server::GET_CONFIG;
+    let path = format!("/xrpc/{nsid}");
+    for (host, ok, refused) in [
+        ("mod.example", PRIMARY_DID, L2),
+        ("eu.mod.example", L2, PRIMARY_DID),
+    ] {
+        for aud in [ok.to_owned(), format!("{ok}#atproto_labeler")] {
+            let (status, body) = call(
+                &e,
+                Method::GET,
+                host,
+                &path,
+                Some(&token(&admin, &aud, nsid)),
+            )
+            .await;
+            assert_eq!(status, 200, "{host} {aud}: {body}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["viewer"]["role"], "tools.ozone.team.defs#roleAdmin");
+        }
+        for aud in [
+            refused.to_owned(),
+            format!("{refused}#atproto_labeler"),
+            L2_TWIN.to_owned(),
+            PRIMARY_TWIN.to_owned(),
+        ] {
+            let (status, body) = call(
+                &e,
+                Method::GET,
+                host,
+                &path,
+                Some(&token(&admin, &aud, nsid)),
+            )
+            .await;
+            assert_eq!(status, 401, "{host} {aud}: {body}");
+            assert!(body.contains("AuthenticationRequired"), "{body}");
+        }
+    }
+    // getConfig's pds.url falls back to the labeler's own origin.
+    let (_, body) = call(
+        &e,
+        Method::GET,
+        "eu.mod.example",
+        &path,
+        Some(&token(&admin, L2, nsid)),
+    )
+    .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["pds"]["url"], "https://eu.mod.example");
+    // A non-member is refused on L2's member-only methods too.
+    let stranger = e.issuer("did:plc:stranger");
+    let (status, _) = call(
+        &e,
+        Method::GET,
+        "eu.mod.example",
+        &path,
+        Some(&token(&stranger, L2, nsid)),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+/// `design.md` for every twin (
+///): L2's twin host serves its `did.json` and its two label routes
+/// only, those only to prism's service JWT addressed to that twin, with
+/// the one 401 for every refusal; every other path is `404` with no body.
+#[sqlx::test]
+async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    let prism = e.issuer(PRISM);
+    let host = "eu-private.mod.example";
+    LabelFixture::new(
+        L2_TWIN,
+        "at://did:plc:a/tools.kryphocron.feed.postPrivate/1",
+        "!hide",
+        chrono::Utc::now(),
+    )
+    .insert(&pool)
+    .await;
+    LabelFixture::new(
+        L2,
+        "at://did:plc:a/app.bsky.feed.post/1",
+        "spam",
+        chrono::Utc::now(),
+    )
+    .insert(&pool)
+    .await;
+
+    let (status, body) = get(&e, host, "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        doc_of(L2_TWIN, "https://eu-private.mod.example", &l2_twin_key())
+    );
+    assert!(
+        !body.contains(&format!("{L2}\"")),
+        "names no other identity"
+    );
+    for path in [
+        "/.well-known/ozone-metadata.json",
+        "/xrpc/tools.ozone.server.getConfig",
+        "/xrpc/tools.ozone.moderation.queryStatuses",
+        "/xrpc/tools.ozone.inbox.getUnreadCount",
+        "/xrpc/com.atproto.moderation.createReport",
+        "/xrpc/app.bsky.actor.getProfile",
+        "/ui",
+        "/metrics",
+        "/",
+    ] {
+        let (status, body) = get(&e, host, path).await;
+        assert_eq!((status, body.as_str()), (404, ""), "{path}");
+    }
+    let q = "/xrpc/com.atproto.label.queryLabels?uriPatterns=*";
+    let lxm = label::QUERY_LABELS;
+    // No token, a token for another identity, and a non-prism issuer: the
+    // one 401, before any read.
+    let stranger = e.issuer("did:plc:stranger");
+    for t in [
+        None,
+        Some(token(&prism, PRIMARY_TWIN, lxm)),
+        Some(token(&prism, L2, lxm)),
+        Some(token(&stranger, L2_TWIN, lxm)),
+    ] {
+        let (status, body) = call(&e, Method::GET, host, q, t.as_deref()).await;
+        assert_eq!(status, 401, "{t:?}");
+        assert!(body.contains("service auth required"), "{body}");
+        assert!(!body.contains("!hide"), "{body}");
+    }
+    // prism, addressed to this twin: its rows only.
+    let (status, body) = call(&e, Method::GET, host, q, Some(&token(&prism, L2_TWIN, lxm))).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let srcs: Vec<&str> = v["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["src"].as_str().unwrap())
+        .collect();
+    assert_eq!(srcs, [L2_TWIN]);
+    // The primary's twin refuses a token for L2's twin.
+    let (status, _) = call(
+        &e,
+        Method::GET,
+        "labels-private.mod.example",
+        q,
+        Some(&token(&prism, L2_TWIN, lxm)),
+    )
+    .await;
+    assert_eq!(status, 401);
+    // L2's public origin never serves a twin row.
+    let (status, body) = get(&e, "eu.mod.example", q).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let srcs: Vec<&str> = v["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["src"].as_str().unwrap())
+        .collect();
+    assert_eq!(srcs, [L2]);
+}
+
+///, T6, item 1a (the views' part): a moderation labeler's compat
+/// views list its own labels only (its public identity's and its twin's),
+/// each with `src` = its public DID; the primary's list only the
+/// primary's.
+#[sqlx::test]
+async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    let subject = "did:plc:subjectsubjectsubjectsub";
+    e.plc.script(
+        "GET",
+        &format!("/{subject}"),
+        [Reply::json(
+            200,
+            &json!({"id": subject, "alsoKnownAs": ["at://subject.example"]}),
+        )],
+    );
+    let now = chrono::Utc::now();
+    // Rows written directly, one per identity, to prove the source filter.
+    for (src, val) in [
+        (PRIMARY_DID, "primary-public"),
+        (PRIMARY_TWIN, "primary-twin"),
+        (L2, "l2-public"),
+        (L2_TWIN, "l2-twin"),
+        ("did:web:someone-else.example", "foreign"),
+    ] {
+        LabelFixture::new(src, subject, val, now)
+            .insert(&pool)
+            .await;
+    }
+    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let nsid = moderation::GET_REPO;
+    let path = format!("/xrpc/{nsid}?did={subject}");
+    for (host, aud, want) in [
+        (
+            "mod.example",
+            PRIMARY_DID,
+            ["primary-public", "primary-twin"],
+        ),
+        ("eu.mod.example", L2, ["l2-public", "l2-twin"]),
+    ] {
+        let (status, body) = call(
+            &e,
+            Method::GET,
+            host,
+            &path,
+            Some(&token(&triage, aud, nsid)),
+        )
+        .await;
+        assert_eq!(status, 200, "{host}: {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let labels = v["labels"].as_array().unwrap();
+        let vals: Vec<&str> = labels.iter().map(|l| l["val"].as_str().unwrap()).collect();
+        assert_eq!(vals, want, "{host}");
+        for l in labels {
+            assert_eq!(l["src"], aud, "{host}: {l}");
+            assert!(l.get("sig").is_none());
+        }
+    }
+}
+
+///: a labels-only labeler's origin serves `did.json` and its two public
+/// label routes; `createReport` answers `400 InvalidRequest` and writes
+/// nothing; everything else is `404` with no body.
+#[sqlx::test]
+async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l3(&e).await;
+    let host = "pronouns.example";
+    LabelFixture::new(L3, "did:plc:a", "she-her", chrono::Utc::now())
+        .insert(&pool)
+        .await;
+    LabelFixture::new(PRIMARY_DID, "did:plc:a", "rude", chrono::Utc::now())
+        .insert(&pool)
+        .await;
+    let (status, body) = get(&e, host, "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        doc_of(L3, "https://pronouns.example", &l3_key())
+    );
+    let (status, body) = get(
+        &e,
+        host,
+        "/xrpc/com.atproto.label.queryLabels?uriPatterns=*",
+    )
+    .await;
+    assert_eq!(status, 200, "open, no token");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["labels"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["labels"][0]["src"], L3);
+
+    let reporter = e.issuer("did:plc:reporter");
+    let nsid = create_report::CREATE_REPORT;
+    let events = || async {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_event")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        n
+    };
+    for t in [None, Some(token(&reporter, L3, nsid))] {
+        let (status, body) = call(
+            &e,
+            Method::POST,
+            host,
+            &format!("/xrpc/{nsid}"),
+            t.as_deref(),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"], "InvalidRequest");
+        assert_eq!(v["message"], "this labeler does not take reports");
+    }
+    assert_eq!(events().await, 0, "no rows written");
+    for path in [
+        "/.well-known/ozone-metadata.json",
+        "/xrpc/tools.ozone.server.getConfig",
+        "/xrpc/tools.ozone.moderation.emitEvent",
+        "/xrpc/tools.ozone.inbox.getUnreadCount",
+        "/xrpc/tools.ozone.team.listMembers",
+        "/ui",
+        "/metrics",
+        "/",
+    ] {
+        let (status, body) = get(&e, host, path).await;
+        assert_eq!((status, body.as_str()), (404, ""), "{path}");
+    }
+}
+
+///, : a lost identity's host answers `404` with no body on
+/// every path and never serves the primary's surface; a host a known
+/// identity holds wins over a lost one.
+#[sqlx::test]
+async fn a_lost_host_answers_404_on_every_path(pool: PgPool) {
+    let e = env(&pool).await;
+    e.lost.set(Arc::new(hosts::LostHosts {
+        hosts: BTreeMap::from([
+            ("gone.mod.example".into(), "did:web:gone.mod.example".into()),
+            ("mod.example".into(), "did:web:old.example".into()),
+        ]),
+        key_dir_unreadable: false,
+    }));
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    for path in [
+        "/.well-known/did.json",
+        "/.well-known/ozone-metadata.json",
+        "/xrpc/com.atproto.label.queryLabels?uriPatterns=*",
+        "/xrpc/com.atproto.label.subscribeLabels",
+        "/xrpc/tools.ozone.server.getConfig",
+        "/xrpc/com.atproto.moderation.createReport",
+        "/ui",
+        "/ui/oauth/login",
+        "/metrics",
+        "/",
+    ] {
+        for method in [Method::GET, Method::POST] {
+            let t = token(&admin, PRIMARY_DID, server::GET_CONFIG);
+            let (status, body) = call(&e, method.clone(), "GONE.mod.example", path, Some(&t)).await;
+            assert_eq!((status, body.as_str()), (404, ""), "{method} {path}");
+        }
+    }
+    // The primary's own host can never be made lost.
+    let (status, body) = get(&e, "mod.example", "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+    assert!(body.contains(PRIMARY_DID));
+    // An unknown host is still the primary's origin.
+    let (status, _) = get(&e, "elsewhere.example", "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+}
+
+///: while `key_dir` cannot be read, an unknown host answers `404`
+/// instead of the primary's surface, except loopback (health probes);
+/// known hosts are served.
+#[sqlx::test]
+async fn an_unreadable_key_dir_closes_unknown_hosts(pool: PgPool) {
+    let e = env(&pool).await;
+    add_l2(&e).await;
+    e.lost.set(Arc::new(hosts::LostHosts {
+        hosts: BTreeMap::new(),
+        key_dir_unreadable: true,
+    }));
+    let (status, body) = get(&e, "elsewhere.example", "/.well-known/did.json").await;
+    assert_eq!((status, body.as_str()), (404, ""));
+    for host in [
+        "mod.example",
+        "eu.mod.example",
+        "localhost:8080",
+        "127.0.0.1",
+    ] {
+        let (status, _) = get(&e, host, "/.well-known/did.json").await;
+        assert_eq!(status, 200, "{host}");
+    }
+}

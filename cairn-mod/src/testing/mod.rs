@@ -22,6 +22,7 @@
 
 pub mod fixtures;
 pub mod identity;
+pub mod labelers;
 pub mod log_capture;
 pub mod relay_stub;
 pub mod skew;

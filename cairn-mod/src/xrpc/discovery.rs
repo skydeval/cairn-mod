@@ -1,18 +1,17 @@
-//! The two labelers' origins and discovery ( "Origins and
-//! discovery", L66).
+//! Labeler identities' discovery (,
+//! L66; ).
 //!
-//! - **Origin by `Host`.** The request's `Host` (or, without one, the URI's
-//!   authority), compared case-insensitively with the private labeler's
-//!   `public_url` host and port, selects the private origin; **every other
-//!   host** is the public origin. A proxy that rewrites `Host` can only make
-//!   the private endpoints unreachable, never serve private labels on the
-//!   public origin ([`by_host`]).
-//! - **DID documents.** Each labeler's document has `#atproto_labeler` at its
-//!   own origin and `#atproto_label` with its own key, plus `#atproto` and
-//!   `#atproto_pds` when its `repo_key` and `pds_url` are set. cairn serves
-//!   `/.well-known/did.json` on a labeler's origin only when that labeler's
-//!   DID is `did:web:<that origin's host>` ([`did_web_of`]); neither document
-//!   names the other labeler.
+//! - **Origin by `Host`.** The host map ([`super::hosts`]) picks the
+//!   identity whose surface a request is served.
+//! - **DID documents.** Each identity's document has `#atproto_labeler` at
+//!   its own origin and `#atproto_label` with its own key, plus `#atproto`
+//!   and `#atproto_pds` when its `repo_key` and `pds_url` are set. cairn
+//!   serves `/.well-known/did.json` on an identity's origin only when its DID
+//!   is `did:web:<that origin's host>` ([`did_web_of`]) and its document is
+//!   cairn-hosted; no document names another identity. The served document
+//!   is built from the identity's registry row, its active key read from the
+//!   database, so a `pds_url` or
+//!   `repo_key` edited after the import is what is served.
 //! - **The document check.** 60 s after the listener binds, then hourly, both
 //!   labeler DIDs are resolved fresh and compared with the configuration and
 //!   the loaded keys ([`check_documents`]); a mismatch or an unresolvable
@@ -22,15 +21,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::Router;
-use axum::extract::Request;
-use axum::http::header::HOST;
-use axum::response::IntoResponse;
 use serde_json::json;
 
-use crate::auth::key::SigningKey;
 use crate::clients::did::{DidResolver, Freshness};
 use crate::config::NormalizedUrl;
+use crate::model::labeler::registry::{DocMode, Identity};
 use crate::model::labels::{LabelerKind, Labelers};
 
 /// The delay before the first document check.
@@ -52,8 +47,8 @@ pub struct Published<'a> {
     pub did: &'a str,
     /// Its `public_url`.
     pub origin: &'a NormalizedUrl,
-    /// Its label key.
-    pub key: &'a SigningKey,
+    /// Its label key's multibase; `None` leaves `#atproto_label` out.
+    pub label_key: Option<&'a str>,
     /// Its repo's `#atproto` key, when configured.
     pub repo_key: Option<&'a str>,
     /// Its repo's PDS, when configured.
@@ -73,12 +68,14 @@ pub fn did_document(p: Published<'_>) -> serde_json::Value {
             "publicKeyMultibase": repo_key
         }));
     }
-    methods.push(json!({
-        "id": format!("{did}#atproto_label"),
-        "type": "Multikey",
-        "controller": did,
-        "publicKeyMultibase": p.key.public_multibase()
-    }));
+    if let Some(label_key) = p.label_key {
+        methods.push(json!({
+            "id": format!("{did}#atproto_label"),
+            "type": "Multikey",
+            "controller": did,
+            "publicKeyMultibase": label_key
+        }));
+    }
     let mut services = Vec::new();
     if let Some(pds) = p.pds_url {
         services.push(json!({
@@ -109,41 +106,32 @@ pub fn served_document(p: Published<'_>) -> Option<serde_json::Value> {
     (p.did == did_web_of(p.origin)).then(|| did_document(p))
 }
 
-/// Whether a request's host (`Host`, else the URI authority) is the private
-/// labeler's origin.
-pub fn is_private_host(req_host: Option<&str>, private_origin: &NormalizedUrl) -> bool {
-    let Some(host) = req_host else {
-        return false;
-    };
-    let host = host.trim().to_ascii_lowercase();
-    let want = private_origin.authority();
-    // An explicit default port names the same origin.
-    host == want || host.strip_suffix(":443") == Some(want)
+/// The multibase of a `did:key` (`did:key:<multibase>`).
+pub fn multibase_of(did_key: &str) -> Option<&str> {
+    did_key.strip_prefix("did:key:").filter(|m| !m.is_empty())
 }
 
-/// Route each request to `private` when its host is `private_origin`'s,
-/// else to `public`.
-pub fn by_host(private_origin: NormalizedUrl, public: Router, private: Router) -> Router {
-    Router::new().fallback(move |req: Request| {
-        let host = req
-            .headers()
-            .get(HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-            .or_else(|| req.uri().authority().map(|a| a.as_str().to_owned()));
-        let mut target = if is_private_host(host.as_deref(), &private_origin) {
-            private.clone()
-        } else {
-            public.clone()
-        };
-        async move {
-            // A Router is always ready.
-            match tower_service::Service::call(&mut target, req).await {
-                Ok(r) => r,
-                Err(never) => match never {},
-            }
-            .into_response()
-        }
+/// The document an identity's origin serves at `/.well-known/did.json`
+///: for a cairn-hosted `did:web` of its own origin's
+/// host only, built from its registry row: its origin, its active key (an
+/// identity with no active key,, is served without
+/// `#atproto_label`, so its account's `#atproto` and `#atproto_pds` still
+/// resolve), and its `repo_key` and `pds_url`.
+pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
+    if i.doc_mode != DocMode::CairnWeb {
+        return None;
+    }
+    let origin = NormalizedUrl::parse(&i.origin).ok()?;
+    let pds_url = match &i.pds_url {
+        Some(u) => Some(NormalizedUrl::parse(u).ok()?),
+        None => None,
+    };
+    served_document(Published {
+        did: &i.did,
+        origin: &origin,
+        label_key: i.active_key.as_deref().and_then(multibase_of),
+        repo_key: i.repo_key.as_deref(),
+        pds_url: pds_url.as_ref(),
     })
 }
 
@@ -266,6 +254,7 @@ pub async fn run_document_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::key::SigningKey;
     use crate::clients::http::{FetchPolicy, HttpClient};
     use crate::testing::{Reply, StubServer};
 
@@ -274,44 +263,14 @@ mod tests {
     }
 
     #[test]
-    fn the_private_host_is_matched_exactly_and_everything_else_is_public() {
-        let private = url("https://labels-private.mod.example");
-        for h in [
-            "labels-private.mod.example",
-            "LABELS-PRIVATE.mod.EXAMPLE",
-            "labels-private.mod.example:443",
-        ] {
-            assert!(is_private_host(Some(h), &private), "{h}");
-        }
-        for h in [
-            "mod.example",
-            "labels-private.mod.example:8443",
-            "labels-private.mod.example.evil",
-            "127.0.0.1:8080",
-            "",
-        ] {
-            assert!(!is_private_host(Some(h), &private), "{h}");
-        }
-        assert!(!is_private_host(None, &private));
-        let ported = url("https://labels-private.mod.example:8443");
-        assert!(is_private_host(
-            Some("labels-private.mod.example:8443"),
-            &ported
-        ));
-        assert!(!is_private_host(
-            Some("labels-private.mod.example"),
-            &ported
-        ));
-    }
-
-    #[test]
     fn a_document_is_served_only_for_its_own_origins_did_web() {
         let key = SigningKey::from_bytes([3; 32]);
+        let mb = key.public_multibase();
         let origin = url("https://labels-private.mod.example");
         let p = |did| Published {
             did,
             origin: &origin,
-            key: &key,
+            label_key: Some(&mb),
             repo_key: None,
             pds_url: None,
         };
@@ -330,6 +289,65 @@ mod tests {
         }
         let ported = url("https://h.example:8443");
         assert_eq!(did_web_of(&ported), "did:web:h.example%3A8443");
+    }
+
+    fn row(did: &str, origin: &str, doc_mode: DocMode) -> Identity {
+        Identity {
+            id: 7,
+            uuid: "00000000-0000-0000-0000-000000000007".into(),
+            side: crate::model::labeler::registry::Side::Public,
+            did: did.into(),
+            origin: origin.into(),
+            host: NormalizedUrl::parse(origin).unwrap().authority().into(),
+            doc_mode,
+            pds_url: Some("https://pds.example".into()),
+            repo_key: Some("zQ3shRepoKey".into()),
+            active_key: Some(SigningKey::from_bytes([5; 32]).did_key()),
+        }
+    }
+
+    /// ,: an identity's document comes from its row, its
+    /// active key from the database; only a cairn-hosted `did:web` of its
+    /// own host is served.
+    #[test]
+    fn an_identitys_document_is_built_from_its_row() {
+        let key = SigningKey::from_bytes([5; 32]);
+        let i = row(
+            "did:web:eu.mod.example%3A8443",
+            "https://eu.mod.example:8443",
+            DocMode::CairnWeb,
+        );
+        let doc = identity_document(&i).unwrap();
+        let mb = key.public_multibase();
+        let want = did_document(Published {
+            did: &i.did,
+            origin: &url("https://eu.mod.example:8443"),
+            label_key: Some(&mb),
+            repo_key: Some("zQ3shRepoKey"),
+            pds_url: Some(&url("https://pds.example")),
+        });
+        assert_eq!(doc, want);
+        assert_eq!(
+            doc["service"][1]["serviceEndpoint"],
+            "https://eu.mod.example:8443"
+        );
+        // No active key: the document without `#atproto_label`.
+        let mut keyless = i.clone();
+        keyless.active_key = None;
+        let d = identity_document(&keyless).unwrap();
+        assert!(!d.to_string().contains("#atproto_label\""), "{d}");
+        assert!(d.to_string().contains("#atproto_pds"), "{d}");
+        // Not served: another host's did:web, an external one, a PLC DID.
+        for (did, mode) in [
+            ("did:web:eu.mod.example", DocMode::CairnWeb),
+            ("did:web:eu.mod.example%3A8443", DocMode::ExternalWeb),
+            ("did:plc:abcdefghijklmnopqrstuvwx", DocMode::Plc),
+        ] {
+            let mut r = i.clone();
+            r.did = did.into();
+            r.doc_mode = mode;
+            assert!(identity_document(&r).is_none(), "{did} {mode:?}");
+        }
     }
 
     async fn resolver(stub: &StubServer) -> DidResolver {
@@ -358,7 +376,7 @@ mod tests {
             did_document(Published {
                 did,
                 origin,
-                key,
+                label_key: Some(&key.public_multibase()),
                 repo_key: None,
                 pds_url: None,
             })

@@ -18,30 +18,50 @@ pub(crate) struct Env {
     pub(crate) addr: SocketAddr,
     pub(crate) plc: StubServer,
     pub(crate) state: AppState,
+    /// The host map's lost hosts.
+    pub(crate) lost: crate::model::labeler::Live<hosts::LostHosts>,
 }
 
 pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
+    let loaded = config_with("postgres://u@h/d", "/k", extra);
+    env_of(pool, loaded.config).await
+}
+
+/// The env for `config`: the primary imported from it, and
+/// every identity's surface behind the host map, as `cairn serve` has it.
+pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env {
     let clock = ManualClock::at(Utc::now());
     let (plc, auth) = verifier(clock.clone()).await;
-    let loaded = config_with("postgres://u@h/d", "/k", extra);
+    let registry = crate::testing::labelers::import_primary(pool, &config).await;
     let private_auth = ServiceAuth::private_labels(
-        PRIVATE_DID,
+        config.private_labeler.did.as_str(),
         "did:web:prism.example",
         auth.resolver().clone(),
-        Arc::new(clock),
+        Arc::new(clock.clone()),
     );
+    let verify: Verifier = {
+        let (resolver, clock) = (auth.resolver().clone(), clock.clone());
+        Arc::new(move |aud: &str, iss: Option<&str>| match iss {
+            None => ServiceAuth::new(aud, resolver.clone(), Arc::new(clock.clone())),
+            Some(p) => {
+                ServiceAuth::private_labels(aud, p, resolver.clone(), Arc::new(clock.clone()))
+            }
+        })
+    };
     let state = AppState {
         pool: pool.clone(),
-        config: Arc::new(loaded.config),
+        origin: Arc::new(Origin::primary(&config)),
         labelers: Labelers::new(
-            "did:web:mod.example",
+            config.service.did.as_str(),
             Arc::new(SigningKey::from_bytes([0x42; 32])),
-            PRIVATE_DID,
+            config.private_labeler.did.as_str(),
             Arc::new(SigningKey::from_bytes([0x43; 32])),
         ),
+        config: Arc::new(config),
+        registry: registry.clone(),
         auth: Arc::new(auth),
         private_auth: Arc::new(private_auth),
-        sequencer: Sequencer::start(pool.clone(), &["did:web:mod.example", PRIVATE_DID])
+        sequencer: Sequencer::start_with_registry(pool.clone(), &[], registry.clone())
             .await
             .unwrap(),
         doc_check: Arc::default(),
@@ -49,15 +69,26 @@ pub(crate) async fn env_with(pool: &PgPool, extra: &str) -> Env {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = discovery::by_host(
-        state.config.private_labeler.public_url.clone(),
-        router(state.clone()),
-        private_router(state.clone()),
+    let lost = crate::model::labeler::Live::new(hosts::LostHosts::default());
+    let app = hosts::dispatch(
+        registry,
+        lost.clone(),
+        Arc::new(Surfaces {
+            primary: state.clone(),
+            primary_router: router(state.clone()),
+            verifier: verify,
+            moderation_routes: None,
+        }),
     );
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Env { addr, plc, state }
+    Env {
+        addr,
+        plc,
+        state,
+        lost,
+    }
 }
 
 pub(crate) async fn env(pool: &PgPool) -> Env {
@@ -156,21 +187,37 @@ async fn the_well_known_documents_bootstrap_the_stock_ui(pool: PgPool) {
     );
 }
 
+/// Give the primary's `side` identity `did` in the registry (as a database
+/// imported under that DID holds it), and reload.
+async fn set_primary_did(e: &Env, side: &str, did: &str) {
+    let origin: String = sqlx::query_scalar(
+        "SELECT origin FROM labeler_identity WHERE labeler_id = 1 AND side = $1",
+    )
+    .bind(side)
+    .fetch_one(&e.state.pool)
+    .await
+    .unwrap();
+    let mode = crate::model::labeler::import::doc_mode_of(
+        did,
+        &crate::config::NormalizedUrl::parse(&origin).unwrap(),
+    );
+    sqlx::query(
+        "UPDATE labeler_identity SET did = $1, doc_mode = $2 WHERE labeler_id = 1 AND side = $3",
+    )
+    .bind(did)
+    .bind(mode.as_str())
+    .bind(side)
+    .execute(&e.state.pool)
+    .await
+    .unwrap();
+    e.state.registry.reload(1).await.unwrap();
+}
+
 #[sqlx::test]
 async fn did_json_is_served_only_for_a_did_web(pool: PgPool) {
     let e = env(&pool).await;
-    let mut state = e.state.clone();
-    let mut cfg = (*state.config).clone();
-    cfg.service.did = crate::config::Did::parse("did:plc:abcdefghijklmnop").unwrap();
-    state.config = Arc::new(cfg);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router(state)).await;
-    });
-    let resp = reqwest::get(format!("http://{addr}/.well-known/did.json"))
-        .await
-        .unwrap();
+    set_primary_did(&e, "public", "did:plc:abcdefghijklmnop").await;
+    let resp = reqwest::get(e.url("/.well-known/did.json")).await.unwrap();
     assert_eq!(resp.status(), 404);
 }
 
@@ -269,21 +316,9 @@ async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
         ),
         ("did:web:mod.example", "did:plc:abcdefghijklmnopqrstuvwx"),
     ] {
-        let mut state = e.state.clone();
-        let mut cfg = (*state.config).clone();
-        cfg.service.did = crate::config::Did::parse(public).unwrap();
-        cfg.private_labeler.did = crate::config::Did::parse(private).unwrap();
-        state.config = Arc::new(cfg);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = discovery::by_host(
-            state.config.private_labeler.public_url.clone(),
-            router(state.clone()),
-            private_router(state),
-        );
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        set_primary_did(&e, "public", public).await;
+        set_primary_did(&e, "private", private).await;
+        let addr = e.addr;
         let get = |host: &'static str| async move {
             reqwest::Client::new()
                 .get(format!("http://{addr}/.well-known/did.json"))
