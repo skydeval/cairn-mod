@@ -53,8 +53,8 @@ pub enum Command {
         /// has backfilled and every  index is ready.
         #[arg(long, conflicts_with = "owner")]
         contract: bool,
-        /// The owner, named at install time: the DID of the
-        /// account installing cairn. Required on an empty database; on an
+        /// The owner, named at install time: the DID (or
+        /// handle) of the account installing cairn. Required on an empty database; on an
         /// upgrade it names an owner as `cairn admin member add <did> owner
         /// --instance` does.
         #[arg(long)]
@@ -195,17 +195,23 @@ async fn contract_loaded(loaded: &config::Loaded) -> ExitCode {
                 event = "labelers_contracted",
                 dropped = done.dropped.len(),
                 validated = done.validated.len(),
-                parent_uris = done.parent_uris_dropped
+                parent_uris = done.parent_uris_dropped,
+                member_role = done.member_role_dropped
             );
             if done.is_noop() {
                 println!("cairn migrate --contract: already done; nothing changed");
             } else {
                 println!(
-                    "cairn migrate --contract: dropped {} old uniqueness(es), validated {} foreign key(s){}",
+                    "cairn migrate --contract: dropped {} old uniqueness(es), validated {} foreign key(s){}{}",
                     done.dropped.len(),
                     done.validated.len(),
                     if done.parent_uris_dropped {
                         ", dropped enforcement_outbox.parent_uris"
+                    } else {
+                        ""
+                    },
+                    if done.member_role_dropped {
+                        ", dropped member.role"
                     } else {
                         ""
                     }
@@ -278,8 +284,41 @@ async fn owner_allowed_on_upgrade(pool: &sqlx::PgPool, did: &str) -> Result<bool
         .await
 }
 
+/// A DID, or a handle resolved over DNS TXT then HTTPS and checked both ways
+/// (issue ), as an account: the CLI's DID inputs.
+///
+/// # Errors
+///
+/// The handle did not resolve both ways, or the input is neither.
+pub(crate) async fn account_of(
+    input: &str,
+) -> Result<crate::clients::handle::Account, crate::clients::handle::HandleError> {
+    let http = crate::clients::http::HttpClient::new();
+    let dids = crate::clients::did::DidResolver::new(http.clone());
+    let handles = crate::clients::handle::HandleResolver::new(http);
+    crate::clients::handle::account_of(&handles, &dids, input).await
+}
+
 async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCode {
-    // `--owner` is checked before anything is applied.
+    // `--owner` is checked before anything is applied: a DID, or a
+    // handle resolved both ways.
+    let owner_account = match owner {
+        None => None,
+        Some(input) if input.trim().starts_with("did:") => Some(crate::clients::handle::Account {
+            did: input.trim().to_owned(),
+            handle: None,
+        }),
+        Some(input) => match account_of(input).await {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!(
+                    "cairn migrate: --owner {input:?} is not a DID or a handle that resolves: {e}"
+                );
+                return ExitCode::from(admin::BAD_ARGUMENT);
+            }
+        },
+    };
+    let owner = owner_account.as_ref().map(|a| a.did.as_str());
     if let Some(did) = owner {
         let well_formed = (did.starts_with("did:plc:") || did.starts_with("did:web:"))
             && config::Did::parse(did).is_some();
@@ -372,11 +411,19 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
     // : the owner, in one transaction with its audit row.
     // If it fails the roster is as it was, so a fresh install is still
     // empty and still needs --owner.
-    if let Some(did) = owner {
+    if let Some(account) = &owner_account {
+        let did = account.did.as_str();
         match crate::model::team::name_owner(&pool, did).await {
             Ok(()) => {
+                if let Some(h) = &account.handle {
+                    let _ = sqlx::query("UPDATE member SET handle = $2 WHERE did = $1")
+                        .bind(did)
+                        .bind(h)
+                        .execute(&pool)
+                        .await;
+                }
                 tracing::info!(event = "owner_named", did);
-                println!("{did} is the owner");
+                println!("{} is the owner", account.label());
             }
             Err(e) => {
                 tracing::error!(event = "owner_naming_failed", error = %e.message());

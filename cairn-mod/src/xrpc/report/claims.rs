@@ -86,29 +86,38 @@ fn db(e: sqlx::Error) -> XrpcError {
     Error::from(e).to_xrpc()
 }
 
-/// Whether `did` is an active team member on the primary: an effective
-/// assignment there.
+/// Whether `did` is an active team member on labeler `labeler_id`: an
+/// effective assignment there.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn is_active_member(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
+pub async fn is_active_member(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM member_effective WHERE did = $1 AND labeler_id = $2)",
     )
     .bind(did)
-    .bind(crate::auth::roles::PRIMARY)
+    .bind(labeler_id)
     .fetch_one(pool)
     .await
 }
 
-/// check for a claim's or a membership's `did`.
+/// check for a claim's or a membership's `did` on labeler
+/// `labeler_id`.
 ///
 /// # Errors
 ///
 /// `400 InvalidAssignment` for a DID that is not an active member.
-pub async fn require_active_member(pool: &PgPool, did: &str) -> Result<(), XrpcError> {
-    if is_active_member(pool, did).await.map_err(db)? {
+pub async fn require_active_member(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<(), XrpcError> {
+    if is_active_member(pool, labeler_id, did).await.map_err(db)? {
         Ok(())
     } else {
         Err(invalid_assignment("not an active team member"))
@@ -501,7 +510,7 @@ pub async fn check_claim(
     if did != caller && !role.has(Permission::ReportsAdmin) {
         return Err(forbidden("Unauthorized"));
     }
-    require_active_member(pool, &did).await?;
+    require_active_member(pool, labeler_id, &did).await?;
     if report_did(pool, Some(labeler_id), report_id)
         .await
         .map_err(db)?

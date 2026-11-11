@@ -290,7 +290,12 @@ async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
         "{page}"
     );
     assert!(page.contains("Also a case at"), "{page}");
-    assert!(page.contains(&format!("href=\"/ui/labelers/{l2}\"")));
+    // It opens the subject there through the switcher (the member holds a
+    // role on labeler 2).
+    assert!(
+        page.contains(&format!("href=\"/ui/labeler?labeler={l2}&to=")),
+        "{page}"
+    );
 }
 
 ///: a private post on a labeler with no twin shows "this labeler does

@@ -525,6 +525,18 @@ impl Flows {
         &self.resolver
     }
 
+    /// A handle or DID typed into a form, as an account (issue ).
+    ///
+    /// # Errors
+    ///
+    /// The handle did not resolve both ways, or the DID is malformed.
+    pub async fn account(
+        &self,
+        input: &str,
+    ) -> Result<crate::clients::handle::Account, crate::clients::handle::HandleError> {
+        crate::clients::handle::account_of(&self.handles, &self.resolver, input).await
+    }
+
     async fn get_json(&self, url: &Url) -> Option<Value> {
         let a = self.http.get(url, HeaderMap::new(), LIMITS).await.ok()?;
         (a.status == 200).then(|| json_of(&a)).flatten()

@@ -108,6 +108,44 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
     assert!(contract(&pool).await.unwrap().is_noop());
 }
 
+/// `member.role` goes only once the role import has run; then members are
+/// still written and read without it, and a second run is a no-op.
+#[sqlx::test]
+async fn member_role_is_dropped_after_the_role_import(pool: PgPool) {
+    backfilled(&pool).await;
+    build(&pool).await.unwrap();
+    let done = contract(&pool).await.unwrap();
+    assert!(!done.member_role_dropped, "the import has not run");
+    let column = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_name = 'member' AND column_name = 'role')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert!(column(pool.clone()).await);
+    let mut conn = pool.acquire().await.unwrap();
+    crate::model::labeler::import::import_members_in(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    let done = contract(&pool).await.unwrap();
+    assert!(done.member_role_dropped);
+    assert!(!column(pool.clone()).await);
+    assert!(contract(&pool).await.unwrap().is_noop());
+    crate::auth::roles::add_member(&pool, "did:plc:after", crate::auth::roles::Role::Moderator)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::auth::roles::lookup(&pool, "did:plc:after")
+            .await
+            .unwrap(),
+        Some(crate::auth::roles::Role::Moderator.into())
+    );
+}
+
 /// After the contract step the wizard creates a second moderation labeler,
 /// and the two labelers' cases on one subject stay separate.
 #[sqlx::test]

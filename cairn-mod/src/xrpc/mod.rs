@@ -47,6 +47,7 @@
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
+pub mod cairn_team;
 pub mod communication;
 pub mod compat;
 pub mod create_report;
@@ -479,6 +480,46 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", team::UPDATE_MEMBER),
             post(team::update_member),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::LIST_PERMISSIONS),
+            get(cairn_team::list_permissions),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::LIST_ROLES),
+            get(cairn_team::list_roles),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::CREATE_ROLE),
+            post(cairn_team::create_role),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::UPDATE_ROLE),
+            post(cairn_team::update_role),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::REORDER_ROLES),
+            post(cairn_team::reorder_roles),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::DELETE_ROLE),
+            post(cairn_team::delete_role),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::LIST_ASSIGNMENTS),
+            get(cairn_team::list_assignments),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::SET_ASSIGNMENT),
+            post(cairn_team::set_assignment),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::SET_WIRE_DEFAULT),
+            post(cairn_team::set_wire_default),
+        )
+        .route(
+            &format!("/xrpc/{}", cairn_team::GET_VIEWER),
+            get(cairn_team::get_viewer),
         )
         .route(
             &format!("/xrpc/{}", moderation::GET_RECORD),

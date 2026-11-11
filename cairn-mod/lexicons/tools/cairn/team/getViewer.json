@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.getViewer",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The caller's instance role, roles per labeler and effective permissions per labeler. Any member.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["did", "instancePermissions", "labelers"],
+          "properties": {
+            "did": { "type": "string", "format": "did", "description": "The caller." },
+            "instanceRole": { "type": "integer", "description": "The caller's instance role, if any." },
+            "instancePermissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "The instance role's permissions." },
+            "labelers": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#labelerPermissions" }, "description": "Each labeler where the caller has an effective assignment." }
+          }
+        }
+      }
+    }
+  }
+}

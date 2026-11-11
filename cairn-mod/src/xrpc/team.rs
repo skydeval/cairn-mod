@@ -506,12 +506,12 @@ pub struct Member {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Every roster member, by DID.
+/// Every roster member, by DID, as labeler `labeler_id` sees it.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn all_members(pool: &sqlx::PgPool) -> Result<Vec<Member>, sqlx::Error> {
+pub async fn all_members(pool: &sqlx::PgPool, labeler_id: i64) -> Result<Vec<Member>, sqlx::Error> {
     sqlx::query_as(
         "SELECT m.did, coalesce(lr.name, '') AS role, coalesce(ir.name, '') AS instance_role,
                 NOT EXISTS (SELECT 1 FROM member_effective e
@@ -523,7 +523,7 @@ pub async fn all_members(pool: &sqlx::PgPool) -> Result<Vec<Member>, sqlx::Error
          LEFT JOIN role ir ON ir.id = m.instance_role_id
          ORDER BY m.did",
     )
-    .bind(PRIMARY)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await
 }

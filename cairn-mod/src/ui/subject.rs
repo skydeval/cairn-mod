@@ -352,6 +352,9 @@ pub struct GatherCtx<'a> {
     pub public_sources: &'a [PublicSource],
     /// Some relay is connected (the re-read note's "may never succeed").
     pub relay_reachable: bool,
+    /// The signed-in member: "Also a case at" lists only labelers where it
+    /// holds a role.
+    pub viewer: &'a str,
 }
 
 /// Words for a stored version's clear fields: the decoded value, a private
@@ -473,24 +476,38 @@ impl SubjectView {
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
-        // : every member has a role on every labeler until
-        // per-labeler roles (), so each is linked.
+        // : the other labelers with a case on the subject
+        // where the viewer holds a role, each opening the subject there
+        // through the switcher.
         let others: Vec<(i64, String)> = sqlx::query_as(
             "SELECT l.id, l.display_name FROM labeler l
              WHERE l.id <> $3 AND EXISTS (SELECT 1 FROM moderation_subject_status s
                  WHERE s.labeler_id = l.id AND s.did = $1 AND s.record_path = $2)
+               AND EXISTS (SELECT 1 FROM member_effective e
+                           WHERE e.did = $4 AND e.labeler_id = l.id)
              ORDER BY l.id",
         )
         .bind(&did)
         .bind(subject.status_path())
         .bind(ctx.labeler_id)
+        .bind(ctx.viewer)
         .fetch_all(&mut *conn)
         .await?;
+        let to = {
+            let mut here = url::form_urlencoded::Serializer::new(String::new());
+            here.append_pair("subject", &label_uri);
+            format!("/ui/subject?{}", here.finish())
+        };
         v.other_cases = others
             .into_iter()
-            .map(|(id, name)| OtherCase {
-                name,
-                href: format!("/ui/labelers/{id}"),
+            .map(|(id, name)| {
+                let mut q = url::form_urlencoded::Serializer::new(String::new());
+                q.append_pair("labeler", &id.to_string());
+                q.append_pair("to", &to);
+                OtherCase {
+                    name,
+                    href: format!("{}?{}", super::team::SWITCH_PATH, q.finish()),
+                }
             })
             .collect();
         v.pending = release::pending_note(conn, subject)
@@ -1274,15 +1291,17 @@ pub(crate) fn refresh_url(subject: &str) -> String {
 /// space.
 pub(crate) async fn view_for(
     st: &UiState,
-    labeler_id: i64,
+    s: &super::session::Session,
     subject: &Subject,
 ) -> Result<SubjectView, Error> {
+    let labeler_id = s.labeler_id;
     let mut conn = st.pool.acquire().await?;
     let ctx = GatherCtx {
         labeler_id,
         private_labeler: &st.private_labeler_did,
         public_sources: &st.public_sources,
         relay_reachable: st.status.relays.any_connected(),
+        viewer: &s.did,
     };
     let mut v = SubjectView::gather(&mut conn, subject, ctx).await?;
     // The subject's own events (an account's records' are on their screens).
@@ -1315,9 +1334,21 @@ pub async fn subject(
         Err(r) => return r,
     };
     let Some(subject) = parse_subject(&q.subject) else {
+        // A handle (issue ): resolved both ways to its account's DID,
+        // then the account's screen; never guessed.
+        let typed = q.subject.trim().trim_start_matches('@');
+        if !typed.is_empty()
+            && !typed.starts_with("did:")
+            && !typed.starts_with("at://")
+            && let Ok(a) = st.flows.account(typed).await
+        {
+            let mut to = url::form_urlencoded::Serializer::new(String::new());
+            to.append_pair("subject", &a.did);
+            return no_store(super::see_other(&format!("/ui/subject?{}", to.finish())));
+        }
         return bad_subject();
     };
-    let view = match view_for(&st, s.labeler_id, &subject).await {
+    let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -1438,7 +1469,7 @@ pub async fn refresh(
     {
         tracing::warn!(event = "subject_refresh_failed", subject = %subject.label_uri(), status = %e.status());
     }
-    let view = match view_for(&st, s.labeler_id, &subject).await {
+    let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };

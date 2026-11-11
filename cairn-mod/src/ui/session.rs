@@ -36,6 +36,17 @@ fn hash(s: &str) -> Vec<u8> {
     Sha256::digest(s.as_bytes()).to_vec()
 }
 
+/// The row key of a session token.
+pub fn token_hash(token: &str) -> Vec<u8> {
+    hash(token)
+}
+
+/// Whether `submitted` equals `expected` (constant time).
+pub fn same_token(submitted: &str, expected: &str) -> bool {
+    let (a, b) = (submitted.as_bytes(), expected.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// The CSRF token of a session token.
 pub fn csrf_of(token: &str) -> String {
     let mut h = Sha256::new();

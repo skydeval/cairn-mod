@@ -1,0 +1,13 @@
+{% extends "screen.html" %}
+{% block title %}labeler{% endblock %}
+{% block nav %}{% let current = "labeler" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Labeler{% endblock %}
+{% block content %}
+<h1>Labeler</h1>
+<p class="muted">The labelers where you hold a role. The moderation screens show and act in the one you pick.</p>
+{% if labelers.is_empty() %}<p class="empty">You hold no role on that labeler.</p>{% else %}
+<ul class="labeler-switch">
+{% for l in labelers %}<li><form method="post" action="/ui/labeler"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="labeler" value="{{ l.id }}"><input type="hidden" name="to" value="{{ to }}"><button{% if l.current %} class="secondary" aria-current="true"{% endif %}>{{ l.name }}</button> <span class="muted">{% if l.kind == "moderation" %}moderation{% else %}labels only{% endif %}{% if l.current %} · selected{% endif %}</span></form></li>
+{% endfor %}</ul>{% endif %}
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "screen.html" %}
+{% block title %}roles{% endblock %}
+{% block nav %}{% let current = "roles" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Configure · Roles{% endblock %}
+{% block content %}
+<h1>Roles</h1>
+<p class="muted">Roles in rank order, highest first. A member's instance role counts on every labeler; a role on a labeler counts there only. {% if !can_edit %}Editing roles needs instance.roles.{% endif %}</p>
+{% for r in roles %}<section class="card role" id="role-{{ r.id }}">
+<form method="post" action="/ui/roles/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}">
+<h2><label>Name <input name="name" value="{{ r.name }}"{% if !r.locked.is_empty() %} disabled{% endif %}></label> <span class="muted">rank {{ r.rank }} · {{ r.members }} member(s)</span></h2>
+{% if !r.locked.is_empty() %}<p class="muted locked">Not editable: {{ r.locked }}.</p>{% endif %}
+<label>Ozone token <select name="token"{% if !r.locked.is_empty() %} disabled{% endif %}><option value="admin"{% if r.token == "admin" %} selected{% endif %}>roleAdmin</option><option value="moderator"{% if r.token == "moderator" %} selected{% endif %}>roleModerator</option><option value="triage"{% if r.token == "triage" %} selected{% endif %}>roleTriage</option></select></label>
+<fieldset><legend>Instance</legend>{% for p in r.instance %}<label class="perm"><input type="checkbox" name="perm" value="{{ p.id }}"{% if p.checked %} checked{% endif %}{% if !r.locked.is_empty() || !p.locked.is_empty() %} disabled{% endif %}> <code>{{ p.id }}</code> {{ p.description }}{% if !p.locked.is_empty() %} <span class="muted">({{ p.locked }})</span>{% endif %}</label>{% if p.checked && (!r.locked.is_empty() || !p.locked.is_empty()) %}<input type="hidden" name="perm" value="{{ p.id }}">{% endif %}{% endfor %}</fieldset>
+<fieldset><legend>Per labeler</legend>{% for p in r.labeler %}<label class="perm"><input type="checkbox" name="perm" value="{{ p.id }}"{% if p.checked %} checked{% endif %}{% if !r.locked.is_empty() || !p.locked.is_empty() %} disabled{% endif %}> <code>{{ p.id }}</code> {{ p.description }}{% if !p.locked.is_empty() %} <span class="muted">({{ p.locked }})</span>{% endif %}</label>{% if p.checked && (!r.locked.is_empty() || !p.locked.is_empty()) %}<input type="hidden" name="perm" value="{{ p.id }}">{% endif %}{% endfor %}</fieldset>
+{% if r.locked.is_empty() %}<button>Save</button>{% endif %}
+</form>
+{% if r.locked.is_empty() %}<div class="role-actions">
+<form method="post" action="/ui/roles/move"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="dir" value="up"><button class="secondary"{% if !r.can_up %} disabled{% endif %}>Move up</button></form>
+<form method="post" action="/ui/roles/move"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="dir" value="down"><button class="secondary"{% if !r.can_down %} disabled{% endif %}>Move down</button></form>
+<form method="post" action="/ui/roles/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><button class="danger">Delete (removes its {{ r.members }} assignment(s))</button></form>
+</div>{% endif %}
+</section>
+{% endfor %}
+{% if can_edit %}<section class="card new-role"><h2>New role</h2>
+<form method="post" action="/ui/roles/create"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Name <input name="name" required></label>
+<label>Ozone token <select name="token"><option value="">suggested</option><option value="admin">roleAdmin</option><option value="moderator">roleModerator</option><option value="triage">roleTriage</option></select></label>
+<fieldset><legend>Instance</legend>{% for p in new_instance %}<label class="perm"><input type="checkbox" name="perm" value="{{ p.id }}"{% if p.checked %} checked{% endif %}{% if !p.locked.is_empty() %} disabled{% endif %}> <code>{{ p.id }}</code> {{ p.description }}{% if !p.locked.is_empty() %} <span class="muted">({{ p.locked }})</span>{% endif %}</label>{% endfor %}</fieldset>
+<fieldset><legend>Per labeler</legend>{% for p in new_labeler %}<label class="perm"><input type="checkbox" name="perm" value="{{ p.id }}"{% if p.checked %} checked{% endif %}{% if !p.locked.is_empty() %} disabled{% endif %}> <code>{{ p.id }}</code> {{ p.description }}{% if !p.locked.is_empty() %} <span class="muted">({{ p.locked }})</span>{% endif %}</label>{% endfor %}</fieldset>
+<button>Create role</button></form></section>{% endif %}
+<section class="card wire"><h2>Ozone wire defaults</h2>
+<p class="muted">The role the stock Ozone UI's addMember and updateMember give for each token.</p>
+{% for w in wire %}<form method="post" action="/ui/roles/wire"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ w.token }}">
+<label>{{ w.token }} <select name="role"{% if !can_edit %} disabled{% endif %}><option value="">none</option>{% for o in w.options %}<option value="{{ o }}"{% if o.as_str() == w.role.as_str() %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>{% if can_edit %} <button class="secondary">Set</button>{% endif %}</form>
+{% endfor %}</section>
+{% endblock %}

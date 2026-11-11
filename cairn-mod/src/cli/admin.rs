@@ -200,7 +200,7 @@ pub enum MemberCommand {
     /// there), on `--labeler <slug>`, or as the instance role with
     /// `--instance`. Owner recovery is `member add <did> owner --instance`.
     Add {
-        /// The member's DID.
+        /// The member's DID, or a handle (resolved and checked both ways).
         did: String,
         /// The role's name (`owner`, `admin`, `moderator`, `triage`, or an
         /// operator's own).
@@ -215,7 +215,7 @@ pub enum MemberCommand {
     /// Remove a member's role on the primary, on `--labeler <slug>`, or its
     /// instance role with `--instance`.
     RemoveRole {
-        /// The member's DID.
+        /// The member's DID, or a handle (resolved and checked both ways).
         did: String,
         /// Remove the instance role.
         #[arg(long, conflicts_with = "labeler")]
@@ -226,12 +226,12 @@ pub enum MemberCommand {
     },
     /// Disable a member roster-wide: nothing anywhere.
     Disable {
-        /// The member's DID.
+        /// The member's DID, or a handle (resolved and checked both ways).
         did: String,
     },
     /// Clear a member's roster-wide disable.
     Enable {
-        /// The member's DID.
+        /// The member's DID, or a handle (resolved and checked both ways).
         did: String,
     },
 }
@@ -843,7 +843,7 @@ async fn labeler_of(pool: &sqlx::PgPool, slug: Option<&str>) -> Result<Option<i6
 
 async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> ExitCode {
     use crate::model::team::{self, Actor, LabelerChange, TeamError};
-    let (verb, did) = match command {
+    let (verb, who) = match command {
         MemberCommand::Add { did, .. } => ("add", did),
         MemberCommand::RemoveRole { did, .. } => ("remove-role", did),
         MemberCommand::Disable { did } => ("disable", did),
@@ -853,9 +853,17 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
         eprintln!("cairn admin member {verb}: {msg}");
         ExitCode::from(code)
     };
-    if crate::config::Did::parse(did).is_none() {
-        return fail(BAD_ARGUMENT, &format!("{did:?} is not a DID"));
-    }
+    // A DID, or a handle resolved and checked both ways; the DID is
+    // what is stored.
+    let account = match super::account_of(who).await {
+        Ok(a) if crate::config::Did::parse(&a.did).is_some() => a,
+        Ok(_) | Err(crate::clients::handle::HandleError::Syntax) => {
+            return fail(BAD_ARGUMENT, &format!("{who:?} is not a DID or a handle"));
+        }
+        Err(e) => return fail(BAD_ARGUMENT, &format!("{who}: {e}")),
+    };
+    let did = &account.did;
+    let label = account.label();
     if did == loaded.config.private_labeler.did.as_str() {
         return fail(BAD_ARGUMENT, "the private labeler's DID cannot be a member");
     }
@@ -931,14 +939,21 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
                     labeler.clone().unwrap_or_else(|| "the primary".to_owned())
                 };
                 team::set_disabled(&mut tx, Actor::Operator, did, false).await?;
-                Ok(format!("{did} is now {} on {where_}", r.name))
+                if let Some(h) = &account.handle {
+                    sqlx::query("UPDATE member SET handle = $2 WHERE did = $1")
+                        .bind(did)
+                        .bind(h)
+                        .execute(tx.after_chain_tip()?)
+                        .await?;
+                }
+                Ok(format!("{label} is now {} on {where_}", r.name))
             }
             MemberCommand::RemoveRole {
                 instance, labeler, ..
             } => {
                 if *instance {
                     team::set_instance_role(&mut tx, Actor::Operator, did, None, false).await?;
-                    Ok(format!("{did} has no instance role"))
+                    Ok(format!("{label} has no instance role"))
                 } else {
                     let l = labeler_of(&pool, labeler.as_deref())
                         .await?
@@ -954,16 +969,19 @@ async fn member(loaded: &crate::config::Loaded, command: &MemberCommand) -> Exit
                         },
                     )
                     .await?;
-                    Ok(format!("{did} has no role on {}", labeler.as_deref().unwrap_or("the primary")))
+                    Ok(format!(
+                        "{label} has no role on {}",
+                        labeler.as_deref().unwrap_or("the primary")
+                    ))
                 }
             }
             MemberCommand::Disable { .. } => {
                 team::set_disabled(&mut tx, Actor::Operator, did, true).await?;
-                Ok(format!("{did} is disabled"))
+                Ok(format!("{label} is disabled"))
             }
             MemberCommand::Enable { .. } => {
                 team::set_disabled(&mut tx, Actor::Operator, did, false).await?;
-                Ok(format!("{did} is enabled"))
+                Ok(format!("{label} is enabled"))
             }
         }
     }

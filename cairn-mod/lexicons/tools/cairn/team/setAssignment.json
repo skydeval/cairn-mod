@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.setAssignment",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Set a member's role on a labeler (team.assign there) or instance role (instance.members), within the hierarchy. labeler absent means the instance role, and then disabled sets the roster-wide disable. role absent with disabled absent removes the assignment; disabled alone changes only the flag. A DID not yet on the roster is added when a role is given. Never the caller's own.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["member"],
+          "properties": {
+            "member": { "type": "string", "format": "did", "description": "The member." },
+            "labeler": { "type": "string", "format": "did", "description": "A labeler's public DID; absent for the instance role." },
+            "role": { "type": "integer", "description": "The role to give." },
+            "disabled": { "type": "boolean", "description": "The labeler's disabled flag, or (without labeler) the roster-wide disable." }
+          }
+        }
+      },
+      "output": { "encoding": "application/json", "schema": { "type": "object", "properties": {} } },
+      "errors": [
+        { "name": "RoleRankRefused" },
+        { "name": "PermissionNotHeld" },
+        { "name": "TokenNotHeld" },
+        { "name": "LastOwner" },
+        { "name": "MemberNotFound" }
+      ]
+    }
+  }
+}

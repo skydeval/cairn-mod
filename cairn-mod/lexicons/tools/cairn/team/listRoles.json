@@ -1,0 +1,20 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.listRoles",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Every role, in rank order. Any member.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["roles"],
+          "properties": {
+            "roles": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#roleView" }, "description": "Highest rank first." }
+          }
+        }
+      }
+    }
+  }
+}

@@ -322,21 +322,22 @@ pub fn queue_label(names: &HashMap<i32, String>, id: i32) -> String {
     names.get(&id).cloned().unwrap_or_else(|| format!("#{id}"))
 }
 
-/// Which of `dids` are active members: an effective assignment on the
-/// primary.
+/// Which of `dids` are active members of labeler `labeler_id`: an
+/// effective assignment there.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn active_members(
     pool: &PgPool,
+    labeler_id: i64,
     dids: &[String],
 ) -> Result<HashSet<String>, sqlx::Error> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT did FROM member_effective WHERE did = ANY($1) AND labeler_id = $2",
     )
     .bind(dids)
-    .bind(crate::auth::roles::PRIMARY)
+    .bind(labeler_id)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().collect())
@@ -395,6 +396,7 @@ fn summarize(s: &str) -> String {
 /// A database error.
 pub async fn lines(
     pool: &PgPool,
+    labeler_id: i64,
     rows: &[ReportRow],
     now: DateTime<Utc>,
     filter: &ReportsForm,
@@ -404,7 +406,7 @@ pub async fn lines(
     qids.dedup();
     let names = queue_names(pool, &qids).await?;
     let assignees: Vec<String> = rows.iter().filter_map(|r| r.assigned_to.clone()).collect();
-    let active = active_members(pool, &assignees).await?;
+    let active = active_members(pool, labeler_id, &assignees).await?;
     let uris: Vec<String> = rows
         .iter()
         .filter(|r| !r.record_path.is_empty())
@@ -467,7 +469,7 @@ pub async fn reports(
         let (rows, next) =
             query_report_rows(&st.pool, s.labeler_id, &Params::from_pairs(p)).await?;
         let now = compat::db_now(&st.pool).await?;
-        let lines = lines(&st.pool, &rows, now, &f).await?;
+        let lines = lines(&st.pool, s.labeler_id, &rows, now, &f).await?;
         Ok::<_, Error>((access, lines, next))
     }
     .await;

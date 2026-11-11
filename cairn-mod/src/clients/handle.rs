@@ -301,6 +301,56 @@ impl HandleResolver {
     }
 }
 
+/// An account named by a handle or a DID, wherever cairn takes one (issue
+/// #364): the DID is what is stored and audited; the handle, when one was
+/// given and verified, is shown beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// The DID.
+    pub did: String,
+    /// The verified handle, when the input was one.
+    pub handle: Option<String>,
+}
+
+impl Account {
+    /// `handle (did)`, or the DID alone.
+    pub fn label(&self) -> String {
+        match &self.handle {
+            Some(h) => format!("{h} ({})", self.did),
+            None => self.did.clone(),
+        }
+    }
+}
+
+/// `input` (a DID, or a handle, with or without `@`) as an account: a DID
+/// is checked for syntax only; a handle must resolve and be claimed back by
+/// its DID's document ([`HandleResolver::resolve`]). Never guessed.
+///
+/// # Errors
+///
+/// [`HandleError`]: [`HandleError::Syntax`] for a malformed DID too.
+pub async fn account_of(
+    handles: &HandleResolver,
+    dids: &DidResolver,
+    input: &str,
+) -> Result<Account, HandleError> {
+    let trimmed = input.trim().trim_start_matches('@');
+    if trimmed.starts_with("did:") {
+        return match Did::new(trimmed) {
+            Ok(_) => Ok(Account {
+                did: trimmed.to_owned(),
+                handle: None,
+            }),
+            Err(_) => Err(HandleError::Syntax),
+        };
+    }
+    let r = handles.resolve(trimmed, dids, Freshness::Cached).await?;
+    Ok(Account {
+        did: r.did,
+        handle: Some(r.handle),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

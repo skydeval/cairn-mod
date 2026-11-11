@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.createRole",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Create a role. Needs instance.roles; the role ranks below the caller's instance role, with permissions and a token it holds.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["name", "permissions"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Its name, unique." },
+            "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its permissions; cases.view is added." },
+            "ozoneToken": { "type": "string", "description": "Its Ozone token; absent for the suggested one." },
+            "rank": { "type": "integer", "minimum": 1, "description": "Its rank; absent places it last. The roles at and below it move down one." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": { "type": "ref", "ref": "tools.cairn.team.defs#roleView" }
+      },
+      "errors": [
+        { "name": "RoleRankRefused" },
+        { "name": "PermissionNotHeld" },
+        { "name": "TokenNotHeld" }
+      ]
+    }
+  }
+}

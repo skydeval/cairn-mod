@@ -34,10 +34,10 @@ struct Env {
 async fn member(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     add_member(pool, did, role).await.unwrap();
     if role == Role::Admin {
-        // An imported admin: the built-in admin as
-        // instance role too, so its powers hold on every labeler.
+        // The wizard's actor: an owner, since creating a
+        // labeler needs `instance.labelers`.
         sqlx::query(
-            "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'admin')
+            "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'owner')
              WHERE did = $1",
         )
         .bind(did)

@@ -70,7 +70,7 @@
 </section>{% endfor %}
 {% endif %}
 {% if tab == "team" %}
-<p class="muted">Members with a role on this labeler. Roles are granted and changed on the Team screen.</p>
+<p class="muted">Members with a role on this labeler. <a href="/ui/team?labeler={{ id }}">Manage this labeler's team</a>.</p>
 {% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<table class="team"><thead><tr><th>Member</th><th>Role</th><th>Disabled</th></tr></thead><tbody>{% for m in team %}<tr><td><code>{{ m.did }}</code></td><td>{{ m.role }}</td><td>{% if m.disabled %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
 {% endif %}
 {% endblock %}

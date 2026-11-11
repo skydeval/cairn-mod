@@ -96,7 +96,7 @@ pub async fn join_as(
         return Err(XrpcError::invalid_request("Invalid DID format"));
     }
     rbac(caller, role, did)?;
-    require_active_member(pool, did).await?;
+    require_active_member(pool, labeler_id, did).await?;
     let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
     let r = async {
         tx.lock_queue_rows(&[queue_id]).await.map_err(tx_error)?;

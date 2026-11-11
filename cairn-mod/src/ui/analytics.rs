@@ -719,7 +719,7 @@ pub async fn analytics_view(
         Vec::new()
     };
     let members: Vec<String> = if tab == Tab::Moderators {
-        crate::xrpc::team::all_members(&st.pool)
+        crate::xrpc::team::all_members(&st.pool, labeler_id)
             .await?
             .into_iter()
             .filter(|m| !m.disabled && m.did != st.service_did)

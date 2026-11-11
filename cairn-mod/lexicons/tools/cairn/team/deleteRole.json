@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.deleteRole",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Delete a role and its assignments (a labeler's disabled flag stays). Needs instance.roles; the role ranks below the caller's instance role. The owner role is never deleted; a token whose wire default it was has none afterwards.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": { "type": "integer", "description": "The role." }
+          }
+        }
+      },
+      "output": { "encoding": "application/json", "schema": { "type": "object", "properties": {} } },
+      "errors": [{ "name": "RoleRankRefused" }]
+    }
+  }
+}

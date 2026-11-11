@@ -1,0 +1,20 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.listPermissions",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "cairn's fixed permission list. Any member.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["permissions"],
+          "properties": {
+            "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permissionView" }, "description": "Every permission, in the list's order." }
+          }
+        }
+      }
+    }
+  }
+}

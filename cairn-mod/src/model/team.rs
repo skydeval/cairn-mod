@@ -472,8 +472,8 @@ async fn create_roster_row(
     actor: Actor<'_>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO member (did, role, disabled, last_updated_by, created_at, updated_at)
-         VALUES ($1, NULL, false, $2, clock_timestamp(), clock_timestamp())
+        "INSERT INTO member (did, disabled, last_updated_by, created_at, updated_at)
+         VALUES ($1, false, $2, clock_timestamp(), clock_timestamp())
          ON CONFLICT (did) DO NOTHING",
     )
     .bind(did)
@@ -535,13 +535,13 @@ pub async fn set_labeler(
     }
     refuse_identity(conn, target).await?;
     if let Actor::Member(me) = actor {
-        if me == target {
-            return Err(rank_refused(SELF).into());
-        }
         let g = roles::require(
             roles::grants_on(conn, me, labeler).await?,
             Permission::TeamAssign,
         )?;
+        if me == target {
+            return Err(rank_refused(SELF).into());
+        }
         let mine = standing(conn, me).await?;
         let my_rank = mine.rank_on(labeler).unwrap_or(i32::MAX);
         if !below(t.rank_on(labeler), my_rank) {
@@ -659,13 +659,13 @@ pub async fn set_instance_role(
     }
     refuse_identity(conn, target).await?;
     if let Actor::Member(me) = actor {
-        if me == target {
-            return Err(rank_refused(SELF).into());
-        }
         let g = roles::require(
             roles::instance_grants(conn, me).await?,
             Permission::InstanceMembers,
         )?;
+        if me == target {
+            return Err(rank_refused(SELF).into());
+        }
         let my_rank = standing(conn, me)
             .await?
             .instance
@@ -744,13 +744,13 @@ pub async fn set_disabled(
         return Err(member_not_found().into());
     }
     if let Actor::Member(me) = actor {
-        if me == target {
-            return Err(rank_refused(SELF).into());
-        }
         roles::require(
             roles::instance_grants(conn, me).await?,
             Permission::InstanceMembers,
         )?;
+        if me == target {
+            return Err(rank_refused(SELF).into());
+        }
         let my_rank = standing(conn, me)
             .await?
             .instance
@@ -832,9 +832,9 @@ pub async fn name_owner(pool: &PgPool, did: &str) -> Result<(), TeamError> {
             .await?
             .ok_or_else(|| XrpcError::invalid_request("the owner role is missing"))?;
         let created = sqlx::query(
-            "INSERT INTO member (did, role, disabled, instance_role_id, last_updated_by,
+            "INSERT INTO member (did, disabled, instance_role_id, last_updated_by,
                                  created_at, updated_at)
-             VALUES ($1, NULL, false, $2, 'operator', clock_timestamp(), clock_timestamp())
+             VALUES ($1, false, $2, 'operator', clock_timestamp(), clock_timestamp())
              ON CONFLICT (did) DO UPDATE
                SET instance_role_id = EXCLUDED.instance_role_id, last_updated_by = 'operator',
                    updated_at = EXCLUDED.updated_at",

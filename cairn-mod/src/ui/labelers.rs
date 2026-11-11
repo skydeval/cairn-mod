@@ -22,11 +22,9 @@
 //!   twin (step 8). Each POST checks the step's permission first and writes
 //!   nothing without it.
 //!
-//! **Permissions** ([`may`]): `instance.labelers`, `labeler.setup`,
-//! `labeler.definitions` and `labeler.publish`. Until the permission model
-//! lands () each is today's gate for it, an active admin, as the
-//! Publish screen's [`super::publish::may_publish`]; [`may`] is the one
-//! place to swap.
+//! **Permissions** ([`may`]): `instance.labelers` (instance role),
+//! `labeler.setup`, `labeler.definitions` and `labeler.publish` (effective
+//! on the labeler).
 
 use std::collections::BTreeSet;
 
@@ -85,10 +83,8 @@ impl Perm {
     }
 }
 
-/// Whether `did` holds `perm` (on labeler `labeler_id`, for a labeler
-/// permission). Today's gate for each, until  permission check
-/// replaces this: an active admin, whose built-in role carries all four
-///.
+/// Whether `did` holds `perm`: `instance.labelers` from its instance role,
+/// a labeler permission effective on labeler `labeler_id`.
 ///
 /// # Errors
 ///
@@ -99,8 +95,23 @@ pub async fn may(
     perm: Perm,
     labeler_id: i64,
 ) -> Result<bool, sqlx::Error> {
-    let _ = perm;
-    may_publish(pool, did, labeler_id).await
+    use crate::auth::roles::{self, Permission};
+    let mut conn = pool.acquire().await?;
+    Ok(match perm {
+        Perm::InstanceLabelers => roles::instance_grants(&mut conn, did)
+            .await?
+            .is_some_and(|g| g.has(Permission::InstanceLabelers)),
+        Perm::Setup => roles::grants_on(&mut conn, did, labeler_id)
+            .await?
+            .is_some_and(|g| g.has(Permission::LabelerSetup)),
+        Perm::Definitions => roles::grants_on(&mut conn, did, labeler_id)
+            .await?
+            .is_some_and(|g| g.has(Permission::LabelerDefinitions)),
+        Perm::Publish => {
+            drop(conn);
+            may_publish(pool, did, labeler_id).await?
+        }
+    })
 }
 
 fn unavailable() -> Response {

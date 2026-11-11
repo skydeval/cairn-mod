@@ -89,6 +89,7 @@ pub mod report;
 pub mod report_actions;
 pub mod reports;
 pub mod reveal;
+pub mod roles_tab;
 pub mod safelink;
 pub mod scheduled;
 pub mod screens;
@@ -98,6 +99,7 @@ pub mod standing;
 pub mod status;
 pub mod strikes;
 pub mod subject;
+pub mod team;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -513,8 +515,23 @@ pub fn router(state: UiState) -> Router {
             workspace::EMAIL_PATH,
             axum::routing::post(workspace::email_submit),
         )
-        .route("/ui/team", get(screens::team))
-        .route("/ui/team/role", axum::routing::post(screens::set_role))
+        .route(team::TEAM_PATH, get(team::team))
+        .route("/ui/team/add", axum::routing::post(team::add))
+        .route("/ui/team/role", axum::routing::post(team::set_role))
+        .route(
+            "/ui/team/instance-role",
+            axum::routing::post(team::set_instance_role),
+        )
+        .route("/ui/team/flag", axum::routing::post(team::set_flag))
+        .route("/ui/team/roster", axum::routing::post(team::set_roster))
+        .route("/ui/team/remove", axum::routing::post(team::remove))
+        .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
+        .route(roles_tab::ROLES_PATH, get(roles_tab::screen))
+        .route("/ui/roles/create", axum::routing::post(roles_tab::create))
+        .route("/ui/roles/update", axum::routing::post(roles_tab::update))
+        .route("/ui/roles/move", axum::routing::post(roles_tab::move_role))
+        .route("/ui/roles/delete", axum::routing::post(roles_tab::delete))
+        .route("/ui/roles/wire", axum::routing::post(roles_tab::wire))
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
         .route(inbox::INBOX_PATH, get(inbox::inbox))

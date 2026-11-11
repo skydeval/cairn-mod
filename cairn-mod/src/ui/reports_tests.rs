@@ -522,7 +522,18 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     assert_eq!(ids(&html), [r1]);
     let (status, _) = e.get(&format!("/ui/reports/{r2}"), &t).await;
     assert_eq!(status, 400, "another labeler's report is not found");
-    // The session selects labeler 2.
+    // The member holds its role on labeler 2 too, and the
+    // session selects it.
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT member_did, $1, role_id, false, 'operator', clock_timestamp()
+         FROM member_role WHERE member_did = $2 AND labeler_id = 1",
+    )
+    .bind(l2)
+    .bind(TRIAGE)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
         .bind(l2)
         .bind(TRIAGE)

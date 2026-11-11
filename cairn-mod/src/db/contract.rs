@@ -20,8 +20,8 @@
 //! `SET LOCAL lock_timeout = '5s'`, retried a few times when the lock is not
 //! granted. Every step checks the catalog first, so a run after a failure
 //! (or after success) resumes, and a run on a contracted database changes
-//! nothing. `member.role` stays until the role import (), which
-//! still reads it.
+//! nothing. `member.role` is dropped once the role import has run
+//! (`service_state.members_imported`); it stays until then.
 //!
 //! Until the contract step has run, a second moderation labeler is refused
 //! ([`crate::model::labeler::setup::contracted`]).
@@ -71,6 +71,8 @@ pub struct Contracted {
     pub dropped: Vec<&'static str>,
     /// Whether `parent_uris` was dropped now.
     pub parent_uris_dropped: bool,
+    /// Whether `member.role` was dropped now.
+    pub member_role_dropped: bool,
     /// The foreign keys validated now.
     pub validated: Vec<&'static str>,
 }
@@ -78,7 +80,10 @@ pub struct Contracted {
 impl Contracted {
     /// Whether this run changed nothing (the database was contracted).
     pub fn is_noop(&self) -> bool {
-        self.dropped.is_empty() && !self.parent_uris_dropped && self.validated.is_empty()
+        self.dropped.is_empty()
+            && !self.parent_uris_dropped
+            && !self.member_role_dropped
+            && self.validated.is_empty()
     }
 }
 
@@ -233,6 +238,28 @@ pub async fn contract(pool: &PgPool) -> Result<Contracted, ContractError> {
         .await
         .map_err(step_err("parent_uris"))?;
         out.parent_uris_dropped = true;
+    }
+    // `member.role`: read only by the role import (), so dropped
+    // once that import has run (its marker set); before that it stays.
+    let role_column: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'member' AND column_name = 'role')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(step_err("member.role"))?;
+    let members_imported: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+            .bind(crate::model::labeler::import::MEMBERS_IMPORTED_KEY)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(step_err("member.role"))?;
+    if role_column && members_imported == Some(serde_json::Value::Bool(true)) {
+        short_tx(pool, &["ALTER TABLE member DROP COLUMN role".to_owned()])
+            .await
+            .map_err(step_err("member.role"))?;
+        out.member_role_dropped = true;
     }
     for (table, fk) in NOT_VALID_FOREIGN_KEYS {
         let valid: Option<bool> = sqlx::query_scalar(

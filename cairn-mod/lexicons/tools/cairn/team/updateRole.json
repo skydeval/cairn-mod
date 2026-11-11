@@ -1,0 +1,32 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.updateRole",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Rename a role, or change its permissions or Ozone token. Needs instance.roles; the role ranks below the caller's instance role. The owner role is never changed.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": { "type": "integer", "description": "The role." },
+            "name": { "type": "string", "minLength": 1, "maxLength": 64, "description": "A new name." },
+            "permissions": { "type": "array", "items": { "type": "ref", "ref": "tools.cairn.team.defs#permission" }, "description": "Its new permissions; cases.view stays." },
+            "ozoneToken": { "type": "string", "description": "A new Ozone token." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": { "type": "ref", "ref": "tools.cairn.team.defs#roleView" }
+      },
+      "errors": [
+        { "name": "RoleRankRefused" },
+        { "name": "PermissionNotHeld" },
+        { "name": "TokenNotHeld" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,778 @@
+//! The Team screen and the labeler switcher (,;
+//! ), over [`crate::model::team`].
+//!
+//! - **The switcher** (`GET /ui/labeler`, `POST /ui/labeler`): the labelers
+//!   where the member has an effective assignment (an instance role counts
+//!   for every labeler), the current one marked; choosing one sets
+//!   `ui_session.labeler_id` for this session and goes back to `to` (a
+//!   `/ui/` path). `GET /ui/labeler?labeler=<id>&to=…` offers that one
+//!   labeler (the subject screen's "Also a case at" links).
+//! - **Team, per labeler** (`GET /ui/team`, the session's labeler, or
+//!   `?labeler=<id>`): each member with a role there or an instance role, by
+//!   handle with the DID beside it, their instance role, their role on the
+//!   labeler and its `disabled` flag. With `team.assign` on the labeler:
+//!   add a member by handle or DID with a role, change a role, disable and
+//!   re-enable, remove from the labeler.
+//! - **Team, instance view** (`?scope=instance`, `instance.members`): every
+//!   member with their instance role and their role on each labeler; add a
+//!   member with an instance role and a role per labeler, change the
+//!   instance role, disable and re-enable roster-wide, remove from the team
+//!   (every role).
+//!
+//! Every action goes through the service layer: hierarchy, a
+//! `config_change` row per change, nothing written on a refusal. A handle
+//! is resolved both ways (issue ); the DID is stored, the handle shown
+//! beside it.
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use sqlx::PgPool;
+
+use super::actions::Fields;
+use super::session::Session;
+use super::status::StatusView;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::roles::{self, Permission};
+use crate::error::{Error, XrpcError};
+use crate::model::team::{self as service, Actor, LabelerChange, TeamError};
+
+/// The Team screen.
+pub const TEAM_PATH: &str = "/ui/team";
+/// The labeler switcher.
+pub const SWITCH_PATH: &str = "/ui/labeler";
+
+/// One labeler, as the screens name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelerOption {
+    /// Its id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// `moderation` or `labels_only`.
+    pub kind: String,
+    /// The selected one.
+    pub current: bool,
+}
+
+/// Every labeler, by id.
+async fn labelers(pool: &PgPool, current: i64) -> Result<Vec<LabelerOption>, sqlx::Error> {
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, display_name, kind FROM labeler ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, kind)| LabelerOption {
+            current: id == current,
+            id,
+            name,
+            kind,
+        })
+        .collect())
+}
+
+/// The labelers where `did` has an effective assignment.
+async fn my_labelers(
+    pool: &PgPool,
+    did: &str,
+    current: i64,
+) -> Result<Vec<LabelerOption>, sqlx::Error> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT l.id, l.display_name, l.kind FROM labeler l
+         WHERE EXISTS (SELECT 1 FROM member_effective e WHERE e.did = $1 AND e.labeler_id = l.id)
+         ORDER BY l.id",
+    )
+    .bind(did)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, kind)| LabelerOption {
+            current: id == current,
+            id,
+            name,
+            kind,
+        })
+        .collect())
+}
+
+/// A `to` that stays on cairn's UI.
+fn safe_to(to: &str) -> String {
+    if to.starts_with("/ui") && !to.starts_with("//") && !to.contains("://") {
+        to.to_owned()
+    } else {
+        "/ui".to_owned()
+    }
+}
+
+/// The switcher page.
+#[derive(Template)]
+#[template(path = "switcher.html")]
+pub struct SwitcherTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its token tier.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The labelers offered.
+    pub labelers: Vec<LabelerOption>,
+    /// Where to go after.
+    pub to: String,
+}
+
+/// `GET /ui/labeler`'s query.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SwitchQuery {
+    /// Offer this labeler only.
+    pub labeler: Option<i64>,
+    /// Where to go after.
+    pub to: String,
+}
+
+/// `GET /ui/labeler`.
+pub async fn switcher(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<SwitchQuery>,
+) -> Response {
+    // The switcher must work from a labeler where the member has no role.
+    let s = match switchable(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let mut offered = match my_labelers(&st.pool, &s.0, s.1).await {
+        Ok(l) => l,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if let Some(id) = q.labeler {
+        offered.retain(|l| l.id == id);
+    }
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &SwitcherTemplate {
+            status: &status,
+            did: &s.0,
+            role: "",
+            csrf: &s.2,
+            labelers: offered,
+            to: safe_to(&q.to),
+        },
+    ))
+}
+
+/// `(did, labeler, csrf, token hash)` of a session whose member may sign in,
+/// whether or not it holds a role on its current labeler.
+async fn switchable(
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Result<(String, i64, String, Vec<u8>), Response> {
+    use super::session::{Standing, csrf_of, standing, token_of};
+    let token = token_of(headers).ok_or_else(|| no_store(see_other("/ui/login")))?;
+    match standing(pool, headers).await {
+        Ok(Standing::None) => return Err(no_store(see_other("/ui/login"))),
+        Ok(_) => {}
+        Err(e) => return Err(Error::from(e).into_response()),
+    }
+    let hash = super::session::token_hash(&token);
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT did, labeler_id FROM ui_session WHERE token_hash = $1")
+            .bind(&hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| Error::from(e).into_response())?;
+    let Some((did, labeler)) = row else {
+        return Err(no_store(see_other("/ui/login")));
+    };
+    Ok((did, labeler, csrf_of(&token), hash))
+}
+
+/// `POST /ui/labeler`: `csrf`, `labeler`, `to`.
+pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match switchable(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let f = Fields::parse(&body);
+    let submitted = Some(f.get("csrf")).filter(|c| !c.is_empty()).or_else(|| {
+        headers
+            .get(super::session::CSRF_HEADER)
+            .and_then(|v| v.to_str().ok())
+    });
+    if !submitted.is_some_and(|c| super::session::same_token(c, &s.2)) {
+        return no_store(page(
+            StatusCode::FORBIDDEN,
+            "refused",
+            "The request is missing its CSRF token.",
+        ));
+    }
+    let Ok(id) = f.get("labeler").parse::<i64>() else {
+        return no_store(page(StatusCode::BAD_REQUEST, "refused", "Pick a labeler."));
+    };
+    let mine = match my_labelers(&st.pool, &s.0, s.1).await {
+        Ok(l) => l,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if !mine.iter().any(|l| l.id == id) {
+        return no_store(page(
+            StatusCode::FORBIDDEN,
+            "refused",
+            "You hold no role on that labeler.",
+        ));
+    }
+    if let Err(e) = sqlx::query("UPDATE ui_session SET labeler_id = $2 WHERE token_hash = $1")
+        .bind(&s.3)
+        .bind(id)
+        .execute(&st.pool)
+        .await
+    {
+        return Error::from(e).into_response();
+    }
+    tracing::info!(event = "ui_labeler_selected", did = %s.0, labeler = id);
+    no_store(see_other(&safe_to(f.get("to"))))
+}
+
+/// One member line of the Team screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamLine {
+    /// The DID.
+    pub did: String,
+    /// The handle cairn knows, or empty.
+    pub handle: String,
+    /// The instance role's name, or empty.
+    pub instance_role: String,
+    /// The role on the labeler (labeler view), or every labeler's (instance
+    /// view, `name: role` joined).
+    pub role: String,
+    /// The labeler's `disabled` flag (labeler view).
+    pub flagged: bool,
+    /// The roster-wide disable.
+    pub disabled: bool,
+}
+
+/// The Team screen.
+#[derive(Template)]
+#[template(path = "team.html")]
+pub struct TeamTemplate<'a> {
+    /// The header.
+    pub status: &'a StatusView,
+    /// The member.
+    pub did: &'a str,
+    /// Its token tier.
+    pub role: &'a str,
+    /// The CSRF token.
+    pub csrf: &'a str,
+    /// The instance view.
+    pub instance: bool,
+    /// The labeler shown (labeler view).
+    pub labeler: i64,
+    /// Its name.
+    pub labeler_name: String,
+    /// Every labeler (the instance view's add form, the labeler links).
+    pub labelers: Vec<LabelerOption>,
+    /// The viewer may assign on this labeler (`team.assign`).
+    pub can_assign: bool,
+    /// The viewer holds `instance.members`.
+    pub can_instance: bool,
+    /// Every role's name but `owner`'s, by rank.
+    pub roles: Vec<String>,
+    /// The members.
+    pub members: Vec<TeamLine>,
+    /// A confirmation, or empty.
+    pub done: String,
+}
+
+/// `GET /ui/team`'s query.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TeamQuery {
+    /// The labeler (default: the session's).
+    pub labeler: Option<i64>,
+    /// `instance` for the instance view.
+    pub scope: String,
+    /// A confirmation to show.
+    pub done: String,
+}
+
+type LineRow = (String, Option<String>, String, String, bool, bool);
+
+async fn labeler_lines(pool: &PgPool, labeler: i64) -> Result<Vec<TeamLine>, sqlx::Error> {
+    let rows: Vec<LineRow> = sqlx::query_as(
+        "SELECT m.did, m.handle, coalesce(ir.name, ''), coalesce(lr.name, ''),
+                coalesce(mr.disabled, false), m.disabled
+         FROM member m
+         LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $1
+         LEFT JOIN role lr ON lr.id = mr.role_id
+         LEFT JOIN role ir ON ir.id = m.instance_role_id
+         WHERE mr.member_did IS NOT NULL OR m.instance_role_id IS NOT NULL
+         ORDER BY coalesce(m.handle, m.did), m.did",
+    )
+    .bind(labeler)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(line).collect())
+}
+
+async fn instance_lines(pool: &PgPool) -> Result<Vec<TeamLine>, sqlx::Error> {
+    let rows: Vec<LineRow> = sqlx::query_as(
+        "SELECT m.did, m.handle, coalesce(ir.name, ''),
+                coalesce((SELECT string_agg(l.display_name || ': ' || coalesce(r.name, '-')
+                                            || CASE WHEN mr.disabled THEN ' (disabled)' ELSE '' END,
+                                            ', ' ORDER BY l.id)
+                          FROM member_role mr JOIN labeler l ON l.id = mr.labeler_id
+                          LEFT JOIN role r ON r.id = mr.role_id
+                          WHERE mr.member_did = m.did), ''),
+                false, m.disabled
+         FROM member m
+         LEFT JOIN role ir ON ir.id = m.instance_role_id
+         ORDER BY coalesce(m.handle, m.did), m.did",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(line).collect())
+}
+
+fn line(r: LineRow) -> TeamLine {
+    let (did, handle, instance_role, role, flagged, disabled) = r;
+    TeamLine {
+        did,
+        handle: handle.unwrap_or_default(),
+        instance_role,
+        role,
+        flagged,
+        disabled,
+    }
+}
+
+async fn powers(pool: &PgPool, did: &str, labeler: i64) -> Result<(bool, bool), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let assign = roles::grants_on(&mut conn, did, labeler)
+        .await?
+        .is_some_and(|g| g.has(Permission::TeamAssign));
+    let instance = roles::instance_grants(&mut conn, did)
+        .await?
+        .is_some_and(|g| g.has(Permission::InstanceMembers));
+    Ok((assign, instance))
+}
+
+/// `GET /ui/team`.
+pub async fn team(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Query(q): Query<TeamQuery>,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let labeler = q.labeler.unwrap_or(s.labeler_id);
+    let r = async {
+        let (can_assign, can_instance) = powers(&st.pool, &s.did, labeler).await?;
+        let instance = q.scope == "instance";
+        let all = labelers(&st.pool, labeler).await?;
+        let labeler_name = all
+            .iter()
+            .find(|l| l.id == labeler)
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        let members = if instance {
+            instance_lines(&st.pool).await?
+        } else {
+            labeler_lines(&st.pool, labeler).await?
+        };
+        let mut conn = st.pool.acquire().await?;
+        let role_names: Vec<String> = service::roles(&mut conn)
+            .await?
+            .into_iter()
+            .filter(|r| !r.is_owner())
+            .map(|r| r.name)
+            .collect();
+        Ok::<_, sqlx::Error>((
+            can_assign,
+            can_instance,
+            instance,
+            all,
+            labeler_name,
+            members,
+            role_names,
+        ))
+    }
+    .await;
+    let (can_assign, can_instance, instance, all, labeler_name, members, role_names) = match r {
+        Ok(x) => x,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let status = match StatusView::gather(&st.pool, &st.status).await {
+        Ok(v) => v,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    no_store(render(
+        StatusCode::OK,
+        &TeamTemplate {
+            status: &status,
+            did: &s.did,
+            role: s.role.as_str(),
+            csrf: &s.csrf,
+            instance,
+            labeler,
+            labeler_name,
+            labelers: all,
+            can_assign,
+            can_instance,
+            roles: role_names,
+            members,
+            done: q.done,
+        },
+    ))
+}
+
+/// A refusal page for a team change.
+fn refused(e: TeamError) -> Response {
+    match e {
+        TeamError::Refused(x) => {
+            let status = match (x.status().as_u16(), &*x.body().error) {
+                (401, _) => StatusCode::FORBIDDEN,
+                (_, "MemberNotFound") => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            no_store(page(
+                status,
+                "refused",
+                x.body().message.as_deref().unwrap_or("Refused."),
+            ))
+        }
+        other => other.to_xrpc().into_response(),
+    }
+}
+
+/// Where a change goes back to.
+fn back(f: &Fields, done: Option<&str>) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    if f.get("scope") == "instance" {
+        q.append_pair("scope", "instance");
+    } else if !f.get("labeler").is_empty() {
+        q.append_pair("labeler", f.get("labeler"));
+    }
+    if let Some(d) = done {
+        q.append_pair("done", d);
+    }
+    let q = q.finish();
+    if q.is_empty() {
+        TEAM_PATH.to_owned()
+    } else {
+        format!("{TEAM_PATH}?{q}")
+    }
+}
+
+/// The labeler a form names (default: the session's).
+fn labeler_of(s: &Session, f: &Fields) -> i64 {
+    f.get("labeler").parse().unwrap_or(s.labeler_id)
+}
+
+/// A role named in a form (`""` = none).
+async fn role_named(tx: &mut crate::db::OrderedTx, name: &str) -> Result<Option<i64>, TeamError> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let r = service::role_by_name(tx.after_chain_tip()?, name)
+        .await?
+        .ok_or_else(|| XrpcError::invalid_request("Unknown role."))?;
+    Ok(Some(r.id))
+}
+
+/// The common start of a change: the session and its CSRF check.
+async fn changing(
+    st: &UiState,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<(Session, Fields), Response> {
+    let s = signed_in(&st.pool, headers).await?;
+    if let Some(r) = csrf_refusal(&s, headers, csrf_field(body).as_deref()) {
+        return Err(r);
+    }
+    Ok((s, Fields::parse(body)))
+}
+
+/// `POST /ui/team/add`: `who` (a handle or DID), `role` (on `labeler`),
+/// `instance_role`, and on the instance view `role_<labeler id>` per
+/// labeler.
+pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let account = match st.flows.account(f.get("who")).await {
+        Ok(a) => a,
+        Err(e) => {
+            return no_store(page(
+                StatusCode::BAD_REQUEST,
+                "refused",
+                &format!("That account could not be found: {e}."),
+            ));
+        }
+    };
+    if account.did == st.private_labeler_did {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "The private labeler's DID cannot be a member.",
+        ));
+    }
+    let mut per_labeler: Vec<(i64, String)> = f
+        .pairs()
+        .iter()
+        .filter_map(|(k, v)| {
+            k.strip_prefix("role_")
+                .and_then(|id| id.parse().ok())
+                .filter(|_| !v.is_empty())
+                .map(|id| (id, v.clone()))
+        })
+        .collect();
+    if !f.get("role").is_empty() {
+        per_labeler.push((labeler_of(&s, &f), f.get("role").to_owned()));
+    }
+    let instance_role = f.get("instance_role").to_owned();
+    if per_labeler.is_empty() && instance_role.is_empty() {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Pick a role for the new member.",
+        ));
+    }
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r: Result<(), TeamError> = async {
+        let me = Actor::Member(&s.did);
+        if let Some(id) = role_named(&mut tx, &instance_role).await? {
+            service::set_instance_role(&mut tx, me, &account.did, Some(id), true).await?;
+        }
+        for (labeler, name) in &per_labeler {
+            let id = role_named(&mut tx, name).await?;
+            service::set_labeler(
+                &mut tx,
+                me,
+                &account.did,
+                *labeler,
+                LabelerChange {
+                    role: Some(id),
+                    disabled: Some(false),
+                    create: true,
+                },
+            )
+            .await?;
+        }
+        if let Some(h) = &account.handle {
+            sqlx::query("UPDATE member SET handle = $2 WHERE did = $1")
+                .bind(&account.did)
+                .bind(h)
+                .execute(tx.after_chain_tip()?)
+                .await?;
+        }
+        Ok(())
+    }
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_member_added", member = %account.did, by = %s.did);
+            no_store(see_other(&back(
+                &f,
+                Some(&format!("{} is on the team", account.label())),
+            )))
+        }
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /ui/team/role`: `did`, `role` (`""` removes it) on `labeler`.
+pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let did = f.get("did").to_owned();
+    if did == st.service_did {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "The service account's role is not changed.",
+        ));
+    }
+    let labeler = labeler_of(&s, &f);
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r = async {
+        let role = role_named(&mut tx, f.get("role")).await?;
+        service::set_labeler(
+            &mut tx,
+            Actor::Member(&s.did),
+            &did,
+            labeler,
+            LabelerChange {
+                role: Some(role),
+                ..LabelerChange::default()
+            },
+        )
+        .await
+    }
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_member_role_changed", member = %did, by = %s.did);
+            no_store(see_other(&back(&f, None)))
+        }
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /ui/team/instance-role`: `did`, `role` (`""` removes it).
+pub async fn set_instance_role(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let did = f.get("did").to_owned();
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r = async {
+        let role = role_named(&mut tx, f.get("role")).await?;
+        service::set_instance_role(&mut tx, Actor::Member(&s.did), &did, role, false).await
+    }
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => no_store(see_other(&back(&f, None))),
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /ui/team/flag`: `did`, `disabled` (`true` / `false`) on `labeler`.
+pub async fn set_flag(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let did = f.get("did").to_owned();
+    let labeler = labeler_of(&s, &f);
+    let disabled = f.get("disabled") == "true";
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r = service::set_labeler(
+        &mut tx,
+        Actor::Member(&s.did),
+        &did,
+        labeler,
+        LabelerChange {
+            disabled: Some(disabled),
+            ..LabelerChange::default()
+        },
+    )
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => no_store(see_other(&back(&f, None))),
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /ui/team/roster`: `did`, `disabled` (`true` / `false`),
+/// roster-wide.
+pub async fn set_roster(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let did = f.get("did").to_owned();
+    let disabled = f.get("disabled") == "true";
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r = service::set_disabled(&mut tx, Actor::Member(&s.did), &did, disabled).await;
+    match service::finish(tx, r).await {
+        Ok(()) => no_store(see_other(&back(&f, None))),
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /ui/team/remove`: `did`; with `labeler` (and no `scope`), its role
+/// on that labeler; on the instance view (`scope=instance`), every role it
+/// holds: the instance role and each labeler's. The roster row stays (the
+/// audit names it).
+pub async fn remove(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let (s, f) = match changing(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let did = f.get("did").to_owned();
+    let everywhere = f.get("scope") == "instance";
+    let labeler = labeler_of(&s, &f);
+    let on: Vec<i64> = if everywhere {
+        match sqlx::query_scalar(
+            "SELECT labeler_id FROM member_role WHERE member_did = $1 AND role_id IS NOT NULL
+             ORDER BY labeler_id",
+        )
+        .bind(&did)
+        .fetch_all(&st.pool)
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => return Error::from(e).into_response(),
+        }
+    } else {
+        vec![labeler]
+    };
+    let mut tx = match service::begin(&st.pool).await {
+        Ok(t) => t,
+        Err(e) => return refused(e),
+    };
+    let r: Result<(), TeamError> = async {
+        let me = Actor::Member(&s.did);
+        if everywhere {
+            service::set_instance_role(&mut tx, me, &did, None, false).await?;
+        }
+        for l in &on {
+            service::set_labeler(
+                &mut tx,
+                me,
+                &did,
+                *l,
+                LabelerChange {
+                    role: Some(None),
+                    ..LabelerChange::default()
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    match service::finish(tx, r).await {
+        Ok(()) => no_store(see_other(&back(&f, None))),
+        Err(e) => refused(e),
+    }
+}
+
+#[cfg(test)]
+#[path = "team_tests.rs"]
+mod tests;

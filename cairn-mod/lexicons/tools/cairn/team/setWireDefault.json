@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.setWireDefault",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Set the role an Ozone token assigns through tools.ozone.team.addMember and updateMember. Needs instance.roles; the role carries the token and ranks below the caller's instance role. role absent leaves the token with none (it then answers 400).",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["token"],
+          "properties": {
+            "token": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage"], "description": "The Ozone token." },
+            "role": { "type": "integer", "description": "The role." }
+          }
+        }
+      },
+      "output": { "encoding": "application/json", "schema": { "type": "object", "properties": {} } },
+      "errors": [{ "name": "RoleRankRefused" }]
+    }
+  }
+}

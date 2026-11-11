@@ -582,11 +582,23 @@ macro_rules! member_post {
 pub async fn add_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     member_post!(st, headers, body, s);
     let f = Fields::parse(&body);
-    let Some(subject) = parse_subject(f.get("subject").trim()) else {
+    let typed = f.get("subject").trim();
+    let subject = match parse_subject(typed) {
+        Some(s) => Some(s),
+        // A handle (issue ): its account, resolved both ways.
+        None if !typed.is_empty() && !typed.starts_with("at://") => {
+            match st.flows.account(typed).await {
+                Ok(a) => parse_subject(&a.did),
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    let Some(subject) = subject else {
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
-            "Not a DID or a record at-URI.",
+            "Not a DID, a handle that resolves, or a record at-URI.",
         ));
     };
     match add(&st.pool, &s.did, &subject.label_uri()).await {

@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.reorderRoles",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Reorder the roles below the caller's instance role. Needs instance.roles.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["ids"],
+          "properties": {
+            "ids": { "type": "array", "items": { "type": "integer" }, "description": "Every role below the caller's instance role, each once, highest first." }
+          }
+        }
+      },
+      "output": { "encoding": "application/json", "schema": { "type": "object", "properties": {} } },
+      "errors": [{ "name": "RoleRankRefused" }]
+    }
+  }
+}

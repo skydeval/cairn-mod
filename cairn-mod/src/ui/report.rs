@@ -497,14 +497,14 @@ pub async fn gather(
     let names = queue_names(pool, &[r.queue_id]).await?;
     let claimed = permanent_claim(pool, r.id).await?;
     let former = match &claimed {
-        Some(d) => !active_members(pool, std::slice::from_ref(d))
+        Some(d) => !active_members(pool, s.labeler_id, std::slice::from_ref(d))
             .await?
             .contains(d),
         None => false,
     };
     let admin = s.role.has(Permission::ReportsAdmin);
     let members = if admin {
-        crate::xrpc::team::all_members(pool)
+        crate::xrpc::team::all_members(pool, s.labeler_id)
             .await?
             .into_iter()
             .filter(|m| !m.disabled && m.did != st.service_did)
@@ -637,7 +637,7 @@ pub async fn report(
     let Some(subject) = parse_subject(&detail.subject) else {
         return XrpcError::internal().into_response();
     };
-    let view = match view_for(&st, s.labeler_id, &subject).await {
+    let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };

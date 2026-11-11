@@ -953,8 +953,8 @@ pub async fn admit_on(
 pub async fn add_member(pool: &sqlx::PgPool, did: &str, role: Role) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO member (did, role, disabled, last_updated_by, created_at, updated_at)
-         VALUES ($1, NULL, false, 'operator', clock_timestamp(), clock_timestamp())
+        "INSERT INTO member (did, disabled, last_updated_by, created_at, updated_at)
+         VALUES ($1, false, 'operator', clock_timestamp(), clock_timestamp())
          ON CONFLICT (did) DO UPDATE
            SET disabled = false, last_updated_by = 'operator', updated_at = clock_timestamp()",
     )

@@ -230,7 +230,7 @@ async fn lines(
         }
     }
     let dids: Vec<String> = members.iter().map(|(_, d)| d.clone()).collect();
-    let active = active_members(pool, &dids).await?;
+    let active = active_members(pool, labeler_id, &dids).await?;
     let qids: Vec<i32> = queues.iter().map(|q| q.id).collect();
     let stats = crate::stats::read::queues_today(pool, labeler_id, &qids).await?;
     let edit = role.has(Permission::ReportsManage);
@@ -291,7 +291,7 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let rows = visible_queues(&st.pool, s.labeler_id, &access).await?;
         let lines = lines(&st.pool, s.labeler_id, rows, &s.did, s.role, mode).await?;
         let team: Vec<String> = if s.role.has(Permission::ReportsAdmin) {
-            crate::xrpc::team::all_members(&st.pool)
+            crate::xrpc::team::all_members(&st.pool, s.labeler_id)
                 .await?
                 .into_iter()
                 .filter(|m| !m.disabled && m.did != st.service_did)

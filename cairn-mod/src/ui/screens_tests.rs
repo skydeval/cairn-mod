@@ -516,12 +516,12 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
     let (_, html) = e.get("/ui/team", &admin).await;
     assert_eq!(
         html.matches("class=\"role-form\"").count(),
-        3,
-        "a form per member, none for the service DID"
+        4,
+        "a form per member (the service DID's is refused on submit)"
     );
     assert_eq!(
         column(&html, "member", 0),
-        [ADMIN, MODERATOR, TRIAGE, SERVICE].map(str::to_owned)
+        [ADMIN, MODERATOR, TRIAGE, SERVICE].map(|d| format!("<code class=\"did\">{d}</code>"))
     );
     assert_eq!(
         column(&html, "member", 2),
