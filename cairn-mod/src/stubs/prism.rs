@@ -45,10 +45,22 @@
 //!   `createdAt` first, clear fields only, each item's `verified`.
 //! - Every answer is checked against the committed lexicons before it is
 //!   sent; one that fails is `500 StubAnswerInvalid`.
+//!
+//! **prism's labeler lists (, item
+//! 4).** `labelers` (`{"did:web:l2.example": "public", "did:web:l2-twin…":
+//! "private"}`) lists more identities beside `publicLabeler` and
+//! `privateLabeler`, each in its role: a listed `private` one is treated as
+//! the private labeler is (E6 only, `tools.kryphocron.*` subjects), a
+//! listed `public` one as the public labeler. Once `publicLabeler` or
+//! `labelers` is set, E6 refuses every unlisted caller with `401
+//! InvalidToken`: an identity prism does not list, whose confirmation
+//! probe fails. `POST /_stub/labelers {"list": {did: role}, "unlist":
+//! [did]}` edits the list, as an operator listing or delisting a labeler at
+//! prism does.
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::{Value, json};
@@ -116,10 +128,7 @@ async fn xrpc(
     if is_private(&st, &caller) && nsid != E6 {
         return xrpc_error(401, "InvalidToken");
     }
-    if nsid == E6
-        && !is_private(&st, &caller)
-        && st["publicLabeler"].as_str().is_some_and(|p| p != caller)
-    {
+    if nsid == E6 && !e6_admits(&st, &caller) {
         return xrpc_error(401, "InvalidToken");
     }
     if let Some(status) = st["fail"].get(&nsid).and_then(Value::as_u64) {
@@ -146,9 +155,40 @@ fn caller_of(headers: &HeaderMap) -> Option<String> {
     Some(iss.split('#').next().unwrap_or_default().to_owned())
 }
 
-/// Whether `caller` is the private labeler (`privateLabeler` in the state).
+/// Whether `caller` is in the private labeler's role (`privateLabeler`, or
+/// listed `private` in `labelers`).
 fn is_private(st: &Value, caller: &str) -> bool {
     st["privateLabeler"].as_str() == Some(caller)
+        || st["labelers"][caller].as_str() == Some("private")
+}
+
+/// Whether E6 answers `caller`: a labeler prism lists, or anyone while no
+/// list is set.
+fn e6_admits(st: &Value, caller: &str) -> bool {
+    let listed = st["labelers"].as_object().is_some_and(|m| !m.is_empty());
+    let Some(public) = st["publicLabeler"].as_str() else {
+        return !listed || is_private(st, caller) || st["labelers"].get(caller).is_some();
+    };
+    public == caller || is_private(st, caller) || st["labelers"][caller].as_str() == Some("public")
+}
+
+async fn edit_labelers(State(c): State<Ctl>, axum::Json(v): axum::Json<Value>) -> StatusCode {
+    c.update(|s| {
+        if !s["labelers"].is_object() {
+            s["labelers"] = json!({});
+        }
+        if let Some(add) = v["list"].as_object() {
+            for (did, role) in add {
+                s["labelers"][did] = role.clone();
+            }
+        }
+        for did in v["unlist"].as_array().into_iter().flatten() {
+            if let (Some(m), Some(d)) = (s["labelers"].as_object_mut(), did.as_str()) {
+                m.remove(d);
+            }
+        }
+    });
+    StatusCode::NO_CONTENT
 }
 
 /// A `tools.kryphocron.*` record: the private labeler's role.
@@ -311,6 +351,7 @@ fn listing(st: &Value, p: &[(String, String)]) -> Response {
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route("/xrpc/{nsid}", get(xrpc))
+        .route("/_stub/labelers", axum::routing::post(edit_labelers))
         .merge(control())
         .with_state(ctl)
 }
@@ -318,5 +359,6 @@ pub fn router(ctl: Ctl) -> Router {
 /// A starting state: community scope, nothing held.
 pub fn initial() -> Value {
     json!({"publicScope": "community", "members": {}, "records": {}, "degraded": false, "fail": {},
-           "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {}})
+           "delayMs": {}, "uriDelayMs": {}, "publicLabeler": null, "privateLabeler": null, "restoreStates": {},
+           "labelers": {}})
 }

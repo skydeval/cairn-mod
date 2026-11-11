@@ -62,6 +62,21 @@
 //!
 //! Every route is in the request log (`GET /_stub/log`), so a test can read
 //! the order of the reads and that no `getRecord` was sent.
+//!
+//! **.**
+//!
+//! - `com.atproto.sync.listRepos` (unauthenticated, paged): every DID in
+//!   `repos`, in DID order, `{did, head, rev, active, status?}`; `limit`
+//!   1..=1000 (default 500) and a cursor (the page's last DID).
+//!   `listReposFail: <status>` makes it answer that status.
+//! - `com.atproto.repo.listRecords` (above) pages a collection with an
+//!   offset cursor; it is what a `list` rule reads `app.bsky.graph.listitem`
+//!   with.
+//! - The stub is an atproto OAuth authorization server and resource server
+//!   ([`super::oauth`], controls under `oauth`), with record writes under
+//!   that session ([`mod@write`]) and the PLC calls ([`plc_ops`], controls
+//!   under `plcOps`), which reach the PLC stub and the relay stubs when
+//!   linked ([`router_linked`], as `cairn stubs` does).
 
 use std::time::Duration;
 
@@ -73,9 +88,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use super::{Ctl, control, param, params, xrpc_error};
+use super::{Ctl, control, oauth, param, params, xrpc_error};
 
 pub mod email;
+pub mod plc_ops;
+pub mod write;
 
 /// A starting state.
 pub fn initial() -> Value {
@@ -83,7 +100,24 @@ pub fn initial() -> Value {
            "appview": {"configured": true, "records": {}},
            "push": {"delayMs": 0, "fail": []}, "read": {"delayMs": 0, "fail": {}},
            "blobs": {}, "blobPacing": {},
-           "email": email::initial()})
+           "email": email::initial(),
+           "listReposFail": null,
+           "oauth": oauth::initial(), "oauthGrants": oauth::initial_grants(), "revocations": [],
+           "plcOps": plc_ops::initial(), "plcCodes": {}, "plcEmails": [], "plcSubmits": [],
+           "plcIdentityFrames": 0})
+}
+
+/// The other stubs the PDS stub reaches: the prism stub (the email hold's
+/// `holdNotMember` flip), the PLC stub (where `submitPlcOperation`
+/// forwards) and the relay stubs (where its `#identity` frames go).
+#[derive(Debug, Clone, Default)]
+pub struct Links {
+    /// The prism stub.
+    pub prism: Option<Ctl>,
+    /// The PLC stub.
+    pub plc: Option<Ctl>,
+    /// The relay stubs.
+    pub relays: Vec<Ctl>,
 }
 
 fn applied(st: &Value, key: &str) -> bool {
@@ -314,6 +348,56 @@ async fn latest_commit(
     }
 }
 
+async fn list_repos(State(c): State<Ctl>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    c.record(
+        "GET",
+        "/xrpc/com.atproto.sync.listRepos",
+        q.as_deref(),
+        &headers,
+    );
+    let st = c.state();
+    if let Some(status) = st["listReposFail"].as_u64() {
+        return xrpc_error(u16::try_from(status).unwrap_or(500), "StubFailure");
+    }
+    let p = params(q.as_deref());
+    let limit = match param(&p, "limit").map(str::parse::<usize>) {
+        None => 500,
+        Some(Ok(n)) if (1..=1000).contains(&n) => n,
+        _ => return xrpc_error(400, "InvalidRequest"),
+    };
+    let after = param(&p, "cursor").unwrap_or_default();
+    let empty = serde_json::Map::new();
+    let mut dids: Vec<&String> = st["repos"]
+        .as_object()
+        .unwrap_or(&empty)
+        .keys()
+        .filter(|d| d.as_str() > after)
+        .collect();
+    dids.sort();
+    let more = dids.len() > limit;
+    let page: Vec<Value> = dids
+        .iter()
+        .take(limit)
+        .map(|did| {
+            let r = &st["repos"][did.as_str()];
+            let state = account_state(&st, did);
+            let mut e = json!({"did": did,
+                               "head": r["commit"].as_str().unwrap_or("bafyreistubcommit"),
+                               "rev": r["rev"].as_str().unwrap_or("2222222222222"),
+                               "active": state == "active"});
+            if state != "active" {
+                e["status"] = json!(state);
+            }
+            e
+        })
+        .collect();
+    let mut body = json!({"repos": page});
+    if more && let Some(last) = dids.get(limit - 1) {
+        body["cursor"] = json!(last);
+    }
+    axum::Json(body).into_response()
+}
+
 fn subject_key(s: &Value) -> Option<String> {
     match s["$type"].as_str()? {
         "com.atproto.admin.defs#repoRef" => s["did"].as_str().map(str::to_owned),
@@ -455,10 +539,25 @@ pub fn router(ctl: Ctl) -> Router {
 /// The PDS stub's routes, with the prism stub's control block for the email
 /// hold's `holdNotMember` flip.
 pub fn router_with_prism(ctl: Ctl, prism: Option<Ctl>) -> Router {
-    let email = email::router(ctl.clone(), prism);
+    router_linked(
+        ctl,
+        Links {
+            prism,
+            ..Links::default()
+        },
+    )
+}
+
+/// The PDS stub's routes, reaching the stubs in `links`.
+pub fn router_linked(ctl: Ctl, links: Links) -> Router {
+    let email = email::router(ctl.clone(), links.prism);
+    let oauth = oauth::router(ctl.clone());
+    let writes = write::router(ctl.clone());
+    let plc = plc_ops::router(ctl.clone(), links.plc, links.relays);
     Router::new()
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
         .route("/xrpc/com.atproto.repo.listRecords", get(list_records))
+        .route("/xrpc/com.atproto.sync.listRepos", get(list_repos))
         .route("/xrpc/com.atproto.sync.getRepoStatus", get(repo_status))
         .route("/xrpc/com.atproto.sync.getLatestCommit", get(latest_commit))
         .route("/xrpc/com.atproto.sync.getBlob", get(get_blob))
@@ -473,4 +572,7 @@ pub fn router_with_prism(ctl: Ctl, prism: Option<Ctl>) -> Router {
         .merge(control())
         .with_state(ctl)
         .merge(email)
+        .merge(oauth)
+        .merge(writes)
+        .merge(plc)
 }

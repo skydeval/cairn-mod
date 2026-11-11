@@ -28,21 +28,28 @@ pub fn run(base: SocketAddr, tls_ca_out: Option<PathBuf>, tls_record_bytes: usiz
         let at = |i: u16| SocketAddr::new(base.ip(), base.port() + i);
         let labels = Ctl::new(stubs::labels::initial());
         let prism = Ctl::new(stubs::prism::initial());
+        let plc = Ctl::new(stubs::plc::initial());
+        let relays = [
+            Ctl::new(stubs::relay::initial()),
+            Ctl::new(stubs::relay::initial()),
+        ];
+        // The PDS stub forwards PLC operations to the PLC stub and sends its
+        // `#identity` frames through both relay stubs.
+        let links = stubs::pds::Links {
+            prism: Some(prism.clone()),
+            plc: Some(plc.clone()),
+            relays: relays.to_vec(),
+        };
+        let [relay_one, relay_two] = relays;
         let all = [
             ("prism (E1, E5)", stubs::prism::router(prism.clone())),
             (
-                "pds",
-                stubs::pds::router_with_prism(Ctl::new(stubs::pds::initial()), Some(prism)),
+                "pds (with OAuth and the PLC calls)",
+                stubs::pds::router_linked(Ctl::new(stubs::pds::initial()), links),
             ),
-            ("plc", stubs::plc::router(Ctl::new(stubs::plc::initial()))),
-            (
-                "relay one",
-                stubs::relay::router(Ctl::new(stubs::relay::initial())),
-            ),
-            (
-                "relay two",
-                stubs::relay::router(Ctl::new(stubs::relay::initial())),
-            ),
+            ("plc", stubs::plc::router(plc)),
+            ("relay one", stubs::relay::router(relay_one)),
+            ("relay two", stubs::relay::router(relay_two)),
             (
                 "media sources",
                 stubs::media::router(Ctl::new(stubs::media::initial())),

@@ -32,6 +32,41 @@
 //! 7100, pds 7101, plc 7102, relays 7103 and 7104, media 7105, label
 //! consumer 7106, test labeler 7107, and the TLS media source 7108.
 //!
+//! # 
+//!
+//! - The PDS stub is an atproto **OAuth** server ([`oauth`]: PAR, PKCE
+//!   S256, DPoP with nonces, `private_key_jwt`, revocation, both metadata
+//!   documents) whose sessions write records ([`pds::write`]: `putRecord`
+//!   with `swapRecord`, `createRecord`) and make **PLC changes**
+//!   ([`pds::plc_ops`]: `requestPlcOperationSignature`,
+//!   `signPlcOperation`, `submitPlcOperation` with refuse, `504`-then-forward
+//!   and dropped-answer modes). `cairn stubs` links it to the PLC stub,
+//!   where a submitted operation is forwarded, and to both relay stubs,
+//!   where its `#identity` frame goes. It also answers `listRepos` (paged).
+//! - The **PLC stub** ([`plc`]) applies operations (`POST /<did>`), serves
+//!   `/<did>/data` and `/<did>/log`, keeps failing its log reads with
+//!   `logFail`, and has hand edits: `POST /_stub/label-key` and `POST
+//!   /_stub/nullify`.
+//! - The **relay stubs** ([`relay`]) send `like` and `unlike` frames (a
+//!   `forged` one included) besides `#identity` and `#account`.
+//! - The **prism stub** ([`prism`]) lists more labelers in `labelers`
+//!   (`POST /_stub/labelers`), and the **label consumer** ([`labels`])
+//!   verifies signatures against `labelKeys` and, with `endAtTip`, ends each
+//!   replay generation at cairn's tip.
+//!
+//! **Pointing cairn at the OAuth stub.** cairn's OAuth client reaches the
+//! PDS stub only as an admitted stub origin: put `"http://127.0.0.1:7101"`
+//! in `[dev] stub_origins` and the PLC stub in `[dev] plc_url`. The
+//! account's DID document (at the PLC stub, or a `did:web` document)
+//! names `http://127.0.0.1:7101` as `#atproto_pds`. The stub fetches cairn's
+//! client metadata from its `client_id` URL, so cairn's `[service]
+//! public_url` must be reachable from the stub; where it is not, give the
+//! stub the metadata (`curl <public_url>/ui/oauth/client-metadata.json`,
+//! with `jwks` inline from `/ui/oauth/jwks.json`) under `oauth.clients`.
+//! The sign-in approves at once; `PATCH /_stub/state` with `{"oauth":
+//! {…, "interactive": true}}` shows an Approve page instead, for a real
+//! browser.
+//!
 //! # The two media checks that need a test build
 //!
 //! Both switches are `[dev]` keys, read only by a `stubs` build (a default
@@ -93,6 +128,7 @@ pub mod blob;
 pub mod labeler;
 pub mod labels;
 pub mod media;
+pub mod oauth;
 pub mod pds;
 pub mod plc;
 pub mod prism;
@@ -312,3 +348,5 @@ pub fn param<'a>(p: &'a [(String, String)], k: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ii;

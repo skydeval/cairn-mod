@@ -59,6 +59,27 @@
 //!   repo's).
 //!
 //! The re-signing flags apply first, then the signature ones.
+//!
+//! **Likes.** A frame may name a like or an
+//! unlike instead of spelling out its commit:
+//!
+//! ```json
+//! {"seq": 5, "like": {"repo": "did:…", "rkey": "3l…", "subject": {"uri": "at://…", "cid": "…"},
+//!                     "createdAt": "…", "rev": "…", "forged": false}}
+//! {"seq": 6, "unlike": {"repo": "did:…", "rkey": "3l…", "rev": "…"}}
+//! ```
+//!
+//! A like is a `#commit` creating `app.bsky.feed.like/<rkey>` with the
+//! record `{$type, subject, createdAt}`; an unlike is one deleting that
+//! path. `rev` defaults to a TID made from the `seq`. Both are built like
+//! any commit, in either mode. A **forged** like is one the liker's PDS does
+//! not serve: send the frame and leave the like out of the PDS stub's
+//! `records` (a genuine like is put in both). With `forged: true` the commit
+//! is also signed, in signed mode, with a key the DID's document does not
+//! name (a relay inventing a user's commit).
+//!
+//! [`push`] adds a frame after the last (the PDS stub's `#identity` after a
+//! `submitPlcOperation`); open connections receive it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -85,6 +106,84 @@ use crate::relay::signed_repo::{
 pub fn initial() -> Value {
     json!({"lagMs": 0, "outdatedCursor": false, "replayWithoutCursor": true, "signed": false,
            "keys": {}, "frames": []})
+}
+
+/// The like collection.
+pub const LIKE: &str = "app.bsky.feed.like";
+
+/// A TID rev for `seq` (2026-01-01 plus `seq` seconds): increasing with
+/// the `seq`.
+pub fn rev_for_seq(seq: i64) -> String {
+    let t = chrono::DateTime::from_timestamp(1_767_225_600 + seq, 0).unwrap_or_default();
+    crate::relay::signed_repo::tid_at(t)
+}
+
+/// A frame with its `like` or `unlike` spelled out as a `commit`; any
+/// other frame as it is.
+pub fn expand(f: &Value) -> Value {
+    let seq = f["seq"].as_i64().unwrap_or_default();
+    let (l, create) = match (f.get("like"), f.get("unlike")) {
+        (Some(l), _) => (l, true),
+        (None, Some(u)) => (u, false),
+        (None, None) => return f.clone(),
+    };
+    let path = format!("{LIKE}/{}", l["rkey"].as_str().unwrap_or_default());
+    let op = if create {
+        json!({"action": "create", "path": path,
+               "value": {"$type": LIKE, "subject": l["subject"],
+                         "createdAt": l["createdAt"].as_str().unwrap_or("2026-11-11T00:00:00.000Z")}})
+    } else {
+        json!({"action": "delete", "path": path})
+    };
+    let rev = l["rev"]
+        .as_str()
+        .map_or_else(|| rev_for_seq(seq), str::to_owned);
+    let mut commit = json!({"repo": l["repo"], "rev": rev, "ops": [op]});
+    if l["forged"].as_bool().unwrap_or(false) {
+        commit["forged"] = json!(true);
+    }
+    let mut out = json!({"seq": seq, "commit": commit});
+    if let Some(t) = f.get("time") {
+        out["time"] = t.clone();
+    }
+    out
+}
+
+/// The scripted frames, expanded ([`expand`]), with a `seq` each, in `seq`
+/// order.
+fn frames_of(st: &Value) -> Vec<Value> {
+    let mut frames: Vec<Value> = st["frames"]
+        .as_array()
+        .map(|f| {
+            f.iter()
+                .filter(|x| x["seq"].as_i64().is_some())
+                .map(expand)
+                .collect()
+        })
+        .unwrap_or_default();
+    frames.sort_by_key(|x| x["seq"].as_i64());
+    frames
+}
+
+/// Add `frame` (without its `seq`) after the stub's last frame; returns the
+/// `seq` given.
+pub fn push(ctl: &Ctl, mut frame: Value) -> i64 {
+    let mut seq = 0;
+    ctl.update(|s| {
+        if !s["frames"].is_array() {
+            s["frames"] = json!([]);
+        }
+        seq = s["frames"]
+            .as_array()
+            .and_then(|f| f.iter().filter_map(|x| x["seq"].as_i64()).max())
+            .unwrap_or(0)
+            + 1;
+        frame["seq"] = json!(seq);
+        if let Some(f) = s["frames"].as_array_mut() {
+            f.push(frame);
+        }
+    });
+    seq
 }
 
 /// An op's `(action, path, cid)` and its record block, as scripted.
@@ -123,7 +222,7 @@ fn curve_of(st: &Value, did: &str) -> Curve {
 /// publicKeyMultibase, document}}`.
 pub fn authors(st: &Value) -> Value {
     let mut out = serde_json::Map::new();
-    for f in st["frames"].as_array().into_iter().flatten() {
+    for f in &frames_of(st) {
         let did = f["commit"]["repo"].as_str().or(f["sync"]["did"].as_str());
         if let Some(did) = did {
             let curve = curve_of(st, did);
@@ -145,11 +244,7 @@ pub fn authors(st: &Value) -> Value {
 /// Every scripted frame, built in signed mode: `(seq, bytes)` in `seq`
 /// order (`None` for a frame that does not build).
 pub fn build_signed(st: &Value) -> Vec<(i64, Option<Vec<u8>>)> {
-    let mut frames: Vec<&Value> = st["frames"]
-        .as_array()
-        .map(|f| f.iter().filter(|x| x["seq"].as_i64().is_some()).collect())
-        .unwrap_or_default();
-    frames.sort_by_key(|x| x["seq"].as_i64());
+    let frames = frames_of(st);
     let mut repos: HashMap<String, Repo> = HashMap::new();
     let mut repo = |did: &str| {
         repos
@@ -158,7 +253,7 @@ pub fn build_signed(st: &Value) -> Vec<(i64, Option<Vec<u8>>)> {
             .clone()
     };
     frames
-        .into_iter()
+        .iter()
         .map(|f| {
             let seq = f["seq"].as_i64().unwrap_or_default();
             let bytes = if let Some(c) = f.get("commit") {
@@ -196,6 +291,11 @@ fn signed_commit(c: &Value, seq: i64, repo: &mut impl FnMut(&str) -> Repo) -> Op
     }
     if flag("rawNodeT") {
         signed = raw_node_t(signed)?;
+    }
+    if flag("forged") {
+        // A forged like: signed by a key the DID's document does not name.
+        let other = AuthorKey::for_did(signed.key.curve(), &format!("{did}#forged"));
+        signed = signed.signed_by(&other);
     }
     if flag("badSig") {
         signed = signed.flipped_sig();
@@ -265,13 +365,8 @@ pub fn build_all(st: &Value) -> Vec<(i64, Option<Vec<u8>>)> {
     if st["signed"].as_bool().unwrap_or(false) {
         return build_signed(st);
     }
-    let mut frames: Vec<&Value> = st["frames"]
-        .as_array()
-        .map(|f| f.iter().filter(|x| x["seq"].as_i64().is_some()).collect())
-        .unwrap_or_default();
-    frames.sort_by_key(|x| x["seq"].as_i64());
-    frames
-        .into_iter()
+    frames_of(st)
+        .iter()
         .map(|f| (f["seq"].as_i64().unwrap_or_default(), build(f)))
         .collect()
 }
@@ -291,6 +386,8 @@ fn text(v: &Value) -> LexValue {
 
 /// The bytes of one scripted frame.
 pub fn build(f: &Value) -> Option<Vec<u8>> {
+    let expanded = expand(f);
+    let f = &expanded;
     let seq = f["seq"].as_i64()?;
     if let Some(c) = f.get("commit") {
         // Unsigned mode: no signed commit, and a `commit` CID that names

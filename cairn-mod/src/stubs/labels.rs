@@ -37,7 +37,30 @@
 //!   label on a `tools.kryphocron.*` URI, a private-DID label on any other
 //!   URI and any private-DID account label are dropped and counted in
 //!   `dropped`.
+//!
+//! **Signatures and replay generations (,, items 7
+//! and 11).**
+//!
+//! - `labelKeys` (`{"<labeler DID>": "z…"}`, the `#atproto_label`
+//!   multikey its document names): every label from a listed DID is
+//!   verified ([`crate::model::labels::verify_label`]) and counted in
+//!   `verified` or `badSig`; a failing one is never applied, as prism never
+//!   applies a label that fails, and the first 100 are kept in `badSigs`
+//!   (`{stream, seq, src, uri, val}`). A label from an unlisted DID counts
+//!   in `unverifiable` and is applied as before.
+//! - `endAtTip: true`: each connect from cursor 0 (the first, and the replay
+//!   after `FutureCursor`) starts a **generation** in `generations`
+//!   (`{stream, startedAt, endedAt, lastSeq, labels, verified, badSig,
+//!   unverifiable, dropped}`). It ends at cairn's tip: when a frame reaches
+//!   `tipSeq.public` / `tipSeq.private` (set them to the identity's
+//!   `max(seq)`), or else once no frame has come for `tipIdleMs` (default
+//!   2000). As prism does, a subject this stream had labeled that the new
+//!   generation did not re-issue is then dropped (no longer hidden),
+//!   counted in the generation's `dropped` and in `droppedAtTip`. So a
+//!   replay that "verifies every row" is one whose generation ends with
+//!   `badSig` 0 and `labels` equal to the rows replayed.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use axum::Router;
@@ -51,8 +74,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::{Ctl, control};
 use crate::auth::jwt::{Claims, Header, assemble};
 use crate::auth::key::SigningKey;
-use crate::model::labels::LabelerKind;
 use crate::model::labels::identity::kind_for_uri;
+use crate::model::labels::{Label, LabelerKind, verify_label};
 use crate::relay::frame::decode_parts;
 use crate::xrpc::label::SUBSCRIBE_LABELS;
 
@@ -66,7 +89,10 @@ pub fn initial() -> Value {
            "cairnPrivate": null, "privateHost": null,
            "publicDid": null, "privateDid": null,
            "prismDid": "did:plc:prismstub", "prismKeyHex": key_hex, "prismKey": multikey,
-           "dropped": 0, "authRefused": 0})
+           "dropped": 0, "authRefused": 0,
+           "labelKeys": {}, "verified": 0, "badSig": 0, "unverifiable": 0, "badSigs": [],
+           "endAtTip": false, "tipIdleMs": 2000, "tipSeq": {"public": null, "private": null},
+           "generations": [], "droppedAtTip": 0})
 }
 
 /// The prism stub's signing key from its hex (`None` if unusable).
@@ -255,23 +281,178 @@ pub fn labels_of(bytes: &[u8]) -> Vec<(String, String, String, bool)> {
         .collect()
 }
 
+/// Every label in a `#labels` frame, with its signature, and the frame's
+/// `seq`.
+pub fn full_labels_of(bytes: &[u8]) -> (Option<i64>, Vec<Label>) {
+    let Some((header, body)) = decode_parts(bytes) else {
+        return (None, Vec::new());
+    };
+    let t = header
+        .as_map()
+        .and_then(|m| m.get("t"))
+        .and_then(LexValue::as_str);
+    let Some(m) = body.as_map().filter(|_| t == Some("#labels")) else {
+        return (None, Vec::new());
+    };
+    let seq = m.get("seq").and_then(LexValue::as_integer);
+    let labels = m
+        .get("labels")
+        .and_then(LexValue::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|l| {
+            let m = l.as_map()?;
+            let s = |k: &str| m.get(k).and_then(LexValue::as_str).map(str::to_owned);
+            Some(Label {
+                ver: m.get("ver").and_then(LexValue::as_integer).unwrap_or(1),
+                src: s("src").unwrap_or_default(),
+                uri: s("uri")?,
+                cid: s("cid"),
+                val: s("val")?,
+                neg: m.get("neg").and_then(LexValue::as_bool).unwrap_or(false),
+                cts: s("cts").unwrap_or_default(),
+                exp: s("exp"),
+                sig: m
+                    .get("sig")
+                    .and_then(LexValue::as_bytes)
+                    .and_then(|b| <[u8; 64]>::try_from(b).ok()),
+            })
+        })
+        .collect();
+    (seq, labels)
+}
+
 fn bump(c: &Ctl, key: &str) {
     c.update(|s| s[key] = json!(s[key].as_u64().unwrap_or(0) + 1));
 }
 
+/// What became of one label a stream sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// The subject.
+    pub uri: String,
+    /// `verified`, `badSig`, `unverifiable` or `misrouted`.
+    pub verdict: &'static str,
+}
+
 /// One `#labels` frame from either stream: binding check, then apply.
 pub fn take_frame(c: &Ctl, b: &[u8]) {
+    let _ = take_frame_from(c, b, "public");
+}
+
+/// [`take_frame`], from `stream` (`public` or `private`): each label's
+/// fate. A label whose signature fails against `labelKeys` is not applied.
+pub fn take_frame_from(c: &Ctl, b: &[u8], stream: &str) -> Vec<Taken> {
     let st = c.state();
     let public = st["publicDid"].as_str().unwrap_or_default().to_owned();
     let private = st["privateDid"].as_str().unwrap_or_default().to_owned();
-    for (src, uri, val, neg) in labels_of(b) {
+    let (seq, labels) = full_labels_of(b);
+    let mut out = Vec::new();
+    for l in labels {
         bump(c, "received");
-        if misrouted(&src, &uri, &public, &private) {
+        if misrouted(&l.src, &l.uri, &public, &private) {
             bump(c, "dropped");
+            out.push(Taken {
+                uri: l.uri,
+                verdict: "misrouted",
+            });
             continue;
         }
-        apply(c, &uri, &val, neg);
+        let verdict = match st["labelKeys"][l.src.as_str()].as_str() {
+            Some(key) if verify_label(key, &l).is_ok() => "verified",
+            Some(_) => "badSig",
+            None => "unverifiable",
+        };
+        bump(c, verdict);
+        if verdict == "badSig" {
+            c.update(|s| {
+                if !s["badSigs"].is_array() {
+                    s["badSigs"] = json!([]);
+                }
+                if let Some(a) = s["badSigs"].as_array_mut()
+                    && a.len() < 100
+                {
+                    a.push(json!({"stream": stream, "seq": seq, "src": l.src,
+                                  "uri": l.uri, "val": l.val}));
+                }
+            });
+        } else {
+            apply(c, &l.uri, &l.val, l.neg);
+        }
+        out.push(Taken {
+            uri: l.uri,
+            verdict,
+        });
     }
+    out
+}
+
+/// A replay generation in progress on one stream (`endAtTip`).
+#[derive(Debug)]
+pub struct Generation {
+    idx: usize,
+    seen: HashSet<String>,
+}
+
+/// Start a generation on `stream` (its entry in `generations`).
+pub fn start_generation(c: &Ctl, stream: &str) -> Generation {
+    let mut idx = 0;
+    c.update(|s| {
+        if !s["generations"].is_array() {
+            s["generations"] = json!([]);
+        }
+        if let Some(g) = s["generations"].as_array_mut() {
+            g.push(
+                json!({"stream": stream, "startedAt": chrono::Utc::now().to_rfc3339(),
+                          "endedAt": null, "lastSeq": null, "labels": 0, "verified": 0,
+                          "badSig": 0, "unverifiable": 0, "dropped": 0}),
+            );
+            idx = g.len() - 1;
+        }
+    });
+    Generation {
+        idx,
+        seen: HashSet::new(),
+    }
+}
+
+/// Count one frame's labels in the generation; those applied are
+/// re-issued.
+pub fn count_generation(c: &Ctl, g: &mut Generation, taken: &[Taken]) {
+    c.update(|s| {
+        let e = &mut s["generations"][g.idx];
+        for t in taken {
+            if t.verdict == "misrouted" {
+                continue;
+            }
+            e["labels"] = json!(e["labels"].as_u64().unwrap_or(0) + 1);
+            e[t.verdict] = json!(e[t.verdict].as_u64().unwrap_or(0) + 1);
+        }
+    });
+    for t in taken {
+        if t.verdict != "misrouted" && t.verdict != "badSig" {
+            g.seen.insert(t.uri.clone());
+        }
+    }
+}
+
+/// End a generation at the tip (`last_seq`): what this stream had labeled
+/// (`held`) and the generation did not re-issue is dropped.
+pub fn end_generation(c: &Ctl, g: Generation, held: &HashSet<String>, last_seq: i64) {
+    let dropped: Vec<&String> = held.iter().filter(|u| !g.seen.contains(*u)).collect();
+    c.update(|s| {
+        for u in &dropped {
+            if s["subjects"][u.as_str()].is_object() {
+                s["subjects"][u.as_str()]["hidden"] = json!(false);
+            }
+        }
+        let n = dropped.len() as u64;
+        s["droppedAtTip"] = json!(s["droppedAtTip"].as_u64().unwrap_or(0) + n);
+        let e = &mut s["generations"][g.idx];
+        e["endedAt"] = json!(chrono::Utc::now().to_rfc3339());
+        e["lastSeq"] = json!(last_seq);
+        e["dropped"] = json!(n);
+    });
 }
 
 /// Whether a frame body is the `FutureCursor` error.
@@ -316,6 +497,10 @@ fn request(
 /// each subject's last state instead.
 async fn consume(c: Ctl, private: bool) {
     let mut cursor = 0i64;
+    let stream = if private { "private" } else { "public" };
+    // What this stream has labeled, and the generation being replayed.
+    let mut held: HashSet<String> = HashSet::new();
+    let mut generation: Option<Generation> = None;
     loop {
         let Some(req) = request(&c.state(), private, cursor) else {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -323,7 +508,31 @@ async fn consume(c: Ctl, private: bool) {
         };
         match tokio_tungstenite::connect_async(req).await {
             Ok((mut ws, _)) => {
-                while let Some(Ok(msg)) = ws.next().await {
+                if cursor == 0 && c.state()["endAtTip"].as_bool().unwrap_or(false) {
+                    if let Some(g) = generation.take() {
+                        end_generation(&c, g, &HashSet::new(), cursor);
+                    }
+                    generation = Some(start_generation(&c, stream));
+                }
+                loop {
+                    let next = if generation.is_some() {
+                        let idle = c.state()["tipIdleMs"].as_u64().unwrap_or(2000);
+                        match tokio::time::timeout(Duration::from_millis(idle), ws.next()).await {
+                            Ok(n) => n,
+                            Err(_) => {
+                                // No frame for `tipIdleMs`: the tip.
+                                if let Some(g) = generation.take() {
+                                    end_generation(&c, g, &held, cursor);
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        ws.next().await
+                    };
+                    let Some(Ok(msg)) = next else {
+                        break;
+                    };
                     let Message::Binary(b) = msg else {
                         continue;
                     };
@@ -343,7 +552,21 @@ async fn consume(c: Ctl, private: bool) {
                             bump(&c, "futureCursor");
                         }
                     }
-                    take_frame(&c, &b);
+                    let taken = take_frame_from(&c, &b, stream);
+                    if let Some(g) = generation.as_mut() {
+                        count_generation(&c, g, &taken);
+                        let tip = c.state()["tipSeq"][stream].as_i64();
+                        if tip.is_some_and(|t| cursor >= t)
+                            && let Some(g) = generation.take()
+                        {
+                            end_generation(&c, g, &held, cursor);
+                        }
+                    }
+                    for t in taken {
+                        if t.verdict != "misrouted" && t.verdict != "badSig" {
+                            held.insert(t.uri);
+                        }
+                    }
                 }
             }
             Err(tokio_tungstenite::tungstenite::Error::Http(resp))
