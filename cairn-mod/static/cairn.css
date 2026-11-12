@@ -382,7 +382,7 @@ button, .button {
 button:hover, .button:hover { background: var(--accent-hover); border-color: var(--accent-hover); box-shadow: var(--button-glow); text-decoration: none; }
 button.secondary, .button.secondary { background: transparent; color: var(--accent); border-color: var(--line); }
 button.secondary:hover, .button.secondary:hover { background: var(--accent-subtle); border-color: var(--accent); }
-button.danger { background: var(--bad); border-color: var(--bad); color: var(--bad-fg); }
+button.danger, .button.danger { background: var(--bad); border-color: var(--bad); color: var(--bad-fg); }
 td.actions button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
 /* A row of buttons (a div: cairn's outbox rows are li.row). */

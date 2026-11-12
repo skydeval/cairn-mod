@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% block title %}continue publishing{% endblock %}
-{% block content %}<h1>Continue publishing</h1>
-<p>You signed in as <code>{{ did }}</code> to publish {{ labeler }}. Nothing has been written yet.</p>
-<form method="post" action="{{ action }}" class="continue-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><button>Continue publishing</button></form>
+{% block title %}{% if unpublish %}continue unpublishing{% else %}continue publishing{% endif %}{% endblock %}
+{% block content %}{% if unpublish %}<h1>Continue unpublishing</h1>
+<p>You signed in as <code>{{ did }}</code> to unpublish {{ labeler }}: cairn deletes its labeler profile and report reasons from the account's repo. Nothing has been deleted yet.</p>{% else %}<h1>Continue publishing</h1>
+<p>You signed in as <code>{{ did }}</code> to publish {{ labeler }}. Nothing has been written yet.</p>{% endif %}
+<form method="post" action="{{ action }}" class="continue-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><button>{% if unpublish %}Continue unpublishing{% else %}Continue publishing{% endif %}</button></form>
 <form method="post" action="{{ cancel }}" class="cancel-form"><input type="hidden" name="pid" value="{{ pid }}"><input type="hidden" name="token" value="{{ token }}"><button>Cancel</button></form>
 <p>This page expires two minutes after the sign-in.</p>{% endblock %}

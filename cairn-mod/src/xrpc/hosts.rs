@@ -246,6 +246,7 @@ mod tests {
             kind,
             state: "active".into(),
             is_primary: id == PRIMARY,
+            hidden: false,
             identities,
             reporting: Default::default(),
         })

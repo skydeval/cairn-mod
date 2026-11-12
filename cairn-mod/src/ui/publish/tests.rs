@@ -1046,3 +1046,227 @@ fn only_the_label_key_and_the_labeler_endpoint_may_change() {
         );
     }
 }
+
+/// Unpublish, the first step of disabling a labeler, from its Disable or
+/// delete tab: the same sign-in as the labeler account; `deleteRecord`
+/// with `swapRecord` removes both published records; both tokens are
+/// revoked; each step is audited; the missing records are not drift; and
+/// no token, code or verifier is in the database, the logs or any file.
+/// The primary's tab offers neither disable nor delete, and says why.
+#[crate::testing::cairn_test]
+async fn an_unpublish_deletes_both_records_revokes_and_stores_no_secret(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install_at(tracing::Level::DEBUG);
+    let e = env(&pool).await;
+    // An owner: `instance.labelers` (disable, delete) as well.
+    sqlx::query(
+        "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'owner')
+         WHERE did = $1",
+    )
+    .bind(ADMIN)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (collection, cid) in [
+        ("app.bsky.labeler.service", "bafyseedservice"),
+        ("tools.cairn.report.reasonSet", "bafyseedreasons"),
+    ] {
+        e.pds.update(|s| {
+            s["records"][format!("at://{DID}/{collection}/self")] =
+                json!({"cid": cid, "value": {"$type": collection}});
+        });
+    }
+    let page = format!("/ui/labelers/{}/disable", e.labeler);
+    let r = e
+        .post(
+            &page,
+            Some(&e.cookie),
+            &[("csrf", e.csrf.as_str()), ("op", "refresh")],
+        )
+        .await;
+    assert_eq!(r.status(), 303);
+    let r = e.get(&page, Some(&e.cookie)).await;
+    assert_eq!(r.status(), 200);
+    let html = unescape(&r.text().await.unwrap());
+    assert!(
+        html.contains("published: <code>app.bsky.labeler.service</code>, <code>tools.cairn.report.reasonSet</code>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("?confirm=disable"),
+        "the disable step is offered"
+    );
+    let plan = hidden(&html, "plan");
+
+    let r = e
+        .post(
+            &format!("/ui/labelers/{}/publish/unpublish", e.labeler),
+            Some(&e.cookie),
+            &[
+                ("csrf", e.csrf.as_str()),
+                ("identity", DID),
+                ("plan", plan.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    let to = r.headers()["location"].to_str().unwrap().to_owned();
+    let back = e.approve(&to).await;
+    let code = q(&back, "code").to_owned();
+    let r = e.callback(&back).await;
+    assert_eq!(r.status(), 200);
+    let continue_page = unescape(&r.text().await.unwrap());
+    assert!(
+        continue_page.contains("Continue unpublishing"),
+        "{continue_page}"
+    );
+    let (pid, token) = (
+        hidden(&continue_page, "pid"),
+        hidden(&continue_page, "token"),
+    );
+    assert_eq!(
+        e.record("app.bsky.labeler.service")["cid"],
+        "bafyseedservice"
+    );
+
+    let r = e
+        .post(
+            CONTINUE_PATH,
+            Some(&e.cookie),
+            &[("pid", pid.as_str()), ("token", token.as_str())],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert_eq!(
+        r.headers()["location"].to_str().unwrap(),
+        format!("{page}?done=unpublished")
+    );
+    // Both records are gone from the repo, each deleted with its swap CID.
+    assert!(e.record("app.bsky.labeler.service").is_null());
+    assert!(e.record("tools.cairn.report.reasonSet").is_null());
+    // Each attempt is logged (a DPoP nonce retry repeats one).
+    let mut deletes: Vec<Value> = e
+        .pds
+        .log()
+        .into_iter()
+        .filter(|l| l["path"] == crate::stubs::pds::write::DELETE)
+        .map(|l| l["body"]["swapRecord"].clone())
+        .collect();
+    deletes.dedup();
+    assert_eq!(
+        deletes,
+        [json!("bafyseedservice"), json!("bafyseedreasons")]
+    );
+    // Both tokens revoked.
+    let kinds: Vec<String> = e
+        .revocations()
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["access", "refresh"]);
+    assert_eq!(
+        e.kinds().await,
+        [
+            "unpublish_started",
+            "unpublish_record_deleted",
+            "unpublish_record_deleted",
+            "unpublish_revoked",
+            "unpublish_finished"
+        ]
+    );
+    assert!(!e.publisher.is_open(e.labeler));
+    // Read back as missing, and not drift: cairn unpublished them.
+    let states: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT p.read_state, p.unpublished_at IS NOT NULL
+         FROM labeler_publish p JOIN labeler_identity i ON i.id = p.identity_id
+         WHERE i.did = $1 ORDER BY p.record_kind",
+    )
+    .bind(DID)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, [("missing".into(), true), ("missing".into(), true)]);
+    let drift =
+        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
+            .await
+            .unwrap();
+    assert!(drift.iter().all(|d| d.did != DID), "{drift:?}");
+    let html = unescape(
+        &e.get(&format!("{page}?done=unpublished"), Some(&e.cookie))
+            .await
+            .text()
+            .await
+            .unwrap(),
+    );
+    assert!(
+        html.contains("Unpublished: its records were deleted"),
+        "{html}"
+    );
+    assert!(html.contains("nothing published."));
+
+    // No secret anywhere cairn writes.
+    let mut secrets = e.publisher.seen_for_tests();
+    secrets.push(code);
+    let g = e.grants();
+    secrets.extend(g["access"].as_object().unwrap().keys().cloned());
+    secrets.extend(g["refresh"].as_object().unwrap().keys().cloned());
+    assert!(
+        secrets.len() >= 4,
+        "verifier, code and tokens: {}",
+        secrets.len()
+    );
+    let db = database_text(&pool).await;
+    assert!(
+        db.contains("unpublish_record_deleted"),
+        "the dump reads the audit"
+    );
+    let logs = cap.text();
+    assert!(
+        logs.contains("publish_finished"),
+        "the capture sees cairn's logs"
+    );
+    let files = files_text();
+    for s in &secrets {
+        assert!(!db.contains(s.as_str()), "a secret in the database");
+        assert!(!logs.contains(s.as_str()), "a secret in the logs");
+        for (path, bytes) in &files {
+            assert!(
+                !bytes.windows(s.len()).any(|w| w == s.as_bytes()),
+                "a secret in {}",
+                path.display()
+            );
+        }
+    }
+
+    // The primary: neither disable nor delete is offered, with the reason.
+    let html = unescape(
+        &e.get("/ui/labelers/1/disable", Some(&e.cookie))
+            .await
+            .text()
+            .await
+            .unwrap(),
+    );
+    assert!(
+        html.contains(crate::model::labeler::lifecycle::PRIMARY_FIXED),
+        "{html}"
+    );
+    assert!(!html.contains("confirm=disable"));
+    assert!(!html.contains("confirm=delete"));
+    let r = e
+        .post(
+            "/ui/labelers/1/disable",
+            Some(&e.cookie),
+            &[
+                ("csrf", e.csrf.as_str()),
+                ("op", "disable"),
+                ("confirm", "yes"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    let state: String = sqlx::query_scalar("SELECT state FROM labeler WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "active");
+}

@@ -272,10 +272,13 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
+    // A deleted labeler is left out (a deleted draft is not in the
+    // registry at all).
     let rows = p
         .registry()
         .labelers()
         .iter()
+        .filter(|l| !l.hidden)
         .map(|l| {
             let public = l.identity(Side::Public);
             let ex = |i: &Identity| extra.get(&i.id).cloned().unwrap_or_default();
@@ -293,7 +296,7 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                     format!("/ui/labelers/{}", l.id)
                 },
                 kind: kind_words(l.kind),
-                state: l.state.clone(),
+                state: state_words(&l.state),
                 did: public.map(|i| i.did.clone()).unwrap_or_default(),
                 handle: public.and_then(|i| ex(i).handle).unwrap_or_default(),
                 twin: l.identity(Side::Private).is_some(),
@@ -351,7 +354,15 @@ pub struct SubTab {
     pub current: bool,
 }
 
-fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
+/// A labeler's state as its pages say it (`retired` is "disabled").
+pub(crate) fn state_words(state: &str) -> String {
+    match state {
+        "retired" => "disabled".into(),
+        other => other.to_owned(),
+    }
+}
+
+pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
     let mut tabs = vec![("", "Overview"), ("definitions", "Definitions")];
     if l.kind == Kind::Moderation {
         tabs.push(("reasons", "Reasons"));
@@ -362,7 +373,12 @@ fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
         // Served by its own page (`super::labels`).
         tabs.push(("labels", "Labels"));
     }
-    tabs.extend([("keys", "Keys"), ("publish", "Publish"), ("team", "Team")]);
+    tabs.extend([
+        ("keys", "Keys"),
+        ("publish", "Publish"),
+        ("team", "Team"),
+        ("disable", "Disable or delete"),
+    ]);
     tabs.into_iter()
         .map(|(seg, label)| SubTab {
             href: if seg.is_empty() {
@@ -1082,7 +1098,7 @@ async fn labeler_page_with(
             name: l.display_name.clone(),
             kind: kind_words(l.kind),
             moderation: l.kind == Kind::Moderation,
-            state: l.state.clone(),
+            state: state_words(&l.state),
             draft: l.state == "draft",
             tab,
             tabs: sub_tabs(&l, tab),

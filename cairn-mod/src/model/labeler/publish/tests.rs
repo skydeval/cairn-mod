@@ -355,6 +355,7 @@ fn hiding_reporting_publishes_empty_report_lists() {
         kind: Kind::Moderation,
         state: "active".into(),
         is_primary: false,
+        hidden: false,
         identities: vec![identity.clone()],
         reporting: Reporting::default(),
     };
@@ -429,6 +430,7 @@ fn the_hash_follows_what_would_be_written() {
         kind: Kind::LabelsOnly,
         state: "active".into(),
         is_primary: false,
+        hidden: false,
         identities: vec![identity.clone()],
         reporting: Default::default(),
     };

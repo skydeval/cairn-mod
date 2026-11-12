@@ -125,6 +125,10 @@ pub const REVOKE_FAILED: &str = "cairn could not revoke its session; revoke it i
 pub const CHANGED_AT_PDS: &str = "The record changed at the PDS since you reviewed it; nothing more was written. Review the \
      new diff and publish again.";
 
+/// Why a disabled labeler is not published.
+pub const DISABLED_NO_PUBLISH: &str =
+    "This labeler is disabled. Re-enable it first (its Disable      or delete tab), then publish.";
+
 /// Whether `did` holds `labeler.publish` effective on labeler `labeler_id`
 ///.
 ///
@@ -136,6 +140,41 @@ pub async fn may_publish(pool: &PgPool, did: &str, labeler_id: i64) -> Result<bo
     Ok(roles::grants_on(&mut conn, did, labeler_id)
         .await?
         .is_some_and(|g| g.has(roles::Permission::LabelerPublish)))
+}
+
+/// Whether `did` may unpublish labeler `labeler_id`'s records:
+/// `labeler.publish` on it, or `instance.labelers` (who disables it; a
+/// disabled labeler grants nothing, so its own permission no longer holds).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn may_unpublish(pool: &PgPool, did: &str, labeler_id: i64) -> Result<bool, sqlx::Error> {
+    if may_publish(pool, did, labeler_id).await? {
+        return Ok(true);
+    }
+    let mut conn = pool.acquire().await?;
+    Ok(roles::instance_grants(&mut conn, did)
+        .await?
+        .is_some_and(|g| g.has(roles::Permission::InstanceLabelers)))
+}
+
+/// What a session does: publish the plan, or delete the published
+/// records (an unpublish, the first step of disabling a labeler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Publish,
+    Unpublish,
+}
+
+impl Op {
+    /// The audit kinds' prefix.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Publish => "publish",
+            Self::Unpublish => "unpublish",
+        }
+    }
 }
 
 /// Where a session is.
@@ -158,6 +197,7 @@ enum Stage {
 
 /// One publish session. Its `Debug` shows nothing secret.
 struct PublishSession {
+    op: Op,
     pid: String,
     token: String,
     ui_key: Vec<u8>,
@@ -378,21 +418,21 @@ impl Publisher {
                 &self.pool,
                 s.labeler_id,
                 &s.actor,
-                "publish_revoked",
+                &format!("{}_revoked", s.op.prefix()),
                 json!({"did": s.did(), "access": r.access, "refresh": r.refresh}),
             )
             .await;
         }
         let kind = if how.finished {
-            "publish_finished"
+            format!("{}_finished", s.op.prefix())
         } else {
-            "publish_stopped"
+            format!("{}_stopped", s.op.prefix())
         };
         audit_logged(
             &self.pool,
             s.labeler_id,
             &s.actor,
-            kind,
+            &kind,
             json!({"did": s.did(), "planHash": s.hash, "reason": how.reason}),
         )
         .await;
@@ -721,7 +761,8 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>) -> IdentityView {
 async fn history(pool: &PgPool, id: i64) -> Result<Vec<HistoryLine>, sqlx::Error> {
     let rows: Vec<(chrono::DateTime<chrono::Utc>, String, String, Value)> = sqlx::query_as(
         "SELECT created_at, actor, kind, body FROM config_change
-         WHERE labeler_id = $1 AND (kind LIKE 'publish%' OR kind = 'plc_operation_submitted')
+         WHERE labeler_id = $1
+           AND (kind LIKE 'publish%' OR kind LIKE 'unpublish%' OR kind = 'plc_operation_submitted')
          ORDER BY id DESC LIMIT 50",
     )
     .bind(id)
@@ -755,6 +796,7 @@ struct PublishTemplate<'a> {
 #[derive(Template)]
 #[template(path = "publish_continue.html")]
 struct ContinueTemplate<'a> {
+    unpublish: bool,
     did: &'a str,
     labeler: &'a str,
     pid: &'a str,
@@ -953,6 +995,12 @@ pub async fn start(
     let Some(p) = st.flows.publisher() else {
         return unavailable();
     };
+    if p.registry
+        .entry(id)
+        .is_some_and(|e| e.labeler.get().state == "retired")
+    {
+        return screen_response(&st, &s, id, StatusCode::CONFLICT, DISABLED_NO_PUBLISH).await;
+    }
     match may_publish(&st.pool, &s.did, id).await {
         Ok(true) => {}
         Ok(false) => {
@@ -1025,6 +1073,7 @@ pub async fn start(
     }
     let scope = plan.scopes().join(" ");
     let mut session = PublishSession {
+        op: Op::Publish,
         pid: pid.clone(),
         token: random(24),
         ui_key: s.key(),
@@ -1081,6 +1130,156 @@ pub async fn start(
                 format!("The publish could not start: {e}.")
             };
             screen_response(&st, &s, id, StatusCode::BAD_GATEWAY, &message).await
+        }
+    }
+}
+
+/// `POST /ui/labelers/{id}/publish/unpublish`: start an unpublish of one
+/// identity's records (form: `csrf`, `identity` its DID, `plan` the
+/// confirmed [`IdentityPlan::unpublish_hash`]). The same session as a
+/// publish (sign in as the labeler account, Continue, revoke), which
+/// deletes each published record with `deleteRecord` and `swapRecord`.
+pub async fn unpublish_start(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let f = form(&body);
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, f.get("csrf").map(String::as_str)) {
+        return r;
+    }
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    let back = |code: StatusCode, notice: String| {
+        let (st, s) = (st.clone(), s.clone());
+        async move { super::lifecycle::page_response(&st, &s, id, code, &notice).await }
+    };
+    match may_unpublish(&st.pool, &s.did, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return back(
+                StatusCode::FORBIDDEN,
+                "Unpublishing needs the labeler.publish or instance.labelers permission.".into(),
+            )
+            .await;
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    p.sweep(&st.flows).await;
+    let Some(entry) = p.registry.entry(id) else {
+        return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
+    };
+    let l = entry.labeler.get();
+    let did = f.get("identity").cloned().unwrap_or_default();
+    let Some(identity) = l.identities.iter().find(|i| i.did == did).cloned() else {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "publish",
+            "That identity is not this labeler's.",
+        ));
+    };
+    let plan = match identity_plan(
+        &st.pool,
+        st.flows.resolver(),
+        &entry,
+        &identity,
+        p.mode(),
+        Freshness::Fresh,
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let hash = plan.unpublish_hash();
+    if f.get("plan").map(String::as_str) != Some(hash.as_str()) {
+        return back(
+            StatusCode::CONFLICT,
+            "The published records changed since you looked. Check again, then unpublish.".into(),
+        )
+        .await;
+    }
+    if let Some(why) = plan.unpublish_blocked() {
+        return back(StatusCode::BAD_REQUEST, format!("Not unpublished: {why}.")).await;
+    }
+    let pid = random(24);
+    let busy = {
+        let mut inner = p.lock();
+        let busy = inner.open.contains_key(&id);
+        if !busy {
+            inner.open.insert(id, pid.clone());
+        }
+        busy
+    };
+    if busy {
+        return back(
+            StatusCode::CONFLICT,
+            "A publish or unpublish of this labeler is already open.".into(),
+        )
+        .await;
+    }
+    let scope = plan.unpublish_scopes().join(" ");
+    let records: Vec<&str> = plan.deletes().map(|r| r.kind.collection()).collect();
+    audit_logged(
+        &st.pool,
+        id,
+        &s.did,
+        "unpublish_started",
+        json!({"did": did, "planHash": hash, "scope": scope, "records": records}),
+    )
+    .await;
+    let mut session = PublishSession {
+        op: Op::Unpublish,
+        pid: pid.clone(),
+        token: random(24),
+        ui_key: s.key(),
+        actor: s.did.clone(),
+        labeler_id: id,
+        labeler_name: l.display_name.clone(),
+        plan,
+        hash,
+        state: String::new(),
+        started: Instant::now(),
+        stage: Stage::Authorizing,
+    };
+    match st
+        .flows
+        .begin(FlowKind::Publish, &did, &scope, Freshness::Fresh)
+        .await
+    {
+        Ok((state, to)) => {
+            session.state = state;
+            p.put(session);
+            no_store(see_other(to.as_str()))
+        }
+        Err(e) => {
+            let refused = e == OAuthError::ScopeRefused;
+            let reason = if refused {
+                "the authorization server refused the scopes"
+            } else {
+                "the sign-in could not start"
+            };
+            p.end(
+                &st.flows,
+                session,
+                None,
+                Ending {
+                    finished: false,
+                    reason,
+                },
+            )
+            .await;
+            back(
+                StatusCode::BAD_GATEWAY,
+                format!("The unpublish could not start: {reason}."),
+            )
+            .await
         }
     }
 }
@@ -1155,6 +1354,7 @@ pub async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> R
         callback_at: Instant::now(),
     };
     let t = ContinueTemplate {
+        unpublish: s.op == Op::Unpublish,
         did: s.did(),
         labeler: &s.labeler_name,
         pid: &s.pid,
@@ -1186,7 +1386,11 @@ async fn bound(
         Some(u) if u.key() == s.ui_key => {}
         _ => return Err("the request did not carry the UI session that started the publish"),
     }
-    match may_publish(&st.pool, &s.actor, s.labeler_id).await {
+    let may = match s.op {
+        Op::Publish => may_publish(&st.pool, &s.actor, s.labeler_id).await,
+        Op::Unpublish => may_unpublish(&st.pool, &s.actor, s.labeler_id).await,
+    };
+    match may {
         Ok(true) => Ok(()),
         Ok(false) => Err("the member no longer holds labeler.publish"),
         Err(_) => Err("the permission could not be checked"),
@@ -1382,7 +1586,11 @@ pub async fn continue_post(
         }
     };
     let mut tokens = tokens;
-    if let Err(why) = write_records(&st, &p, &s, &mut tokens, &pds).await {
+    let written = match s.op {
+        Op::Publish => write_records(&st, &p, &s, &mut tokens, &pds).await,
+        Op::Unpublish => delete_records(&st, &p, &s, &mut tokens, &pds).await,
+    };
+    if let Err(why) = written {
         let failed = p
             .end(
                 &st.flows,
@@ -1396,7 +1604,7 @@ pub async fn continue_post(
             .await;
         return outcome_page(StatusCode::CONFLICT, &why, failed, lid);
     }
-    if s.plan.plc_planned() {
+    if s.op == Op::Publish && s.plan.plc_planned() {
         let url = xrpc(&pds, "com.atproto.identity.requestPlcOperationSignature");
         let asked_code = match &url {
             Some(u) => {
@@ -1593,15 +1801,99 @@ async fn write_records(
     Ok(())
 }
 
+/// The unpublish's writes: the plan re-computed and its unpublish hash
+/// compared, then each published record read fresh, compared with the
+/// plan's read-back, and deleted with `deleteRecord` and `swapRecord`.
+/// `Err` is the reason, shown to the admin.
+async fn delete_records(
+    st: &UiState,
+    p: &Publisher,
+    s: &PublishSession,
+    tokens: &mut Tokens,
+    pds: &Url,
+) -> Result<(), String> {
+    let entry = p
+        .registry
+        .entry(s.labeler_id)
+        .ok_or("the labeler is gone")?;
+    let identity = p.identity_now(s).ok_or("the identity is gone")?;
+    let fresh = identity_plan(
+        &st.pool,
+        st.flows.resolver(),
+        &entry,
+        &identity,
+        p.mode(),
+        Freshness::Fresh,
+    )
+    .await
+    .map_err(|_| "the plan could not be re-computed".to_owned())?;
+    if fresh.unpublish_hash() != s.hash {
+        return Err("The published records changed since you confirmed; nothing was deleted.                     Check again and unpublish."
+            .into());
+    }
+    let did = s.did();
+    for r in s.plan.deletes() {
+        let collection = r.kind.collection();
+        match get_record(st.flows.http(), pds, did, collection).await {
+            ReadBack::Found { cid, .. } if Some(cid.as_str()) == r.base_cid() => {}
+            ReadBack::Failed(why) => {
+                return Err(format!(
+                    "{collection} could not be read before the delete ({why}); nothing more was                      deleted."
+                ));
+            }
+            _ => return Err(CHANGED_AT_PDS.into()),
+        }
+        let input = json!({"repo": did, "collection": collection, "rkey": "self",
+                           "swapRecord": r.base_cid()});
+        let nsid = "com.atproto.repo.deleteRecord";
+        let url = xrpc(pds, nsid).ok_or("the PDS URL is not usable")?;
+        let a = st
+            .flows
+            .rs_post(tokens, &url, &input)
+            .await
+            .map_err(|e| format!("{nsid} failed: {e}; nothing more was deleted."))?;
+        if a.status != 200 {
+            let (error, _) = error_of(&a.body);
+            if error == "InvalidSwap" {
+                return Err(CHANGED_AT_PDS.into());
+            }
+            return Err(format!(
+                "{nsid} {collection} was refused (status {} {error}); nothing more was deleted.",
+                a.status
+            ));
+        }
+        audit_logged(
+            &st.pool,
+            s.labeler_id,
+            &s.actor,
+            "unpublish_record_deleted",
+            json!({"did": did, "collection": collection, "cidBefore": r.base_cid()}),
+        )
+        .await;
+        let stored = async {
+            let mut conn = st.pool.acquire().await?;
+            model::store_unpublished(&mut conn, identity.id, r.kind).await
+        };
+        if let Err(e) = stored.await {
+            tracing::error!(event = "unpublish_record_store_failed", error = %Error::from(e));
+        }
+    }
+    Ok(())
+}
+
 /// Revoke, read back what was written, and record the end.
 async fn finish(st: &UiState, p: &Publisher, s: PublishSession, tokens: Tokens) -> Response {
-    let written: Vec<RecordKind> = s
-        .plan
-        .records
-        .iter()
-        .filter(|r| r.writes())
-        .map(|r| r.kind)
-        .collect();
+    let op = s.op;
+    let written: Vec<RecordKind> = match op {
+        Op::Publish => s
+            .plan
+            .records
+            .iter()
+            .filter(|r| r.writes())
+            .map(|r| r.kind)
+            .collect(),
+        Op::Unpublish => s.plan.deletes().map(|r| r.kind).collect(),
+    };
     let labeler_id = s.labeler_id;
     let identity = p.identity_now(&s);
     let failed = p
@@ -1611,7 +1903,10 @@ async fn finish(st: &UiState, p: &Publisher, s: PublishSession, tokens: Tokens) 
             Some(&tokens),
             Ending {
                 finished: true,
-                reason: "published",
+                reason: match op {
+                    Op::Publish => "published",
+                    Op::Unpublish => "unpublished",
+                },
             },
         )
         .await;
@@ -1623,6 +1918,18 @@ async fn finish(st: &UiState, p: &Publisher, s: PublishSession, tokens: Tokens) 
         && let Err(e) = read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, &i).await
     {
         tracing::warn!(event = "service_record_read_failed", error = %Error::from(e));
+    }
+    if op == Op::Unpublish {
+        // Back to the Disable page, which says what happened.
+        let done = if failed {
+            "unpublished-revoke-failed"
+        } else {
+            "unpublished"
+        };
+        return no_store(see_other(&format!(
+            "{}?done={done}",
+            super::lifecycle::page_path(labeler_id)
+        )));
     }
     // Back to the Publish screen, which now shows the records up to date,
     // with the notice.

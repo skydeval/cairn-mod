@@ -157,9 +157,13 @@ pub async fn standing(pool: &PgPool, headers: &HeaderMap) -> Result<Standing, sq
     let Some(token) = token_of(headers) else {
         return Ok(Standing::None);
     };
+    // A session on a disabled or deleted labeler falls back to the primary:
+    // nobody acts as such a labeler.
     let row: Option<(String, i64)> = sqlx::query_as(
-        "SELECT did, labeler_id FROM ui_session
-         WHERE token_hash = $1 AND expires_at > clock_timestamp()",
+        "SELECT s.did,
+                CASE WHEN l.state IN ('retired', 'deleted') THEN 1 ELSE s.labeler_id END
+         FROM ui_session s LEFT JOIN labeler l ON l.id = s.labeler_id
+         WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()",
     )
     .bind(hash(&token))
     .fetch_optional(pool)

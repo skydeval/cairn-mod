@@ -140,10 +140,14 @@ pub struct Labeler {
     pub display_name: String,
     /// Its type.
     pub kind: Kind,
-    /// `draft`, `active` or `retired`.
+    /// `draft`, `active` or `retired` (a disabled labeler). A deleted
+    /// draft is not in the registry.
     pub state: String,
     /// Whether it is the primary.
     pub is_primary: bool,
+    /// A retired labeler deleted from the UI: left out of every list, its
+    /// host still served.
+    pub hidden: bool,
     /// Its identities, the public one first.
     pub identities: Vec<Identity>,
     /// Who may report to it ([`super::reporting`]).
@@ -201,16 +205,28 @@ async fn read(
         bool,
         Option<Vec<String>>,
         bool,
+        bool,
     );
+    // A deleted draft is gone from the registry (its identities are gone).
     let row: Option<LabelerRow> = sqlx::query_as(
         "SELECT slug, display_name, kind, state, is_primary, report_community_only,
-                report_community_clients, report_hide_other_apps
-         FROM labeler WHERE id = $1",
+                report_community_clients, report_hide_other_apps, hidden_at IS NOT NULL
+         FROM labeler WHERE id = $1 AND state <> 'deleted'",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((slug, display_name, kind, state, is_primary, community_only, clients, hide)) = row
+    let Some((
+        slug,
+        display_name,
+        kind,
+        state,
+        is_primary,
+        community_only,
+        clients,
+        hide,
+        hidden,
+    )) = row
     else {
         return Ok(None);
     };
@@ -304,6 +320,7 @@ async fn read(
             kind,
             state,
             is_primary,
+            hidden,
             identities,
             reporting,
         },

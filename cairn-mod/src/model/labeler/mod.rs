@@ -26,6 +26,7 @@ pub mod account;
 pub mod import;
 pub mod keyring;
 pub mod keys;
+pub mod lifecycle;
 pub mod publish;
 pub mod registry;
 pub mod reporting;

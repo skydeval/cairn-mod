@@ -341,6 +341,9 @@ pub struct PublishRow {
     pub published_by: Option<String>,
     /// `ui` or `cli`.
     pub published_via: Option<String>,
+    /// When cairn last deleted the record from the repo (an unpublish),
+    /// unless a publish followed.
+    pub unpublished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 type RawRow = (
@@ -354,6 +357,7 @@ type RawRow = (
     Option<chrono::DateTime<chrono::Utc>>,
     Option<String>,
     Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
 );
 
 /// The `labeler_publish` rows of `identity_ids`.
@@ -364,7 +368,7 @@ type RawRow = (
 pub async fn rows(pool: &PgPool, identity_ids: &[i64]) -> Result<Vec<PublishRow>, sqlx::Error> {
     let raw: Vec<RawRow> = sqlx::query_as(
         "SELECT identity_id, record_kind, read_cid, read_value, read_at, read_state,
-                published_cid, published_at, published_by, published_via
+                published_cid, published_at, published_by, published_via, unpublished_at
          FROM labeler_publish WHERE identity_id = ANY($1)
          ORDER BY identity_id, record_kind",
     )
@@ -393,6 +397,7 @@ pub async fn rows(pool: &PgPool, identity_ids: &[i64]) -> Result<Vec<PublishRow>
                 published_at: r.7,
                 published_by: r.8,
                 published_via: r.9,
+                unpublished_at: r.10,
             })
         })
         .collect())
@@ -463,7 +468,7 @@ pub async fn store_published(
          ON CONFLICT (identity_id, record_kind) DO UPDATE
          SET published_cid = EXCLUDED.published_cid, published_at = EXCLUDED.published_at,
              published_by = EXCLUDED.published_by, published_via = EXCLUDED.published_via,
-             plan_hash = EXCLUDED.plan_hash, mode = EXCLUDED.mode",
+             plan_hash = EXCLUDED.plan_hash, mode = EXCLUDED.mode, unpublished_at = NULL",
     )
     .bind(identity_id)
     .bind(kind.as_str())
@@ -475,6 +480,30 @@ pub async fn store_published(
         mode.filter(|_| kind == RecordKind::Service)
             .map(Mode::as_str),
     )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Record that cairn deleted one record from the repo (an unpublish): a
+/// missing record is then not drift ([`drift`]) until a publish.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn store_unpublished(
+    conn: &mut PgConnection,
+    identity_id: i64,
+    kind: RecordKind,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO labeler_publish (identity_id, record_kind, unpublished_at)
+         VALUES ($1, $2, clock_timestamp())
+         ON CONFLICT (identity_id, record_kind) DO UPDATE
+         SET unpublished_at = EXCLUDED.unpublished_at",
+    )
+    .bind(identity_id)
+    .bind(kind.as_str())
     .execute(conn)
     .await?;
     Ok(())
@@ -751,6 +780,51 @@ impl IdentityPlan {
         None
     }
 
+    /// The records an unpublish deletes: every one the last read-back found.
+    pub fn deletes(&self) -> impl Iterator<Item = &RecordPlan> {
+        self.records
+            .iter()
+            .filter(|r| matches!(r.read, Some(ReadBack::Found { .. })))
+    }
+
+    /// The content hash of what an unpublish of this plan deletes: each
+    /// record and the CID it swaps, as hex SHA-256.
+    pub fn unpublish_hash(&self) -> String {
+        let deletes: Vec<Value> = self
+            .deletes()
+            .map(|r| json!({"kind": r.kind.as_str(), "cid": r.base_cid()}))
+            .collect();
+        let text = json!({"did": self.identity.did, "unpublish": deletes}).to_string();
+        hex::encode(Sha256::digest(text.as_bytes()))
+    }
+
+    /// Why an unpublish cannot start from this plan, if it cannot.
+    pub fn unpublish_blocked(&self) -> Option<String> {
+        if let Some(r) = self
+            .records
+            .iter()
+            .find(|r| !matches!(r.read, Some(ReadBack::Found { .. } | ReadBack::Missing)))
+        {
+            return Some(format!(
+                "{} has not been read back; press Check again first",
+                r.kind.collection()
+            ));
+        }
+        if self.deletes().next().is_none() {
+            return Some("nothing to unpublish: no record is published".into());
+        }
+        None
+    }
+
+    /// The OAuth scopes an unpublish of this plan needs.
+    pub fn unpublish_scopes(&self) -> Vec<String> {
+        let mut s = vec!["atproto".to_owned()];
+        for r in self.deletes() {
+            s.push(format!("repo:{}", r.kind.collection()));
+        }
+        s
+    }
+
     /// The OAuth scopes this plan needs.
     pub fn scopes(&self) -> Vec<String> {
         let mut s = vec!["atproto".to_owned()];
@@ -934,9 +1008,19 @@ pub async fn drift(
             continue;
         };
         let l = entry.labeler.get();
+        // A disabled labeler is not expected to have its records up.
+        if l.state == "retired" {
+            continue;
+        }
         let ids: Vec<i64> = l.identities.iter().map(|i| i.id).collect();
-        let stored: BTreeMap<(i64, RecordKind), ReadBack> = rows(pool, &ids)
-            .await?
+        let all = rows(pool, &ids).await?;
+        // A record cairn unpublished is missing on purpose.
+        let unpublished: std::collections::BTreeSet<(i64, RecordKind)> = all
+            .iter()
+            .filter(|r| r.unpublished_at.is_some())
+            .map(|r| (r.identity_id, r.kind))
+            .collect();
+        let stored: BTreeMap<(i64, RecordKind), ReadBack> = all
             .into_iter()
             .filter_map(|r| Some(((r.identity_id, r.kind), r.read?)))
             .collect();
@@ -944,6 +1028,9 @@ pub async fn drift(
         for i in &l.identities {
             for (kind, local) in local_records(&l, i, (&*definitions, &*reasons), mode, "") {
                 let status = status_of(local.as_ref(), stored.get(&(i.id, kind)));
+                if status == RecordStatus::Missing && unpublished.contains(&(i.id, kind)) {
+                    continue;
+                }
                 if status.drifts() {
                     out.push(DriftLine {
                         labeler: l.display_name.clone(),

@@ -81,7 +81,7 @@ impl From<crate::db::LockOrderError> for SetupError {
     }
 }
 
-fn refused(s: impl Into<String>) -> SetupError {
+pub(super) fn refused(s: impl Into<String>) -> SetupError {
     SetupError::Refused(s.into())
 }
 
@@ -99,7 +99,7 @@ pub async fn contracted(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
 }
 
 /// A transaction under the chain-tip lock, ready for a setup write.
-async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
+pub(super) async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_chain_tip().await?;
     let at = tx.db_now().await?;
@@ -107,7 +107,7 @@ async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> 
 }
 
 /// Notify, append the audit row and commit.
-async fn finish(
+pub(super) async fn finish(
     mut tx: OrderedTx,
     labeler_id: i64,
     actor: &str,
@@ -295,7 +295,11 @@ async fn lost_holder(
 
 /// Whether identity `identity_id` (DID `did`) has published anything or
 /// signed a label.
-async fn used(conn: &mut PgConnection, identity_id: i64, did: &str) -> Result<bool, sqlx::Error> {
+pub(super) async fn used(
+    conn: &mut PgConnection,
+    identity_id: i64,
+    did: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM labeler_publish
                         WHERE identity_id = $1 AND published_at IS NOT NULL)

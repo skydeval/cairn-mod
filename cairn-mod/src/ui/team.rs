@@ -58,12 +58,14 @@ pub struct LabelerOption {
     pub current: bool,
 }
 
-/// Every labeler, by id.
+/// Every labeler, by id (not a deleted one).
 async fn labelers(pool: &PgPool, current: i64) -> Result<Vec<LabelerOption>, sqlx::Error> {
-    let rows: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, display_name, kind FROM labeler ORDER BY id")
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, display_name, kind FROM labeler
+         WHERE state <> 'deleted' AND hidden_at IS NULL ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|(id, name, kind)| LabelerOption {

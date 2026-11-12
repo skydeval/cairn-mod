@@ -1,0 +1,56 @@
+{% extends "screen.html" %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% block title %}labeler {{ name }}: disable or delete{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}Service · Labelers · {{ name }} · Disable or delete{% endblock %}
+{% block content %}
+<h1>{{ name }}</h1>
+<p class="labeler-facts">{{ kind }} labeler · <span class="labeler-state">{{ state }}</span>{% if hidden %} · deleted{% endif %}</p>
+<nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
+{% if !notice.is_empty() %}<p class="banner labeler-notice">{{ notice }}</p>{% endif %}
+{% if primary %}<p class="muted primary-fixed">{{ primary_why }}</p>{% else %}
+
+{% if confirm == "disable" %}<section class="card confirm" id="confirm-disable"><h2>Disable {{ name }}?</h2>
+<p>{{ name }} stops taking new reports and moderation actions, and it leaves the labeler switcher and the queue. Nobody on the team can act as it while it is disabled.</p>
+<p>Its DID document and the labels it has already published are still served, so those labels stay verifiable. {% if any_published %}Its records are still published, so apps may keep offering it until you unpublish them (step 1 below).{% endif %}</p>
+<p>You can re-enable it later.</p>
+<form method="post" action="/ui/labelers/{{ id }}/disable" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="disable"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, disable {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
+{% if confirm == "enable" %}<section class="card confirm" id="confirm-enable"><h2>Re-enable {{ name }}?</h2>
+<p>{{ name }} takes reports and moderation actions again, and comes back to the labeler switcher.</p>
+<p>Its records are not published again by this. Publish them from the <a href="/ui/labelers/{{ id }}/publish">Publish</a> tab when you are ready.</p>
+<form method="post" action="/ui/labelers/{{ id }}/disable" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="enable"><input type="hidden" name="confirm" value="yes"><button>Yes, re-enable {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
+{% if confirm == "delete" %}<section class="card confirm" id="confirm-delete"><h2>Delete {{ name }}?</h2>
+{% if draft %}<p>This draft has published nothing, so it is deleted for good: its identities, signing keys and setup are removed, and its DID and host become free to use again. An account made for it at a PDS is not deleted; remove it there if you no longer need it.</p>
+<p>This cannot be undone.</p>{% else %}<p>{{ name }} is removed from cairn's lists, and nobody can act as it again.</p>
+<p>Because it has been used, its DID stays reserved: cairn keeps serving its DID document and the labels it published, so they stay verifiable, and no new labeler can take its DID or host.</p>
+<p>This cannot be undone from the UI.</p>{% endif %}
+<form method="post" action="/ui/labelers/{{ id }}/disable" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="delete"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, delete {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
+
+{% if !hidden %}
+<section class="card" id="disable"><h2>{% if disabled %}Disabled{% else %}Disable{% endif %}</h2>
+{% if disabled %}<p>{{ name }} is disabled: it takes no new reports or moderation actions, and nobody can act as it. Its DID document and labels are still served.</p>{% else %}<p>Disabling takes {{ name }} down in two steps. You can re-enable it later.</p>{% endif %}
+
+<h3>1. Unpublish its records</h3>
+<p class="muted">cairn signs in as the labeler account and deletes its labeler profile and report reasons from the account's repo, so apps stop offering it. Use the password from setup; cairn forgets the sign-in right after.</p>
+{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+{% if can_unpublish && i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ id }}/publish/unpublish" class="unpublish-form inline">{% call csrf_input() %}<input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button class="danger">Unpublish</button></form>{% else %}{% if !i.blocked.is_empty() && !i.blocked.starts_with("nothing") %}<p class="blocked muted">{{ i.blocked }}</p>{% endif %}{% endif %}</div>
+{% endfor %}
+<form method="post" action="/ui/labelers/{{ id }}/disable" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="refresh"><button class="secondary">Check again</button></form>
+
+<h3>2. Stop acting as it</h3>
+{% if disabled %}<p>Done.</p>{% if can %}<p><a class="button" href="/ui/labelers/{{ id }}/disable?confirm=enable">Re-enable {{ name }}</a></p>{% endif %}
+{% else %}<p class="muted">It stops taking new reports and moderation actions, and leaves the switcher and the queue. Its DID document and the labels it already published keep being served, so they stay verifiable.</p>
+{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=disable">Disable {{ name }}</a></p>{% endif %}{% endif %}
+{% if !can %}<p class="muted">Disabling and re-enabling need the instance.labelers permission.</p>{% endif %}
+</section>
+
+<section class="card" id="delete"><h2>Delete</h2>
+{% if draft %}{% if draft_refusal.is_empty() %}<p>This draft has published nothing, so it can be deleted outright.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete this draft</a></p>{% endif %}{% else %}<p class="muted">{{ draft_refusal }}</p>{% endif %}
+{% else %}{% if disabled %}{% if any_published %}<p class="muted">Unpublish its records first (step 1), so no app keeps offering a labeler nobody can find.</p>{% else %}<p>Deleting hides it from cairn's lists. It has been used, so its DID stays reserved and its labels stay verifiable.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete {{ name }}</a></p>{% endif %}{% endif %}
+{% else %}<p class="muted">It has been used, so it is deleted by disabling it first (above). Its DID then stays reserved and its labels stay verifiable.</p>{% endif %}{% endif %}
+{% if !can %}<p class="muted">Deleting needs the instance.labelers permission.</p>{% endif %}
+</section>
+{% else %}<p class="muted">This labeler is deleted. Its DID stays reserved, and cairn still serves its DID document and labels so they stay verifiable.</p>{% endif %}
+{% endif %}
+{% endblock %}

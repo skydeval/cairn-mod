@@ -817,7 +817,8 @@ type GrantsRow = (
 );
 
 /// `did`'s effective grants on labeler `labeler_id`: `None` without
-/// an effective assignment there.
+/// an effective assignment there, and on a disabled (retired) or deleted
+/// labeler, which nobody acts as.
 ///
 /// # Errors
 ///
@@ -833,7 +834,9 @@ pub async fn grants_on(
          LEFT JOIN role ir ON ir.id = m.instance_role_id
          LEFT JOIN member_role mr ON mr.member_did = m.did AND mr.labeler_id = $2
          LEFT JOIN role lr ON lr.id = mr.role_id
-         WHERE m.did = $1 AND NOT m.disabled AND NOT coalesce(mr.disabled, false)",
+         WHERE m.did = $1 AND NOT m.disabled AND NOT coalesce(mr.disabled, false)
+           AND NOT EXISTS (SELECT 1 FROM labeler l
+                           WHERE l.id = $2 AND l.state IN ('retired', 'deleted'))",
     )
     .bind(did)
     .bind(labeler_id)

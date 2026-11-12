@@ -19,6 +19,8 @@
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
 //!   new-labeler wizard, under `/ui/configure/labelers`
 //!   and `/ui/labelers/`;
+//! - [`lifecycle`]: a labeler's Disable or delete tab, under
+//!   `/ui/labelers/{id}/disable`;
 //! - [`publish`]: a labeler's Publish screen and its publish sessions,
 //!   signed in as the labeler account, under
 //!   `/ui/labelers/{id}/publish`, `/ui/oauth/publish-callback` and
@@ -80,6 +82,7 @@ pub mod email;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
+pub mod lifecycle;
 pub mod oauth;
 pub mod outbox;
 pub mod publish;
@@ -653,6 +656,15 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/labelers/{id}/publish/refresh",
             axum::routing::post(publish::refresh),
+        )
+        .route(
+            "/ui/labelers/{id}/publish/unpublish",
+            axum::routing::post(publish::unpublish_start),
+        )
+        // Disable, re-enable and delete a labeler.
+        .route(
+            "/ui/labelers/{id}/disable",
+            get(lifecycle::screen).post(lifecycle::post),
         )
         .route(PUBLISH_CALLBACK_PATH, get(publish::callback))
         .route(

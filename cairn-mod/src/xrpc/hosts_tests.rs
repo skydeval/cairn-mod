@@ -699,3 +699,181 @@ async fn the_handle_proof_is_served_on_the_identitys_own_host_only(pool: PgPool)
         );
     }
 }
+
+/// Disabling a labeler: its origin refuses every
+/// procedure (`createReport`, `emitEvent`) with `400 LabelerRetired` and
+/// writes nothing; nobody acts as it (a member's query is refused); its DID
+/// document and labels stay served, and a label it signed still verifies
+/// against the served key; its records are not drift. Re-enabling reopens
+/// it at once.
+#[crate::testing::cairn_test]
+async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: PgPool) {
+    use base64::Engine;
+
+    use crate::model::labeler::publish::{ReadBack, RecordKind, drift, store_read};
+    use crate::model::labels::{Label, label_time, sign_label, verify_label};
+    let e = env(&pool).await;
+    let id = add_l2(&e).await;
+    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let reporter = e.issuer("did:plc:reporter");
+    // A label L2 signed with its key.
+    let mut label = Label {
+        ver: 1,
+        src: L2.into(),
+        uri: "did:plc:subject".into(),
+        cid: None,
+        val: "spam".into(),
+        neg: false,
+        cts: label_time(chrono::Utc::now()),
+        exp: None,
+        sig: None,
+    };
+    label.sig = Some(sign_label(&l2_key(), &label).unwrap());
+    sqlx::query(
+        "INSERT INTO label (src, seq, uri, val, neg, cts, sig)
+         VALUES ($1, 1, $2, $3, false, $4, $5)",
+    )
+    .bind(&label.src)
+    .bind(&label.uri)
+    .bind(&label.val)
+    .bind(&label.cts)
+    .bind(label.sig.unwrap().to_vec())
+    .execute(&pool)
+    .await
+    .unwrap();
+    // L2's records read back as missing: drift while it is active.
+    let identities: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM labeler_identity WHERE labeler_id = $1")
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    for i in &identities {
+        for k in [RecordKind::Service, RecordKind::ReasonSet] {
+            store_read(
+                &mut pool.acquire().await.unwrap(),
+                *i,
+                k,
+                &ReadBack::Missing,
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let mode = Some(crate::config::Mode::Community);
+    let drifting = || async {
+        drift(&pool, &e.state.registry, mode)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.did == L2 || d.did == L2_TWIN)
+            .count()
+    };
+    assert!(drifting().await > 0, "missing records are drift");
+    let report_nsid = "com.atproto.moderation.createReport";
+    let report_path = format!("/xrpc/{report_nsid}");
+    let (status, body) = call(
+        &e,
+        Method::POST,
+        "eu.mod.example",
+        &report_path,
+        Some(&token(&reporter, L2, report_nsid)),
+    )
+    .await;
+    assert!(!body.contains("LabelerRetired"), "{status} {body}");
+
+    crate::model::labeler::lifecycle::disable(&pool, "did:plc:admin", id)
+        .await
+        .unwrap();
+    e.state.registry.reload(id).await.unwrap();
+    let events = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM moderation_event")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = events().await;
+    for (nsid, who) in [
+        (report_nsid, &reporter),
+        ("tools.ozone.moderation.emitEvent", &admin),
+    ] {
+        let (status, body) = call(
+            &e,
+            Method::POST,
+            "eu.mod.example",
+            &format!("/xrpc/{nsid}"),
+            Some(&token(who, L2, nsid)),
+        )
+        .await;
+        assert_eq!(status, 400, "{nsid}: {body}");
+        assert!(body.contains("LabelerRetired"), "{nsid}: {body}");
+    }
+    assert_eq!(events().await, before, "nothing written");
+    // Nobody acts as it: a member's query is refused.
+    let nsid = server::GET_CONFIG;
+    let (status, _) = call(
+        &e,
+        Method::GET,
+        "eu.mod.example",
+        &format!("/xrpc/{nsid}"),
+        Some(&token(&admin, L2, nsid)),
+    )
+    .await;
+    assert_eq!(status, 401);
+    // Its document and labels are still served, and the label verifies
+    // against the served key.
+    let (status, body) = get(&e, "eu.mod.example", "/.well-known/did.json").await;
+    assert_eq!(status, 200);
+    let doc: crate::clients::did::DidDocument = serde_json::from_str(&body).unwrap();
+    let key = doc.verification_key("atproto_label").unwrap();
+    let (status, body) = get(
+        &e,
+        "eu.mod.example",
+        "/xrpc/com.atproto.label.queryLabels?uriPatterns=*",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let served = &v["labels"][0];
+    assert_eq!(served["val"], "spam");
+    let sig: [u8; 64] = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(served["sig"]["$bytes"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let got = Label {
+        ver: served["ver"].as_i64().unwrap_or(1),
+        src: served["src"].as_str().unwrap().into(),
+        uri: served["uri"].as_str().unwrap().into(),
+        cid: None,
+        val: served["val"].as_str().unwrap().into(),
+        neg: false,
+        cts: served["cts"].as_str().unwrap().into(),
+        exp: None,
+        sig: Some(sig),
+    };
+    verify_label(&key, &got).expect("the served label verifies against the served key");
+    // The twin's document is still served too.
+    assert_eq!(
+        get(&e, "eu-private.mod.example", "/.well-known/did.json")
+            .await
+            .0,
+        200
+    );
+    // A disabled labeler's records are not drift.
+    assert_eq!(drifting().await, 0);
+
+    crate::model::labeler::lifecycle::enable(&pool, "did:plc:admin", id)
+        .await
+        .unwrap();
+    e.state.registry.reload(id).await.unwrap();
+    let (status, body) = call(
+        &e,
+        Method::POST,
+        "eu.mod.example",
+        &report_path,
+        Some(&token(&reporter, L2, report_nsid)),
+    )
+    .await;
+    assert!(!body.contains("LabelerRetired"), "{status} {body}");
+}

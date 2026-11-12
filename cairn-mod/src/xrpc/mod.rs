@@ -451,13 +451,46 @@ impl Surfaces {
                     ..p.clone()
                 };
                 let r = router(st.clone());
-                match &self.moderation_routes {
+                let r = match &self.moderation_routes {
                     Some(f) => r.merge(f(&st, &entry)),
                     None => r,
-                }
+                };
+                closed_while_disabled(r, entry.labeler.clone())
             }
         }
     }
+}
+
+/// What a disabled (retired) labeler's origin answers to every XRPC
+/// procedure (`createReport`, `emitEvent`, the inbox appeal,
+/// `scheduleAction`, the team and settings writes): `400 LabelerRetired`,
+/// nothing read or written.
+pub fn labeler_retired() -> XrpcError {
+    XrpcError::bad_request(
+        "LabelerRetired",
+        "This labeler is disabled: it takes no reports and no moderation actions. Its labels stay          published and verifiable.",
+    )
+}
+
+/// `r` with every XRPC procedure answering [`labeler_retired`] while
+/// `labeler` (the live registry slot) is retired. Queries, the label
+/// stream and the DID document keep serving, so its labels stay
+/// verifiable; re-enabling reopens it at once.
+fn closed_while_disabled(r: Router, labeler: crate::model::labeler::Live<Labeler>) -> Router {
+    r.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let labeler = labeler.clone();
+            async move {
+                if req.method() == axum::http::Method::POST
+                    && req.uri().path().starts_with("/xrpc/")
+                    && labeler.get().state == "retired"
+                {
+                    return labeler_retired().into_response();
+                }
+                next.run(req).await
+            }
+        },
+    ))
 }
 
 async fn not_implemented(Path(_nsid): Path<String>) -> Response {
