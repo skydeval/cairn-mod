@@ -78,9 +78,7 @@ pub async fn note(pool: &PgPool, s: &Session) -> Result<(), sqlx::Error> {
     let check = {
         let mut all = lines();
         let previous = all.get(&s.csrf).filter(|p| p.did == s.did).cloned();
-        let check = previous
-            .as_ref()
-            .is_none_or(|p| p.at.elapsed() >= FRESH);
+        let check = previous.as_ref().is_none_or(|p| p.at.elapsed() >= FRESH);
         if previous.is_none() && all.len() >= MAX {
             all.retain(|_, l| l.at.elapsed() < FRESH * 6);
         }
@@ -213,12 +211,16 @@ mod tests {
             )],
         );
         assert_eq!(
-            verified_handle(&flows, did, Some("liar.test")).await.as_deref(),
+            verified_handle(&flows, did, Some("liar.test"))
+                .await
+                .as_deref(),
             Some("me.test"),
             "the stored one fails; the document's verifies"
         );
         assert_eq!(
-            verified_handle(&flows, did, Some("me.test")).await.as_deref(),
+            verified_handle(&flows, did, Some("me.test"))
+                .await
+                .as_deref(),
             Some("me.test")
         );
         // Not cached for this session: the DID.
@@ -234,6 +236,9 @@ mod tests {
         );
         assert_eq!(name("a-session", did), "me.test");
         assert_eq!(badge("a-session", "admin"), "owner");
-        assert_eq!(name("a-session", "did:plc:someoneelse"), "did:plc:someoneelse");
+        assert_eq!(
+            name("a-session", "did:plc:someoneelse"),
+            "did:plc:someoneelse"
+        );
     }
 }

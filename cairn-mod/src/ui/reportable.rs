@@ -73,7 +73,8 @@ pub fn of_record(record: Option<&Value>, mode: Option<Mode>, has_twin: bool) -> 
             );
         }
     }
-    let mode_words = mode.map(|m| format!("This instance is in {} mode (set by prism)", m.as_str()));
+    let mode_words =
+        mode.map(|m| format!("This instance is in {} mode (set by prism)", m.as_str()));
     let mut why = Vec::new();
     if reasons.is_empty() {
         why.push("this labeler has no report reasons (add them on its Reasons tab)".to_owned());
@@ -147,7 +148,11 @@ mod tests {
         let r = of_record(Some(&record), Some(Mode::KryphocronOnly), false);
         assert_eq!(r.what, "accounts");
         assert!(r.no_posts && !r.nothing);
-        assert!(r.why.contains("kryphocron_only mode (set by prism)"), "{}", r.why);
+        assert!(
+            r.why.contains("kryphocron_only mode (set by prism)"),
+            "{}",
+            r.why
+        );
         assert!(r.why.contains("no private twin"), "{}", r.why);
         let empty = json!({"subjectTypes": [], "subjectCollections": [], "reasonTypes": []});
         let r = of_record(Some(&empty), Some(Mode::KryphocronOnly), false);

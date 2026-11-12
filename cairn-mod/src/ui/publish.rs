@@ -527,7 +527,10 @@ fn status_words(s: &RecordStatus) -> (String, bool) {
         RecordStatus::Missing => ("not published yet".into(), false),
         RecordStatus::Unreadable => ("could not be read; press Check again".into(), false),
         RecordStatus::NotRead => ("not checked yet; press Check again".into(), false),
-        RecordStatus::NotComputed => ("waiting for prism to tell cairn this instance's mode".into(), false),
+        RecordStatus::NotComputed => (
+            "waiting for prism to tell cairn this instance's mode".into(),
+            false,
+        ),
     }
 }
 
@@ -889,9 +892,8 @@ pub async fn screen(
                 .and_then(|p| p.registry.entry(id))
                 .map(|e| e.labeler.get().display_name.clone())
                 .unwrap_or_default();
-            let notice = format!(
-                "Published {name}. cairn has already signed out of the labeler account."
-            );
+            let notice =
+                format!("Published {name}. cairn has already signed out of the labeler account.");
             screen_with(&st, &s, id, StatusCode::OK, &notice, true).await
         }
     }
@@ -1193,7 +1195,12 @@ async fn bound(
 
 /// A publish's one-off result page, with a link back to labeler
 /// `labeler_id`'s Publish screen.
-fn outcome_page(status: StatusCode, message: &str, revoke_failed: bool, labeler_id: i64) -> Response {
+fn outcome_page(
+    status: StatusCode,
+    message: &str,
+    revoke_failed: bool,
+    labeler_id: i64,
+) -> Response {
     let text = if revoke_failed {
         format!("{message} {REVOKE_FAILED}")
     } else {

@@ -1,5 +1,12 @@
 {% extends "screen.html" %}
 {% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro list_filter(what) %}<form method="get" action="/ui/labelers/{{ id }}/{{ what }}" class="filters entries-filter"><label>Filter <input type="search" name="q" value="{{ q }}" placeholder="identifier, name or description"></label> <button class="secondary">Filter</button>{% if !q.is_empty() %} <a href="/ui/labelers/{{ id }}/{{ what }}">Clear</a>{% endif %}</form>
+<p class="entries-summary muted">{{ summary }}</p>{% endmacro %}
+{% macro locale_blocks() %}{% for l in form.locales %}<fieldset class="locale"><legend>{% if l.lang.is_empty() %}Add a language{% else %}Language: {{ l.lang }}{% endif %}</legend>
+<label>Language tag (for example en) <input name="locale_lang" value="{{ l.lang }}"></label>
+<label>Name <input name="locale_name" value="{{ l.name }}"></label>
+<label>Description <textarea name="locale_description">{% if let Some(d) = l.description %}{{ d }}{% endif %}</textarea></label></fieldset>
+{% endfor %}{% endmacro %}
 {% block title %}labeler {{ name }}{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
@@ -29,36 +36,43 @@
 {% endif %}
 {% if tab == "definitions" %}
 <p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} Request modes and request posts for user requests are not available yet.{% endif %}</p>
-{% if definitions.is_empty() %}<p class="empty">No definitions.</p>{% else %}
-<div class="scroll"><table class="definitions"><thead><tr><th>Value</th><th>Severity</th><th>Blurs</th><th>Default</th><th>Adult only</th><th>Locales</th><th>State</th><th>In force</th>{% if can_definitions %}<th></th>{% endif %}</tr></thead>
-<tbody>{% for d in definitions %}<tr class="definition"><td><code>{{ d.identifier }}</code></td><td>{{ d.severity }}</td><td>{{ d.blurs }}</td><td>{{ d.default_setting }}</td><td>{% if d.adult_only %}yes{% else %}no{% endif %}</td><td><pre>{{ d.locales }}</pre></td><td>{{ d.state }}</td><td>{{ d.in_force }}</td>
-{% if can_definitions %}<td class="actions">{% if d.state == "active" %}<form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><button name="op" value="up" class="secondary">Up</button><button name="op" value="down" class="secondary">Down</button><button name="op" value="remove" class="danger">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form>{% endif %}</td>{% endif %}</tr>
-{% endfor %}</tbody></table></div>{% endif %}
-{% if can_definitions %}<section class="card"><h2>Add or edit a definition</h2>
+{% call list_filter("definitions") %}
+{% if definitions.is_empty() %}<p class="empty">{% if q.is_empty() %}No definitions.{% else %}No definition matches.{% endif %}</p>{% else %}
+<ul class="entries definitions">{% for d in definitions %}<li class="definition{% if d.state == "removed" %} removed{% endif %}" id="definition-{{ d.identifier }}">
+<div class="entry-head"><code>{{ d.identifier }}</code>{% if !d.name.is_empty() %} <span class="entry-name">{{ d.name }}</span>{% endif %}
+<span class="badges"><span class="badge">{{ d.severity }}</span><span class="badge">blurs {{ d.blurs }}</span><span class="badge">default {{ d.default_setting }}</span>{% if d.adult_only %}<span class="badge muted">adult only</span>{% endif %}{% if d.state == "removed" %}<span class="badge muted">removed</span>{% endif %}{% if d.in_force > 0 %}<span class="badge status">{{ d.in_force }} in force</span>{% endif %}</span>
+{% if can_definitions && d.state == "active" %}<span class="entry-actions"><a class="button secondary" href="/ui/labelers/{{ id }}/definitions?edit={{ d.identifier }}#entry-form">Edit</a><form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> <button name="op" value="remove" class="danger">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form></span>{% endif %}</div>
+{% if !d.description.is_empty() %}<p class="entry-desc">{{ d.description }}</p>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if can_definitions %}<section class="card" id="entry-form"><h2>{% if form.existing %}Edit <code>{{ form.key }}</code>{% else %}Add a definition{% endif %}</h2>
 <form method="post" action="/ui/labelers/{{ id }}/definitions" class="stack definition-form" hx-post="/ui/labelers/{{ id }}/definitions/check" hx-trigger="input changed delay:400ms" hx-target="#definition-problems" hx-swap="outerHTML">{% call csrf_input() %}<input type="hidden" name="op" value="save">
-<label>Identifier (lowercase letters and dashes; the same identifier edits it) <input name="identifier" required></label>
-<label>Severity <select name="severity"><option value="alert">alert</option><option value="inform">inform</option><option value="none">none</option></select></label>
-<label>Blurs <select name="blurs"><option value="content">content</option><option value="media">media</option><option value="none">none</option></select></label>
-<label>Default setting <select name="default_setting"><option value="warn">warn</option><option value="hide">hide</option><option value="ignore">ignore</option></select></label>
-<label><input type="checkbox" name="adult_only"> Adult only</label>
-<label>Locales, one per line: <code>lang | name | description</code> <textarea name="locales" required></textarea></label>
+{% if form.existing %}<input type="hidden" name="identifier" value="{{ form.key }}">{% else %}<label>Identifier (lowercase letters and dashes; fixed once saved) <input name="identifier" required></label>{% endif %}
+<label>Severity <select name="severity"><option value="alert"{% if form.severity == "alert" %} selected{% endif %}>alert</option><option value="inform"{% if form.severity == "inform" %} selected{% endif %}>inform</option><option value="none"{% if form.severity == "none" %} selected{% endif %}>none</option></select></label>
+<label>Blurs <select name="blurs"><option value="content"{% if form.blurs == "content" %} selected{% endif %}>content</option><option value="media"{% if form.blurs == "media" %} selected{% endif %}>media</option><option value="none"{% if form.blurs == "none" %} selected{% endif %}>none</option></select></label>
+<label>Default setting <select name="default_setting"><option value="warn"{% if form.default_setting == "warn" %} selected{% endif %}>warn</option><option value="hide"{% if form.default_setting == "hide" %} selected{% endif %}>hide</option><option value="ignore"{% if form.default_setting == "ignore" %} selected{% endif %}>ignore</option></select></label>
+<label><input type="checkbox" name="adult_only"{% if form.adult_only %} checked{% endif %}> Adult only</label>
+{% call locale_blocks() %}
 <ul class="problems" id="definition-problems"></ul>
-<button>Save</button></form></section>{% endif %}
+<button>Save</button>{% if form.existing %} <a href="/ui/labelers/{{ id }}/definitions">Cancel</a>{% endif %}</form></section>{% endif %}
 {% endif %}
 {% if tab == "reasons" %}
 <p class="muted">The report reasons this labeler accepts, by group. Changes apply at once; publish to update the reason set record.</p>
-{% if reasons.is_empty() %}<p class="empty">No reasons.</p>{% if can_definitions %}<form method="post" action="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="op" value="default"><button>Start from the default list</button></form>{% endif %}{% else %}
-<div class="scroll"><table class="reasons"><thead><tr><th>Token</th><th>Group</th><th>Locales</th><th>State</th>{% if can_definitions %}<th></th>{% endif %}</tr></thead>
-<tbody>{% for r in reasons %}<tr class="reason"><td><code>{{ r.token }}</code></td><td>{{ r.group }}</td><td><pre>{{ r.locales }}</pre></td><td>{{ r.state }}</td>
-{% if can_definitions %}<td class="actions">{% if r.state == "active" %}<form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><button name="op" value="up" class="secondary">Up</button><button name="op" value="down" class="secondary">Down</button><button name="op" value="remove" class="danger">Remove</button></form>{% endif %}</td>{% endif %}</tr>
-{% endfor %}</tbody></table></div>{% endif %}
-{% if can_definitions %}<section class="card"><h2>Add or edit a reason</h2>
+{% if reasons.is_empty() && q.is_empty() %}<p class="empty">No reasons.</p>{% if can_definitions %}<form method="post" action="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="op" value="default"><button>Start from the default list</button></form>{% endif %}{% else %}
+{% call list_filter("reasons") %}
+{% if reasons.is_empty() %}<p class="empty">No reason matches.</p>{% endif %}
+<ul class="entries reasons">{% for r in reasons %}<li class="reason{% if r.state == "removed" %} removed{% endif %}">
+<div class="entry-head"><code>{{ r.token }}</code>{% if !r.name.is_empty() %} <span class="entry-name">{{ r.name }}</span>{% endif %}
+<span class="badges"><span class="badge">{{ r.group }}</span>{% if r.state == "removed" %}<span class="badge muted">removed</span>{% endif %}</span>
+{% if can_definitions && r.state == "active" %}<span class="entry-actions"><a class="button secondary" href="{{ r.edit_href }}">Edit</a><form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> <button name="op" value="remove" class="danger">Remove</button></form></span>{% endif %}</div>
+{% if !r.description.is_empty() %}<p class="entry-desc">{{ r.description }}</p>{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+{% if can_definitions %}<section class="card" id="entry-form"><h2>{% if form.existing %}Edit <code>{{ form.key }}</code>{% else %}Add a reason{% endif %}</h2>
 <form method="post" action="/ui/labelers/{{ id }}/reasons" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="save">
-<label>Token (<code>nsid#name</code>; the same token edits it) <input name="token" required></label>
-<label>Group id <input name="group" required></label>
+{% if form.existing %}<input type="hidden" name="token" value="{{ form.key }}">{% else %}<label>Token (<code>nsid#name</code>; fixed once saved) <input name="token" required></label>{% endif %}
+<label>Group id <input name="group" value="{{ form.group }}" required></label>
 <label>Group name (for a new group) <input name="group_name"></label>
-<label>Locales, one per line: <code>lang | name | description</code> <textarea name="locales"></textarea></label>
-<button>Save</button></form></section>{% endif %}
+{% call locale_blocks() %}
+<button>Save</button>{% if form.existing %} <a href="/ui/labelers/{{ id }}/reasons">Cancel</a>{% endif %}</form></section>{% endif %}
 {% endif %}
 {% if tab == "requests" %}<p class="muted not-available">User requests and rules are not available yet.</p>{% endif %}
 {% if tab == "keys" %}

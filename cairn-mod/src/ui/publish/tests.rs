@@ -399,11 +399,19 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     assert!(html.contains(
         "Labeler profile (what Bluesky apps show):</span> <strong class=\"record-status warn\">not published yet"
     ), "{html}");
-    assert!(html.contains(
-        "Report reasons:</span> <strong class=\"record-status warn\">not published yet"
-    ));
-    assert!(html.contains("What will be published") && html.contains("<code>app.bsky.labeler.service</code>"));
-    assert!(html.contains("Identity document:</span> <strong class=\"doc-status warn\">needs a change"), "{html}");
+    assert!(
+        html.contains(
+            "Report reasons:</span> <strong class=\"record-status warn\">not published yet"
+        )
+    );
+    assert!(
+        html.contains("What will be published")
+            && html.contains("<code>app.bsky.labeler.service</code>")
+    );
+    assert!(
+        html.contains("Identity document:</span> <strong class=\"doc-status warn\">needs a change"),
+        "{html}"
+    );
     assert!(html.contains(
         "cairn only gets permission to write the labeler profile and the report reasons, and change the identity document"
     ), "{html}");
@@ -481,7 +489,10 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     // Back to the Publish screen, with the green notice.
     assert_eq!(r.status(), 303);
     let to = r.headers()["location"].to_str().unwrap().to_owned();
-    assert_eq!(to, format!("/ui/labelers/{}/publish?published=1", e.labeler));
+    assert_eq!(
+        to,
+        format!("/ui/labelers/{}/publish?published=1", e.labeler)
+    );
     let r = e.get(&to, Some(&e.cookie)).await;
     assert_eq!(r.status(), 200);
     let page = unescape(&r.text().await.unwrap());

@@ -53,7 +53,7 @@ use crate::model::labeler::setup::{
     self, CONTRACT_NEEDED, DocCheck, IdentityInput, List, ListSource, SetupError,
 };
 use crate::model::labeler::{PRIMARY, publish as model_publish};
-use crate::model::reasons::Reason;
+use crate::model::reasons::{Locale, Reason};
 use crate::xrpc::proxy::{HostKind, blocks};
 
 /// The Configure tab.
@@ -557,6 +557,12 @@ pub struct DefinitionRow {
     pub adult_only: bool,
     /// Locales, one per line.
     pub locales: String,
+    /// Its locales.
+    pub locale_list: Vec<Locale>,
+    /// Its name (English, else its first language).
+    pub name: String,
+    /// Its description in that language, or empty.
+    pub description: String,
     /// `active` or `removed`.
     pub state: String,
     /// Labels in force.
@@ -572,8 +578,111 @@ pub struct ReasonRow {
     pub group: String,
     /// Locales, one per line.
     pub locales: String,
+    /// Its locales.
+    pub locale_list: Vec<Locale>,
+    /// Its name (English, else its first language).
+    pub name: String,
+    /// Its description in that language, or empty.
+    pub description: String,
     /// `active` or `removed`.
     pub state: String,
+    /// Its Edit link.
+    pub edit_href: String,
+}
+
+/// The name and description to show for `l`: English, else the first.
+fn shown_locale(l: &[Locale]) -> (String, String) {
+    l.iter()
+        .find(|x| x.lang == "en")
+        .or_else(|| l.first())
+        .map(|x| (x.name.clone(), x.description.clone().unwrap_or_default()))
+        .unwrap_or_default()
+}
+
+/// A form's locales: the `locales` text (`lang | name | description` per
+/// line) when given, else the per-language blocks (`locale_lang`,
+/// `locale_name`, `locale_description`, in order; an empty block is
+/// skipped).
+fn locales_of(f: &Fields) -> Result<Vec<Locale>, String> {
+    let text = f.get("locales");
+    if !text.trim().is_empty() {
+        return setup::parse_locales(text);
+    }
+    let all = |k: &str| -> Vec<String> {
+        f.pairs()
+            .iter()
+            .filter(|(n, _)| n == k)
+            .map(|(_, v)| v.trim().to_owned())
+            .collect()
+    };
+    let (langs, names, descs) = (
+        all("locale_lang"),
+        all("locale_name"),
+        all("locale_description"),
+    );
+    let mut out = Vec::new();
+    for (i, lang) in langs.into_iter().enumerate() {
+        let name = names.get(i).cloned().unwrap_or_default();
+        let desc = descs.get(i).cloned().unwrap_or_default();
+        if lang.is_empty() && name.is_empty() && desc.is_empty() {
+            continue;
+        }
+        if lang.is_empty() || name.is_empty() {
+            return Err("Each language needs a language tag and a name.".into());
+        }
+        out.push(Locale {
+            lang,
+            name,
+            description: (!desc.is_empty()).then_some(desc),
+        });
+    }
+    Ok(out)
+}
+
+/// A tab's query: `q` filters the Definitions or Reasons list; `edit`
+/// opens one entry's form (`new` for an empty one).
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct TabQuery {
+    /// The filter.
+    pub q: String,
+    /// The entry being edited.
+    pub edit: String,
+}
+
+/// The form of one definition or reason: its fields, and one block per
+/// language plus an empty one to add a language.
+#[derive(Debug, Clone, Default)]
+pub struct EntryForm {
+    /// Editing an existing entry (its key is fixed).
+    pub existing: bool,
+    /// The identifier or token.
+    pub key: String,
+    /// Severity (definitions).
+    pub severity: String,
+    /// Blurs (definitions).
+    pub blurs: String,
+    /// Default setting (definitions).
+    pub default_setting: String,
+    /// Adult only (definitions).
+    pub adult_only: bool,
+    /// The group id (reasons).
+    pub group: String,
+    /// The language blocks.
+    pub locales: Vec<Locale>,
+}
+
+fn blank_locale(lang: &str) -> Locale {
+    Locale {
+        lang: lang.to_owned(),
+        name: String::new(),
+        description: None,
+    }
+}
+
+fn matches_q(q: &str, fields: &[&str]) -> bool {
+    let q = q.trim().to_lowercase();
+    q.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&q))
 }
 
 /// One key row.
@@ -641,6 +750,12 @@ struct LabelerTemplate<'a> {
     has_twin: bool,
     /// What apps can report to it (the Overview of a moderation labeler).
     reportable: Option<super::reportable::Reportable>,
+    /// The Definitions or Reasons filter.
+    q: String,
+    /// The list's summary line.
+    summary: String,
+    /// The entry form (Definitions or Reasons).
+    form: EntryForm,
 }
 
 const LABELER_TABS: [&str; 7] = [
@@ -669,6 +784,44 @@ async fn labeler_page(
     check_reach: bool,
     status_code: StatusCode,
     notice: &str,
+) -> Response {
+    labeler_page_with(
+        st,
+        s,
+        id,
+        tab,
+        check_reach,
+        status_code,
+        notice,
+        &TabQuery::default(),
+    )
+    .await
+}
+
+/// The summary line of a list of `n` entries, `removed` of them removed,
+/// `shown` of them matching filter `q`.
+fn summary_of(what: &str, n: usize, removed: usize, shown: usize, q: &str) -> String {
+    let mut s = format!("{n} {what}");
+    if removed > 0 {
+        s.push_str(&format!(": {} active, {removed} removed", n - removed));
+    }
+    if !q.trim().is_empty() {
+        s.push_str(&format!(". {shown} match “{}”", q.trim()));
+    }
+    s.push('.');
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn labeler_page_with(
+    st: &UiState,
+    s: &Session,
+    id: i64,
+    tab: &str,
+    check_reach: bool,
+    status_code: StatusCode,
+    notice: &str,
+    query: &TabQuery,
 ) -> Response {
     let Some(p) = setup_ctx(st) else {
         return unavailable();
@@ -718,6 +871,7 @@ async fn labeler_page(
                 let locales: Vec<crate::model::reasons::Locale> =
                     serde_json::from_value(loc).unwrap_or_default();
                 let in_force = setup::in_force(&st.pool, id, &identifier).await?;
+                let (name, description) = shown_locale(&locales);
                 definitions.push(DefinitionRow {
                     identifier,
                     severity,
@@ -725,6 +879,9 @@ async fn labeler_page(
                     default_setting,
                     adult_only,
                     locales: setup::locales_text(&locales),
+                    locale_list: locales,
+                    name,
+                    description,
                     state,
                     in_force,
                 });
@@ -742,10 +899,19 @@ async fn labeler_page(
             for (token, group, loc, state) in rows {
                 let locales: Vec<crate::model::reasons::Locale> =
                     serde_json::from_value(loc).unwrap_or_default();
+                let (name, description) = shown_locale(&locales);
+                let edit_href = format!(
+                    "/ui/labelers/{id}/reasons?edit={}#entry-form",
+                    url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>()
+                );
                 reasons.push(ReasonRow {
+                    edit_href,
                     token,
                     group,
                     locales: setup::locales_text(&locales),
+                    locale_list: locales,
+                    name,
+                    description,
                     state,
                 });
             }
@@ -807,6 +973,64 @@ async fn labeler_page(
             Ok(v) => v,
             Err(e) => return Error::from(e).into_response(),
         };
+    // The entry form: the one `edit` names, else an empty one.
+    let mut form = EntryForm {
+        severity: "alert".into(),
+        blurs: "content".into(),
+        default_setting: "warn".into(),
+        ..EntryForm::default()
+    };
+    if let Some(d) = definitions
+        .iter()
+        .find(|d| tab == "definitions" && d.identifier == query.edit)
+    {
+        form = EntryForm {
+            existing: true,
+            key: d.identifier.clone(),
+            severity: d.severity.clone(),
+            blurs: d.blurs.clone(),
+            default_setting: d.default_setting.clone(),
+            adult_only: d.adult_only,
+            group: String::new(),
+            locales: d.locale_list.clone(),
+        };
+    }
+    if let Some(r) = reasons
+        .iter()
+        .find(|r| tab == "reasons" && r.token == query.edit)
+    {
+        form.existing = true;
+        form.key.clone_from(&r.token);
+        form.group.clone_from(&r.group);
+        form.locales.clone_from(&r.locale_list);
+    }
+    form.locales.push(blank_locale(if form.locales.is_empty() {
+        "en"
+    } else {
+        ""
+    }));
+    let q = query.q.clone();
+    let (n_def, removed_def) = (
+        definitions.len(),
+        definitions.iter().filter(|d| d.state == "removed").count(),
+    );
+    let definitions: Vec<DefinitionRow> = definitions
+        .into_iter()
+        .filter(|d| matches_q(&q, &[&d.identifier, &d.name, &d.description]))
+        .collect();
+    let (n_rea, removed_rea) = (
+        reasons.len(),
+        reasons.iter().filter(|r| r.state == "removed").count(),
+    );
+    let reasons: Vec<ReasonRow> = reasons
+        .into_iter()
+        .filter(|r| matches_q(&q, &[&r.token, &r.group, &r.name, &r.description]))
+        .collect();
+    let summary = match tab {
+        "definitions" => summary_of("definitions", n_def, removed_def, definitions.len(), &q),
+        "reasons" => summary_of("reasons", n_rea, removed_rea, reasons.len(), &q),
+        _ => String::new(),
+    };
     no_store(render(
         status_code,
         &LabelerTemplate {
@@ -836,6 +1060,9 @@ async fn labeler_page(
             } else {
                 None
             },
+            q,
+            summary,
+            form,
         },
     ))
 }
@@ -865,6 +1092,7 @@ fn tab_of(seg: &str) -> Option<&'static str> {
 pub async fn tab_page(
     State(st): State<UiState>,
     Path((id, seg)): Path<(i64, String)>,
+    Query(q): Query<TabQuery>,
     headers: HeaderMap,
 ) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
@@ -874,7 +1102,7 @@ pub async fn tab_page(
     let Some(tab) = tab_of(&seg) else {
         return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such tab."));
     };
-    labeler_page(&st, &s, id, tab, false, StatusCode::OK, "").await
+    labeler_page_with(&st, &s, id, tab, false, StatusCode::OK, "", &q).await
 }
 
 fn definition_of(f: &Fields) -> Result<LabelDefinition, String> {
@@ -897,7 +1125,7 @@ fn definition_of(f: &Fields) -> Result<LabelDefinition, String> {
         blurs,
         default_setting,
         adult_only: f.on("adult_only"),
-        locales: setup::parse_locales(f.get("locales"))?,
+        locales: locales_of(f)?,
     })
 }
 
@@ -997,7 +1225,7 @@ pub async fn tab_post(
                 .map(|()| String::new())
         }
         ("reasons", "save") if l.kind == Kind::Moderation => {
-            match setup::parse_locales(f.get("locales")) {
+            match locales_of(&f) {
                 Ok(locales) => setup::save_reason(
                     &st.pool,
                     &s.did,
@@ -1584,8 +1812,8 @@ async fn step_response(
         }
         if matches!(step, 8 | 9) {
             // A warning before publishing when apps could report no post.
-            facts.reportable = super::reportable::of_labeler(&entry, p.mode_now())
-                .filter(|r| r.no_posts);
+            facts.reportable =
+                super::reportable::of_labeler(&entry, p.mode_now()).filter(|r| r.no_posts);
         }
         Ok::<_, sqlx::Error>((status, pr, missing, facts))
     };

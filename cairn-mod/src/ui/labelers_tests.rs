@@ -512,6 +512,46 @@ async fn the_definitions_editor_saves_and_validates_live(pool: PgPool) {
     assert_eq!((code, to.as_str()), (303, "/ui/labelers/1/definitions"));
     let (_, page) = e.get(a, "/ui/labelers/1/definitions").await;
     assert!(page.contains("spoiler"));
+    // One compact entry; its Edit opens its own form, fields stacked, one
+    // block per language; the form's blocks save it.
+    assert!(
+        page.contains("<code>spoiler</code> <span class=\"entry-name\">Spoiler</span>")
+            && page.contains("<p class=\"entry-desc\">Hides spoilers</p>"),
+        "{page}"
+    );
+    let (_, page) = e.get(a, "/ui/labelers/1/definitions?edit=spoiler").await;
+    assert!(
+        page.contains("Edit <code>spoiler</code>")
+            && page.contains("name=\"locale_name\" value=\"Spoiler\""),
+        "{page}"
+    );
+    let (code, to) = e
+        .post(
+            a,
+            "/ui/labelers/1/definitions",
+            &[
+                ("op", "save"),
+                ("identifier", "spoiler"),
+                ("severity", "inform"),
+                ("blurs", "none"),
+                ("default_setting", "warn"),
+                ("locale_lang", "en"),
+                ("locale_name", "Spoilers"),
+                ("locale_description", "Hides plot twists"),
+                ("locale_lang", ""),
+                ("locale_name", ""),
+                ("locale_description", ""),
+            ],
+        )
+        .await;
+    assert_eq!((code, to.as_str()), (303, "/ui/labelers/1/definitions"));
+    let (_, page) = e.get(a, "/ui/labelers/1/definitions?q=plot").await;
+    assert!(
+        page.contains("<span class=\"entry-name\">Spoilers</span>")
+            && page.contains("1 match “plot”")
+            && page.matches("<li class=\"definition").count() == 1,
+        "{page}"
+    );
     let (code, _) = e
         .post(
             a,
