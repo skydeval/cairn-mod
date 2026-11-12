@@ -200,10 +200,11 @@ pub async fn unrequested_accounts(
         "SELECT coalesce(body->>'pds', ''), coalesce(body->>'handle', ''),
                 coalesce(body->>'did', '')
          FROM config_change
-         WHERE kind = $1 AND created_at > now() - interval '30 days'
+         WHERE kind = $1 AND created_at > $2
          ORDER BY id DESC LIMIT 20",
     )
     .bind(crate::model::labeler::setup::ACCOUNT_UNREQUESTED)
+    .bind(Utc::now() - chrono::TimeDelta::days(30))
     .fetch_all(pool)
     .await
 }
