@@ -9,7 +9,8 @@
 //!   `com.atproto.label.*` paths (the stream's websocket upgrade passing
 //!   through), answers `404` to anything else, and keeps no access log, so
 //!   prism's `Authorization` header is never logged.
-//! - **A labels-only labeler's host** proxies `did.json`, the two label
+//! - **A labels-only labeler's host** proxies `did.json`, `atproto-did`
+//!   (its handle's proof, when its handle is the host), the two label
 //!   paths and `createReport` (so a report a PDS proxies to it gets cairn's
 //!   `400`, not the proxy's answer), and answers `404` to anything else.
 //!
@@ -28,8 +29,9 @@ pub const TWIN_PATHS: [&str; 3] = [
 ];
 
 /// The paths a labels-only labeler's host proxies.
-pub const LABELS_ONLY_PATHS: [&str; 4] = [
+pub const LABELS_ONLY_PATHS: [&str; 5] = [
     "/.well-known/did.json",
+    "/.well-known/atproto-did",
     "/xrpc/com.atproto.label.queryLabels",
     "/xrpc/com.atproto.label.subscribeLabels",
     "/xrpc/com.atproto.moderation.createReport",

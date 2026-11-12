@@ -20,6 +20,9 @@
 //! - `GET /.well-known/did.json` when the labeler's DID is
 //!   `did:web:<its host>` and cairn hosts its document: the `#atproto_label`
 //!   key and the `#atproto_labeler` endpoint, from the registry;
+//! - `GET /.well-known/atproto-did` when that labeler's stored handle is its
+//!   host: the DID as text, the handle's proof (a labels-only origin serves
+//!   it too; a twin's never does);
 //! - `GET /.well-known/ozone-metadata.json`: `{did, url, publicKey}`, the
 //!   label key as a `did:key`, for the stock Ozone UI's bootstrap;
 //! - `com.atproto.label.queryLabels` and `subscribeLabels` (public);
@@ -35,6 +38,9 @@
 //! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` (, [`scheduled`]);
+//! - `tools.cairn.labeler.notifyAccountCreated`, the primary's only: a
+//!   trusted PDS's notice of a labeler account it created
+//!   ([`labeler_notify`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! `com.atproto.moderation.createReport` and
@@ -58,6 +64,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod input;
 pub mod label;
+pub mod labeler_notify;
 pub mod moderation;
 pub mod proxy;
 pub mod report;
@@ -215,6 +222,7 @@ pub fn did_document(config: &Config, key: &SigningKey) -> serde_json::Value {
         label_key: Some(&label_key),
         repo_key: config.service.repo_key.as_deref(),
         pds_url: config.service.pds_url.as_ref(),
+        handle: None,
     })
 }
 
@@ -235,14 +243,20 @@ impl IdentityRef {
         }
     }
 
+    /// Its row as served: with its provisional entries while cairn creates
+    /// its account.
     fn row(&self) -> Option<Identity> {
         let entry = self.registry.entry(self.labeler)?;
         let labeler = entry.labeler.get();
-        labeler
+        let mut row = labeler
             .identities
             .iter()
             .find(|i| i.id == self.identity)
-            .cloned()
+            .cloned()?;
+        if let Some(p) = self.registry.provisional(row.id) {
+            p.apply(&mut row);
+        }
+        Some(row)
     }
 }
 
@@ -256,6 +270,36 @@ async fn identity_did_json(State(r): State<IdentityRef>) -> Response {
             || StatusCode::NOT_FOUND.into_response(),
             |d| axum::Json(d).into_response(),
         )
+}
+
+/// `GET /.well-known/atproto-did` on a public identity's origin: its DID as
+/// text, the proof of a handle that is its host
+/// ([`discovery::handle_proof`]), or `404`.
+async fn identity_atproto_did(State(r): State<IdentityRef>) -> Response {
+    r.row()
+        .as_ref()
+        .and_then(discovery::handle_proof)
+        .map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |did| {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )],
+                    did,
+                )
+                    .into_response()
+            },
+        )
+}
+
+/// A public identity's `/.well-known/atproto-did` (never a twin's: its
+/// host serves only its three paths).
+fn atproto_did_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
+    Router::new()
+        .route("/.well-known/atproto-did", get(identity_atproto_did))
+        .with_state(IdentityRef::new(registry, labeler, identity))
 }
 
 /// `GET /.well-known/ozone-metadata.json`: `{did, url,
@@ -338,6 +382,7 @@ pub fn labels_only_router(state: &AppState, labeler: i64, public: &Identity) -> 
         },
     )
     .merge(did_json_route(&state.registry, labeler, public.id))
+    .merge(atproto_did_route(&state.registry, labeler, public.id))
     .route(
         &format!("/xrpc/{}", create_report::CREATE_REPORT),
         any(takes_no_reports),
@@ -433,11 +478,16 @@ pub fn router(state: AppState) -> Router {
             auth: None,
         },
     );
-    let did_json = state
-        .registry
-        .entry(state.origin.labeler_id)
-        .and_then(|e| e.labeler.get().identity(Side::Public).map(|i| i.id))
-        .map(|id| did_json_route(&state.registry, state.origin.labeler_id, id));
+    let did_json =
+        state
+            .registry
+            .entry(state.origin.labeler_id)
+            .and_then(|e| e.labeler.get().identity(Side::Public).map(|i| i.id))
+            .map(|id| {
+                did_json_route(&state.registry, state.origin.labeler_id, id).merge(
+                    atproto_did_route(&state.registry, state.origin.labeler_id, id),
+                )
+            });
     let r = safelink::routes(report::routes(Router::new()))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
@@ -583,6 +633,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", communication::DELETE_TEMPLATE),
             post(communication::delete_template),
+        )
+        .route(
+            &format!("/xrpc/{}", labeler_notify::NOTIFY_ACCOUNT_CREATED),
+            post(labeler_notify::notify_account_created),
         )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)

@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::*;
@@ -68,7 +69,12 @@ async fn env(pool: &PgPool) -> Env {
     });
     let publisher = Arc::new(
         Publisher::new(pool.clone(), registry, scope.clone())
-            .with_key_dir(Some(crate::testing::key_dir())),
+            .with_key_dir(Some(crate::testing::key_dir()))
+            .with_signer(crate::auth::outbound::ServiceSigner::new(
+                loaded.config.service.did.as_str(),
+                Arc::new(crate::auth::key::SigningKey::from_bytes([0x42; 32])),
+                Arc::new(crate::clock::SystemClock),
+            )),
     );
     let c = Client::new(&loaded.config, EcKey::from_bytes(&[9u8; 32]).unwrap());
     let state = UiState {
@@ -409,4 +415,310 @@ async fn the_definitions_editor_saves_and_validates_live(pool: PgPool) {
             .await,
         1
     );
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: "create the account for me"
+// ---------------------------------------------------------------------------
+
+const PASSWORD: &str = "correct-horse-battery-staple-91";
+/// A handle needs a real TLD, so not `.example`.
+const HOST: &str = "eu.labelers.test";
+const L2: &str = "did:web:eu.labelers.test";
+
+/// A PDS stub, and a draft moderation labeler [`HOST`] at step 3.
+async fn account_env(pool: &PgPool) -> (Env, crate::stubs::Ctl, String, i64) {
+    let e = env(pool).await;
+    contract_uniqueness(pool).await;
+    let ctl = crate::stubs::Ctl::new(crate::stubs::pds::initial());
+    let (addr, _) = crate::stubs::spawn(
+        crate::stubs::pds::router(ctl.clone()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await;
+    let a = &e.admin;
+    let (_, to) = e
+        .post(
+            a,
+            NEW_PATH,
+            &[("kind", "moderation"), ("name", "EU"), ("slug", "eu")],
+        )
+        .await;
+    let id: i64 = to
+        .trim_start_matches("/ui/labelers/")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (code, _) = e
+        .post(
+            a,
+            &format!("/ui/labelers/{id}/setup/2"),
+            &[("doc_mode", "cairn_web"), ("host", HOST)],
+        )
+        .await;
+    assert_eq!(code, 303);
+    (e, ctl, format!("http://{addr}"), id)
+}
+
+fn create_form<'a>(pds: &'a str, invite: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("op", "create"),
+        ("pds_url", pds),
+        ("handle", HOST),
+        ("email", "labeler@eu.labelers.test"),
+        ("password", PASSWORD),
+        ("invite_code", invite),
+    ]
+}
+
+/// The identity's account fields: `(pds_url, handle, repo_key)`.
+async fn account_row(e: &Env, id: i64) -> (Option<String>, Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT pds_url, handle, repo_key FROM labeler_identity
+         WHERE labeler_id = $1 AND side = 'public'",
+    )
+    .bind(id)
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+/// Every text the database holds that could carry a secret.
+async fn stored_text(e: &Env) -> String {
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT string_agg(body::text, ' ') FROM config_change), '') || ' ' ||
+                coalesce((SELECT string_agg(row_to_json(i)::text, ' ') FROM labeler_identity i), '')",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap()
+}
+
+/// What must appear nowhere cairn keeps: the password and every token the
+/// PDS issued.
+fn secrets(ctl: &crate::stubs::Ctl) -> Vec<String> {
+    let mut s = vec![PASSWORD.to_owned()];
+    if let Some(t) = ctl.state()["accessTokens"].as_object() {
+        s.extend(t.keys().cloned());
+    }
+    s
+}
+
+fn assert_no_secrets(ctl: &crate::stubs::Ctl, stored: &str, logs: &str) {
+    for s in secrets(ctl) {
+        assert!(!stored.contains(&s), "stored: {s}");
+        assert!(!logs.contains(&s), "logged: {s}");
+    }
+}
+
+/// The working path (standard `createAccount`): the account is created
+/// with the DID proof, the document then names the PDS's key and the
+/// handle, activation is called, and no password or token is stored or
+/// logged.
+#[crate::testing::cairn_test]
+async fn step_3_creates_the_account_and_keeps_no_secret(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    let cap = crate::testing::log_capture::Capture::default();
+    let _guard = cap.install_at(tracing::Level::DEBUG);
+    let a = &e.admin;
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    let (_, page) = e.get(a, &step3).await;
+    assert!(
+        page.contains("Create the account for me") && page.contains("value=\"eu.labelers.test\""),
+        "{page}"
+    );
+    let (code, to) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(
+        (code, to.as_str()),
+        (303, format!("/ui/labelers/{id}/setup/4").as_str())
+    );
+    let key = crate::stubs::pds::account::default_repo_key();
+    let (row_pds, handle, repo_key) = account_row(&e, id).await;
+    assert!(row_pds.is_some_and(|p| p.starts_with(&pds)));
+    assert_eq!(handle.as_deref(), Some(HOST));
+    assert_eq!(repo_key.as_deref(), Some(key.as_str()));
+    let st = ctl.state();
+    assert_eq!(st["accounts"][L2]["active"], true);
+    assert_eq!(st["accounts"][L2]["via"], "createAccount");
+    let log = ctl.log();
+    let create = log
+        .iter()
+        .find(|l| l["path"] == "/xrpc/com.atproto.server.createAccount")
+        .unwrap();
+    assert_eq!(create["claims"]["iss"], L2);
+    assert_eq!(create["claims"]["aud"], "did:web:127.0.0.1");
+    assert!(
+        log.iter()
+            .any(|l| l["path"] == "/xrpc/com.atproto.server.activateAccount")
+    );
+    // The document names the PDS's key (not the temporary one) and the
+    // handle.
+    let (_, doc_page) = e.get(a, &format!("/ui/labelers/{id}/setup/6")).await;
+    assert!(
+        doc_page.contains(key.strip_prefix("did:key:").unwrap())
+            && doc_page.contains("at://eu.labelers.test"),
+        "{doc_page}"
+    );
+    assert_eq!(
+        e.n("SELECT count(*) FROM config_change WHERE kind = 'labeler_account_created'")
+            .await,
+        1
+    );
+    assert_no_secrets(&ctl, &stored_text(&e).await, &cap.text());
+    assert!(cap.text().contains("labeler_account_activated"));
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// The PDS refuses (an invite is required): its words are shown and
+/// nothing is saved. A failure after the create (the repo key cannot be
+/// read) says the account exists and is deactivated, saves only the PDS and
+/// handle, and the finish form completes it with the password.
+#[crate::testing::cairn_test]
+async fn a_refusal_saves_nothing_and_a_later_failure_says_where_it_stands(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    let a = &e.admin;
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    ctl.update(|s| s["accountCtl"] = json!({"inviteRequired": true}));
+    let (code, page) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 400, "{page}");
+    assert!(
+        page.contains("InvalidInviteCode: No invite code provided"),
+        "{page}"
+    );
+    assert_eq!(account_row(&e, id).await, (None, None, None));
+    assert!(
+        ctl.state()["accounts"]
+            .as_object()
+            .is_none_or(|a| a.is_empty())
+    );
+    assert_eq!(
+        e.n("SELECT count(*) FROM config_change WHERE kind LIKE 'labeler_account%'")
+            .await,
+        0
+    );
+    // The account is made, but its repo key cannot be read.
+    ctl.update(|s| {
+        s["accountCtl"]["credentials"] =
+            json!({"status": 500, "error": "InternalServerError", "message": "boom"});
+    });
+    let (code, page) = e.post(a, &step3, &create_form(&pds, "code-1")).await;
+    assert_eq!(code, 409, "{page}");
+    assert!(
+        page.contains("was created at") && page.contains("deactivated") && page.contains("boom"),
+        "{page}"
+    );
+    let (row_pds, handle, repo_key) = account_row(&e, id).await;
+    assert!(row_pds.is_some() && handle.as_deref() == Some(HOST) && repo_key.is_none());
+    assert!(page.contains("Finish the account"), "{page}");
+    assert_eq!(ctl.state()["accounts"][L2]["active"], false);
+    // Finished with the password.
+    ctl.update(|s| s["accountCtl"]["credentials"] = Value::Null);
+    let (code, to) = e
+        .post(a, &step3, &[("op", "finish"), ("password", PASSWORD)])
+        .await;
+    assert_eq!(code, 303, "{to}");
+    assert_eq!(
+        account_row(&e, id).await.2.as_deref(),
+        Some(crate::stubs::pds::account::default_repo_key().as_str())
+    );
+    assert_eq!(ctl.state()["accounts"][L2]["active"], true);
+    assert_no_secrets(&ctl, &stored_text(&e).await, "");
+}
+
+/// A PDS that has registered this cairn: the page says so, shows the cap
+/// and drops the invite code; the account is made by the trusted call (the
+/// DID proof in its body), activated, and no secret is kept. The request is
+/// recorded before the call.
+#[crate::testing::cairn_test]
+async fn a_trusted_pds_creates_the_account_without_an_invite(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    let cap = crate::testing::log_capture::Capture::default();
+    let _guard = cap.install_at(tracing::Level::DEBUG);
+    let a = &e.admin;
+    ctl.update(|s| {
+        s["accountCtl"] =
+            json!({"inviteRequired": true, "trusted": ["did:web:mod.example"], "cap": 3,
+                   "handleDomains": [".pds.test"]});
+    });
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    let (_, page) = e.get(a, &format!("{step3}?pds={pds}")).await;
+    assert!(
+        page.contains("has registered this cairn")
+            && page.contains("<code>.pds.test</code>")
+            && page.contains("allows this cairn 3 labeler accounts; 0 used")
+            && !page.contains("name=\"invite_code\""),
+        "{page}"
+    );
+    let (code, to) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 303, "{to}");
+    let st = ctl.state();
+    assert_eq!(st["accounts"][L2]["via"], "trusted");
+    assert_eq!(st["accounts"][L2]["active"], true);
+    let trusted = ctl
+        .log()
+        .into_iter()
+        .find(|l| l["path"] == "/xrpc/app.nearhorizon.locus.createLabelerAccount")
+        .unwrap();
+    assert_eq!(
+        trusted["claims"]["iss"],
+        "did:web:mod.example#atproto_labeler"
+    );
+    assert_eq!(
+        account_row(&e, id).await.2.as_deref(),
+        Some(crate::stubs::pds::account::default_repo_key().as_str())
+    );
+    assert_eq!(
+        e.n("SELECT count(*) FROM config_change WHERE kind = 'labeler_account_requested'
+             AND body->>'did' = 'did:web:eu.labelers.test' AND body->>'pdsDid' = 'did:web:127.0.0.1'")
+            .await,
+        1
+    );
+    assert_no_secrets(&ctl, &stored_text(&e).await, &cap.text());
+}
+
+/// A PDS that has not registered this cairn (`403 NotRegisteredLabeler`;
+/// or another PDS, `501`) falls back to the invite path; the trusted
+/// call's refusals (`InvalidDidProof`, the cap) are passed through and save
+/// nothing.
+#[crate::testing::cairn_test]
+async fn an_unregistered_pds_falls_back_and_trusted_refusals_are_shown(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    let a = &e.admin;
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    ctl.update(|s| {
+        s["accountCtl"] = json!({"trusted": ["did:web:mod.example"],
+            "trustedCreate": {"status": 401, "error": "InvalidDidProof",
+                              "message": "The didProof does not verify"}});
+    });
+    let (code, page) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 400, "{page}");
+    assert!(
+        page.contains("InvalidDidProof: The didProof does not verify"),
+        "{page}"
+    );
+    assert_eq!(account_row(&e, id).await, (None, None, None));
+    ctl.update(|s| s["accountCtl"] = json!({"trusted": ["did:web:mod.example"], "cap": 0}));
+    let (code, page) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 400, "{page}");
+    assert!(
+        page.contains("used every labeler account") && page.contains("LabelerAccountCapReached"),
+        "{page}"
+    );
+    assert_eq!(account_row(&e, id).await, (None, None, None));
+    // Not registered: the invite form, then the standard call.
+    ctl.update(|s| s["accountCtl"] = json!({"inviteRequired": true, "trusted": []}));
+    let (_, page) = e.get(a, &format!("{step3}?pds={pds}")).await;
+    assert!(
+        page.contains("standard sign-up") && page.contains("name=\"invite_code\""),
+        "{page}"
+    );
+    let (code, to) = e.post(a, &step3, &create_form(&pds, "code-1")).await;
+    assert_eq!(code, 303, "{to}");
+    assert_eq!(ctl.state()["accounts"][L2]["via"], "createAccount");
+    // Another PDS without the trusted calls: also the standard path.
+    ctl.update(|s| s["accountCtl"]["locusApi"] = false.into());
+    let (_, page) = e.get(a, &format!("{step3}?pds={pds}")).await;
+    assert!(page.contains("standard sign-up"), "{page}");
 }

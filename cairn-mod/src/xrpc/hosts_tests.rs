@@ -142,6 +142,7 @@ fn doc_of(did: &str, origin: &str, key: &SigningKey) -> Value {
         label_key: Some(&key.public_multibase()),
         repo_key: None,
         pds_url: None,
+        handle: None,
     })
 }
 
@@ -170,6 +171,7 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
                 label_key: Some(&key.public_multibase()),
                 repo_key: repo,
                 pds_url: pds,
+                handle: None,
             })
             .unwrap(),
         )
@@ -644,5 +646,56 @@ async fn an_unreadable_key_dir_closes_unknown_hosts(pool: PgPool) {
     ] {
         let (status, _) = get(&e, host, "/.well-known/did.json").await;
         assert_eq!(status, 200, "{host}");
+    }
+}
+
+/// A handle that is its identity's host is proved at that host's
+/// `/.well-known/atproto-did` (the DID as text), for a moderation and a
+/// labels-only labeler; never on a twin's host, nor without a stored handle;
+/// the stored handle is in the served document's `alsoKnownAs`.
+#[crate::testing::cairn_test]
+async fn the_handle_proof_is_served_on_the_identitys_own_host_only(pool: PgPool) {
+    let e = env(&pool).await;
+    let (l2, l3) = (add_l2(&e).await, add_l3(&e).await);
+    let (_, before) = get(&e, "eu.mod.example", "/.well-known/did.json").await;
+    assert!(!before.contains("alsoKnownAs"), "{before}");
+    assert_eq!(
+        get(&e, "eu.mod.example", "/.well-known/atproto-did")
+            .await
+            .0,
+        404
+    );
+    sqlx::query("UPDATE labeler_identity SET handle = split_part(did, ':', 3)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for id in [1, l2, l3] {
+        e.state.registry.reload(id).await.unwrap();
+    }
+    for (host, did) in [("eu.mod.example", L2), ("pronouns.example", L3)] {
+        let r = reqwest::Client::new()
+            .get(e.url("/.well-known/atproto-did"))
+            .header("host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{host}");
+        assert!(
+            r.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain")
+        );
+        assert_eq!(r.text().await.unwrap(), did);
+    }
+    let (_, d) = get(&e, "eu.mod.example", "/.well-known/did.json").await;
+    let d: Value = serde_json::from_str(&d).unwrap();
+    assert_eq!(d["alsoKnownAs"], json!(["at://eu.mod.example"]));
+    for host in ["eu-private.mod.example", "labels-private.mod.example"] {
+        assert_eq!(
+            get(&e, host, "/.well-known/atproto-did").await.0,
+            404,
+            "{host}"
+        );
     }
 }

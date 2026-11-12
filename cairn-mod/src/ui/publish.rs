@@ -205,6 +205,9 @@ pub struct Publisher {
     /// The routing labelers, when
     /// attached.
     labelers: Option<crate::model::labels::Labelers>,
+    /// The primary public labeler's outbound signer (the account step's
+    /// trusted-PDS probe), when attached.
+    signer: Option<crate::auth::outbound::ServiceSigner>,
     inner: Mutex<Inner>,
     /// Test builds only: every secret a session held (the verifier, the
     /// code, the tokens, the PLC code), for the no-stored-secret greps.
@@ -254,6 +257,7 @@ impl Publisher {
             scope,
             key_dir: None,
             labelers: None,
+            signer: None,
             inner: Mutex::default(),
             #[cfg(test)]
             seen: Mutex::default(),
@@ -273,6 +277,18 @@ impl Publisher {
     pub fn with_labelers(mut self, labelers: crate::model::labels::Labelers) -> Self {
         self.labelers = Some(labelers);
         self
+    }
+
+    /// This store with the primary public labeler's outbound signer.
+    #[must_use]
+    pub fn with_signer(mut self, signer: crate::auth::outbound::ServiceSigner) -> Self {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// The primary public labeler's outbound signer, when attached.
+    pub fn signer(&self) -> Option<&crate::auth::outbound::ServiceSigner> {
+        self.signer.as_ref()
     }
 
     /// The labeler registry.

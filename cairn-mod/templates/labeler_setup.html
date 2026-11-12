@@ -32,7 +32,29 @@
 <label>Origin host <input name="host" value="{{ facts.host }}" required></label>
 <button>Save and continue</button></form>
 {% else if step == 3 %}<h2>Account</h2>
-<p>The labeler needs an atproto account with a repo at a PDS, for its service record. cairn does not create accounts: make one at a PDS for this DID, then give its PDS URL here.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
+<p>The labeler needs an atproto account with a repo at a PDS, for its service record.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
+{% if facts.doc_mode == "cairn_web" %}
+{% if !facts.handle.is_empty() && !facts.pds_url.is_empty() %}<section class="finish-account"><h3>Finish the account</h3>
+<p>cairn created <code>{{ facts.did }}</code> at <code>{{ facts.pds_url }}</code> as <code>{{ facts.handle }}</code>{% if facts.repo_key.is_empty() %}, without its repo key yet{% endif %}. Sign in with its password to read the repo key and activate it.</p>
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="finish">
+<label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+<button>Sign in and finish</button></form></section>{% endif %}
+<section class="create-account"><h3>Create the account for me</h3>
+<p>cairn creates the account for <code>{{ facts.did }}</code>: it serves a temporary key in the document, asks the PDS to create the account, puts the PDS's repo key in the document in its place, and activates the account. The password goes to the PDS only; cairn keeps none of it. Sign in with it later on the Publish screen.</p>
+<p>{% if side == "private" %}A twin's host serves no handle proof: the handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% else %}For the handle <code>{{ facts.handle_default }}</code> cairn serves the proof at <code>/.well-known/atproto-did</code> (the host's proxy must pass it); any other handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% endif %}</p>
+<form method="get" action="{{ action }}" class="inline check-pds">{% if side == "private" %}<input type="hidden" name="side" value="private">{% endif %}
+<label>PDS URL <input name="pds" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
+<button class="secondary">Check this PDS</button></form>
+{% if facts.checked %}{% if facts.trusted %}<p class="pds-trusted">This PDS has registered this cairn: no invite code is needed.{% if !facts.cap.is_empty() %} {{ facts.cap }}{% endif %}{% if !facts.handle_domains.is_empty() %} Its handle domains: {% for d in facts.handle_domains %}<code>{{ d }}</code>{% if !loop.last %}, {% endif %}{% endfor %} (or the handle above, proved by this host).{% endif %}</p>{% else %}<p class="pds-standard">This PDS takes a standard sign-up; give an invite code if it asks for one.</p>{% endif %}{% endif %}
+<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="create">
+<label>PDS URL <input name="pds_url" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
+<label>Handle <input name="handle" value="{{ facts.handle_default }}" required></label>
+<label>Email <input type="email" name="email" required></label>
+<label>Password <input type="password" name="password" autocomplete="new-password" required></label>
+{% if !facts.trusted %}<label>Invite code (if the PDS asks for one) <input name="invite_code" autocomplete="off"></label>{% endif %}
+<button>Create the account</button></form></section>
+<h3>Or give an existing account</h3>
+{% else %}<p>Make an account at a PDS for this DID, then give its PDS URL here.</p>{% endif %}
 <form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
 <label>PDS URL <input name="pds_url" value="{{ facts.pds_url }}" required></label>
 {% if facts.doc_mode == "cairn_web" %}<label>Repo key (<code>did:key</code>) <input name="repo_key" value="{{ facts.repo_key }}" required></label>{% endif %}

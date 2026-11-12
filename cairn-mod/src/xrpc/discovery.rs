@@ -62,6 +62,8 @@ pub struct Published<'a> {
     pub repo_key: Option<&'a str>,
     /// Its repo's PDS, when configured.
     pub pds_url: Option<&'a NormalizedUrl>,
+    /// Its account's handle, when stored: `alsoKnownAs: ["at://<handle>"]`.
+    pub handle: Option<&'a str>,
 }
 
 /// A labeler's DID document: `#atproto_label` and `#atproto_labeler`, plus
@@ -98,7 +100,7 @@ pub fn did_document(p: Published<'_>) -> serde_json::Value {
         "type": "AtprotoLabeler",
         "serviceEndpoint": p.origin.as_str()
     }));
-    json!({
+    let mut doc = json!({
         "@context": [
             "https://www.w3.org/ns/did/v1",
             "https://w3id.org/security/multikey/v1"
@@ -106,7 +108,31 @@ pub fn did_document(p: Published<'_>) -> serde_json::Value {
         "id": did,
         "verificationMethod": methods,
         "service": services
-    })
+    });
+    // Only when a handle is stored, so a document without one is unchanged.
+    if let (Some(h), Some(o)) = (p.handle, doc.as_object_mut()) {
+        o.insert("alsoKnownAs".into(), json!([format!("at://{h}")]));
+    }
+    doc
+}
+
+/// The DID `/.well-known/atproto-did` answers on an identity's origin, its
+/// handle's proof (atproto's HTTPS handle resolution): for a cairn-hosted
+/// public `did:web` of its own origin's host whose stored handle is that
+/// host. A twin's host serves only its three paths, so never a twin's.
+pub fn handle_proof(i: &Identity) -> Option<String> {
+    use crate::model::labeler::registry::Side;
+    if i.doc_mode != DocMode::CairnWeb || i.side != Side::Public {
+        return None;
+    }
+    let origin = NormalizedUrl::parse(&i.origin).ok()?;
+    if i.did != did_web_of(&origin) {
+        return None;
+    }
+    let handle = i.handle.as_deref()?;
+    handle
+        .eq_ignore_ascii_case(origin.host())
+        .then(|| i.did.clone())
 }
 
 /// The document cairn serves at its origin's `/.well-known/did.json`, if
@@ -135,12 +161,16 @@ pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
         Some(u) => Some(NormalizedUrl::parse(u).ok()?),
         None => None,
     };
+    // The wizard stores the repo key as a `did:key`; the document names its
+    // multibase.
+    let repo_key = i.repo_key.as_deref().map(|k| multibase_of(k).unwrap_or(k));
     served_document(Published {
         did: &i.did,
         origin: &origin,
         label_key: i.active_key.as_deref().and_then(multibase_of),
-        repo_key: i.repo_key.as_deref(),
+        repo_key,
         pds_url: pds_url.as_ref(),
+        handle: i.handle.as_deref(),
     })
 }
 
@@ -424,6 +454,7 @@ mod tests {
             label_key: Some(&mb),
             repo_key: None,
             pds_url: None,
+            handle: None,
         };
         let doc = served_document(p("did:web:labels-private.mod.example")).unwrap();
         assert_eq!(doc["service"][0]["serviceEndpoint"], origin.as_str());
@@ -454,7 +485,41 @@ mod tests {
             pds_url: Some("https://pds.example".into()),
             repo_key: Some("zQ3shRepoKey".into()),
             active_key: Some(SigningKey::from_bytes([5; 32]).did_key()),
+            handle: None,
         }
+    }
+
+    /// A stored handle is named in `alsoKnownAs` (and only then), a stored
+    /// `did:key` repo key as its multibase; the handle's proof is served for
+    /// a public cairn-hosted `did:web` whose handle is its host, never for a
+    /// twin or another handle.
+    #[test]
+    fn a_stored_handle_is_named_and_proved_on_its_own_host_only() {
+        let mut i = row(
+            "did:web:eu.mod.example",
+            "https://eu.mod.example",
+            DocMode::CairnWeb,
+        );
+        assert!(identity_document(&i).unwrap().get("alsoKnownAs").is_none());
+        assert_eq!(handle_proof(&i), None);
+        i.handle = Some("eu.mod.example".into());
+        i.repo_key = Some("did:key:zQ3shRepoKey".into());
+        let doc = identity_document(&i).unwrap();
+        assert_eq!(doc["alsoKnownAs"], json!(["at://eu.mod.example"]));
+        assert_eq!(
+            doc["verificationMethod"][0]["publicKeyMultibase"],
+            "zQ3shRepoKey"
+        );
+        assert_eq!(handle_proof(&i).as_deref(), Some("did:web:eu.mod.example"));
+        let mut twin = i.clone();
+        twin.side = crate::model::labeler::registry::Side::Private;
+        assert_eq!(handle_proof(&twin), None);
+        let mut other = i.clone();
+        other.handle = Some("someone.example".into());
+        assert_eq!(handle_proof(&other), None);
+        let mut external = i;
+        external.doc_mode = DocMode::ExternalWeb;
+        assert_eq!(handle_proof(&external), None);
     }
 
     /// ,: an identity's document comes from its row, its
@@ -476,6 +541,7 @@ mod tests {
             label_key: Some(&mb),
             repo_key: Some("zQ3shRepoKey"),
             pds_url: Some(&url("https://pds.example")),
+            handle: None,
         });
         assert_eq!(doc, want);
         assert_eq!(
@@ -530,6 +596,7 @@ mod tests {
                 label_key: Some(&key.public_multibase()),
                 repo_key: None,
                 pds_url: None,
+                handle: None,
             })
         };
         let labelers = Labelers::new(

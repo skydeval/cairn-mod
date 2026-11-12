@@ -101,6 +101,31 @@ pub struct Identity {
     pub repo_key: Option<String>,
     /// Its active key's `did:key`, when it has one.
     pub active_key: Option<String>,
+    /// Its account's handle, when stored (a cairn-hosted document names it
+    /// in `alsoKnownAs`).
+    pub handle: Option<String>,
+}
+
+/// What a cairn-hosted `did:web` serves while cairn creates its account
+/// ([`super::account`]): a temporary `#atproto` key, the PDS and the
+/// handle, held in memory for that one request and never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provisional {
+    /// The PDS URL.
+    pub pds_url: String,
+    /// The temporary key's `did:key` (its public half only).
+    pub repo_key: String,
+    /// The handle.
+    pub handle: String,
+}
+
+impl Provisional {
+    /// `i` as it is served while this holds.
+    pub fn apply(&self, i: &mut Identity) {
+        i.pds_url = Some(self.pds_url.clone());
+        i.repo_key = Some(self.repo_key.clone());
+        i.handle = Some(self.handle.clone());
+    }
 }
 
 /// One labeler as the registry holds it.
@@ -147,6 +172,8 @@ pub struct Registry {
     entries: Arc<RwLock<BTreeMap<i64, Entry>>>,
     /// Run after each notification's reload.
     hooks: Arc<RwLock<Vec<ReloadHook>>>,
+    /// Identities being given an account now, by identity id.
+    provisional: Arc<RwLock<BTreeMap<i64, Provisional>>>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -187,12 +214,14 @@ async fn read(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     );
     let rows: Vec<IdRow> = sqlx::query_as(
         "SELECT i.id, i.uuid::text, i.side, i.did, i.origin, i.host, i.doc_mode, i.pds_url,
                 i.repo_key,
                 (SELECT k.public_key FROM labeler_key k
-                 WHERE k.identity_id = i.id AND k.state = 'active')
+                 WHERE k.identity_id = i.id AND k.state = 'active'),
+                i.handle
          FROM labeler_identity i WHERE i.labeler_id = $1
          ORDER BY i.side = 'private', i.id",
     )
@@ -202,7 +231,19 @@ async fn read(
     let identities = rows
         .into_iter()
         .map(
-            |(id, uuid, side, did, origin, host, doc_mode, pds_url, repo_key, active_key)| {
+            |(
+                id,
+                uuid,
+                side,
+                did,
+                origin,
+                host,
+                doc_mode,
+                pds_url,
+                repo_key,
+                active_key,
+                handle,
+            )| {
                 Ok(Identity {
                     id,
                     uuid,
@@ -220,6 +261,7 @@ async fn read(
                     pds_url,
                     repo_key,
                     active_key,
+                    handle,
                 })
             },
         )
@@ -259,9 +301,36 @@ impl Registry {
             pool: pool.clone(),
             entries: Arc::default(),
             hooks: Arc::default(),
+            provisional: Arc::default(),
         };
         registry.reload_all().await?;
         Ok(registry)
+    }
+
+    /// Serve `p` for identity `identity` until [`Self::clear_provisional`].
+    pub fn set_provisional(&self, identity: i64, p: Provisional) {
+        self.provisional
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(identity, p);
+    }
+
+    /// Stop serving identity `identity`'s provisional entries.
+    pub fn clear_provisional(&self, identity: i64) {
+        self.provisional
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&identity);
+    }
+
+    /// Identity `identity`'s provisional entries, while cairn creates its
+    /// account.
+    pub fn provisional(&self, identity: i64) -> Option<Provisional> {
+        self.provisional
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&identity)
+            .cloned()
     }
 
     /// Re-read every labeler (after a lost notification connection).

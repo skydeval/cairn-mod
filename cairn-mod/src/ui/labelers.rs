@@ -44,6 +44,7 @@ use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other
 use crate::db::TxError;
 use crate::error::Error;
 use crate::model::label_values::{Blurs, DefaultSetting, LabelDefinition, LabelValues, Severity};
+use crate::model::labeler::account::{self, AccountError};
 use crate::model::labeler::keys::{self, KeyError};
 use crate::model::labeler::registry::{DocMode, Identity, Kind, Labeler, Side};
 use crate::model::labeler::setup::{
@@ -1139,6 +1140,8 @@ pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Erro
 pub struct SideQuery {
     /// `private` for the twin.
     pub side: String,
+    /// Step 3: the PDS to check for the trusted path.
+    pub pds: String,
 }
 
 impl SideQuery {
@@ -1184,6 +1187,22 @@ pub struct StepFacts {
     pub has_twin: bool,
     /// Other labelers to copy lists from: `(id, name)`.
     pub others: Vec<(i64, String)>,
+    /// Its stored handle, or empty.
+    pub handle: String,
+    /// Step 3: the handle the create form offers (the stored one, or the
+    /// host).
+    pub handle_default: String,
+    /// Step 3: the PDS the create form offers.
+    pub create_pds: String,
+    /// Step 3: that PDS has registered this cairn (no invite code needed).
+    pub trusted: bool,
+    /// Step 3: that PDS was checked.
+    pub checked: bool,
+    /// Step 3: a trusted PDS's cap on this cairn's accounts, in words, or
+    /// empty.
+    pub cap: String,
+    /// Step 3: a trusted PDS's handle domains (suggestions).
+    pub handle_domains: Vec<String>,
 }
 
 #[derive(Template)]
@@ -1381,6 +1400,7 @@ pub fn step_perms(step: u8, plc: bool) -> Vec<Perm> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn step_response(
     st: &UiState,
     s: &Session,
@@ -1389,6 +1409,7 @@ async fn step_response(
     side: Side,
     code: StatusCode,
     notice: &str,
+    pds: &str,
 ) -> Response {
     let Some(p) = setup_ctx(st) else {
         return unavailable();
@@ -1424,6 +1445,33 @@ async fn step_response(
             facts.pds_url = i.pds_url.clone().unwrap_or_default();
             facts.repo_key = i.repo_key.clone().unwrap_or_default();
             facts.active_key = i.active_key.clone().unwrap_or_default();
+            facts.handle = i.handle.clone().unwrap_or_default();
+            if step == 3 && i.doc_mode == DocMode::CairnWeb {
+                facts.handle_default = i.handle.clone().unwrap_or_else(|| {
+                    crate::config::NormalizedUrl::parse(&i.origin)
+                        .map(|o| o.host().to_owned())
+                        .unwrap_or_default()
+                });
+                facts.create_pds = if pds.trim().is_empty() {
+                    facts.pds_url.clone()
+                } else {
+                    pds.trim().to_owned()
+                };
+                if !facts.create_pds.is_empty() {
+                    let access =
+                        account::access_for(st.flows.http(), p.signer(), &facts.create_pds).await;
+                    facts.checked = access.is_some();
+                    if let Some(a) = access {
+                        facts.trusted = a.route == account::Route::Trusted;
+                        if let Some((cap, used)) = a.cap {
+                            facts.cap = format!(
+                                "This PDS allows this cairn {cap} labeler accounts; {used} used."
+                            );
+                        }
+                        facts.handle_domains = a.handle_domains;
+                    }
+                }
+            }
             if step == 5 {
                 let b = blocks(HostKind::of(l.kind, side), &i.host);
                 facts.caddy = b.caddy;
@@ -1501,7 +1549,7 @@ pub async fn step_page(
         Ok(s) => s,
         Err(r) => return r,
     };
-    step_response(&st, &s, id, step, q.side(), StatusCode::OK, "").await
+    step_response(&st, &s, id, step, q.side(), StatusCode::OK, "", &q.pds).await
 }
 
 fn doc_mode_of(s: &str) -> Option<DocMode> {
@@ -1540,7 +1588,9 @@ pub async fn step_post(
     };
     let l = entry.labeler.get();
     let side = q.side();
-    let f = Fields::parse(&body);
+    let mut f = Fields::parse(&body);
+    // The password leaves the fields at once, zeroed when dropped.
+    let password = f.take_secret("password");
     // The permission first: nothing is written without it.
     let plc = if step == 2 {
         f.get("doc_mode") == "plc"
@@ -1571,6 +1621,10 @@ pub async fn step_post(
             "Only a moderation labeler's steps 2 to 6 have a twin form.",
         ));
     }
+    if step == 3 && matches!(f.get("op"), "create" | "finish") {
+        return account_post(&st, &s, p, id, side, &f, password).await;
+    }
+    drop(password);
     let dir = p.key_dir();
     let r: Result<Option<String>, SetupError> = match step {
         2 => match doc_mode_of(f.get("doc_mode")) {
@@ -1700,12 +1754,71 @@ pub async fn step_post(
             no_store(see_other(&next))
         }
         Ok(Some(notice)) => {
-            step_response(&st, &s, id, step, side, StatusCode::CONFLICT, &notice).await
+            step_response(&st, &s, id, step, side, StatusCode::CONFLICT, &notice, "").await
         }
         Err(SetupError::Refused(m)) => {
-            step_response(&st, &s, id, step, side, StatusCode::BAD_REQUEST, &m).await
+            step_response(&st, &s, id, step, side, StatusCode::BAD_REQUEST, &m, "").await
         }
         Err(e) => setup_refusal(e),
+    }
+}
+
+/// Step 3's "create the account for me" (`op=create`) and its finish
+/// (`op=finish`), as [`account`] says. Never logs the form.
+async fn account_post(
+    st: &UiState,
+    s: &Session,
+    p: &Publisher,
+    id: i64,
+    side: Side,
+    f: &Fields,
+    password: zeroize::Zeroizing<String>,
+) -> Response {
+    let ctx = account::Ctx {
+        pool: &st.pool,
+        http: st.flows.http(),
+        registry: p.registry(),
+        signer: p.signer(),
+        actor: &s.did,
+        labeler_id: id,
+        side,
+    };
+    let op = f.get("op");
+    let r = if op == "create" {
+        account::create(
+            &ctx,
+            account::Form {
+                pds_url: f.get("pds_url").to_owned(),
+                handle: f.get("handle").to_owned(),
+                email: f.get("email").to_owned(),
+                password,
+                invite_code: f.get("invite_code").to_owned(),
+            },
+        )
+        .await
+        .map(|_| ())
+    } else {
+        account::finish(&ctx, password).await
+    };
+    if let Err(e) = p.registry().reload(id).await {
+        return Error::from(e).into_response();
+    }
+    let pds = f.get("pds_url");
+    match r {
+        Ok(()) => {
+            tracing::info!(event = "ui_labeler_step", did = %s.did, labeler = id, step = 3, side = side.as_str(), op);
+            no_store(see_other(&match side {
+                Side::Private => format!("/ui/labelers/{id}/setup/4?side=private"),
+                Side::Public => format!("/ui/labelers/{id}/setup/4"),
+            }))
+        }
+        Err(AccountError::Refused(m)) => {
+            step_response(st, s, id, 3, side, StatusCode::BAD_REQUEST, &m, pds).await
+        }
+        Err(AccountError::Partial(m)) => {
+            step_response(st, s, id, 3, side, StatusCode::CONFLICT, &m, pds).await
+        }
+        Err(AccountError::Setup(e)) => setup_refusal(e),
     }
 }
 

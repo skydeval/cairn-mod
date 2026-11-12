@@ -343,6 +343,7 @@ fn the_hash_follows_what_would_be_written() {
         pds_url: None,
         repo_key: None,
         active_key: None,
+        handle: None,
     };
     let l = Labeler {
         id: 2,

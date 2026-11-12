@@ -871,3 +871,84 @@ async fn the_label_methods_are_routed(pool: PgPool) {
     assert_eq!(resp.status().as_u16(), 101);
     drop(ws);
 }
+
+/// `tools.cairn.labeler.notifyAccountCreated`: a notice of an account cairn
+/// asked the PDS for is confirmed, no alarm; one it did not ask for is
+/// audited and raises the status header's alarm; an unauthenticated call,
+/// or one from a PDS cairn never asked, is refused and writes nothing.
+#[crate::testing::cairn_test]
+async fn a_trusted_pdss_account_notice_is_checked_against_what_cairn_asked(pool: PgPool) {
+    use crate::model::labeler::setup;
+    use crate::ui::status::{StatusTemplate, StatusView, unrequested_accounts};
+    const LOCUS: &str = "did:plc:locuslocuslocuslocuslocu";
+    const NSID: &str = labeler_notify::NOTIFY_ACCOUNT_CREATED;
+    let e = env(&pool).await;
+    let locus = e.issuer(LOCUS);
+    let stranger = e.issuer("did:plc:strangerstrangerstrangers");
+    setup::record_account_request(
+        &pool,
+        "did:plc:owner",
+        PRIMARY,
+        Side::Public,
+        "did:web:cairn2.example",
+        "cairn2.example",
+        "https://locus.example",
+        LOCUS,
+    )
+    .await
+    .unwrap();
+    let count = |kind: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM config_change WHERE kind = $1")
+                .bind(kind)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let notice = |did: &str, handle: &str| {
+        json!({"did": did, "handle": handle, "createdAt": "2026-11-12T00:00:00Z",
+               "pds": "https://locus.example"})
+    };
+    // Refused: no token, or a PDS cairn never asked.
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let n = notice("did:web:cairn2.example", "cairn2.example");
+    assert_eq!(e.post(NSID, &n, None).await.0, 401);
+    assert_eq!(e.post(NSID, &n, Some(&stranger)).await.0, 401);
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM config_change")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    // Asked for: confirmed, no alarm.
+    let (s, b) = e.post(NSID, &n, Some(&locus)).await;
+    assert_eq!((s, b), (200, json!({"requested": true})));
+    assert_eq!(count(setup::ACCOUNT_CONFIRMED).await, 1);
+    assert!(unrequested_accounts(&pool).await.unwrap().is_empty());
+    // Not asked for: audited, and the header's alarm.
+    let (s, b) = e
+        .post(
+            NSID,
+            &notice("did:web:rogue.example", "rogue.example"),
+            Some(&locus),
+        )
+        .await;
+    assert_eq!((s, b), (200, json!({"requested": false})));
+    assert_eq!(count(setup::ACCOUNT_UNREQUESTED).await, 1);
+    let view = StatusView {
+        unrequested: unrequested_accounts(&pool).await.unwrap(),
+        ..StatusView::default()
+    };
+    let html = askama::Template::render(&StatusTemplate { status: &view }).unwrap();
+    assert!(
+        html.contains("account-unrequested bad")
+            && html
+                .contains("rogue.example (did:web:rogue.example) that this cairn did not request"),
+        "{html}"
+    );
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}

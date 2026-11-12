@@ -30,6 +30,9 @@
 {% for (labeler, why) in status.doc_mismatch %}
   <p class="banner doc-mismatch bad">labeler_did_document_mismatch: the {{ labeler }} labeler's DID document does not match its configuration ({{ why }}).</p>
 {% endfor %}
+{% for (pds, handle, did) in status.unrequested %}
+  <p class="banner account-unrequested bad">The PDS {{ pds }} created a labeler account {{ handle }} ({{ did }}) that this cairn did not request; its key may be misused.</p>
+{% endfor %}
 {% for (did, why) in status.keys.unable %}
   <p class="banner unable-to-sign bad">Unable to sign: {{ did }} writes no label until this is fixed ({{ why }}). Its labels will not verify at consumers while its key and its DID document disagree.</p>
 {% endfor %}

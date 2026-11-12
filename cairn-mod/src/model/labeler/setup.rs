@@ -463,16 +463,7 @@ pub async fn set_account(
     pds_url: &str,
     repo_key: &str,
 ) -> Result<(), SetupError> {
-    let url = url::Url::parse(pds_url.trim()).map_err(|_| refused("The PDS URL is not a URL."))?;
-    let host = url.host_str().unwrap_or_default().to_owned();
-    let loopback = crate::xrpc::hosts::is_loopback(&host);
-    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) || host.is_empty() {
-        return Err(refused("The PDS URL is an https URL."));
-    }
-    let pds = NormalizedUrl::parse(url.as_str())
-        .map_err(|_| refused("The PDS URL is not a URL."))?
-        .as_str()
-        .to_owned();
+    let pds = pds_of(pds_url)?;
     let repo_key = repo_key.trim();
     if !repo_key.is_empty() && !repo_key.starts_with("did:key:z") {
         return Err(refused("The repo key is a did:key."));
@@ -512,6 +503,160 @@ pub async fn set_account(
         actor,
         "labeler_account_set",
         json!({"side": side.as_str(), "pdsUrl": pds, "repoKey": repo_key}),
+    )
+    .await
+}
+
+/// A PDS URL as step 3 takes it: https (plain http to a loopback host for
+/// tests), normalized.
+///
+/// # Errors
+///
+/// [`SetupError::Refused`] for anything else.
+pub fn pds_of(pds_url: &str) -> Result<String, SetupError> {
+    let url = url::Url::parse(pds_url.trim()).map_err(|_| refused("The PDS URL is not a URL."))?;
+    let host = url.host_str().unwrap_or_default().to_owned();
+    let loopback = crate::xrpc::hosts::is_loopback(&host);
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) || host.is_empty() {
+        return Err(refused("The PDS URL is an https URL."));
+    }
+    Ok(NormalizedUrl::parse(url.as_str())
+        .map_err(|_| refused("The PDS URL is not a URL."))?
+        .as_str()
+        .to_owned())
+}
+
+/// The audit kind of a trusted-path account request (its PDS's later
+/// notification is checked against these).
+pub const ACCOUNT_REQUESTED: &str = "labeler_account_requested";
+
+/// Record that cairn is asking the PDS `pds_did` at `pds` for `did`'s
+/// account by the trusted path, before it asks (a `labeler_account_requested`
+/// audit row; no secret).
+///
+/// # Errors
+///
+/// A database error.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_account_request(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    side: Side,
+    did: &str,
+    handle: &str,
+    pds: &str,
+    pds_did: &str,
+) -> Result<(), SetupError> {
+    let (tx, _) = begin(pool).await?;
+    finish(
+        tx,
+        labeler_id,
+        actor,
+        ACCOUNT_REQUESTED,
+        json!({"side": side.as_str(), "did": did, "handle": handle, "pdsUrl": pds,
+               "pdsDid": pds_did}),
+    )
+    .await
+}
+
+/// The audit kind of a PDS's notice of an account cairn asked for.
+pub const ACCOUNT_CONFIRMED: &str = "labeler_account_confirmed";
+/// The audit kind of a PDS's notice of an account cairn did not ask for
+/// (the status header's alarm).
+pub const ACCOUNT_UNREQUESTED: &str = "labeler_account_unrequested";
+
+/// A trusted PDS's notice that it created `did`'s account
+/// (`tools.cairn.labeler.notifyAccountCreated`), from `pds_did`: `None`
+/// when cairn never asked that PDS for an account (the caller refuses it);
+/// else whether cairn asked for this one. Either way an audit row is
+/// written: confirmed on its labeler, or unrequested.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn account_notice(
+    pool: &PgPool,
+    pds_did: &str,
+    notice: &Value,
+) -> Result<Option<bool>, SetupError> {
+    let did = notice["did"].as_str().unwrap_or_default();
+    let (mut tx, _) = begin(pool).await?;
+    let conn = tx.after_chain_tip()?;
+    let rows: Vec<(Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT labeler_id, body->>'did' FROM config_change
+         WHERE kind = $1 AND body->>'pdsDid' = $2",
+    )
+    .bind(ACCOUNT_REQUESTED)
+    .bind(pds_did)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.is_empty() {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let asked = rows.iter().find(|(_, d)| d.as_deref() == Some(did));
+    let body = json!({"did": did, "handle": notice["handle"], "createdAt": notice["createdAt"],
+                      "pds": notice["pds"], "pdsDid": pds_did});
+    let (labeler_id, kind) = match asked {
+        Some((l, _)) => (*l, ACCOUNT_CONFIRMED),
+        None => (None, ACCOUNT_UNREQUESTED),
+    };
+    append_config_change(
+        &mut tx,
+        &NewConfigChange {
+            labeler_id,
+            actor: pds_did.to_owned(),
+            kind: kind.to_owned(),
+            body,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(asked.is_some()))
+}
+
+/// Record an account cairn created at a PDS for a cairn-hosted `did:web`
+/// ([`super::account`]): its PDS, handle and, once read, its repo key. The
+/// `labeler_account_created` audit row names the DID, handle and PDS (and
+/// the repo key, a public key); never a password or token.
+///
+/// # Errors
+///
+/// [`SetupError::Refused`] when the identity is gone; a database error.
+pub async fn set_created_account(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    side: Side,
+    pds: &str,
+    handle: &str,
+    repo_key: Option<&str>,
+) -> Result<(), SetupError> {
+    let (mut tx, _) = begin(pool).await?;
+    let conn = tx.after_chain_tip()?;
+    let did: Option<String> = sqlx::query_scalar(
+        "UPDATE labeler_identity SET pds_url = $3, handle = $4, repo_key = $5
+         WHERE labeler_id = $1 AND side = $2 RETURNING did",
+    )
+    .bind(labeler_id)
+    .bind(side.as_str())
+    .bind(pds)
+    .bind(handle)
+    .bind(repo_key)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(did) = did else {
+        tx.rollback().await?;
+        return Err(refused("Set the identity first."));
+    };
+    finish(
+        tx,
+        labeler_id,
+        actor,
+        "labeler_account_created",
+        json!({"side": side.as_str(), "did": did, "handle": handle, "pdsUrl": pds,
+               "repoKey": repo_key}),
     )
     .await
 }

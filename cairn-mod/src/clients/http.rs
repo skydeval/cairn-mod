@@ -341,6 +341,27 @@ impl HttpClient {
         self.exchange(req, limits).await
     }
 
+    /// `POST url` with no body and `headers`, under `limits` (an XRPC
+    /// procedure without input).
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`].
+    pub async fn post_empty(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+        limits: Limits,
+    ) -> Result<Answer, FetchError> {
+        self.check_url(url)?;
+        let req = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .timeout(limits.timeout);
+        self.exchange(req, limits).await
+    }
+
     /// `POST url` with a form body (`application/x-www-form-urlencoded`) and
     /// `headers`, under `limits`.
     ///

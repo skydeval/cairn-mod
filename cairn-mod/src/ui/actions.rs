@@ -763,6 +763,23 @@ impl Fields {
             .map_or("", |(_, v)| v.as_str())
     }
 
+    /// Every value of `name` taken out (the first returned), each zeroed
+    /// when dropped: a secret the form carries.
+    pub(crate) fn take_secret(&mut self, name: &str) -> zeroize::Zeroizing<String> {
+        let mut first = None;
+        self.0.retain_mut(|(k, v)| {
+            if k != name {
+                return true;
+            }
+            let taken = zeroize::Zeroizing::new(std::mem::take(v));
+            if first.is_none() {
+                first = Some(taken);
+            }
+            false
+        });
+        first.unwrap_or_else(|| zeroize::Zeroizing::new(String::new()))
+    }
+
     /// The fields with `name` set to `value` alone.
     pub(crate) fn with(mut self, name: &str, value: &str) -> Self {
         self.0.retain(|(k, _)| k != name);

@@ -234,6 +234,7 @@ mod tests {
             pds_url: None,
             repo_key: None,
             active_key: None,
+            handle: None,
         }
     }
 

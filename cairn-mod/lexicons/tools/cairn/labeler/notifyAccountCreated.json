@@ -1,0 +1,33 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.labeler.notifyAccountCreated",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "A PDS that has registered this cairn tells it that it created a labeler account for it. Called on the primary labeler's public origin with a service JWT from the PDS (iss the PDS's DID, aud the primary labeler's DID, lxm this NSID); only a PDS cairn has asked for a labeler account may call it. An account cairn asked for is recorded as confirmed; one it did not ask for is shown as a status-header alarm and audited.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["did", "handle", "createdAt", "pds"],
+          "properties": {
+            "did": { "type": "string", "format": "did", "description": "The account created." },
+            "handle": { "type": "string", "format": "handle" },
+            "createdAt": { "type": "string", "format": "datetime" },
+            "pds": { "type": "string", "format": "uri", "description": "The PDS's endpoint." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["requested"],
+          "properties": {
+            "requested": { "type": "boolean", "description": "Whether this cairn asked for the account." }
+          }
+        }
+      }
+    }
+  }
+}

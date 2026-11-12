@@ -92,6 +92,9 @@ pub struct StatusView {
     /// The keys: identities unable to sign, lost
     /// identities, and the key directory's state.
     pub keys: KeyHeader,
+    /// Labeler accounts a trusted PDS created that this cairn did not ask
+    /// for, the last 30 days': `(pds, handle, did)`.
+    pub unrequested: Vec<(String, String, String)>,
 }
 
 /// Where the header's facts come from.
@@ -179,8 +182,30 @@ impl StatusView {
                 }
             }
         }
+        v.unrequested = unrequested_accounts(pool).await?;
         Ok(v)
     }
+}
+
+/// The labeler accounts a trusted PDS created that this cairn did not ask
+/// for, the last 30 days' (at most 20): `(pds, handle, did)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn unrequested_accounts(
+    pool: &PgPool,
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT coalesce(body->>'pds', ''), coalesce(body->>'handle', ''),
+                coalesce(body->>'did', '')
+         FROM config_change
+         WHERE kind = $1 AND created_at > now() - interval '30 days'
+         ORDER BY id DESC LIMIT 20",
+    )
+    .bind(crate::model::labeler::setup::ACCOUNT_UNREQUESTED)
+    .fetch_all(pool)
+    .await
 }
 
 /// The header alone.

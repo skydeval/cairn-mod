@@ -22,6 +22,7 @@
 //! - **Publishing**: the records each identity publishes, their
 //!   read-back, drift and the publish plan ([`publish`]).
 
+pub mod account;
 pub mod import;
 pub mod keyring;
 pub mod keys;

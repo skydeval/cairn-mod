@@ -999,7 +999,8 @@ where
     let publisher = Arc::new(
         ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
             .with_key_dir(loaded.config.labelers.key_dir.clone())
-            .with_labelers(labelers.clone()),
+            .with_labelers(labelers.clone())
+            .with_signer(signer(Arc::new(SystemClock))),
     );
     let flows = Flows::new(
         Arc::new(Client::new(&loaded.config, oauth_key)),
@@ -1855,6 +1856,7 @@ mod tests {
                     label_key: Some(&key.public_multibase()),
                     repo_key: None,
                     pds_url: None,
+                    handle: None,
                 })
                 .unwrap(),
             )

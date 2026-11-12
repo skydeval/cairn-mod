@@ -116,7 +116,7 @@
 # pronouns.cairn.example {
 #	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 #
-#	@labels path /.well-known/did.json /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/com.atproto.moderation.createReport
+#	@labels path /.well-known/did.json /.well-known/atproto-did /xrpc/com.atproto.label.queryLabels /xrpc/com.atproto.label.subscribeLabels /xrpc/com.atproto.moderation.createReport
 #	handle @labels {
 #		reverse_proxy cairn:8080
 #	}
