@@ -5,6 +5,7 @@
 {% block banners %}{% include "status.html" %}{% endblock %}
 {% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · {% if name.is_empty() %}New labeler{% else %}{% if id > 0 %}<a href="/ui/labelers/{{ id }}">{{ name }}</a>{% else %}{{ name }}{% endif %}{% endif %} · Setup{% endblock %}
 {% block content %}
+{% if id > 0 && !name.is_empty() %}<p class="back"><a href="/ui/labelers/{{ id }}">← {{ name }}</a></p>{% else %}<p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>{% endif %}
 <h1>{% if name.is_empty() %}New labeler{% else %}Set up {{ name }}{% endif %}</h1>
 <ol class="steps">{% for s in steps %}<li class="{% if s.done %}done{% endif %}{% if s.current %} current{% endif %}">{% if s.href.is_empty() %}{{ s.title }}{% else %}<a href="{{ s.href }}"{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}</a>{% endif %}{% if s.done %} ✓{% endif %}</li>{% endfor %}</ol>
 {% if side == "private" %}<p class="banner twin-steps">These steps set up the private twin.</p>{% endif %}

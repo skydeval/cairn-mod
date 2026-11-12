@@ -104,11 +104,7 @@ async fn my_labelers(
 
 /// A `to` that stays on cairn's UI.
 fn safe_to(to: &str) -> String {
-    if to.starts_with("/ui") && !to.starts_with("//") && !to.contains("://") {
-        to.to_owned()
-    } else {
-        "/ui".to_owned()
-    }
+    super::nav::return_to_or(to, "/ui").to_owned()
 }
 
 /// The switcher page.

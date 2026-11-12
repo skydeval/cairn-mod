@@ -1,8 +1,10 @@
 {% extends "screen.html" %}
 {% block title %}reveal{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Reveal{% endblock %}
+{% block eyebrow %}<a href="{{ crate::ui::nav::subject_href(crate::ui::nav::account_of(uri)) }}">{{ crate::ui::nav::account_of(uri) }}</a> · <a href="{{ crate::ui::nav::subject_href(uri) }}">Post</a> · Reveal{% endblock %}
 {% block content %}
+<div hx-history="false" hidden></div>
+<p class="back"><a href="{{ crate::ui::nav::subject_href(uri) }}">← The post</a></p>
 <h1>Nothing revealed</h1>
 <p class="fetch-refused banner bad">{{ error }}: {{ why }}</p>
 <p>No reveal was recorded. {{ uri }}</p>

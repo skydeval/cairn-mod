@@ -37,7 +37,7 @@ use axum::response::{IntoResponse, Response};
 use super::report::{posted, refusal};
 use super::reports::{active_members, visible_queues};
 use super::status::StatusView;
-use super::{UiState, no_store, page, render, see_other, signed_in};
+use super::{UiState, nav, no_store, page, render, see_other, see_other_at, signed_in};
 use crate::auth::roles::{Grants, Permission};
 use crate::config::Mode;
 use crate::error::Error;
@@ -327,8 +327,15 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
     ))
 }
 
-fn back() -> Response {
-    no_store(see_other(QUEUES_PATH))
+/// Back to the screen, at the section `anchor` (without script; live editing
+/// swaps the section in place).
+fn back(anchor: &str) -> Response {
+    no_store(see_other_at(QUEUES_PATH, anchor))
+}
+
+/// Back to queue `id`'s card.
+fn back_to(id: i32) -> Response {
+    back(&format!("queue-{id}"))
 }
 
 fn bad(msg: &str) -> Response {
@@ -371,7 +378,7 @@ pub async fn create(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     match create_queue_as(&st.pool, s.labeler_id, &q, &s.did, s.role).await {
         Ok(row) => {
             tracing::info!(event = "ui_queue_created", queue = row.id, by = %s.did);
-            back()
+            back_to(row.id)
         }
         Err(e) => refusal(&e),
     }
@@ -406,7 +413,7 @@ pub async fn update(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     match update_queue_as(&st.pool, s.labeler_id, &u, &s.did, s.role).await {
         Ok(_) => {
             tracing::info!(event = "ui_queue_updated", queue = queue_id, by = %s.did);
-            back()
+            back_to(queue_id)
         }
         Err(e) => refusal(&e),
     }
@@ -432,7 +439,7 @@ pub async fn delete(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     match delete_queue_as(&st.pool, s.labeler_id, queue_id, target, &s.did, s.role).await {
         Ok(moved) => {
             tracing::info!(event = "ui_queue_deleted", queue = queue_id, moved, by = %s.did);
-            back()
+            no_store(see_other(&nav::with_outcome(QUEUES_PATH, "deleted")))
         }
         Err(e) => refusal(&e),
     }
@@ -454,7 +461,7 @@ pub async fn route(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -
     match route_reports_as(&st.pool, s.labeler_id, start, end, s.role, &st.service_did).await {
         Ok(r) => {
             tracing::info!(event = "ui_reports_routed", start, end, assigned = r.assigned, unmatched = r.unmatched, by = %s.did);
-            back()
+            back("route-reports")
         }
         Err(e) => refusal(&e),
     }
@@ -474,7 +481,7 @@ pub async fn join(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
     match join_as(&st.pool, s.labeler_id, &s.did, s.role, queue_id, &did).await {
         Ok(_) => {
             tracing::info!(event = "ui_queue_joined", queue = queue_id, member = %did, by = %s.did);
-            back()
+            back_to(queue_id)
         }
         Err(e) => refusal(&e),
     }
@@ -494,7 +501,7 @@ pub async fn leave(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -
     match leave_as(&st.pool, s.labeler_id, &s.did, s.role, queue_id, &did).await {
         Ok(()) => {
             tracing::info!(event = "ui_queue_left", queue = queue_id, member = %did, by = %s.did);
-            back()
+            back_to(queue_id)
         }
         Err(e) => refusal(&e),
     }

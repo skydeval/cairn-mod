@@ -3,8 +3,9 @@
 {% block title %}report {{ r.id }}{% endblock %}
 {% block nav %}{% let current = "reports" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Report{% endblock %}
+{% block eyebrow %}<a href="{{ r.list }}">Reports</a> · Report {{ r.id }}{% endblock %}
 {% block content %}
+<p class="back"><a href="{{ r.list }}">← Reports</a></p>
 <h1>Report {{ r.id }}</h1>
 {% if !r.notice.is_empty() %}<p class="notice" data-notice>{{ r.notice }}</p>{% endif %}
 <p class="report-nav"><a class="list" href="{{ r.list }}">Back to the list</a>{% if !r.prev.is_empty() %} · <a class="prev" href="{{ r.prev }}">Previous report</a>{% endif %}{% if !r.next.is_empty() %} · <a class="next" href="{{ r.next }}">Next report</a>{% endif %}</p>

@@ -3,12 +3,13 @@
 {% block title %}link safety rule{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Configure{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/safelink">Link safety</a> · Rule{% endblock %}
 {% block content %}
+<p class="back"><a href="/ui/configure/safelink">← All rules</a></p>
 <h1>Configure</h1>
 <nav class="tabs" aria-label="Configure"><a href="/ui/configure/safelink" aria-current="page">Link safety</a></nav>
 <nav class="tabs views" aria-label="Link safety"><a href="/ui/configure/safelink" aria-current="page">Rules</a><a href="/ui/configure/safelink/events">Events</a></nav>
-<section class="card rule">
+<section class="card rule" id="rule" data-oob>
 <h2>Rule</h2>
 <dl class="rule-detail"><dt>URL or domain</dt><dd><code class="rule-url" id="rule-url">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url">Copy</button></dd>
 <dt>Pattern</dt><dd>{{ r.pattern_label }}</dd>
@@ -21,7 +22,7 @@
 <dt>Comment</dt><dd class="comment">{{ r.comment }}</dd></dl>
 <form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form>
 </section>
-{% if edit %}<section class="card edit">
+{% if edit %}<section class="card edit" id="rule-edit" hx-target="this">
 <h2>{% if r.default_source %}Edit{% else %}Edit (replace){% endif %}</h2>
 <p class="sharing-note">{{ sharing_note }}</p>
 {% if r.default_source %}<p class="clears-note">{{ clears_note }}</p>{% else %}<p class="replace-note">{{ replace_note }}</p>{% endif %}
@@ -31,7 +32,7 @@
 <label>Comment <textarea name="comment">{{ r.comment }}</textarea></label>
 <button>{% if r.default_source %}Save{% else %}Replace{% endif %}</button></form>
 </section>
-<section class="card remove">
+<section class="card remove" id="rule-remove">
 <h2>Remove</h2>
 <p class="sharing-note">{{ sharing_note }}</p>
 {% if !r.default_source %}<p class="resync-note">{{ resync_note }}</p>{% endif %}

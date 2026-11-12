@@ -2,12 +2,13 @@
 {% block title %}analytics detail{% endblock %}
 {% block nav %}{% let current = "analytics" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% if !notice.is_empty() %}<p class="banner ok" data-notice>{{ notice }}</p>{% endif %}{% endblock %}
-{% block eyebrow %}Moderation · Analytics · Detail{% endblock %}
+{% block eyebrow %}<a href="/ui/analytics">Analytics</a> · {{ group_name }}{% endblock %}
 {% block content %}
+<p class="back"><a href="/ui/analytics">← Analytics</a></p>
 <h1>{{ group_name }}</h1>
 <p class="muted">{{ start }} to {{ end }}{% if !updated.is_empty() %} · <span class="updated">{{ updated }}</span>{% endif %} · <a href="/ui/analytics">Overview</a></p>
 {% if !backlog.is_empty() %}<p class="backlog">{{ backlog }}</p>{% endif %}
-<form method="get" action="/ui/analytics/detail" class="filters">
+<form method="get" action="/ui/analytics/detail" class="filters" hx-get="/ui/analytics/detail">
 {% for f in group_fields %}<input type="hidden" name="{{ f.0 }}" value="{{ f.1 }}">{% endfor %}<input type="hidden" name="view" value="{{ view }}">
 <label>From <input name="start" value="{{ start }}"></label>
 <label>to <input name="end" value="{{ end }}"></label>

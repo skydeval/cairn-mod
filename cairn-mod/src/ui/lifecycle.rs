@@ -376,7 +376,8 @@ pub async fn post(
         tracing::warn!(event = "labeler_config_reload_failed", error = %Error::from(e));
     }
     match op.as_str() {
-        "delete" => no_store(see_other(LIST_PATH)),
+        // The list, with a notice (`super::nav`).
+        "delete" => no_store(see_other(&super::nav::with_outcome(LIST_PATH, "deleted"))),
         "disable" => no_store(see_other(&format!("{}?done=disabled", page_path(id)))),
         _ => no_store(see_other(&format!("{}?done=enabled", page_path(id)))),
     }

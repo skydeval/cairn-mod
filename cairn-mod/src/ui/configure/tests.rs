@@ -34,7 +34,10 @@ async fn policies_tab(pool: PgPool) {
             ],
         )
         .await;
-    assert_eq!((s, loc.as_str()), (303, "/ui/configure/policies"));
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/configure/policies#add-policy")
+    );
     let (v, role) = option(&pool, settings::POLICY_LIST).await.unwrap();
     assert_eq!(role.as_deref(), Some(ROLE_ADMIN));
     let p = &v["anti-harassment"];
@@ -185,7 +188,10 @@ async fn priority_levels_and_sets(pool: PgPool) {
             &[("csrf", mc), ("op", "create"), ("name", "blocked")],
         )
         .await;
-    assert_eq!((s, loc.as_str()), (303, "/ui/configure/sets?set=blocked"));
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/configure/sets?set=blocked#set-values")
+    );
     e.post(
         "/ui/configure/sets",
         &m,
@@ -210,14 +216,35 @@ async fn priority_levels_and_sets(pool: PgPool) {
         )
         .await;
     assert_eq!(s, 401);
-    let (s, _, _) = e
+    // A set's screen: the trail to Configure and its Sets tab, and the way
+    // back to the list.
+    let body = crate::ui::reports_tests::unescape(&body);
+    assert!(body.contains(
+        "<p class=\"eyebrow\"><a href=\"/ui/configure\">Configure</a> · <a href=\"/ui/configure/sets\">Sets</a> · blocked</p>"
+    ), "{body}");
+    assert!(body.contains("<a href=\"/ui/configure/sets\">← All sets</a>"));
+    // Deleting it lands on the list, with a notice.
+    let (s, loc, _) = e
         .post(
             "/ui/configure/sets",
             &m,
             &[("csrf", mc), ("op", "delete"), ("name", "blocked")],
         )
         .await;
-    assert_eq!(s, 303);
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/configure/sets?outcome=deleted")
+    );
+    let (_, list) = e.get(&loc, &m).await;
+    assert!(
+        list.contains("data-notice role=\"status\">Deleted.</p>"),
+        "{list}"
+    );
+    let (_, list) = e.get("/ui/configure/sets?outcome=%3Cb%3E", &m).await;
+    assert!(
+        !list.contains("class=\"banner ok outcome\""),
+        "an unknown word shows nothing"
+    );
 }
 
 /// ,: the Configure tabs read and write the session's

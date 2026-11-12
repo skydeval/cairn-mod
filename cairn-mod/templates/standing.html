@@ -1,10 +1,11 @@
 {% extends "screen.html" %}
-{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro csrf_input() %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="return_to" value="{{ crate::ui::nav::href("/ui/subject/standing", "did", account) }}">{% endmacro %}
 {% block title %}standing{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Subject{% endblock %}
+{% block eyebrow %}<a href="{{ subject_link }}">{{ account }}</a> · Standing{% endblock %}
 {% block content %}
+<p class="back"><a href="{{ subject_link }}">← Subject</a></p>
 <h1>Subject</h1>
 <nav class="tabs" aria-label="Account views"><a href="{{ subject_link }}">Subject</a><a href="{{ inbox_link }}">Inbox preview</a><a href="#" aria-current="page">Standing</a></nav>
 <section class="card standing">
@@ -14,7 +15,7 @@
 {% if strike.is_empty() %}<p class="muted">No strikes recorded.</p>{% else %}
 <dl class="facts">{% for (k, v) in strike %}<div class="fact"><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}</dl>{% endif %}
 </section>
-<section class="card">
+<section class="card" id="reporter-mute">
 <h2>Reporter mute</h2>
 {% if reporter_muted_until.is_empty() %}<p>Reporting is not muted.</p>{% else %}<p>Reporting muted until {{ reporter_muted_until }}.</p>{% endif %}
 {% if enforce %}<form method="post" action="{{ action_path }}" class="inline" hx-post="{{ action_path }}">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventMuteReporter">

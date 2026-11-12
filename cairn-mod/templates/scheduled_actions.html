@@ -5,7 +5,7 @@
 {% block eyebrow %}Moderation · Scheduled actions{% endblock %}
 {% block content %}
 <h1>Scheduled actions</h1>
-<form method="get" action="/ui/scheduled-actions" class="filters">
+<form method="get" action="/ui/scheduled-actions" class="filters" hx-get="/ui/scheduled-actions" hx-target="#scheduled-results">
 <fieldset><legend>Status</legend>
 {% for o in statuses %}<label><input type="checkbox" name="status" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.value }}</label>
 {% endfor %}</fieldset>
@@ -14,6 +14,7 @@
 <label>Ends before <input type="datetime-local" name="ends_before" value="{{ ends_before }}"></label>
 <button class="secondary">Filter</button>
 </form>
+<div id="scheduled-results" hx-target="this">
 {% if cards.is_empty() %}<p class="empty">No scheduled actions.</p>{% else %}
 <form method="post" action="{{ cancel_path }}" class="stack" hx-confirm="Cancel the selected scheduled actions?" hx-post="{{ cancel_path }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/ui/scheduled-actions">
@@ -36,4 +37,5 @@
 <button class="danger">Cancel selected</button>{% endif %}
 </form>{% endif %}
 {% match next %}{% when Some with (link) %}<a class="next" href="{{ link }}">Next page</a>{% when None %}{% endmatch %}
+</div>
 {% endblock %}

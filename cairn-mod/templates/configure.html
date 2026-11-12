@@ -3,8 +3,9 @@
 {% block title %}configure{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Configure{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · {% for t in tabs %}{% if t.current %}{% if set_name.is_empty() %}{{ t.label }}{% else %}<a href="{{ t.href }}">{{ t.label }}</a> · {{ set_name }}{% endif %}{% endif %}{% endfor %}{% endblock %}
 {% block content %}
+{% if set_name.is_empty() %}<p class="back"><a href="/ui/configure">← Configure</a></p>{% else %}<p class="back"><a href="/ui/configure/sets">← All sets</a></p>{% endif %}
 <h1>Configure</h1>
 {% let ctab = tab %}{% include "configure_tabs.html" %}
 {% if !edit && tab != "thresholds" %}<p class="muted">Read only: {% if tab == "sets" %}moderators and admins{% else %}admins{% endif %} edit this tab.</p>{% endif %}
@@ -60,12 +61,12 @@
 <label>Description <input name="description"></label>
 <button>Create</button></form></section>{% endif %}
 {% endif %}
-{% if !set_name.is_empty() %}<section class="card" id="set-values" hx-target="this"><h2>{{ set_name }}</h2>
+<div id="set-view" data-oob>{% if !set_name.is_empty() %}<section class="card" id="set-values" hx-target="this"><h2>{{ set_name }}</h2>
 {% if set_values.is_empty() %}<p class="empty">No values.</p>{% else %}<ul class="values">{% for v in set_values %}<li><code>{{ v }}</code></li>{% endfor %}</ul>{% endif %}
 {% if !next.is_empty() %}<p><a href="{{ next }}">Next page</a></p>{% endif %}
 {% if edit %}<form method="post" action="/ui/configure/sets" class="stack" hx-post="/ui/configure/sets">{% call csrf_input() %}<input type="hidden" name="name" value="{{ set_name }}">
 <label>Values (one per line or comma-separated) <textarea name="values"></textarea></label>
 <div class="row"><button name="op" value="add">Add</button> <button name="op" value="remove" class="secondary">Remove</button></div></form>
 <form method="post" action="/ui/configure/sets" class="inline" hx-confirm="Delete the set {{ set_name }}?" hx-post="/ui/configure/sets">{% call csrf_input() %}<input type="hidden" name="name" value="{{ set_name }}"><input type="hidden" name="op" value="delete"><button class="danger">Delete set</button></form>{% endif %}
-</section>{% endif %}
+</section>{% endif %}</div>
 {% endblock %}

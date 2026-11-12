@@ -118,6 +118,24 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
             .await;
         assert_eq!((code, loc.as_str()), (303, "/ui/queue"));
     }
+    // Back to where the form was, with its filters; never off the site.
+    for (back, to) in [
+        ("/ui/queue?tag=a&cursor=2", "/ui/queue?tag=a&cursor=2"),
+        ("//evil.example/ui/queue", WORKSPACE_PATH),
+        ("https://evil.example/ui/queue", WORKSPACE_PATH),
+        ("/\\evil.example", WORKSPACE_PATH),
+        ("/ui/../xrpc/x", WORKSPACE_PATH),
+        ("/xrpc/x", WORKSPACE_PATH),
+    ] {
+        let (code, loc, _) = e
+            .post(
+                ADD_PATH,
+                &m,
+                &[("csrf", m.csrf.as_str()), ("subject", A), ("back", back)],
+            )
+            .await;
+        assert_eq!((code, loc.as_str()), (303, to), "{back}");
+    }
     assert_eq!(list(&pool, MODERATOR).await, [A, B]);
     assert!(list(&pool, TRIAGE).await.is_empty(), "lists are per member");
     let (_, _, _) = e

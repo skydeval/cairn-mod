@@ -13,7 +13,9 @@
 //! Routes: `GET` [`TEMPLATES_PATH`], `POST <it>/create`, `GET <it>/{id}`,
 //! `POST <it>/{id}/edit`, `POST <it>/{id}/delete` (the delete form needs
 //! its confirmation box ticked; HTML enforces it, the server checks again).
-//! Every post carries the CSRF token.
+//! Every post carries the CSRF token. A create lands on the new template's
+//! screen, a save on the same one, a delete on the list with a notice
+//! ([`super::nav`]).
 
 use askama::Template;
 use axum::body::Bytes;
@@ -25,7 +27,10 @@ use super::actions::Fields;
 use super::screens::when;
 use super::session::Session;
 use super::status::StatusView;
-use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use super::{
+    UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, see_other_at,
+    signed_in,
+};
 use crate::communication::templates::{
     self, NewTemplate, Template as Row, TemplatePatch, Verb, require_moderator,
 };
@@ -269,9 +274,13 @@ pub async fn create(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         lang: Some(v.lang.clone()),
     };
     match templates::create(&st.pool, s.labeler_id, &s.did, &t).await {
-        Ok(_) => {
+        // The new template's own screen (its trail leads back to the list).
+        Ok(t) => {
             after_write(&st).await;
-            no_store(see_other(TEMPLATES_PATH))
+            no_store(see_other(&nav::with_outcome(
+                &format!("{TEMPLATES_PATH}/{}", t.id),
+                "created",
+            )))
         }
         Err(e) => match form_error(e) {
             Ok(msg) => {
@@ -343,9 +352,13 @@ pub async fn edit(
         disabled: Some(v.disabled),
     };
     match templates::update(&st.pool, s.labeler_id, &s.did, id, &p).await {
+        // Back to this template's screen, at the form.
         Ok(_) => {
             after_write(&st).await;
-            no_store(see_other(TEMPLATES_PATH))
+            no_store(see_other_at(
+                &format!("{TEMPLATES_PATH}/{id}"),
+                "template-edit",
+            ))
         }
         Err(e) => match form_error(e) {
             Ok(msg) => {
@@ -387,9 +400,10 @@ pub async fn delete(
         ));
     }
     match templates::delete(&st.pool, s.labeler_id, &s.did, id).await {
+        // The list, with a notice.
         Ok(()) => {
             after_write(&st).await;
-            no_store(see_other(TEMPLATES_PATH))
+            no_store(see_other(&nav::with_outcome(TEMPLATES_PATH, "deleted")))
         }
         Err(e) => e.into_response(),
     }

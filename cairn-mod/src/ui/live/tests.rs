@@ -5,7 +5,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::auth::roles::Role;
-use crate::ui::reports_tests::{ADMIN, Env, Who, env, signed_in_as, unescape};
+use crate::ui::reports_tests::{ADMIN, Env, TRIAGE, Who, env, signed_in_as, unescape};
 
 const PAGE: &str = "<!doctype html><html><body><main id=\"main\">\
 <p class=\"banner\" data-notice>Saved with a warning.</p>\
@@ -100,8 +100,10 @@ async fn a_live_save_answers_the_card_alone(pool: PgPool) {
         .send()
         .await
         .unwrap();
+    // Back to the tab, at the card (the browser without script lands there).
+    let at = format!("{tab}#add-policy");
     assert_eq!(r.status(), 303);
-    assert_eq!(r.headers()["location"], tab);
+    assert_eq!(r.headers()["location"], at.as_str());
     assert!(policies(&pool).await.contains("Anti Harassment"));
     // The followed GET keeps htmx's headers: the card, and the list.
     let r = live(e.http.get(e.url(tab)), &e, "add-policy", tab)
@@ -130,11 +132,11 @@ async fn a_live_save_answers_the_card_alone(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["hx-redirect"], tab);
+    assert_eq!(r.headers()["hx-redirect"], at.as_str());
     assert!(r.headers().get("location").is_none());
     // Without htmx: the plain redirect, the whole page after it.
     let (s, loc, _) = e.post(tab, &a, &form(&a, "Third")).await;
-    assert_eq!((s, loc.as_str()), (303, tab));
+    assert_eq!((s, loc), (303, at));
     let (s, page) = e.get(tab, &a).await;
     assert_eq!(s, 200);
     assert!(page.contains("<!doctype html>") && page.contains("Third"));
@@ -181,6 +183,122 @@ async fn a_refused_live_save_is_a_notice_in_place(pool: PgPool) {
     let (s, _, page) = e.post(tab, &a, &form(&a, "A, B")).await;
     assert_eq!(s, 400);
     assert!(page.contains("<!doctype html>") && page.contains("comma"));
+}
+
+/// Every form on the screens that changes something carries the session's
+/// CSRF token: a live form sends the same field as the plain POST.
+#[crate::testing::cairn_test]
+async fn every_change_form_carries_its_csrf_token(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    crate::ui::reports_tests::queue(&pool, "Spam", false).await;
+    let token = format!("name=\"csrf\" value=\"{}\"", a.csrf);
+    let (mut screens, mut forms) = (0, 0);
+    for path in [
+        "/ui/queue",
+        "/ui/reports",
+        "/ui/queues",
+        "/ui/events",
+        "/ui/scheduled-actions",
+        "/ui/workspace",
+        "/ui/analytics",
+        "/ui/communication-templates",
+        "/ui/team",
+        "/ui/configure/roles",
+        "/ui/outbox",
+        "/ui/configure/policies",
+        "/ui/configure/protected-tags",
+        "/ui/configure/severity-levels",
+        "/ui/configure/priority-levels",
+        "/ui/configure/sets",
+        "/ui/configure/safelink",
+        "/ui/configure/labelers",
+        "/ui/appearance",
+    ] {
+        let (s, page) = e.get(path, &a).await;
+        if s != 200 {
+            continue;
+        }
+        screens += 1;
+        for f in page.split("<form").skip(1) {
+            let f = &f[..f.find("</form>").unwrap_or(f.len())];
+            let open = &f[..f.find('>').unwrap_or(f.len())];
+            if open.contains("method=\"post\"") || open.contains("hx-post=") {
+                assert!(f.contains(&token), "{path}: {f}");
+                forms += 1;
+            }
+        }
+    }
+    assert!(
+        screens >= 15 && forms >= 25,
+        "{screens} screens, {forms} forms"
+    );
+}
+
+async fn queues_with(pool: &PgPool, id: i32) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM report_queue WHERE id = $1 AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A live change is refused as the plain POST is, without its CSRF token
+/// or without the permission, and changes nothing; with both, a delete
+/// lands on its list in place, with a notice.
+#[crate::testing::cairn_test]
+async fn a_live_change_keeps_its_csrf_and_permission_checks(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
+    let q = crate::ui::reports_tests::queue(&pool, "Spam", false).await;
+    let qid = q.to_string();
+    let (qs, del) = ("/ui/queues", "/ui/queues/delete");
+    for (who, form) in [
+        (&a, vec![("queue", qid.as_str())]),
+        (&t, vec![("csrf", t.csrf.as_str()), ("queue", qid.as_str())]),
+    ] {
+        let r = live(e.http.post(e.url(del)), &e, "queues", qs)
+            .header("cookie", &who.cookie)
+            .form(&form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["hx-reswap"], "afterbegin");
+        let body = r.text().await.unwrap();
+        assert!(
+            body.starts_with("<p class=\"banner live-notice\" data-notice role=\"alert\">"),
+            "{body}"
+        );
+        assert_eq!(queues_with(&pool, q).await, 1, "nothing deleted");
+    }
+    let r = live(e.http.post(e.url(del)), &e, "queues", qs)
+        .header("cookie", &a.cookie)
+        .form(&[("csrf", a.csrf.as_str()), ("queue", qid.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/ui/queues?outcome=deleted");
+    assert_eq!(queues_with(&pool, q).await, 0);
+    let r = live(
+        e.http.get(e.url("/ui/queues?outcome=deleted")),
+        &e,
+        "queues",
+        qs,
+    )
+    .header("cookie", &a.cookie)
+    .send()
+    .await
+    .unwrap();
+    let body = unescape(&r.text().await.unwrap());
+    assert!(
+        body.starts_with(
+            "<div id=\"queues\" hx-target=\"this\"><p class=\"banner ok outcome\" data-notice role=\"status\">Deleted.</p>"
+        ),
+        "{body}"
+    );
 }
 
 #[crate::testing::cairn_test]

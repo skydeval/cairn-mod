@@ -450,6 +450,58 @@ async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
     assert!(screen.contains("class=\"reveal-held\""), "{screen}");
     assert!(screen.contains("Reveal current version"));
     assert!(!screen.contains(MARK_TEXT));
+    // A record's trail leads to its account. Its way back is the screen it
+    // was opened from (a `return_to`, else a same-origin Referer), checked;
+    // else the account.
+    let account = crate::ui::nav::subject_href(AUTHOR);
+    let back =
+        |to: &str, label: &str| format!("<p class=\"back\"><a href=\"{to}\">← {label}</a></p>");
+    assert!(screen.contains(&back(&account, "The account")), "{screen}");
+    assert!(screen.contains(&format!("<p class=\"eyebrow\"><a href=\"{account}\">")));
+    let here = format!("http://{}", e.addr);
+    for (referer, return_to, want) in [
+        (
+            format!("{here}/ui/reports?status=open"),
+            "",
+            back("/ui/reports?status=open", "Reports"),
+        ),
+        (
+            format!("{here}/ui/queue"),
+            "/ui/events?type=x",
+            back("/ui/events?type=x", "Events"),
+        ),
+        (
+            "https://evil.example/ui/reports".to_owned(),
+            "",
+            back(&account, "The account"),
+        ),
+        (
+            format!("{here}//evil.example"),
+            "https://evil.example/",
+            back(&account, "The account"),
+        ),
+        (
+            format!("{here}/ui/subject?subject=did%3Aplc%3Aa"),
+            "",
+            back(&account, "The account"),
+        ),
+    ] {
+        let mut q = vec![("subject", p1.as_str())];
+        if !return_to.is_empty() {
+            q.push(("return_to", return_to));
+        }
+        let r = e
+            .http
+            .get(format!("{here}/ui/subject"))
+            .query(&q)
+            .header("cookie", &triage.0)
+            .header("referer", &referer)
+            .send()
+            .await
+            .unwrap();
+        let body = unescape(&r.text().await.unwrap());
+        assert!(body.contains(&want), "{referer} {return_to}: {want}");
+    }
 
     let a = e.reveal(&triage, &p1, &[]).await;
     assert_eq!(a.status, 200, "{}", a.body);
@@ -459,6 +511,24 @@ async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
         assert!(a.body.contains(m), "{m} not rendered");
     }
     assert!(a.body.contains("The author is not notified"));
+    // Kept out of htmx's history (no snapshot of the revealed page is
+    // stored, and the screens keep no history cache at all), and every
+    // reveal form is a full navigation, never a swap into another page.
+    assert!(a.body.contains("<div hx-history=\"false\" hidden></div>"));
+    assert!(a.body.contains("\"historyCacheSize\":0"));
+    for s in [&a.body, &screen] {
+        for f in s.split("<form").skip(1) {
+            let f = &f[..f.find("</form>").unwrap_or(f.len())];
+            if f.contains("action=\"/ui/reveal\"") {
+                assert!(!f.contains("hx-post") && !f.contains("hx-push-url"), "{f}");
+            }
+        }
+    }
+    // The way back to the post, and its trail.
+    assert!(a.body.contains(&format!(
+        "<p class=\"back\"><a href=\"{}\">← The post</a></p>",
+        crate::ui::nav::subject_href(&p1)
+    )));
     assert_eq!(
         views(&pool).await,
         [(

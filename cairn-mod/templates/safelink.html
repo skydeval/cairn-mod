@@ -3,8 +3,9 @@
 {% block title %}link safety{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Configure{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · {% if rules_view %}Link safety{% else %}<a href="/ui/configure/safelink">Link safety</a> · Events{% endif %}{% endblock %}
 {% block content %}
+{% if rules_view %}<p class="back"><a href="/ui/configure">← Configure</a></p>{% else %}<p class="back"><a href="/ui/configure/safelink">← Rules</a></p>{% endif %}
 <h1>Configure</h1>
 {% let ctab = "safelink" %}{% include "configure_tabs.html" %}
 <p class="muted">URL and domain rules for the link services that follow cairn. cairn matches no link against them itself.</p>

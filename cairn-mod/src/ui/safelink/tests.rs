@@ -253,7 +253,18 @@ async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
             ],
         )
         .await;
-    assert_eq!((s, loc.as_str()), (303, SAFELINK_PATH));
+    // A new rule lands on its own screen.
+    assert_eq!(
+        (s, loc.as_str()),
+        (
+            303,
+            format!(
+                "{SAFELINK_PATH}/rules/{}#rule",
+                id_of(&pool, "https://bad.example/path").await
+            )
+            .as_str()
+        )
+    );
     let r: (String, String, Option<String>, String) = sqlx::query_as(
         "SELECT url, source, comment, created_by FROM safelink_rule WHERE pattern = 'url'",
     )
@@ -305,7 +316,12 @@ async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
         assert!(page.contains(note), "{note}");
     }
     assert!(page.contains("class=\"remove-form\""));
-    let (s, _, _) = e
+    // Its trail leads back to the rules.
+    assert!(
+        page.contains("<p class=\"back\"><a href=\"/ui/configure/safelink\">← All rules</a></p>"),
+        "{page}"
+    );
+    let (s, loc, _) = e
         .post(
             &format!("{SAFELINK_PATH}/rules/{own}/edit"),
             &m,
@@ -317,7 +333,11 @@ async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
             ],
         )
         .await;
-    assert_eq!(s, 303);
+    // A save stays on the rule's screen, at the form.
+    assert_eq!(
+        (s, loc),
+        (303, format!("{SAFELINK_PATH}/rules/{own}#rule-edit"))
+    );
     let c: Option<String> = sqlx::query_scalar("SELECT comment FROM safelink_rule WHERE id = $1")
         .bind(own)
         .fetch_one(&pool)
@@ -367,14 +387,18 @@ async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
     // Remove, with the rule's own source.
     seed(&pool, "other.example", "domain", "feedB", None).await;
     let other = id_of(&pool, "other.example").await;
-    let (s, _, _) = e
+    let (s, loc, _) = e
         .post(
             &format!("{SAFELINK_PATH}/rules/{other}/remove"),
             &m,
             &[("csrf", &m.csrf), ("comment", " done ")],
         )
         .await;
-    assert_eq!(s, 303);
+    // Removing lands on the list, with a notice.
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/configure/safelink?outcome=removed")
+    );
     let last = event_types(&pool).await.pop().unwrap();
     assert_eq!(
         last,

@@ -7,4 +7,4 @@
 <input type="hidden" name="comment" value="{{ r.comment }}">{% for p in r.policies %}<input type="hidden" name="policy" value="{{ p }}">{% endfor %}
 <input type="hidden" name="severity" value="{{ r.severity }}"><input type="hidden" name="suspension_start" value="{{ r.suspension_start }}">
 <button class="danger">Take the account down again</button></form>
-{% when None %}{% endmatch %}<p><a href="{{ back }}">Back</a></p>{% endblock %}
+{% when None %}{% endmatch %}<p class="back"><a href="{{ back }}">← Back to {{ crate::ui::nav::label_of(back) }}</a></p>{% endblock %}

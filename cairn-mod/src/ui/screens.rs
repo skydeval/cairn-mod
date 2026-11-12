@@ -252,6 +252,9 @@ pub struct QueueRowsTemplate<'a> {
     pub next: Option<String>,
     /// The CSRF token ( Add to workspace).
     pub csrf: &'a str,
+    /// This page of the queue, with its filters (where Add to workspace
+    /// comes back to).
+    pub back: &'a str,
 }
 
 /// The Queue screen.
@@ -274,6 +277,8 @@ pub struct QueueTemplate<'a> {
     pub rows: &'a [QueueLine],
     /// The next page's link.
     pub next: Option<String>,
+    /// This page, with its filters.
+    pub back: &'a str,
 }
 
 /// `GET /ui/queue`.
@@ -365,7 +370,7 @@ pub async fn queue(
                 .unwrap_or_default(),
         })
         .collect();
-    let next = next.map(|c| {
+    let page_of = |cursor: &str| {
         href(
             "/ui/queue",
             &[
@@ -377,10 +382,12 @@ pub async fn queue(
                 ("min_strikes", &f.min_strikes),
                 ("sort", &f.sort),
                 ("muted", &f.muted),
-                ("cursor", &c),
+                ("cursor", cursor),
             ],
         )
-    });
+    };
+    let next = next.map(|c| page_of(&c));
+    let back = page_of(&f.cursor);
     if is_swap(&headers) {
         return no_store(render(
             StatusCode::OK,
@@ -388,6 +395,7 @@ pub async fn queue(
                 rows: &lines,
                 next,
                 csrf: &s.csrf,
+                back: &back,
             },
         ));
     }
@@ -406,6 +414,7 @@ pub async fn queue(
             reasons: reason_options(&st, &f.reason),
             rows: &lines,
             next,
+            back: &back,
         },
     ))
 }

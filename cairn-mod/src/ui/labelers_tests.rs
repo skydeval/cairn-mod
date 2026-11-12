@@ -1064,7 +1064,11 @@ async fn only_an_owner_deletes_a_labeler_and_is_told_what_goes(pool: PgPool) {
         "{page}"
     );
     let (code, to) = e.post(&e.admin, &tab, &delete).await;
-    assert_eq!((code, to.as_str()), (303, LIST_PATH), "{to}");
+    assert_eq!(
+        (code, to),
+        (303, format!("{LIST_PATH}?outcome=deleted")),
+        "the list, with a notice"
+    );
     for sql in [
         format!("SELECT count(*) FROM labeler WHERE id = {id}"),
         format!("SELECT count(*) FROM labeler_identity WHERE labeler_id = {id}"),

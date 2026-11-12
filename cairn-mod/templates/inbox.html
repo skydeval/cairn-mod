@@ -3,19 +3,20 @@
 {% block title %}inbox preview{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Inbox preview{% endblock %}
+{% block eyebrow %}<a href="{{ v.subject_link }}">{{ v.did }}</a> · Inbox preview{% endblock %}
 {% block content %}
+<p class="back"><a href="{{ v.subject_link }}">← Subject</a></p>
 <h1>Account {{ v.did }}</h1>
 <nav class="tabs" aria-label="Account views"><a href="{{ v.subject_link }}">Subject</a><a href="{{ v.inbox_link }}" aria-current="page">Inbox preview</a></nav>
 <p class="preview-note muted">What this account sees in its inbox. Opening this tab marks nothing read.</p>
-{% if !v.notice.is_empty() %}<p class="notice">{{ v.notice }}</p>{% endif %}
+{% if !v.notice.is_empty() %}<p class="notice" data-notice>{{ v.notice }}</p>{% endif %}
 <section class="card inbox-standing">
 <h2>Standing</h2>
 <p class="standing">{{ v.standing }}{% if !v.standing_expires.is_empty() %} until {{ v.standing_expires }}{% endif %} (updated {{ v.standing_updated }})</p>
 </section>
-<section class="card inbox-subjects">
+<section class="card inbox-subjects" id="inbox-subjects">
 <h2>Actioned subjects</h2>
-<form method="get" action="/ui/inbox" class="filters subjects-filter"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="section" value="{{ v.section }}"><input type="hidden" name="reason" value="{{ v.reason }}">
+<form method="get" action="/ui/inbox" class="filters subjects-filter" id="subjects-filter" data-oob hx-get="/ui/inbox" hx-target="#inbox-subjects" hx-swap="outerHTML"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="section" value="{{ v.section }}"><input type="hidden" name="reason" value="{{ v.reason }}">
 <label>Show <select name="filter">{% call opt("all", v.filter) %}{% call opt("pending", v.filter) %}{% call opt("resolved", v.filter) %}{% call opt("unread", v.filter) %}</select></label>
 <label>Sort by <select name="sort">{% call opt("updatedAt", v.sort) %}{% call opt("createdAt", v.sort) %}</select></label>
 <label>Direction <select name="direction">{% call opt("desc", v.direction) %}{% call opt("asc", v.direction) %}</select></label>
@@ -45,10 +46,10 @@
 </details>
 {% endfor %}
 </section>
-<section class="card inbox-notifications">
+<section class="card inbox-notifications" id="inbox-notifications">
 <h2>Notifications</h2>
 <p class="unread-counts">Unread: reports {{ v.unread_reports }}, subjects {{ v.unread_subjects }}, account status {{ v.unread_account }}</p>
-<form method="get" action="/ui/inbox" class="filters notifications-filter"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="filter" value="{{ v.filter }}"><input type="hidden" name="sort" value="{{ v.sort }}"><input type="hidden" name="direction" value="{{ v.direction }}">
+<form method="get" action="/ui/inbox" class="filters notifications-filter" id="notifications-filter" data-oob hx-get="/ui/inbox" hx-target="#inbox-notifications" hx-swap="outerHTML"><input type="hidden" name="did" value="{{ v.did }}"><input type="hidden" name="filter" value="{{ v.filter }}"><input type="hidden" name="sort" value="{{ v.sort }}"><input type="hidden" name="direction" value="{{ v.direction }}">
 <label>Section <select name="section"><option value="">all</option>{% call opt("reports", v.section) %}{% call opt("subjects", v.section) %}{% call opt("accountStatus", v.section) %}</select></label>
 <label>Reason <select name="reason"><option value="">all</option>{% call opt("reportResolved", v.reason) %}{% call opt("reportReopened", v.reason) %}{% call opt("actionTaken", v.reason) %}{% call opt("actionReversed", v.reason) %}{% call opt("appealResolved", v.reason) %}{% call opt("standingChanged", v.reason) %}</select></label>
 <label><input type="checkbox" name="unread" value="true"{% if v.unread %} checked{% endif %}> Unread only</label>

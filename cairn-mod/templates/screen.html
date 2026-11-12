@@ -8,6 +8,7 @@
 {% block nav %}{% endblock %}
 <main id="main" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-Cairn-Live":"1"}'>
 {% block banners %}{% endblock %}
+{% let nav_outcome = crate::ui::nav::outcome() %}{% if !nav_outcome.is_empty() %}<p class="banner ok outcome" data-notice role="status">{{ nav_outcome }}</p>{% endif %}
 <p class="eyebrow">{% block eyebrow %}{% endblock %}</p>
 {% block content %}{% endblock %}
 </main>

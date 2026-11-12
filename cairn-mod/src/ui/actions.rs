@@ -954,10 +954,11 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             "Events cannot be written here.",
         ));
     };
-    let back = {
-        let mut q = url::form_urlencoded::Serializer::new(String::new());
-        q.append_pair("subject", &ev.subject.label_uri());
-        format!("/ui/subject?{}", q.finish())
+    // Back to the screen the form was on: its `return_to` (another of the
+    // subject's views, such as Standing), else the subject's screen.
+    let back = match super::nav::return_to(f.get(super::nav::RETURN_TO)) {
+        Some(to) => to.to_owned(),
+        None => super::nav::subject_href(ev.subject.label_uri()),
     };
     let follow = match super::strikes::prepare(&st, &f, &mut ev).await {
         Ok(Ok(x)) => x,

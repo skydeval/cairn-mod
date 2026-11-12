@@ -45,7 +45,7 @@ use axum::response::{IntoResponse, Response};
 use super::actions::Fields;
 use super::report::{posted, refusal};
 use super::status::StatusView;
-use super::{UiState, no_store, page, render, see_other, signed_in};
+use super::{UiState, nav, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::{Grants, Permission};
 use crate::error::Error;
 use crate::model::safelink::read::{self, EventsQuery, RulesQuery};
@@ -683,8 +683,33 @@ fn no_such_rule() -> Response {
     no_store(page(StatusCode::NOT_FOUND, "link safety", "No such rule."))
 }
 
-fn back() -> Response {
-    no_store(see_other(SAFELINK_PATH))
+/// The rule `url` and `pattern` name now: its screen at `anchor` (a new
+/// rule's, or a replaced one's new entry), else the rules list with
+/// `outcome`.
+async fn landing(
+    st: &UiState,
+    labeler_id: i64,
+    url: &str,
+    pattern: &str,
+    anchor: &str,
+    outcome: &str,
+) -> Response {
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM safelink_rule WHERE labeler_id = $1 AND url = $2 AND pattern = $3",
+    )
+    .bind(labeler_id)
+    .bind(url)
+    .bind(pattern)
+    .fetch_optional(&st.pool)
+    .await
+    .ok()
+    .flatten();
+    match id {
+        Some(id) => no_store(see_other(&format!(
+            "/ui/configure/safelink/rules/{id}#{anchor}"
+        ))),
+        None => no_store(see_other(&nav::with_outcome(SAFELINK_PATH, outcome))),
+    }
 }
 
 /// The stock form's check (): not empty; a `url`
@@ -737,7 +762,8 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
         created_by: None,
     };
     match write::add_rule(&st.pool, s.labeler_id, &s.did, Some(s.role), &input).await {
-        Ok(_) => back(),
+        // The new rule's screen.
+        Ok(ev) => landing(&st, s.labeler_id, &ev.url, &ev.pattern, "rule", "created").await,
         Err(e) => failed(e),
     }
 }
@@ -767,6 +793,7 @@ pub async fn edit(
     let action = f.get("action").to_owned();
     let reason = f.get("reason").to_owned();
     let comment = f.text("comment");
+    let (url, pattern) = (rule.url.clone(), rule.pattern.clone());
     let r = if rule.source == DEFAULT_SOURCE {
         write::update_rule(
             &st.pool,
@@ -802,7 +829,9 @@ pub async fn edit(
         .map(|_| ())
     };
     match r {
-        Ok(()) => back(),
+        // Back to the rule's screen, at the form (a replaced rule's new
+        // entry has a new id).
+        Ok(()) => landing(&st, s.labeler_id, &url, &pattern, "rule-edit", "replaced").await,
         Err(e) => failed(e),
     }
 }
@@ -836,7 +865,8 @@ pub async fn remove(
         created_by: None,
     };
     match write::remove_rule(&st.pool, s.labeler_id, &s.did, role, &input).await {
-        Ok(_) => back(),
+        // The rules list, with a notice.
+        Ok(_) => no_store(see_other(&nav::with_outcome(SAFELINK_PATH, "removed"))),
         Err(e) => failed(e),
     }
 }

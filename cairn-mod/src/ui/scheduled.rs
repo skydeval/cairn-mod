@@ -428,22 +428,27 @@ pub async fn cancel(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     }
     let out = scheduled::cancel(&st.pool, s.labeler_id, &s.did, &dids, comment.as_deref()).await;
     tracing::info!(event = "ui_cancel_scheduled", by = %s.did, cancelled = out.succeeded.len(), failed = out.failed.len());
-    let back = f.get("back");
-    if out.failed.is_empty() && back.starts_with("/ui/") && !back.starts_with("//") {
+    // Back where the form was (checked, else this screen); a cancel that
+    // partly failed says which, in place, with the way back.
+    let back = super::nav::return_to_or(f.get("back"), SCHEDULED_PATH);
+    if out.failed.is_empty() {
         return no_store(see_other(back));
     }
-    let mut msg = format!("Cancelled {}.", out.succeeded.len());
-    if !out.failed.is_empty() {
-        msg.push_str(" Failed: ");
-        msg.push_str(
-            &out.failed
-                .iter()
-                .map(|f| format!("{} ({})", f.subject, f.error))
-                .collect::<Vec<_>>()
-                .join("; "),
-        );
-    }
-    no_store(page(StatusCode::OK, "cancel", &msg))
+    let msg = format!(
+        "Cancelled {}. Failed: {}",
+        out.succeeded.len(),
+        out.failed
+            .iter()
+            .map(|f| format!("{} ({})", f.subject, f.error))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    no_store(super::note_page(
+        "cancel",
+        &msg,
+        back,
+        "Back to where you were",
+    ))
 }
 
 /// The account screen's pending schedule and the subject screen's Add to

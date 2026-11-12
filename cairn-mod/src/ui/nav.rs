@@ -1,0 +1,289 @@
+//! Navigation on every screen (s9 tweaks 1 and 2, first made on the labeler
+//! pages, now everywhere): where a screen sits, the way back, and where each
+//! action lands.
+//!
+//! - **The trail:** a screen below a top-level section names its ancestors in
+//!   its eyebrow, each one a link, the screen itself plain text
+//!   (`Configure · Labelers · name`). A top-level screen (one in the sidebar)
+//!   keeps its plain eyebrow.
+//! - **The back link:** under the eyebrow, `<p class="back">` with one link,
+//!   `← <the parent>`, so no screen needs the browser's back button.
+//! - **Where an action lands:**
+//!   - a save, confirm or apply stays on its screen and section: live
+//!     editing ([`super::live`]) swaps the section in place, and without
+//!     script the redirect comes back to the same screen with `#<section>`;
+//!   - creating something lands on the new thing's screen, whose trail
+//!     leads back to its list;
+//!   - deleting or removing lands on the parent, with a notice: the redirect
+//!     carries `?outcome=<word>` ([`OUTCOME`]) and `screen.html` shows the
+//!     fixed sentence for that word ([`outcome`]); no text from the request
+//!     is ever shown;
+//!   - an action started on another screen goes back to it: the form names
+//!     it in a field (`back`, `to`, [`RETURN_TO`]), checked by
+//!     [`return_to`] before any redirect goes there.
+//! - **Back to where you were:** a screen many others link to (the subject
+//!   screen) offers the way back to the one it was opened from
+//!   ([`came_from`]): a `return_to` in its query, else the page that linked
+//!   to it (its `Referer`, same origin only), each checked by [`return_to`].
+//!   A message page (a refusal without script) links back the same way
+//!   ([`referer`]).
+//!
+//! [`scope`] reads the request's part of this once, for the templates and
+//! the message pages; no screen passes it along.
+
+use axum::extract::Request;
+use axum::http::{HeaderMap, header};
+use axum::middleware::Next;
+use axum::response::Response;
+
+/// The query or form field that names the screen to go back to.
+pub const RETURN_TO: &str = "return_to";
+/// The query field that names what an action just did ([`outcome`]).
+pub const OUTCOME: &str = "outcome";
+/// The longest path [`return_to`] admits.
+pub const MAX_RETURN: usize = 2048;
+
+/// The sentences [`outcome`] shows, by word.
+const OUTCOMES: [(&str, &str); 6] = [
+    ("deleted", "Deleted."),
+    ("removed", "Removed."),
+    ("created", "Created."),
+    ("saved", "Saved."),
+    ("replaced", "Replaced: the rule now has a new entry."),
+    ("cancelled", "Cancelled."),
+];
+
+/// `raw` when it is a path on cairn's own UI, `/ui` or under `/ui/`, safe to
+/// redirect to or link to; `None` for anything else: another site
+/// (`//host`, `https://…`), a backslash, whitespace or control characters,
+/// non-ASCII, a dot segment (`..`, encoded or not), an empty segment, or a
+/// path longer than [`MAX_RETURN`].
+#[must_use]
+pub fn return_to(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.len() > MAX_RETURN {
+        return None;
+    }
+    let rest = raw.strip_prefix("/ui")?;
+    if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+        return None;
+    }
+    if raw.bytes().any(|b| b <= b' ' || b >= 0x7f || b == b'\\') {
+        return None;
+    }
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.contains("//")
+        || path.to_ascii_lowercase().contains("%2e")
+        || path.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(raw)
+}
+
+/// [`return_to`] of `raw`, else `default` (a fixed path).
+#[must_use]
+pub fn return_to_or<'a>(raw: &'a str, default: &'a str) -> &'a str {
+    return_to(raw).unwrap_or(default)
+}
+
+/// `to` with `?outcome=<word>` (or `&…`) added.
+#[must_use]
+pub fn with_outcome(to: &str, word: &str) -> String {
+    let (base, anchor) = to.split_once('#').unwrap_or((to, ""));
+    let sep = if base.contains('?') { '&' } else { '?' };
+    if anchor.is_empty() {
+        format!("{base}{sep}{OUTCOME}={word}")
+    } else {
+        format!("{base}{sep}{OUTCOME}={word}#{anchor}")
+    }
+}
+
+/// What [`scope`] reads from the request.
+#[derive(Debug, Clone, Default)]
+struct Here {
+    /// The query's `return_to`, checked.
+    return_to: Option<String>,
+    /// The `Referer`'s path and query, same origin, checked.
+    referer: Option<String>,
+    /// The query's `outcome` sentence, or empty.
+    outcome: &'static str,
+}
+
+impl Here {
+    fn of(req: &Request) -> Self {
+        let mut here = Self {
+            referer: referer_of(req.headers()),
+            ..Self::default()
+        };
+        if let Some(q) = req.uri().query() {
+            for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+                if k == RETURN_TO {
+                    here.return_to = return_to(&v).map(str::to_owned);
+                } else if k == OUTCOME {
+                    here.outcome = OUTCOMES
+                        .iter()
+                        .find(|(w, _)| *w == v)
+                        .map_or("", |(_, s)| s);
+                }
+            }
+        }
+        here
+    }
+}
+
+/// The `Referer`'s path and query when it is this site's (its host is the
+/// request's `Host`) and [`return_to`] admits it.
+fn referer_of(h: &HeaderMap) -> Option<String> {
+    let r = url::Url::parse(h.get(header::REFERER)?.to_str().ok()?).ok()?;
+    let host = h.get(header::HOST)?.to_str().ok()?;
+    let authority = match r.port() {
+        Some(p) => format!("{}:{p}", r.host_str()?),
+        None => r.host_str()?.to_owned(),
+    };
+    if !authority.eq_ignore_ascii_case(host) {
+        return None;
+    }
+    let to = match r.query() {
+        Some(q) => format!("{}?{q}", r.path()),
+        None => r.path().to_owned(),
+    };
+    return_to(&to).map(str::to_owned)
+}
+
+tokio::task_local! {
+    /// The request being answered.
+    static HERE: Here;
+}
+
+/// The middleware every `/ui` route runs under: the request's navigation
+/// facts, read once, for the templates and the message pages.
+pub async fn scope(req: Request, next: Next) -> Response {
+    let here = Here::of(&req);
+    HERE.scope(here, next.run(req)).await
+}
+
+/// The notice for the request's `?outcome=` word, or empty (an unknown word,
+/// or none).
+#[must_use]
+pub fn outcome() -> &'static str {
+    HERE.try_with(|h| h.outcome).unwrap_or_default()
+}
+
+/// The page this request came from (its `Referer`), when it is a screen of
+/// cairn's UI: the screen a refused form was on.
+#[must_use]
+pub fn referer() -> Option<String> {
+    HERE.try_with(|h| h.referer.clone()).ok().flatten()
+}
+
+fn path_part(to: &str) -> &str {
+    to.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// A back link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Back {
+    /// Where it goes.
+    pub href: String,
+    /// What it says after the arrow.
+    pub label: String,
+}
+
+/// The screens of one subject (its own views, which never count as where it
+/// was opened from).
+const SUBJECT_VIEWS: [&str; 6] = [
+    "/ui/subject",
+    "/ui/inbox",
+    "/ui/subject/standing",
+    "/ui/reveal",
+    "/ui/context",
+    "/ui/private-posts",
+];
+
+/// The way back from a subject's screen: the query's `return_to`, else the
+/// screen that linked here (not one of the subject's own views), else
+/// `default_href`, labelled `default_label`.
+#[must_use]
+pub fn came_from(default_href: impl AsRef<str>, default_label: impl AsRef<str>) -> Back {
+    let (default_href, default_label) = (default_href.as_ref(), default_label.as_ref());
+    let from = HERE
+        .try_with(|h| {
+            h.return_to.clone().or_else(|| {
+                h.referer
+                    .clone()
+                    .filter(|r| !SUBJECT_VIEWS.contains(&path_part(r)))
+            })
+        })
+        .ok()
+        .flatten();
+    match from {
+        Some(href) => Back {
+            label: label_of(&href).to_owned(),
+            href,
+        },
+        None => Back {
+            href: default_href.to_owned(),
+            label: default_label.to_owned(),
+        },
+    }
+}
+
+/// The name of the screen at `to`, for a back link.
+#[must_use]
+pub fn label_of(to: impl AsRef<str>) -> &'static str {
+    let to = to.as_ref();
+    const NAMES: [(&str, &str); 17] = [
+        ("/ui/queues", "Queues"),
+        ("/ui/queue", "Queue"),
+        ("/ui/reports/", "Report"),
+        ("/ui/reports", "Reports"),
+        ("/ui/events", "Events"),
+        ("/ui/scheduled-actions", "Scheduled actions"),
+        ("/ui/workspace", "Workspace"),
+        ("/ui/analytics", "Analytics"),
+        ("/ui/communication-templates", "Templates"),
+        ("/ui/team", "Team"),
+        ("/ui/configure/roles", "Roles"),
+        ("/ui/outbox", "Outbox"),
+        ("/ui/configure", "Configure"),
+        ("/ui/labelers/", "Labeler"),
+        ("/ui/subject/standing", "Standing"),
+        ("/ui/subject", "Subject"),
+        ("/ui/inbox", "Inbox preview"),
+    ];
+    let path = path_part(to);
+    NAMES
+        .iter()
+        .find(|(p, _)| {
+            path.strip_prefix(p)
+                .is_some_and(|r| p.ends_with('/') || r.is_empty() || r.starts_with('/'))
+        })
+        .map_or("Back", |(_, n)| n)
+}
+
+/// The account DID of a subject (a DID, or a record at-URI's authority).
+#[must_use]
+pub fn account_of(subject: impl AsRef<str>) -> String {
+    let subject = subject.as_ref();
+    subject
+        .strip_prefix("at://")
+        .map_or(subject, |rest| rest.split('/').next().unwrap_or_default())
+        .to_owned()
+}
+
+/// The subject screen's link for `subject`.
+#[must_use]
+pub fn subject_href(subject: impl AsRef<str>) -> String {
+    href("/ui/subject", "subject", subject)
+}
+
+/// `path?key=value`, the value form-encoded.
+#[must_use]
+pub fn href(path: impl AsRef<str>, key: impl AsRef<str>, value: impl AsRef<str>) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair(key.as_ref(), value.as_ref());
+    format!("{}?{}", path.as_ref(), q.finish())
+}
+
+#[cfg(test)]
+mod tests;

@@ -702,11 +702,9 @@ fn appeal_body(f: &Fields) -> Result<Value, XrpcError> {
 
 /// The page to go back to: a tab or subject screen path, else the tab.
 fn back_of(f: &Fields) -> String {
-    let b = f.get("back");
-    if b.starts_with("/ui/inbox?") || b.starts_with("/ui/subject?") {
-        b.to_owned()
-    } else {
-        INBOX_PATH.to_owned()
+    match super::nav::return_to(f.get("back")) {
+        Some(b) if b.starts_with("/ui/inbox?") || b.starts_with("/ui/subject?") => b.to_owned(),
+        _ => INBOX_PATH.to_owned(),
     }
 }
 

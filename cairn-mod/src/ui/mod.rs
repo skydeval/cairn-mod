@@ -35,6 +35,8 @@
 //! - [`communication`]: the message templates screen ();
 //! - [`assets`]: the stylesheet, the fonts and the security headers;
 //! - [`live`]: live editing, a saved change updating its section in place;
+//! - [`nav`]: the trail and back link on every screen, where each action
+//!   lands, and the check on every return path;
 //! - [`appearance`]: the Appearance screen and the theme on every page.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
@@ -87,6 +89,7 @@ pub mod labelers;
 pub mod labels;
 pub mod lifecycle;
 pub mod live;
+pub mod nav;
 pub mod oauth;
 pub mod outbox;
 pub mod profile;
@@ -240,8 +243,40 @@ fn continue_to(to: &'static str) -> Response {
         .into_response()
 }
 
+/// A one-off message page. Its back link goes to the screen the request came
+/// from ([`nav::referer`]), else to `/ui`.
 fn page(status: StatusCode, title: &str, message: &str) -> Response {
-    page_back(status, title, message, "/ui", "Back to cairn")
+    match nav::referer() {
+        Some(back) => page_back(status, title, message, &back, "Back to where you were"),
+        None => page_back(status, title, message, "/ui", "Back to cairn"),
+    }
+}
+
+/// A `200` message page that is not a success (an action that partly
+/// failed): live editing shows it in place as a refusal; without script it
+/// links back to `back` (a checked same-origin path).
+fn note_page(title: &str, message: &str, back: &str, back_label: &str) -> Response {
+    let mut r = render(
+        StatusCode::OK,
+        &MessageTemplate {
+            title,
+            message,
+            back,
+            back_label,
+            ok: false,
+        },
+    );
+    r.extensions_mut().insert(live::Message {
+        text: message.to_owned(),
+        ok: false,
+    });
+    r
+}
+
+/// A `303` to `to` (a fixed same-origin path) at the section `anchor`, for
+/// the browser without script ([`nav`]: a save lands where it was made).
+fn see_other_at(to: &str, anchor: &str) -> Response {
+    see_other(&format!("{to}#{anchor}"))
 }
 
 /// A one-off message page whose back link goes to `back` (a fixed
@@ -714,6 +749,7 @@ pub fn router(state: UiState) -> Router {
             get(appearance::appearance).post(appearance::save),
         )
         .layer(axum::middleware::from_fn(live::layer))
+        .layer(axum::middleware::from_fn(nav::scope))
         .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)

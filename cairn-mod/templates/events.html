@@ -2,8 +2,9 @@
 {% block title %}events{% endblock %}
 {% block nav %}{% let current = "events" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Events{% endblock %}
+{% block eyebrow %}{% if batch_page.is_empty() %}Moderation · Events{% else %}<a href="/ui/events">Events</a> · Batch{% endif %}{% endblock %}
 {% block content %}
+{% if !batch_page.is_empty() %}<p class="back"><a href="/ui/events">← All events</a></p>{% endif %}
 <h1>Events</h1>
 {% if !batch_page.is_empty() %}<p class="banner">Batch <code>{{ batch_page }}</code>: every event of this workspace batch. <a href="/ui/events">All events</a></p>{% endif %}
 <form method="get" action="/ui/events" class="filters" hx-get="/ui/events" hx-target="#events-results" hx-swap="outerHTML" hx-push-url="true">

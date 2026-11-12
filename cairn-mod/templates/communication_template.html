@@ -2,11 +2,11 @@
 {% block title %}template{% endblock %}
 {% block nav %}{% let current = "templates" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Message templates{% endblock %}
+{% block eyebrow %}<a href="/ui/communication-templates">Templates</a> · {{ form.name }}{% endblock %}
 {% block content %}
+<p class="back"><a href="/ui/communication-templates">← All templates</a></p>
 <h1>Edit template</h1>
-<p><a href="/ui/communication-templates">All templates</a></p>
-<section class="card">
+<section class="card" id="template-edit" hx-target="this">
 <p class="note-warning">{{ note }}</p>
 {% if !form.error.is_empty() %}<div class="banner bad">{{ form.error }}</div>{% endif %}
 <form method="post" action="/ui/communication-templates/{{ id }}/edit" class="stack template-form" hx-post="/ui/communication-templates/{{ id }}/edit">

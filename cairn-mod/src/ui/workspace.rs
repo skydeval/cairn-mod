@@ -558,12 +558,7 @@ pub async fn screen(
 
 /// A safe redirect target: a path under `/ui/`, else the workspace.
 fn back_to(f: &Fields) -> String {
-    let b = f.get("back");
-    if b.starts_with("/ui/") && !b.starts_with("//") {
-        b.to_owned()
-    } else {
-        WORKSPACE_PATH.to_owned()
-    }
+    super::nav::return_to_or(f.get("back"), WORKSPACE_PATH).to_owned()
 }
 
 macro_rules! member_post {

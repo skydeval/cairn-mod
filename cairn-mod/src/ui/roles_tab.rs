@@ -17,7 +17,10 @@ use axum::response::{IntoResponse, Response};
 use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
-use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use super::{
+    UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, see_other_at,
+    signed_in,
+};
 use crate::auth::roles::{self, Grants, Permission, Perms, Role, Scope};
 use crate::error::{Error, XrpcError};
 use crate::model::team::{self as service, Actor, NewRole, RolePatch, RoleRow, TeamError};
@@ -304,12 +307,18 @@ fn token_of(f: &Fields) -> Result<Option<Role>, XrpcError> {
     }
 }
 
-/// Back to the tab, or the refusal.
-fn done(r: Result<(), TeamError>) -> Response {
+/// Back to the tab at the section `anchor` (without script; live editing
+/// swaps the section in place), or the refusal.
+fn done(r: Result<(), TeamError>, anchor: &str) -> Response {
     match r {
-        Ok(()) => no_store(see_other(ROLES_PATH)),
+        Ok(()) => no_store(see_other_at(ROLES_PATH, anchor)),
         Err(e) => refused(e),
     }
+}
+
+/// Role `id`'s card.
+fn card(id: i64) -> String {
+    format!("role-{id}")
 }
 
 fn id_of(f: &Fields) -> Option<i64> {
@@ -340,10 +349,12 @@ pub async fn create(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         Ok(t) => t,
         Err(e) => return refused(e),
     };
-    let r = service::create_role(&mut tx, Actor::Member(&s.did), &new)
-        .await
-        .map(|_| ());
-    done(service::finish(tx, r).await)
+    let r = service::create_role(&mut tx, Actor::Member(&s.did), &new).await;
+    // The new role's card.
+    match service::finish(tx, r).await {
+        Ok(role) => done(Ok(()), &card(role.id)),
+        Err(e) => refused(e),
+    }
 }
 
 /// `POST /ui/roles/update`: `id`, `name`, `token`, `perm` (repeated).
@@ -370,7 +381,7 @@ pub async fn update(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     let r = service::update_role(&mut tx, Actor::Member(&s.did), id, &patch)
         .await
         .map(|_| ());
-    done(service::finish(tx, r).await)
+    done(service::finish(tx, r).await, &card(id))
 }
 
 /// `POST /ui/roles/move`: `id`, `dir` (`up` or `down`): swap it with its
@@ -412,7 +423,7 @@ pub async fn move_role(State(st): State<UiState>, headers: HeaderMap, body: Byte
         service::reorder_roles(&mut tx, Actor::Member(&s.did), &order).await
     }
     .await;
-    done(service::finish(tx, r).await)
+    done(service::finish(tx, r).await, &card(id))
 }
 
 /// `POST /ui/roles/delete`: `id`.
@@ -429,7 +440,14 @@ pub async fn delete(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         Err(e) => return refused(e),
     };
     let r = service::delete_role(&mut tx, Actor::Member(&s.did), id).await;
-    done(service::finish(tx, r).await)
+    // The list, with a notice.
+    match service::finish(tx, r).await {
+        Ok(()) => no_store(see_other(&nav::with_outcome(
+            &format!("{ROLES_PATH}#roles"),
+            "deleted",
+        ))),
+        Err(e) => refused(e),
+    }
 }
 
 /// `POST /ui/roles/wire`: `token`, `role` (a role's name, or empty for
@@ -465,5 +483,5 @@ pub async fn wire(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         service::set_wire_default(&mut tx, Actor::Member(&s.did), token, role).await
     }
     .await;
-    done(service::finish(tx, r).await)
+    done(service::finish(tx, r).await, "roles-wire")
 }

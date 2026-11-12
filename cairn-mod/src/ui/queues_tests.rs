@@ -192,7 +192,7 @@ async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
             ],
         )
         .await;
-    assert_eq!((s, loc.as_str()), (303, "/ui/queues"), "{body}");
+    assert_eq!(s, 303, "{body}");
     type Created = (i32, Vec<String>, Vec<String>, Option<String>, bool);
     let (id, types, labels, collection, enabled): Created = sqlx::query_as(
         "SELECT id, report_types, recommended_labels, collection, enabled
@@ -201,6 +201,8 @@ async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    // Without script, the new queue's card.
+    assert_eq!(loc, format!("/ui/queues#queue-{id}"));
     assert_eq!(types, [SPAM]);
     assert_eq!(labels, ["spam", "scam"]);
     assert_eq!(collection.as_deref(), Some("app.bsky.feed.post"));

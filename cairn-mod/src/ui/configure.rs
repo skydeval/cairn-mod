@@ -30,7 +30,10 @@ use serde_json::{Map, Value, json};
 use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
-use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use super::{
+    UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, see_other_at,
+    signed_in,
+};
 #[cfg(test)]
 use crate::auth::roles::Role;
 use crate::auth::roles::{Grants, Permission};
@@ -452,7 +455,16 @@ pub async fn post(
         return crate::error::XrpcError::authentication_required().into_response();
     }
     let f = Fields::parse(&body);
+    // Back to the tab, at the section the form was in.
     let back = format!("/ui/configure/{tab}");
+    let section = match (tab, f.get("op")) {
+        (_, "remove") => "configure-rows",
+        ("policies", _) => "add-policy",
+        ("protected-tags", _) => "add-protected-tag",
+        ("severity-levels", _) => "add-severity-level",
+        (_, "map") => "map-reason",
+        _ => "add-priority-level",
+    };
     let r = match tab {
         "policies" => policies(&st, &s, &f).await,
         "protected-tags" => protected(&st, &s, &f).await,
@@ -463,7 +475,7 @@ pub async fn post(
     match r {
         Ok(Ok(())) => {
             tracing::info!(event = "ui_configure_saved", did = %s.did, tab);
-            no_store(see_other(&back))
+            no_store(see_other_at(&back, section))
         }
         Ok(Err(m)) => refused(m),
         Err(e) => xrpc_refusal(&e),
@@ -668,11 +680,20 @@ async fn sets_post(st: &UiState, s: &Session, f: &Fields) -> Response {
     match r {
         Ok(()) => {
             tracing::info!(event = "ui_set_changed", did = %s.did, op = f.get("op"));
-            let mut q = url::form_urlencoded::Serializer::new(String::new());
-            if f.get("op") != "delete" {
-                q.append_pair("set", &name);
+            // A new or changed set: its values; a deleted one: the list,
+            // with a notice.
+            if f.get("op") == "delete" {
+                return no_store(see_other(&nav::with_outcome(
+                    "/ui/configure/sets",
+                    "deleted",
+                )));
             }
-            no_store(see_other(&format!("/ui/configure/sets?{}", q.finish())))
+            let mut q = url::form_urlencoded::Serializer::new(String::new());
+            q.append_pair("set", &name);
+            no_store(see_other_at(
+                &format!("/ui/configure/sets?{}", q.finish()),
+                "set-values",
+            ))
         }
         Err(e) => xrpc_refusal(&e),
     }

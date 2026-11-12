@@ -2,7 +2,9 @@
 {% block title %}reveal{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Reveal{% endblock %}
+{% macro trail(uri) %}<a href="{{ crate::ui::nav::subject_href(crate::ui::nav::account_of(uri)) }}">{{ crate::ui::nav::account_of(uri) }}</a> · <a href="{{ crate::ui::nav::subject_href(uri) }}">Post</a> · Revealed{% endmacro %}
+{% macro back_to(uri) %}<p class="back"><a href="{{ crate::ui::nav::subject_href(uri) }}">← The post</a></p>{% endmacro %}
+{% block eyebrow %}{% match first %}{% when Some with (f) %}{% call trail(f.uri) %}{% when None %}{% call trail(r.uri) %}{% endmatch %}{% endblock %}
 {% macro shown(v) %}<section class="card revealed">
 <p>{{ v.uri }} · CID {{ v.cid }} · basis: {{ v.basis }} · reveal row #{{ v.view_id }}</p>
 <p class="no-notify">This reveal is recorded in the audit log. The author is not notified.</p>
@@ -46,6 +48,8 @@
 {% endif %}
 </section>{% endmacro %}
 {% block content %}
+<div hx-history="false" hidden></div>
+{% match first %}{% when Some with (f) %}{% call back_to(f.uri) %}{% when None %}{% call back_to(r.uri) %}{% endmatch %}
 <h1>Revealed post</h1>
 {% match first %}{% when Some with (f) %}{% call shown(f) %}
 <h2>Revealed as context of that post's content</h2>{% when None %}{% endmatch %}

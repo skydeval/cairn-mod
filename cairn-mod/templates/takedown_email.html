@@ -2,8 +2,9 @@
 {% block title %}done{% endblock %}
 {% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Moderation · Subject{% endblock %}
+{% block eyebrow %}<a href="{{ back }}">{{ crate::ui::nav::label_of(back) }}</a> · Takedown{% endblock %}
 {% block content %}
+<p class="back"><a href="{{ back }}">← {{ crate::ui::nav::label_of(back) }}</a></p>
 <h1>Takedown</h1>
 <p class="banner{% if failed %} bad{% endif %}">{{ head }}</p>
 {% if !lines.is_empty() %}<ul class="strike-steps">{% for l in lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
@@ -14,5 +15,5 @@
 <button class="danger">Take the account down again</button></form>
 {% when None %}{% endmatch %}
 <section class="card"><div id="email-auto">{{ email|safe }}</div></section>
-<p><a href="{{ back }}">Back</a></p>
+<p><a href="{{ back }}">Back to {{ crate::ui::nav::label_of(back) }}</a></p>
 {% endblock %}

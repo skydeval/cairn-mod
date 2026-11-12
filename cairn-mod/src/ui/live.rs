@@ -29,7 +29,18 @@
 //!   the next is sent and says "Saved." in the updated section when the
 //!   answer has no notice of its own.
 //!
-//! Without script, every form is a plain POST and redirect, as before.
+//! - **Every form is live**, a filter too (`hx-get`, the results section
+//!   swapped and the address bar set), except the ones that are a real
+//!   navigation by nature: sign-in and sign-out, the labeler switcher, the
+//!   Appearance form (the page draws in the new theme), publish and
+//!   unpublish (they leave for the account's OAuth), a reveal of private
+//!   content (its own `no-store` page, kept out of htmx's history with
+//!   `hx-history="false"`), the wizard's steps, and Link safety's Events
+//!   button (it opens the Events view for one rule).
+//!
+//! Without script, every form is a plain POST and redirect, as before; the
+//! redirect comes back to the section the form was in (`#<id>`, see
+//! [`super::nav`]).
 
 use std::ops::Range;
 

@@ -2,7 +2,7 @@
 {% block title %}roles{% endblock %}
 {% block nav %}{% let current = "roles" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Configure · Roles{% endblock %}
+{% block eyebrow %}Team · Roles{% endblock %}
 {% block content %}
 <h1>Roles</h1>
 <p class="muted">Roles in rank order, highest first. A member's instance role counts on every labeler; a role on a labeler counts there only. {% if !can_edit %}Editing roles needs instance.roles.{% endif %}</p>
