@@ -44,13 +44,21 @@ fn a_section_is_cut_with_its_notice_and_the_parts_a_change_alters() {
 
 #[test]
 fn paths_compare_without_host_or_query() {
-    assert_eq!(path_of("https://cairn.example/ui/team?labeler=2"), "/ui/team");
+    assert_eq!(
+        path_of("https://cairn.example/ui/team?labeler=2"),
+        "/ui/team"
+    );
     assert_eq!(path_of("/ui/team?done=added#x"), "/ui/team");
     assert_eq!(path_of("http://127.0.0.1:9"), "");
 }
 
 /// htmx's headers for a live request from `current` updating `target`.
-fn live(r: reqwest::RequestBuilder, e: &Env, target: &str, current: &str) -> reqwest::RequestBuilder {
+fn live(
+    r: reqwest::RequestBuilder,
+    e: &Env,
+    target: &str,
+    current: &str,
+) -> reqwest::RequestBuilder {
     r.header("hx-request", "true")
         .header(LIVE_HEADER, "1")
         .header("hx-target", target)
@@ -110,7 +118,9 @@ async fn a_live_save_answers_the_card_alone(pool: PgPool) {
         "{body}"
     );
     assert!(!body.contains("<!doctype") && !body.contains("<nav class=\"sidebar\""));
-    let oob = &body[body.find("<div hx-swap-oob=\"true\" id=\"configure-rows\"").expect("the list, out of band")..];
+    let oob = &body[body
+        .find("<div hx-swap-oob=\"true\" id=\"configure-rows\"")
+        .expect("the list, out of band")..];
     assert!(oob.contains("Anti Harassment"), "{oob}");
     // The same save from another screen moves to the tab, as a navigation.
     let r = live(e.http.post(e.url(tab)), &e, "main", "/ui/configure/sets")
@@ -161,7 +171,10 @@ async fn a_refused_live_save_is_a_notice_in_place(pool: PgPool) {
         .unwrap();
     assert_eq!(r.status(), 200);
     let body = r.text().await.unwrap();
-    assert!(body.starts_with("<p class=\"banner live-notice\""), "{body}");
+    assert!(
+        body.starts_with("<p class=\"banner live-notice\""),
+        "{body}"
+    );
     assert!(body.contains("comma"), "{body}");
     assert!(policies(&pool).await.is_empty());
     // The same refusal without htmx is the refusal page, as before.
@@ -179,6 +192,9 @@ async fn the_script_is_served_with_its_hash(pool: PgPool) {
     assert_eq!(format!("sha384-{digest}"), SCRIPT_INTEGRITY);
     let r = e.http.get(e.url(SCRIPT_PATH)).send().await.unwrap();
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["content-type"], "text/javascript; charset=utf-8");
+    assert_eq!(
+        r.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
     assert_eq!(r.bytes().await.unwrap().as_ref(), SCRIPT);
 }

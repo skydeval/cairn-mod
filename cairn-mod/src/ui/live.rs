@@ -44,7 +44,8 @@ pub const LIVE_HEADER: &str = "x-cairn-live";
 /// Where cairn serves the live-editing script.
 pub const SCRIPT_PATH: &str = "/ui/static/live-1.js";
 /// Its subresource-integrity hash (`screen.html` carries the same string).
-pub const SCRIPT_INTEGRITY: &str = "sha384-ualSHIxFUitQv/apvY/NjE4Kv6bJc/22FaZEjrAdphI6tpqgtprNnUqRkYx3CM/1";
+pub const SCRIPT_INTEGRITY: &str =
+    "sha384-ualSHIxFUitQv/apvY/NjE4Kv6bJc/22FaZEjrAdphI6tpqgtprNnUqRkYx3CM/1";
 /// `cairn-mod/static/live-1.js`.
 pub static SCRIPT: &[u8] = include_bytes!("../../static/live-1.js");
 
@@ -155,7 +156,11 @@ pub async fn layer(req: Request, next: Next) -> Response {
         return crate::error::XrpcError::internal().into_response();
     };
     let page = String::from_utf8_lossy(&bytes);
-    if !page.trim_start().to_ascii_lowercase().starts_with("<!doctype") {
+    if !page
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("<!doctype")
+    {
         // A fragment already (a results section, a panel).
         if live.change && !parts.status.is_success() {
             return notice(&parts.headers, &failure_words(parts.status));
