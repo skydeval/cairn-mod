@@ -462,6 +462,16 @@ where
         };
         let mut outcome =
             chain::read_sources_resolving(&input, index, &*self.pds, &*self.appview, resolve).await;
+        // A `429` on this read stops the host's further reads too:
+        // marked before this URI's slot frees, so no read starts after it.
+        if let Some(g) = gate
+            && outcome
+                .answers
+                .iter()
+                .any(|a| matches!(a, Answer::Pds(r, _) if is_rate_limited(r)))
+        {
+            g.limited.store(true, Ordering::Relaxed);
+        }
         let prism_version = matches!(
             outcome.answers.last(),
             Some(Answer::Index(IndexAnswer::Versions { versions, live, .. }))

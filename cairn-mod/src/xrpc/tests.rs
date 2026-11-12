@@ -154,6 +154,7 @@ impl Env {
 
     /// Labeler `id`'s origin: its state, as [`Surfaces::build`] makes it.
     pub(crate) async fn labeler_env(&self, id: i64) -> LabelerEnv {
+        crate::testing::labelers::same_roles_everywhere(&self.state.pool).await;
         self.state.registry.reload(id).await.unwrap();
         let entry = self.state.registry.entry(id).unwrap();
         let labeler = entry.labeler.get();
@@ -189,12 +190,14 @@ impl Env {
         issuer
     }
 
-    /// An issuer added to the team with `role`.
+    /// An issuer added to the team with `role`, on the primary and every
+    /// other moderation labeler there is.
     pub(crate) async fn member(&self, did: &str, role: Role) -> Issuer {
         let i = self.issuer(did);
         roles::add_member(&self.state.pool, did, role)
             .await
             .unwrap();
+        crate::testing::labelers::same_roles_everywhere(&self.state.pool).await;
         i
     }
 
