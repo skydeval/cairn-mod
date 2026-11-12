@@ -1015,7 +1015,7 @@ mod tests {
     ///   (S3-03): rows with the new columns verify, an
     /// edit of a stored `appeal_action_id` or `target_services` is reported,
     /// and `modEventView` carries the fields only when set.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn slice_3_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{AppealColumns, Event, EventType, TARGET_APPVIEW};
         use crate::model::subject::Subject;
@@ -1101,7 +1101,7 @@ mod tests {
     /// rows; an in-place edit of `email_content` or `email_is_delivered` is
     /// reported; the view serves `subjectLine` (`""` kept), `content` only
     /// when stored, `isDelivered`, policies from `J` and the strike fields.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn slice_6_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
@@ -1237,7 +1237,7 @@ mod tests {
     /// a  `scheduleTakedownEvent` row and a  email row, written
     /// through `append_event` beside an older-shaped row, verify clean; an
     /// edit of either slice's column is reported on that row alone.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn slice_5_and_6_rows_chain_together(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
@@ -1392,7 +1392,7 @@ mod tests {
 
     /// : moving an event into another labeler's
     /// case space by hand, either way, breaks `audit verify` on that row.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_hand_edited_labeler_breaks_the_chain(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
@@ -1472,7 +1472,7 @@ mod tests {
     /// join the one chain beside events and reveals: the tip reads them, the
     /// verify scan walks them in `chain_seq` order, and an edit of either is
     /// reported on that row alone.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn slice_9_link_tables_join_the_one_chain(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
@@ -1577,7 +1577,7 @@ mod tests {
 
     /// The verify scan pages across tables: more links than one page, the
     /// tables interleaved, verify clean and every row walked once.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn verify_pages_across_the_link_tables(pool: PgPool) {
         let n = PAGE + 5;
         for i in 0..n {

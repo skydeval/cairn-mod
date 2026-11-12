@@ -51,7 +51,7 @@ fn the_d2_marks_follow_the_effective_mode() {
 /// D2 on the screen: in `kryphocron_only` the picker marks every public
 /// collection and a listed queue on one carries the mark; the queue keeps
 /// its enabled state. In `community` nothing is marked.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_screen_marks_collections_outside_the_mode(pool: PgPool) {
     let q = queue(&pool, "Posts", false).await;
     sqlx::query("UPDATE report_queue SET collection = 'app.bsky.feed.post' WHERE id = $1")
@@ -84,7 +84,7 @@ async fn the_screen_marks_collections_outside_the_mode(pool: PgPool) {
     assert!(!html.contains(NOT_ADMITTED));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn triage_sees_the_list_only(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -155,7 +155,7 @@ async fn triage_sees_the_list_only(pool: PgPool) {
     assert!(html.contains("Strict queue"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -366,7 +366,7 @@ async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_admin_manages_members_and_strict_access(pool: PgPool) {
     let e = env(&pool, false).await;
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;

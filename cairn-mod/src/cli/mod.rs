@@ -562,7 +562,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
 
     /// item 1b: on an empty database `--owner` is required, and a bad
     /// one refused, before anything is applied.
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn migrate_on_an_empty_database_needs_an_owner(pool: sqlx::PgPool) {
         let loaded = config_for(&pool).await;
         for owner in [
@@ -613,7 +613,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
 
     ///: before the import, `--owner` names
     /// only a DID already on the roster; the import keeps that owner.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn migrate_owner_on_an_upgrade_names_only_a_roster_did(pool: sqlx::PgPool) {
         let loaded = config_for(&pool).await;
         crate::auth::roles::add_member(&pool, "did:plc:admin", crate::auth::roles::Role::Admin)
@@ -642,7 +642,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         assert_eq!(n, 1, "the refused DID was not added");
     }
 
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn migrate_command_applies_and_is_idempotent(pool: sqlx::PgPool) {
         let loaded = config_for(&pool).await;
         assert_eq!(
@@ -668,7 +668,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
     /// ,: `cairn migrate` materializes the report events
     /// it finds, with their original times, leaves the cursor at the highest
     /// report event id, and is idempotent.
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn migrate_materializes_existing_reports(pool: sqlx::PgPool) {
         use crate::testing::fixtures::{EventFixture, TestSubject};
         let loaded = config_for(&pool).await;

@@ -99,7 +99,7 @@ fn a_request_selects_a_group_only_by_its_exact_form() {
     )));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgPool) {
     let queue = |name: &'static str, enabled: bool, deleted: bool, strict: bool| {
         let pool = pool.clone();

@@ -340,7 +340,7 @@ fn resolver(pds: Option<Option<&str>>) -> FakeResolver {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_target_is_matched_by_normalized_url_or_a_previous_one(pool: PgPool) {
     let current = Target {
         url: T_URL.to_owned(),
@@ -473,7 +473,7 @@ fn refs_carry_the_epoch_and_the_event() {
 /// what `encodedContent` holds is never read. The event's list is the
 /// covered set whatever the caller sent, the fold makes it the status row's
 /// `blob_cids`, and each blob gets a row under the record's ref.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_post_takedown_covers_every_blob_its_record_names(pool: PgPool) {
     let (a, b, c) = (blob(1), blob(2), blob(3));
     let p = uri(POST_PRIVATE, "p1");
@@ -537,7 +537,7 @@ async fn a_post_takedown_covers_every_blob_its_record_names(pool: PgPool) {
 
 /// Earlier version: a blob only an earlier stored version names is covered,
 /// whatever CID the takedown names.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_earlier_versions_blob_is_covered(pool: PgPool) {
     let p = uri(POST, "p1");
     store(&pool, &p, &public_value(1, &[&blob(1)])).await;
@@ -553,7 +553,7 @@ async fn an_earlier_versions_blob_is_covered(pool: PgPool) {
 /// sources failed refuses a non-empty list `RecordNotRead` and accepts `[]`,
 /// after which a version stored later joins its blobs. Refusals write no
 /// row and log no submitted CID.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn caller_lists_are_checked_in_the_event_transaction(pool: PgPool) {
     let logs = Capture::default();
     let _guard = logs.install_at(tracing::Level::DEBUG);
@@ -610,7 +610,7 @@ async fn caller_lists_are_checked_in_the_event_transaction(pool: PgPool) {
 /// P leaves it down (no re-push) until Q is reversed too; a third record
 /// naming A that is not taken down holds nothing. Each reversal's list is
 /// the CIDs its rows covered.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_shared_blob_has_one_row_and_stays_down_until_every_record_is_reversed(pool: PgPool) {
     let a = blob(1);
     let (p, q, r) = (uri(POST, "p"), uri(POST, "q"), uri(POST, "r"));
@@ -669,7 +669,7 @@ async fn a_shared_blob_has_one_row_and_stays_down_until_every_record_is_reversed
 /// in force joins its new blob (with the record row's ref, logged and noted,
 /// `blob_cids` unchanged); the reversal lifts joined blobs too and names
 /// them; after it, a stored version joins nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_version_stored_later_joins_and_the_reversal_lifts_it(pool: PgPool) {
     let logs = Capture::default();
     let _guard = logs.install();
@@ -720,7 +720,7 @@ async fn a_version_stored_later_joins_and_the_reversal_lifts_it(pool: PgPool) {
 
 /// The stored-later race: a refresh storing a new version and the takedown
 /// run concurrently on one URI; the new blob is covered either way.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refresh_racing_the_takedown_is_covered_either_way(pool: PgPool) {
     for i in 0..20u16 {
         let p = uri(POST, &format!("race{i}"));
@@ -743,7 +743,7 @@ async fn a_refresh_racing_the_takedown_is_covered_either_way(pool: PgPool) {
 
 /// The join on an event path (intake) runs after the chain-tip lock: a
 /// report whose read stores a new version of a taken-down post joins it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_storing_a_version_under_a_takedown_joins_it(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let p = uri(POST, "3kq");
@@ -762,7 +762,7 @@ async fn a_report_storing_a_version_under_a_takedown_joins_it(pool: PgPool) {
 
 /// The lock order: no outbox row before the chain-tip lock in a
 /// transaction that takes it; rows of a takedown need the chain-tip lock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn outbox_rows_follow_the_lock_order(pool: PgPool) {
     let p = uri(POST, "p");
     let (v1, _) = store(&pool, &p, &public_value(1, &[&blob(1)])).await;
@@ -811,7 +811,7 @@ async fn outbox_rows_follow_the_lock_order(pool: PgPool) {
 /// it was), carries `[]` (the fold keeps `blob_cids`), logs
 /// `pds_target_unmatched` and is counted for the Outbox screen. With no
 /// target configured nothing is counted. A label-only takedown never joins.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn label_only_takedowns_write_no_rows_and_are_counted(pool: PgPool) {
     let logs = Capture::default();
     let _guard = logs.install();
@@ -871,7 +871,7 @@ async fn label_only_takedowns_write_no_rows_and_are_counted(pool: PgPool) {
 /// never the claim; a reversal of a row already lifted is a no-op. An
 /// account suspension's ref is `CAIRN-SUSPEND-…`; an account reversal lifts
 /// the account row at every target.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool: PgPool) {
     let p = uri(POST, "p");
     let subject = TestSubject::public_post(AUTHOR, "p");
@@ -984,7 +984,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
 /// : a join adds the newly named blob for **every** holder of
 /// the record row, so each labeler's takedown covers it on its own; a later
 /// version naming the same blob joins nothing more.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_join_adds_every_holder(pool: PgPool) {
     let p = uri(POST, "3kjoin");
     OutboxFixture::record(&TestSubject::public_post(AUTHOR, "3kjoin"), "bafyr")
@@ -1009,7 +1009,7 @@ async fn a_join_adds_every_holder(pool: PgPool) {
 /// lock, and on a snapshot path, without it) runs concurrently with a
 /// takedown of A, and again with A's reversal, 100 times each: every
 /// transaction commits (a deadlock would fail one of them).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn joins_and_takedowns_never_deadlock(pool: PgPool) {
     for i in 0..100u16 {
         let (a, b) = (uri(POST, &format!("a{i}")), uri(POST, &format!("b{i}")));

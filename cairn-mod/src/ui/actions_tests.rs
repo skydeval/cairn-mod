@@ -233,7 +233,7 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
 /// the signed-in member with its sticky fold; an account takedown signs
 /// `!takedown` and writes the outbox row at the matched target with the
 /// event's reference, which only the emit path does.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_panel_event_is_the_emit_paths_event(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -332,7 +332,7 @@ async fn a_panel_event_is_the_emit_paths_event(pool: PgPool) {
 /// triage member's takedown is `401`, a POST without the CSRF token `403`,
 /// a label naming `!takedown` `400 UseTakedownEvent`, an unknown action
 /// `400`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn panel_refusals_write_nothing(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
     let (t_cookie, t_csrf) = sign_in(&pool, TRIAGE, Role::Triage).await;
@@ -439,7 +439,7 @@ fn warnings(page: &str) -> usize {
 /// sees none. An account-basis reveal of one of the account's posts warns
 /// on the account's screen; a context reveal from P1's screen warns on
 /// P1's screen; a `via_reveal` row (no anchor) does not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_comment_warning_follows_private_view_rows(pool: PgPool) {
     let e = env(&pool, PanelConfig::default()).await;
     let p1 = TestSubject::private_post(AUTHOR, "3kpanelp1")
@@ -543,7 +543,7 @@ async fn store_doc(pool: &PgPool, pds: &str) {
 /// `embed` CID) and the records whose clear fields, or public values, name
 /// a covered blob; it carries the gated-field warning whenever the takedown
 /// may write outbox rows. Label and mute offer the clear-field CIDs only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -659,7 +659,7 @@ async fn check(pool: &PgPool, did: &str, ago: TimeDelta) {
 /// typed; an open check within the grace warns for a suspension that ends
 /// after the grace less two hours, not for a short one or a permanent one,
 /// and not when the takedown writes no account row. It writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_suspension_warning_reads_stored_checks(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -697,7 +697,7 @@ async fn the_suspension_warning_reads_stored_checks(pool: PgPool) {
 ///: the panel lists the covering record
 /// URIs that are clear-field or public matches, and uses the restore-window
 /// words when only the window holds.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_own_takedown_line_lists_covering_records_and_the_window(pool: PgPool) {
     use super::actions::{OWN_TAKEDOWN_COVERING, OWN_TAKEDOWN_WINDOW, media_facts};
     use crate::media::facts::{Row, words};
@@ -829,7 +829,7 @@ async fn reread_state(pool: &PgPool, uri: &str) -> (bool, bool) {
 /// report's retry has ended; the form (CSRF, moderator+) starts a new
 /// episode (the stop cleared, `e5_reread_due` set) and reads; triage is
 /// refused and changes nothing; an account is not a record.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_manual_reread_restarts_a_stopped_reread(pool: PgPool) {
     let e = env(&pool, PanelConfig::default()).await;
     let (m, m_csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;

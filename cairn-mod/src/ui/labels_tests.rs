@@ -128,7 +128,7 @@ async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     )
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_labels_page_applies_removes_and_restores(pool: PgPool) {
     let key = SigningKey::from_bytes([0x57; 32]);
     let id = insert_labeler(

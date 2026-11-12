@@ -111,7 +111,7 @@ async fn insert_l2(pool: &PgPool, key: Option<&SigningKey>) -> IdentityRow {
 
 /// The issue's own requirement: the primary pair signs labels and outbound
 /// service JWTs byte-for-byte as before , with its TOML keys.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
     primary(&pool).await;
     let (ring, refusals) = start(&pool, None).await;
@@ -163,7 +163,7 @@ async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
 /// or a missing one marks only its identity unable to sign
 /// (`LabelerKeyUnavailable`), never refusing the start; the primary keeps
 /// signing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
     primary(&pool).await;
     let dir = crate::testing::key_dir();
@@ -215,7 +215,7 @@ async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
 /// ,: every further labeler the ring read is a routing
 /// labeler, signing with its key-ring key; one whose key is not loaded is
 /// refused by the ring, writing nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn further_labelers_route_and_sign_through_the_ring(pool: PgPool) {
     primary(&pool).await;
     let dir = crate::testing::key_dir();
@@ -263,7 +263,7 @@ async fn further_labelers_route_and_sign_through_the_ring(pool: PgPool) {
 /// not know blocks its identity (`LabelerKeyMismatch`), refusing its label
 /// writes with nothing written; Dismiss lifts it, and it stays lifted after
 /// a restart.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_newer_key_blocks_until_dismissed_and_stays_dismissed(pool: PgPool) {
     primary(&pool).await;
     let public = identity(&pool, PUB).await;
@@ -319,7 +319,7 @@ fn err_xrpc(e: &LabelError) -> crate::error::XrpcError {
 
 ///, : a `generating` orphan (with its file)
 /// blocks nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_generating_orphan_blocks_nothing(pool: PgPool) {
     primary(&pool).await;
     let l2 = insert_l2(&pool, None).await;
@@ -348,7 +348,7 @@ async fn a_generating_orphan_blocks_nothing(pool: PgPool) {
 
 ///,: a key generated while serving joins the ring on the
 /// registry's notification, without a restart.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
     let registry = primary(&pool).await;
     let l2 = insert_l2(&pool, None).await;
@@ -389,7 +389,7 @@ async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
 /// refuses the start (exit 78 in `cairn serve`) unless a newer key exists,
 /// when it starts unable to sign; its outbound key is then held in memory
 /// only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPool) {
     primary(&pool).await;
     let missing = TomlKeys {
@@ -430,7 +430,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
 /// identity's retired or discarded keys blocks its label writes until a
 /// document names the active key; a key cairn never had only leaves the
 /// banner; a cairn-hosted `did:web` is never blocked by a network fetch.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_document_naming_a_retired_key_blocks_and_an_unknown_one_does_not(pool: PgPool) {
     primary(&pool).await;
     let plc = "did:plc:eulabelerxxxxxxxxxxxxxx";
@@ -527,7 +527,7 @@ async fn a_document_naming_a_retired_key_blocks_and_an_unknown_one_does_not(pool
 /// database does not know makes its host lost (`404`) and the header names
 /// it; a forgotten one stays lost without the header line; a known host
 /// always wins.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_sidecar_the_database_does_not_know_makes_its_host_lost(pool: PgPool) {
     let registry = primary(&pool).await;
     let dir = crate::testing::key_dir();
@@ -594,7 +594,7 @@ async fn a_sidecar_the_database_does_not_know_makes_its_host_lost(pool: PgPool) 
 /// unset one once the database lists a generated key, closes unknown hosts
 /// and leaves the identities whose keys live there unable to sign; a
 /// read-only one is read and named in the header.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
     primary(&pool).await;
     let missing = crate::testing::temp_path("absent-key-dir");
@@ -638,7 +638,7 @@ async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
 
 ///: once the primary's active key is a `key_dir` file, its TOML path is
 /// not read: a missing TOML key no longer matters.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {
     primary(&pool).await;
     let public = identity(&pool, PUB).await;

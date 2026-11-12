@@ -13,7 +13,7 @@ const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 ///: three reports on one record (one linked to a takedown), one
 /// muted account report linked to a label, one appeal of each token, one
 /// report older than the window.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reporters_figures(pool: PgPool) {
     let now = db_now(&pool).await;
     let post = TestSubject::record("did:plc:author", "app.bsky.feed.post", "1");
@@ -86,7 +86,7 @@ async fn a_reporters_figures(pool: PgPool) {
 }
 
 /// A reversed takedown still counts.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reversed_takedown_still_counts(pool: PgPool) {
     let now = db_now(&pool).await;
     let account = TestSubject::account("did:plc:x");
@@ -101,7 +101,7 @@ async fn a_reversed_takedown_still_counts(pool: PgPool) {
 }
 
 /// The read seeks the reporter index.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_read_uses_the_reporter_index(pool: PgPool) {
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query("SET enable_seqscan = off")

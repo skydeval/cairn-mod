@@ -85,7 +85,7 @@ fn subject(s: &str) -> HoldSubject {
 /// Apply, remove and restore with another source: the label follows the
 /// holding, each write is signed by the labeler's own key on its own
 /// sequence, and every write has a `label_action` link that verifies.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     // The primary's stream already has a label: the labels-only one starts
@@ -213,7 +213,7 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
 
 /// C5: a labels-only label is not moderation. No event, status row,
 /// tracking, reveal basis or notification is written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     for s in [
@@ -252,7 +252,7 @@ async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
 ///: subjects outside accounts and `app.bsky.*` records, `!`
 /// values, values that are not its definitions, and a moderation labeler
 /// are refused, writing nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     for s in [
@@ -329,7 +329,7 @@ async fn refusals_write_nothing(pool: PgPool) {
 /// A manual expiry leaves the holding at its time: the label is negated
 /// when nothing else wants it, and stays when a rule does. The label never
 /// carried `exp`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_manual_expiry_drops_only_manual(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     let a = subject("did:plc:a");

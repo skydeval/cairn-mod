@@ -51,7 +51,7 @@ async fn yesterday_final(pool: &PgPool) -> Option<bool> {
 
 /// The gates: not before `finalize_after_minutes`; not while the router is
 /// behind (warned after 60 minutes); then finalized once.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn finalization_waits_for_both_gates(pool: PgPool) {
     let c = computer(&pool);
     let today = db_today(&pool).await;
@@ -95,7 +95,7 @@ async fn finalization_waits_for_both_gates(pool: PgPool) {
 
 /// A refresh of yesterday before the gate opens does not make it final;
 /// the next finalization still runs.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refreshed_yesterday_is_still_finalized_later(pool: PgPool) {
     let c = computer(&pool);
     let today = db_today(&pool).await;
@@ -116,7 +116,7 @@ async fn a_refreshed_yesterday_is_still_finalized_later(pool: PgPool) {
 
 /// A cycle computes today and is not stopped by the restore holds; with
 /// the router behind it leaves yesterday unwritten.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_cycle_runs_while_the_restore_holds_are_set(pool: PgPool) {
     for key in [
         crate::model::labels::sequencer::HOLD_KEY,
@@ -150,7 +150,7 @@ async fn a_cycle_runs_while_the_restore_holds_are_set(pool: PgPool) {
 }
 
 /// An interval below 1 never runs.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_interval_below_one_never_runs(pool: PgPool) {
     for n in [0, -5] {
         let c = StatsComputer::new(
@@ -172,7 +172,7 @@ async fn an_interval_below_one_never_runs(pool: PgPool) {
 }
 
 /// The gate counts only report events created before today's start.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_router_gate_reads_only_yesterdays_events(pool: PgPool) {
     let today = db_today(&pool).await;
     let (start, _) = day_bounds(today);

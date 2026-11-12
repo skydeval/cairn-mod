@@ -503,7 +503,7 @@ fn emit_bodies_name_the_subject_and_the_moderator_and_carry_durations() {
 /// The gate: refused before `restored`, refused while labels are held, open
 /// after `release-labels`, closed again after `restore-done`. The clock is
 /// the database's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_replay_runs_only_between_release_labels_and_restore_done(pool: PgPool) {
     use crate::outbox::restore;
     let g = replay_gate(&pool).await.unwrap();

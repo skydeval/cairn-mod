@@ -21,7 +21,7 @@ async fn rows(pool: &PgPool) -> i64 {
 
 ///: moderatorDid needs admin (403), refresh needs moderator (401,
 /// nothing written), and a non-member is refused on all five.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn roles(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -66,7 +66,7 @@ async fn roles(pool: PgPool) {
 /// Live stats: `{stats: {}}` without a row; the row with `lastUpdated` in
 /// `.mmmZ` form after a refresh; `finalized` never served; an unlisted
 /// type array or queue + moderator matches no row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn live_stats(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Admin).await;
@@ -104,7 +104,7 @@ async fn live_stats(pool: PgPool) {
 
 /// : `refreshStats` on labeler 2's origin computes
 /// labeler 2's rows; each origin's `getLiveStats` serves its own.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Admin).await;
@@ -146,7 +146,7 @@ async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
 
 ///: limit-2 pages walk every row once by (computedAt, id) desc; two
 /// rows sharing a computed_at page once each; bad cursors are 400.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn historical_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -227,7 +227,7 @@ async fn historical_paging(pool: PgPool) {
 }
 
 ///: refresh errors and the reversed range.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refresh_rules(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;
@@ -280,7 +280,7 @@ async fn refresh_rules(pool: PgPool) {
 
 ///: listQueues serves each queue's live row, `{}` for a queue with
 /// none.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn list_queues_serves_live_rows(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -319,7 +319,7 @@ async fn list_queues_serves_live_rows(pool: PgPool) {
 }
 
 /// through XRPC: dids required, at most 100, DIDs only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reporter_stats_params(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -357,7 +357,7 @@ async fn reporter_stats_params(pool: PgPool) {
 }
 
 /// getAccountTimeline: did required; an unknown did:web answers `[]`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn timeline_params(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;

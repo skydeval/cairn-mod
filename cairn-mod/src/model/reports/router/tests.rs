@@ -135,7 +135,7 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
 /// leaves the report unmatched, with no fallback), an account report enters
 /// a mixed-type queue whatever its collection, and no snapshot table is
 /// read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn routing_cases(pool: PgPool) {
     let a = queue(
         &pool,
@@ -337,7 +337,7 @@ fn matcher_rules() {
 
 /// R9: muted at the report event by the account's latest mute or unmute
 /// below it, as  fold read it then.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn muted_is_derived_from_the_event_log(pool: PgPool) {
     let acct = TestSubject::account(PLAIN);
     let post = TestSubject::private_post(PLAIN, "1");
@@ -395,7 +395,7 @@ async fn muted_is_derived_from_the_event_log(pool: PgPool) {
 
 /// A repeat batch over the same events inserts nothing and writes no second
 /// routing note; batches take 100 events at a time.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn batches_and_repeats(pool: PgPool) {
     queue(&pool, "B", &["record"], None, &[SPAM], &["vip"], true).await;
     tag_account(&pool, VIP, &["vip"]).await;
@@ -433,7 +433,7 @@ async fn batches_and_repeats(pool: PgPool) {
 
 /// The skip rule: a stored subject that no longer parses is skipped and
 /// counted, the rest of the batch is materialized and the cursor passes it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unbuildable_row_is_skipped(pool: PgPool) {
     let post = TestSubject::private_post(PLAIN, "1");
     let a = report_on(&pool, &post, SPAM).await;
@@ -460,7 +460,7 @@ async fn an_unbuildable_row_is_skipped(pool: PgPool) {
 
 /// Any other error rolls the whole batch back, cursor included; the next
 /// run materializes it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn another_error_rolls_the_batch_back(pool: PgPool) {
     let post = TestSubject::private_post(PLAIN, "1");
     report_on(&pool, &post, SPAM).await;
@@ -492,7 +492,7 @@ async fn another_error_rolls_the_batch_back(pool: PgPool) {
 /// event into its own labeler's case space: the report row carries the
 /// event's labeler, and only that labeler's queues, account tags and mutes
 /// decide its queue and `isMuted`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_event_routes_into_its_own_labelers_queues(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let to_labeler = |table: &'static str, id: i64| {
@@ -579,7 +579,7 @@ async fn each_event_routes_into_its_own_labelers_queues(pool: PgPool) {
 /// R8 and S13 on a host whose clock is 5 minutes ahead, then behind:
 /// `created_at` is the event's, `updated_at`/`queued_at` the database
 /// clock's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn router_times_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

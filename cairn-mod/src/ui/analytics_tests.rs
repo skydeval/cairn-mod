@@ -197,7 +197,7 @@ async fn stat_rows(pool: &PgPool) -> i64 {
 
 /// Signed out is a redirect; the screen is no-store; the Moderators tab is
 /// an admin's only (absent, and 403 by URL, for the others).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_overview_and_its_tabs(pool: PgPool) {
     let e = env(&pool, false).await;
     let r = e.http.get(e.url(ANALYTICS_PATH)).send().await.unwrap();
@@ -251,7 +251,7 @@ async fn the_overview_and_its_tabs(pool: PgPool) {
 }
 
 /// A strict queue is hidden from a member without access.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queues_tab_lists_visible_queues(pool: PgPool) {
     let e = env(&pool, false).await;
     queue(&pool, "Open queue", false).await;
@@ -269,7 +269,7 @@ async fn the_queues_tab_lists_visible_queues(pool: PgPool) {
 
 /// The detail: ranges up to 100 days, a member group for admins only, the
 /// recompute form for moderator+ with CSRF and at most 31 days.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_detail_and_the_recompute_form(pool: PgPool) {
     assert_eq!(REFRESH_PATH, super::LONG_READ_ROUTES[3]);
     let e = env(&pool, false).await;
@@ -382,7 +382,7 @@ async fn the_detail_and_the_recompute_form(pool: PgPool) {
 
 /// The Queues screen: a queue's live figures, none for a queue without a
 /// row today.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queues_screen_shows_live_figures(pool: PgPool) {
     let e = env(&pool, false).await;
     let q1 = queue(&pool, "With stats", false).await;
@@ -413,7 +413,7 @@ async fn the_queues_screen_shows_live_figures(pool: PgPool) {
 /// The account panels: reporter stats with the window named, the timeline
 /// counts, "PLC history unavailable" when the read fails, and none of the
 /// reports' comment text.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_account_screen_panels(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;

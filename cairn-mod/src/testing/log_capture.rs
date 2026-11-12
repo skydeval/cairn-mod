@@ -1,7 +1,7 @@
 //! Log capture for tests that assert what was (or was not) logged.
 //!
 //! A [`Capture`] installs a formatting subscriber as the current thread's
-//! default; `#[sqlx::test]` and `#[tokio::test]` run the test body on one
+//! default; `#[cairn_test]` and `#[tokio::test]` run the test body on one
 //! thread, so everything the code under test logs lands in it.
 //!
 //! **Why a pinned process-wide subscriber.** tracing caches each callsite's

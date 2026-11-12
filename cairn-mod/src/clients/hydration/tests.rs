@@ -131,7 +131,7 @@ async fn store_profile(pool: &PgPool) -> String {
     f["cid"].as_str().unwrap().to_owned()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_profile_falls_through_every_step_to_the_account_snapshot(pool: PgPool) {
     let c = chain(true).await;
     let cid = store_profile(&pool).await;
@@ -173,7 +173,7 @@ async fn a_profile_falls_through_every_step_to_the_account_snapshot(pool: PgPool
     assert_eq!(pds_reads[0].query_param("rkey").as_deref(), Some("self"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_failure_kind_at_the_primary_moves_on_to_the_fallback(pool: PgPool) {
     let failures = [
         Reply::xrpc_error(501, "MethodNotImplemented", "public indexing off"),
@@ -221,7 +221,7 @@ async fn each_failure_kind_at_the_primary_moves_on_to_the_fallback(pool: PgPool)
     assert!(c.fallback.requests().is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_author_pds_answers_when_both_appviews_do_not(pool: PgPool) {
     let c = chain(true).await;
     store_profile(&pool).await;
@@ -257,7 +257,7 @@ async fn the_author_pds_answers_when_both_appviews_do_not(pool: PgPool) {
 /// account it no longer serves, so the stub answers it with a record
 /// that must never be shown: an inactive account is no answer at that step,
 /// and the chain moves on.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_inactive_account_at_the_pds_falls_through_without_get_record(pool: PgPool) {
     let f = fixture(PROFILE_FIXTURE);
     let post = fixture(POST_FIXTURE);
@@ -324,7 +324,7 @@ async fn an_inactive_account_at_the_pds_falls_through_without_get_record(pool: P
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPool) {
     let c = chain(true).await;
     let post = fixture(POST_FIXTURE);
@@ -498,7 +498,7 @@ fn e5_version(f: &serde_json::Value) -> Reply {
     )
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_e5_answers(pool: PgPool) {
     let s = sources().await;
     let (uri, f) = post();
@@ -508,7 +508,7 @@ async fn public_order_e5_answers(pool: PgPool) {
     assert!(s.pds.requests().is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_e5_not_found_reads_the_pds(pool: PgPool) {
     let s = sources().await;
     let (uri, f) = post();
@@ -552,7 +552,7 @@ async fn public_order_e5_not_found_reads_the_pds(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_e5_and_pds_fail_the_cache_answers(pool: PgPool) {
     let s = sources().await;
     let (uri, f) = post();
@@ -570,7 +570,7 @@ async fn public_order_e5_and_pds_fail_the_cache_answers(pool: PgPool) {
     assert!(s.appview.requests().is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_all_three_fail_the_appview_answers(pool: PgPool) {
     let s = sources().await;
     let (uri, f) = post();
@@ -595,7 +595,7 @@ async fn public_order_all_three_fail_the_appview_answers(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_a_list_skips_the_appview_and_is_unavailable(pool: PgPool) {
     let s = sources().await;
     let uri = format!("at://{DID}/app.bsky.graph.list/3klist");
@@ -617,7 +617,7 @@ async fn public_order_a_list_skips_the_appview_and_is_unavailable(pool: PgPool) 
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_order_reordering_changes_the_call_order(pool: PgPool) {
     let s = sources().await;
     let (uri, f) = post();

@@ -205,7 +205,7 @@ fn the_labeler_argument_takes_the_pair_or_a_did() {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_mode_is_read_as_serve_reads_it(pool: PgPool) {
     use Mode::*;
     let live = FakeE1(Some(Community));
@@ -235,7 +235,7 @@ async fn the_mode_is_read_as_serve_reads_it(pool: PgPool) {
 /// Before  first start: the TOML lists; each record read back
 /// first and, since none is published, created at `self`; the published
 /// mode recorded.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn both_records_are_read_back_then_created_and_the_mode_recorded(pool: PgPool) {
     let stub = StubServer::start().await;
     empty_pds(&stub, &[SERVICE_DID], 2);
@@ -308,7 +308,7 @@ async fn both_records_are_read_back_then_created_and_the_mode_recorded(pool: PgP
 /// A published record is swapped by the CID read first; one that changes
 /// between the read and the write is `InvalidSwap`: the command stops and
 /// records nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPool) {
     let stub = StubServer::start().await;
     stub.script(
@@ -361,7 +361,7 @@ async fn a_published_record_is_swapped_and_a_concurrent_change_stops(pool: PgPoo
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_session_for_another_account_or_a_failed_read_writes_nothing(pool: PgPool) {
     let l = loaded("");
     let t = targets(&l, &pool, &Which::Public).await.unwrap().remove(0);
@@ -407,7 +407,7 @@ async fn a_session_for_another_account_or_a_failed_read_writes_nothing(pool: PgP
     assert_eq!(published(&pool).await, None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_come_before_any_network_call(pool: PgPool) {
     let pw = file("pw", "x", 0o600);
     let bad = file(
@@ -532,7 +532,7 @@ fn a_labeler_without_a_twin_offers_no_private_collection() {
     assert!(subject_collections_for(Mode::KryphocronOnly, false).is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
     let stub = StubServer::start().await;
     empty_pds(&stub, &[PRIVATE_DID, SERVICE_DID], 3);
@@ -582,7 +582,7 @@ async fn both_writes_the_private_record_first_to_its_own_repo(pool: PgPool) {
     assert_eq!(v["service_cid"], "bafy1", "the public record's");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPool) {
     let stub = StubServer::start().await;
     empty_pds(&stub, &[PRIVATE_DID], 1);
@@ -607,7 +607,7 @@ async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPo
     assert_eq!(published(&pool).await, None, "published_mode untouched");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     let stub = StubServer::start().await;
     // The private password signs in as the service account.
@@ -646,7 +646,7 @@ async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
 /// reads its labeler's lists from the database, writes to its `pds_url`,
 /// and records the publish like the UI (`labeler_publish` via `cli`, a
 /// fresh read-back, and the `config_change` rows).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
     use crate::model::labeler::registry::Kind;
     use crate::testing::labelers::{NewIdentity, import_primary, insert_labeler};

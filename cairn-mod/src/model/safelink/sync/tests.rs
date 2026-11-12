@@ -91,7 +91,7 @@ async fn last_event(pool: &PgPool) -> i64 {
 }
 
 /// verification .
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn update_add_remove_in_step_order(pool: PgPool) {
     hand(
         &pool,
@@ -234,7 +234,7 @@ async fn update_add_remove_in_step_order(pool: PgPool) {
     assert_eq!(again, SyncResult::default());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     hand(&pool, "a.example", "domain", Some("feedA"), None).await;
     let before = counts(&pool).await;
@@ -301,7 +301,7 @@ async fn refusals_write_nothing(pool: PgPool) {
     assert_eq!(counts(&pool).await, before);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_empty_snapshot_removes_every_rule_of_its_source(pool: PgPool) {
     hand(&pool, "a.example", "domain", Some("feedA"), None).await;
     hand(&pool, "b.example", "url", Some("feedA"), None).await;
@@ -319,7 +319,7 @@ async fn an_empty_snapshot_removes_every_rule_of_its_source(pool: PgPool) {
     assert_eq!(counts(&pool).await.0, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_same_url_under_two_patterns_is_two_keys(pool: PgPool) {
     let r = sync_source(
         &pool,
@@ -351,7 +351,7 @@ fn the_lexicon_bounds_source() {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn stamps_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

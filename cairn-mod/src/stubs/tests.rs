@@ -1329,7 +1329,7 @@ async fn the_stubs_private_token_passes_cairns_private_verifier() {
 /// Against cairn's two label endpoints (the private one behind prism's
 /// service auth), the stub receives each labeler's labels on its own
 /// stream; a refused token is counted and retried with a fresh one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     use std::sync::Arc;
 

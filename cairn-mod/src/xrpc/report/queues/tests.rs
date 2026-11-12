@@ -134,7 +134,7 @@ async fn create(
 
 /// Roles, the shape checks, R12, the answer, and `listQueues`' filters and
 /// strict-access listing with `stats: {}`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn create_list_and_roles(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -258,7 +258,7 @@ async fn create_list_and_roles(pool: PgPool) {
 
 /// Two concurrent creates with overlapping criteria: one succeeds, the
 /// other is `ConflictingQueue` (the queue-config lock).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_creates_conflict(pool: PgPool) {
     for _ in 0..5 {
         sqlx::query("DELETE FROM report_queue")
@@ -288,7 +288,7 @@ async fn concurrent_creates_conflict(pool: PgPool) {
 /// `updateQueue`: at least one field; strict access needs an admin; a
 /// missing, deleted or hidden queue is `QueueNotFound`; the conflict check
 /// excludes the queue itself.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn updating(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -395,7 +395,7 @@ async fn updating(pool: PgPool) {
 
 ///  (S4-12): with a policy list configured, its keys are
 /// accepted on create and update and an unknown key is refused naming it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn recommended_policies_are_policy_list_keys(pool: PgPool) {
     use crate::model::settings::{self, Scope, Upsert};
     let e = env(&pool).await;

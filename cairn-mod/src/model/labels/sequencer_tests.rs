@@ -164,7 +164,7 @@ fn error_of(frame: &[u8]) -> String {
 /// ordering: concurrent takedowns, one held open after its label
 /// insert while the others wait to commit; a consumer receives every label
 /// with strictly increasing ids and none missing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_emitters_arrive_in_order_with_no_gap(pool: PgPool) {
     let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
@@ -212,7 +212,7 @@ async fn concurrent_emitters_arrive_in_order_with_no_gap(pool: PgPool) {
     assert_eq!(got, all, "every committed label, in id order");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn replay_then_live_and_no_cursor_is_live_only(pool: PgPool) {
     let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
@@ -251,7 +251,7 @@ async fn replay_then_live_and_no_cursor_is_live_only(pool: PgPool) {
     assert_eq!(first_live, c, "no cursor: live labels only");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_cursor_ahead_of_the_head_is_answered_future_cursor(pool: PgPool) {
     let seq = start(&pool).await;
     let url = serve(&pool, seq).await;
@@ -333,7 +333,7 @@ impl Conn for TestConn {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
     let seq = Sequencer::start_with_buffer(pool.clone(), &[SRC, PRIV], 4)
         .await
@@ -366,7 +366,7 @@ async fn a_slow_consumer_is_dropped_with_consumer_too_slow(pool: PgPool) {
     assert_eq!(*closed.lock().await, Some(close::GOING_AWAY));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_bad_cursor_or_client_data_closes_the_connection(pool: PgPool) {
     let seq = start(&pool).await;
     let mut conn = TestConn::new(100);
@@ -392,7 +392,7 @@ async fn recorded(pool: &PgPool) -> Option<serde_json::Value> {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn connections_are_recorded_only_during_a_restore_hold(pool: PgPool) {
     let seq = start(&pool).await;
     let head = takedown(&pool, 1, Duration::ZERO).await;
@@ -474,7 +474,7 @@ fn src_of(frame: &[u8]) -> String {
 
 /// Each stream carries its own labeler's rows only, replay and live, with
 /// its own seq.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
     let seq = start(&pool).await;
     // Before: public 1, private 1, 2.
@@ -531,7 +531,7 @@ async fn each_stream_carries_its_own_labeler_only(pool: PgPool) {
 }
 
 /// `FutureCursor` is judged against the connection's labeler's head.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn future_cursor_is_judged_per_labeler(pool: PgPool) {
     let seq = start(&pool).await;
     takedown(&pool, 1, Duration::ZERO).await; // public head 1
@@ -597,7 +597,7 @@ fn prism_token(prism: &Issuer, lxm: &str) -> String {
 /// A refused private upgrade is the one 401, sent before any upgrade, and is
 /// never listed as a connection; a token in the query string is not read;
 /// prism's Bearer token passes and streams private rows.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_private_stream_answers_prism_only(pool: PgPool) {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let seq = start(&pool).await;
@@ -694,7 +694,7 @@ async fn the_private_stream_answers_prism_only(pool: PgPool) {
 }
 
 /// The private `queryLabels` checks the token on every request.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_private_query_labels_answers_prism_only(pool: PgPool) {
     let seq = start(&pool).await;
     private_takedown(&pool, 1).await;

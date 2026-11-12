@@ -459,7 +459,7 @@ pub async fn check_recorded_dids(
 mod tests {
     use super::*;
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn recorded_once_then_compared(pool: PgPool) {
         let (a, b) = ("did:web:mod.example", "did:web:labels-private.mod.example");
         assert_eq!(

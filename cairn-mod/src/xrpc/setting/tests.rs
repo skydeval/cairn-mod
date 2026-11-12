@@ -30,7 +30,7 @@ async fn rows(pool: &PgPool) -> i64 {
 /// : an admin's instance options round-trip with the service DID
 /// as `did`, `createdBy` and `lastUpdatedBy`, and the log names the admin;
 /// a personal option is the caller's own; `prefix` is literal; pages by id.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn options_round_trip_and_list(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member(ADMIN, Role::Admin).await;
@@ -143,7 +143,7 @@ async fn options_round_trip_and_list(pool: PgPool) {
 /// ,: on labeler 2's origin the setting calls read and
 /// write labeler 2's options (instance and personal); the primary's origin
 /// never sees them, and labeler 2 never sees the primary's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labelers_origin_has_its_own_options(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member(ADMIN, Role::Admin).await;
@@ -213,7 +213,7 @@ async fn each_labelers_origin_has_its_own_options(pool: PgPool) {
 
 /// : the gates, each refusal writing nothing; a moderator's remove
 /// of an admin row leaves it; an upsert omitting `managerRole` clears it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_setting_gates(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member(ADMIN, Role::Admin).await;
@@ -352,7 +352,7 @@ async fn the_setting_gates(pool: PgPool) {
 /// : each validator rule refused with Ozone's message and no row
 /// written; `null` is `400`, not `500`; a moderator may create an absent
 /// admin-managed key.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_validators(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member(ADMIN, Role::Admin).await;

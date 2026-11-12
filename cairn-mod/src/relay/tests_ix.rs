@@ -152,7 +152,7 @@ async fn settles(pool: &PgPool, id: &Identity, repo: &Repo, revs: &[String]) {
 
 /// The DID and its records are tracked before the first frame, which
 /// arrives while the PLC directory has no document for it yet.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ops_after_a_first_frame_parked_for_the_document_are_kept(pool: PgPool) {
     for rkey in ["f1", "e1", "s1"] {
         track(&pool, rkey).await;
@@ -183,7 +183,7 @@ async fn ops_after_a_first_frame_parked_for_the_document_are_kept(pool: PgPool) 
 /// relays send `#identity`), the worker's fetch settles the first frame, and
 /// the later ops then verify at once, relay A stripping s1's blocks and
 /// relay B sending each frame after A.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ops_verified_after_the_first_frame_settles_are_kept(pool: PgPool) {
     use std::collections::BTreeMap;
 
@@ -254,7 +254,7 @@ async fn ops_verified_after_the_first_frame_settles_are_kept(pool: PgPool) {
 /// A frame that keeps failing to apply is never passed silently: its DID
 /// is gapped (its tracked URIs re-read), and when even the gap cannot be
 /// written the connection ends with the cursor before the frame.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_frame_that_cannot_be_applied_gaps_its_did_or_stops_the_cursor(pool: PgPool) {
     use super::stream::Ended;
 
@@ -302,7 +302,7 @@ async fn a_frame_that_cannot_be_applied_gaps_its_did_or_stops_the_cursor(pool: P
 
 /// The records are reported while the first frame arrives (pre-added, so
 /// the frame is held), and the reports commit before the later ops.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ops_after_a_first_frame_held_for_its_reports_are_kept(pool: PgPool) {
     let set = TrackedSet::new();
     set.refresh(&pool).await.unwrap();

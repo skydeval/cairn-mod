@@ -93,7 +93,7 @@ fn named(e: Error) -> (u16, String, String) {
     )
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn add_inserts_then_upserts_as_update_rule(pool: PgPool) {
     let first = add_rule(
         &pool,
@@ -137,7 +137,7 @@ async fn add_inserts_then_upserts_as_update_rule(pool: PgPool) {
     assert!(r.updated_at > r0.updated_at);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_empty_comment_is_stored_as_null(pool: PgPool) {
     let e = add_rule(
         &pool,
@@ -154,7 +154,7 @@ async fn an_empty_comment_is_stored_as_null(pool: PgPool) {
     assert_eq!(rules(&pool).await[0].comment, None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn source_conflicts_write_nothing(pool: PgPool) {
     add_rule(&pool, MOD, M, &rule("a.example", "domain", "block", "spam"))
         .await
@@ -200,7 +200,7 @@ async fn source_conflicts_write_nothing(pool: PgPool) {
     assert_eq!(rules(&pool).await[0].action, "block");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn update_keeps_updated_at_and_clears_a_missing_comment(pool: PgPool) {
     let missing = update_rule(&pool, MOD, M, &rule("a.example", "domain", "warn", "spam"))
         .await
@@ -242,7 +242,7 @@ async fn update_keeps_updated_at_and_clears_a_missing_comment(pool: PgPool) {
     assert_eq!(counts(&pool).await, (1, 2));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn remove_needs_the_rules_own_source(pool: PgPool) {
     add_rule(
         &pool,
@@ -293,7 +293,7 @@ async fn remove_needs_the_rules_own_source(pool: PgPool) {
     assert_eq!(counts(&pool).await, (0, 2));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn replace_writes_two_events_in_one_commit(pool: PgPool) {
     add_rule(
         &pool,
@@ -361,7 +361,7 @@ async fn replace_writes_two_events_in_one_commit(pool: PgPool) {
     assert_eq!(counts(&pool).await, (1, 3));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn role_before_values_and_nothing_written(pool: PgPool) {
     let long = format!("https://a.example/{}", "x".repeat(2000));
     let bad = rule("a.example", "glob", "block", "spam");
@@ -410,7 +410,7 @@ async fn role_before_values_and_nothing_written(pool: PgPool) {
     .unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn value_checks_refuse_before_any_write(pool: PgPool) {
     add_rule(
         &pool,
@@ -507,7 +507,7 @@ fn lexicon_bounds_name_the_field_only() {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_caller_is_the_author_whatever_created_by_says(pool: PgPool) {
     let e = add_rule(
         &pool,
@@ -524,7 +524,7 @@ async fn the_caller_is_the_author_whatever_created_by_says(pool: PgPool) {
     assert_eq!(rules(&pool).await[0].created_by, MOD);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_line_per_event_with_no_url_comment_or_source(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -593,7 +593,7 @@ async fn one_line_per_event_with_no_url_comment_or_source(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_database_error_is_500_logged_by_sqlstate(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -620,7 +620,7 @@ async fn a_database_error_is_500_logged_by_sqlstate(pool: PgPool) {
     assert!(!text.contains(MARKER), "{text}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn writes_touch_no_other_table(pool: PgPool) {
     let before = other_tables(&pool).await;
     add_rule(
@@ -662,7 +662,7 @@ async fn writes_touch_no_other_table(pool: PgPool) {
 
 /// Every stamp is the write's one database clock read, after the lock, on a
 /// host whose clock is 5 minutes ahead and then behind.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn stamps_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

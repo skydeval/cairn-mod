@@ -282,7 +282,7 @@ async fn proof_rows(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_current_version_is_raised_with_a_proof_row_and_nothing_else_changes(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);
@@ -396,7 +396,7 @@ async fn a_current_version_is_raised_with_a_proof_row_and_nothing_else_changes(p
     assert_eq!(untouchable(&pool).await, before);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_version_no_longer_current_is_never_read(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);
@@ -412,7 +412,7 @@ async fn a_version_no_longer_current_is_never_read(pool: PgPool) {
     assert_eq!(untouchable(&pool).await, before);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_car_that_proves_nothing_changes_nothing(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);
@@ -521,7 +521,7 @@ async fn a_car_that_proves_nothing_changes_nothing(pool: PgPool) {
     assert_eq!(results[0].outcome, Outcome::Verified { proof_kept: true });
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_inactive_or_missing_repo_sends_no_sync_get_record(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);
@@ -597,7 +597,7 @@ async fn an_inactive_or_missing_repo_sends_no_sync_get_record(pool: PgPool) {
     assert_eq!(env.stub.requests_to(LC).len(), 3);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_answer_under_cairns_own_takedown_changes_nothing(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);
@@ -653,7 +653,7 @@ async fn an_answer_under_cairns_own_takedown_changes_nothing(pool: PgPool) {
     assert_eq!(proof_rows(&pool).await, 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unreachable_document_proves_nothing(pool: PgPool) {
     let env = Env::start().await;
     let (commit, a) = genuine(&env.repo, 1);

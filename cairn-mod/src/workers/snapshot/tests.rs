@@ -86,7 +86,7 @@ fn the_schedule_is_1_5_15_60_240_minutes_then_daily_for_30_days() {
     assert_eq!(next_slot(t, 35), None, "the retry ends");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_due_row_is_read_on_the_background_class_and_moves_to_its_next_slot(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -108,7 +108,7 @@ async fn a_due_row_is_read_on_the_background_class_and_moves_to_its_next_slot(po
 
 /// #296 on the worker: a retry whose E5 answer is a version of another
 /// collection stores nothing and leaves the row and live state alone.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_retry_reading_a_version_of_another_collection_changes_nothing(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -128,7 +128,7 @@ async fn a_retry_reading_a_version_of_another_collection_changes_nothing(pool: P
     assert_eq!(live_cid(&pool, &priv_uri()).await, None, "no live state");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failing_e5_is_not_followed_to_the_pds_until_the_fallback_opens(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -145,7 +145,7 @@ async fn a_failing_e5_is_not_followed_to_the_pds_until_the_fallback_opens(pool: 
     assert_eq!(row(&pool).await.0, "unavailable");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_opened_fallback_gives_one_extra_attempt_before_the_next_slot(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -188,7 +188,7 @@ async fn an_opened_fallback_gives_one_extra_attempt_before_the_next_slot(pool: P
     assert!(last > Utc::now() - TimeDelta::minutes(1));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn two_workers_on_one_row_count_one_attempt(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -214,7 +214,7 @@ async fn two_workers_on_one_row_count_one_attempt(pool: PgPool) {
     assert_eq!(next, reported + TimeDelta::minutes(5), "the slot is kept");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_retry_ends_after_the_daily_attempts(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;
@@ -247,7 +247,7 @@ async fn the_retry_ends_after_the_daily_attempts(pool: PgPool) {
     assert_eq!(row(&pool).await.0, "matched");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_deletion_learned_by_a_retry_moves_unavailable_to_gone(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     unavailable_report(&h).await;

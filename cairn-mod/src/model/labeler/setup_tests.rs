@@ -31,7 +31,7 @@ fn refused_with(r: Result<impl std::fmt::Debug, SetupError>) -> String {
 
 /// step 4: a second moderation labeler is refused, writing nothing,
 /// until the contract step; a labels-only labeler needs none.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_second_moderation_labeler_waits_for_the_contract_step(pool: PgPool) {
     primary(&pool).await;
     let changes = n(&pool, "SELECT count(*) FROM config_change").await;
@@ -75,7 +75,7 @@ fn input(side: Side, doc_mode: DocMode, did: &str, host: &str) -> IdentityInput 
 /// DID on the roster, a DID or host another identity uses, and a lost
 /// identity's DID or host; a moderation public DID may be a member; a
 /// draft's identity can be edited.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
     primary(&pool).await;
     contract_uniqueness(&pool).await;
@@ -223,7 +223,7 @@ async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
 }
 
 ///: the editor's writes, live, each with its audit row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn definitions_and_reasons_are_edited_live(pool: PgPool) {
     primary(&pool).await;
     contract_uniqueness(&pool).await;

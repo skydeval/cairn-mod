@@ -105,7 +105,7 @@ async fn hold_chain_tip(pool: &PgPool) -> tokio::sync::oneshot::Sender<()> {
 /// (a): a takedown that denies ticket A through `reportAction`,
 /// held behind the chain-tip lock, is stamped no later than A's close, so
 /// it does not re-open the appeal it answered.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_denying_takedown_held_behind_the_chain_tip(pool: PgPool) {
     let a = labelled_and_appealed(&pool).await;
     let release = hold_chain_tip(&pool).await;
@@ -136,7 +136,7 @@ async fn a_denying_takedown_held_behind_the_chain_tip(pool: PgPool) {
 /// held behind the chain-tip lock while a member closes the ticket through
 /// `createActivity`; the takedown is stamped after that close, so it stays
 /// appealable.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_takedown_held_while_the_ticket_closes(pool: PgPool) {
     let a = labelled_and_appealed(&pool).await;
     let release = hold_chain_tip(&pool).await;
@@ -226,13 +226,13 @@ async fn check_ordering(pool: &PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ordering_and_duration_ends(pool: PgPool) {
     check_ordering(&pool).await;
 }
 
 /// The same with the host clock 5 minutes ahead, then behind.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ordering_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

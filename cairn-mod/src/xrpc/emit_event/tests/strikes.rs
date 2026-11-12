@@ -7,7 +7,7 @@ use super::*;
 /// served (`["a,b"]` serves `["a","b"]`); `[""]` stores `""` and serves
 /// none; a reversal's `policies` are not stored but its strikes are; strike
 /// fields on a comment are ignored; a tag's zero duration is stored as null.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn strike_fields_and_policies_are_stored_as_ozone_stores_them(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -165,7 +165,7 @@ async fn strike_fields_and_policies_are_stored_as_ozone_stores_them(pool: PgPool
 
 ///: each bound refused with `400 InvalidRequest` before any
 /// transaction, writing no row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn strike_field_bounds_refuse_with_no_rows(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);

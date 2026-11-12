@@ -336,7 +336,7 @@ fn effective(h: &ScopeHandle) -> Option<Mode> {
     h.current().mode.effective()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn startup_reads_persists_and_publishes(pool: PgPool) {
     let e1 = FakeE1::new(Some(Mode::Community));
     let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
@@ -352,7 +352,7 @@ async fn startup_reads_persists_and_publishes(pool: PgPool) {
     assert!(v["at"].is_string());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_ceiling_clamps_and_unclamps(pool: PgPool) {
     let (recorder, metrics) = Metrics::unregistered();
     let e1 = FakeE1::new(Some(Mode::Community));
@@ -402,7 +402,7 @@ fn effective_mode_is_the_narrower() {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn first_boot_with_e1_down_is_unscoped_until_a_read(pool: PgPool) {
     let e1 = FakeE1::new(None);
     let (mut w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Community));
@@ -418,7 +418,7 @@ async fn first_boot_with_e1_down_is_unscoped_until_a_read(pool: PgPool) {
     assert!(!s.mode.clamped());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_restart_with_e1_down_uses_the_persisted_scope(pool: PgPool) {
     let e1 = FakeE1::new(Some(Mode::Community));
     let (mut w, _h) = ScopeWatcher::new(pool.clone(), e1.clone(), Some(Mode::Full));
@@ -452,7 +452,7 @@ async fn a_restart_with_e1_down_uses_the_persisted_scope(pool: PgPool) {
     assert_eq!(effective(&h2), Some(Mode::Community));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     let e1 = FakeE1::new(Some(Mode::KryphocronOnly));
     let (mut w, h) = ScopeWatcher::new(pool, e1.clone(), None);
@@ -486,7 +486,7 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
 /// change shows as drift in the moderation labeler's `subjectCollections`
 /// at the next tick, not in its twin's record; unscoped, the twin's drift is
 /// still computed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     use crate::model::labeler::publish::{self, ReadBack};
     let loaded = crate::testing::config_with("postgres://u@h/d", "/k", "");

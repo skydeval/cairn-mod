@@ -257,7 +257,7 @@ token = "tools.cairn.report.defs#reasonTransphobia"
 group = "nowhere"
 "#;
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_default_lists_read_back_exactly(pool: sqlx::PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let at = Utc::now();
@@ -281,7 +281,7 @@ group = "nowhere"
 
     /// A file's odd entries: every check answers as it did, and the reason
     /// set record differs only by the group no reason names.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn an_odd_reasons_file_reads_back_with_the_same_answers(pool: sqlx::PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let list = ReasonList::from_toml(ODD_REASONS).unwrap();
@@ -310,7 +310,7 @@ group = "nowhere"
         assert_eq!(back.reason_set_record("t"), expected.reason_set_record("t"));
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_definitions_file_reads_back_and_removed_ones_are_left_out(pool: sqlx::PgPool) {
         let text = r#"
 [[values]]

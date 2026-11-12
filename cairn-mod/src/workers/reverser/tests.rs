@@ -128,7 +128,7 @@ async fn active(pool: &PgPool) -> Vec<String> {
 /// Decisions log : a takedown with `durationInHours` 0 is permanent, so
 /// the reverser never reverses it; and as the originator of a timed
 /// reversal it never counts as "a takedown that carried a duration".
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_zero_duration_takedown_is_never_reversed(pool: PgPool) {
     event(&pool, EventType::Takedown, MOD, Some(0), None).await;
     assert_eq!(active(&pool).await, ["!takedown"]);
@@ -160,7 +160,7 @@ async fn a_zero_duration_takedown_is_never_reversed(pool: PgPool) {
 /// reversed on the next tick, each as its own originator and through the
 /// normal path (the `!suspend` negated on the public labeler); the pass
 /// after finds nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_expired_suspension_and_mute_are_both_reversed(pool: PgPool) {
     event(&pool, EventType::Mute, MUTER, Some(24), None).await;
     event(&pool, EventType::Takedown, MOD, Some(1), None).await;
@@ -203,7 +203,7 @@ async fn an_expired_suspension_and_mute_are_both_reversed(pool: PgPool) {
 
 /// A later permanent takedown (after the timed one was lifted by hand)
 /// leaves `suspend_until` null: never reversed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_later_permanent_takedown_is_not_reversed(pool: PgPool) {
     event(&pool, EventType::Takedown, MOD, Some(1), None).await;
     event(&pool, EventType::ReverseTakedown, MOD, None, None).await;
@@ -216,7 +216,7 @@ async fn a_later_permanent_takedown_is_not_reversed(pool: PgPool) {
 
 /// No originating takedown with a duration: the service DID reverses it,
 /// logged `scheduled_reversal_orphan`; the expired value is not left.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_orphan_is_reversed_as_the_service(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -236,7 +236,7 @@ async fn an_orphan_is_reversed_as_the_service(pool: PgPool) {
 
 /// While `timed_reversals_held_after_restore` is set nothing is reversed;
 /// once cleared the due reversal runs on the next tick.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_timed_hold_stops_the_reverser(pool: PgPool) {
     event(&pool, EventType::Takedown, MOD, Some(1), None).await;
     expire(&pool).await;
@@ -261,7 +261,7 @@ async fn the_timed_hold_stops_the_reverser(pool: PgPool) {
 /// With a PDS target (any mode, L67) the timed reversal delivers the PDS
 /// reversal: the account row's desired state is lifted and the negation
 /// waits for its push, and the pusher is kicked.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_suspension_at_a_target_reverses_its_account_row(pool: PgPool) {
     let target = TargetMatch::Matched(Target {
         url: "https://pds.example".into(),
@@ -363,7 +363,7 @@ async fn flagged(pool: &PgPool, uri: &str) -> bool {
 /// carries the CIDs of the blob rows listing the URI ( "Record
 /// reverseTakedown"), the blob row is lifted, and the URI's takedown re-read
 /// flag is cleared.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_timed_record_reversal_carries_its_blob_cids_and_clears_its_flag(pool: PgPool) {
     let subject = Subject::record(POST).unwrap();
     timed_takedown(&pool, &subject, POST).await;
@@ -396,7 +396,7 @@ async fn a_timed_record_reversal_carries_its_blob_cids_and_clears_its_flag(pool:
 
 /// #292: a timed account reversal clears the re-read flags its takedown
 /// set (`clear_account`), and its event carries no blob list.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
     timed_takedown(&pool, &account(), POST).await;
     assert!(flagged(&pool, POST).await);
@@ -414,7 +414,7 @@ async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
 
 ///  : with the app host's clock 5 minutes off either
 /// way, expiry fires at the database-clock instant.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn expiry_follows_the_database_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

@@ -149,7 +149,7 @@ fn doc_of(did: &str, origin: &str, key: &SigningKey) -> Value {
 /// `ozone-metadata.json`) are byte-identical to what the TOML-built
 /// documents were, `pds_url` and `repo_key` included; after the import
 /// they come from the database, so an edited `pds_url` is what is served.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(pool: PgPool) {
     let mut config = config_with("postgres://u@h/d", "/k", "").config;
     config.service.pds_url = Some(NormalizedUrl::https("https://pds.mod.example").unwrap());
@@ -247,7 +247,7 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
 ///,, : a second moderation labeler's public origin
 /// serves its own `did.json` and `ozone-metadata.json`, names no other
 /// identity, and has no UI.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
@@ -284,7 +284,7 @@ async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
 /// moderation origin `aud` must be that labeler's DID (bare or
 /// `#atproto_labeler`); a token for L2 is refused on the primary's origin,
 /// and one for the primary on L2's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
@@ -354,7 +354,7 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
 ///): L2's twin host serves its `did.json` and its two label routes
 /// only, those only to prism's service JWT addressed to that twin, with
 /// the one 401 for every refusal; every other path is `404` with no body.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
@@ -455,7 +455,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
 /// views list its own labels only (its public identity's and its twin's),
 /// each with `src` = its public DID; the primary's list only the
 /// primary's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
@@ -515,7 +515,7 @@ async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
 ///: a labels-only labeler's origin serves `did.json` and its two public
 /// label routes; `createReport` answers `400 InvalidRequest` and writes
 /// nothing; everything else is `404` with no body.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool) {
     let e = env(&pool).await;
     add_l3(&e).await;
@@ -585,7 +585,7 @@ async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool)
 ///, : a lost identity's host answers `404` with no body on
 /// every path and never serves the primary's surface; a host a known
 /// identity holds wins over a lost one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_lost_host_answers_404_on_every_path(pool: PgPool) {
     let e = env(&pool).await;
     e.lost.set(Arc::new(hosts::LostHosts {
@@ -626,7 +626,7 @@ async fn a_lost_host_answers_404_on_every_path(pool: PgPool) {
 ///: while `key_dir` cannot be read, an unknown host answers `404`
 /// instead of the primary's surface, except loopback (health probes);
 /// known hosts are served.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unreadable_key_dir_closes_unknown_hosts(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;

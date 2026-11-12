@@ -51,7 +51,7 @@ async fn status_row(pool: &PgPool, did: &str) -> Option<String> {
 ///: note, escalate, close, close again, reopen, reopen again, each
 /// row and `previousStatus` checked; the subject's status row is unchanged
 /// and no author is notified.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_activity_sequence(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -162,7 +162,7 @@ async fn the_activity_sequence(pool: PgPool) {
 }
 
 /// Steps 1–3 and the missing report, each writing nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -253,7 +253,7 @@ async fn set_purging(pool: &PgPool, did: &str) {
 
 /// R13: escalation, assignment and reopen activities clear `purging_at`
 /// first; a refused transition rolls the clear back; a note leaves it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_purge_step(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -311,7 +311,7 @@ async fn the_purge_step(pool: PgPool) {
 ///, step 6: closing an appeal report (either token) records
 /// `appealOutcome: "denied"`; `meta: {}` is stored `{}`; a note without
 /// `meta` stores null.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn close_meta_rules(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -380,7 +380,7 @@ fn activity_ids(v: &Value) -> Vec<i64> {
 /// `listActivities`: one report's, newest first, paged by id;
 /// `queryActivities`: every report's, filtered by type and inclusive time
 /// bounds, keyset-paged both ways, each with its `report`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn listing_and_querying(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -491,7 +491,7 @@ async fn listing_and_querying(pool: PgPool) {
 
 /// S13 on a skewed host: the status columns and the activity share one
 /// database clock read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn activity_times_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

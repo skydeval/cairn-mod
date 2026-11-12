@@ -16,7 +16,7 @@ fn security(h: &reqwest::header::HeaderMap, what: &str) {
     assert_eq!(h["x-content-type-options"], "nosniff", "{what}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn every_ui_answer_carries_the_csp_and_the_security_headers(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -105,7 +105,7 @@ async fn every_ui_answer_carries_the_csp_and_the_security_headers(pool: PgPool) 
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_stylesheet_and_fonts_are_immutable_at_their_paths(pool: PgPool) {
     let e = env(&pool, false).await;
     let r = e.http.get(e.url(assets::css_href())).send().await.unwrap();

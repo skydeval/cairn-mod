@@ -88,7 +88,7 @@ async fn open(pool: &PgPool, rkey: &str, block: &[u8]) -> Result<Revealed, Revea
     reveal(&g, &Registry::(), &u, "bafycid", block).await
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_grant_needs_a_committed_row_and_covers_one_version(pool: PgPool) {
     let u = uri("3k1");
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -140,7 +140,7 @@ async fn a_grant_needs_a_committed_row_and_covers_one_version(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn text_form_passes_the_fields_through(pool: PgPool) {
     let rec = json!({"$type": PP, "createdAt": "2026-01-01T00:00:00.000Z", "text": "plain",
                      "facets": [{"features": []}], "embed": images(BLOB_A)});
@@ -153,7 +153,7 @@ async fn text_form_passes_the_fields_through(pool: PgPool) {
     assert_eq!(r.held_blobs, [BLOB_A]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_text_form_payload_takes_facets_and_embed_from_the_record(pool: PgPool) {
     let block = encoded(
         "3k1",
@@ -169,7 +169,7 @@ async fn a_text_form_payload_takes_facets_and_embed_from_the_record(pool: PgPool
     assert!(!r.clear_mismatch, "a text-form payload is not compared");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn content_form_merges_per_field(pool: PgPool) {
     let payload = content_payload(json!({
         "text": "decoded",
@@ -217,7 +217,7 @@ async fn content_form_merges_per_field(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_wrong_typed_field_is_dropped_and_flagged(pool: PgPool) {
     let payload = content_payload(json!({"text": "still shown", "facets": {"not": "an array"}}));
     let block = encoded("3k1", &payload, json!({"facets": [{"features": []}]}));
@@ -238,7 +238,7 @@ async fn a_wrong_typed_field_is_dropped_and_flagged(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn clear_field_mismatch_is_flagged(pool: PgPool) {
     // The payload's embed hides a different record-level quote.
     let r_target = "at://did:plc:q/app.bsky.feed.post/1";
@@ -281,7 +281,7 @@ async fn clear_field_mismatch_is_flagged(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn codec_failures(pool: PgPool) {
     let good = kryphocron::codec::laquna::encode_standalone(b"x", DID, PP, "3k1", 1).unwrap();
     let rec = |codec: &str, content: &[u8], gen_: Value| {
@@ -325,7 +325,7 @@ async fn codec_failures(pool: PgPool) {
 
 use crate::testing::log_capture::Capture;
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn decode_output_never_reaches_a_log(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);

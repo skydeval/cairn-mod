@@ -16,7 +16,7 @@ async fn option(pool: &PgPool, key: &str) -> Option<(Value, Option<String>)> {
 /// A policy saved here round-trips with `managerRole` admin, keyed by
 /// `nameToKey`; a comma in a name is refused; a moderator sees no edit
 /// controls and a forged POST is `401`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn policies_tab(pool: PgPool) {
     let e = env(&pool, false).await;
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
@@ -91,7 +91,7 @@ async fn policies_tab(pool: PgPool) {
 
 /// Protected tags and severity levels save as Ozone's shapes; the
 /// thresholds tab is read-only for everyone.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn tags_severity_and_thresholds(pool: PgPool) {
     let e = env(&pool, false).await;
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
@@ -144,7 +144,7 @@ async fn tags_severity_and_thresholds(pool: PgPool) {
 /// Removing a mapped level through the form succeeds (the mapping is
 /// rewritten first); a set filled with duplicates shows each value once;
 /// triage sees no Sets tab and a forged POST is `401`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn priority_levels_and_sets(pool: PgPool) {
     let e = env(&pool, false).await;
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
@@ -223,7 +223,7 @@ async fn priority_levels_and_sets(pool: PgPool) {
 /// ,: the Configure tabs read and write the session's
 /// selected labeler's settings and sets; the primary's are untouched and
 /// not shown.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn tabs_follow_the_selected_labeler(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let e = env(&pool, false).await;

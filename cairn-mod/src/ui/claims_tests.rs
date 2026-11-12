@@ -49,7 +49,7 @@ async fn assigned(pool: &PgPool, s: &TestSubject, status: &'static str, who: &st
     .0
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -102,7 +102,7 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_subject_screen_shows_each_reports_ticket(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;

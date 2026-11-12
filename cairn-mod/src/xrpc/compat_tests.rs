@@ -197,7 +197,7 @@ pub(crate) async fn seed(pool: &PgPool) -> Seeded {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_compat_answer_carries_private_content(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -293,7 +293,7 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
     assert!(body.contains(NOTE));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -352,7 +352,7 @@ async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
     assert!(body.contains("RecordNotFound"), "{body}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn which_version_and_batch_shapes(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
@@ -414,7 +414,7 @@ async fn which_version_and_batch_shapes(pool: PgPool) {
     assert_eq!(v["records"][1]["cid"], json!(new));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
@@ -490,7 +490,7 @@ async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
     assert_eq!((status, v["error"].clone()), (400, json!("InvalidRequest")));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e
@@ -602,7 +602,7 @@ async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_events_filters_shape_and_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e
@@ -749,7 +749,7 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
 
 /// : `modTool` is stored as DAG-CBOR, chained only when set,
 /// never in `meta`, and shown by `queryEvents` and `getEvent`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
     use crate::db::{OrderedTx, audit};
     use crate::model::events::mod_tool;
@@ -843,7 +843,7 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
     assert_eq!(audit::verify(&pool).await.unwrap().broken.len(), 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -990,7 +990,7 @@ pub(crate) async fn label_event(
 /// labels from both labelers, each as the service's own (`src` the service
 /// DID) and unsigned; the inbox carries the private post's label value to
 /// its author.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -1114,13 +1114,13 @@ async fn check_read_time_on_db_clock(e: &Env, pool: &PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn read_time_is_the_database_clock(pool: PgPool) {
     let e = env(&pool).await;
     check_read_time_on_db_clock(&e, &pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn read_time_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
@@ -1153,7 +1153,7 @@ async fn add_status_in(pool: &PgPool, labeler: i64, s: &TestSubject) -> i64 {
 /// moderation labeler's origin answers from its own case space: its events,
 /// its status rows (with its own strike totals), and another labeler's
 /// event id answers as a missing one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
     let e = env(&pool).await;
     let t = e

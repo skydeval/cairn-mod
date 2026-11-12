@@ -446,7 +446,7 @@ async fn reread_due(pool: &PgPool, uri: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_on_the_version_e5_holds_is_matched_and_writes_its_rows(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -521,7 +521,7 @@ async fn a_report_on_the_version_e5_holds_is_matched_and_writes_its_rows(pool: P
     assert_eq!(h.tracked.did_class(AUTHOR), Class::Tracked);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_version_e5_has_not_indexed_is_captured_from_the_pds_l57(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -558,7 +558,7 @@ async fn a_version_e5_has_not_indexed_is_captured_from_the_pds_l57(pool: PgPool)
     assert!(fallback, "its live state is a PDS reading's");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn l57_with_the_pds_failing_keeps_e5s_version_and_is_not_found(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -579,7 +579,7 @@ async fn l57_with_the_pds_failing_keeps_e5s_version_and_is_not_found(pool: PgPoo
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_post_deleted_before_capture_is_gone(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -601,7 +601,7 @@ async fn a_post_deleted_before_capture_is_gone(pool: PgPool) {
     assert_eq!(versions(&pool).await, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn e5_not_found_with_the_pds_failing_is_unavailable_never_gone(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -615,7 +615,7 @@ async fn e5_not_found_with_the_pds_failing_is_unavailable_never_gone(pool: PgPoo
     assert_eq!(*h.pds.get_calls.lock().unwrap(), 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn intake_reads_the_pds_at_once_when_e5_fails_l58(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -648,7 +648,7 @@ async fn intake_reads_the_pds_at_once_when_e5_fails_l58(pool: PgPool) {
 
 /// #296: an E5 version whose value's `$type` is not the URI's collection is
 /// a failed read, discarded whole: nothing stored, no live state.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_e5_version_of_another_collection_is_a_failed_read_at_intake(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -670,7 +670,7 @@ async fn an_e5_version_of_another_collection_is_a_failed_read_at_intake(pool: Pg
     assert_eq!(live_cid(&pool, &uri).await, None, "no live state");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_public_record_reads_the_pds_for_l57_only_when_pds_is_listed(pool: PgPool) {
     let uri = pub_uri();
     let v1 = value("app.bsky.feed.post", 1);
@@ -705,7 +705,7 @@ async fn a_public_record_reads_the_pds_for_l57_only_when_pds_is_listed(pool: PgP
     assert_eq!(*h.pds.get_calls.lock().unwrap(), 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_report_snapshots_the_profile_and_the_did_document(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let profile = value(PROFILE_COLLECTION, 1);
@@ -745,7 +745,7 @@ async fn an_account_report_snapshots_the_profile_and_the_did_document(pool: PgPo
     assert_eq!(h.tracked.did_class(AUTHOR), Class::Tracked);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn scope_refusals_write_no_rows_and_read_nothing(pool: PgPool) {
     let uri = priv_uri();
     let cid = Some(cid_of(&value(crate::model::subject::POST_PRIVATE, 1)));
@@ -804,7 +804,7 @@ async fn scope_refusals_write_no_rows_and_read_nothing(pool: PgPool) {
     no_rows(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_stalling_e1_is_refused_within_its_5_s(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     *h.membership.delay.lock().unwrap() = Duration::from_secs(60);
@@ -822,7 +822,7 @@ async fn a_stalling_e1_is_refused_within_its_5_s(pool: PgPool) {
     no_rows(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_budget_bounds_a_read_whose_sources_all_stall(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     *h.index.delay.lock().unwrap() = Duration::from_secs(60);
@@ -847,7 +847,7 @@ async fn the_budget_bounds_a_read_whose_sources_all_stall(pool: PgPool) {
     assert_eq!(filed.snapshot, Some(SnapshotStatus::Unavailable));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_stalling_did_resolution_still_stores_e5s_version(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -872,7 +872,7 @@ async fn a_stalling_did_resolution_still_stores_e5s_version(pool: PgPool) {
 /// #305 (,): the refresh is not a capture
 /// read. In an outage under 30 minutes a failed E5 read makes no PDS call;
 /// past 30 minutes the refresh reads the PDS as the flagged fallback.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refresh_in_an_outage_reads_the_pds_only_once_the_fallback_opens(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -919,7 +919,7 @@ async fn a_refresh_in_an_outage_reads_the_pds_only_once_the_fallback_opens(pool:
 /// The subject screen's refresh: a completed read stores the
 /// version and re-evaluates the URI's report rows, writing no event; a
 /// purged DID is not read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refresh_is_a_completed_read_that_writes_no_event(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();

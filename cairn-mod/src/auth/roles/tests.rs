@@ -37,7 +37,7 @@ fn the_built_in_roles_reproduce_every_call_site() {
 }
 
 /// The Rust built-ins are the database's rows (0021 and 0023).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
     let rows: Vec<(String, Vec<String>, String, i32)> =
         sqlx::query_as("SELECT built_in, permissions, ozone_token, rank FROM role ORDER BY rank")
@@ -242,7 +242,7 @@ async fn labels_only(pool: &sqlx::PgPool) -> i64 {
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn member_lookup_and_add(pool: sqlx::PgPool) {
     assert_eq!(lookup(&pool, "did:plc:m").await.unwrap(), None);
     add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
@@ -278,7 +278,7 @@ async fn member_lookup_and_add(pool: sqlx::PgPool) {
 
 ///: the union of the instance role and the role on L; L's flag
 /// stops both on L; the roster-wide flag stops everything.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgPool) {
     let tags = labels_only(&pool).await;
     add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
@@ -334,7 +334,7 @@ async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgP
 
 ///: a member whose only role is on a labels-only labeler may sign in
 /// but is not on the moderation team, and is no member on the primary.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labels_only_role_is_not_the_moderation_team(pool: sqlx::PgPool) {
     let tags = labels_only(&pool).await;
     let triage = role_id(&pool, "triage").await;
@@ -371,7 +371,7 @@ async fn a_labels_only_role_is_not_the_moderation_team(pool: sqlx::PgPool) {
     assert!(on_moderation_team(&pool, "did:plc:t").await.unwrap());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn admit_lets_non_members_report_only(pool: sqlx::PgPool) {
     add_member(&pool, "did:plc:mod", Role::Moderator)
         .await

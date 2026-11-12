@@ -67,7 +67,7 @@ async fn standing_changes(pool: &PgPool) -> Vec<(serde_json::Value, String)> {
 /// `standingChanged (good → atRisk)`; once due, the stored count waits for
 /// the worker; its run gives active 3, total 5 and one `standingChanged
 /// (atRisk → good)` keyed `strike-expiry:…`; a second run writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn expiry_recomputes_and_notifies_once(pool: PgPool) {
     store_thresholds(&pool, &Thresholds::parse("1:24,4:72,5:Infinity").unwrap())
         .await
@@ -103,7 +103,7 @@ async fn expiry_recomputes_and_notifies_once(pool: PgPool) {
 }
 
 /// Held during a restore, then it catches up from its cursor.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn held_during_a_restore(pool: PgPool) {
     takedown(&pool, "a", 2, Some(1)).await;
     sqlx::query(
@@ -133,7 +133,7 @@ async fn held_during_a_restore(pool: PgPool) {
 /// : strikes are per labeler. Labeler 2's strikes on the same
 /// DID count in its own `account_strike` row only, and its expiry
 /// recomputes only that row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_keeps_its_own_strikes(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     takedown_by(&pool, 1, "a", 3, None).await;

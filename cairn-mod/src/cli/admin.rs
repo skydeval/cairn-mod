@@ -1054,7 +1054,7 @@ mod tests {
     use super::*;
     use crate::db::OrderedTx;
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn audit_verify_command_passes_clean_and_fails_tampered(pool: sqlx::PgPool) {
         let loaded = crate::cli::tests::config_for(&pool).await;
         assert_eq!(
@@ -1111,7 +1111,7 @@ mod tests {
     }
 
     ///: before the import only `owner --instance` on a roster DID.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn member_add_before_the_import_names_only_an_owner(pool: sqlx::PgPool) {
         use crate::auth::roles::Role;
         let loaded = crate::cli::tests::config_for(&pool).await;
@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     /// operator commands, and the last-owner rule.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn member_commands_and_the_last_owner(pool: sqlx::PgPool) {
         use crate::auth::roles::{Grants, Role};
         let loaded = crate::cli::tests::config_for(&pool).await;
@@ -1362,7 +1362,7 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn labels_prints_the_state_and_the_labeler_from_the_database(pool: sqlx::PgPool) {
         use crate::model::events::{Event, EventType};
         let loaded = crate::cli::tests::config_for(&pool).await;
@@ -1428,7 +1428,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn labels_refuses_a_bad_subject(pool: sqlx::PgPool) {
         let loaded = crate::cli::tests::config_for(&pool).await;
         for bad in [
@@ -1456,7 +1456,7 @@ mod tests {
 
     /// `cairn admin reindex-note resolve <id> --reason …` resolves as the
     /// operator; an unknown or resolved note exits 65; an empty reason 64.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn reindex_note_resolve_writes_operator(pool: sqlx::PgPool) {
         use clap::Parser;
         let cli = crate::cli::Cli::try_parse_from([
@@ -1514,7 +1514,7 @@ mod tests {
     /// The runbook commands parse, and run in process against the database:
     /// `restore-done` before `release-labels` exits 65; a second `restored`
     /// exits 65 without `--again`.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_restore_commands_parse_and_keep_the_runbook_order(pool: sqlx::PgPool) {
         use clap::Parser;
         for (args, want) in [

@@ -84,7 +84,7 @@ async fn note(pool: &PgPool, uri: &str) -> Option<Note> {
 /// /the relay delivers the edit without its block (content not
 /// held, no capture: the mark stays), then with it (a verified capture past
 /// the floor: the mark clears, and the failed capture is `captured_late`).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_relay_capture_clears_the_mark_and_content_not_held_does_not(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -158,7 +158,7 @@ async fn a_relay_capture_clears_the_mark_and_content_not_held_does_not(pool: PgP
 /// minutes before the mark) is no evidence of what was added since: the
 /// mark stays, though the content is held. A pending op (no current
 /// document) counts for nothing until it settles.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_capture_signed_before_the_mark_or_still_pending_leaves_it(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -213,7 +213,7 @@ async fn a_capture_signed_before_the_mark_or_still_pending_leaves_it(pool: PgPoo
 
 /// relay-verification: every outcome is counted in
 /// `cairn_relay_verification_total{relay, class}`, by its relay and class.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_outcome_is_counted_by_relay_and_class(pool: PgPool) {
     let (recorder, metrics) = crate::telemetry::Metrics::unregistered();
     let _local = metrics::set_default_local_recorder(&recorder);
@@ -266,7 +266,7 @@ async fn each_outcome_is_counted_by_relay_and_class(pool: PgPool) {
 /// deletion: the mark clears, `deleted_at` stays null (no PDS reading), and
 /// the note says the relay log shows no record in the author's signed repo,
 /// not confirmed by the PDS.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_relay_deletion_clears_the_mark_and_is_the_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;

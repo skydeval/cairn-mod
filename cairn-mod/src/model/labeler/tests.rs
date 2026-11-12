@@ -124,7 +124,7 @@ async fn reindex_check(pool: &PgPool, uri: Option<&str>) -> i64 {
 /// was, each identity's sequence continues with no gap, the audit chain
 /// verifies over the old rows and the new link table, and labeler 1 and its
 /// twin hold the TOML values.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     pre_slice9().run(&pool).await.unwrap();
     // The old binary's state.
@@ -389,7 +389,7 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
 
 /// A fresh install: the first start records nothing to compare and
 /// finds nothing to backfill; the marker is still set.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_fresh_install_imports_and_backfills_nothing(pool: PgPool) {
     assert!(!import::backfilled(&pool).await.unwrap());
     import_defaults(&pool).await;
@@ -408,7 +408,7 @@ async fn a_fresh_install_imports_and_backfills_nothing(pool: PgPool) {
 
 /// An interrupted backfill resumes: the batches already committed are not
 /// counted again, and the marker is set only at the end.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_backfill_resumes_and_is_idempotent(pool: PgPool) {
     import_defaults(&pool).await;
     let a = OutboxFixture::account(AUTHOR).legacy().insert(&pool).await;
@@ -435,7 +435,7 @@ async fn the_backfill_resumes_and_is_idempotent(pool: PgPool) {
 
 /// The import reads the definitions and reasons exactly as `load()`
 /// resolves them: from a file, the file's lists.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_import_takes_the_files_lists(pool: PgPool) {
     let definitions = LabelValues::from_toml(
         r#"
@@ -508,7 +508,7 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
 /// T1: once imported, `publish-service-record` reads the database and
 /// no longer reads the files, which log `labeler_config_superseded`; before
 /// the import, the files are read as today.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_the_import_the_files_are_superseded(pool: PgPool) {
     use crate::cli::publish_service_record::current_lists;
     let missing = loaded("[labels]\ndefinitions_file = \"/nonexistent/labels.toml\"");
@@ -534,7 +534,7 @@ async fn after_the_import_the_files_are_superseded(pool: PgPool) {
 ///: a committed change with its notification reaches every holder of
 /// the labeler's slots, without a restart; a change that sends none, or
 /// rolls back, does not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
     import_defaults(&pool).await;
     let registry = Registry::load(&pool).await.unwrap();
@@ -621,7 +621,7 @@ async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
 
 /// The roles and wire defaults the expand migration creates (,
 ///): fixed rows, the same on every database.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     type RoleRow = (String, i32, String, Option<String>, Vec<String>);
     let roles: Vec<RoleRow> = sqlx::query_as(

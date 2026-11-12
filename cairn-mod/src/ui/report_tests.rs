@@ -39,7 +39,7 @@ fn path(id: i64, rest: &str) -> String {
     format!("/ui/reports/{id}{rest}")
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -130,7 +130,7 @@ async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
     assert_eq!(status_of(&pool, id).await, "queued", "notes change nothing");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn escalate_and_reopen_follow_the_state_machine(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -196,7 +196,7 @@ async fn escalate_and_reopen_follow_the_state_machine(pool: PgPool) {
     assert!(!form(&html, "escalate-form").is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn claims_from_the_detail(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -290,7 +290,7 @@ async fn claims_from_the_detail(pool: PgPool) {
     assert!(!form(&html, "unclaim-form").is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_viewer_claim_is_a_post_after_load_and_fails_silently(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -365,7 +365,7 @@ async fn the_viewer_claim_is_a_post_after_load_and_fails_silently(pool: PgPool) 
     assert_eq!((s, body.as_str()), (204, ""));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reassign_and_previous_next(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -455,7 +455,7 @@ async fn reassign_and_previous_next(pool: PgPool) {
 /// reveal from it writes a `private_view` row by the record basis (also for
 /// a report in a strict queue) or the account basis; the note warnings
 /// appear only after the member's reveal.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reveal_from_the_report_screen_and_the_note_warnings(pool: PgPool) {
     use super::reveal_tests::{PP, post, sign_in, stored, uri, views};
     let e = super::reveal_tests::env(&pool).await;

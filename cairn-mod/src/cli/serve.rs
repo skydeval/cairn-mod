@@ -1505,7 +1505,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_scope_is_read_and_persisted_before_the_listener_binds(pool: sqlx::PgPool) {
         db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;
@@ -1557,7 +1557,7 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_refused_oauth_key_file_exits_78_before_the_lock(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
         let loaded = config_with(&url, "/k", NO_RELAYS); // no such OAuth key file
@@ -1649,7 +1649,7 @@ mod tests {
         assert_eq!(load_labelers(&loaded).unwrap_err(), ExitCode::from(78));
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn changed_labeler_dids_exit_78_and_change_nothing(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
         let oauth = crate::testing::key_file();
@@ -1783,7 +1783,7 @@ mod tests {
     ///  step 2, : the first start refuses (exit 78,
     /// nothing bound, nothing imported) while a  index is missing or
     /// invalid.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_first_start_refuses_while_an_index_is_not_valid(pool: sqlx::PgPool) {
         let code = start(&pool, "").await.unwrap_err();
         assert_eq!(code, ExitCode::from(78), "no index built yet");
@@ -1838,7 +1838,7 @@ mod tests {
     /// byte-identical before and after the import, and the documents built
     /// from the imported rows are the same documents; a second start imports
     /// nothing more.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_import_changes_no_served_document(pool: sqlx::PgPool) {
         use crate::config::NormalizedUrl;
         use crate::model::labeler::registry::Side;
@@ -1904,7 +1904,7 @@ mod tests {
     /// a moderation labeler with its own intake routes, a labels-only one
     /// with `createReport` refused; `/metrics` and the UI stay the
     /// primary's.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_labeler_added_while_serving_is_served_on_its_hosts(pool: sqlx::PgPool) {
         use crate::model::labeler::registry::Kind;
         use crate::testing::labelers::{NewIdentity, insert_labeler};
@@ -2007,7 +2007,7 @@ mod tests {
 
     /// : once imported, the primary pair's origin is checked
     /// against the TOML at every start (exit 78 on a difference).
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_changed_origin_after_the_import_exits_78(pool: sqlx::PgPool) {
         db::indexes::build(&pool).await.unwrap();
         let (_addr, stop_tx, task) = start(&pool, "").await.unwrap();
@@ -2047,7 +2047,7 @@ mod tests {
     ///   ("Primary imported with `key_dir` unset"),:
     /// the primary imported while `key_dir` is unset gets its sidecars at
     /// the first start after `key_dir` is set.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_primary_imported_without_key_dir_gets_its_sidecars_once_it_is_set(
         pool: sqlx::PgPool,
     ) {
@@ -2078,7 +2078,7 @@ mod tests {
     /// reuses the sidecar's uuid and writes no key row, serve starts (twice)
     /// with the primary unable to sign, never exiting, and `cairn admin key
     /// adopt` fixes it; the served document then names the adopted key.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_pre_migration_restore_without_the_toml_key_starts_unable_to_sign(
         pool: sqlx::PgPool,
     ) {
@@ -2161,7 +2161,7 @@ mod tests {
 
     /// , : a further identity whose key file is
     /// swapped while serving is unable to sign, and serve keeps serving.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_swapped_key_file_never_stops_serve(pool: sqlx::PgPool) {
         use crate::model::labeler::registry::Kind;
         use crate::testing::labelers::{NewIdentity, insert_labeler};
@@ -2267,7 +2267,7 @@ mod tests {
         .unwrap()
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn waits_for_the_lock_before_binding_then_serves_and_stops(pool: sqlx::PgPool) {
         db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;
@@ -2337,7 +2337,7 @@ mod tests {
         assert!(released, "the lock is released on stop");
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn a_killed_lock_backend_exits_70_within_10_s(pool: sqlx::PgPool) {
         db::indexes::build(&pool).await.unwrap();
         let url = db_url(&pool).await;

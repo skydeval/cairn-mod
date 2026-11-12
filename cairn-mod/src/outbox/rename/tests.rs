@@ -80,7 +80,7 @@ async fn set(pool: &PgPool, id: i64, sql: &str) {
 
 /// rows stored under `a` move to `b`; a takedown's row at `b` for
 /// the same record merges with them; a second start rewrites nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
     let logs = Capture::default();
     let _g = logs.install();
@@ -130,7 +130,7 @@ async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
 /// is `dead`; a later row for R under `b`. One row remains, not `dead`,
 /// claimable at `b`; the pending negation points at it with its new
 /// generation, once. Blob rows union their parents.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_merge_revives_dead_rows_and_repoints_pending_negations(pool: PgPool) {
     let r_old = OutboxFixture::record(&post("r"), "bafyr")
         .target(A_DID, A_URL)
@@ -193,7 +193,7 @@ async fn a_merge_revives_dead_rows_and_repoints_pending_negations(pool: PgPool) 
 
 /// : a merge unions `holders` and `parents`
 /// and derives `applied` from the union, keeping  ref.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_merge_unions_holders_and_parents(pool: PgPool) {
     let a = OutboxFixture::record(&post("r"), "bafyr")
         .target(A_DID, A_URL)
@@ -244,7 +244,7 @@ async fn a_merge_unions_holders_and_parents(pool: PgPool) {
 
 /// A merge whose folded rows are all confirmed at the merged state makes no
 /// push.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_all_confirmed_merge_pushes_nothing(pool: PgPool) {
     OutboxFixture::account(AUTHOR)
         .target(A_DID, A_URL)
@@ -265,7 +265,7 @@ async fn an_all_confirmed_merge_pushes_nothing(pool: PgPool) {
 
 /// a `did:plc` target whose URL changed: rows under the old URL with
 /// the same DID are rewritten to the new URL.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_url_only_rename_is_rewritten(pool: PgPool) {
     let plc = "did:plc:pdstarget";
     let id = OutboxFixture::account(AUTHOR)
@@ -287,7 +287,7 @@ async fn a_url_only_rename_is_rewritten(pool: PgPool) {
 /// reconcile-due; a rewritten `dead` row is revived; a merged `applied =
 /// false` stays frozen if a folded row was, a merged `applied = true` is
 /// not. Rows of no configured target are counted.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
     let logs = Capture::default();
     let _g = logs.install();

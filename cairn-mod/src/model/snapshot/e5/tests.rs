@@ -121,7 +121,7 @@ async fn db_now(pool: &PgPool) -> DateTime<Utc> {
 // Clocks
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_instance_clock_survives_a_restart(pool: PgPool) {
     let clock = InstanceClock::load(&pool).await.unwrap();
     assert_eq!(clock.since(), None);
@@ -141,7 +141,7 @@ async fn the_instance_clock_survives_a_restart(pool: PgPool) {
     assert_eq!(InstanceClock::load(&pool).await.unwrap().since(), None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_e5_answers_move_the_instance_clock(pool: PgPool) {
     let clock = InstanceClock::load(&pool).await.unwrap();
     let outcome = ReadOutcome {
@@ -169,7 +169,7 @@ async fn only_e5_answers_move_the_instance_clock(pool: PgPool) {
     assert!(clock.since().is_some(), "a 429 counts");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_uri_clock(pool: PgPool) {
     let u = uri();
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -275,7 +275,7 @@ async fn check_open_predicate(pool: &PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_fallback_opens_after_30_minutes(pool: PgPool) {
     check_open_predicate(&pool).await;
     let t = Utc::now();
@@ -287,7 +287,7 @@ async fn the_fallback_opens_after_30_minutes(pool: PgPool) {
     assert_eq!(fallback_open_at(None, Some(t)), Some(t + OPEN_AFTER));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_open_predicate_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {
@@ -326,7 +326,7 @@ async fn skewed_child() {
 // The probe
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_probe(pool: PgPool) {
     let index = SlowIndex::new(Duration::ZERO, IndexAnswer::NotFound { degraded: false });
     let clock = InstanceClock::load(&pool).await.unwrap();
@@ -583,7 +583,7 @@ async fn flags(pool: &PgPool) -> (bool, bool, Option<String>, Option<DateTime<Ut
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_flagged_fallback_read_marks_the_uri(pool: PgPool) {
     let u = uri();
     let host = Url::parse(PDS).unwrap();
@@ -637,7 +637,7 @@ async fn a_flagged_fallback_read_marks_the_uri(pool: PgPool) {
     assert!(!fb, "E5 now serves it");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn not_final_answers(pool: PgPool) {
     let u = uri();
     let host = Url::parse(PDS).unwrap();
@@ -680,7 +680,7 @@ async fn not_final_answers(pool: PgPool) {
     assert_eq!(flags(&pool).await.2.as_deref(), Some("not_held"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_degraded_answer_never_clears_live_from_fallback(pool: PgPool) {
     let u = uri();
     let host = Url::parse(PDS).unwrap();

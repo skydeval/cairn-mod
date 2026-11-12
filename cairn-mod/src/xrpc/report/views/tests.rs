@@ -112,7 +112,7 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
     out
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_report_view_carries_private_content(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -209,7 +209,7 @@ async fn no_report_view_carries_private_content(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
@@ -264,7 +264,7 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     assert!(v["reporter"]["repo"].is_object());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_view_fields(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;

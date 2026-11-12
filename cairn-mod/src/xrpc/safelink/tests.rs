@@ -43,7 +43,7 @@ async fn raw(e: &Env, nsid: &str, body: Vec<u8>, who: &Issuer, aud: &str) -> (u1
 /// : each moderation labeler's origin has its own
 /// rules and audit log: the same URL is a rule in each, an update or removal
 /// on one leaves the other's, and each `queryEvents` lists its own events.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;
@@ -78,7 +78,7 @@ async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
 }
 
 /// verification  over HTTP.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn who_can_read_and_write(pool: PgPool) {
     let e = env(&pool).await;
     let stranger = e.issuer("did:plc:stranger");
@@ -177,7 +177,7 @@ async fn who_can_read_and_write(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_public_labelers_did_is_the_audience(pool: PgPool) {
     let e = env(&pool).await;
     let triage = e.member("did:plc:triage", Role::Triage).await;
@@ -197,7 +197,7 @@ async fn the_public_labelers_did_is_the_audience(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_round_trip_in_the_lexicon_shapes(pool: PgPool) {
     let e = env(&pool).await;
     let moderator = e.member("did:plc:mod", Role::Moderator).await;
@@ -326,7 +326,7 @@ async fn a_round_trip_in_the_lexicon_shapes(pool: PgPool) {
     assert_eq!(s, 400, "{b}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn body_limits(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:mod", Role::Moderator).await;
@@ -367,7 +367,7 @@ async fn body_limits(pool: PgPool) {
     assert_eq!(counts(&pool).await, (1, 1));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn malformed_bodies_never_quote_the_value(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:mod", Role::Moderator).await;

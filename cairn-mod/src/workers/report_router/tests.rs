@@ -56,7 +56,7 @@ async fn one_ticket_per_event(pool: &PgPool) {
 
 ///: a report is materialized by the next tick, `open` with
 /// `queue_id = -1` when no queue exists.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
     let ev = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
         .report_type(SPAM)
@@ -79,7 +79,7 @@ async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
 ///,: the drain materializes a backlog of old reports in batches of
 /// 100 with their original `created_at` (not in id order), leaves the
 /// cursor at the highest report event id, and is idempotent.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn drain_materializes_a_backlog(pool: PgPool) {
     let mut last = 0;
     for i in 0..250 {
@@ -124,7 +124,7 @@ async fn drain_materializes_a_backlog(pool: PgPool) {
 /// report events through the chain-tip lock, some holding their transaction
 /// open, while the router runs; afterwards every event has one ticket and
 /// nothing was skipped.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_writers_and_the_router_miss_nothing(pool: PgPool) {
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let r = router(&pool);
@@ -185,7 +185,7 @@ async fn concurrent_writers_and_the_router_miss_nothing(pool: PgPool) {
 
 /// The drain and a running router serialize on the cursor row: while one
 /// transaction holds it, a batch waits.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn batches_serialize_on_the_cursor_row(pool: PgPool) {
     EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
         .report_type(SPAM)
@@ -219,7 +219,7 @@ fn the_skipped_counter_is_rendered_at_zero() {
 /// ,  (S4-11): with levels and a mapping, a mapped
 /// report's ticket gets the level, score and target; an unmapped reason
 /// stays null; `routeReports` re-stamps after the mapping changes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
     use crate::auth::roles::Role;
     use crate::model::settings::{self, Scope, Upsert};

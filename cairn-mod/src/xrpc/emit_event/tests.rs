@@ -156,7 +156,7 @@ fn post_with_image(cid: &str) -> Value {
 /// `!takedown` with a `CAIRN-TAKEDOWN` ref, no `suspend_until`, no
 /// `expires_at`, the 0 kept on the stored event, and nothing for the timed
 /// reverser; a positive duration is a `!suspend` the reverser reverses.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_zero_duration_takedown_is_permanent(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -254,7 +254,7 @@ async fn a_zero_duration_takedown_is_permanent(pool: PgPool) {
 /// target, signs `!takedown` at the strongRef CID, notifies the
 /// author and flags re-reads; its reversal lifts both rows, carries the
 /// blobs it lifts and defers the negation until the PDS confirms.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_takedown_and_its_reversal(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -362,7 +362,7 @@ async fn a_record_takedown_and_its_reversal(pool: PgPool) {
 /// With no target configured a takedown is label-only: the label, no
 /// outbox row, and an empty `subjectBlobCids` (the fold keeps
 /// `blob_cids`).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_takedown_with_no_target_is_label_only(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, false);
@@ -390,7 +390,7 @@ async fn a_takedown_with_no_target_is_label_only(pool: PgPool) {
 /// roles,,: every refusal before the event path writes no
 /// row and reads no source. The role check runs first, so a triage label
 /// naming `!takedown` is `401` and a moderator's is `UseTakedownEvent`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -571,7 +571,7 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
 
 ///: an admin's `!hide` on a feed generator is accepted; triage may
 /// acknowledge, comment, tag and escalate.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_roles_that_may_act_do(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -620,7 +620,7 @@ async fn the_roles_that_may_act_do(pool: PgPool) {
 /// ,: an event's `modTool` is stored as canonical
 /// DAG-CBOR in `mod_tool` (never in `meta`), chained, and shown by the
 /// answer and by `getEvent`; a moderator's report keeps it too.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_events_mod_tool_is_stored_and_shown(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -662,7 +662,7 @@ async fn an_events_mod_tool_is_stored_and_shown(pool: PgPool) {
 /// this subject's appeal" checked sends `modEventAcknowledge` then
 /// `modEventResolveAppeal`; both succeed, the subject is closed and its
 /// appeal answered, and the appealed filter no longer lists it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_stock_ui_acknowledge_and_resolve_appeal_pair(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -719,7 +719,7 @@ async fn the_stock_ui_acknowledge_and_resolve_appeal_pair(pool: PgPool) {
 /// acknowledge with the flag closes the author's open and escalated
 /// records, a resolveAppeal first for the appealed one, each as the same
 /// moderator with the cascade comment; a closed record gets nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_account_cascade(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -809,7 +809,7 @@ async fn the_account_cascade(pool: PgPool) {
 /// subject and a reversal of one that is not are refused before any read
 /// (the  refusal is distinguishable); `externalId` repeats are
 /// refused per subject.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn holds_prechecks_and_external_ids(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -869,7 +869,7 @@ async fn holds_prechecks_and_external_ids(pool: PgPool) {
 
 ///: a moderator's report on an untracked non-member's private post in
 /// `community` is `400 SubjectOutOfScope` with no rows written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_moderator_report_on_a_non_member_is_out_of_scope(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -893,7 +893,7 @@ async fn a_moderator_report_on_a_non_member_is_out_of_scope(pool: PgPool) {
 
 /// A label naming a blob its record does not name is `400
 /// BlobNotInRecord`; one it names is stored on the event and folded.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labels_blob_cids_are_checked_against_the_record(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);

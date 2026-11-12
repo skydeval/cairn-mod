@@ -97,6 +97,9 @@ whatlang = "=0.18.0"
 zeroize = { version = "=1.9.1", features = ["derive"] }
 
 [dev-dependencies]
+# `#[cairn_test]`: each database test's fresh database, cloned from a
+# migrated template (`src/testing/db.rs`).
+cairn-test-macros = { path = "test-macros" }
 multibase = "=0.9.3"
 tokio = { version = "=1.53.1", features = ["test-util"] }
 

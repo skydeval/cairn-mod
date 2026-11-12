@@ -73,7 +73,7 @@ fn set_member(r: &Route, member: bool) {
 /// the status row is created `none`; no label or outbox row. Triage may
 /// send. An email without content sends nothing and keeps the caller's
 /// `isDelivered`; content on a record subject is refused, nothing sent.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_delivered_email_is_sent_then_recorded(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -157,7 +157,7 @@ async fn a_delivered_email_is_sent_then_recorded(pool: PgPool) {
 
 /// C5: a send that is not confirmed is recorded `isDelivered: false`; the
 /// account is still told `communicationSent`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_undelivered_email_is_recorded_not_delivered(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -176,7 +176,7 @@ async fn an_undelivered_email_is_recorded_not_delivered(pool: PgPool) {
 /// nothing and write nothing: a repeated `externalId`, a `reportAction` id
 /// on another DID, an over-long `modTool`, a U+0000 in `comment`, content
 /// over 256 KiB.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_before_the_send_send_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -219,7 +219,7 @@ async fn refusals_before_the_send_send_nothing(pool: PgPool) {
 /// plain one and a strike-removing one are sent; an untracked non-member is
 /// refused; with E1 down a strike email to a tracked member is `503` and a
 /// plain one is sent.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_scope_follows_the_strike_count(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -268,7 +268,7 @@ async fn the_scope_follows_the_strike_count(pool: PgPool) {
 
 /// : an email's strike fields recompute `account_strike`; the
 /// view serves its policies.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_email_carries_strikes(pool: PgPool) {
     let e = env(&pool).await;
     let (r, _) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -298,7 +298,7 @@ async fn an_email_carries_strikes(pool: PgPool) {
 /// appends the email's id and changes nothing else (no status, time, note,
 /// activity or notification); `{types}`, `{all}` and `{ids, all}` touch
 /// nothing and succeed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_action_only_links_report_ids(pool: PgPool) {
     let e = env(&pool).await;
     let (r, _) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -369,7 +369,7 @@ async fn report_action_only_links_report_ids(pool: PgPool) {
 /// : no lock is held across the send: while a send is
 /// held, a comment and a takedown on the same account commit, and the
 /// email commits after them.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_lock_is_held_across_the_send(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -405,7 +405,7 @@ async fn no_lock_is_held_across_the_send(pool: PgPool) {
 
 ///: a client that disconnects during the
 /// send does not cancel it; the event is still written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_disconnect_during_the_send_still_records_it(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -457,7 +457,7 @@ fn email_event(did: &str, strikes: Option<i32>) -> crate::model::events::Event {
 /// : two concurrent emails with one new
 /// `externalId` both pass the pre-check and both send; one event is
 /// written and the other logs `email_sent_unrecorded` with no text.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -488,7 +488,7 @@ async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
 /// SubjectOutOfScope`, no event, no strike, `email_sent_unrecorded`. A
 /// plain email to the tracked account is written with no re-check; one to
 /// an untracked member who left is refused with no status row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_long_send_asks_the_scope_again(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
@@ -552,7 +552,7 @@ async fn a_long_send_asks_the_scope_again(pool: PgPool) {
 /// : an email to an untracked member account
 /// writes, in its own transaction, the service's tag event with a `lang:`
 /// tag from the author feed, read beside the send.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_email_runs_the_tagger_with_the_prefetched_feed(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);

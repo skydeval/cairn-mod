@@ -298,7 +298,7 @@ pub(super) async fn queue(pool: &PgPool, name: &str, strict: bool) -> i32 {
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -446,7 +446,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     assert_eq!(r.headers()["location"], "/ui/login");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -499,7 +499,7 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
 /// : the reports screens show the session's selected labeler's
 /// case space only: its reports in the list, its report's detail, another
 /// labeler's report answered as a missing one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     let e = env(&pool, false).await;
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
@@ -548,7 +548,7 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
 
 /// R5,: a row shows a record's clear fields only; a private post's
 /// gated fields never reach any response, and it is marked private.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -589,7 +589,7 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
 
 ///: a strict queue is left out of a triage member's selector and
 /// choosing it is `QueueNotFound`; a member of it and an admin see it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -639,7 +639,7 @@ async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
 }
 
 /// D3: a permanent assignee who is no longer an active member is marked.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_former_members_claim_is_marked(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;

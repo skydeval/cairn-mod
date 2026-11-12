@@ -191,7 +191,7 @@ fn frame<'a>(kind: &'static str, status: Option<&'a str>, active: Option<bool>) 
 const KEPT: &str = "SELECT (SELECT count(*) FROM moderation_event WHERE subject_did = $1)
                          + (SELECT count(*) FROM label WHERE uri = $1)";
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_deleted_frame_starts_a_check_and_only_a_fresh_answer_counts(pool: PgPool) {
     seed(&pool).await;
     let fake = Fake::new(Answer::Active);
@@ -232,7 +232,7 @@ async fn a_deleted_frame_starts_a_check_and_only_a_fresh_answer_counts(pool: PgP
     assert_eq!(run_checks(&pool, &fake).await.unwrap(), 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_check_confirms_nothing_and_is_retried_a_day_later(pool: PgPool) {
     seed(&pool).await;
     apply_account(
@@ -263,7 +263,7 @@ async fn a_failed_check_confirms_nothing_and_is_retried_a_day_later(pool: PgPool
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_later_frame_re_runs_the_check_and_only_its_result_counts(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 3).await;
@@ -303,7 +303,7 @@ async fn a_later_frame_re_runs_the_check_and_only_its_result_counts(pool: PgPool
     assert_eq!(marks(&pool).await, (false, false, false, false));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_a_tombstone_starts_the_clock_without_a_deleted_frame(pool: PgPool) {
     seed(&pool).await;
     // An #identity frame with the repo gone at a live document: no start.
@@ -324,7 +324,7 @@ async fn only_a_tombstone_starts_the_clock_without_a_deleted_frame(pool: PgPool)
     assert_eq!(marks(&pool).await, (true, true, false, false));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_untracked_dids_deletion_writes_nothing(pool: PgPool) {
     assert!(
         !apply_account(
@@ -345,7 +345,7 @@ async fn an_untracked_dids_deletion_writes_nothing(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_open_case_holds_the_purge_until_it_closes(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -430,7 +430,7 @@ async fn an_open_case_holds_the_purge_until_it_closes(pool: PgPool) {
     assert!(marked(&pool, DID).await.unwrap());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_re_confirmation_cancels_or_postpones(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -474,7 +474,7 @@ async fn start(pool: &PgPool) -> DateTime<Utc> {
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn purge_race_an_event_between_two_uris_stops_the_rest(pool: PgPool) {
     seed(&pool).await;
     let mark = start(&pool).await;
@@ -511,7 +511,7 @@ async fn purge_race_an_event_between_two_uris_stops_the_rest(pool: PgPool) {
     assert_eq!(marks(&pool).await, (true, true, false, false));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_hold_seen_by_a_purge_transaction_stops_it_and_clears_the_mark(pool: PgPool) {
     seed(&pool).await;
     let mark = start(&pool).await;
@@ -532,7 +532,7 @@ async fn a_hold_seen_by_a_purge_transaction_stops_it_and_clears_the_mark(pool: P
     assert!(gap_alone(&pool, DID, GapKind::Did).await.unwrap());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_capture_transaction_stops_a_running_purge(pool: PgPool) {
     seed(&pool).await;
     let mark = start(&pool).await;
@@ -558,7 +558,7 @@ const SNAPS: &str = "SELECT count(*) FROM subject_snapshot WHERE did = $1";
 /// `active = true` frame owes a check and writes nothing else; the check,
 /// run beside the held purge, finds the repo active and clears
 /// `purging_at`, so the rest of the purge writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reactivation_during_the_purge_stops_it(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -619,7 +619,7 @@ async fn a_reactivation_during_the_purge_stops_it(pool: PgPool) {
 
 /// #333: with the stubs still confirming, the frame's check during the
 /// purge changes nothing, and the purge completes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_confirming_check_during_the_purge_lets_it_finish(pool: PgPool) {
     seed(&pool).await;
     let mark = start(&pool).await;
@@ -639,7 +639,7 @@ async fn a_confirming_check_during_the_purge_lets_it_finish(pool: PgPool) {
     assert_eq!(marks(&pool).await, (true, true, false, true));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_the_purge_non_event_writers_write_nothing(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -762,7 +762,7 @@ async fn relay_counts(pool: &PgPool, did: &str) -> (i64, i64) {
 /// relay-verification.md : the purge removes the DID's
 /// proof rows and parked bundles, on a record URI and on one only the relay
 /// tables name, and leaves another DID's untouched.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_purge_removes_proof_rows_and_bundles(pool: PgPool) {
     seed(&pool).await;
     relay_data(&pool, DID, "a").await;
@@ -790,7 +790,7 @@ async fn the_purge_removes_proof_rows_and_bundles(pool: PgPool) {
 /// relay-verification.md item 15e, the purge part: a settle that
 /// races a purge settles nothing. Once the DID is marked, the settle writes
 /// no class, no proof and no gap, and the purge then deletes the bundle.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_settle_racing_a_purge_settles_nothing(pool: PgPool) {
     use crate::relay::outcome::{SettleKey, settle_bundle};
     seed(&pool).await;

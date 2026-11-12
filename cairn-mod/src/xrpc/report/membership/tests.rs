@@ -32,7 +32,7 @@ async fn memberships(pool: &PgPool) -> i64 {
 }
 
 /// error precedence and role rules, each writing nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -103,7 +103,7 @@ async fn refusals(pool: PgPool) {
 /// Joining (idempotent; a future-ending one made permanent), an admin
 /// adding a member to a strict queue, which makes it visible to them, and
 /// leaving with an empty body; `getAssignments` lists them.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn joining_and_leaving(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;

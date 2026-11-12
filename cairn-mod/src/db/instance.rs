@@ -200,7 +200,7 @@ mod tests {
 
     const FAST: Duration = Duration::from_millis(100);
 
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn session_settings_are_applied_before_the_lock(pool: sqlx::PgPool) {
         let mut lock = InstanceLock::acquire(&db_url(&pool).await, FAST).await;
         for (name, want) in [
@@ -228,7 +228,7 @@ mod tests {
         lock.release().await;
     }
 
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn a_second_acquire_waits_until_the_first_releases(pool: sqlx::PgPool) {
         let url = db_url(&pool).await;
         let first = InstanceLock::acquire(&url, FAST).await;
@@ -249,7 +249,7 @@ mod tests {
         second.release().await;
     }
 
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn killing_the_lock_backend_ends_the_watch(pool: sqlx::PgPool) {
         let mut lock = InstanceLock::acquire(&db_url(&pool).await, FAST).await;
         let pid = lock.backend_pid().await.unwrap();
@@ -276,7 +276,7 @@ mod tests {
         next.release().await;
     }
 
-    #[sqlx::test(migrations = false)]
+    #[crate::testing::cairn_test(migrations = false)]
     async fn a_healthy_watch_keeps_running(pool: sqlx::PgPool) {
         let mut lock = InstanceLock::acquire(&db_url(&pool).await, FAST).await;
         let r = tokio::time::timeout(

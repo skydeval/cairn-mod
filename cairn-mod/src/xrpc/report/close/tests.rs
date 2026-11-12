@@ -35,7 +35,7 @@ fn ids(v: &Value) -> Vec<i64> {
 /// The scopes and the eligibility rule: an assigned, an escalated and a
 /// permanently claimed report are skipped; a closed one is untouched;
 /// `includeAllOwned` reaches the DID's records; types filter and exclude.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn scope_and_eligibility(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -175,7 +175,7 @@ async fn bulk_reports(pool: &PgPool, did: &str, n: i64) -> Vec<i64> {
 
 /// 1 200 eligible reports close in three batches with the right total; a
 /// failure in batch 2 leaves batch 1 closed, and a retry closes the rest.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn batches_commit_separately(pool: PgPool) {
     let all = bulk_reports(&pool, "did:plc:a", 1200).await;
     let req = CloseRequest {

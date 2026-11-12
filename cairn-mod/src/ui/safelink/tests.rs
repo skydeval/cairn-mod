@@ -89,7 +89,7 @@ fn inert(html: &str, needle: &str) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
     seed(
         &pool,
@@ -151,7 +151,7 @@ async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
     assert_eq!(raw_ev.matches("<tr class=\"event\">").count(), 2);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn filters_and_paging_go_by_post(pool: PgPool) {
     for i in 0..30 {
         seed(
@@ -220,7 +220,7 @@ async fn filters_and_paging_go_by_post(pool: PgPool) {
     assert_eq!(s, 403);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
     seed(
         &pool,
@@ -389,7 +389,7 @@ async fn the_moderator_forms_write_through_the_service(pool: PgPool) {
     assert_eq!(s, 404, "gone");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn triage_posts_are_refused_and_write_nothing(pool: PgPool) {
     seed(&pool, "a.example", "domain", "ozone/default", None).await;
     let id = id_of(&pool, "a.example").await;
@@ -421,7 +421,7 @@ async fn triage_posts_are_refused_and_write_nothing(pool: PgPool) {
     assert_eq!(counts(&pool).await, before);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_copy_script_is_served_with_its_hash(pool: PgPool) {
     let e = env(&pool, false).await;
     let r = e.http.get(e.url(COPY_SCRIPT_PATH)).send().await.unwrap();
@@ -440,7 +440,7 @@ async fn the_copy_script_is_served_with_its_hash(pool: PgPool) {
     assert_eq!(want, COPY_SCRIPT_INTEGRITY);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_other_screen_offers_a_rule_action(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;

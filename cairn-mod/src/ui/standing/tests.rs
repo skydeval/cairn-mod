@@ -30,7 +30,7 @@ async fn strike(pool: &PgPool, uri: Option<&str>, n: i32) {
 /// Standing with its terms, `accountStrike` and the history of record and
 /// account strike events; triage sees no mute forms and its forged mute is
 /// `401`; viewing writes no notification.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_standing_tab(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;

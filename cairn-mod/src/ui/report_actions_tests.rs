@@ -137,7 +137,7 @@ fn the_default_types_and_no_action_scope_follow_the_stock_ui() {
 /// The form:  panels posting to the report's route, the scope and
 /// note on report-status events, "apply to the account" on a record
 /// report, the stock default scopes; only for open, assigned and escalated.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_form_carries_the_report_fields(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -205,7 +205,7 @@ async fn the_form_carries_the_report_fields(pool: PgPool) {
 ///: granting an account's appeal by label negation from the report
 /// screen leaves `review_state` closed, `appealed` false and the ticket
 /// closed, with no failed step; the permanent takedown.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn granting_an_appeal_by_label_negation(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -302,7 +302,7 @@ async fn granting_an_appeal_by_label_negation(pool: PgPool) {
 /// and acknowledge) and closes the ticket as denied; "all" closes every
 /// eligible report on the subject through closeReports, and says so when
 /// none was, or when this one was skipped.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     let e = env(&pool, true).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -382,7 +382,7 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
 ///: escalating an appeal report from the form leaves the appeal
 /// pending (no resolveAppeal, no acknowledge) and the ticket escalated; a
 /// comment closes the ticket as linked and leaves the appeal pending too.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn escalate_and_comment_leave_the_appeal_pending(pool: PgPool) {
     let e = env(&pool, true).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -428,7 +428,7 @@ async fn escalate_and_comment_leave_the_appeal_pending(pool: PgPool) {
 ///: on a record appeal report, a takedown applied to the account is
 /// the account's (no reportAction, the automated note), then the record's
 /// appeal is resolved and acknowledged and the ticket closed (steps 3–4).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_path_takedown_answers_the_record_appeal(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -494,7 +494,7 @@ async fn an_account_path_takedown_answers_the_record_appeal(pool: PgPool) {
 
 /// A resolveAppeal sent from the form changes no ticket: the screen says
 /// so; a failing step stops the sequence and is named.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn notices_and_a_failed_step(pool: PgPool) {
     let e = env(&pool, true).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -559,7 +559,7 @@ async fn notices_and_a_failed_step(pool: PgPool) {
 
 /// (13.16): after a reveal, the note-to-the-reporter inputs carry the
 /// reporter warning; before it they do not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_reporter_note_warning_follows_a_reveal(pool: PgPool) {
     use super::reveal_tests::{post, sign_in, stored, uri};
     let e = super::reveal_tests::env(&pool).await;

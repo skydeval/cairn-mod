@@ -125,7 +125,7 @@ async fn set_pds(pool: &PgPool, did: &str, url: &str) {
 /// : after the migration, a read-back of what the old command
 /// published from the same lists shows no drift; a definition edited later
 /// does, in that labeler's records only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let registry = import_primary(&pool, &loaded.config).await;
@@ -224,7 +224,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
 
 /// A missing record and a failed read are their own states; an identity
 /// whose document is not cairn's is read at its resolved `#atproto_pds`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_missing_record_and_a_failed_read_are_stored(pool: PgPool) {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let registry = import_primary(&pool, &loaded.config).await;

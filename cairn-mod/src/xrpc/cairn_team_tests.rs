@@ -48,7 +48,7 @@ async fn instance(pool: &PgPool, did: &str, built_in: &str) {
 }
 
 /// The reads: any member; a non-member is refused; the answers validate.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -82,7 +82,7 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
 /// cannot edit roles or tick what it lacks; a role editor's token caps it;
 /// nobody assigns to themselves; every change is a `config_change` row and
 /// the chain verifies; refusals write nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     let e = env(&pool).await;
     let owner = e.member("did:plc:owner", Role::Admin).await;
@@ -215,7 +215,7 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
 
 /// A role editor whose instance role's token is roleModerator cannot create
 /// a roleAdmin-token role.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_moderator_token_editor_cannot_make_an_admin_token_role(pool: PgPool) {
     let e = env(&pool).await;
     let owner = e.member("did:plc:owner", Role::Admin).await;

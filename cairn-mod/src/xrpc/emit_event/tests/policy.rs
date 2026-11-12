@@ -48,7 +48,7 @@ fn tag(add: &[&str], remove: &[&str], hours: Option<i64>) -> Value {
 /// : protected tags on tag events (roles, with Ozone's
 /// cumulative evaluation) and on takedowns (moderators; admins not exempt),
 /// each refusal writing no event, no status change and no expiring row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn protected_tags(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -172,7 +172,7 @@ async fn protected_tags(pool: PgPool) {
 /// items 5, 6: expiring tags (reset, permanent re-add, removal), the
 /// expiry by the original tagger on the database clock, and the `&&` and
 /// exclusion filters.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn expiring_tags_and_filters(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -277,7 +277,7 @@ async fn expiring_tags_and_filters(pool: PgPool) {
 
 /// : triage sets a priority score, `review_state` is kept, the
 /// filter and the sort find it, and 101 is refused.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn priority_scores(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -357,7 +357,7 @@ async fn priority_scores(pool: PgPool) {
 /// items 7 and 9 (sent by XRPC): strike totals, `accountStrike` on both
 /// records, `minStrikeCount`, `withStrike`, and one `standingChanged` with
 /// the crossing takedown; no server threshold action.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn strikes_and_standing(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -465,7 +465,7 @@ async fn strikes_and_standing(pool: PgPool) {
 /// the reporter's next report is written flagged, changes no status, and
 /// its ticket is muted; the inbox gets `reportingRestricted` and standing
 /// changes; triage is 401 and a record subject 400; the non-member bases.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reporter_mute(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -658,7 +658,7 @@ async fn reporter_mute(pool: PgPool) {
 /// and an image writes one service-DID tag event `[report:…, lang:en,
 /// embed:image]`; a second report adds only its `report:` tag; removing
 /// `lang:en` re-adds it in the same transaction.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn auto_tags(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, Mode::Community, true);
@@ -755,7 +755,7 @@ async fn auto_tags(pool: PgPool) {
 /// (a repost's included, each before its `-`) are tagged. With every appview
 /// down the report commits with no `lang:` tag. A tagged account is not
 /// fetched again; a refused request makes no feed call.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn account_lang_from_the_author_feed(pool: PgPool) {
     let e = env(&pool).await;
     let mut r = route(e.state.clone(), &pool, Mode::KryphocronOnly, true);

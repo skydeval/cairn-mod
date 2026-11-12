@@ -444,7 +444,7 @@ fn sha(b: &[u8]) -> Vec<u8> {
     Sha256::digest(b).to_vec()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_correct_video_streams_and_completes_with_its_tail_last(pool: PgPool) {
     let v = video(2 * 1024 * 1024);
     let s = stub(Behaviour {
@@ -469,7 +469,7 @@ async fn a_correct_video_streams_and_completes_with_its_tail_last(pool: PgPool) 
     assert_eq!(s.ranges(), [None]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_mismatched_video_is_aborted_and_its_tail_never_sent(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -496,7 +496,7 @@ async fn a_mismatched_video_is_aborted_and_its_tail_never_sent(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_decode_only_mismatch_logs_no_cid(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -525,7 +525,7 @@ async fn a_decode_only_mismatch_logs_no_cid(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_wrong_head_fails_the_source_and_the_next_one_serves(pool: PgPool) {
     let p = png(5000);
     let html = b"<!DOCTYPE html><html><body>error</body></html>".to_vec();
@@ -551,7 +551,7 @@ async fn a_wrong_head_fails_the_source_and_the_next_one_serves(pool: PgPool) {
     assert_eq!(g.headers["content-type"], "image/png");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_redirect_or_an_error_status_fails_the_source(pool: PgPool) {
     let v = video(10_000);
     for (code, kind) in [
@@ -572,7 +572,7 @@ async fn a_redirect_or_an_error_status_fails_the_source(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_image_is_checked_whole_before_anything_is_sent(pool: PgPool) {
     let p = png(300_000);
     let mut wrong = p.clone();
@@ -601,7 +601,7 @@ async fn an_image_is_checked_whole_before_anything_is_sent(pool: PgPool) {
     assert_eq!(g.headers[FAILURE_HEADER], "cid_mismatch");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_known_image_takes_the_image_path_whatever_its_head(pool: PgPool) {
     // Declared image/png, serving an MP4 head and bytes that do not hash:
     // one whole GET (no Range), no byte to the client.
@@ -639,7 +639,7 @@ async fn a_known_image_takes_the_image_path_whatever_its_head(pool: PgPool) {
     assert!(g.status >= 400 && g.body.is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ranges_are_typed_from_the_head_and_relayed(pool: PgPool) {
     let v = video(100_000);
     let total = v.len();
@@ -689,7 +689,7 @@ async fn ranges_are_typed_from_the_head_and_relayed(pool: PgPool) {
     assert_same(&g.body, &v);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_full_span_is_checked_and_a_short_one_fails_the_source(pool: PgPool) {
     let v = video(400_000);
     let c = cid_of(&v);
@@ -737,7 +737,7 @@ async fn a_full_span_is_checked_and_a_short_one_fails_the_source(pool: PgPool) {
     assert!(g.status >= 400 && g.body.is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn relaxed_answers(pool: PgPool) {
     let v = video(100_000);
     let c = cid_of(&v);
@@ -782,7 +782,7 @@ async fn relaxed_answers(pool: PgPool) {
     assert!(g.broken);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_video_cap_holds_with_and_without_a_length(pool: PgPool) {
     let v = video(3 * 1024 * 1024);
     let c = cid_of(&v);

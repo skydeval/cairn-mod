@@ -102,7 +102,7 @@ async fn chain_tip(pool: &PgPool) -> (i64, i64) {
 /// event's id, appends it and sets the note; report times are never earlier
 /// than the event's; `{all}` skips assigned, escalated and permanently
 /// claimed reports; an account event never reaches the account's records.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_acknowledge_closes_linked_reports(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -205,7 +205,7 @@ async fn an_acknowledge_closes_linked_reports(pool: PgPool) {
 ///: `{ids: [a closed report]}` is `400` and writes no event, status,
 /// label, outbox, audit or report row; the takedown's capture read never
 /// runs (the lock-free check).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_bad_ids_rolls_the_whole_event_back(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -285,7 +285,7 @@ async fn a_bad_ids_rolls_the_whole_event_back(pool: PgPool) {
 /// The shape check runs with the stateless checks; an event type that
 /// changes no report (resolveAppeal) validates `ids` and changes nothing;
 /// a takedown with `durationInHours: 0` and `reportAction` is permanent.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn shape_resolve_appeal_and_permanent_takedown(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -349,7 +349,7 @@ async fn shape_resolve_appeal_and_permanent_takedown(pool: PgPool) {
 /// The stated ordering difference: a
 /// request failing both `DuplicateExternalId` and the `ids` check gets the
 /// `reportAction` error.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_ids_check_comes_before_duplicate_external_id(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);

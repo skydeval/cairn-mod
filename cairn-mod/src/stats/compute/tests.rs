@@ -55,7 +55,7 @@ async fn refresh_rows(pool: &PgPool, d: NaiveDate) -> Vec<StatRow> {
 
 /// The fixture day (module docs of `testkit`): every count and sum of the
 /// aggregate, a queue, the unqueued reports, a type group and a moderator.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_fixture_day_gives_every_count_and_sum(pool: PgPool) {
     crate::auth::roles::add_member(&pool, MOD_A, crate::auth::roles::Role::Moderator)
         .await
@@ -159,7 +159,7 @@ async fn a_fixture_day_gives_every_count_and_sum(pool: PgPool) {
 }
 
 /// Unassignment cleared `assigned_at` before the close: no handling sample.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unassigned_close_has_no_handling_sample(pool: PgPool) {
     let d = day();
     let s = TestSubject::account("did:plc:u");
@@ -174,7 +174,7 @@ async fn an_unassigned_close_has_no_handling_sample(pool: PgPool) {
 
 ///: open at D's end and closed on D+1 is pending; closed on D and
 /// reopened on D+1, or closed again on D+1, is not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_past_days_pending_is_rebuilt_from_later_transitions(pool: PgPool) {
     let d = day();
     let next = d + TimeDelta::days(1);
@@ -194,7 +194,7 @@ async fn a_past_days_pending_is_rebuilt_from_later_transitions(pool: PgPool) {
 
 /// Today: unmuted open reports; computed_at on the database clock,
 /// truncated to milliseconds.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn today_counts_open_unmuted_reports_at_the_snapshot(pool: PgPool) {
     let now = db_now(&pool).await;
     let s = |n: &str| TestSubject::account(&format!("did:plc:{n}"));
@@ -221,7 +221,7 @@ async fn today_counts_open_unmuted_reports_at_the_snapshot(pool: PgPool) {
 
 /// One snapshot: a report committed after the snapshot is not seen by the
 /// queries that run in it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queries_run_in_one_snapshot(pool: PgPool) {
     let d = db_today(&pool).await;
     let mut tx = pool.begin().await.unwrap();
@@ -250,7 +250,7 @@ async fn the_queries_run_in_one_snapshot(pool: PgPool) {
 /// The session time zone changes nothing: a report at 03:00 UTC counts on
 /// its UTC day under America/Los_Angeles, and a duration across the
 /// daylight-saving change is its real length.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn days_and_durations_ignore_the_session_time_zone(pool: PgPool) {
     // sqlx starts every session in UTC; set the zone on each connection.
     let url = crate::testing::db_url(&pool).await;
@@ -287,7 +287,7 @@ async fn days_and_durations_ignore_the_session_time_zone(pool: PgPool) {
 }
 
 /// The application host's clock two hours off changes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_skewed_host_computes_on_the_database_clock(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in [7200, -7200] {
@@ -319,7 +319,7 @@ async fn skewed_child() {
 
 /// M7: a non-forced computation of a day that is not its snapshot's day
 /// writes nothing ((b)).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn today_mode_writes_nothing_for_another_day(pool: PgPool) {
     let yesterday = db_today(&pool).await - TimeDelta::days(1);
     let o = compute_date(&pool, 1, yesterday, &Mode::Today)
@@ -334,7 +334,7 @@ async fn today_mode_writes_nothing_for_another_day(pool: PgPool) {
 }
 
 /// The TTL: groups younger than 15 minutes are skipped, older rewritten.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn today_skips_rows_younger_than_the_ttl(pool: PgPool) {
     let today = db_today(&pool).await;
     let first = compute_date(&pool, 1, today, &Mode::Today).await.unwrap();
@@ -365,7 +365,7 @@ async fn stored(pool: &PgPool) -> Vec<(String, chrono::DateTime<chrono::Utc>, bo
 
 /// An older computation committed after a newer one leaves the newer row;
 /// a row keeps its id.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_newer_computation_wins_per_group(pool: PgPool) {
     let d = day();
     let all = Mode::Refresh { queue_ids: vec![] };
@@ -385,7 +385,7 @@ async fn the_newer_computation_wins_per_group(pool: PgPool) {
 /// : each labeler's computation counts only its own reports
 /// and writes its own rows; the same group key is a row per labeler, and a
 /// newer write of one labeler's row leaves the other's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_stats(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let d = day();
@@ -445,7 +445,7 @@ async fn each_labeler_has_its_own_stats(pool: PgPool) {
 }
 
 /// `queueIds [9999, Q, Q]` writes those two groups once each.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn listed_queue_ids_write_only_their_groups_once(pool: PgPool) {
     let qid = queue(&pool, "Q").await;
     let out = crate::stats::refresh::refresh(&pool, 1, day(), day(), &[9999, qid, qid])
@@ -460,7 +460,7 @@ async fn listed_queue_ids_write_only_their_groups_once(pool: PgPool) {
 
 /// The mark: only a finalization sets it; a refresh keeps it and never
 /// sets it; a finalization that loses to a newer refresh leaves it unset.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_finalization_sets_the_mark(pool: PgPool) {
     let d = day();
     let refresh = Mode::Refresh { queue_ids: vec![] };
@@ -487,7 +487,7 @@ async fn only_finalization_sets_the_mark(pool: PgPool) {
 
 /// Ten concurrent writers with shuffled queue ids: no deadlock and no
 /// serialization error.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_writers_never_deadlock(pool: PgPool) {
     let mut ids = Vec::new();
     for i in 0..5 {
@@ -517,7 +517,7 @@ async fn concurrent_writers_never_deadlock(pool: PgPool) {
 }
 
 /// A report-layer write proceeds while a stats write holds its rows.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_held_stats_write_blocks_no_report_write(pool: PgPool) {
     let d = day();
     let r = R::new(&TestSubject::account("did:plc:w"), SPAM, at(d, 1, 0))

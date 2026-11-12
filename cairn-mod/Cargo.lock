@@ -319,6 +319,7 @@ dependencies = [
  "askama",
  "axum",
  "base64 0.22.1",
+ "cairn-test-macros",
  "chrono",
  "clap",
  "futures-util",
@@ -353,6 +354,15 @@ dependencies = [
  "webpki-roots",
  "whatlang",
  "zeroize",
+]
+
+[[package]]
+name = "cairn-test-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

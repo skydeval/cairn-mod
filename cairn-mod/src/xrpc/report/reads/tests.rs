@@ -102,7 +102,7 @@ fn sorted(mut v: Vec<i64>) -> Vec<i64> {
 }
 
 /// Every filter, with rows that must and must not match.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_filter_matches_what_it_should(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -242,7 +242,7 @@ fn urlencoding(s: String) -> String {
 
 /// Paging over more than 100 rows, with ties on the sort value, loses and
 /// repeats nothing for both sorts and both directions.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn paging_loses_and_repeats_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -292,7 +292,7 @@ async fn paging_loses_and_repeats_nothing(pool: PgPool) {
 ///,: a strict queue hides its `queryReports {queueId}` and its
 /// reports' `getReport` from a caller who is neither an admin nor an active
 /// member; nothing else.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn strict_access_hides_listings_only(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -351,7 +351,7 @@ async fn strict_access_hides_listings_only(pool: PgPool) {
 /// `getReport` of a missing report and `getLatestReport` with none are
 /// `400 NotFound`; `getLatestReport` answers the highest id, `getReport`
 /// carries `actions`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn not_found_latest_and_actions(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;

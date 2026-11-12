@@ -224,7 +224,7 @@ fn statuses(pds: &FakePds) -> usize {
 /// in the row's subject form; success records the generation, the state
 /// and `pushed_confirmed_at` from the process clock. A blob push carries
 /// the `recordUri` of the event its ref names.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_push_goes_to_the_stored_target_and_records_the_confirmation(pool: PgPool) {
     let (p, pds, clock) = setup(&pool);
     clock.set(Utc::now() - TimeDelta::days(400));
@@ -292,7 +292,7 @@ async fn a_push_goes_to_the_stored_target_and_records_the_confirmation(pool: PgP
 
 /// Dead after 10 counted attempts, one per pass; a dead row is never
 /// claimed again by itself; `cairn admin retry` makes it claimable.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failing_push_ends_dead_after_ten_attempts(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
     *pds.push_default.lock().unwrap() = PushOutcome::Failure("400".into());
@@ -321,7 +321,7 @@ async fn a_failing_push_ends_dead_after_ten_attempts(pool: PgPool) {
 /// A `429` defers every row of that target without counting an attempt,
 /// reconcile reads included; the limit is only ever raised. Another
 /// target's rows go on.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_429_defers_the_whole_target_without_counting(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
     let reset = Utc::now() + TimeDelta::hours(1);
@@ -384,7 +384,7 @@ async fn a_429_defers_the_whole_target_without_counting(pool: PgPool) {
 ///; T1's completion misses (its generation is gone), the release
 /// frees the row at once, and the next push sends T2: the PDS ends taken
 /// down, matching the row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn t1_r1_t2_ends_taken_down_and_a_held_push_stalls_nothing(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
     let gate = Arc::new(Semaphore::new(0));
@@ -429,7 +429,7 @@ async fn t1_r1_t2_ends_taken_down_and_a_held_push_stalls_nothing(pool: PgPool) {
 /// to hold T1 (a late apply): the reconcile read finds cairn's own
 /// takedown against `applied = false`, bumps and re-pushes, and the PDS
 /// ends matching cairn.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_late_apply_is_found_by_reconcile_and_repushed(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
     let gate = Arc::new(Semaphore::new(0));
@@ -482,7 +482,7 @@ async fn a_late_apply_is_found_by_reconcile_and_repushed(pool: PgPool) {
 /// Reconcile stops: a matching read clears `uncertain_until` and the PDS
 /// sees no further read; a takedown with a foreign ref on a reversed
 /// account is not undone (no push), and is logged.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_matching_or_foreign_read_stops_reconcile(pool: PgPool) {
     let logs = Capture::default();
     let _g = logs.install();
@@ -515,7 +515,7 @@ async fn a_matching_or_foreign_read_stops_reconcile(pool: PgPool) {
 /// `reconcile_failed` after 10 reads, not due again, and not bumped by the
 /// last mismatch; the read is deferred `30 s × 2^n`, at most 1 h. Retry
 /// makes it reconcile-due.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ten_failed_reads_end_reconcile_failed(pool: PgPool) {
     let (p, pds, _) = setup(&pool);
     let id = OutboxFixture::account(AUTHOR)
@@ -581,7 +581,7 @@ async fn ten_failed_reads_end_reconcile_failed(pool: PgPool) {
 /// `cairn admin retry` refuses a frozen row, and inside the restore window
 /// a row whose desired state is `applied = false` unless forced; `--target`
 /// retries every other failed row of the target.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn retry_refuses_frozen_rows_and_lifts_in_the_window(pool: PgPool) {
     let frozen = OutboxFixture::account(AUTHOR).insert(&pool).await;
     let lift = OutboxFixture::account("did:plc:b")
@@ -637,7 +637,7 @@ async fn retry_refuses_frozen_rows_and_lifts_in_the_window(pool: PgPool) {
 
 /// A claimed row is not claimed again within its lease; a claim whose lease
 /// passed (a crashed worker) is claimable.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_lease_keeps_a_row_to_one_worker(pool: PgPool) {
     let id = OutboxFixture::account(AUTHOR).insert(&pool).await;
     let first = claim(&pool, &[]).await.unwrap().unwrap();

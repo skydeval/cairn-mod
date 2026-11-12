@@ -387,7 +387,7 @@ fn files_text() -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// PLC flow with the emailed code, the `#identity` frame, both tokens
 /// revoked, and no token, code or verifier in the database, the logs or any
 /// file.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_no_secret(
     pool: PgPool,
 ) {
@@ -562,7 +562,7 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
 ///: a Continue POST with no cookie, or with another
 /// member's session, is refused and nothing is exchanged (the code stays
 /// unused at the server and no token exists); the publish is stopped.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let (pid, token, code) = e.parked().await;
@@ -651,7 +651,7 @@ async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothin
 /// A `publish` state presented to the member sign-in route is refused
 ///, and that publish is ended: its callback then
 /// finds nothing, and no token was issued.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_publish_state_on_the_sign_in_route_is_refused(pool: PgPool) {
     let e = env(&pool).await;
     let to = e.start().await;
@@ -682,7 +682,7 @@ async fn a_publish_state_on_the_sign_in_route_is_refused(pool: PgPool) {
 /// : a concurrent change at the PDS (a record appears between
 /// the read-back and the write) stops the publish before any write, and
 /// the tokens are revoked.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_concurrent_change_at_the_pds_stops_the_publish(pool: PgPool) {
     let e = env(&pool).await;
     let (pid, token, _) = e.parked().await;
@@ -726,7 +726,7 @@ async fn a_concurrent_change_at_the_pds_stops_the_publish(pool: PgPool) {
 /// The scopes refused: at PAR the publish never starts; in
 /// the token answer, it is revoked and stops; either way the admin is sent
 /// to the CLI, with no broader fallback.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refused_scopes_stop_the_publish_and_send_the_admin_to_the_cli(pool: PgPool) {
     let e = env(&pool).await;
     e.pds
@@ -788,7 +788,7 @@ async fn refused_scopes_stop_the_publish_and_send_the_admin_to_the_cli(pool: PgP
 
 ///: a signed operation that changes `alsoKnownAs` is refused, not
 /// submitted, and the tokens are revoked.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_signed_operation_changing_also_known_as_is_not_submitted(pool: PgPool) {
     let e = env(&pool).await;
     e.pds.update(|s| {
@@ -852,7 +852,7 @@ async fn a_signed_operation_changing_also_known_as_is_not_submitted(pool: PgPool
 
 /// One publish of a labeler at a time; Cancel revokes what it holds; a
 /// changed plan is refused at Start.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_publish_per_labeler_cancel_revokes_and_a_stale_plan_is_refused(pool: PgPool) {
     let e = env(&pool).await;
     let html = e.screen().await;

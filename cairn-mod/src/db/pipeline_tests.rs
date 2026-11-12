@@ -38,7 +38,7 @@ fn blob(target: &str, did: &str, cid: &str) -> OutboxKey {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
     // A per-URI lock after the chain-tip lock.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -143,7 +143,7 @@ async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_lock_after_the_clock_is_read(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
@@ -160,7 +160,7 @@ async fn no_lock_after_the_clock_is_read(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn chain_appends_need_the_chain_tip_lock(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
@@ -221,7 +221,7 @@ async fn append_one(pool: &PgPool, i: i64) -> audit::Appended {
     a
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_appends_from_both_tables_form_one_valid_chain(pool: PgPool) {
     let tasks: Vec<_> = (0..24)
         .map(|i| {
@@ -262,7 +262,7 @@ async fn concurrent_appends_from_both_tables_form_one_valid_chain(pool: PgPool) 
     assert_eq!(first_prev, audit::GENESIS);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn verify_reports_a_tampered_row(pool: PgPool) {
     let mut appended = Vec::new();
     for i in 0..6 {
@@ -312,7 +312,7 @@ async fn verify_reports_a_tampered_row(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_event_waiting_on_the_chain_tip_is_stamped_after_the_commit_it_waited_behind(
     pool: PgPool,
 ) {

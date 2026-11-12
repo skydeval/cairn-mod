@@ -19,7 +19,7 @@ fn names(v: &Value) -> Vec<String> {
 /// Create, fill with duplicates, page, delete; triage is `401`; `addValues`
 /// on a missing set has no `SetNotFound`; a `namePrefix` of `a_` does not
 /// match `ab`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn sets_round_trip(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;
@@ -157,7 +157,7 @@ async fn sets_round_trip(pool: PgPool) {
 
 /// Time-sorted pages with equal timestamps neither skip nor repeat (the id
 /// tie-breaker in cairn's cursor).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn equal_times_page_without_skips(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;
@@ -190,7 +190,7 @@ async fn equal_times_page_without_skips(pool: PgPool) {
 
 /// A concurrent `deleteSet` and `addValues` never surfaces a foreign-key
 /// error: each either finds the set or answers that it is missing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn delete_and_add_race_cleanly(pool: PgPool) {
     for round in 0..10 {
         let name = format!("race{round}");
@@ -213,7 +213,7 @@ async fn delete_and_add_race_cleanly(pool: PgPool) {
 /// ,: each labeler's origin has its own sets. The same
 /// name may be a set on both; values, sizes, queries and deletes on one
 /// never touch the other's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labelers_origin_has_its_own_sets(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;

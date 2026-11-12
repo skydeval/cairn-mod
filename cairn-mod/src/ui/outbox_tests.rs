@@ -183,7 +183,7 @@ fn ids(lines: &[super::outbox::RowLine]) -> Vec<i64> {
 /// record row that is not frozen and alone, and alone when nothing names
 /// it; the unmatched takedowns and joins as counts with the latest ten; the
 /// failing restores after an hour only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_outbox_groups_rows_by_state(pool: PgPool) {
     let post = TestSubject::public_post(AUTHOR, "3koutboxr");
     let other = TestSubject::public_post(AUTHOR, "3koutboxs");
@@ -373,7 +373,7 @@ async fn resolved(pool: &PgPool, id: i64) -> (Option<String>, Option<String>) {
 /// writes its DID and reason, logs `reindex_note_resolved`, and hides the
 /// note; a second resolve is refused; from a subject screen it answers
 /// back to that screen.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn resolving_a_note_needs_a_moderator_and_a_reason(pool: PgPool) {
     let logs = Capture::default();
     let _guard = logs.install();

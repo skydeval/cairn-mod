@@ -35,7 +35,7 @@ const PROCEDURES: [&str; 11] = [
     "tools.ozone.queue.unassignModerator",
 ];
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -80,7 +80,7 @@ async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool
 /// writes its own report layer: its reports and activities, its queues
 /// (names unique per labeler), its claims; another labeler's ids answer as
 /// missing ones do.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
     use serde_json::Value;
     let e = env(&pool).await;
@@ -228,7 +228,7 @@ async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
 
 /// A member active only through a manual note is online; an automated
 /// activity does not count.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn online_members_count_manual_activity(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;

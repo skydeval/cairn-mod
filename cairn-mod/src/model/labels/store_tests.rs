@@ -75,7 +75,7 @@ fn verify(l: &StoredLabel) {
     verify_label(&key().public_multibase(), &l.label).expect("signature verifies");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn account_takedown_and_suspension_labels(pool: PgPool) {
     let (w, labels) = act(&pool, &on(EventType::Takedown, account(), None)).await;
     assert_eq!(labels.len(), 1);
@@ -105,7 +105,7 @@ async fn account_takedown_and_suspension_labels(pool: PgPool) {
 /// Decisions log : an account takedown with `durationInHours` 0 is the
 /// stock UI's Permanent: `!takedown`, never `!suspend`; a label event's 0
 /// sets no `exp`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_zero_duration_is_permanent(pool: PgPool) {
     let mut zero = on(EventType::Takedown, account(), None);
     zero.duration_in_hours = Some(0);
@@ -123,7 +123,7 @@ async fn a_zero_duration_is_permanent(pool: PgPool) {
     assert_eq!(labels[0].label.exp, None, "a 0-hour label never expires");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn record_takedown_label_carries_the_strong_ref_cid(pool: PgPool) {
     let mut ev = on(EventType::Takedown, post(), Some("bafyreicid1"));
     ev.duration_in_hours = Some(5); // a record takedown is !takedown either way
@@ -136,7 +136,7 @@ async fn record_takedown_label_carries_the_strong_ref_cid(pool: PgPool) {
     verify(&labels[0]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_label_event_duration_sets_exp(pool: PgPool) {
     let mut ev = on(EventType::Label, post(), Some("bafyreicid1"));
     ev.create_label_vals = vec!["spam".into(), "rude".into()];
@@ -158,7 +158,7 @@ async fn a_label_event_duration_sets_exp(pool: PgPool) {
     assert_eq!((&labels[0].label.exp, &labels[0].label.cid), (&None, &None));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reversal_negates_the_original_cid_after_a_cid_change(pool: PgPool) {
     let uri = post().uri().unwrap();
     act(&pool, &on(EventType::Takedown, post(), Some("bafyold"))).await;
@@ -177,7 +177,7 @@ async fn a_reversal_negates_the_original_cid_after_a_cid_change(pool: PgPool) {
     assert!(active(&pool, &uri).await.is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reversal_negates_every_active_row_and_only_those(pool: PgPool) {
     // Two !takedown rows on the DID-level subject at different times, a
     // !suspend, and an unrelated value.
@@ -201,7 +201,7 @@ async fn a_reversal_negates_every_active_row_and_only_those(pool: PgPool) {
     assert_eq!(active(&pool, DID).await, [(None, "spam".to_owned())]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn label_event_negations(pool: PgPool) {
     let uri = post().uri().unwrap();
     let mut create = on(EventType::Label, post(), Some("bafyv1"));
@@ -225,7 +225,7 @@ async fn label_event_negations(pool: PgPool) {
 
 /// Each labeler's `seq` is its own gap-free sequence from 1,
 /// and a rolled-back insert leaves no gap.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
     let write = |subject: Subject, commit: bool| {
         let pool = pool.clone();
@@ -271,7 +271,7 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
 /// sequenced by the private labeler; an `app.bsky.*` record's and every
 /// account's (even over private posts) by the public one. The same value on
 /// both kinds goes to each subject's labeler.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     let (_, l) = act(
         &pool,
@@ -337,7 +337,7 @@ async fn labels_route_to_the_subjects_labeler(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn other_event_types_write_no_labels(pool: PgPool) {
     for kind in [
         EventType::Comment,
@@ -354,7 +354,7 @@ async fn other_event_types_write_no_labels(pool: PgPool) {
     assert_eq!(n, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn labels_need_the_chain_tip(pool: PgPool) {
     let labelers = labelers();
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -464,7 +464,7 @@ async fn q_on(
 ///: each origin's `queryLabels` serves its own labeler's rows only,
 /// whatever `sources` or `uriPatterns` ask; the cursor is that labeler's
 /// `seq`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_labels_never_crosses_labelers(pool: PgPool) {
     // Interleaved: public, private, public, private, public.
     let label = |s: Subject| {
@@ -543,7 +543,7 @@ async fn query_labels_never_crosses_labelers(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_labels_returns_the_latest_row_per_key(pool: PgPool) {
     let uri = post().uri().unwrap();
     let mut l = on(EventType::Label, post(), Some("bafyv1"));
@@ -576,7 +576,7 @@ fn urlenc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_labels_patterns(pool: PgPool) {
     let a = Subject::record(&format!("at://{DID}/app.bsky.feed.post/a")).unwrap();
     let b = Subject::record(&format!("at://{DID}/app.bsky.feed.post/b")).unwrap();
@@ -669,7 +669,7 @@ async fn query_labels_patterns(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn query_labels_over_http(pool: PgPool) {
     let mut ev = on(EventType::Label, account(), None);
     ev.create_label_vals = vec!["spam".into()];
@@ -745,12 +745,12 @@ async fn check_exp_on_db_clock(pool: &PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn exp_is_judged_on_the_database_clock(pool: PgPool) {
     check_exp_on_db_clock(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn exp_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

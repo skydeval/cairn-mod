@@ -172,7 +172,7 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
 }
 
 #[allow(clippy::too_many_lines)]
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_parity_steps_replay_a_restored_database(pool: PgPool) {
     let e = crate::xrpc::tests::env(&pool).await;
     let moderator = Arc::new(e.member(MOD, Role::Moderator).await);
@@ -608,7 +608,7 @@ async fn plan_now(api: &CairnApi, pool: &PgPool, files: &Files) -> Plan {
 /// sends nothing for them; `ZP` and `RP` stop between the takedown and the
 /// reversal, and the re-run sends only their reversals. A third run sends
 /// nothing. Each subject ends with one takedown and one reversal.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_subject_reversed_after_the_backup_is_taken_down_once_across_runs(pool: PgPool) {
     const ZF: &str = "did:plc:replayzfull";
     const ZP: &str = "did:plc:replayzpart";
@@ -697,7 +697,7 @@ async fn a_subject_reversed_after_the_backup_is_taken_down_once_across_runs(pool
 
 /// #336: a link-safety item the guard's re-check leaves (a newer decision
 /// landed between the plan and its writes) is not sent and not counted.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_item_the_guard_leaves_is_not_counted_as_sent(pool: PgPool) {
     let (e, base, api, moderator) = with_moderator(&pool).await;
     let other = e.member(OTHER, Role::Moderator).await;

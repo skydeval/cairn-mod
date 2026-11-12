@@ -41,7 +41,7 @@ fn act(report: i64, activity: ActivityType) -> ActivityRequest {
 /// (a): an `open` ticket on an acknowledged account (status row
 /// closed) holds nothing; the account is purged and the report-layer rows
 /// are kept.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_untouched_ticket_holds_nothing(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -77,7 +77,7 @@ async fn an_untouched_ticket_holds_nothing(pool: PgPool) {
 
 /// (b): an escalated, an assigned or a permanently claimed ticket
 /// holds; closing it (or unclaiming) releases the hold on the next run.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
     seed(&pool).await;
     confirmed_ago(&pool, 2).await;
@@ -127,7 +127,7 @@ async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
 /// (c): with a purge transaction holding the `tracked_account` row,
 /// each path that can make a ticket a hold waits, then clears `purging_at`,
 /// so no later purge transaction commits.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
     seed(&pool).await;
     let closed_claimed = ticket(&pool, "closed").await;

@@ -258,7 +258,7 @@ async fn changes(pool: &PgPool, kind: &str) -> i64 {
 ///,  (file modes): the row is reserved, the
 /// file written 0600 and read back, the sidecar updated, then the public
 /// key committed; the sidecar holds no secret.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn generation_reserves_writes_reads_back_then_commits(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -303,7 +303,7 @@ async fn generation_reserves_writes_reads_back_then_commits(pool: PgPool) {
 
 /// A file above every row (a newer key from before a restore) is never
 /// overwritten: generation numbers past it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn generation_numbers_past_a_newer_file(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -322,7 +322,7 @@ async fn generation_numbers_past_a_newer_file(pool: PgPool) {
 
 ///: no generation while `key_dir` is unset or not usable; nothing is
 /// written anywhere.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unusable_key_dir_generates_nothing(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -340,7 +340,7 @@ async fn an_unusable_key_dir_generates_nothing(pool: PgPool) {
 ///, : a generation killed between its row and its commit
 /// leaves a `generating` orphan that is never "a newer key"; the next
 /// generation takes a fresh number; the orphan's file goes before its row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_orphan_blocks_nothing_and_its_file_goes_first(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -375,7 +375,7 @@ async fn uuid_of(pool: &PgPool, did: &str) -> String {
 ///, step 3a: Adopt makes a newer file the active key, retiring
 /// the old one and discarding a pending one, in one audited transaction;
 /// again is a no-op.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn adopt_makes_a_newer_file_active(pool: PgPool) {
     setup(&pool).await;
     let uuid = uuid_of(&pool, PUB).await;
@@ -434,7 +434,7 @@ async fn adopt_makes_a_newer_file_active(pool: PgPool) {
 ///: Adopt asks to confirm when the sidecar does not record the file as
 /// last active, and refuses a file that is not the identity's, or does not
 /// load under the file rules; nothing is written by a refusal.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn adopt_warns_and_refuses_as_it_should(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -473,7 +473,7 @@ async fn adopt_warns_and_refuses_as_it_should(pool: PgPool) {
 ///, : Dismiss writes a `dismissed` row (and an audit row),
 /// keeps the file, and the file is then no newer key; Adopt can reuse the
 /// dismissed row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn dismiss_records_the_file_and_adopt_reuses_the_row(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -506,7 +506,7 @@ async fn dismiss_records_the_file_and_adopt_reuses_the_row(pool: PgPool) {
 
 ///: forget marks a lost identity's sidecar; a DID the
 /// database knows, or one no sidecar names, is refused.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn forget_marks_only_a_lost_sidecar(pool: PgPool) {
     setup(&pool).await;
     let dir = crate::testing::key_dir();
@@ -566,7 +566,7 @@ fn the_import_plans_each_key_from_the_sidecars() {
 
 ///: every identity without a sidecar gets one; one that exists is not
 /// rewritten; nothing is written to a read-only directory.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn missing_sidecars_are_written_for_every_identity(pool: PgPool) {
     let id = setup(&pool).await;
     let dir = crate::testing::key_dir();

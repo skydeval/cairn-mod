@@ -68,7 +68,7 @@ fn a_template_rendered_outside_a_request_gets_the_default() {
     assert_eq!(html_class(), Theme::default().class());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -152,7 +152,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_bad_cookie_is_the_default(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -181,7 +181,7 @@ async fn a_bad_cookie_is_the_default(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn saving_needs_the_csrf_token_and_known_names(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;

@@ -93,7 +93,7 @@ pub(super) fn author(did: &str) -> Repo {
     })
 }
 
-/// Runs each named `async fn(PgPool)` as two `sqlx::test`s, `<name>::k256`
+/// Runs each named `async fn(PgPool)` as two `cairn_test`s, `<name>::k256`
 /// and `<name>::p256`, its authors signing on that curve: every signing
 /// case runs for both curves atproto allows.
 macro_rules! both_curves {
@@ -101,13 +101,13 @@ macro_rules! both_curves {
         mod $name {
             use $crate::relay::signed_repo::Curve;
 
-            #[sqlx::test]
+            #[crate::testing::cairn_test]
             async fn k256(pool: sqlx::PgPool) {
                 $crate::relay::tests::use_curve(Curve::K256);
                 super::$name(pool).await;
             }
 
-            #[sqlx::test]
+            #[crate::testing::cairn_test]
             async fn p256(pool: sqlx::PgPool) {
                 $crate::relay::tests::use_curve(Curve::P256);
                 super::$name(pool).await;
@@ -157,7 +157,7 @@ pub(super) fn path(rkey: &str) -> String {
 
 thread_local! {
     /// The identity stubs of the test on this thread, keyed by its database
-    /// (one per `sqlx::test`), so a resolver never outlives its test.
+    /// (one per `cairn_test`), so a resolver never outlives its test.
     static IDENTITY: RefCell<Option<(String, Identity)>> = const { RefCell::new(None) };
 }
 
@@ -247,7 +247,7 @@ pub(super) async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<St
         .flatten()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chain(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -324,7 +324,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     assert_eq!(c1.storable_cursor(), Some(3));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_own(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -411,7 +411,7 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
 
 pub(super) use crate::testing::log_capture::Capture;
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -517,7 +517,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     assert!(!state.contains(MARKER));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -580,7 +580,7 @@ async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
 /// never fetches through it; `#identity` of a tracked DID from relay A makes
 /// no document current for A until a later-started fetch, relay B and an
 /// untracked DID unaffected.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_identity_frame_defers_only_its_relay_and_the_consumer_never_fetches(pool: PgPool) {
     use crate::clients::did::Freshness;
     use crate::testing::{Reply, StubServer};
@@ -642,7 +642,7 @@ async fn an_identity_frame_defers_only_its_relay_and_the_consumer_never_fetches(
     assert!(resolver.current_for_relay(R1, DID).is_some());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     let set = tracked_set(&pool).await;
     let mut c1 = consumer(&pool, R1, &set);
@@ -689,7 +689,7 @@ async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_relay_stream_resumes_from_its_cursor_without_duplicates(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -839,7 +839,7 @@ async fn plain_ws_and_private_addresses_are_refused_in_production() {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_empty_relay_list_turns_the_log_off(pool: PgPool) {
     let set = TrackedSet::new();
     let (status, tasks) = start(&pool, &[], |_| STUB, &set, &idle_resolver()).await;

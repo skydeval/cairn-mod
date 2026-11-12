@@ -97,7 +97,7 @@ async fn gap_version(pool: &PgPool) -> Option<i64> {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn per_relay_chains_remember_a_skipped_rev_and_raise_it_once(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -139,7 +139,7 @@ async fn per_relay_chains_remember_a_skipped_rev_and_raise_it_once(pool: PgPool)
     assert_eq!(chain::expire_missing_once(&pool).await.unwrap(), 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_late_commit_fills_its_own_relays_missing_rev(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -154,7 +154,7 @@ async fn a_late_commit_fills_its_own_relays_missing_rev(pool: PgPool) {
     assert_eq!(last_rev(&pool, R2, DID).await.as_deref(), Some(r3.as_str()));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_stripped_block_is_filled_by_the_honest_copy_and_a_forged_cid_is_written_beside(
     pool: PgPool,
 ) {
@@ -197,7 +197,7 @@ async fn a_stripped_block_is_filled_by_the_honest_copy_and_a_forged_cid_is_writt
     assert!(cap.text().contains("relay_conflicting_op"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn bounds_on_versions_ops_and_blocks_hold_per_relay(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -306,7 +306,7 @@ async fn bounds_on_versions_ops_and_blocks_hold_per_relay(pool: PgPool) {
     assert!(cap.text().contains("relay_block_too_large"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_followup_is_queued_at_most_once_per_5_minutes_per_uri(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -488,7 +488,7 @@ async fn run_followups(pool: &PgPool, p: &Pds) -> usize {
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version(pool: PgPool) {
     let set = TrackedSet::new();
     track_priv(&pool, "p").await;
@@ -551,7 +551,7 @@ async fn a_forged_update_is_never_current_and_the_followup_sets_the_real_version
     assert_eq!(run_followups(&pool, &p).await, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_followup_raises_a_relay_version_to_author_pds(pool: PgPool) {
     let set = TrackedSet::new();
     track_priv(&pool, "p").await;
@@ -602,7 +602,7 @@ async fn the_followup_raises_a_relay_version_to_author_pds(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_false_relay_delete_is_corrected_and_no_report_moves_to_gone(pool: PgPool) {
     let set = TrackedSet::new();
     let event = track_priv(&pool, "p").await;
@@ -654,7 +654,7 @@ async fn a_false_relay_delete_is_corrected_and_no_report_moves_to_gone(pool: PgP
     assert_ne!(status, "gone");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
     track_priv(&pool, "p").await;
     let p = pds().await;
@@ -711,7 +711,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
 /// account row of cairn's at that host makes a version `source_asserted`
 /// with no live state; a row at another host holds nothing, so a
 /// `RecordNotFound` there is the author's deletion.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_followup_uses_the_shared_rule_for_the_host_it_read(pool: PgPool) {
     track_priv(&pool, "v").await;
     track_priv(&pool, "n").await;
@@ -774,7 +774,7 @@ async fn the_followup_uses_the_shared_rule_for_the_host_it_read(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool: PgPool) {
     track_priv(&pool, "p").await;
     let p = pds().await;
@@ -873,7 +873,7 @@ async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool:
     assert_eq!(att3, 0, "the drop resets the attempts");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -965,7 +965,7 @@ async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_forgers_gaps_never_delay_an_honest_gap_beyond_5_minutes(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -1009,7 +1009,7 @@ async fn a_forgers_gaps_never_delay_an_honest_gap_beyond_5_minutes(pool: PgPool)
     assert!(due <= last + TimeDelta::minutes(5));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -1070,7 +1070,7 @@ async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool
 /// getRecord is sent (so the appview pass-through version is never stored),
 /// the read fails and is retried, no deleted_at is set, and with no cairn
 /// row for the DID `pds_account_inactive` is logged.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_inactive_account_on_the_followup_path_sends_no_get_record(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -1156,7 +1156,7 @@ async fn an_inactive_account_on_the_followup_path_sends_no_get_record(pool: PgPo
 /// #281: a repo the host no longer has is that PDS's RecordNotFound on the
 /// follow-up path (outside the own-takedown rule): marked deleted, with no
 /// getRecord.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_gone_repo_on_the_followup_path_marks_the_record_deleted(pool: PgPool) {
     track_priv(&pool, "g").await;
     let p = pds().await;
@@ -1178,7 +1178,7 @@ async fn a_gone_repo_on_the_followup_path_marks_the_record_deleted(pool: PgPool)
 
 /// #281: a gap re-reading 5 URIs of one DID makes one getRepoStatus and one
 /// getLatestCommit, and five getRecord, in that order.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_gaps_rereads_of_one_did_share_the_account_check(pool: PgPool) {
     let p = pds().await;
     let mut values = Vec::new();
@@ -1254,7 +1254,7 @@ impl OwnTakedownCheck for RecordingOwn {
 
 /// #281: the own-takedown rule on the follow-up path is judged with step
 /// 1's send time; a check the pass already made for the DID is reused.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
     track_priv(&pool, "t").await;
     let p = pds().await;
@@ -1319,7 +1319,7 @@ async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
 /// above every genuine rev as a string. It is not a TID, so it never moves
 /// `last_rev` (a gap, `relay_invalid_rev`), and a later genuine rev still
 /// moves the chain; nor can a `#sync` carrying one reset the chain.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -1413,7 +1413,7 @@ pub(super) async fn apply_sync_from(
 /// the good one no longer wins ( took the first section and dropped
 /// the version); a CAR carrying only a corrupt copy is still dropped and
 /// logged.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_corrupt_copy_before_the_good_block_does_not_win(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -1460,7 +1460,7 @@ async fn a_corrupt_copy_before_the_good_block_does_not_win(pool: PgPool) {
     assert!(cap.text().contains("snapshot_cid_unverified"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn sixteen_missing_revs_are_remembered_and_the_rest_gap_at_once(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;

@@ -230,7 +230,7 @@ impl Env {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_well_known_documents_bootstrap_the_stock_ui(pool: PgPool) {
     let e = env(&pool).await;
     let key = SigningKey::from_bytes([0x42; 32]);
@@ -295,7 +295,7 @@ async fn set_primary_did(e: &Env, side: &str, did: &str) {
     e.state.registry.reload(1).await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn did_json_is_served_only_for_a_did_web(pool: PgPool) {
     let e = env(&pool).await;
     set_primary_did(&e, "public", "did:plc:abcdefghijklmnop").await;
@@ -316,7 +316,7 @@ async fn on_host(e: &Env, host: &str, path: &str) -> (u16, String) {
 
 ///: the private host selects the private origin, which answers only
 /// its DID document and its two label routes; every other host is public.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
     let e = env(&pool).await;
     let private_key = SigningKey::from_bytes([0x43; 32]);
@@ -388,7 +388,7 @@ async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: P
 
 /// A labeler's DID document is served only for `did:web:<its host>` (;
 /// a change from v84, which served any `did:web`).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
     let e = env(&pool).await;
     for (public, private) in [
@@ -431,7 +431,7 @@ async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
 }
 
 /// The team roster refuses the private labeler's DID.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     let e = env(&pool).await;
     let admin = e.member("did:plc:admin", Role::Admin).await;
@@ -459,7 +459,7 @@ async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     assert_eq!(status, 400);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn get_config_reports_the_role_and_refuses_everyone_else(pool: PgPool) {
     let e = env(&pool).await;
     for (did, role, token) in [
@@ -543,7 +543,7 @@ fn get_config_pds_url_is_never_empty() {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn unlisted_methods_answer_501(pool: PgPool) {
     let e = env(&pool).await;
     for nsid in [
@@ -560,7 +560,7 @@ async fn unlisted_methods_answer_501(pool: PgPool) {
     assert_eq!(status, 501);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn list_options_with_none_stored_is_empty_for_triage(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:triage", Role::Triage).await;
@@ -572,7 +572,7 @@ async fn list_options_with_none_stored_is_empty_for_triage(pool: PgPool) {
     assert_eq!(e.get(setting::LIST_OPTIONS, "", Some(&o)).await.0, 401);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn list_members_filters_and_pages(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:aaa", Role::Triage).await;
@@ -632,7 +632,7 @@ async fn list_members_filters_and_pages(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:recent", Role::Triage).await;
@@ -688,7 +688,7 @@ async fn member_row(pool: &PgPool, did: &str) -> Option<(String, bool, Option<St
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_an_admin_adds_members(pool: PgPool) {
     let e = env(&pool).await;
     let admin = e.member("did:plc:admin", Role::Admin).await;
@@ -738,7 +738,7 @@ async fn only_an_admin_adds_members(pool: PgPool) {
     assert_eq!(member_row(&pool, "did:plc:v").await, None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_an_admin_updates_members(pool: PgPool) {
     let e = env(&pool).await;
     let admin = e.member("did:plc:admin", Role::Admin).await;
@@ -793,7 +793,7 @@ async fn only_an_admin_updates_members(pool: PgPool) {
 ///  on the Ozone team API ( items 10, 10b's expected
 /// differences): an admin cannot act on another admin or on itself; a
 /// refusal writes nothing; a change is a `config_change` row by the caller.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
     let e = env(&pool).await;
     let admin = e.member("did:plc:admin", Role::Admin).await;
@@ -851,7 +851,7 @@ async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
     assert_eq!((s, b["error"].as_str()), (400, Some("MemberAlreadyExists")));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_label_methods_are_routed(pool: PgPool) {
     let e = env(&pool).await;
     let (s, b) = e

@@ -145,7 +145,7 @@ async fn note(pool: &PgPool, subject: &Subject) -> Option<PendingNote> {
 /// panel says so. A confirmed-but-uncertain row is not released; once
 /// confirmed, the negation is written (stamped by the release's own clock)
 /// and the entry is gone.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_bumping_reversal_waits_for_the_pds(pool: PgPool) {
     let subject = Subject::record(&post_uri()).unwrap();
     takedown(&pool, &subject, &matched(), None).await;
@@ -230,7 +230,7 @@ async fn a_bumping_reversal_waits_for_the_pds(pool: PgPool) {
 /// A re-takedown before the confirmation deletes the pending entry and no
 /// negation is written; a release that finds a later takedown deletes the
 /// entries and negates nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_later_takedown_supersedes_the_pending_negation(pool: PgPool) {
     let subject = Subject::record(&post_uri()).unwrap();
     takedown(&pool, &subject, &matched(), None).await;
@@ -261,7 +261,7 @@ async fn a_later_takedown_supersedes_the_pending_negation(pool: PgPool) {
 /// `negation_released_unconfirmed`, and the panel says the PDS did not
 /// confirm. A reversal with no row, or of a row already lifted, negates in
 /// its own transaction.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn dead_releases_unconfirmed_and_label_only_negates_at_once(pool: PgPool) {
     let logs = Capture::default();
     let _g = logs.install();
@@ -299,7 +299,7 @@ async fn dead_releases_unconfirmed_and_label_only_negates_at_once(pool: PgPool) 
 
 /// A reversal that bumped account rows at two targets is released only once
 /// both are releasable; an account reversal's `!suspend` waits the same way.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn every_entry_must_be_releasable(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
     takedown(&pool, &account, &matched(), Some(24)).await;
@@ -332,7 +332,7 @@ async fn every_entry_must_be_releasable(pool: PgPool) {
 /// row is confirmed lifted. With the DID carrying an active `!takedown`
 /// nothing holds. A private record's hold reads the DID on the public
 /// labeler.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
     let private = Subject::record(&private_uri()).unwrap();
@@ -388,7 +388,7 @@ async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPoo
 /// with a PDS-target record: while the record's own push is
 /// unconfirmed the panel waits for the PDS; once it confirms and only the
 /// author's suspension holds, the panel names the account restriction.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_confirmed_record_held_by_the_suspension_names_the_account(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
     let post = Subject::record(&post_uri()).unwrap();

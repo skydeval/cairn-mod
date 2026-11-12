@@ -75,7 +75,7 @@ fn audit(kind: &str, at: &str) -> serde_json::Value {
 
 ///: record and account events on two days, an account frame from
 /// two relays counted once, full NSIDs, PLC days after the event days.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn events_relay_rows_and_plc_history(pool: PgPool) {
     let post = TestSubject::record(DID, "app.bsky.feed.post", "1");
     let post2 = TestSubject::record(DID, "app.bsky.feed.post", "2");
@@ -150,7 +150,7 @@ async fn events_relay_rows_and_plc_history(pool: PgPool) {
 
 /// A PLC timeout answers within 6 s without PLC entries; a did:web has
 /// none and makes no request; an unknown DID answers an empty timeline.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn plc_failures_contribute_nothing(pool: PgPool) {
     let (stub, r) = resolver().await;
     stub.script(

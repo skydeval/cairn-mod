@@ -24,7 +24,7 @@ fn quick() -> Bounds {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_mismatch_at_the_first_source_is_answered_by_the_next(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -49,7 +49,7 @@ async fn a_mismatch_at_the_first_source_is_answered_by_the_next(pool: PgPool) {
     .await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_cap_holds_on_received_bytes(pool: PgPool) {
     let p = png(3 * 1024 * 1024);
     let mut cfg = config(&[]);
@@ -79,7 +79,7 @@ async fn the_cap_holds_on_received_bytes(pool: PgPool) {
     assert_eq!(g.headers[FAILURE_HEADER], "cap");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_grant_is_held_through_the_fetch_and_the_copy_is_counted(pool: PgPool) {
     let p = png(512 * 1024);
     let s = stub(Behaviour {
@@ -106,7 +106,7 @@ async fn the_grant_is_held_through_the_fetch_and_the_copy_is_counted(pool: PgPoo
     counts_when(&limits, "the grant released", |c| c.image_checks == 0).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_host_share_is_two_except_for_an_enforcement_host(pool: PgPool) {
     let p = png(256 * 1024);
     let slow = Behaviour {
@@ -155,7 +155,7 @@ async fn the_host_share_is_two_except_for_an_enforcement_host(pool: PgPool) {
     assert_eq!(s.seen.lock().unwrap().max_open, 3);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_session_share_is_half_the_limit(pool: PgPool) {
     let p = png(256 * 1024);
     let s = stub(Behaviour {
@@ -190,7 +190,7 @@ async fn the_session_share_is_half_the_limit(pool: PgPool) {
     assert_eq!(first.await.unwrap().status, 200);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_video_head_after_a_requeue_releases_the_image_slot_at_once(pool: PgPool) {
     // The head request shows a PNG; the whole request that follows the
     // grant shows a video: the video plays on its stream slot alone.
@@ -226,7 +226,7 @@ async fn a_video_head_after_a_requeue_releases_the_image_slot_at_once(pool: PgPo
     assert_eq!(s.ranges(), [Some("bytes=0-4095".into()), None]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_slow_reader_is_ended_at_the_send_bound(pool: PgPool) {
     let p = png(9 * 1024 * 1024);
     let s = stub(Behaviour::serving(p.clone())).await;

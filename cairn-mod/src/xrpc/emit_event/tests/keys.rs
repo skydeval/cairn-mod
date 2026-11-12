@@ -7,7 +7,7 @@ use super::*;
 use crate::model::labeler::keyring::{KeyRing, TomlKeys};
 use crate::model::labeler::keys::{self, KeyDir};
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labeler_unable_to_sign_refuses_its_label_events_cleanly(pool: PgPool) {
     let e = env(&pool).await;
     let uuid: String = sqlx::query_scalar("SELECT uuid::text FROM labeler_identity WHERE did = $1")

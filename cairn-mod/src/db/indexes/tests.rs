@@ -12,7 +12,7 @@ async fn indexdef(pool: &PgPool, name: &str) -> Option<String> {
 
 /// step 1: the step builds every index, each valid and ready; a second
 /// run leaves them all; serve's check then passes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
     assert_eq!(
         not_ready(&pool).await.unwrap(),
@@ -48,7 +48,7 @@ async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
 /// : an index left INVALID by a failed concurrent build is named
 /// by serve's check, then dropped and rebuilt by a re-run of the step, with
 /// its real definition.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_invalid_index_is_dropped_and_rebuilt(pool: PgPool) {
     build(&pool).await.unwrap();
     let name = "moderation_subject_status_labeler_subject_idx";
@@ -102,7 +102,7 @@ async fn an_invalid_index_is_dropped_and_rebuilt(pool: PgPool) {
 
 /// A step that fails names the index and leaves what it built; the next run
 /// resumes from there.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_step_names_the_index_and_the_next_run_resumes(pool: PgPool) {
     // Two rows that the new index would refuse: possible only once the old
     // constraint is gone, so drop it for this test.
@@ -146,7 +146,7 @@ async fn a_failed_step_names_the_index_and_the_next_run_resumes(pool: PgPool) {
 
 /// step 4: every old uniqueness the contract step drops exists under
 /// the listed name and kind, and each new unique index replaces exactly one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
     for d in CONTRACT_DROPS {
         assert!(
@@ -205,7 +205,7 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
 
 /// step 1: a row written the old binary's way (no `labeler_id`)
 /// belongs to labeler 1 and satisfies both the old and the new uniqueness.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {
     build(&pool).await.unwrap();
     let insert = || {

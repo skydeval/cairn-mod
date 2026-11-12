@@ -135,7 +135,7 @@ async fn get(e: &super::reveal_tests::Env, cookie: Option<&str>, path: &str) -> 
     r.send().await.unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reveal_issues_one_token_per_blob_for_that_moderator_only(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -259,7 +259,7 @@ async fn a_reveal_issues_one_token_per_blob_for_that_moderator_only(pool: PgPool
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_restart_drops_every_token(pool: PgPool) {
     let first = Media::new(Arc::new(Recording::default()));
     let e = env_with(&pool, first).await;
@@ -277,7 +277,7 @@ async fn a_restart_drops_every_token(pool: PgPool) {
     assert!(rec.seen().is_empty());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_token_ends_with_its_rows_hour(pool: PgPool) {
     let e = env_with(&pool, Media::default()).await;
     let f = private_post(&pool, "3km3").await;
@@ -307,7 +307,7 @@ async fn a_token_ends_with_its_rows_hour(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -419,7 +419,7 @@ async fn triage_again(pool: &PgPool) -> String {
     sign_in(pool, "did:plc:mediatriage2", Role::Triage).await.0
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
     let rec = Arc::new(Recording::default());
     let e = env_with(&pool, Media::new(rec.clone())).await;
@@ -474,7 +474,7 @@ async fn http_1_0(e: &super::reveal_tests::Env, path: &str, cookie: &str) -> Str
 /// ends with the connection), for positive control; the gate is
 /// otherwise unchanged. Off (the default), it is `505` as in any build.
 #[cfg(feature = "stubs")]
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_http10_switch_answers_http_1_0_only_when_set(pool: PgPool) {
     let public = blob("public image http10");
     public_post(&pool, "3kh2", &public).await;
@@ -567,7 +567,7 @@ media_allow_http10 = true
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn hydrated_media_urls_are_rewritten_or_not_shown(pool: PgPool) {
     let public = blob("public image 3");
     let other = blob("not stored");

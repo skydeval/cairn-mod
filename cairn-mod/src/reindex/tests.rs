@@ -214,7 +214,7 @@ async fn pass(h: &FakeIntake, p: Option<&Prism>) -> super::worker::ReindexReport
 /// first [`PASS_LIMIT`](crate::workers::snapshot::PASS_LIMIT) is stepped on
 /// the next pass (verification #63: 130 open rows from one mass reversal left
 /// every later row unstepped, its fallback never run).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_pass_rotates_through_more_open_rows_than_it_steps(pool: PgPool) {
     let h = h(&pool);
     let limit = crate::workers::snapshot::PASS_LIMIT;
@@ -277,7 +277,7 @@ async fn checks(pool: &PgPool) -> Vec<(String, Option<String>)> {
 /// kind; a `!suspend` negation and a non-negation open none; a second
 /// negation re-opens the one row; a DID takedown deletes the DID's rows and
 /// a URI takedown only its own.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(pool: PgPool) {
     let labels = [
         stored(1, AUTHOR, "!takedown", true),
@@ -326,7 +326,7 @@ async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(p
 /// Each labeler asks about its own subjects only, never mixed in one call;
 /// no subject is asked twice within a minute; nothing is asked while no row
 /// is open.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_asks_its_own_subjects_at_most_once_a_minute(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -373,7 +373,7 @@ async fn each_labeler_asks_its_own_subjects_at_most_once_a_minute(pool: PgPool) 
 /// The answer table's conclusions: `restored`/`found` ends `restored`,
 /// `deleted` or `gone` ends `nothing_to_reindex`, `abandoned` writes the
 /// verified `prism_abandoned` note at once, all with prism's answer kept.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn prisms_conclusions_end_the_check(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -431,7 +431,7 @@ async fn prisms_conclusions_end_the_check(pool: PgPool) {
 
 /// A terminal answer whose `changedAt` is more than 30 s before the
 /// negation is a past cycle's: read as "not yet".
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_stale_terminal_answer_reads_as_not_yet(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -463,7 +463,7 @@ async fn a_stale_terminal_answer_reads_as_not_yet(pool: PgPool) {
 /// serving the record writes `prism_not_reindexed`, verified, with prism's
 /// answer; `RecordNotFound` there ends with no note; the row is not asked
 /// again.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -513,7 +513,7 @@ async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
 
 /// While cairn's record row may still be applied the PDS step waits; once
 /// the row is confirmed lifted it runs ('s revived reversal).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -557,7 +557,7 @@ async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
 
 /// New cycle: `none` after `restoring` ends `held_elsewhere`;
 /// `none` from the first read, or after a stale `abandoned`, does not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn none_ends_the_check_only_after_this_cycles_answer(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -589,7 +589,7 @@ async fn none_ends_the_check_only_after_this_cycles_answer(pool: PgPool) {
 
 /// `restoring`/`failed` for over an hour logs `prism_restore_failing`
 /// once; no note.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failing_restore_is_logged_once_after_an_hour(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -621,7 +621,7 @@ async fn a_failing_restore_is_logged_once_after_an_hour(pool: PgPool) {
 /// A failed read (`500`, `501`, `401`) changes no row, logs
 /// `restore_states_unavailable` once and backs the labeler off; a `414`
 /// halves the batch for good.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn failed_reads_change_nothing_and_back_off(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -649,7 +649,7 @@ async fn failed_reads_change_nothing_and_back_off(pool: PgPool) {
 
 /// At the 7-day stop: a public post's check (no fallback steps) ends
 /// `unanswered`, logged; one still answered `active` ends `held_elsewhere`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn asking_stops_at_seven_days(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -679,7 +679,7 @@ async fn asking_stops_at_seven_days(pool: PgPool) {
 /// grace with E5 `RecordNotFound` and the PDS serving it gets the verified
 /// `prism_not_reindexed` note with no prism answer; with E5 serving it the
 /// check ends `restored`; before the grace nothing is read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     let h = h(&pool);
     let early = check(&pool, &private_post(), TimeDelta::hours(1)).await;
@@ -737,7 +737,7 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
 /// while the DID's `!takedown` stands, and under `e5 = "absent"`; then run
 /// a grace after the wait ended. A parsed `notMember` ends `not_member`; an
 /// E1 failure is a failed attempt on the 1-minute step.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_fallback_steps_wait_and_retry(pool: PgPool) {
     let mut h = h(&pool);
     let id = check(&pool, &private_post(), TimeDelta::hours(26)).await;
@@ -818,7 +818,7 @@ async fn the_fallback_steps_wait_and_retry(pool: PgPool) {
 
 /// After the attempts fail through the backoff the note is written
 /// unverified; a public post's check gets no fallback steps at all.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_exhausted_backoff_writes_the_unverified_note(pool: PgPool) {
     let h = h(&pool);
     let id = check(&pool, &private_post(), TimeDelta::days(8)).await;
@@ -849,7 +849,7 @@ async fn an_exhausted_backoff_writes_the_unverified_note(pool: PgPool) {
 
 /// A fresh `restoring` answer holds the fallback back, also with a past
 /// `nextAttemptAt`; once it is more than 5 minutes old the steps run.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_fresh_answer_holds_the_fallback_back(pool: PgPool) {
     let h = h(&pool);
     let id = check(&pool, &private_post(), TimeDelta::hours(26)).await;
@@ -880,7 +880,7 @@ async fn a_fresh_answer_holds_the_fallback_back(pool: PgPool) {
 /// post ends `held_by_account` with no second note; after it ends
 /// `restored`, a public post ends `held_by_account` and a `postPrivate`
 /// runs its fallback steps a grace after the DID's check ended.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refused_follows_the_author_dids_check(pool: PgPool) {
     let p = prism().await;
     let h = h(&pool);
@@ -972,7 +972,7 @@ async fn refused_follows_the_author_dids_check(pool: PgPool) {
 /// Notes: hidden by a later takedown of the subject, by E5 serving it after
 /// it was written, or by a resolve (logged; a second resolve changes
 /// nothing); never written for a purged DID.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     let cap = Capture::default();
     let _g = cap.install();
@@ -1096,7 +1096,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
 /// Decisions log : a later account takedown with `durationInHours` 0 wrote
 /// `!takedown` (it is permanent), so it hides the account's note as one with
 /// no duration does; a positive duration (`!suspend`) does not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_zero_duration_account_takedown_hides_the_accounts_note(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     for (hours, hides) in [(5, false), (0, true)] {
@@ -1132,7 +1132,7 @@ async fn a_zero_duration_account_takedown_hides_the_accounts_note(pool: PgPool) 
 /// 12 h one at once does not); an ended check (`restored`), a negation still
 /// pending (no row), a check past the grace and an account on no target do
 /// not warn. Nothing is written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_suspension_warning_reads_open_checks_within_the_grace(pool: PgPool) {
     let grace = TimeDelta::hours(25);
     let mut c = pool.acquire().await.unwrap();

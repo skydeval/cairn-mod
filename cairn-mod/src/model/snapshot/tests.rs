@@ -74,7 +74,7 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
 // What is stored
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_row_per_uri_and_cid_and_the_first_writer_source(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -118,7 +118,7 @@ async fn one_row_per_uri_and_cid_and_the_first_writer_source(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn provenance_is_raised_never_lowered(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = pub_uri("app.bsky.feed.post");
@@ -160,7 +160,7 @@ async fn provenance_is_raised_never_lowered(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn e5_clears_the_fallback_flag_and_intake_relabels_a_reveal_fetch(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -233,7 +233,7 @@ fn pds<'a>(uri: &'a str, v: &'a serde_json::Value) -> NewVersion<'a> {
 /// Decisions log : every `author_pds` store of a `postPrivate`
 /// whose CID E5 has not served flags it, on insert and on a later store,
 /// whatever the caller says; E5 serving the CID clears it for good.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_author_pds_store_of_a_private_post_flags_it_until_e5_serves_it(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -303,7 +303,7 @@ async fn an_author_pds_store_of_a_private_post_flags_it_until_e5_serves_it(pool:
 
 /// A public `app.bsky.feed.post` is unaffected: the first store's
 /// flag is kept, a later store does not raise it, E5 clears it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_public_posts_flag_is_still_its_first_stores(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = pub_uri("app.bsky.feed.post");
@@ -342,7 +342,7 @@ async fn a_public_posts_flag_is_still_its_first_stores(pool: PgPool) {
 
 use crate::testing::log_capture::Capture;
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_cid_mismatch_is_dropped_and_logged(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -419,7 +419,7 @@ async fn db_now(pool: &PgPool) -> DateTime<Utc> {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_state_at_rule(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = pub_uri("app.bsky.feed.post");
@@ -495,7 +495,7 @@ async fn the_state_at_rule(pool: PgPool) {
     assert!(s.checked_at.is_some());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -576,7 +576,7 @@ async fn a_pds_state_of_a_private_post_holds_off_a_disagreeing_e5(pool: PgPool) 
 // Current version and re-evaluation
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_current_version(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = pub_uri("app.bsky.feed.post");
@@ -679,7 +679,7 @@ async fn statuses(pool: &PgPool) -> Vec<String> {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reevaluation(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -711,7 +711,7 @@ async fn reevaluation(pool: PgPool) {
     assert_eq!(statuses(&pool).await, ["matched", "matched", "matched"]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_gone_row_becomes_not_found_on_another_version(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     let uri = priv_uri();
@@ -922,7 +922,7 @@ impl Fixture {
 
 const PP: &str = "tools.kryphocron.feed.postPrivate";
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn private_post_from_e5_reads_no_pds(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -948,7 +948,7 @@ async fn private_post_from_e5_reads_no_pds(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -984,7 +984,7 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
 /// DID did not resolve (no PDS host) is a failed PDS read that keeps the
 /// live state and stamps `pds_unresolved_at`; a read that reaches the PDS
 /// clears it; a read that never tries the PDS leaves it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_did_that_no_longer_resolves_is_marked_until_a_pds_read(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -1049,7 +1049,7 @@ async fn a_did_that_no_longer_resolves_is_marked_until_a_pds_read(pool: PgPool) 
 /// PDS would pass through from its appview is never stored), the read is
 /// failed, no `deleted_at` is set, `pds_account_inactive` is logged with
 /// the status, and the caller gets the account state.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_inactive_account_sends_no_get_record_and_deletes_nothing(pool: PgPool) {
     for state_ in [AccountState::Takendown, AccountState::Deactivated] {
         let cap = Capture::default();
@@ -1102,7 +1102,7 @@ async fn an_inactive_account_sends_no_get_record_and_deletes_nothing(pool: PgPoo
 
 /// #281: a repo the host no longer has (`RepoNotFound`) is that PDS's
 /// `RecordNotFound`: the record is marked deleted, with no `getRecord`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_gone_repo_marks_the_record_deleted_as_record_not_found_would(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -1121,7 +1121,7 @@ async fn a_gone_repo_marks_the_record_deleted_as_record_not_found_would(pool: Pg
 /// #281: the answer carries step 1's send time (the own-takedown rule's
 /// timing test uses it), and a check the request already made at that host
 /// is used instead of a new one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_answer_carries_step_ones_send_time_and_a_shared_check_is_reused(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -1168,7 +1168,7 @@ async fn the_answer_carries_step_ones_send_time_and_a_shared_check_is_reused(poo
 
 /// #281: a record cache is not the author's PDS: no account check before
 /// it, and an inactive author account does not stop it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_cache_read_has_no_account_check(pool: PgPool) {
     let f = Fixture::new();
     let uri = pub_uri("app.bsky.feed.post");
@@ -1196,7 +1196,7 @@ async fn a_record_cache_read_has_no_account_check(pool: PgPool) {
     assert_eq!(*f.records.calls.lock().unwrap(), [CACHE.to_owned()]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn private_post_e5_failed(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -1235,7 +1235,7 @@ async fn private_post_e5_failed(pool: PgPool) {
     assert_eq!(statuses(&pool).await, ["matched"]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();
@@ -1291,7 +1291,7 @@ async fn a_pds_deletion_stands_against_e5_record_not_found(pool: PgPool) {
     assert_eq!(*f.appview.calls.lock().unwrap(), 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn public_sources_in_order(pool: PgPool) {
     let f = Fixture::new();
     let uri = pub_uri("app.bsky.feed.post");
@@ -1333,7 +1333,7 @@ async fn public_sources_in_order(pool: PgPool) {
     assert!(s.deleted_at.is_some() && s.current_cid.is_none());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn prism_is_skipped_for_feed_generators_and_appviews_serve_two_collections(pool: PgPool) {
     let f = Fixture::new();
     // feed.generator: no E5 call, no appview call.
@@ -1365,7 +1365,7 @@ async fn prism_is_skipped_for_feed_generators_and_appviews_serve_two_collections
     assert!(!appview_serves("app.bsky.graph.list"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_dropped_pds_version_sets_no_live_state(pool: PgPool) {
     let f = Fixture::new();
     let uri = priv_uri();

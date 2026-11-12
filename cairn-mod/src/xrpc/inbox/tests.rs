@@ -58,7 +58,7 @@ async fn status_of(e: &Env, nsid: &str, q: &str, who: &crate::auth::service::tes
 /// The preview matrix (S3-05): a non-member's preview of another DID is
 /// `403 Forbidden` ("Unauthorized"), their own DID is fine, a triage
 /// member may preview, and a disabled member is a non-member.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_preview_rule(pool: PgPool) {
     let e = env(&pool).await;
     take_down(&pool, 1).await;
@@ -102,7 +102,7 @@ async fn the_preview_rule(pool: PgPool) {
 }
 
 /// A cursor that does not parse is `400 InvalidRequest` ("Invalid cursor").
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_malformed_cursor_is_refused(pool: PgPool) {
     let e = env(&pool).await;
     take_down(&pool, 1).await;
@@ -119,7 +119,7 @@ async fn a_malformed_cursor_is_refused(pool: PgPool) {
 
 /// No read path writes a row: every table's content is the same after
 /// every read endpoint, the author's own reads and a member's previews.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reads_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     take_down(&pool, 1).await;
@@ -150,7 +150,7 @@ pub(crate) fn account() -> Subject {
 
 /// `getAccountStatus` (S3-06): each standing from the account row, the
 /// epoch with no row, `expiresAt` during a running suspension only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn account_status(pool: PgPool) {
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
@@ -204,7 +204,7 @@ async fn account_status(pool: PgPool) {
 }
 
 /// Expiry on the database clock with the host clock skewed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn standing_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in crate::testing::skew::SKEWS {
@@ -279,7 +279,7 @@ async fn seen_rows(pool: &PgPool, did: &str) -> Vec<(String, chrono::DateTime<ch
 /// (S3-11): watermarks per section, never moved back, a future
 /// `seenAt` clamped, an echoed `createdAt` marks its notification read, and
 /// the counts equal the `unreadOnly` lists.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn seen_markers_and_unread_counts(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
@@ -416,7 +416,7 @@ async fn seen_markers_and_unread_counts(pool: PgPool) {
 ///,: a preview moves no watermark and changes no preference;
 /// `updateSeen` and `put` act on the caller only; defaults, a partial put
 /// and an empty put.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn previews_and_preferences(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
@@ -504,7 +504,7 @@ async fn previews_and_preferences(pool: PgPool) {
 ///: "mark all read" then a new takedown leaves it unread, and an
 /// echoed `createdAt` marks it read, with the host clock 5 minutes ahead,
 /// then behind.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn seen_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in crate::testing::skew::SKEWS {
@@ -590,7 +590,7 @@ fn by_uri(v: &Value) -> std::collections::HashMap<String, Value> {
 /// their action types and enforcement; a negation lists as `labelRemoved`
 /// and stamps `reversedAt`; `actionView.expiresAt` equals the
 /// enforcement's; a reported-only subject is not listed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_author_inbox(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
@@ -677,7 +677,7 @@ async fn the_author_inbox(pool: PgPool) {
 ///: a permanent label re-applied at the same CID with a duration
 /// lapses when that ends; a later permanent one shows again (the latest
 /// row per `(uri, cid, val)`).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_relabel_with_a_duration_lapses(pool: PgPool) {
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
@@ -700,7 +700,7 @@ async fn a_relabel_with_a_duration_lapses(pool: PgPool) {
 
 /// The `pending` and `resolved` filters follow the ticket; keyset
 /// paging never skips or repeats subjects with equal `updatedAt`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn filters_and_paging(pool: PgPool) {
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
@@ -809,7 +809,7 @@ pub(crate) fn subject_q(uri: &str) -> String {
 ///, (S3-13): `record` is the stored current version of a public
 /// record, omitted once it is edited or deleted, and never served for a
 /// private post (text or encoded), to the author or a member's preview.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_record_field(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
@@ -891,7 +891,7 @@ async fn the_record_field(pool: PgPool) {
 /// summary (S3-13): reason types and days only; omitted when never
 /// reported; appeals excluded. And a 60-event history pages newest first,
 /// with reversals paired across pages.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reports_summary_and_history_paging(pool: PgPool) {
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
@@ -1042,7 +1042,7 @@ pub(crate) async fn activity(
 /// (S3-14): pending, then resolved by a linked takedown with its
 /// action and scope, reopened, closed with no action; a moderator's own
 /// report is in the moderator's list; another's id is `NotFound`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reporter_outcomes(pool: PgPool) {
     use crate::model::reports::ActivityType;
     use serde_json::json;
@@ -1121,7 +1121,7 @@ async fn reporter_outcomes(pool: PgPool) {
 /// moderator comment and no label value of a private post reaches the
 /// reporter; a legacy-token appeal is not listed; the closing race picks the
 /// highest-id close.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reporter_privacy(pool: PgPool) {
     use crate::model::reports::ActivityType;
     let e = env(&pool).await;
@@ -1195,7 +1195,7 @@ async fn reporter_privacy(pool: PgPool) {
 
 ///: a permanent claim moves the report's `updatedAt`, so it reads
 /// unread, with no notification.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
@@ -1232,7 +1232,7 @@ async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
 ///, (S3-15): `getSubjects` answers in request order with 2b's
 /// redacted `subjectView`, a subject cairn holds nothing for included; the
 /// 100 cap and malformed subjects are `400`; a non-member is `401`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn get_subjects(pool: PgPool) {
     use crate::xrpc::get_subjects::GET_SUBJECTS;
     let e = env(&pool).await;

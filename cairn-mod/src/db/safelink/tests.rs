@@ -42,7 +42,7 @@ async fn lock_free(pool: &PgPool) -> bool {
     got
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_second_write_waits_and_draws_no_id_until_the_first_commits(pool: PgPool) {
     assert!(lock_free(&pool).await);
     let mut first = SafelinkTx::begin(&pool).await.unwrap();
@@ -79,7 +79,7 @@ async fn a_second_write_waits_and_draws_no_id_until_the_first_commits(pool: PgPo
     assert!(lock_free(&pool).await, "released at commit");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_clock_read_truncated_to_milliseconds(pool: PgPool) {
     let mut tx = SafelinkTx::begin(&pool).await.unwrap();
     let t = tx.db_now().await.unwrap();
@@ -92,7 +92,7 @@ async fn one_clock_read_truncated_to_milliseconds(pool: PgPool) {
 
 /// The write's clock is the database's, read after the lock, on a host
 /// whose clock is 5 minutes ahead and then behind.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

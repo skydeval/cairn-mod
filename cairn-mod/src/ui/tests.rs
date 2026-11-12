@@ -208,7 +208,7 @@ fn each_banner_renders_from_its_state() {
     assert!(held_none.contains("<p>none</p>"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_header_reads_the_holds_and_connections_from_service_state(pool: PgPool) {
     sqlx::query(
         "INSERT INTO service_state (key, value, updated_at) VALUES
@@ -442,7 +442,7 @@ async fn sessions(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_member_signs_in_with_par_pkce_dpop_and_the_tokens_are_revoked(pool: PgPool) {
     crate::auth::roles::add_member(&pool, MOD, Role::Moderator)
         .await
@@ -591,7 +591,7 @@ async fn a_member_signs_in_with_par_pkce_dpop_and_the_tokens_are_revoked(pool: P
     assert_eq!(sessions(&pool).await, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_non_member_is_refused_and_gets_no_session(pool: PgPool) {
     let e = env(&pool).await;
     let r = e.sign_in(None).await;
@@ -605,7 +605,7 @@ async fn a_non_member_is_refused_and_gets_no_session(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_wrong_issuer_or_unknown_state_ends_the_sign_in(pool: PgPool) {
     crate::auth::roles::add_member(&pool, MOD, Role::Admin)
         .await
@@ -625,7 +625,7 @@ async fn a_wrong_issuer_or_unknown_state_ends_the_sign_in(pool: PgPool) {
     assert_eq!(sessions(&pool).await, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_removed_member_and_an_expired_session_are_refused(pool: PgPool) {
     crate::auth::roles::add_member(&pool, MOD, Role::Triage)
         .await
@@ -658,7 +658,7 @@ async fn a_removed_member_and_an_expired_session_are_refused(pool: PgPool) {
     assert_eq!(sessions(&pool).await, 0, "a removed member's sessions end");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_client_metadata_and_jwks_are_published(pool: PgPool) {
     let e = env(&pool).await;
     let m: Value = e

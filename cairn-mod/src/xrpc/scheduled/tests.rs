@@ -98,7 +98,7 @@ async fn nothing_written(pool: &PgPool) {
 
 /// : the request-level refusals write nothing; the role comes
 /// before the shape.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn request_refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -175,7 +175,7 @@ async fn request_refusals_write_nothing(pool: PgPool) {
 /// and tag event, nothing else; a non-member fails `SubjectOutOfScope` with
 /// no row, event or status row; a duplicate fails the pending check; an
 /// unknown action key is absent from `eventData`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn schedule_in_community(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Community));
@@ -301,7 +301,7 @@ async fn schedule_in_community(pool: PgPool) {
 /// step 4, Ozone's per-DID window check; unscoped answers (
 ///); a past time, a taken-down account and the labels hold do not
 /// block.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;
@@ -374,7 +374,7 @@ async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
 
 ///: an untracked DID's snapshot is stored, in its own transaction,
 /// before its event transaction; the DID is tracked after.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_untracked_account_is_snapshotted_first(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;
@@ -415,7 +415,7 @@ async fn an_untracked_account_is_snapshotted_first(pool: PgPool) {
 /// items 17(d) and 17(e),: the list's role and shape, the cancel's
 /// role, a cancel past a protected `scheduled-takedown` tag and both restore
 /// holds, and one DID's failure leaving the others committed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn list_and_cancel(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;
@@ -539,7 +539,7 @@ async fn list_and_cancel(pool: PgPool) {
 /// row, its events and its status in labeler 2's case space; each origin
 /// lists only its own rows; a cancel on the primary's origin finds nothing
 /// of labeler 2's to cancel.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_schedules_lists_and_cancels_its_own(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;
@@ -605,7 +605,7 @@ async fn each_labeler_schedules_lists_and_cancels_its_own(pool: PgPool) {
 
 /// The three methods are on the public origin only: the private
 /// labeler's host answers 404, the public one serves them.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn absent_from_the_private_origin(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member(TRIAGE, Role::Triage).await;
@@ -638,7 +638,7 @@ async fn absent_from_the_private_origin(pool: PgPool) {
 
 ///, Q8: through `emitEvent` a triage member logs either type; it
 /// schedules and cancels nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn emit_event_logs_the_two_types_only(pool: PgPool) {
     use crate::xrpc::emit_event::{EMIT_EVENT, admit_event, run_emit};
     let e = env(&pool).await;
@@ -687,7 +687,7 @@ async fn emit_event_logs_the_two_types_only(pool: PgPool) {
 
 /// : altering a stored `execute_at` on a `scheduleTakedownEvent`
 /// row is detected; `emitEvent`'s two event types are logged only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn audit_and_the_logged_event_types(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;

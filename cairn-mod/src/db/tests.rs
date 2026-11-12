@@ -13,7 +13,7 @@ fn violation(e: sqlx::Error) -> (String, String) {
 
 const UNIQUE_VIOLATION: &str = "23505";
 
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) {
     let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
         .fetch_one(&pool)
@@ -140,7 +140,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
 ///  schema (S3-02): the notification log's unique `source_key`, its
 /// CHECKs, the seen and preference tables, the event columns and the
 /// partial indexes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_inbox_schema(pool: PgPool) {
     let insert = |reason: &'static str, section: &'static str, key: &'static str| {
         let pool = pool.clone();
@@ -265,7 +265,7 @@ async fn the_inbox_schema(pool: PgPool) {
 /// unique set name and `(set_id, value)`, the CHECKs on scope and
 /// `manager_role`, the three new event types, the new columns null by
 /// default and the strike-expiry cursor row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_slice_4_schema(pool: PgPool) {
     let setting = |scope: &'static str, role: Option<&'static str>| {
         let pool = pool.clone();
@@ -417,7 +417,7 @@ async fn the_slice_4_schema(pool: PgPool) {
 /// The  migration over a database at  schema holding rows:
 /// each row keeps its hash and has the new columns null, so its chain
 /// content is as written (P8; `audit::tests` pins the hashes).
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
     // The  migration, applied over the ones before it (later slices'
     // migrations follow it).
@@ -469,7 +469,7 @@ async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
 /// JSON text, a JSON null as none), is idempotent and resumes after an
 /// interruption, and `queryEvents batchId` then finds the older rows;
 /// editing a derived column does not break the chain.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
     let  = 18;
     assert!(MIGRATOR.iter().any(|m| m.version == ));
@@ -598,7 +598,7 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
 ///  migration over a database holding earlier rows: each
 /// row keeps its hash and has its email columns null (P8; the chain content
 /// is pinned in `audit::tests`), and the action CHECK takes the new type.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
     let  = 19;
     assert!(MIGRATOR.iter().any(|m| m.version == ));
@@ -675,7 +675,7 @@ async fn insert_report_event(pool: &PgPool, seq: i64) -> i64 {
 /// The report-layer migration on a database at 0003 that holds
 ///  rows: the rows are kept unchanged with a null `mod_tool`, the
 /// cursor row is created, and a cursor row already present is not replaced.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_report_layer_migration_applies_over_slice_one_rows(pool: PgPool) {
     for v in [1, 2, 3] {
         sqlx::raw_sql(&migration_sql(v))
@@ -751,7 +751,7 @@ async fn insert_report(
     .await
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_event_has_at_most_one_report_row(pool: PgPool) {
     let event = insert_report_event(&pool, 1).await;
     let id = insert_report(&pool, event, -1, "open")
@@ -796,7 +796,7 @@ async fn a_report_event_has_at_most_one_report_row(pool: PgPool) {
     assert_eq!(priority, None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn activity_types_are_the_seven_and_rows_reference_a_report(pool: PgPool) {
     let event = insert_report_event(&pool, 1).await;
     let report = insert_report(&pool, event, -1, "open").await.unwrap();
@@ -848,7 +848,7 @@ async fn activity_types_are_the_seven_and_rows_reference_a_report(pool: PgPool) 
     assert_eq!(violation(e).0, "23503");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_queue_name_is_unique_among_live_queues(pool: PgPool) {
     let create = |name: &'static str| {
         sqlx::query_scalar::<_, i32>(
@@ -895,7 +895,7 @@ async fn a_queue_name_is_unique_among_live_queues(pool: PgPool) {
     assert!(!strict);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_report_layer_indexes_exist(pool: PgPool) {
     let mut names: Vec<String> = sqlx::query_scalar(
         "SELECT indexname::text FROM pg_indexes
@@ -988,7 +988,7 @@ async fn insert_safelink_event(
 
 const CHECK_VIOLATION: &str = "23514";
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn safelink_rule_checks_refuse_bad_values(pool: PgPool) {
     insert_safelink_rule(&pool, "a.example", "domain", "block", "spam", None)
         .await
@@ -1070,7 +1070,7 @@ async fn safelink_rule_checks_refuse_bad_values(pool: PgPool) {
     assert_eq!(members, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn safelink_event_checks_and_sequence(pool: PgPool) {
     let first = insert_safelink_event(&pool, "addRule", "url", "block", "csam", "ozone/default")
         .await
@@ -1172,7 +1172,7 @@ async fn insert_outbox(
     .await
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn outbox_rows_are_unique_per_kind(pool: PgPool) {
     let did = "did:plc:author";
     let uri = "at://did:plc:author/app.bsky.feed.post/1";
@@ -1241,7 +1241,7 @@ async fn outbox_rows_are_unique_per_kind(pool: PgPool) {
     assert_eq!(violation(e).0, "23514");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn outbox_time_columns_default_to_minus_infinity(pool: PgPool) {
     let id = insert_outbox(&pool, "account", "did:plc:a", None, None, None)
         .await
@@ -1261,7 +1261,7 @@ async fn outbox_time_columns_default_to_minus_infinity(pool: PgPool) {
     assert!(all_minus_infinity);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn subject_status_is_unique_per_did_and_record_path(pool: PgPool) {
     let insert = |path: &'static str| {
         sqlx::query(
@@ -1284,7 +1284,7 @@ async fn subject_status_is_unique_per_did_and_record_path(pool: PgPool) {
     assert_eq!(appealed, None, "appealed starts null: never appealed");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn hosting_event_record_ops_are_unique_and_account_rows_are_not(pool: PgPool) {
     let record = || {
         sqlx::query(
@@ -1315,7 +1315,7 @@ async fn hosting_event_record_ops_are_unique_and_account_rows_are_not(pool: PgPo
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     let insert = |action: &'static str, path: &'static str, seq: i64| {
         sqlx::query(
@@ -1356,7 +1356,7 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
 
 /// The v85 label migration: it refuses a non-empty
 /// `label` table, and adds `seq` with UNIQUE `(src, seq)`.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool) {
     let migration = |v: i64| {
         MIGRATOR
@@ -1435,7 +1435,7 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
 /// hosting row not_checked with evidence_at = received_at (a 
 /// delete row stays evidence), account rows stay unclassed, and the
 /// constraints refuse out-of-domain values.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_relay_verification_migration_applies_over_slice_one_relay_rows(pool: PgPool) {
     for v in 1..=5 {
         sqlx::raw_sql(&migration_sql(v))
@@ -1695,7 +1695,7 @@ async fn column_exists(pool: &PgPool, table: &str, column: &str) -> bool {
 /// note columns are gone, the outbox row is kept, the check gains prism's
 /// answer, its end and outcome, one row per subject of any kind, and the
 /// constraints refuse out-of-domain values.
-#[sqlx::test(migrations = false)]
+#[crate::testing::cairn_test(migrations = false)]
 async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool) {
     for v in 1..=6 {
         sqlx::raw_sql(&migration_sql(v))
@@ -1864,7 +1864,7 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
 ///  schema (S7-02): `report_stat` is unique per (date, group_key),
 /// no column defaults to a time, `finalized` defaults to false, and the
 /// stats indexes exist.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_slice_7_schema(pool: PgPool) {
     let insert = "INSERT INTO report_stat (date, group_key, computed_at)
                   VALUES ('2026-01-01', 'null|null|null', clock_timestamp())";

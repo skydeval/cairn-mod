@@ -348,7 +348,7 @@ fn fold_a_zero_duration_takedown_is_permanent() {
 
 /// The stored event keeps the 0 (permanent stays distinguishable from a
 /// positive duration) with no `expires_at`; a positive one gets its end.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_zero_duration_is_stored_as_permanent(pool: PgPool) {
     for (hours, did) in [(0, "did:plc:zero"), (6, "did:plc:six")] {
         let mut e = Event::new(EventType::Takedown, Subject::account(did).unwrap(), MOD);
@@ -631,7 +631,7 @@ async fn stored(pool: &PgPool, s: &Subject) -> Option<Status> {
         .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_write_stores_event_fold_tracking_and_chain(pool: PgPool) {
     let report = with(EventType::Report, |e| {
         e.report_type = Some(SPAM.into());
@@ -686,7 +686,7 @@ async fn the_write_stores_event_fold_tracking_and_chain(pool: PgPool) {
     assert!(report.is_clean() && report.rows == 2, "{report:?}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_event_clears_the_purge_marks(pool: PgPool) {
     sqlx::query(
         "INSERT INTO tracked_account (did, deleted_seen_at, deleted_confirmed_at, purging_at)
@@ -738,7 +738,7 @@ async fn an_event_clears_the_purge_marks(pool: PgPool) {
     assert!(other.is_some());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn takedown_and_reverse_validity(pool: PgPool) {
     // Reverse on a subject with no row, then on a row not taken down.
     assert_eq!(
@@ -773,7 +773,7 @@ async fn takedown_and_reverse_validity(pool: PgPool) {
     assert!(audit::verify(&pool).await.unwrap().is_clean());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn invalid_label_values_write_nothing(pool: PgPool) {
     let bad = with(EventType::Label, |e| {
         e.create_label_vals = vec!["a b".into()]
@@ -788,7 +788,7 @@ async fn invalid_label_values_write_nothing(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     let tagged = |kind: EventType, subject: Subject| {
         let mut e = Event::new(kind, subject, MOD);
@@ -842,7 +842,7 @@ async fn last_notification(pool: &PgPool) -> i64 {
 
 ///  (S3-08): the moderation-event producer's notifications,
 /// one per event write, in the event's transaction at its time.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_moderation_event_producer(pool: PgPool) {
     use serde_json::json;
     // (event, [(reason, section, target fields)]).
@@ -1024,7 +1024,7 @@ async fn the_moderation_event_producer(pool: PgPool) {
 
 /// : an injected notification failure rolls back the
 /// event, its fold, the tracked row and the chain.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_notification_fails_the_event(pool: PgPool) {
     let did = "did:plc:failnotify";
     crate::model::inbox::store::fail_for(did);
@@ -1048,7 +1048,7 @@ async fn a_failed_notification_fails_the_event(pool: PgPool) {
 /// Fault injection: a failure at the last statement of the write (the
 /// notification insert), or at the fold upsert, leaves no row of the
 /// transaction behind and the audit chain untouched.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_whole_write_is_one_transaction(pool: PgPool) {
     write(&pool, &ev(EventType::Comment)).await.unwrap();
     let base = (
@@ -1106,7 +1106,7 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
     assert_eq!(count(&pool, "inbox_notification").await, 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn two_events_in_one_transaction_share_the_clock_and_steps(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     let a = write_event(&mut tx, &Event::new(EventType::Acknowledge, account(), MOD))
@@ -1205,12 +1205,12 @@ async fn check_one_clock(pool: &PgPool) {
     assert!(muted_now(&mut c, 1, &post()).await.unwrap());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_fold_uses_the_event_clock(pool: PgPool) {
     check_one_clock(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: PgPool) {
     let mut t1 = OrderedTx::begin(&pool).await.unwrap();
     t1.lock_uri(&post().uri().unwrap()).await.unwrap();
@@ -1258,7 +1258,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
 
 ///  : the same checks with the application host's clock
 /// 5 minutes ahead of the database server's, then 5 minutes behind.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

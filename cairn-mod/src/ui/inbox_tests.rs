@@ -38,7 +38,7 @@ fn tab(did: &str) -> String {
     super::inbox::inbox_link(did)
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -144,7 +144,7 @@ async fn reveal(pool: &PgPool, by: &str, uri: &str) {
     .unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_appeal_on_behalf(pool: PgPool) {
     let e = env(&pool, true).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;

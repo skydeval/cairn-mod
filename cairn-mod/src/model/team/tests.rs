@@ -114,7 +114,7 @@ fn give(role: i64) -> LabelerChange {
 
 /// : a built-in admin cannot disable an owner or another admin;
 /// an owner can; nobody acts on themselves; refusals write nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_hierarchy_protects_equals_owners_and_yourself(pool: PgPool) {
     team(&pool).await;
     let before = snapshot(&pool).await;
@@ -206,7 +206,7 @@ async fn the_hierarchy_protects_equals_owners_and_yourself(pool: PgPool) {
 
 ///: a role given carries no labeler permission the actor lacks on
 /// L, and no stronger token.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn assignments_are_capped_by_the_actors_permissions_and_token(pool: PgPool) {
     team(&pool).await;
     // A custom "lead" role above moderator with team.assign but not
@@ -281,7 +281,7 @@ const MODERATOR_FOR_TEST: Perms = crate::auth::roles::MODERATOR_PERMS;
 /// role's token is roleModerator cannot create, retoken or assign a
 /// roleAdmin-token role; nor tick a permission it lacks; nor edit at or
 /// above its rank; the owner role is never edited.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn role_editing_follows_the_hierarchy(pool: PgPool) {
     team(&pool).await;
     // An editor: an instance role with instance.roles, token roleModerator.
@@ -476,7 +476,7 @@ async fn role_editing_follows_the_hierarchy(pool: PgPool) {
 
 ///: its assignments go (a flag stays), and a wire
 /// default it was leaves its token with none.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
     team(&pool).await;
     let moderator_role = id_of(&pool, "moderator").await;
@@ -530,7 +530,7 @@ async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
 }
 
 ///: a twin's or a labels-only labeler's DID is never a member.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn identity_dids_are_refused_as_members(pool: PgPool) {
     test_import_identities(&pool).await;
     let triage = id_of(&pool, "triage").await;
@@ -569,7 +569,7 @@ async fn identity_dids_are_refused_as_members(pool: PgPool) {
 }
 
 ///: the member import, and that it runs once.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_import_of_todays_roles(pool: PgPool) {
     use crate::model::labeler::import::{MembersImported, import_members};
     // Rows as the old binary writes them.

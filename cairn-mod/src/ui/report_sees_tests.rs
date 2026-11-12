@@ -51,7 +51,7 @@ async fn sees(pool: &PgPool, id: i64) -> String {
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_pending_then_resolved_by_a_takedown(pool: PgPool) {
     let post = TestSubject::public_post(AUTHOR, "1");
     let id = filed(
@@ -88,7 +88,7 @@ async fn a_report_pending_then_resolved_by_a_takedown(pool: PgPool) {
     assert!(!line.contains("SEES-"), "{line}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn appeal_tickets(pool: PgPool) {
     let account = TestSubject::account(AUTHOR);
     let first = filed(&pool, &account, AUTHOR, APPEAL).await;

@@ -1,9 +1,9 @@
 //! The test harness (test builds only).
 //!
-//! - **Database.** Tests that need Postgres use `#[sqlx::test]`: each gets a
+//! - **Database.** Tests that need Postgres use [`cairn_test`]: each gets a
 //!   fresh database in the scratch Postgres named by `DATABASE_URL`
-//!   (`scripts/the build host.sh` sets it), with the migrations applied unless the
-//!   test says `migrations = false`.
+//!   (`scripts/the build host.sh` sets it), cloned from a migrated template, or
+//!   empty when the test says `migrations = false` ([`db`]).
 //! - **Rows.** [`fixtures`] inserts raw subjects' events, stored versions and
 //!   outbox rows.
 //! - **Clock.** [`crate::clock::ManualClock`] stands in for the process
@@ -20,6 +20,7 @@
 //!   ).
 //! - **Logs.** [`log_capture::Capture`] captures what a test logs.
 
+pub mod db;
 pub mod fixtures;
 pub mod identity;
 pub mod labelers;
@@ -27,6 +28,8 @@ pub mod log_capture;
 pub mod relay_stub;
 pub mod skew;
 pub mod stub;
+
+pub use cairn_test_macros::cairn_test;
 
 pub use self::fixtures::{EventFixture, LabelFixture, OutboxFixture, TestSubject, VersionFixture};
 pub use self::stub::{Recorded, Reply, StubServer};

@@ -62,7 +62,7 @@ async fn notes(pool: &PgPool) -> Vec<(String, String, Value, String, bool)> {
 
 ///: one notification per close and reopen of a non-appeal report,
 /// to the reporter, at the activity's time, with no note text.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn create_activity_close_and_reopen(pool: PgPool) {
     let (r, _) = report(&pool, &post(), REPORTER, None).await;
     activity(&pool, r, ActivityType::Note).await;
@@ -96,7 +96,7 @@ async fn create_activity_close_and_reopen(pool: PgPool) {
 
 /// An appeal report: its close writes `appealResolved` with the outcome of
 /// that close; its reopen writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_appeal_close_and_reopen(pool: PgPool) {
     let (r, _) = report(&pool, &post(), AUTHOR, Some(APPEAL)).await;
     activity(&pool, r, ActivityType::Close).await;
@@ -113,7 +113,7 @@ async fn an_appeal_close_and_reopen(pool: PgPool) {
 }
 
 ///: `closeReports` over three reports writes three.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn close_reports_writes_one_each(pool: PgPool) {
     for n in 0..3 {
         report(&pool, &post(), &format!("did:plc:r{n}"), None).await;
@@ -143,7 +143,7 @@ async fn close_reports_writes_one_each(pool: PgPool) {
 /// and: each batch of `closeReports` carries its own
 /// notifications; a batch whose notification fails rolls back its closes
 /// and activities, leaving the earlier batch's committed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn batched_closes_and_a_failed_batch(pool: PgPool) {
     let failing = "did:plc:rpfails";
     crate::model::inbox::store::fail_for(failing);
@@ -185,7 +185,7 @@ async fn batched_closes_and_a_failed_batch(pool: PgPool) {
 
 /// A failed notification on `createActivity` leaves no activity and no
 /// status change.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_notification_fails_the_activity(pool: PgPool) {
     let failing = "did:plc:rpfails2";
     crate::model::inbox::store::fail_for(failing);
@@ -212,7 +212,7 @@ async fn a_failed_notification_fails_the_activity(pool: PgPool) {
 /// `reportAction` closes inside the event transaction notify too; an appeal
 /// ticket answered by a reverseTakedown reads `approved`, the same outcome
 /// `getActionedSubject` derives from that close.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
     let subject = Subject::record(&post().uri().unwrap()).unwrap();
     let write = |ev: Event| {

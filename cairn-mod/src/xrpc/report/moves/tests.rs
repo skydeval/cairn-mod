@@ -39,7 +39,7 @@ async fn where_is(pool: &PgPool, id: i64) -> (i32, String, bool) {
 /// Delete with migration moves only non-closed reports, status unchanged;
 /// a `queued` report moved to `-1` stays `queued`; self-migration and a
 /// missing target are refused; more than one batch works.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn deleting(pool: PgPool) {
     let a = queue(&pool, "A", &[], true).await;
     let b = queue(&pool, "B", &[], true).await;
@@ -125,7 +125,7 @@ async fn deleting(pool: PgPool) {
 }
 
 /// A strict queue hidden from the caller cannot be deleted.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_hidden_queue_is_not_found(pool: PgPool) {
     let a = queue(&pool, "A", &[], true).await;
     sqlx::query("UPDATE report_queue SET strict_access = true WHERE id = $1")
@@ -145,7 +145,7 @@ async fn a_hidden_queue_is_not_found(pool: PgPool) {
 }
 
 /// `reassignQueue`'s error cases and status rule, through the router.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reassigning(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -210,7 +210,7 @@ async fn reassigning(pool: PgPool) {
 /// `routeReports`: range checks, re-resolving `-1` reports (open ones move
 /// to `queued`), unmatched rows rewritten, a routing note for a tag match,
 /// no `queueActivity`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn routing(pool: PgPool) {
     let s = TestSubject::account("did:plc:vip");
     let (early, _) = ReportFixture::new(&s).insert(&pool).await;

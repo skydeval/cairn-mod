@@ -205,7 +205,7 @@ fn the_receive_check_is_a_host_suffix_test() {
 ///: the account screen shows a moderator the composer under the fixed
 /// warning; triage gets neither composer nor panel form; no record text is
 /// pre-filled.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_composer_is_for_moderators(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -229,7 +229,7 @@ async fn the_composer_is_for_moderators(pool: PgPool) {
 
 /// receive check: an account whose PDS is not listed gets the
 /// sentence and Send anyway in place of the composer; Send anyway opens it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_unlisted_pds_offers_send_anyway(pool: PgPool) {
     let e = env(&pool, &["nearhorizon.app"]).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -252,7 +252,7 @@ async fn an_unlisted_pds_offers_send_anyway(pool: PgPool) {
 /// box carries the send form, triggered after 10 s); Undo puts the
 /// composer back, again sending nothing; the countdown's own post sends
 /// once, rendered from markdown.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn undo_sends_nothing_and_the_countdown_sends_once(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
     let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -300,7 +300,7 @@ async fn undo_sends_nothing_and_the_countdown_sends_once(pool: PgPool) {
 }
 
 ///: the `###…###` guard must be confirmed before the countdown.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_placeholder_guard_must_be_confirmed(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
     let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -322,7 +322,7 @@ async fn the_placeholder_guard_must_be_confirmed(pool: PgPool) {
 /// : a `busy` outcome says Not attempted and offers Send again,
 /// which carries the same text and no strike fields (the panel's policy and
 /// severity are dropped), so the strikes count once.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn send_again_after_busy_carries_no_strikes(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
     let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -371,7 +371,7 @@ async fn send_again_after_busy_carries_no_strikes(pool: PgPool) {
 /// source text, never markup; a not-delivered latest email gets the
 /// account screen's sentence; an email logged without content says so;
 /// the Events screen's "Email not delivered" filter keeps only those.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -426,7 +426,7 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
 ///: triage gets no templates screen; a moderator creates a template
 /// (the note and placeholders shown), sees a duplicate refused on the form,
 /// edits it keeping its language, and deletes it once confirmed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_templates_screen(pool: PgPool) {
     let e = env(&pool, &[]).await;
     let (m, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -573,7 +573,7 @@ async fn configure_policies(pool: &PgPool) {
 /// the page shows it in its countdown (nothing sent yet); its send is an
 /// account email with the takedown's comment and no strike fields. With
 /// the PDS not listed, the form says the account cannot be emailed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_automated_strike_email(pool: PgPool) {
     use crate::ui::actions::ACTION_PATH;
     use crate::ui::automated::{AUTOMATED_PATH, CANT_EMAIL};
@@ -779,7 +779,7 @@ fn a_handle_placeholder_is_found_case_insensitively() {
 /// account cairn stores none for, an identity resolution; an account with
 /// neither is refused, as is a record subject; each email carries only the
 /// subject line, the content and the comment, with the workspace `modTool`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
     use crate::ui::workspace::{EMAIL_PATH, NO_HANDLE, TOOL, set_batch_id};
     let e = env(&pool, &["pds.example"]).await;
@@ -872,7 +872,7 @@ async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
 ///: empty content refuses the whole submit, triage cannot email, and a
 /// `busy` account says not attempted with Send again, which posts that
 /// account alone; the screen offers the Email button to moderators only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_workspace_email_refusals_and_send_again(pool: PgPool) {
     use crate::ui::workspace::{EMAIL_PATH, NO_CONTENT, WORKSPACE_PATH, add};
     let e = env(&pool, &["pds.example"]).await;
@@ -921,7 +921,7 @@ async fn the_workspace_email_refusals_and_send_again(pool: PgPool) {
 
 /// N5: the per-recipient handle lookup writes no row, whether it
 /// reads the stored identity or resolves the DID.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_handle_lookup_writes_no_rows(pool: PgPool) {
     use crate::ui::workspace::recipient_handle;
     let e = env(&pool, &["pds.example"]).await;

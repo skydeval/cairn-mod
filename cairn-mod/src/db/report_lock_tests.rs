@@ -175,7 +175,7 @@ fn event() -> NewEvent {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPool) {
     let r1 = report(&pool).await;
     let q1 = queue(&pool, "q1").await;
@@ -304,7 +304,7 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn event_transactions_take_report_rows_after_the_chain_tip_only(pool: PgPool) {
     let r1 = report(&pool).await;
     let q1 = queue(&pool, "q1").await;
@@ -392,7 +392,7 @@ async fn event_transactions_take_report_rows_after_the_chain_tip_only(pool: PgPo
     assert_eq!(stored, appended.created_at);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_rows_lock_only_in_ascending_id(pool: PgPool) {
     let r1 = report(&pool).await;
     let r2 = report(&pool).await;
@@ -461,7 +461,7 @@ async fn report_rows_lock_only_in_ascending_id(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_report_clock(pool: PgPool) {
     let r1 = report(&pool).await;
     let r2 = report(&pool).await;
@@ -525,7 +525,7 @@ async fn the_report_clock(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_event_waiting_on_a_report_row_is_stamped_after_the_commit_it_waited_behind(
     pool: PgPool,
 ) {
@@ -568,7 +568,7 @@ async fn an_event_waiting_on_a_report_row_is_stamped_after_the_commit_it_waited_
     assert!(report_time - created_at >= chrono::TimeDelta::milliseconds(250));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn clear_purging_stops_a_purge_and_nothing_else(pool: PgPool) {
     // No purge running: no row changed, no row lock taken.
     purging(&pool, "did:plc:idle", false, true).await;
@@ -606,7 +606,7 @@ async fn clear_purging_stops_a_purge_and_nothing_else(pool: PgPool) {
 
 /// The report clock on a host whose clock is 5 minutes ahead, then behind,
 /// the database server's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn report_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

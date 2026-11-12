@@ -49,7 +49,7 @@ async fn queue(pool: &PgPool, enabled: bool) -> i32 {
 
 ///: two members claim one report at the same moment: one claim row,
 /// the other `AlreadyAssigned`; the holder extends its own.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn simultaneous_temporary_claims(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Triage).await;
@@ -90,7 +90,7 @@ async fn simultaneous_temporary_claims(pool: PgPool) {
 /// moves `open → assigned`; one of an escalated report succeeds, leaves it
 /// `escalated` and writes no activity; a temporary claim is upgraded;
 /// another's permanent claim is `AlreadyAssigned`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn permanent_claims(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Triage).await;
@@ -175,7 +175,7 @@ async fn permanent_claims(pool: PgPool) {
 ///,: another DID needs an admin (`403`, no row); a non-member's
 /// claim, a missing report and a disabled queue are `400
 /// InvalidAssignment`; an admin may claim for a member.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn claim_refusals(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member("did:plc:m", Role::Moderator).await;
@@ -229,7 +229,7 @@ async fn claim_refusals(pool: PgPool) {
 /// Unclaim of a queue claim requeues it with a `queueActivity`; of one
 /// without a queue reopens it; triage can unclaim another's claim; no
 /// active claim is `400 InvalidAssignment`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn unclaiming(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Moderator).await;
@@ -321,7 +321,7 @@ async fn unclaiming(pool: PgPool) {
 }
 
 /// R13: a permanent claim clears `purging_at`; a temporary one does not.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_permanent_claim_stops_a_purge(pool: PgPool) {
     let e = env(&pool).await;
     let a = e.member("did:plc:a", Role::Triage).await;
@@ -356,7 +356,7 @@ async fn a_permanent_claim_stops_a_purge(pool: PgPool) {
 
 /// `getAssignments`: `onlyActive` (default), `reportIds`, `dids`, the
 /// 50-value bound, and keyset paging with permanent claims first.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn listing_claims(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
@@ -448,7 +448,7 @@ async fn listing_claims(pool: PgPool) {
 
 /// Expiry on the database clock with a skewed host: a temporary claim
 /// lasts `report_claim_minutes` from the database's now.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn claim_times_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

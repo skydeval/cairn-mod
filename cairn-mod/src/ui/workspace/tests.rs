@@ -99,7 +99,7 @@ fn batch_links_only_for_a_non_empty_string() {
 /// S5-12: lists are per member; adding twice keeps one row; Clear
 /// regenerates the batch id; a batch id is `<epoch ms>-<uuid v4>`; a
 /// removed member's session can do nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_list_and_the_batch_id(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -180,7 +180,7 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
 /// `batchId` and `batchSize` and the workspace `modTool`, each on its
 /// subject's labeler; a refused subject is listed and the rest proceed;
 /// `queryEvents batchId` returns exactly the batch.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_label_batch(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -254,7 +254,7 @@ async fn a_label_batch(pool: PgPool) {
 /// the answer; Scheduled is refused with a record selected and for triage;
 /// a scheduled chunk is one `scheduleAction` with the workspace `modTool`,
 /// its `executeAt` from the database clock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn chunks_and_scheduled(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, ADMIN, Role::Admin).await;
@@ -364,7 +364,7 @@ async fn chunks_and_scheduled(pool: PgPool) {
 /// The screen: Scheduled is offered only when every listed subject is an
 /// account; the comment warning when the member revealed private
 /// content of a listed subject; a listed account's pending schedule.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_screen_offers(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;

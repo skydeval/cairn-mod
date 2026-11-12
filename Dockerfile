@@ -11,8 +11,10 @@ WORKDIR /build
 RUN cargo install proto-blue-codegen --version "=0.3.3" --locked
 # Everything the compile needs: the manifest and lock (the reproducibility
 # contract), build.rs, the migrations (embedded by sqlx::migrate!), the
-# committed lexicons, and the sources.
+# committed lexicons, and the sources. The test attribute crate is a path
+# dev-dependency: cargo reads its manifest even for a release build.
 COPY cairn-mod/Cargo.toml cairn-mod/Cargo.lock cairn-mod/build.rs cairn-mod/clippy.toml ./
+COPY cairn-mod/test-macros test-macros
 COPY cairn-mod/migrations migrations
 COPY cairn-mod/lexicons lexicons
 COPY cairn-mod/src src

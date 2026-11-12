@@ -806,7 +806,7 @@ mod tests {
     /// only the worker's fetch sets `last_fresh_at` and carries a
     /// database-clock start; a `Fresh` fetch on the takedown path refreshes
     /// the cache and sets neither.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn only_a_worker_fetch_sets_last_fresh_at_and_a_database_start(pool: sqlx::PgPool) {
         let (stub, resolver, clock) = setup().await;
         stub.script(
@@ -1008,7 +1008,7 @@ mod tests {
         assert!(stub.requests_to("/elsewhere").is_empty());
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn fallback_goes_fresh_then_cached_then_stored(pool: sqlx::PgPool) {
         let (stub, resolver, clock) = setup().await;
         // Nothing anywhere.

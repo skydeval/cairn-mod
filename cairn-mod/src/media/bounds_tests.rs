@@ -82,7 +82,7 @@ async fn get(
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failing_source_is_fetched_once_in_60_s(pool: PgPool) {
     let s = stub(Behaviour {
         status: Some(503),
@@ -105,7 +105,7 @@ async fn a_failing_source_is_fetched_once_in_60_s(pool: PgPool) {
     assert_eq!(s.ranges().len(), 1, "remembered, not re-fetched");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn busy_is_never_remembered(pool: PgPool) {
     let v = video(512 * 1024);
     let slow = stub(Behaviour {
@@ -154,7 +154,7 @@ async fn busy_is_never_remembered(pool: PgPool) {
     assert_eq!(slow.ranges().len(), 2);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -222,7 +222,7 @@ async fn a_proved_mismatch_skips_the_source_and_aborts_its_partials(pool: PgPool
     assert!(memory.failed(&(DID.to_owned(), c, 1)).is_some());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_token_response_ends_at_its_rows_hour(pool: PgPool) {
     let v = video(1024 * 1024);
     let s = stub(Behaviour {
@@ -269,7 +269,7 @@ async fn a_token_response_ends_at_its_rows_hour(pool: PgPool) {
     .await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -311,7 +311,7 @@ async fn a_paused_video_drains_and_the_drain_proves_the_mismatch(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_write_progress_bound_ends_the_client_body_at_once_while_the_drain_reads_on(
     pool: PgPool,
 ) {
@@ -388,7 +388,7 @@ async fn close_mid_fetch(addr: std::net::SocketAddr, c: &BlobCid, limits: &Limit
     let _ = req.await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -449,7 +449,7 @@ async fn an_image_client_that_closes_mid_fetch_releases_at_once_and_drains(pool:
     assert!(r.last_failure.is_none());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_image_client_that_closes_with_no_drain_slot_closes_the_upstream(pool: PgPool) {
     // Paced to take 25.6 s, longer than `until` waits: the upstream is seen
     // closed only if it was closed, never because its body ran out.
@@ -484,7 +484,7 @@ async fn an_image_client_that_closes_with_no_drain_slot_closes_the_upstream(pool
     assert!(row(&pool, &c).await.is_none_or(|r| r.byte_size.is_none()));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
     let v = video(100_000);
     let c = cid_of(&v);
@@ -536,7 +536,7 @@ async fn views_record_proofs_and_failures_but_never_cap_or_type(pool: PgPool) {
     assert!(row(&pool, &cid_of(&d)).await.is_none());
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_blob_check_proves_cap_and_type_and_views_are_then_refused(pool: PgPool) {
     let v = video(3 * 1024 * 1024);
     let c = cid_of(&v);
@@ -631,7 +631,7 @@ async fn the_blob_check_proves_cap_and_type_and_views_are_then_refused(pool: PgP
     assert_eq!(sh.ranges().len(), before);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_blob_check_mismatch_records_no_size_and_tries_the_next_source(pool: PgPool) {
     let v = video(300_000);
     let c = cid_of(&v);

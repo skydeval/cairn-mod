@@ -189,7 +189,7 @@ async fn status_row(pool: &PgPool, s: &TestSubject, takendown: bool) {
 ///,: before a reveal no response carries a gated field, in either
 /// stored form; the clear fields are shown, marked encoder-asserted, with
 /// the fallback and reported marks.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::private_post(AUTHOR, "3kprivate2222");
@@ -262,7 +262,7 @@ async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
 
 ///: each non-matched status in its words, the relay log's
 /// evidence after a `not_found` report, the changed mark and the live state.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::public_post(AUTHOR, "3kpublic22222");
@@ -376,7 +376,7 @@ async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
 
 /// L66: each label marked by its labeler;: prism's latest answer, the
 /// failing line, a note; L55: the purge line;: account events.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::private_post(AUTHOR, "3kprivate3333");
@@ -473,7 +473,7 @@ fn reindex_failing() -> &'static str {
 
 ///: the capture lines show only while a takedown of the record (or its
 /// account) stands.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_capture_lines_show_only_while_a_takedown_stands(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::public_post(AUTHOR, "3kcapture2222");
@@ -518,7 +518,7 @@ async fn the_capture_lines_show_only_while_a_takedown_stands(pool: PgPool) {
 
 ///: the refresh reads the sources at most once per 5 minutes per
 /// subject; the screen itself never reads them. A bad subject is `400`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::public_post(AUTHOR, "3krefresh2222");
@@ -548,7 +548,7 @@ async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
 /// screen says which limit was reached (`not_held`: prism's index does not
 /// hold the record; a CID, or no parsed answer: the index still disagrees);
 /// a new episode (the stop cleared) removes the note.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::private_post(AUTHOR, "3kstopped2222");
@@ -612,7 +612,7 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
 /// could not reach the author's PDS because the DID did not resolve, the
 /// screen says so beside the live state; a read that reached a PDS clears
 /// the mark and the note.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
     let e = env(&pool).await;
     let post = TestSubject::private_post(AUTHOR, "3kunresolved2");
@@ -654,7 +654,7 @@ async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
 
 ///  (9-6): the subject screen shows the session's selected
 /// labeler's status and events only; the primary's by default.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;

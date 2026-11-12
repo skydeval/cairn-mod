@@ -130,7 +130,7 @@ async fn exec(pool: &PgPool, sql: &str) {
 /// `RecordNotFound` is a failed read under cairn's own takedown: the mark
 /// keeps its first time, no `deleted_at`, no E5 re-read, and prism is never
 /// read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_capture_flags_the_uri_and_the_pds_under_cairns_takedown_never_clears_it(
     pool: PgPool,
 ) {
@@ -185,7 +185,7 @@ async fn a_failed_capture_flags_the_uri_and_the_pds_under_cairns_takedown_never_
 /// never succeed"; the re-read stores the version, clears the mark and
 /// makes the capture `captured_late`, with no E5 re-read. Once the label is
 /// negated nothing governs the re-reads: the flag ends without a read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -243,7 +243,7 @@ async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool
 /// `"prism"`, the re-read skips prism and stores the cache's edit; a
 /// failing re-read sets the mark and the next one with a version clears it.
 /// After the reversal the re-reads stop.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_cache_serves_edits_after_the_takedown_until_the_reversal(pool: PgPool) {
     let h = with_sources(&pool, Mode::Full, vec![PublicSource::Prism, cache()]);
     let uri = pub_uri();
@@ -352,12 +352,12 @@ async fn own_takedown_is_not_a_deletion(pool: PgPool, account_row: bool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn own_takedown_is_not_a_deletion_under_a_record_row(pool: PgPool) {
     own_takedown_is_not_a_deletion(pool, false).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn own_takedown_is_not_a_deletion_under_an_account_row(pool: PgPool) {
     own_takedown_is_not_a_deletion(pool, true).await;
 }
@@ -367,7 +367,7 @@ async fn own_takedown_is_not_a_deletion_under_an_account_row(pool: PgPool) {
 /// (`applied = false`, unpushed) ends them, though cairn's label still
 /// stands; a URI an account takedown captured runs while the account row
 /// is applied, or, with no account row, while the DID's label stands.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_row_governs_where_one_was_written_else_the_label(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let uri = priv_uri();
@@ -421,7 +421,7 @@ async fn the_row_governs_where_one_was_written_else_the_label(pool: PgPool) {
 /// A second takedown over a flagged URI keeps its schedule; its own read's
 /// version answer clears the mark. An account reversal clears the flags of
 /// the DID's URIs, except one whose own record takedown still stands.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_second_flag_keeps_the_schedule_and_an_account_reversal_clears(pool: PgPool) {
     let a = format!("at://{AUTHOR}/{COLL}/3ka");
     let b = format!("at://{AUTHOR}/{COLL}/3kb");
@@ -458,7 +458,7 @@ async fn a_second_flag_keeps_the_schedule_and_an_account_reversal_clears(pool: P
 
 /// While the stored live state is deleted (only a PDS reading outside the
 /// rule sets it) the note says so instead.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_deletion_per_the_pds_is_the_note(pool: PgPool) {
     let h = with_sources(&pool, Mode::Full, vec![PublicSource::Pds]);
     let uri = pub_uri();

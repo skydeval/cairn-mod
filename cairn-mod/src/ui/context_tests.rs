@@ -70,7 +70,7 @@ async fn context_rows(pool: &PgPool) -> Vec<(String, Option<String>, Option<Stri
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn context_posts_reveal_one_hop_from_an_anchor(pool: PgPool) {
     let e = env(&pool).await;
     let p1 = uri("3kc1");
@@ -163,7 +163,7 @@ async fn context_posts_reveal_one_hop_from_an_anchor(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_embed_quote_on_the_anchor_needs_the_moderators_own_reveal(pool: PgPool) {
     let e = env(&pool).await;
     let a_uri = uri("3ke1");
@@ -197,7 +197,7 @@ async fn an_embed_quote_on_the_anchor_needs_the_moderators_own_reveal(pool: PgPo
     assert_eq!(e.reveal(&t, &r, &ctx).await.status, 403);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_payload_only_quote_is_two_reveals_with_no_stored_link(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
@@ -283,7 +283,7 @@ fn listed(u: &str) -> ListedPost {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn listings_check_the_basis_first_and_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let t = super::reveal_tests::sign_in(&pool, TRIAGE, Role::Triage).await;

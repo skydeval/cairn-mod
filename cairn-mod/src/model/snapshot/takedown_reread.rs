@@ -915,7 +915,7 @@ mod tests {
     /// under "Which relay rows are evidence": the
     /// `not_found` list holds only relay-evidence updates and deletes after
     /// the report, through the one predicate.
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn the_not_found_list_holds_relay_evidence_only(pool: sqlx::PgPool) {
         let uri = "at://did:plc:evidence/app.bsky.feed.post/3kevidence";
         let report = Utc::now();

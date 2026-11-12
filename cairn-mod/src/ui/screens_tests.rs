@@ -225,7 +225,7 @@ async fn report(pool: &PgPool, s: &TestSubject, reason: &str) -> i64 {
         .await
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: PgPool) {
     let e = env(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -319,7 +319,7 @@ async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: Pg
     assert_eq!(r.status(), 303);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     let e = env(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -375,7 +375,7 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     assert!(r.text().await.unwrap().contains("<header"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_event_log_filters_and_pages(pool: PgPool) {
     let e = env(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
@@ -480,7 +480,7 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     assert_eq!(rest, [e5], "the oldest of the subject's 51 events");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn only_an_admin_changes_roles(pool: PgPool) {
     let e = env(&pool).await;
     let admin = signed_in_as(&pool, ADMIN, Role::Admin).await;
@@ -590,7 +590,7 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
     )));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
     use sha2::Digest;
     let e = env(&pool).await;
@@ -645,13 +645,13 @@ async fn check_queue_mute_on_db_clock(e: &Env, pool: &PgPool) {
     assert_eq!(column(&html, "subject", 0), ["did:plc:ended"]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queue_mute_reads_the_database_clock(pool: PgPool) {
     let e = env(&pool).await;
     check_queue_mute_on_db_clock(&e, &pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_queue_mute_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

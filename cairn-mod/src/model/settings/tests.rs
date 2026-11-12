@@ -54,7 +54,7 @@ fn javascript_truthiness() {
 
 /// The readers: protected tags, the policy list and the priority pair, with
 /// `resolve` taking own keys only and nulls for an unknown level.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_typed_readers(pool: PgPool) {
     let mut c = pool.acquire().await.unwrap();
     assert!(protected_tags(&mut c, 1, SVC).await.unwrap().is_empty());
@@ -123,7 +123,7 @@ async fn the_typed_readers(pool: PgPool) {
 
 /// : each moderation labeler has its own instance settings,
 /// and an upsert of one labeler's key leaves the other's row as it was.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_settings(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     put(

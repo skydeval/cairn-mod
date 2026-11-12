@@ -83,7 +83,7 @@ fn answer(h: &FakeIntake) {
     *h.index.answer.lock().unwrap() = Some(e5_version(&value(POST_PRIVATE, 1)));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_authors_appeal_escalates_and_a_second_is_refused(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -109,7 +109,7 @@ async fn an_authors_appeal_escalates_and_a_second_is_refused(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn answered_appeals_do_not_block(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -141,7 +141,7 @@ async fn answered_appeals_do_not_block(pool: PgPool) {
         .unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_appeal_blocks_record_appeals_but_not_the_reverse(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -157,7 +157,7 @@ async fn an_account_appeal_blocks_record_appeals_but_not_the_reverse(pool: PgPoo
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn escalate_comment_and_tag_leave_the_appeal_pending(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -176,7 +176,7 @@ async fn escalate_comment_and_tag_leave_the_appeal_pending(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn concurrent_appeals_on_one_post_accept_exactly_one(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -207,7 +207,7 @@ async fn concurrent_appeals_on_one_post_accept_exactly_one(pool: PgPool) {
     assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_departed_authors_appeal_on_a_tracked_post_is_accepted(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -230,7 +230,7 @@ async fn a_departed_authors_appeal_on_a_tracked_post_is_accepted(pool: PgPool) {
     assert_eq!(&*e.body().error, "SubjectOutOfScope");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     answer(&h);
@@ -311,7 +311,7 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
     assert_eq!(side, 0, "no notifications or labels");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_pending_predicate_reads_the_account_row_for_a_record(pool: PgPool) {
     let account = Subject::account(AUTHOR).unwrap();
     let record = Subject::record(&post("a")).unwrap();

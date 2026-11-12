@@ -583,7 +583,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[crate::testing::cairn_test]
     async fn builders_insert_rows(pool: PgPool) {
         let post = TestSubject::public_post("did:plc:a", "1");
         let e1 = EventFixture::new("modEventReport", &post)

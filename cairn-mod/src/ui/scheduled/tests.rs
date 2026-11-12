@@ -51,7 +51,7 @@ fn distances() {
 
 /// Each status renders; a triage member sees no cancel control and a forged
 /// cancel is `401`; a moderator's cancel cancels.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_screen_and_its_cancel(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -108,7 +108,7 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
 
 /// The deferred line appears only for a due pending row the scheduler
 /// deferred (S5-11).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_deferred_line(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
@@ -137,7 +137,7 @@ async fn the_deferred_line(pool: PgPool) {
 
 /// S5-11: the distance from now is the database clock's, with the host's
 /// clock 5 minutes off either way.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn distance_reads_the_database_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in crate::testing::skew::SKEWS {
@@ -181,7 +181,7 @@ async fn skewed_child() {
 
 ///: the account screen shows a pending schedule with Cancel for
 /// moderators only; after the cancel it is gone and the tag removed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_account_screens_pending_schedule(pool: PgPool) {
     let e = env(&pool, false).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;

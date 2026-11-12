@@ -41,7 +41,7 @@ fn labelers() -> Labelers {
 /// target match before the insert, in every mode: `appview` with no
 /// target or no match, null when a target matched and rows were written.
 /// Any caller value is ignored, and the chained content holds it at insert.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
     use crate::config::{Did, NormalizedUrl, PdsIdentity, PdsTarget};
     let background = Index::default();
@@ -117,7 +117,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
 /// A scheduled account takedown: stored with its flag but not cascaded,
 /// attributed to the DID passed in, its capture on the background class
 /// only; a second one is the distinguishable refusal and writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_background_account_takedown(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
@@ -191,7 +191,7 @@ async fn a_background_account_takedown(pool: PgPool) {
 /// private twin on a `postPrivate` is `400 SubjectOutOfScope` before any read
 /// or lock, every event type, and writes nothing; a public post routes to
 /// its public identity.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labeler_without_a_twin_refuses_a_private_post(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
@@ -315,7 +315,7 @@ async fn hold_chain_tip(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postg
 /// lock: the order that deadlocked with the outcome writes. It gets the
 /// lock with no deadlock, and the takedown, run again, commits once with
 /// post 1's outcome.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_takedown_never_waits_on_a_held_row(pool: PgPool) {
     use crate::db::locks::{CHAIN_TIP_CLASS, CHAIN_TIP_KEY};
     let h = intake(&pool, scoped(Mode::Community));
@@ -378,7 +378,7 @@ async fn an_account_takedown_never_waits_on_a_held_row(pool: PgPool) {
 /// run of the account takedown's event transaction is refused at once, and
 /// the moderator gets `503 SubjectBusy` with nothing written (never a
 /// `500`). Once the row is free the takedown commits.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_takedown_on_a_row_held_throughout_is_busy(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();
@@ -418,7 +418,7 @@ async fn an_account_takedown_on_a_row_held_throughout_is_busy(pool: PgPool) {
 /// runs again and commits; the moderator never sees the deadlock. The
 /// deadlock is forced: another transaction holds the chain-tip lock the
 /// takedown waits on while it holds post 1's row, then asks for that row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_record_takedown_that_loses_a_deadlock_runs_again(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let background = Index::default();

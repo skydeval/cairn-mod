@@ -84,7 +84,7 @@ fn code(e: &XrpcError) -> (u16, String) {
 }
 
 ///: the author's appeal of the takedown by `actionRef`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_author_appeals(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -187,7 +187,7 @@ async fn the_author_appeals(pool: PgPool) {
 }
 
 ///,: refusals write nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -272,7 +272,7 @@ async fn refusals_write_nothing(pool: PgPool) {
 
 /// L24: with `reasonAppeal` removed from the list, `NotAppealable` and no
 /// `availableActions`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
     let e = env(&pool).await;
     let mut app = e.state.clone();
@@ -296,7 +296,7 @@ async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
 }
 
 ///: on behalf; the scope row of a moderator-filed appeal.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn on_behalf(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -401,7 +401,7 @@ async fn on_behalf(pool: PgPool) {
 
 ///: an appeal of a takedown that closed reports in queue Q lands in
 /// Q; a `labelRef` follows the one queue recommending the value.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_appeal_queue(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -447,7 +447,7 @@ async fn the_appeal_queue(pool: PgPool) {
 
 /// N1: a reversal committing after the checks and before the lock is
 /// refused under the lock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -515,7 +515,7 @@ fn strong(n: u32) -> Value {
 
 ///: a `createReport` appeal while an inbox appeal is pending is
 /// `403 AlreadyAppealed`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_create_report_appeal_while_pending(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -535,7 +535,7 @@ async fn a_create_report_appeal_while_pending(pool: PgPool) {
 
 ///: an inbox appeal while a `createReport` appeal awaits the
 /// router is `403 AlreadyAppealed`, with no second event.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn router_lag(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -556,7 +556,7 @@ async fn router_lag(pool: PgPool) {
 /// N5 (with 's carry-forward, in every mode),: a `takedownRef`
 /// resolves cairn's in-force label-only takedown; the author's own appeal
 /// needs no E1, so it is accepted with E1 down, also in `kryphocron_only`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_takedown_ref_in_every_mode(pool: PgPool) {
     let e = env(&pool).await;
     for (n, mode) in [
@@ -587,7 +587,7 @@ async fn a_takedown_ref_in_every_mode(pool: PgPool) {
 
 ///: a `labelRef` to a back-dated label is `403 AppealWindowExpired`,
 /// writing nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_expired_label_ref(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -616,7 +616,7 @@ async fn an_expired_label_ref(pool: PgPool) {
 ///: a ticket closed without an answering
 /// event keeps the flag, so a new label offers nothing and a submission is
 /// refused; once an acknowledge clears the flag, both say yes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn offered_is_accepted(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
@@ -708,7 +708,7 @@ async fn ticket_queue(pool: &PgPool, n: u32) -> (i64, i32) {
 /// matcher; a `labelRef` follows the one queue recommending its value, and
 /// with two such queues the matcher; an account-tag match by the author's
 /// tags (not the member's, on behalf) carries 2b's routing note.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_appeal_queue_fallbacks(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);

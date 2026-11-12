@@ -57,7 +57,7 @@ async fn row(pool: &PgPool, id: i64) -> Row {
 /// its flags and counters cleared; an unconfirmed `applied = false` row
 /// frozen, a confirmed one left. A second `restored` refuses and changes
 /// nothing; `--again` sets a new epoch.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn restored_holds_marks_and_freezes(pool: PgPool) {
     let settled = OutboxFixture::account(AUTHOR)
         .confirmed(1, true)
@@ -137,7 +137,7 @@ async fn restored_holds_marks_and_freezes(pool: PgPool) {
 
 /// The window `restored` opens is the own-takedown rule's: a read sent to a
 /// stored target in the 7 days after it falls under the rule.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_restore_window_is_read_back_by_the_own_takedown_rule(pool: PgPool) {
     OutboxFixture::account("did:plc:someone-else")
         .applied(false)
@@ -161,7 +161,7 @@ async fn the_restore_window_is_read_back_by_the_own_takedown_rule(pool: PgPool) 
 /// (nothing changed); `release-labels` releases both labelers and leaves
 /// the timed hold; `restore-done` then releases it; run twice, the second
 /// is a no-op.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn release_labels_then_restore_done(pool: PgPool) {
     restored(&pool, &[], false).await.unwrap();
     assert_eq!(restore_done(&pool).await.unwrap(), RestoreDone::LabelsHeld);
@@ -178,7 +178,7 @@ async fn release_labels_then_restore_done(pool: PgPool) {
 
 /// while labels are held a releasable pending negation is not
 /// released (no label written); after `release-labels` it is.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_negation_release_waits_for_the_label_hold(pool: PgPool) {
     let labelers = Labelers::new(
         crate::testing::TEST_PUBLIC_LABELER,
@@ -232,7 +232,7 @@ async fn the_negation_release_waits_for_the_label_hold(pool: PgPool) {
 /// of its target that its latest reversal named (clearing `dead`), not a
 /// blob of another target or one it did not name; `status` lists each blob
 /// under its record row; an unknown row is refused.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn unfreeze_groups_blob_rows_under_their_record(pool: PgPool) {
     let post = TestSubject::public_post(AUTHOR, "r");
     let record = OutboxFixture::record(&post, "bafyr")

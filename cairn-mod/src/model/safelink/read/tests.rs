@@ -104,7 +104,7 @@ fn urls_of(p: &Page<RuleRow>) -> Vec<&str> {
 }
 
 /// verification : the consumer contract.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn events_page_ascending_from_an_empty_cursor(pool: PgPool) {
     seed(&pool).await;
     let all: Vec<i64> = sqlx::query_scalar("SELECT id FROM safelink_event ORDER BY id")
@@ -169,7 +169,7 @@ async fn events_page_ascending_from_an_empty_cursor(pool: PgPool) {
     assert_eq!(ids, [all[3], all[2], all[1]]);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn event_filters_are_urls_and_pattern_only(pool: PgPool) {
     seed(&pool).await;
     let p = query_events(
@@ -211,7 +211,7 @@ async fn event_filters_are_urls_and_pattern_only(pool: PgPool) {
     assert_eq!(all.rows.len(), 7);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn rule_filters(pool: PgPool) {
     seed(&pool).await;
     let q = |f: fn(&mut RulesQuery)| {
@@ -314,7 +314,7 @@ async fn rule_filters(pool: PgPool) {
     assert_eq!(ids.len(), 4);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn bad_inputs_are_400_and_non_members_401(pool: PgPool) {
     seed(&pool).await;
     for (q, msg) in [
@@ -429,7 +429,7 @@ async fn bad_inputs_are_400_and_non_members_401(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn rule_by_id_reads_one(pool: PgPool) {
     seed(&pool).await;
     let id: i64 = sqlx::query_scalar("SELECT id FROM safelink_rule WHERE url = 'a.example'")

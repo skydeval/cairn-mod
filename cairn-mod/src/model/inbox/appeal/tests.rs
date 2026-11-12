@@ -140,7 +140,7 @@ fn exhaustion() {
 
 /// No ticket, an appealable event: offered; no appealable event: none and
 /// not offered; a label with only blank values is not appealable.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn offered_with_an_open_window(pool: PgPool) {
     label(&pool, &[""], &[]).await;
     let s = state(&pool, true).await;
@@ -164,7 +164,7 @@ async fn offered_with_an_open_window(pool: PgPool) {
 }
 
 /// The window on the database clock: a back-dated action reads `expired`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_old_action_is_expired(pool: PgPool) {
     let id = label(&pool, &["spam"], &[]).await;
     sqlx::query(
@@ -181,7 +181,7 @@ async fn an_old_action_is_expired(pool: PgPool) {
 
 /// The ticket: an open one by id first; else the latest closed (null
 /// `closed_at` first); the legacy token counts.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ticket_selection(pool: PgPool) {
     label(&pool, &["spam"], &[]).await;
     let (a, _) = ticket_row(&pool, LEGACY, "closed").await;
@@ -216,7 +216,7 @@ async fn ticket_selection(pool: PgPool) {
 
 ///: a closed ticket while the flag is still set reads `resolved` and
 /// offers nothing; a pending account appeal empties a record's actions.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn ticket_and_flag_disagree(pool: PgPool) {
     label(&pool, &["spam"], &[]).await;
     let (t, _) = ticket_row(&pool, INBOX_APPEAL_REASON, "closed").await;
@@ -250,7 +250,7 @@ async fn ticket_and_flag_disagree(pool: PgPool) {
 
 /// The closing activity is the highest-id close, whatever its time; the
 /// outcome reads its meta.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_closing_activity_and_its_outcome(pool: PgPool) {
     let applied = label(&pool, &["spam"], &[]).await;
     let (t, ev) = ticket_row(&pool, INBOX_APPEAL_REASON, "closed").await;

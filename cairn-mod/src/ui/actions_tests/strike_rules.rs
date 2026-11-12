@@ -233,7 +233,7 @@ async fn marker_of(pool: &PgPool, id: i64) -> String {
 /// `Infinity` escalates (the reversal, then a permanent takedown carrying
 /// the marker of the replaced suspension); a permanent account writes only
 /// the record takedown; `needsTakedown` applies 0 strikes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_crossing_takedown_and_its_escalation(pool: PgPool) {
     let (e, intake, _) = env_with(&pool, panel("3:24,6:72,9:Infinity")).await;
     configure(&pool).await;
@@ -385,7 +385,7 @@ async fn a_crossing_takedown_and_its_escalation(pool: PgPool) {
 /// `needsTakedown` on an account in good standing: 0 strikes and a
 /// permanent account takedown. A suspension ended but not yet reversed (the
 /// timed reverser held) is classified as a suspension and escalated.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn needs_takedown_and_an_unreversed_suspension(pool: PgPool) {
     let (e, intake, _) = env_with(&pool, panel("3:24,6:72")).await;
     configure(&pool).await;
@@ -447,7 +447,7 @@ impl rules::Emit for RefuseNth<'_> {
 /// An escalation whose re-takedown is refused leaves the account restored
 /// and says so; the page offers the takedown again as prepared, and the
 /// retry writes it with its marker.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refused_retakedown_is_offered_again(pool: PgPool) {
     let (e, _, route) = env_with(&pool, panel("3:24,6:72")).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -533,7 +533,7 @@ async fn a_refused_retakedown_is_offered_again(pool: PgPool) {
 /// at t0 = 21 hours ago drops to 72 (51 hours re-applied) and then to 24 (3
 /// hours), both measured from t0 through the marker, unchanged by an
 /// account comment and an account report with its auto-tag between them.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn time_served_follows_the_marker_chain(pool: PgPool) {
     let (e, _, _) = env_with(&pool, panel("3:24,6:72,9:168")).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -611,7 +611,7 @@ async fn workspace(e: &Env, cookie: &str, form: &[(&str, &str)]) -> (u16, String
 /// row; a second author's record that crosses nothing writes no account
 /// event. A workspace reversal of both records drops the total to 5, below
 /// 6: the account reversal, then 24 hours re-applied after time served.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
     use crate::ui::workspace::FOLLOW_UP_LEAD;
     let (e, intake, _) = env_with(&pool, panel("3:24,6:72,9:Infinity")).await;
@@ -754,7 +754,7 @@ async fn reversal_strikes(pool: &PgPool, did: &str) -> (Option<i32>, Option<Date
 /// ended suspension and a permanent takedown write no account event;
 /// expired strikes are not subtracted again; 90-day strikes are subtracted
 /// with the takedown's own expiry.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reversal_that_drops_a_tier(pool: PgPool) {
     let (e, _, _) = env_with(&pool, panel("3:24,6:72")).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;

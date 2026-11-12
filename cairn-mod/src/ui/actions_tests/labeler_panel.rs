@@ -190,7 +190,7 @@ async fn signed_by(pool: &PgPool, src: &str, key: &SigningKey) -> usize {
 /// definitions offered as checkboxes; a takedown and a label as labeler 2
 /// are signed and recorded as labeler 2, never the primary; a value only
 /// the primary defines is refused for it; the negation list is its own.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
     let (e, l2, _) = env_labelers(&pool).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
@@ -302,7 +302,7 @@ async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
 /// not moderate private posts" and no label or takedown control; the
 /// server refuses the hidden control too, writing nothing. A triage member
 /// sees no label control on labeler 2 and is refused it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn hidden_controls_are_refused_server_side(pool: PgPool) {
     let (e, l2, l3) = env_labelers(&pool).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;

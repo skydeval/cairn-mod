@@ -53,7 +53,7 @@ fn sidecar(uuid: &str, file: &str, key: &SigningKey, state: &str) -> Sidecar {
 /// Adopt asks for `--yes` when the sidecar does not record the file as
 /// last active, and writes nothing until it is given; a path outside
 /// `key_dir` is refused; `list` runs.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn adopt_asks_to_confirm_then_adopts(pool: PgPool) {
     let (loaded, dir, uuid) = setup(&pool).await;
     let file = format!("{uuid}-1.key");
@@ -113,7 +113,7 @@ async fn adopt_asks_to_confirm_then_adopts(pool: PgPool) {
 
 /// Dismiss once (then refused), and forget a lost identity but never a
 /// known one.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn dismiss_and_forget(pool: PgPool) {
     let (loaded, dir, uuid) = setup(&pool).await;
     let file = format!("{uuid}-1.key");

@@ -185,7 +185,7 @@ async fn version(pool: &PgPool, uri: &str, cid: &str) -> Option<(String, String,
     .unwrap()
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_private_capture_reads_e5_and_the_pds_and_agreement_sets_no_marks(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -215,7 +215,7 @@ async fn a_private_capture_reads_e5_and_the_pds_and_agreement_sets_no_marks(pool
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_capture_is_stored_before_the_takedown_label(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -265,7 +265,7 @@ async fn the_capture_is_stored_before_the_takedown_label(pool: PgPool) {
     assert!(fetched <= event_at, "the version precedes the label");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn e5_failing_leaves_the_pds_answer_as_a_flagged_capture(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -287,7 +287,7 @@ async fn e5_failing_leaves_the_pds_answer_as_a_flagged_capture(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn both_failing_is_a_failed_capture(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -307,7 +307,7 @@ async fn both_failing_is_a_failed_capture(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_lagging_index_stores_both_and_flags_the_newer_pds_version(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -340,7 +340,7 @@ async fn a_lagging_index_stores_both_and_flags_the_newer_pds_version(pool: PgPoo
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_pds_deletion_against_an_e5_version_is_held(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -372,7 +372,7 @@ async fn a_pds_deletion_against_an_e5_version_is_held(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_earlier_takedown_still_applied_makes_both_answers_failed_reads(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -408,7 +408,7 @@ async fn an_earlier_takedown_still_applied_makes_both_answers_failed_reads(pool:
     assert_eq!(s.takedown_capture_pds.as_deref(), Some("own_takedown"));
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_standing_takedown_is_never_given_a_worse_outcome(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -444,7 +444,7 @@ async fn a_standing_takedown_is_never_given_a_worse_outcome(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_public_capture_reads_the_pds_after_prism_and_skips_what_lies_between(pool: PgPool) {
     let cache = PublicSource::RecordCache(NormalizedUrl::https(CACHE).unwrap());
     let uri = pub_uri();
@@ -483,7 +483,7 @@ async fn a_public_capture_reads_the_pds_after_prism_and_skips_what_lies_between(
     assert_eq!(*h.index.calls.lock().unwrap(), 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_token_miss_moves_no_clock_and_rests_on_the_pds(pool: PgPool) {
     let h = default_capture(&pool);
     let uri = priv_uri();
@@ -530,7 +530,7 @@ async fn tracked_records(pool: &PgPool, n: usize, open: &[usize]) -> Vec<String>
     uris
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_capture_orders_bounds_and_stores_each_uri(pool: PgPool) {
     let h = default_capture(&pool);
     let uris = tracked_records(&pool, 20, &[3, 7]).await;
@@ -603,7 +603,7 @@ async fn an_account_capture_orders_bounds_and_stores_each_uri(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_429_from_the_pds_stops_further_reads_to_it(pool: PgPool) {
     let h = default_capture(&pool);
     tracked_records(&pool, 20, &[]).await;

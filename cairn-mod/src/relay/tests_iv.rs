@@ -245,7 +245,7 @@ async fn clear_gaps(pool: &PgPool) {
 /// `last_data` untouched, counts its op and writes a DID gap; so does a
 /// commit touching no tracked URI. A bad 64-byte signature steps as
 /// `pending` (`last_data` cleared), and its settle writes the gap.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn keyless_commit_failures_leave_the_chain_untouched_and_gap(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -369,7 +369,7 @@ async fn keyless_commit_failures_leave_the_chain_untouched_and_gap(pool: PgPool)
 /// item 2b: a mixed frame (the commit verifies, one op verified, one
 /// `mst_mismatch`) steps once on the signed rev, sets `last_data`, counts
 /// both ops and writes one DID gap row; its genuine `prevData` passes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_mixed_frame_steps_once_on_the_signed_rev(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -425,7 +425,7 @@ async fn a_mixed_frame_steps_once_on_the_signed_rev(pool: PgPool) {
 
 /// item 15d: a verified far-future `#sync` writes its row and a gap and
 /// does not reset the chain.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_verified_far_future_sync_writes_its_row_and_a_gap_but_no_reset(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -459,7 +459,7 @@ async fn a_verified_far_future_sync_writes_its_row_and_a_gap_but_no_reset(pool: 
 /// or absent `prevData` writes none; a pending frame nulls `last_data`,
 /// and its bundle settling verified sets it again while `last_rev` is still
 /// its rev, but not once the chain has moved on.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_prevdata_check_and_last_data(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
@@ -550,7 +550,7 @@ async fn the_prevdata_check_and_last_data(pool: PgPool) {
 /// current document; a short one: `bad_signature`) does not; an
 /// `unchecked` one (no current document) does not. Each writes its row and
 /// a DID gap.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_sync_resets_the_chain_only_when_verified_and_above_last_rev(pool: PgPool) {
     for curve in CURVES {
         let a = Author::new(&pool, curve, &["a"]).await;
@@ -638,7 +638,7 @@ async fn a_sync_resets_the_chain_only_when_verified_and_above_last_rev(pool: PgP
 /// writes no row and parks nothing; when verified it moves `last_data`,
 /// when `unchecked` it clears it, and a replay at or below `last_rev`
 /// leaves both alone.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_commit_with_no_tracked_op_moves_last_data_without_a_fetch_or_a_row(pool: PgPool) {
     for curve in CURVES {
         let a = Author::new(&pool, curve, &["a"]).await;
@@ -706,7 +706,7 @@ async fn a_commit_with_no_tracked_op_moves_last_data_without_a_fetch_or_a_row(po
 
 ///: the op cap's forced-gap step moves the chain as in  and
 /// clears `last_data` (nothing was verified).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_op_caps_forced_step_clears_last_data(pool: PgPool) {
     let a = Author::new(&pool, Curve::K256, &["a"]).await;
     let r0 = rev_at(-300);

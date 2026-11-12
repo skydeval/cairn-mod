@@ -64,7 +64,7 @@ fn enc(s: &str) -> String {
 /// one cursor over the merged stream; L2's origin lists L2's only;
 /// `getActionedSubject` on L2 answers L2; a member's preview on the primary
 /// reads the primary's only; notifications and unread counts follow.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_primary_origin_aggregates_every_labelers_items(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = e.second_labeler().await;
@@ -141,7 +141,7 @@ async fn the_primary_origin_aggregates_every_labelers_items(pool: PgPool) {
 
 ///: `getAccountStatus` answers for the origin's labeler (one
 /// standing per labeler).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn account_status_is_the_origins_labelers(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = e.second_labeler().await;
@@ -167,7 +167,7 @@ async fn account_status_is_the_origins_labelers(pool: PgPool) {
 ///: the reporter's `listReports` on the primary's origin lists the
 /// reports filed with every labeler, each naming its labeler; `getReport`
 /// answers for the origin's labeler only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn reporter_reports_aggregate_on_the_primary(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = e.second_labeler().await;
@@ -258,7 +258,7 @@ async fn appeals(pool: &PgPool) -> Vec<(i64, String)> {
 /// on the primary's origin for an L2-only takedown is filed in L2, and
 /// with both labelers' takedowns in force in both, each its own report
 /// event; on L2's origin an appeal is filed in L2 only.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_taken_down_screens_appeal_is_filed_where_the_takedown_is(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = e.second_labeler().await;

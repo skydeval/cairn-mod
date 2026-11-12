@@ -51,7 +51,7 @@ fn post_subject(cid: &str) -> Value {
     json!({"$type": STRONG_REF, "uri": priv_uri(), "cid": cid})
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -84,7 +84,7 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
 /// ,, item 1a: a moderation labeler with no private
 /// twin refuses a report on a `postPrivate` with `400 SubjectOutOfScope`,
 /// before any read, and writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
     let e = env(&pool).await;
     let mut app = e.state.clone();
@@ -120,7 +120,7 @@ async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
 ///  (third bullet),: a report's `modTool` is stored on
 /// its event as canonical DAG-CBOR, never in `meta`, and `getEvent` shows
 /// it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -180,7 +180,7 @@ async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
 /// (its token's `aud` L2) lands in L2's case space only: its event, status
 /// row, snapshot row and, after the router, its report; the primary's case
 /// space holds nothing. A token for the primary is refused on L2's origin.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_report_to_a_second_labeler_lands_in_its_case_space_only(pool: PgPool) {
     use crate::testing::labelers::L2_DID;
     let e = env(&pool).await;
@@ -226,7 +226,7 @@ async fn a_report_to_a_second_labeler_lands_in_its_case_space_only(pool: PgPool)
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -252,7 +252,7 @@ async fn a_token_for_the_private_labeler_is_the_one_401(pool: PgPool) {
     no_rows(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn bad_bodies_and_unlisted_reasons_write_no_rows(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -347,7 +347,7 @@ async fn bad_bodies_and_unlisted_reasons_write_no_rows(pool: PgPool) {
     no_rows(&pool).await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_taken_down_reporter_may_only_appeal(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);
@@ -392,7 +392,7 @@ async fn a_taken_down_reporter_may_only_appeal(pool: PgPool) {
 
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool);

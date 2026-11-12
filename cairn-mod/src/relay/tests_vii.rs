@@ -88,7 +88,7 @@ async fn bundle(pool: &PgPool, relay: &str) -> i64 {
 /// : a replayed old genuine commit carrying a made-up delete is
 /// verified older state: under a flagged takedown it neither clears the
 /// mark nor becomes the note's relay delete.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_14_a_replayed_delete_is_older_state_and_leaves_flag_and_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -132,7 +132,7 @@ async fn item_14_a_replayed_delete_is_older_state_and_leaves_flag_and_note(pool:
 /// : a forged delete (a signature that does not verify) under a
 /// takedown: `pending`, then `bad_signature` once its bundle settles; the
 /// mark and the note never move.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15_a_forged_delete_leaves_flag_and_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -162,7 +162,7 @@ async fn item_15_a_forged_delete_leaves_flag_and_note(pool: PgPool) {
 /// : after a rotation (to a p256 key), a commit signed with the
 /// old k256 key settles `bad_signature` against the fetched document: no
 /// version stored, and a DID gap written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_6_an_old_key_commit_after_rotation_is_bad_signature(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -209,7 +209,7 @@ async fn item_6_an_old_key_commit_after_rotation_is_bad_signature(pool: PgPool) 
 /// r9 N8, end to end on a p256 author: an honest `#identity` from relay A
 /// makes A's next frame for the DID wait for a fetch (`pending`); after the
 /// fetch it settles `verified`. Relay B's frame verifies at once.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_honest_identity_frame_defers_only_its_relay_then_verifies(pool: PgPool) {
     use std::collections::BTreeMap;
 
@@ -312,7 +312,7 @@ async fn an_honest_identity_frame_defers_only_its_relay_then_verifies(pool: PgPo
 /// with the new key then verifies at once, one signed with the old key
 /// waits (`pending`). The takedown's fetch settles nothing: `last_fresh_at`
 /// stays the worker's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_takedown_fetch_refreshes_the_relay_logs_cache_newest_start_wins(pool: PgPool) {
     use std::time::Duration;
 
@@ -456,7 +456,7 @@ async fn a_takedown_fetch_refreshes_the_relay_logs_cache_newest_start_wins(pool:
 /// item 15c: a  delete row (`not_checked`, from the migration)
 /// still drives "The relay log reports a delete" after the upgrade, and a
 /// later forged copy of the same op leaves the row `not_checked`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15c_a_slice_1_delete_still_drives_the_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -518,7 +518,7 @@ async fn item_15c_a_slice_1_delete_still_drives_the_note(pool: PgPool) {
 /// `identity_unavailable` later, is dated by its arrival: its version is
 /// stored and the mark stays. A frame received after the mark that settles
 /// the same way clears it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
@@ -621,7 +621,7 @@ async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
 /// item 15k: "the latest relay op" is by arrival. A  delete row
 /// whose rev is a non-TID string, and an `identity_unavailable` delete with
 /// a far-future TID, are each outranked by a later-arriving verified op.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15k_the_latest_relay_op_is_by_arrival(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;

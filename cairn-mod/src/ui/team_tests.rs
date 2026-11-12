@@ -146,7 +146,7 @@ async fn changes(pool: &PgPool) -> i64 {
 /// (DID) with an instance role and a labeler role, change a role, disable
 /// and re-enable, remove; each a `config_change` row; refusals for a member
 /// without the permission and for a rank violation write nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_team_screen_adds_changes_disables_and_removes(pool: PgPool) {
     let e = env(&pool).await;
     add_member(&pool, OWNER, Role::Admin).await.unwrap();
@@ -291,7 +291,7 @@ async fn the_team_screen_adds_changes_disables_and_removes(pool: PgPool) {
 
 ///: the switcher lists and selects only labelers where the member has
 /// an effective assignment.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_switcher_selects_only_a_labeler_with_a_role(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
@@ -350,7 +350,7 @@ async fn the_switcher_selects_only_a_labeler_with_a_role(pool: PgPool) {
 /// Roles: every member reads it, controls locked with the reason; an
 /// owner creates and moves a role; an admin (no `instance.roles`) is
 /// refused and nothing is written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_roles_tab_edits_with_instance_roles_only(pool: PgPool) {
     let e = env(&pool).await;
     add_member(&pool, OWNER, Role::Admin).await.unwrap();

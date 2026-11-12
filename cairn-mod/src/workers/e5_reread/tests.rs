@@ -182,7 +182,7 @@ fn the_backoff_is_1_5_15_60_240_minutes_then_daily() {
 /// reading. The re-read reads the PDS again and the state stays deleted;
 /// with the PDS read failing nothing changes; once E5 agrees, no PDS read
 /// and both flags clear.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn stale_e5_after_fallback(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
@@ -230,7 +230,7 @@ async fn stale_e5_after_fallback(pool: PgPool) {
 /// set (and brings the re-read forward); once E5 answers `RecordNotFound`,
 /// the next E5 read (any path) clears the marker and the next re-read clears
 /// `e5_reread_due`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn two_step_drain(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
@@ -276,7 +276,7 @@ async fn two_step_drain(pool: PgPool) {
 /// E5 indexes the create with a later `indexed_at`, the live state stays
 /// deleted and the re-read settles it from the PDS; once E5 has served v1
 /// and then answers `RecordNotFound`, both clear.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn created_and_deleted_keeps_the_marker(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -343,7 +343,7 @@ async fn created_and_deleted_keeps_the_marker(pool: PgPool) {
 /// fallback version; the re-read's `RecordNotFound` keeps the flag (no PDS
 /// read); after the drain the next scheduled re-read gets v2, clears
 /// `e5_fallback` on it and clears the flag.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn not_yet_indexed_with_a_fallback_version(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v2 = pv(2);
@@ -377,7 +377,7 @@ async fn not_yet_indexed_with_a_fallback_version(pool: PgPool) {
 /// re-read keeps both the flag and the marker (no PDS read); when E5 later
 /// indexes a stale state, a refresh leaves the live state as the PDS said
 /// and brings the re-read forward.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn not_yet_indexed_after_an_e5_no_record_read(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -423,7 +423,7 @@ async fn not_yet_indexed_after_an_e5_no_record_read(pool: PgPool) {
 /// keeps the marker, the late create is held, and the re-read settles it
 /// from the PDS. Once E5 has served v1 and answers `RecordNotFound`, both
 /// clear.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn deleted_after_an_e5_no_record_read_stays_deleted(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -515,7 +515,7 @@ async fn deleted_after_an_e5_no_record_read_stays_deleted(pool: PgPool) {
 /// does not restart it, a manual re-read does. With E5 failing on the
 /// attempt at which the limit falls, `e5_state_at_stop` is the last parsed
 /// state; a refresh repeating it does not restart, one with a new CID does.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn lasting_disagreement(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
@@ -595,7 +595,7 @@ async fn lasting_disagreement(pool: PgPool) {
 /// time). A grace that expired with prism never restoring: the pause ends at
 /// the negation plus 25 h, and the limit falls 30 days of unpaused time
 /// after `reread_since`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_pause_comes_from_label_rows(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, pds_version(&priv_uri(), &pv(1))).await;
@@ -681,7 +681,7 @@ async fn the_pause_comes_from_label_rows(pool: PgPool) {
 }
 
 /// While E5 is down (the instance clock set) no re-read is attempted.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_reread_while_e5_is_down(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
@@ -696,7 +696,7 @@ async fn no_reread_while_e5_is_down(pool: PgPool) {
 /// cairn's own takedown (a record row for that PDS): the PDS cannot speak
 /// for the record, so the re-read takes E5's live state and clears the
 /// marker, with no "still disagrees" stop.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_pds_check_under_cairns_own_takedown_takes_e5s_state(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     fallback(&h, RecordAnswer::NotFound).await;
@@ -771,7 +771,7 @@ async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<
 /// (no PDS call); prism's late create is held; the re-read settles it from
 /// the PDS; only once E5 has served the URI does its `RecordNotFound` clear
 /// the marker. The live state is never current.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn never_captured_then_a_stale_create(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -908,7 +908,7 @@ async fn never_captured_then_a_stale_create(pool: PgPool) {
 /// was sent before another path's PDS reading of the deletion committed does
 /// not count for that reading; the same answer sent after its `state_at`
 /// does. Both times are the database clock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_send_time_rule(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -960,7 +960,7 @@ async fn the_send_time_rule(pool: PgPool) {
 /// whatever the send time: beside a serving answer (a version, or
 /// `versions: []` with `live`) it sets the column, beside a "no record"
 /// answer it clears it; a reading older than the stored `state_at` leaves it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_deletion_reading_takes_its_own_reads_e5_answer(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     let v1 = pv(1);
@@ -1055,7 +1055,7 @@ async fn a_deletion_reading_takes_its_own_reads_e5_answer(pool: PgPool) {
 /// The control: a deleted row whose marker was set before the column's
 /// migration starts false, so a `RecordNotFound` keeps the marker until E5
 /// serves the URI.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_row_from_before_the_migration_keeps_its_marker(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
     sqlx::query(

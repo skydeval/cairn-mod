@@ -292,12 +292,12 @@ async fn rotation(pool: PgPool, curve: Curve, did: &str) {
     assert_eq!(bundles_of(&pool, did).await, 1);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_4_rotation_k256(pool: PgPool) {
     rotation(pool, Curve::K256, "did:plc:rotationk256").await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_4_rotation_p256(pool: PgPool) {
     rotation(pool, Curve::P256, "did:plc:rotationp256").await;
 }
@@ -339,12 +339,12 @@ async fn stale_key(pool: PgPool, curve: Curve, did: &str) {
     assert_eq!(bundles_of(&pool, did).await, 0);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_5_stale_key_k256(pool: PgPool) {
     stale_key(pool, Curve::K256, "did:plc:stalekeyk256").await;
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_5_stale_key_p256(pool: PgPool) {
     stale_key(pool, Curve::P256, "did:plc:stalekeyp256").await;
 }
@@ -356,7 +356,7 @@ async fn item_5_stale_key_p256(pool: PgPool) {
 /// Item 7: the directory is down: `pending`, retried at 1, 5, 15, 60 and
 /// 240 minutes, then `identity_unavailable`, stored unverified, no gap. A
 /// `429` from the directory first is not an attempt.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_7_resolution_down_retries_then_stores_unverified(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:plc:resolutiondown";
@@ -436,7 +436,7 @@ async fn item_7_resolution_down_retries_then_stores_unverified(pool: PgPool) {
 
 /// A fetched document with no `#atproto` key settles `no_key`, stored
 /// unverified.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_document_without_a_key_settles_no_key(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:plc:keylessauthor";
@@ -467,7 +467,7 @@ async fn a_document_without_a_key_settles_no_key(pool: PgPool) {
 /// rotated in after the fetch started) is parked after the fetch, so the
 /// fetch does not settle it (it would be `bad_signature`); the next fetch
 /// verifies it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_8_a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:web:slow.example";
@@ -526,7 +526,7 @@ async fn item_8_a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
 /// 15e: a copy refused (`deferred_cap`, its relay full) while another
 /// relay's bundle of the row is parked leaves the row `pending`; the parked
 /// bundle then verifies it.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_refused_copy_leaves_a_row_with_a_parked_bundle_pending(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
@@ -568,7 +568,7 @@ async fn a_refused_copy_leaves_a_row_with_a_parked_bundle_pending(pool: PgPool) 
 /// 15e: a settle racing a purge settles nothing: the worker's fetch
 /// finishes after the DID's bundles are gone, and a settle of a removed
 /// bundle writes nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_settle_racing_a_purge_settles_nothing(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:web:purged.example";
@@ -609,7 +609,7 @@ async fn a_settle_racing_a_purge_settles_nothing(pool: PgPool) {
 
 /// 15h (the parts not tied to the takedown flag): a late settle is dated by
 /// its bundle's `created_at` (the frame's arrival), never the settle.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_late_settle_is_dated_by_its_bundle(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
@@ -648,7 +648,7 @@ async fn a_late_settle_is_dated_by_its_bundle(pool: PgPool) {
 /// `deferred_cap` with a DID gap, while a replayed frame parks nothing and
 /// uses no bound (15e); relay A at its 2,000-bundle or 64 MiB bound does not
 /// stop relay B's op being parked and verified.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_19_park_bounds_per_uri_and_per_relay(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "u").await;
@@ -744,7 +744,7 @@ async fn item_19_park_bounds_per_uri_and_per_relay(pool: PgPool) {
 /// settles; a DID whose oldest bundle's relay has no budget is charged to
 /// the relay of its next one; relay A spamming `#identity` defers only its
 /// own frames.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_19b_budgets_are_per_relay(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
@@ -820,7 +820,7 @@ async fn item_19b_budgets_are_per_relay(pool: PgPool) {
 /// relay, another DID's op on the same relay still parks and verifies; the
 /// host's `429` is an attempt; its bundles settle `identity_unavailable` at
 /// the 24-hour deadline.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15i_a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
     let env = Env::start().await;
     let web = "did:web:busy.example";
@@ -902,7 +902,7 @@ async fn item_15i_a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
 /// fetches the excess over the pool's quarter settles `deferred_cap` at once,
 /// oldest first (nothing stored, a gap per DID, never
 /// `identity_unavailable`), and a resolving DID's op parks and verifies.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15k_failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
@@ -1006,7 +1006,7 @@ async fn item_15k_failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool
 
 /// 15k: a plc.directory `429` for many `did:plc` DIDs makes none of them
 /// failing and evicts nothing.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn item_15k_a_directory_429_evicts_nothing(pool: PgPool) {
     let env = Env::start().await;
     let per_did = i32::try_from(DID_MAX_BUNDLES).unwrap();
@@ -1053,7 +1053,7 @@ async fn item_15k_a_directory_429_evicts_nothing(pool: PgPool) {
 /// The failing-DID pool is enforced at park time too: a failing DID's new
 /// op is `deferred_cap` once the pool's quarter is full on the relay, while
 /// a resolving DID's op still parks.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_failing_pool_is_enforced_when_a_bundle_parks(pool: PgPool) {
     let env = Env::start().await;
     let web = "did:web:down.example";
@@ -1103,7 +1103,7 @@ async fn the_failing_pool_is_enforced_when_a_bundle_parks(pool: PgPool) {
 /// N1: while the deferral worker waits on a 5 s `did:web` fetch, the
 ///  worker still expires a missing rev into a DID gap and makes a
 /// due follow-up read.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup(pool: PgPool) {
     let env = Env::start().await;
     let web = "did:web:stall.example";

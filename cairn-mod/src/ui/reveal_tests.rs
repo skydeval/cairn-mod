@@ -428,7 +428,7 @@ async fn fail_private_view_inserts(pool: &PgPool) {
     .unwrap();
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
@@ -491,7 +491,7 @@ async fn a_triage_member_reveals_a_held_version_audit_row_first(pool: PgPool) {
     assert_eq!(views(&pool).await.len(), 2);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_account_basis_covers_every_post_by_the_author(pool: PgPool) {
     let e = env(&pool).await;
     let v = post("3ka1", json!({}));
@@ -508,7 +508,7 @@ async fn the_account_basis_covers_every_post_by_the_author(pool: PgPool) {
     assert_eq!(views(&pool).await[0].3, "account");
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn refusals_write_no_row(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
@@ -600,7 +600,7 @@ async fn refusals_write_no_row(pool: PgPool) {
     assert_eq!(ok.status, 200, "{}", ok.body);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_purged_version_is_snapshot_purged_and_writes_nothing(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, "").await;
@@ -630,7 +630,7 @@ async fn a_purged_version_is_snapshot_purged_and_writes_nothing(pool: PgPool) {
 /// ordering: with the `private_view` INSERT refused, a reveal fails,
 /// shows nothing decoded and decodes nothing; a reveal-time fetch also
 /// keeps no `reveal_fetch` snapshot.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn with_the_row_refused_nothing_is_decoded_or_kept(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
@@ -677,7 +677,7 @@ async fn with_the_row_refused_nothing_is_decoded_or_kept(pool: PgPool) {
 /// account basis: a post cairn never snapshotted is fetched and
 /// revealed; the `reveal_fetch` version and the row commit in one
 /// transaction; the version is stored as published.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reveal_time_fetch_stores_the_published_version_with_the_row(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
@@ -735,7 +735,7 @@ async fn a_reveal_time_fetch_stores_the_published_version_with_the_row(pool: PgP
 
 /// #296 on the reveal-time fetch: E5 answering with a version of another
 /// collection is a failed fetch: no version, no row, no live state.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_reveal_time_fetch_of_a_version_of_another_collection_fails(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, "").await;
@@ -754,7 +754,7 @@ async fn a_reveal_time_fetch_of_a_version_of_another_collection_fails(pool: PgPo
     assert_eq!(live_cid(&pool, &u).await, None);
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_fetch_that_reads_no_version_offers_the_held_ones(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, &format!("{PP}/3kd1")).await;
@@ -818,7 +818,7 @@ async fn a_fetch_that_reads_no_version_offers_the_held_ones(pool: PgPool) {
 /// #306: a fetch that reads no version names what failed. E5 without the
 /// post and the author's DID not resolving: the DID; with the PDS failing
 /// instead: the PDS; neither says "CID check".
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_failed_fetch_names_the_source_that_failed(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, "").await;
@@ -855,7 +855,7 @@ async fn a_failed_fetch_names_the_source_that_failed(pool: PgPool) {
 
 /// The reveal panel adds the version's gated-field blob CIDs of the covered
 /// set to the label and mute checkboxes, marked gated, with the warning.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_reveal_panel_offers_gated_blob_cids(pool: PgPool) {
     let e = env(&pool).await;
     event_on(&pool, AUTHOR, &format!("{PP}/3kg1")).await;
@@ -890,7 +890,7 @@ async fn the_reveal_panel_offers_gated_blob_cids(pool: PgPool) {
 /// labeler is not on the moderation team: it may sign in, but gets no
 /// reveal, and no `private_view` row is written; the same member with a
 /// triage role on the primary reveals (readability, no reveal permission).
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_labels_only_role_gets_no_reveal(pool: PgPool) {
     let e = env(&pool).await;
     let v = post("3klo", json!({}));

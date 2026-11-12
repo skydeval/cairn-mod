@@ -278,7 +278,7 @@ async fn insert(pool: &PgPool, did: &str, status: &str, at: &str) -> i64 {
 /// S5-10: a new event's derived `modTool` columns are written by its insert
 /// with Ozone's `->>` (a string, an integer's text, an object's jsonb text,
 /// none for a JSON null); they are not chained.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn derived_mod_tool_columns_at_insert(pool: PgPool) {
     let cases = [
         (
@@ -332,7 +332,7 @@ async fn derived_mod_tool_columns_at_insert(pool: PgPool) {
 /// `none`, an existing row keeps its state and its pending appeal), write
 /// their times for `scheduleTakedownEvent` only, notify no one, and are
 /// served by `queryEvents types`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_two_event_types_fold_as_nothing(pool: PgPool) {
     use crate::model::events::{ReviewState, ScheduleTimes};
     let account = Subject::account(DID).unwrap();
@@ -399,7 +399,7 @@ async fn count_notifications(pool: &PgPool) -> i64 {
 }
 
 /// S5-01: one pending row per (did, takedown); another after it executed.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn one_pending_row_per_subject(pool: PgPool) {
     let first = insert(&pool, DID, "pending", "2030-01-01T00:00:00Z").await;
     let dup = sqlx::query(
@@ -433,7 +433,7 @@ async fn one_pending_row_per_subject(pool: PgPool) {
 
 /// S5-01: the lock step sits after the chain-tip lock and before any
 /// outbox row, and before the clock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_lock_step(pool: PgPool) {
     // Before the chain tip: the chain tip is then out of order.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -466,7 +466,7 @@ async fn the_lock_step(pool: PgPool) {
 
 /// predicates on exact, window and open-window rows; paging ends
 /// with one extra empty page.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn list_predicates_and_paging(pool: PgPool) {
     let exact = insert(&pool, "did:plc:a", "pending", "2030-01-10T00:00:00Z").await;
     let window: i64 = sqlx::query_scalar(
@@ -554,7 +554,7 @@ async fn list_predicates_and_paging(pool: PgPool) {
 
 /// : each labeler lists, finds and locks only its own rows;
 /// a pending row in one labeler does not block the same DID in another.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_sees_only_its_own_scheduled_actions(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let mine = insert(&pool, DID, "pending", "2030-01-10T00:00:00Z").await;
@@ -602,7 +602,7 @@ async fn each_labeler_sees_only_its_own_scheduled_actions(pool: PgPool) {
 
 ///: the failure mark never overwrites a settled row; its stamps are
 /// the database clock.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_failure_mark(pool: PgPool) {
     let id = insert(&pool, DID, "pending", "2020-01-01T00:00:00Z").await;
     assert!(mark_failed(&pool, id, "why").await.unwrap());
@@ -639,7 +639,7 @@ async fn the_failure_mark(pool: PgPool) {
 /// S5-06: a cancel of a never-seen DID creates no `tracked_account` row;
 /// a cancel writes the event and the tag removal and cancels every pending
 /// row; nothing pending is `NoPendingActions` with nothing written.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn cancel_rows_and_events(pool: PgPool) {
     let out = cancel(&pool, 1, MOD, &["did:plc:never".to_owned()], None).await;
     assert_eq!(

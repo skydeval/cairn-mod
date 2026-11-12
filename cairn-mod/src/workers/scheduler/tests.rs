@@ -171,7 +171,7 @@ async fn emailing(pool: &PgPool) -> (Route, Arc<FakeMailer>, i64) {
 /// is recorded "Communication attached to scheduled action.Email delivery
 /// failed" with `isDelivered` false; the takedown stands; nothing is sent
 /// twice; the chain verifies.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_scheduled_email_not_delivered(pool: PgPool) {
     let (r, mailer, id) = emailing(&pool).await;
     mailer.answer(crate::communication::send::Outcome::NotDelivered(
@@ -195,7 +195,7 @@ async fn a_scheduled_email_not_delivered(pool: PgPool) {
 /// fails after a delivered send, the takedown stands, no email event is
 /// written, and `scheduled_action_email_lost` and `email_sent_unrecorded`
 /// are logged without the text.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_lost_scheduled_email_is_logged(pool: PgPool) {
     let (r, mailer, id) = emailing(&pool).await;
     sqlx::raw_sql(
@@ -245,7 +245,7 @@ async fn takedowns(pool: &PgPool) -> i64 {
 /// public labeler, no `suspend_until`; the author notified; the tag still
 /// there; `acknowledgeAccountSubjects` stored, not cascaded; a strike
 /// recompute; the email sent and recorded.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_exact_fire(pool: PgPool) {
     let e = env(&pool).await;
     e.member(MODERATOR, Role::Moderator).await;
@@ -421,7 +421,7 @@ async fn an_exact_fire(pool: PgPool) {
 }
 
 /// , D4: a duration fires `!suspend` until the fire plus 1 h.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_scheduled_suspension(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -451,7 +451,7 @@ async fn a_scheduled_suspension(pool: PgPool) {
 /// serve` runs it) fires each row in its own labeler: labeler 2's row writes
 /// labeler 2's takedown, signed by its public identity, beside the primary's
 /// row on the same account.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_row_fires_in_its_own_labeler(pool: PgPool) {
     let e = env(&pool).await;
     e.member(MODERATOR, Role::Moderator).await;
@@ -493,7 +493,7 @@ async fn each_row_fires_in_its_own_labeler(pool: PgPool) {
 /// items 5 and 6: a cancel that committed first leaves no takedown;
 /// an already taken-down account fails "Account is already taken down"; a
 /// protected tag whose `roles` lack `roleAdmin` fails its row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn skips_and_fails(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -576,7 +576,7 @@ async fn skips_and_fails(pool: PgPool) {
 /// items 7, 8 and 11(d), D1, D2: a departed member fails
 /// "SubjectOutOfScope" with nothing written; E1 down and unscoped leave the
 /// row pending, deferred and logged once; it fires when E1 answers.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn scope_at_the_fire(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Community));
@@ -661,7 +661,7 @@ async fn the_wait_for_the_reversers_minute() {
 
 /// S5-07: two concurrent fires of one row write one takedown; the other
 /// finds the row settled.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -722,7 +722,7 @@ async fn capture_fields(pool: &PgPool, uri: &str) -> CaptureFields {
 /// while a scheduled fire is capturing. The fire fails "Account is already
 /// taken down", and its capture, whose takedown never commits, leaves the
 /// moderator's takedown's capture columns as they were.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Community));
@@ -787,7 +787,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
 
 /// pre-check 5: a batched answer is reused only while at most 10 s
 /// old and only for a DID it holds; an older one is not reused.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_batched_answer_ages_out(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Community));
@@ -834,7 +834,7 @@ async fn a_batched_answer_ages_out(pool: PgPool) {
 /// , A8, N4: the timed hold makes a pass read nothing; the
 /// labels hold stops the pass at its first row; after the holds, the row
 /// fires.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_restore_holds(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -885,7 +885,7 @@ async fn the_restore_holds(pool: PgPool) {
 
 /// ,: a window row is not due before `executeAfter`; the
 /// gate holds it back inside the window and lets it through at `until`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn windows_and_the_gate(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -926,7 +926,7 @@ async fn windows_and_the_gate(pool: PgPool) {
 
 /// N3: a due test that fails at the after-lock clock read (a backward
 /// clock step) leaves the row pending with no event.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
@@ -964,7 +964,7 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
 /// takedown, and the next pass fires it. The deadlock is forced: another
 /// transaction holds the row the fire locks after the chain-tip lock, then
 /// asks for the chain-tip lock the fire holds.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_deadlock_at_the_fire_stays_pending(pool: PgPool) {
     use crate::db::locks::{CHAIN_TIP_CLASS, CHAIN_TIP_KEY};
     let e = env(&pool).await;
@@ -1037,7 +1037,7 @@ async fn a_deadlock_at_the_fire_stays_pending(pool: PgPool) {
 
 /// The one-clock rule with the host's clock 5 minutes off: the row's
 /// stamps and the fired event are the database clock's.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn stamps_follow_the_database_clock_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

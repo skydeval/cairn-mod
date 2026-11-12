@@ -77,7 +77,7 @@ async fn settled_reversal(pool: &PgPool, confirmed_at: DateTime<Utc>) -> i64 {
     id
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn every_may_still_be_applied_state_holds_the_rule(pool: PgPool) {
     let sent = Utc::now();
     let long_ago = sent - TimeDelta::hours(2);
@@ -129,7 +129,7 @@ async fn every_may_still_be_applied_state_holds_the_rule(pool: PgPool) {
     }
 }
 
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_row_for_another_host_or_another_record_does_not_hold(pool: PgPool) {
     let rule = own_takedown_rule();
     OutboxFixture::record(&post(), "bafyv1").insert(&pool).await;
@@ -160,7 +160,7 @@ async fn a_row_for_another_host_or_another_record_does_not_hold(pool: PgPool) {
 /// a reversal confirmed after the read was sent (the PDS answered
 /// under the takedown, then the reversal landed) keeps the rule for that
 /// answer, though nothing may be applied any more.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn lb126_a_confirmation_during_the_read_holds_the_rule(pool: PgPool) {
     let sent = Utc::now() - TimeDelta::seconds(10);
     settled_reversal(&pool, sent + TimeDelta::seconds(5)).await;
@@ -170,7 +170,7 @@ async fn lb126_a_confirmation_during_the_read_holds_the_rule(pool: PgPool) {
 
 /// the rule holds for `reversal_settle_secs` after a confirmation,
 /// on cairn's process clock, and not after.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn lb128_the_settle_margin_bounds_the_timing_test(pool: PgPool) {
     let sent = Utc::now();
     let id = settled_reversal(&pool, sent - TimeDelta::seconds(100)).await;
@@ -207,7 +207,7 @@ async fn lb128_the_settle_margin_bounds_the_timing_test(pool: PgPool) {
 /// stored URL (configured or not), by its stored `target_did` when that is
 /// an identity of the target configured at that URL, or by any earlier
 /// identity of a renamed target; the host is compared normalized.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn lb129_rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool) {
     let sent = Utc::now();
     // An unconfigured target still matches by its stored URL.
@@ -292,7 +292,7 @@ async fn lb129_rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool)
 /// The account-row rule: an account row covers every record of the DID,
 /// and a version under it is not first-party (it may be the PDS's appview
 /// pass-through), even with the repo shown active.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_account_row_holds_for_every_record_and_asserts_versions(pool: PgPool) {
     OutboxFixture::account(DID).insert(&pool).await;
     let j = judge_record(&pool, &own_takedown_rule(), PDS, Utc::now()).await;
@@ -314,7 +314,7 @@ async fn an_account_row_holds_for_every_record_and_asserts_versions(pool: PgPool
 
 ///: the media predicate on the blob row of `(did, cid)` and the
 /// account row; a record's read never sees a blob row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_blob_predicate_reads_the_blob_row(pool: PgPool) {
     OutboxFixture::blob(&post(), "bafkreiblob")
         .insert(&pool)
@@ -372,7 +372,7 @@ async fn restored(pool: &PgPool, at: DateTime<Utc>, targets: serde_json::Value) 
 /// sent to a host in the restore target set is under the rule, row or not;
 /// a version is then first-party only when the request showed the repo
 /// active, and an account row still wins.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_restore_window_covers_the_restore_target_set_for_seven_days(pool: PgPool) {
     let at = Utc::now() - TimeDelta::days(1);
     restored(
@@ -460,7 +460,7 @@ async fn served_now(pool: &PgPool, u: &str) {
 
 /// L54,: an active `!takedown` on the URI
 /// (on its labeler) or on its DID; `!suspend` never.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(pool: PgPool) {
     let u = uri();
     let now = Utc::now();
@@ -478,7 +478,7 @@ async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(poo
 ///  rule 1: the rule asks what cairn as a whole may have caused
 /// at prism, so a `!takedown` from any identity of the instance counts: the
 /// primary's twin on a private post, and another labeler's twin.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_takedown_from_any_identity_counts(pool: PgPool) {
     let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
     assert!(!at_prism(&pool, &p).await);
@@ -514,7 +514,7 @@ async fn a_takedown_from_any_identity_counts(pool: PgPool) {
 
 /// After the negation: until E5 serves a version again, or the grace (25 h)
 /// passes, whichever is first.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_the_negation_until_e5_serves_or_the_grace_ends(pool: PgPool) {
     let u = uri();
     let now = Utc::now();
@@ -649,7 +649,7 @@ async fn live(pool: &PgPool, u: &str) -> (Option<String>, Option<DateTime<Utc>>,
 ///: a `RecordNotFound` while cairn's record takedown may be applied is
 /// a failed read: no `deleted_at`, nothing completed, nothing re-evaluated.
 /// Outside the rule the same answer is a deletion.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_not_found_under_the_rule_is_a_failed_read_not_a_deletion(pool: PgPool) {
     let u = uri();
     let row = OutboxFixture::record(&post(), "bafyv1").insert(&pool).await;
@@ -690,7 +690,7 @@ async fn a_not_found_under_the_rule_is_a_failed_read_not_a_deletion(pool: PgPool
 ///: under an account row a PDS version is stored `source_asserted`
 /// with no live state; under a record row it is an ordinary `author_pds`
 /// version with live state.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn a_version_under_an_account_row_is_asserted_without_live_state(pool: PgPool) {
     let u = uri();
     let value = serde_json::json!({"$type": "app.bsky.feed.post", "text": "x", "createdAt": "2026-01-01T00:00:00Z"});
@@ -745,7 +745,7 @@ async fn a_version_under_an_account_row_is_asserted_without_live_state(pool: PgP
 /// L54: an E5 `RecordNotFound` for a private post under cairn's takedown at
 /// prism leaves `e5_last_state` unchanged; outside it, `not_held`. An E5
 /// version stamps `e5_served_at`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn e5_not_found_under_the_prism_rule_keeps_the_last_state(pool: PgPool) {
     let p = TestSubject::private_post(DID, "3kpriv").uri().unwrap();
     label(&pool, TEST_PRIVATE_LABELER, &p, TAKEDOWN, false, Utc::now()).await;
@@ -866,7 +866,7 @@ async fn paused(pool: &PgPool, u: &str, since: DateTime<Utc>) -> TimeDelta {
 /// an account takedown counts like a record takedown, a grace that
 /// expires counts up to the negation plus 25 h, and the label is active (no
 /// re-read attempted) until its negation's row.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_pause_is_computed_from_label_rows(pool: PgPool) {
     let u = uri();
     let now = Utc::now();

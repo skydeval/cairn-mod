@@ -35,7 +35,7 @@ async fn count(pool: &PgPool) -> i64 {
 }
 
 /// #194: `UNIQUE (name, disabled)`.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
     let insert = |name: &'static str, disabled: bool| {
         let pool = pool.clone();
@@ -61,7 +61,7 @@ async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
 /// : each labeler's origin lists, updates and deletes
 /// only its own templates, and a name taken in one labeler is free in
 /// another.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_templates(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MOD, Role::Moderator).await;
@@ -139,7 +139,7 @@ fn language_tags() {
 /// disabled one with the name is accepted; an update with only `id` and
 /// `updatedBy` is `400`; an unknown id is `400` on update and `200` on
 /// delete; the list is in creation order.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_four_calls(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MOD, Role::Moderator).await;
@@ -305,7 +305,7 @@ async fn the_four_calls(pool: PgPool) {
 
 ///  (templates): over-bound and U+0000 values are `400` with no
 /// row, and the message names the field, never the value.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn bounds_refuse_with_no_row(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MOD, Role::Moderator).await;
@@ -330,7 +330,7 @@ async fn bounds_refuse_with_no_row(pool: PgPool) {
 }
 
 /// C7: a template write logs no template text.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn no_template_text_in_logs(pool: PgPool) {
     let logs = Capture::default();
     let _guard = logs.install();
@@ -390,7 +390,7 @@ async fn check_stamps(pool: &PgPool) {
 }
 
 /// S13: template stamps are the database clock on a skewed host.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn template_stamps_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;
     for offset in skew::SKEWS {

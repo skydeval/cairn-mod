@@ -148,7 +148,7 @@ impl Env {
 ///  (the wizard to active): a cairn-hosted `did:web` moderation
 /// labeler with a twin, step by step, each saved; then it is listed, its
 /// pages show both identities, and audit verify passes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPool) {
     let e = env(&pool).await;
     contract_uniqueness(&pool).await;
@@ -286,7 +286,7 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
 ///: a member without the permissions is told at step 1, and every
 /// step is refused with nothing saved; a second moderation labeler is
 /// refused before the contract step, and the wizard says so.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn each_step_is_refused_without_its_permission_and_saves_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let m = &e.moderator;
@@ -375,7 +375,7 @@ async fn each_step_is_refused_without_its_permission_and_saves_nothing(pool: PgP
 }
 
 ///: the Definitions editor saves, validates live and warns on removal.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_definitions_editor_saves_and_validates_live(pool: PgPool) {
     let e = env(&pool).await;
     let a = &e.admin;

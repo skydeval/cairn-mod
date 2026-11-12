@@ -47,7 +47,7 @@ async fn acknowledge(pool: &PgPool, labeler_id: i64) {
 /// nothing changed; then it drops every old uniqueness, swaps the primary
 /// key, drops `parent_uris`, validates the foreign keys and sets its marker;
 /// a second run changes nothing; `cairn serve`'s index check still passes.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: PgPool) {
     assert!(matches!(
         contract(&pool).await,
@@ -110,7 +110,7 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
 
 /// `member.role` goes only once the role import has run; then members are
 /// still written and read without it, and a second run is a no-op.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn member_role_is_dropped_after_the_role_import(pool: PgPool) {
     backfilled(&pool).await;
     build(&pool).await.unwrap();
@@ -148,7 +148,7 @@ async fn member_role_is_dropped_after_the_role_import(pool: PgPool) {
 
 /// After the contract step the wizard creates a second moderation labeler,
 /// and the two labelers' cases on one subject stay separate.
-#[sqlx::test]
+#[crate::testing::cairn_test]
 async fn after_it_a_second_moderation_labelers_cases_are_its_own(pool: PgPool) {
     let refused = setup::create(&pool, "did:plc:admin", Kind::Moderation, "eu", "EU").await;
     assert!(
