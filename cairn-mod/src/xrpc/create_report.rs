@@ -5,7 +5,10 @@
 //!
 //! 1. the service JWT for this method, `aud` the public labeler's DID (the
 //!    service identity) in either form; a token addressed to the private
-//!    labeler is the one `401`; any caller may report;
+//!    labeler is the one `401`; any caller may report,
+//!    unless the labeler is set to "community only": then only a token with
+//!    an accepted community claim, else `403 CommunityOnly`
+//!    ([`crate::model::labeler::reporting`]);
 //! 2. the body: `reasonType`, an optional `reason` (at most 20,000 bytes,
 //!    no NUL), and a `com.atproto.admin.defs#repoRef` or
 //!    `com.atproto.repo.strongRef` subject (a moderable collection, a record
@@ -48,6 +51,7 @@ use crate::model::cid::RecordCid;
 use crate::model::events::appeal::check_reporter;
 use crate::model::events::{APPEAL_REASONS, mod_tool};
 use crate::model::labeler::Live;
+use crate::model::labeler::reporting;
 use crate::model::reasons::ReasonList;
 use crate::model::reports::check_no_nul;
 use crate::model::scope::{MembershipSource, Path};
@@ -228,6 +232,15 @@ where
 {
     let budget = RequestBudget::start();
     let caller = super::caller(&st.app, headers, CREATE_REPORT).await?;
+    // A labeler set to "community only" takes a report only with an
+    // accepted community claim on the verified token, before the body is
+    // read (`crate::model::labeler::reporting`).
+    if let Some(entry) = st.app.registry.entry(labeler_id) {
+        reporting::check(
+            &entry.labeler.get().reporting,
+            caller.community_client.as_deref(),
+        )?;
+    }
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     let (subject, cid) = parse_subject(&input.subject)?;
     // : the labeler reported to, and its identity for

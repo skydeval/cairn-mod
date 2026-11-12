@@ -15,6 +15,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use sqlx::{PgConnection, PgPool};
 
 use super::keyring::ReloadHook;
+use super::reporting::Reporting;
 use super::{Live, PRIMARY, store};
 use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
@@ -145,6 +146,8 @@ pub struct Labeler {
     pub is_primary: bool,
     /// Its identities, the public one first.
     pub identities: Vec<Identity>,
+    /// Who may report to it ([`super::reporting`]).
+    pub reporting: Reporting,
 }
 
 impl Labeler {
@@ -189,14 +192,32 @@ async fn read(
     conn: &mut PgConnection,
     id: i64,
 ) -> Result<Option<(Labeler, LabelValues, ReasonList)>, sqlx::Error> {
-    let row: Option<(String, String, String, String, bool)> = sqlx::query_as(
-        "SELECT slug, display_name, kind, state, is_primary FROM labeler WHERE id = $1",
+    type LabelerRow = (
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Option<Vec<String>>,
+        bool,
+    );
+    let row: Option<LabelerRow> = sqlx::query_as(
+        "SELECT slug, display_name, kind, state, is_primary, report_community_only,
+                report_community_clients, report_hide_other_apps
+         FROM labeler WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((slug, display_name, kind, state, is_primary)) = row else {
+    let Some((slug, display_name, kind, state, is_primary, community_only, clients, hide)) = row
+    else {
         return Ok(None);
+    };
+    let reporting = Reporting {
+        community_only,
+        clients,
+        hide_other_apps: hide,
     };
     let kind = if kind == "labels_only" {
         Kind::LabelsOnly
@@ -284,6 +305,7 @@ async fn read(
             state,
             is_primary,
             identities,
+            reporting,
         },
         definitions,
         reasons,

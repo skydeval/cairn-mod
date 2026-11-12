@@ -236,6 +236,16 @@ pub fn service_record_for(
     })
 }
 
+/// Empty a moderation labeler's report lists in its service record: its
+/// "community only" setting's "also hide reporting from other apps"
+/// ([`crate::model::labeler::reporting`]). The three lists stay present and
+/// empty, as a twin's are, since an absent list may read as "everything".
+pub fn hide_report_lists(record: &mut Value) {
+    for k in ["reasonTypes", "subjectTypes", "subjectCollections"] {
+        record[k] = json!([]);
+    }
+}
+
 /// The private labeler's `app.bsky.labeler.service` record: the one
 /// label value set, and empty subject and reason lists (present, so no
 /// client offers it as a report target). It does not depend on the mode.
@@ -596,6 +606,9 @@ pub struct Target {
     pub public_moderation: bool,
     /// Whether that labeler has a twin.
     pub has_twin: bool,
+    /// Whether that labeler hides reporting from other apps (its public
+    /// record's report lists are empty).
+    pub hides_reporting: bool,
     /// Whether this is the primary's public identity (`published_mode`).
     pub primary_public: bool,
     /// Its side (which password file).
@@ -619,7 +632,11 @@ impl Target {
         let (reasons, labels) = (&self.lists.0, &self.lists.1);
         match (kind, mode) {
             (RecordKind::Service, Some(mode)) if self.public_moderation => {
-                service_record_for(mode, self.has_twin, reasons, labels, created_at)
+                let mut r = service_record_for(mode, self.has_twin, reasons, labels, created_at);
+                if self.hides_reporting {
+                    hide_report_lists(&mut r);
+                }
+                r
             }
             (RecordKind::Service, _) => private_service_record(labels, created_at),
             (RecordKind::ReasonSet, _) => reasons.reason_set_record(created_at),
@@ -634,6 +651,7 @@ fn target_of(l: &Labeler, i: &Identity, lists: (ReasonList, LabelValues)) -> Tar
         identity_id: Some(i.id),
         public_moderation: l.kind == Kind::Moderation && i.side == Side::Public,
         has_twin: l.identity(Side::Private).is_some(),
+        hides_reporting: l.reporting.hides_from_other_apps(),
         primary_public: l.is_primary && i.side == Side::Public,
         side: i.side,
         pds_url: i.pds_url.clone(),
@@ -666,6 +684,7 @@ pub async fn targets(
                     identity_id: None,
                     public_moderation: false,
                     has_twin: true,
+                    hides_reporting: false,
                     primary_public: false,
                     side: Side::Private,
                     pds_url: c.private_labeler.pds_url.as_ref().map(|u| u.to_string()),
@@ -679,6 +698,7 @@ pub async fn targets(
                     identity_id: None,
                     public_moderation: true,
                     has_twin: true,
+                    hides_reporting: false,
                     primary_public: true,
                     side: Side::Public,
                     pds_url: c.service.pds_url.as_ref().map(|u| u.to_string()),

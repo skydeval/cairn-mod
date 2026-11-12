@@ -54,6 +54,14 @@ pub const REPLAY_CAPACITY: usize = 100_000;
 /// The verification-method id of a user's signing key.
 const REPO_KEY: &str = "atproto";
 
+/// The community claim: a string an Aurora Locus PDS puts in the service
+/// JWT it signs when it proxies a call for an OAuth session, the session's
+/// OAuth `client_id`. Read from a verified token only
+/// ([`Verified::community_client`]); a labeler set to "community only"
+/// accepts reports only with an accepted value
+/// ([`crate::model::labeler::reporting`]).
+pub const COMMUNITY_CLAIM: &str = "client_id";
+
 /// Which accepted `aud` form a token carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudForm {
@@ -80,6 +88,9 @@ pub struct Verified {
     pub iss: String,
     /// The `aud` form the token used.
     pub aud_form: AudForm,
+    /// The [`COMMUNITY_CLAIM`]'s value, when the token carried it as a
+    /// string.
+    pub community_client: Option<String>,
 }
 
 /// Why a token was refused (logged only; the caller sees one answer).
@@ -373,7 +384,16 @@ impl ServiceAuth {
         {
             return Err(AuthFailure::Replay);
         }
-        Ok(Verified { iss, aud_form })
+        let community_client = parsed
+            .payload
+            .get(COMMUNITY_CLAIM)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        Ok(Verified {
+            iss,
+            aud_form,
+            community_client,
+        })
     }
 }
 
@@ -469,6 +489,21 @@ pub(crate) mod tests {
             edit(&mut header, &mut claims);
             jwt::assemble(&header, &claims, |input| self.signer.sign(input).unwrap())
         }
+
+        /// A token as [`Self::token`] makes it, with `extra`'s claims added.
+        pub(crate) fn token_with(
+            &self,
+            extra: serde_json::Value,
+            edit: impl FnOnce(&mut Claims),
+        ) -> String {
+            let plain = self.token(|_, c| edit(c));
+            let parsed = jwt::parse(&plain).unwrap();
+            let mut payload = parsed.payload;
+            payload.extend(extra.as_object().unwrap().clone());
+            jwt::assemble(&parsed.header, &payload, |input| {
+                self.signer.sign(input).unwrap()
+            })
+        }
     }
 
     pub(crate) fn doc(did: &str, multibase: &str) -> serde_json::Value {
@@ -519,6 +554,20 @@ pub(crate) mod tests {
         );
         let header = format!("Bearer {}", alice.token(|_, _| {}));
         auth.verify_header(Some(&header), NSID).await.unwrap();
+    }
+
+    /// The community claim is read from the verified token; absent, or not
+    /// a string, it is `None`.
+    #[tokio::test]
+    async fn the_community_claim_is_read_from_the_verified_token() {
+        let (_stub, auth, alice, _) = setup().await;
+        let v = auth.verify(&alice.token(|_, _| {}), NSID).await.unwrap();
+        assert_eq!(v.community_client, None);
+        let t = alice.token_with(serde_json::json!({COMMUNITY_CLAIM: "https://a.example/c"}), |_| {});
+        let v = auth.verify(&t, NSID).await.unwrap();
+        assert_eq!(v.community_client.as_deref(), Some("https://a.example/c"));
+        let t = alice.token_with(serde_json::json!({COMMUNITY_CLAIM: 7}), |_| {});
+        assert_eq!(auth.verify(&t, NSID).await.unwrap().community_client, None);
     }
 
     #[tokio::test]

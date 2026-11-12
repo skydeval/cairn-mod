@@ -120,6 +120,16 @@ pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
         return None;
     }
     let public = l.identity(Side::Public)?;
+    // "Who can report" (`crate::model::labeler::reporting`): hidden on
+    // purpose is not a setup problem, and community only is said plainly.
+    if l.reporting.hides_from_other_apps() {
+        return Some(Reportable {
+            what: "nothing in other apps, on purpose".into(),
+            why: format!("{HIDDEN} {COMMUNITY_ONLY}"),
+            nothing: false,
+            no_posts: false,
+        });
+    }
     let (definitions, reasons) = (entry.definitions.get(), entry.reasons.get());
     let record = local_record(
         &l,
@@ -129,12 +139,27 @@ pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
         mode,
         "",
     );
-    Some(of_record(
+    let mut r = of_record(
         record.as_ref(),
         mode,
         l.identity(Side::Private).is_some(),
-    ))
+    );
+    if l.reporting.community_only {
+        r.why = if r.why.is_empty() {
+            COMMUNITY_ONLY.to_owned()
+        } else {
+            format!("{} {COMMUNITY_ONLY}", r.why)
+        };
+    }
+    Some(r)
 }
+
+/// Said when a labeler hides reporting from other apps.
+const HIDDEN: &str = "Its Who can report tab hides reporting from other apps.";
+
+/// Said when a labeler is community only.
+const COMMUNITY_ONLY: &str = "Only community members signed in to Horizon through an Aurora \
+     Locus PDS can send reports; cairn refuses the rest (its Who can report tab).";
 
 #[cfg(test)]
 mod tests {

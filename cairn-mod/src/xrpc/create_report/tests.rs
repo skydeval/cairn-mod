@@ -392,6 +392,77 @@ async fn a_taken_down_reporter_may_only_appeal(pool: PgPool) {
 
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
+/// The "community only" setting: by default a report with no community
+/// claim is taken; once set, only a token whose claim is an accepted client
+/// is, and every other report is `403 CommunityOnly` with nothing written.
+#[crate::testing::cairn_test]
+async fn a_community_only_labeler_takes_reports_only_with_an_accepted_claim(pool: PgPool) {
+    use crate::auth::service::COMMUNITY_CLAIM;
+    use crate::model::labeler::reporting::{self, DEFAULT_CLIENTS, Reporting};
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool);
+    let v1 = value(POST_PRIVATE, 1);
+    *r.intake.index.answer.lock().unwrap() = Some(e5_version(&v1));
+    let who = e.issuer(REPORTER);
+    let report = || body(REASON, post_subject(&cid_of(&v1)));
+    let plain = || bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let with_client = |client: &str| {
+        bearer(&who.token_with(json!({ COMMUNITY_CLAIM: client }), |c| {
+            c.lxm = CREATE_REPORT.into();
+        }))
+    };
+
+    // The default: any app, any PDS.
+    handle(&r, &plain(), &report()).await.unwrap();
+
+    reporting::save(
+        &pool,
+        "did:plc:admin",
+        1,
+        &Reporting {
+            community_only: true,
+            ..Reporting::default()
+        },
+    )
+    .await
+    .unwrap();
+    e.state.registry.reload(1).await.unwrap();
+    let audit: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM config_change WHERE kind = $1 AND labeler_id = 1")
+            .bind(reporting::AUDIT_KIND)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audit, 1, "the change is audited");
+
+    let before = rows(&pool).await;
+    let calls = *r.intake.index.calls.lock().unwrap();
+    for (name, headers) in [
+        ("no claim", plain()),
+        ("another app", with_client("https://other.example/client.json")),
+    ] {
+        let err = handle(&r, &headers, &report()).await.unwrap_err();
+        assert_eq!(
+            (err.status().as_u16(), &*err.body().error),
+            (403, "CommunityOnly"),
+            "{name}"
+        );
+        assert_eq!(
+            err.body().message.as_deref(),
+            Some(reporting::REFUSAL_MESSAGE)
+        );
+    }
+    assert_eq!(rows(&pool).await, before, "nothing written on a refusal");
+    assert_eq!(*r.intake.index.calls.lock().unwrap(), calls, "nothing read");
+
+    // Horizon's client, signed in through a Locus PDS.
+    let out = handle(&r, &with_client(DEFAULT_CLIENTS[0]), &report())
+        .await
+        .unwrap();
+    assert_eq!(out["reportedBy"], REPORTER);
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
 #[crate::testing::cairn_test]
 async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool) {
     let e = env(&pool).await;

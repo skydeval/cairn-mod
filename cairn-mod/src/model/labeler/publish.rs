@@ -44,7 +44,8 @@ use url::Url;
 
 use super::registry::{DocMode, Entry, Identity, Kind, Labeler, Registry, Side};
 use crate::cli::publish_service_record::{
-    REASON_SET_COLLECTION, SERVICE_COLLECTION, private_service_record, service_record_for,
+    REASON_SET_COLLECTION, SERVICE_COLLECTION, hide_report_lists, private_service_record,
+    service_record_for,
 };
 use crate::clients::did::{DidResolver, Freshness};
 use crate::clients::http::{HttpClient, Limits};
@@ -129,13 +130,12 @@ pub fn local_record(
     match kind {
         RecordKind::Service if public_moderation => {
             let has_twin = l.identity(Side::Private).is_some();
-            Some(service_record_for(
-                mode?,
-                has_twin,
-                reasons,
-                definitions,
-                created_at,
-            ))
+            let mut r = service_record_for(mode?, has_twin, reasons, definitions, created_at);
+            // "Also hide reporting from other apps" (`super::reporting`).
+            if l.reporting.hides_from_other_apps() {
+                hide_report_lists(&mut r);
+            }
+            Some(r)
         }
         // A twin's record and a labels-only record have the same shape:
         // the value set, and the three lists present and empty.

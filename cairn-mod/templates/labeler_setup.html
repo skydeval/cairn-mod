@@ -82,6 +82,8 @@
 <label><input type="radio" name="source" value="default" checked> The default set</label>
 <label><input type="radio" name="source" value="copy"> A copy of <select name="from">{% for (oid, oname) in facts.others %}<option value="{{ oid }}">{{ oname }}</option>{% endfor %}</select></label>
 <label><input type="radio" name="source" value="empty"> Empty</label>
+{% if moderation %}<p class="muted">Optional: you can change this later on the labeler's Who can report tab.</p>
+{% include "reporting_fields.html" %}{% endif %}
 <button>Save and continue</button></form>
 {% else if step == 8 %}<h2>Private twin</h2>
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">As set up now, apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}

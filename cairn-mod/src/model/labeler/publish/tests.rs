@@ -326,6 +326,77 @@ async fn a_missing_record_and_a_failed_read_are_stored(pool: PgPool) {
     assert!(p.blocked().unwrap().contains("scope is unknown"));
 }
 
+/// The "community only" setting's "also hide reporting from other apps":
+/// the public service record keeps its normal report lists until it is
+/// set, then carries the three lists present and empty; the reason set is
+/// unchanged.
+#[test]
+fn hiding_reporting_publishes_empty_report_lists() {
+    use crate::model::labeler::reporting::Reporting;
+    let loaded = config_with("postgres://u@h/d", "/k", "");
+    let (reasons, labels) = crate::cli::publish_service_record::load_lists(&loaded).unwrap();
+    let identity = Identity {
+        id: 2,
+        uuid: "00000000-0000-0000-0000-000000000002".into(),
+        side: Side::Public,
+        did: "did:plc:mod2".into(),
+        origin: "https://mod2.example".into(),
+        host: "mod2.example".into(),
+        doc_mode: DocMode::Plc,
+        pds_url: None,
+        repo_key: None,
+        active_key: None,
+        handle: None,
+    };
+    let mut l = Labeler {
+        id: 2,
+        slug: "mod2".into(),
+        display_name: "mod2".into(),
+        kind: Kind::Moderation,
+        state: "active".into(),
+        is_primary: false,
+        identities: vec![identity.clone()],
+        reporting: Reporting::default(),
+    };
+    let service = |l: &Labeler| {
+        local_record(
+            l,
+            &identity,
+            RecordKind::Service,
+            (&labels, &reasons),
+            Some(Mode::Community),
+            "t",
+        )
+        .unwrap()
+    };
+    let normal = service(&l);
+    assert!(!normal["reasonTypes"].as_array().unwrap().is_empty());
+    assert_eq!(normal["subjectTypes"], json!(["account", "record"]));
+    assert!(!normal["subjectCollections"].as_array().unwrap().is_empty());
+
+    // Community only alone keeps the lists.
+    l.reporting.community_only = true;
+    assert_eq!(service(&l), normal);
+
+    l.reporting.hide_other_apps = true;
+    let hidden = service(&l);
+    for k in ["reasonTypes", "subjectTypes", "subjectCollections"] {
+        assert_eq!(hidden[k], json!([]), "{k}");
+    }
+    assert_eq!(hidden["policies"], normal["policies"], "labels unchanged");
+    let set = |l: &Labeler| {
+        local_record(
+            l,
+            &identity,
+            RecordKind::ReasonSet,
+            (&labels, &reasons),
+            Some(Mode::Community),
+            "t",
+        )
+    };
+    assert_eq!(set(&l), set(&Labeler { reporting: Reporting::default(), ..l.clone() }));
+}
+
 /// The plan's hash covers what is written: the same lists hash the same,
 /// an edited definition does not.
 #[test]
@@ -353,6 +424,7 @@ fn the_hash_follows_what_would_be_written() {
         state: "active".into(),
         is_primary: false,
         identities: vec![identity.clone()],
+        reporting: Default::default(),
     };
     let mk = |labels: &LabelValues| {
         let local = local_record(

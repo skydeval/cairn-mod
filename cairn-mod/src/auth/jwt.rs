@@ -45,6 +45,9 @@ pub struct Parsed {
     pub header: Header,
     /// The claims.
     pub claims: Claims,
+    /// Every claim of the payload, the ones [`Claims`] does not name
+    /// included (the community claim, [`super::service::COMMUNITY_CLAIM`]).
+    pub payload: serde_json::Map<String, serde_json::Value>,
     /// The bytes the signature covers.
     pub signing_input: Vec<u8>,
     /// The signature.
@@ -85,7 +88,10 @@ pub fn parse(token: &str) -> Result<Parsed, ParseError> {
     let claim_bytes = URL_SAFE_NO_PAD.decode(p).map_err(|_| ParseError::Base64)?;
     let signature = URL_SAFE_NO_PAD.decode(s).map_err(|_| ParseError::Base64)?;
     let header: Header = serde_json::from_slice(&header_bytes).map_err(|_| ParseError::Header)?;
-    let claims: Claims = serde_json::from_slice(&claim_bytes).map_err(|_| ParseError::Claims)?;
+    let payload: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&claim_bytes).map_err(|_| ParseError::Claims)?;
+    let claims: Claims = serde_json::from_value(serde_json::Value::Object(payload.clone()))
+        .map_err(|_| ParseError::Claims)?;
     let mut signing_input = Vec::with_capacity(h.len() + 1 + p.len());
     signing_input.extend_from_slice(h.as_bytes());
     signing_input.push(b'.');
@@ -93,14 +99,20 @@ pub fn parse(token: &str) -> Result<Parsed, ParseError> {
     Ok(Parsed {
         header,
         claims,
+        payload,
         signing_input,
         signature,
     })
 }
 
 /// Assemble a token from a header, claims and a signing function over the
-/// signing input (used by cairn's outbound signer and by tests).
-pub fn assemble(header: &Header, claims: &Claims, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
+/// signing input (used by cairn's outbound signer and by tests; a test may
+/// pass a JSON object with claims [`Claims`] does not name).
+pub fn assemble(
+    header: &Header,
+    claims: &impl Serialize,
+    sign: impl FnOnce(&[u8]) -> Vec<u8>,
+) -> String {
     let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).expect("header json"));
     let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("claims json"));
     let input = format!("{h}.{p}");

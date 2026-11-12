@@ -74,6 +74,9 @@
 {% call locale_blocks() %}
 <button>Save</button>{% if form.existing %} <a href="/ui/labelers/{{ id }}/reasons">Cancel</a>{% endif %}</form></section>{% endif %}
 {% endif %}
+{% if tab == "reporting" && moderation %}<section class="card"><form method="post" action="/ui/labelers/{{ id }}/reporting" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="save">
+{% include "reporting_fields.html" %}
+{% if can_definitions %}<button>Save</button>{% else %}<p class="muted">Changing this needs the labeler.definitions permission.</p>{% endif %}</form></section>{% endif %}
 {% if tab == "requests" %}<p class="muted not-available">User requests and rules are not available yet.</p>{% endif %}
 {% if tab == "keys" %}
 <p class="muted">Each identity's signing keys. Rotation is not available yet.</p>

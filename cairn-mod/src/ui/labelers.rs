@@ -49,6 +49,7 @@ use crate::model::label_values::{Blurs, DefaultSetting, LabelDefinition, LabelVa
 use crate::model::labeler::account::{self, AccountError};
 use crate::model::labeler::keys::{self, KeyError};
 use crate::model::labeler::registry::{DocMode, Identity, Kind, Labeler, Side};
+use crate::model::labeler::reporting::{self, Reporting};
 use crate::model::labeler::setup::{
     self, CONTRACT_NEEDED, DocCheck, IdentityInput, List, ListSource, SetupError,
 };
@@ -354,6 +355,7 @@ fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
     let mut tabs = vec![("", "Overview"), ("definitions", "Definitions")];
     if l.kind == Kind::Moderation {
         tabs.push(("reasons", "Reasons"));
+        tabs.push(("reporting", "Who can report"));
         tabs.push(("twin", "Private twin"));
     } else {
         tabs.push(("requests", "Requests and rules"));
@@ -756,11 +758,49 @@ struct LabelerTemplate<'a> {
     summary: String,
     /// The entry form (Definitions or Reasons).
     form: EntryForm,
+    /// The "Who can report" form.
+    reporting: ReportingView,
 }
 
-const LABELER_TABS: [&str; 7] = [
+/// The "Who can report" form's values (the tab and wizard step 7).
+#[derive(Debug, Clone, Default)]
+pub struct ReportingView {
+    /// Community only.
+    pub community_only: bool,
+    /// Also hide reporting from other apps.
+    pub hide_other_apps: bool,
+    /// The accepted apps, one per line, when not the default; else empty.
+    pub clients: String,
+    /// The default accepted apps.
+    pub defaults: Vec<&'static str>,
+}
+
+impl ReportingView {
+    fn of(r: &Reporting) -> Self {
+        Self {
+            community_only: r.community_only,
+            hide_other_apps: r.hide_other_apps,
+            clients: r.clients.as_deref().unwrap_or_default().join("\n"),
+            defaults: reporting::DEFAULT_CLIENTS.to_vec(),
+        }
+    }
+}
+
+/// The "Who can report" form's fields: `community_only`, `hide_other_apps`
+/// and `clients` (one OAuth `client_id` per line; empty for the default).
+fn reporting_of(f: &Fields) -> Result<Reporting, String> {
+    let community_only = f.on("community_only");
+    Ok(Reporting {
+        community_only,
+        clients: reporting::parse_clients(f.get("clients"))?,
+        hide_other_apps: community_only && f.on("hide_other_apps"),
+    })
+}
+
+const LABELER_TABS: [&str; 8] = [
     "definitions",
     "reasons",
+    "reporting",
     "twin",
     "requests",
     "keys",
@@ -1063,6 +1103,7 @@ async fn labeler_page_with(
             q,
             summary,
             form,
+            reporting: ReportingView::of(&l.reporting),
         },
     ))
 }
@@ -1187,7 +1228,7 @@ pub async fn tab_post(
     };
     let l = entry.labeler.get();
     let perm = match tab {
-        "definitions" | "reasons" => Perm::Definitions,
+        "definitions" | "reasons" | "reporting" => Perm::Definitions,
         "keys" => Perm::Setup,
         _ => return no_store(page(StatusCode::NOT_FOUND, "labelers", "Nothing to do.")),
     };
@@ -1253,6 +1294,19 @@ pub async fn tab_post(
         ("reasons", "default") => setup::default_reasons(&st.pool, &s.did, id)
             .await
             .map(|()| String::new()),
+        ("reporting", "save") => match reporting_of(&f) {
+            Ok(r) => {
+                let republish = r.hides_from_other_apps() != l.reporting.hides_from_other_apps();
+                reporting::save(&st.pool, &s.did, id, &r).await.map(|()| {
+                    if republish {
+                        "Saved. Publish this labeler so other apps see the change.".to_owned()
+                    } else {
+                        String::new()
+                    }
+                })
+            }
+            Err(m) => Err(SetupError::Refused(m)),
+        },
         ("keys", "delete_orphan") => match key.parse::<i64>() {
             Ok(key_id) => {
                 let owned: Result<bool, sqlx::Error> = sqlx::query_scalar(
@@ -1500,6 +1554,8 @@ struct SetupTemplate<'a> {
     missing: Vec<&'static str>,
     contract_needed: String,
     facts: StepFacts,
+    /// Step 7's optional "Who can report".
+    reporting: ReportingView,
 }
 
 fn action_of(id: i64, step: u8, side: Side) -> String {
@@ -1564,6 +1620,7 @@ async fn new_response(st: &UiState, s: &Session, code: StatusCode, notice: &str)
                 CONTRACT_NEEDED.to_owned()
             },
             facts: StepFacts::default(),
+            reporting: ReportingView::default(),
         },
     ))
 }
@@ -1839,6 +1896,7 @@ async fn step_response(
             missing,
             contract_needed: String::new(),
             facts,
+            reporting: ReportingView::of(&l.reporting),
         },
     ))
 }
@@ -2000,11 +2058,26 @@ pub async fn step_post(
                     "Choose default, a copy, or empty.".into(),
                 )),
             };
-            match source {
-                Ok(src) => setup::start_lists(&st.pool, &s.did, id, src)
-                    .await
-                    .map(|()| None),
-                Err(e) => Err(e),
+            // The optional "Who can report", checked before anything is
+            // written; saved only for a moderation labeler, when changed.
+            let reporting = if l.kind == Kind::Moderation {
+                reporting_of(&f)
+                    .map(|r| (r != l.reporting).then_some(r))
+                    .map_err(SetupError::Refused)
+            } else {
+                Ok(None)
+            };
+            match (source, reporting) {
+                (Ok(src), Ok(rep)) => match setup::start_lists(&st.pool, &s.did, id, src).await {
+                    Ok(()) => match rep {
+                        Some(r) => reporting::save(&st.pool, &s.did, id, &r)
+                            .await
+                            .map(|()| None),
+                        None => Ok(None),
+                    },
+                    Err(e) => Err(e),
+                },
+                (Err(e), _) | (_, Err(e)) => Err(e),
             }
         }
         8 => {

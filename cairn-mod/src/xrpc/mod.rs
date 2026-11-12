@@ -179,6 +179,9 @@ pub struct Caller {
     /// Its effective grants on the labeler; `None` for a non-member (only
     /// the methods allows).
     pub role: Option<Grants>,
+    /// The verified token's community claim
+    /// ([`crate::auth::service::COMMUNITY_CLAIM`]), when it carried one.
+    pub community_client: Option<String>,
 }
 
 /// Verify the request's service JWT for `nsid` and admit the issuer
@@ -206,6 +209,7 @@ pub async fn caller(
     Ok(Caller {
         did: verified.iss,
         role,
+        community_client: verified.community_client,
     })
 }
 
