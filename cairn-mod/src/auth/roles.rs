@@ -24,9 +24,11 @@
 //! decides anything is the stored-token checks of  (`managerRole`,
 //! protected tags), where the caller's tier is [`Grants::token`].
 //!
-//! **No reveal permission**: reveal, the
+//! **No reveal permission in cairn**: reveal, the
 //! private-post listing and context reads are open to every member of the
-//! moderation team; `cases.view` is in every role.
+//! moderation team; `cases.view` is in every role. `horizon.reveal`
+//! governs Horizon's Reveal, through prism, only; nothing in
+//! cairn checks it.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
 //! `app.bsky.feed.generator` record needs `takedowns.feedgen` as well as
@@ -275,6 +277,10 @@ permissions! {
     /// Publish.
     LabelerPublish = "labeler.publish", Labeler,
         "publish the labeler's records";
+    /// Reveal in Horizon, through prism. No call site in
+    /// cairn: prism reads its holders (`tools.cairn.team.getRevealHolders`).
+    HorizonReveal = "horizon.reveal", Labeler,
+        "use Reveal in Horizon (via prism) on this labeler's private posts";
 }
 
 impl Permission {
@@ -371,10 +377,12 @@ pub const INSTANCE_SCOPE: Perms = Perms::of(&[
 pub const OWNER_PERMS: Perms = Perms::all();
 
 /// The built-in `admin`: everything but `instance.labelers` and
-/// `instance.roles`.
+/// `instance.roles`, and `horizon.reveal`, which only
+/// `owner` holds by default.
 pub const ADMIN_PERMS: Perms = Perms::all().minus_const(Perms::of(&[
     Permission::InstanceLabelers,
     Permission::InstanceRoles,
+    Permission::HorizonReveal,
 ]));
 
 /// The built-in `moderator`: today's moderator gates.

@@ -39,6 +39,9 @@
 //! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` (, [`scheduled`]);
+//! - `tools.cairn.team.getRevealHolders` (prism only: who may use Reveal in
+//!   Horizon on this labeler) and `tools.cairn.team.getMyPermissions` (the
+//!   caller's own permissions here), [`labeler_team`],  A5;
 //! - `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten` and
 //!   `notifyAccountReleased`, the primary's only: a trusted PDS's notices of
 //!   a labeler account it created, a write to one it manages for cairn, and
@@ -68,6 +71,7 @@ pub mod input;
 pub mod label;
 pub mod labeler_notify;
 pub mod labeler_profile;
+pub mod labeler_team;
 pub mod moderation;
 pub mod proxy;
 pub mod report;
@@ -615,6 +619,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", cairn_team::GET_VIEWER),
             get(cairn_team::get_viewer),
+        )
+        .route(
+            &format!("/xrpc/{}", labeler_team::GET_REVEAL_HOLDERS),
+            get(labeler_team::get_reveal_holders),
+        )
+        .route(
+            &format!("/xrpc/{}", labeler_team::GET_MY_PERMISSIONS),
+            get(labeler_team::get_my_permissions),
         )
         .route(
             &format!("/xrpc/{}", moderation::GET_RECORD),

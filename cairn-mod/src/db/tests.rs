@@ -125,6 +125,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "ozone_wire_default",
         "report_reason",
         "role",
+        //  A5.
+        "reveal_holders",
     ];
     want.sort();
     assert_eq!(tables, want);

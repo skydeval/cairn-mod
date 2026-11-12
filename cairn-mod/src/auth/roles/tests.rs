@@ -67,7 +67,7 @@ async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
 
 #[test]
 fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
-    assert_eq!(Permission::ALL.len(), 28);
+    assert_eq!(Permission::ALL.len(), 29);
     for p in Permission::ALL {
         assert_eq!(Permission::parse(p.id()), Some(*p));
         assert!(!p.description().is_empty());
@@ -79,15 +79,32 @@ fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
         Perms::from_ids(["cases.view", "later.thing"]).ids(),
         ["cases.view"]
     );
-    // skydeval's example "admin": every permission but five.
+    // skydeval's example "admin": every permission but five (and
+    // `horizon.reveal`, added later, A5).
     let example = OWNER_PERMS.minus(Perms::of(&[
         Permission::InstanceLabelers,
         Permission::InstanceRoles,
         Permission::LabelerSetup,
         Permission::LabelerDefinitions,
         Permission::LabelerPublish,
+        Permission::HorizonReveal,
     ]));
     assert!(example.within(ADMIN_PERMS));
+}
+
+/// A5: `horizon.reveal` is per labeler, held by `owner` alone among
+/// the built-ins, and gates nothing in cairn.
+#[test]
+fn horizon_reveal_is_the_owners_alone_by_default() {
+    let p = Permission::HorizonReveal;
+    assert_eq!(p.id(), "horizon.reveal");
+    assert_eq!(p.scope(), Scope::Labeler);
+    assert!(OWNER_PERMS.has(p));
+    assert!(Grants::owner().has(p));
+    for r in ROLES {
+        assert!(!built_in_perms(r).has(p), "{r}");
+    }
+    assert!(CALL_SITES.iter().all(|c| c.permission != p));
 }
 
 #[test]

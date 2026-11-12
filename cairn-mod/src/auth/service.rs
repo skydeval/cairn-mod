@@ -276,6 +276,26 @@ impl ServiceAuth {
         authorization: Option<&str>,
         nsid: &str,
     ) -> Result<Verified, AuthFailure> {
+        self.verify_header_to(authorization, nsid, &self.aud_did)
+            .await
+    }
+
+    /// [`Self::verify_header`] with `aud` the expected audience in place of
+    /// the verifier's own DID (bare or `#atproto_labeler`), every other
+    /// check unchanged (the one issuer included). For prism's
+    /// `tools.cairn.team.getRevealHolders` on a moderation labeler's public
+    /// origin: the private-label verifier (`iss` prism),
+    /// with `aud` that labeler's public DID.
+    ///
+    /// # Errors
+    ///
+    /// Any [`AuthFailure`].
+    pub async fn verify_header_to(
+        &self,
+        authorization: Option<&str>,
+        nsid: &str,
+        aud: &str,
+    ) -> Result<Verified, AuthFailure> {
         let token = authorization
             .and_then(|h| {
                 let (scheme, rest) = h.split_once(' ')?;
@@ -292,7 +312,7 @@ impl ServiceAuth {
             }
             return Err(AuthFailure::Missing);
         };
-        self.verify(token, nsid).await
+        self.verify_to(token, nsid, aud).await
     }
 
     /// Verify `token` for method `nsid` (see the module docs for the order).
@@ -301,7 +321,11 @@ impl ServiceAuth {
     ///
     /// Any [`AuthFailure`].
     pub async fn verify(&self, token: &str, nsid: &str) -> Result<Verified, AuthFailure> {
-        let result = self.verify_inner(token, nsid).await;
+        self.verify_to(token, nsid, &self.aud_did).await
+    }
+
+    async fn verify_to(&self, token: &str, nsid: &str, aud: &str) -> Result<Verified, AuthFailure> {
+        let result = self.verify_inner(token, nsid, aud).await;
         match &result {
             Ok(v) => tracing::info!(
                 event = "service_jwt_aud_form",
@@ -323,7 +347,16 @@ impl ServiceAuth {
         result
     }
 
-    async fn verify_inner(&self, token: &str, nsid: &str) -> Result<Verified, AuthFailure> {
+    async fn verify_inner(
+        &self,
+        token: &str,
+        nsid: &str,
+        aud: &str,
+    ) -> Result<Verified, AuthFailure> {
+        // An empty audience would accept a token whose `aud` is empty.
+        if aud.is_empty() {
+            return Err(AuthFailure::Aud);
+        }
         let parsed = jwt::parse(token)?;
         if !matches!(parsed.header.alg.as_str(), "ES256K" | "ES256") {
             return Err(AuthFailure::Alg);
@@ -366,12 +399,12 @@ impl ServiceAuth {
         if parsed.claims.lxm != nsid {
             return Err(AuthFailure::Lxm);
         }
-        let aud_form = if parsed.claims.aud == self.aud_did {
+        let aud_form = if parsed.claims.aud == aud {
             AudForm::Bare
         } else if parsed
             .claims
             .aud
-            .strip_prefix(self.aud_did.as_str())
+            .strip_prefix(aud)
             .is_some_and(|rest| rest == "#atproto_labeler")
         {
             AudForm::Labeler

@@ -35,7 +35,7 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
     let registry = crate::testing::labelers::import_primary(pool, &config).await;
     let private_auth = ServiceAuth::private_labels(
         config.private_labeler.did.as_str(),
-        "did:web:prism.example",
+        config.prism.did.as_str(),
         auth.resolver().clone(),
         Arc::new(clock.clone()),
     );
