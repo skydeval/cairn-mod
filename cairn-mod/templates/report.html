@@ -6,7 +6,7 @@
 {% block eyebrow %}Moderation · Report{% endblock %}
 {% block content %}
 <h1>Report {{ r.id }}</h1>
-{% if !r.notice.is_empty() %}<p class="notice">{{ r.notice }}</p>{% endif %}
+{% if !r.notice.is_empty() %}<p class="notice" data-notice>{{ r.notice }}</p>{% endif %}
 <p class="report-nav"><a class="list" href="{{ r.list }}">Back to the list</a>{% if !r.prev.is_empty() %} · <a class="prev" href="{{ r.prev }}">Previous report</a>{% endif %}{% if !r.next.is_empty() %} · <a class="next" href="{{ r.next }}">Next report</a>{% endif %}</p>
 <section class="card report-summary">
 <p class="badges"><span class="badge reason">{{ r.reason }}</span> <span class="badge status">{{ r.status }}</span> <span class="badge priority">priority {{ r.priority }}</span>{% if r.muted %} <span class="badge muted">muted</span>{% endif %}{% if r.automated %} <span class="badge automated">automated</span>{% endif %} <span class="badge queue">{{ r.queue }}</span></p>
@@ -19,35 +19,35 @@
 <section class="card claim">
 <h2>Claim</h2>
 {% if r.claimed_by.is_empty() %}<p class="unclaimed">Not claimed.</p>
-<form method="post" action="/ui/reports/{{ r.id }}/claim" class="claim-form">{% call back() %}
+<form method="post" action="/ui/reports/{{ r.id }}/claim" class="claim-form" hx-post="/ui/reports/{{ r.id }}/claim">{% call back() %}
 {% if r.admin %}<label>For <select name="did">{% for m in r.members %}<option value="{{ m.did }}"{% if m.did == did %} selected{% endif %}>{{ m.did }}{% if !m.handle.is_empty() %} ({{ m.handle }}){% endif %}</option>{% endfor %}</select></label>{% endif %}
 <button>Claim</button></form>
 {% else %}<p class="claimed-by">Claimed by {{ r.claimed_by }}{% if r.claimed_by_former %} <span class="former">(claimed by a former member)</span>{% endif %}</p>
-<form method="post" action="/ui/reports/{{ r.id }}/unclaim" class="unclaim-form">{% call back() %}<button class="secondary">Unclaim</button></form>
+<form method="post" action="/ui/reports/{{ r.id }}/unclaim" class="unclaim-form" hx-post="/ui/reports/{{ r.id }}/unclaim">{% call back() %}<button class="secondary">Unclaim</button></form>
 {% endif %}
 {{ viewers|safe }}
-<form hx-post="/ui/reports/{{ r.id }}/view" hx-trigger="load" hx-swap="none" class="viewer-claim"><input type="hidden" name="csrf" value="{{ r.csrf }}"></form>
+<form hx-post="/ui/reports/{{ r.id }}/view" hx-trigger="load" hx-target="this" hx-swap="none" class="viewer-claim"><input type="hidden" name="csrf" value="{{ r.csrf }}"></form>
 </section>
 {{ actions|safe }}
 <section class="card activities">
 <h2>Activity</h2>
-<form method="post" action="/ui/reports/{{ r.id }}/activity" class="note-form">{% call back() %}<input type="hidden" name="kind" value="note">
+<form method="post" action="/ui/reports/{{ r.id }}/activity" class="note-form" hx-post="/ui/reports/{{ r.id }}/activity">{% call back() %}<input type="hidden" name="kind" value="note">
 <label>Internal note <textarea name="internal_note"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
 <button>Add internal note</button></form>
-<form method="post" action="/ui/reports/{{ r.id }}/activity" class="public-note-form">{% call back() %}<input type="hidden" name="kind" value="note">
+<form method="post" action="/ui/reports/{{ r.id }}/activity" class="public-note-form" hx-post="/ui/reports/{{ r.id }}/activity">{% call back() %}<input type="hidden" name="kind" value="note">
 <label>Public note <textarea name="public_note"></textarea></label>
 {% if !r.public_warning.is_empty() %}<p class="note-warning">{{ r.public_warning }}</p>{% endif %}
 <button>Add public note</button></form>
-{% if r.can_escalate %}<form method="post" action="/ui/reports/{{ r.id }}/activity" class="escalate-form">{% call back() %}<input type="hidden" name="kind" value="escalate">
+{% if r.can_escalate %}<form method="post" action="/ui/reports/{{ r.id }}/activity" class="escalate-form" hx-post="/ui/reports/{{ r.id }}/activity">{% call back() %}<input type="hidden" name="kind" value="escalate">
 <label>Note <textarea name="internal_note"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
 <button>Escalate</button></form>{% endif %}
-{% if r.can_reopen %}<form method="post" action="/ui/reports/{{ r.id }}/activity" class="reopen-form">{% call back() %}<input type="hidden" name="kind" value="reopen">
+{% if r.can_reopen %}<form method="post" action="/ui/reports/{{ r.id }}/activity" class="reopen-form" hx-post="/ui/reports/{{ r.id }}/activity">{% call back() %}<input type="hidden" name="kind" value="reopen">
 <label>Note <textarea name="internal_note"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
 <button>Re-open</button></form>{% endif %}
-{% if r.actionable %}<form method="post" action="/ui/reports/{{ r.id }}/no-action" class="no-action-form">{% call back() %}<input type="hidden" name="cid" value="{{ r.cid }}">
+{% if r.actionable %}<form method="post" action="/ui/reports/{{ r.id }}/no-action" class="no-action-form" hx-post="/ui/reports/{{ r.id }}/no-action">{% call back() %}<input type="hidden" name="cid" value="{{ r.cid }}">
 <label>Note <textarea name="note"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}
 <label>Scope <select name="scope"><option value="this"{% if r.no_action_scope == "this" %} selected{% endif %}>Close this report only</option><option value="all">Close all open reports on subject</option><option value="types"{% if r.no_action_scope == "types" %} selected{% endif %}>Close reports of specific types</option></select></label>
@@ -63,7 +63,7 @@
 </section>
 {% if r.can_move %}<section class="card reassign">
 <h2>Reassign queue</h2>
-<form method="post" action="/ui/reports/{{ r.id }}/reassign" class="reassign-form">{% call back() %}
+<form method="post" action="/ui/reports/{{ r.id }}/reassign" class="reassign-form" hx-post="/ui/reports/{{ r.id }}/reassign">{% call back() %}
 <label>To <select name="queue">{% for m in r.moves %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}</select></label>
 <label>Comment <textarea name="comment"></textarea></label>
 {% if !r.note_warning.is_empty() %}<p class="note-warning">{{ r.note_warning }}</p>{% endif %}

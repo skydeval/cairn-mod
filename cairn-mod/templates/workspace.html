@@ -8,13 +8,13 @@
 <h1>Workspace</h1>
 <section class="card batch">
 <h2>Batch</h2>
-<form method="post" action="{{ paths.batch }}" class="inline">{% call csrf_input() %}<label>Batch id <input name="batch" value="{{ batch }}"></label> <button class="secondary">Save</button></form>
-<form method="post" action="{{ paths.batch }}" class="inline">{% call csrf_input() %}<input type="hidden" name="batch" value=""><button class="secondary">Regenerate</button></form>
-<form method="post" action="{{ paths.clear }}" class="inline">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
+<form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<label>Batch id <input name="batch" value="{{ batch }}"></label> <button class="secondary">Save</button></form>
+<form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<input type="hidden" name="batch" value=""><button class="secondary">Regenerate</button></form>
+<form method="post" action="{{ paths.clear }}" class="inline" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
 </section>
-<form method="post" action="{{ paths.add }}" class="inline">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
+<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
 {% if items.is_empty() %}<p class="empty">The workspace is empty. Add subjects here or from the Queue, Events and Subject screens.</p>{% else %}
-<form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML">
+<form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML" data-quiet>
 {% call csrf_input() %}
 <div class="scroll"><table class="workspace">
 <thead><tr><th>Select</th><th>Subject</th><th>Added</th><th>Scheduled</th><th class="actions"></th></tr></thead>
@@ -51,7 +51,7 @@
 <button class="secondary" formaction="{{ paths.email }}" hx-post="{{ paths.email }}">Email the selected accounts</button>
 </fieldset>{% endif %}
 </form>
-{% for i in items %}<form id="rm-{{ loop.index }}" method="post" action="{{ paths.remove }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ i.subject }}"></form>
+{% for i in items %}<form id="rm-{{ loop.index }}" method="post" action="{{ paths.remove }}" class="inline" hx-post="{{ paths.remove }}">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ i.subject }}"></form>
 {% endfor %}
 <section id="workspace-results" aria-live="polite"></section>{% endif %}
 {% endblock %}

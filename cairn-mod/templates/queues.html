@@ -7,8 +7,9 @@
 {% block content %}
 <h1>Queues</h1>
 <p class="muted">Report queues, their routing rules and today's figures.</p>
+<div id="queues" hx-target="this">
 {% if queues.is_empty() %}<p class="empty">No queues.</p>{% endif %}
-{% for q in queues %}<section class="card queue" id="queue-{{ q.id }}">
+{% for q in queues %}<section class="card queue" id="queue-{{ q.id }}" hx-target="this">
 <h2>{{ q.name }} <span class="queue-id">#{{ q.id }}</span>{% if !q.enabled %} <span class="disabled">disabled</span>{% endif %}{% if q.strict %} <span class="strict">strict access</span>{% endif %}</h2>
 {% if !q.description.is_empty() %}<p class="description">{{ q.description }}</p>{% endif %}
 <div class="queue-stats">{% if let Some(f) = q.figures %}<div class="stat"><span class="l">Pending</span><span class="n">{{ f.pending }}</span></div><div class="stat"><span class="l">Past target</span><span class="n">{{ f.overdue }}</span></div><div class="stat"><span class="l">Inbound today</span><span class="n">{{ f.inbound }}</span></div><div class="stat"><span class="l">Closed today</span><span class="n">{{ f.closed }}</span></div>
@@ -21,27 +22,27 @@
 <dt>Recommended labels</dt><dd>{{ q.recommended_labels }}</dd></dl>
 <h3>Members</h3>
 {% if q.members.is_empty() %}<p class="empty">No members.</p>{% endif %}
-<ul class="members">{% for m in q.members %}<li class="queue-member">{{ m.did }}{% if m.former %} (former member){% endif %}{% if admin %} <form method="post" action="/ui/queues/leave" class="remove-member">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove</button></form>{% endif %}</li>
+<ul class="members">{% for m in q.members %}<li class="queue-member">{{ m.did }}{% if m.former %} (former member){% endif %}{% if admin %} <form method="post" action="/ui/queues/leave" class="remove-member" hx-confirm="Remove {{ m.did }} from this queue?" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><input type="hidden" name="did" value="{{ m.did }}"><button class="danger">Remove</button></form>{% endif %}</li>
 {% endfor %}</ul>
-{% if q.can_join %}<form method="post" action="/ui/queues/join" class="join-form">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button>Join</button></form>{% endif %}
-{% if q.joined && edit %}<form method="post" action="/ui/queues/leave" class="leave-form">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button class="secondary">Leave</button></form>{% endif %}
-{% if admin %}<form method="post" action="/ui/queues/join" class="add-member">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
+{% if q.can_join %}<form method="post" action="/ui/queues/join" class="join-form" hx-post="/ui/queues/join">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button>Join</button></form>{% endif %}
+{% if q.joined && edit %}<form method="post" action="/ui/queues/leave" class="leave-form" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button class="secondary">Leave</button></form>{% endif %}
+{% if admin %}<form method="post" action="/ui/queues/join" class="add-member" hx-post="/ui/queues/join">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
 <label>Add member <select name="did">{% for d in team %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select></label><button>Add</button></form>{% endif %}
-{% if edit %}<form method="post" action="/ui/queues/update" class="edit-form">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
+{% if edit %}<form method="post" action="/ui/queues/update" class="edit-form" hx-post="/ui/queues/update">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
 <label>Name <input name="name" value="{{ q.name }}"></label>
 <label>Description <input name="description" value="{{ q.description }}"></label>
 <label>Recommended labels <input name="recommended_labels" value="{{ q.recommended_labels }}"></label>
 {% if admin %}<label>Strict access <select name="strict"><option value="">unchanged</option><option value="true">on</option><option value="false">off</option></select></label>{% endif %}
 <button>Save</button></form>
-<form method="post" action="/ui/queues/update" class="enable-form">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">{% if q.enabled %}<input type="hidden" name="enabled" value="false"><button class="secondary">Disable</button>{% else %}<input type="hidden" name="enabled" value="true"><button class="secondary">Enable</button>{% endif %}</form>
-<form method="post" action="/ui/queues/delete" class="delete-form">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
+<form method="post" action="/ui/queues/update" class="enable-form" hx-post="/ui/queues/update">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">{% if q.enabled %}<input type="hidden" name="enabled" value="false"><button class="secondary">Disable</button>{% else %}<input type="hidden" name="enabled" value="true"><button class="secondary">Enable</button>{% endif %}</form>
+<form method="post" action="/ui/queues/delete" class="delete-form" hx-target="#queues" hx-confirm="Delete the queue {{ q.name }}?" hx-post="/ui/queues/delete">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
 <label>Move its reports that are not closed to <select name="target"><option value="">Unmatched</option>{% for o in queues %}{% if o.id != q.id && o.enabled %}<option value="{{ o.id }}">{{ o.name }}</option>{% endif %}{% endfor %}</select></label>
 <button class="danger">Delete</button></form>{% endif %}
 </section>
 {% endfor %}
 {% if edit %}<section class="card create">
 <h2>Create a queue</h2>
-<form method="post" action="/ui/queues/create" class="create-form">{% call csrf_input() %}
+<form method="post" action="/ui/queues/create" class="create-form" hx-post="/ui/queues/create">{% call csrf_input() %}
 <label>Name <input name="name" required></label>
 <fieldset><legend>Subject types</legend><label><input type="checkbox" name="subject_type" value="account"> account</label> <label><input type="checkbox" name="subject_type" value="record"> record</label></fieldset>
 <label>Collection <select name="collection"><option value="">any</option>{% for c in collections %}<option value="{{ c.nsid }}">{{ c.nsid }}{% if !c.mark.is_empty() %} ({{ c.mark }}){% endif %}</option>{% endfor %}</select></label>
@@ -53,11 +54,12 @@
 {% if admin %}<label><input type="checkbox" name="strict"> Strict access</label>{% endif %}
 <button>Create</button></form>
 </section>
-<section class="card route">
+<section class="card route" id="route-reports" hx-target="this">
 <h2>Route reports</h2>
 <p>Route the unmatched reports that are not closed, in a range of report ids (at most 5000), through the enabled queues.</p>
-<form method="post" action="/ui/queues/route" class="route-form">{% call csrf_input() %}
+<form method="post" action="/ui/queues/route" class="route-form" hx-post="/ui/queues/route">{% call csrf_input() %}
 <label>From report <input name="start" inputmode="numeric"></label> <label>to <input name="end" inputmode="numeric"></label>
 <button>Route</button></form>
 </section>{% endif %}
+</div>
 {% endblock %}

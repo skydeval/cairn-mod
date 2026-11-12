@@ -7,7 +7,7 @@
 <h1>Takedown</h1>
 <p class="banner{% if failed %} bad{% endif %}">{{ head }}</p>
 {% if !lines.is_empty() %}<ul class="strike-steps">{% for l in lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
-{% match retry %}{% when Some with (r) %}<form method="post" action="{{ retry_path }}" class="strike-retry"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% match retry %}{% when Some with (r) %}<form method="post" action="{{ retry_path }}" class="strike-retry" hx-post="{{ retry_path }}"><input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="subject" value="{{ r.subject }}"><input type="hidden" name="duration" value="{{ r.duration }}">
 <input type="hidden" name="comment" value="{{ r.comment }}">{% for p in r.policies %}<input type="hidden" name="policy" value="{{ p }}">{% endfor %}
 <input type="hidden" name="severity" value="{{ r.severity }}"><input type="hidden" name="suspension_start" value="{{ r.suspension_start }}">

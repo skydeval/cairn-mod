@@ -15,8 +15,8 @@
 <button class="secondary">Filter</button>
 </form>
 {% if cards.is_empty() %}<p class="empty">No scheduled actions.</p>{% else %}
-<form method="post" action="{{ cancel_path }}" class="stack">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+<form method="post" action="{{ cancel_path }}" class="stack" hx-confirm="Cancel the selected scheduled actions?" hx-post="{{ cancel_path }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="/ui/scheduled-actions">
 {% for c in cards %}<article class="card scheduled">
 <h2>#{{ c.id }} <span class="pill {{ c.pill }}">{{ c.status }}</span></h2>
 {% if can_cancel && c.pending %}<label class="check"><input type="checkbox" name="did" value="{{ c.did }}"> Select to cancel</label>{% endif %}

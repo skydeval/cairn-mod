@@ -1,7 +1,7 @@
 {% extends "screen.html" %}
 {% block title %}analytics detail{% endblock %}
 {% block nav %}{% let current = "analytics" %}{% include "nav.html" %}{% endblock %}
-{% block banners %}{% include "status.html" %}{% if !notice.is_empty() %}<p class="banner ok">{{ notice }}</p>{% endif %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% if !notice.is_empty() %}<p class="banner ok" data-notice>{{ notice }}</p>{% endif %}{% endblock %}
 {% block eyebrow %}Moderation · Analytics · Detail{% endblock %}
 {% block content %}
 <h1>{{ group_name }}</h1>
@@ -29,7 +29,7 @@
 {% if can_refresh %}<section class="card refresh">
 <h2>Recompute stats</h2>
 <p class="muted">Recomputes each day of the range from the reports (at most 31 days per request{% if !refresh_queue.is_empty() %}, this queue only{% endif %}). A recompute never marks a day final.</p>
-<form method="post" action="/ui/analytics/refresh" class="stack refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ group_query }}"><input type="hidden" name="queue" value="{{ refresh_queue }}">
+<form method="post" action="/ui/analytics/refresh" class="stack refresh-form" hx-post="/ui/analytics/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ group_query }}"><input type="hidden" name="queue" value="{{ refresh_queue }}">
 <label>From <input name="start" value="{{ start }}" required></label>
 <label>To <input name="end" value="{{ end }}" required></label>
 <button>Recompute</button></form>

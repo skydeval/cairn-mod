@@ -34,7 +34,7 @@
 <section class="card reindex-notes"><h2>Re-index notes</h2>
 {% if view.notes.is_empty() %}<p class="empty">None.</p>{% endif %}
 <ul>{% for n in view.notes %}<li class="note" id="note-{{ n.id }}">#{{ n.id }} {{ n.subject }} ({{ n.at }}{% if !n.prism_last_answer.is_empty() %}, prism's last answer `{{ n.prism_last_answer }}`{% endif %}): {{ n.text }}
-{% if can_resolve %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ n.id }}"><label>Reason <input name="reason" required></label><button>Resolve</button></form>{% endif %}</li>
+{% if can_resolve %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form" hx-post="/ui/reindex-note/resolve"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ n.id }}"><label>Reason <input name="reason" required></label><button>Resolve</button></form>{% endif %}</li>
 {% endfor %}</ul></section>
 <section class="card failing"><h2>Restores failing at prism</h2>
 {% if view.failing.is_empty() %}<p class="empty">None.</p>{% endif %}

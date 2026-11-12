@@ -17,11 +17,11 @@
 <section class="card">
 <h2>Reporter mute</h2>
 {% if reporter_muted_until.is_empty() %}<p>Reporting is not muted.</p>{% else %}<p>Reporting muted until {{ reporter_muted_until }}.</p>{% endif %}
-{% if enforce %}<form method="post" action="{{ action_path }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventMuteReporter">
+{% if enforce %}<form method="post" action="{{ action_path }}" class="inline" hx-post="{{ action_path }}">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventMuteReporter">
 <label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
 <label>Comment <input name="comment"></label>
 <button class="danger">Mute reporter</button></form>
-{% if !reporter_muted_until.is_empty() %}<form method="post" action="{{ action_path }}" class="inline">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventUnmuteReporter"><button class="secondary">Unmute reporter</button></form>{% endif %}{% endif %}
+{% if !reporter_muted_until.is_empty() %}<form method="post" action="{{ action_path }}" class="inline" hx-post="{{ action_path }}">{% call csrf_input() %}<input type="hidden" name="subject" value="{{ account }}"><input type="hidden" name="action" value="modEventUnmuteReporter"><button class="secondary">Unmute reporter</button></form>{% endif %}{% endif %}
 </section>
 <h2>Strike history</h2>
 {% if history.is_empty() %}<p class="empty">No strike events.</p>{% else %}

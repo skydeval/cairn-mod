@@ -1,4 +1,4 @@
-<section id="action-panel" class="card actions">
+<section id="action-panel" class="card actions" hx-target="this">
 <h2>Actions</h2>
 <p class="acting-as">Acting as {{ panel.labeler_name }}</p>
 {% macro hidden(action) %}<input type="hidden" name="csrf" value="{{ panel.csrf }}">
@@ -16,32 +16,32 @@
 {% when None %}{% endmatch %}{% endmacro %}
 {% macro target() %}{% match report %}{% when Some with (rp) %}{{ rp.path }}{% when None %}/ui/subject/action{% endmatch %}{% endmacro %}
 {% if !panel.moderation %}<p class="muted not-moderation">This labeler is labels-only: select a moderation labeler to act on a subject.</p>{% else if !panel.no_twin.is_empty() %}<p class="no-twin">{{ panel.no_twin }}</p>{% else %}
-<form method="post" action="{% call target() %}" class="action-acknowledge">{% call hidden("modEventAcknowledge") %}
+<form method="post" action="{% call target() %}" class="action-acknowledge" hx-post="{% call target() %}">{% call hidden("modEventAcknowledge") %}
 {% call comment_input() %}
 {% if !panel.is_record %}<label><input type="checkbox" name="cascade"> Also acknowledge the account's records</label>{% endif %}
 {% call report_fields(true, "this") %}<button>Acknowledge</button></form>
-<form method="post" action="{% call target() %}" class="action-escalate">{% call hidden("modEventEscalate") %}
+<form method="post" action="{% call target() %}" class="action-escalate" hx-post="{% call target() %}">{% call hidden("modEventEscalate") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Escalate</button></form>
-<form method="post" action="{% call target() %}" class="action-comment">{% call hidden("modEventComment") %}
+<form method="post" action="{% call target() %}" class="action-comment" hx-post="{% call target() %}">{% call hidden("modEventComment") %}
 {% call comment_input() %}
 <label><input type="checkbox" name="sticky"> Sticky</label>
 {% call report_fields(true, "this") %}<button>Comment</button></form>
-<form method="post" action="{% call target() %}" class="action-tag">{% call hidden("modEventTag") %}
+<form method="post" action="{% call target() %}" class="action-tag" hx-post="{% call target() %}">{% call hidden("modEventTag") %}
 <label>Add tags <input name="add"></label> <label>Remove tags <input name="remove"></label>
 <label>Duration <select name="duration"><option value="">none</option><option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Tag</button></form>
-{% if report.is_none() %}<form method="post" action="{% call target() %}" class="action-priority">{% call hidden("modEventPriorityScore") %}
+{% if report.is_none() %}<form method="post" action="{% call target() %}" class="action-priority" hx-post="{% call target() %}">{% call hidden("modEventPriorityScore") %}
 <label>Priority score (0–100) <input name="score" inputmode="numeric" required></label>
 {% call comment_input() %}<button class="secondary">Set priority</button></form>
-{% if panel.can_mute && !panel.is_record %}<form method="post" action="{% call target() %}" class="action-mute-reporter">{% call hidden("modEventMuteReporter") %}
+{% if panel.can_mute && !panel.is_record %}<form method="post" action="{% call target() %}" class="action-mute-reporter" hx-post="{% call target() %}">{% call hidden("modEventMuteReporter") %}
 <label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
 {% call comment_input() %}<button>Mute reporter</button></form>
-<form method="post" action="{% call target() %}" class="action-unmute-reporter">{% call hidden("modEventUnmuteReporter") %}
+<form method="post" action="{% call target() %}" class="action-unmute-reporter" hx-post="{% call target() %}">{% call hidden("modEventUnmuteReporter") %}
 {% call comment_input() %}<button class="secondary">Unmute reporter</button></form>{% endif %}{% endif %}
-<form method="post" action="{% call target() %}" class="action-resolve-appeal">{% call hidden("modEventResolveAppeal") %}
+<form method="post" action="{% call target() %}" class="action-resolve-appeal" hx-post="{% call target() %}">{% call hidden("modEventResolveAppeal") %}
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form>
 {% if panel.can_label %}
-<form method="post" action="{% call target() %}" class="action-label">{% call hidden("modEventLabel") %}
+<form method="post" action="{% call target() %}" class="action-label" hx-post="{% call target() %}">{% call hidden("modEventLabel") %}
 <fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
 {% endfor %}</fieldset>
 <fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
@@ -52,20 +52,20 @@
 {% call comment_input() %}{% call report_fields(true, "types") %}<button>Label</button></form>
 {% endif %}
 {% if panel.can_mute %}
-<form method="post" action="{% call target() %}" class="action-mute">{% call hidden("modEventMute") %}
+<form method="post" action="{% call target() %}" class="action-mute" hx-post="{% call target() %}">{% call hidden("modEventMute") %}
 <label>Duration (hours) <input name="duration" inputmode="numeric"></label>
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Mute</button></form>
-<form method="post" action="{% call target() %}" class="action-unmute">{% call hidden("modEventUnmute") %}
+<form method="post" action="{% call target() %}" class="action-unmute" hx-post="{% call target() %}">{% call hidden("modEventUnmute") %}
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Unmute</button></form>
 {% endif %}
 {% if panel.can_takedown %}{% if panel.takendown %}
-<form method="post" action="{% call target() %}" class="action-reverse">{% call hidden("modEventReverseTakedown") %}
+<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
 {% endfor %}{% call comment_input() %}{% call report_fields(true, "this") %}<button>Reverse takedown</button></form>
 {% else %}
-<form method="post" action="{% call target() %}" class="action-takedown">{% call hidden("modEventTakedown") %}
+<form method="post" action="{% call target() %}" class="action-takedown" hx-post="{% call target() %}">{% call hidden("modEventTakedown") %}
 {% if panel.is_record %}<p class="covers-media">{{ panel.covers_media }}</p>
 {% if !panel.covered.is_empty() %}<ul class="covered">{% for c in panel.covered %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
 {% if !panel.shared.is_empty() %}<p class="shared-blobs">{{ panel.shared }}</p>{% endif %}
@@ -79,13 +79,13 @@
 {% if !panel.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for s in panel.severities %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></label>{% endif %}
 <div class="strike-preview-slot" aria-live="polite"></div></div>{% endif %}
 {% if report.is_none() %}{% if !panel.cant_email.is_empty() %}<p class="email-warning auto-email-cant">{{ panel.cant_email }}</p>{% endif %}
-{% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration" hx-swap="innerHTML"></div>{% endif %}{% endif %}
+{% if !panel.auto_email_url.is_empty() %}<div class="auto-email-slot" hx-target="this" hx-get="{{ panel.auto_email_url }}" hx-trigger="change from:previous .strike-pickers" hx-include="previous .strike-pickers, #takedown-duration" hx-swap="innerHTML"></div>{% endif %}{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button class="danger">Take down</button></form>
 {% endif %}{% endif %}
-{% if report.is_none() %}{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
+{% if report.is_none() %}{% if panel.manual_reread %}<form method="post" action="/ui/subject/reread" class="action-reread" hx-post="/ui/subject/reread"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><button class="secondary">Manual re-read</button></form>
 {% endif %}
-{% for n in panel.resolvable_notes %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
+{% for n in panel.resolvable_notes %}<form method="post" action="/ui/reindex-note/resolve" class="resolve-form" hx-post="/ui/reindex-note/resolve"><input type="hidden" name="csrf" value="{{ panel.csrf }}">
 <input type="hidden" name="subject" value="{{ panel.subject }}"><input type="hidden" name="id" value="{{ n }}">
 <label>Resolve re-index note #{{ n }}: reason <input name="reason" required></label><button class="secondary">Resolve</button></form>
 {% endfor %}{% endif %}

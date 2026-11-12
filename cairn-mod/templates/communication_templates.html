@@ -5,6 +5,7 @@
 {% block eyebrow %}Moderation · Message templates{% endblock %}
 {% block content %}
 <h1>Message templates</h1>
+<div id="templates-list" data-oob>
 {% if rows.is_empty() %}<p class="empty">No templates.</p>{% else %}
 <div class="scroll"><table>
 <thead><tr><th>Name</th><th>Subject</th><th>Language</th><th>State</th><th>Last updated</th><th></th></tr></thead>
@@ -13,11 +14,12 @@
 {% endfor %}</tbody>
 </table></div>
 {% endif %}
-<section class="card">
+</div>
+<section class="card" id="template-new" hx-target="this">
 <h2>New template</h2>
 <p class="note-warning">{{ note }}</p>
 {% if !form.error.is_empty() %}<div class="banner bad">{{ form.error }}</div>{% endif %}
-<form method="post" action="/ui/communication-templates/create" class="stack template-form">
+<form method="post" action="/ui/communication-templates/create" class="stack template-form" hx-post="/ui/communication-templates/create">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Name <input name="name" value="{{ form.name }}" required></label>
 <label>Subject <input name="subject" value="{{ form.subject }}" required></label>

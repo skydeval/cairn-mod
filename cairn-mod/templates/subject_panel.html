@@ -1,4 +1,4 @@
-<div id="subject-panel" hx-get="{{ refresh }}" hx-trigger="{{ trigger }}" hx-swap="outerHTML">
+<div id="subject-panel" data-oob hx-target="this" hx-get="{{ refresh }}" hx-trigger="{{ trigger }}" hx-swap="outerHTML">
 <section class="card subject-status">
 <h2>{{ view.subject }}</h2>
 <p>{% if !view.handle.is_empty() %}{{ view.handle }} · {% endif %}{{ view.did }}</p>
