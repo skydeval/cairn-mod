@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% block head %}<meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+{% block head %}<meta name="htmx-config" content='{"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
 <script src="/ui/static/htmx-2.0.4.min.js" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"></script>
+<script src="/ui/static/live-1.js" integrity="sha384-ualSHIxFUitQv/apvY/NjE4Kv6bJc/22FaZEjrAdphI6tpqgtprNnUqRkYx3CM/1"></script>
 {% endblock %}
 {% block body %}<a class="skip" href="#main">Skip to content</a>
 <div class="layout">
 {% block nav %}{% endblock %}
-<main id="main">
+<main id="main" hx-target="this" hx-swap="outerHTML" hx-headers='{"X-Cairn-Live":"1"}'>
 {% block banners %}{% endblock %}
 <p class="eyebrow">{% block eyebrow %}{% endblock %}</p>
 {% block content %}{% endblock %}

@@ -9,5 +9,5 @@
 <button>Reveal</button></form></li>
 {% endfor %}</ul>
 <h3>Listed by prism</h3>
-<div hx-get="{{ listing }}" hx-trigger="load" hx-swap="innerHTML"></div>
+<div hx-target="this" hx-get="{{ listing }}" hx-trigger="load" hx-swap="innerHTML"></div>
 </section>

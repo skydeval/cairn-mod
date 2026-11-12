@@ -1,5 +1,5 @@
 <div class="banner{% if delivered %} ok{% else %} bad{% endif %} email-outcome">{{ outcome }} (event {{ id }})</div>
-{% if busy %}<form method="post" action="/ui/email/stage" class="stack email-resend" hx-post="/ui/email/stage" hx-target="#email-{{ mode }}" hx-swap="innerHTML">{% include "email_fields.html" %}
+{% if busy %}<form method="post" action="/ui/email/stage" class="stack email-resend" data-quiet hx-post="/ui/email/stage" hx-target="#email-{{ mode }}" hx-swap="innerHTML">{% include "email_fields.html" %}
 <p class="hint">{{ resend_note }}</p>
 <button>Send again</button></form>{% endif %}
 <form method="get" action="/ui/email/compose" class="inline" hx-get="/ui/email/compose" hx-target="#email-{{ mode }}" hx-swap="innerHTML"><input type="hidden" name="did" value="{{ draft.did }}"><input type="hidden" name="mode" value="{{ mode }}"><input type="hidden" name="anyway" value="on"><button class="secondary">Write another</button></form>

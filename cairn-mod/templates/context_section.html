@@ -11,7 +11,7 @@
 <button>Reveal as context</button></form></li>
 {% endfor %}</ul>
 <h3>Direct replies</h3>
-<div hx-get="{{ replies }}" hx-trigger="load" hx-swap="innerHTML"></div>
+<div hx-target="this" hx-get="{{ replies }}" hx-trigger="load" hx-swap="innerHTML"></div>
 <h3>Quoting posts</h3>
-<div hx-get="{{ quotes }}" hx-trigger="load" hx-swap="innerHTML"></div>
+<div hx-target="this" hx-get="{{ quotes }}" hx-trigger="load" hx-swap="innerHTML"></div>
 </section>

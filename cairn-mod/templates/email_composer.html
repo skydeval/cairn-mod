@@ -10,7 +10,7 @@
 <button class="secondary">Use template</button>
 </form>
 {% if !error.is_empty() %}<div class="banner bad">{{ error }}</div>{% endif %}
-<form method="post" action="/ui/email/stage" class="stack email-form" hx-post="/ui/email/stage" hx-target="#email-{{ mode }}" hx-swap="innerHTML">
+<form method="post" action="/ui/email/stage" class="stack email-form" data-quiet hx-post="/ui/email/stage" hx-target="#email-{{ mode }}" hx-swap="innerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="did" value="{{ draft.did }}"><input type="hidden" name="mode" value="{{ mode }}">
 <p class="email-warning">{{ warning }}</p>
 <label>Subject line <input name="subject_line" value="{{ draft.subject_line }}" required></label>

@@ -32,6 +32,7 @@
 //!   6), every post under `/ui/email/`;
 //! - [`communication`]: the message templates screen ();
 //! - [`assets`]: the stylesheet, the fonts and the security headers;
+//! - [`live`]: live editing, a saved change updating its section in place;
 //! - [`appearance`]: the Appearance screen and the theme on every page.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
@@ -83,6 +84,7 @@ pub mod inbox;
 pub mod labelers;
 pub mod labels;
 pub mod lifecycle;
+pub mod live;
 pub mod oauth;
 pub mod outbox;
 pub mod publish;
@@ -248,7 +250,7 @@ fn page_back(
     back: &str,
     back_label: &str,
 ) -> Response {
-    render(
+    let mut r = render(
         status,
         &MessageTemplate {
             title,
@@ -257,7 +259,13 @@ fn page_back(
             back_label,
             ok: status.is_success(),
         },
-    )
+    );
+    // A live change shows it as a notice in place (`live`).
+    r.extensions_mut().insert(live::Message {
+        text: message.to_owned(),
+        ok: status.is_success(),
+    });
+    r
 }
 
 async fn client_metadata(State(st): State<UiState>) -> Response {
@@ -617,6 +625,7 @@ pub fn router(state: UiState) -> Router {
             get(configure::tab).post(configure::post),
         )
         .route(screens::HTMX_PATH, get(screens::htmx))
+        .route(live::SCRIPT_PATH, get(live::script))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
@@ -685,6 +694,7 @@ pub fn router(state: UiState) -> Router {
             appearance::APPEARANCE_PATH,
             get(appearance::appearance).post(appearance::save),
         )
+        .layer(axum::middleware::from_fn(live::layer))
         .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)

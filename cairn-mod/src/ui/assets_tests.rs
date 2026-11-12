@@ -146,8 +146,12 @@ async fn the_stylesheet_and_fonts_are_immutable_at_their_paths(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(missing.status(), 404);
-    // The two vendored scripts are immutable too.
-    for path in [super::screens::HTMX_PATH, super::safelink::COPY_SCRIPT_PATH] {
+    // The versioned scripts are immutable too.
+    for path in [
+        super::screens::HTMX_PATH,
+        super::safelink::COPY_SCRIPT_PATH,
+        super::live::SCRIPT_PATH,
+    ] {
         let r = e.http.get(e.url(path)).send().await.unwrap();
         assert_eq!(r.status(), 200, "{path}");
         assert_eq!(r.headers()["cache-control"], IMMUTABLE, "{path}");

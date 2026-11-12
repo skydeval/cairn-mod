@@ -1,3 +1,3 @@
 <div class="banner email-countdown">{{ sending }} —
-<form method="post" action="/ui/email/compose" class="inline email-undo" hx-post="/ui/email/compose" hx-target="#email-{{ mode }}" hx-swap="innerHTML">{% include "email_fields.html" %}<button class="secondary">Undo</button></form></div>
+<form method="post" action="/ui/email/compose" class="inline email-undo" data-quiet hx-post="/ui/email/compose" hx-target="#email-{{ mode }}" hx-swap="innerHTML">{% include "email_fields.html" %}<button class="secondary">Undo</button></form></div>
 <form method="post" action="/ui/email/send" class="inline email-pending" hx-post="/ui/email/send" hx-trigger="load delay:10s" hx-target="#email-{{ mode }}" hx-swap="innerHTML">{% include "email_fields.html" %}</form>
