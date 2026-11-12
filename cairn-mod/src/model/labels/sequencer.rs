@@ -40,7 +40,7 @@ use tokio::sync::broadcast;
 use super::identity::LabelerKind;
 use super::store::{LabelRow, from_row};
 use super::{StoredLabel, wire_value};
-use crate::model::labeler::{CONFIG_CHANNEL, Registry};
+use crate::model::labeler::{CONFIG_CHANNEL, PUBLISH_CHANNEL, Registry};
 
 /// The NOTIFY channel.
 pub const CHANNEL: &str = "cairn_label";
@@ -168,7 +168,8 @@ impl Sequencer {
     /// Start with the default buffer, also listening for the labeler
     /// registry's change notifications: each reloads its
     /// labeler's cache entry, and a lost connection reloads every labeler,
-    /// since a notification sent while it was down is lost.
+    /// since a notification sent while it was down is lost. A published
+    /// record's change ([`PUBLISH_CHANNEL`]) only touches the registry.
     ///
     /// # Errors
     ///
@@ -191,6 +192,7 @@ impl Sequencer {
         listener.listen(CHANNEL).await?;
         if registry.is_some() {
             listener.listen(CONFIG_CHANNEL).await?;
+            listener.listen(PUBLISH_CHANNEL).await?;
         }
         let mut channels = Vec::with_capacity(srcs.len());
         let mut lasts = std::collections::HashMap::with_capacity(srcs.len());
@@ -220,6 +222,12 @@ impl Sequencer {
                                     registry.on_notification(n.payload()).await;
                                 }
                                 // A configuration change commits no label.
+                                continue;
+                            }
+                            if n.channel() == PUBLISH_CHANNEL {
+                                if let Some(registry) = &registry {
+                                    registry.touch();
+                                }
                                 continue;
                             }
                         }

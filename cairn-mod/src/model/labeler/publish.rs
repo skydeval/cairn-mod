@@ -403,7 +403,9 @@ pub async fn rows(pool: &PgPool, identity_ids: &[i64]) -> Result<Vec<PublishRow>
         .collect())
 }
 
-/// Store a read-back.
+/// Store a read-back. This and the other `labeler_publish` writes send
+/// [`super::PUBLISH_CHANNEL`], so a running `cairn serve` recomputes drift
+/// at once (from any process: the CLI's publish too).
 ///
 /// # Errors
 ///
@@ -432,9 +434,9 @@ pub async fn store_read(
     .bind(cid)
     .bind(value)
     .bind(state)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    super::notify_publish(conn, identity_id).await
 }
 
 /// Who published, and how (`labeler_publish.published_*`).
@@ -480,9 +482,9 @@ pub async fn store_published(
         mode.filter(|_| kind == RecordKind::Service)
             .map(Mode::as_str),
     )
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    super::notify_publish(conn, identity_id).await
 }
 
 /// Record that cairn deleted one record from the repo (an unpublish): a
@@ -504,9 +506,9 @@ pub async fn store_unpublished(
     )
     .bind(identity_id)
     .bind(kind.as_str())
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    super::notify_publish(conn, identity_id).await
 }
 
 /// The `#atproto_pds` of identity `i`: its registry `pds_url` when cairn

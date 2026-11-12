@@ -7,12 +7,16 @@
 //! ([`crate::model::labels::sequencer::Sequencer::start_with_registry`]).
 //! Each labeler's entry is a set of [`Live`] slots that a reload replaces in
 //! place, so a reader holding a slot (the emit route's definitions, the
-//! report intake's reasons) sees the change at its next request.
+//! report intake's reasons) sees the change at its next request. Each reload
+//! and each published-record change ([`super::PUBLISH_CHANNEL`]) is also
+//! signalled on [`Registry::changes`], so the scope watcher recomputes the
+//! status header's drift then, not at its next minute's tick.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use sqlx::{PgConnection, PgPool};
+use tokio::sync::watch;
 
 use super::keyring::ReloadHook;
 use super::reporting::Reporting;
@@ -181,6 +185,9 @@ pub struct Registry {
     hooks: Arc<RwLock<Vec<ReloadHook>>>,
     /// Identities being given an account now, by identity id.
     provisional: Arc<RwLock<BTreeMap<i64, Provisional>>>,
+    /// Bumped after every reload and every record change
+    /// ([`Self::touch`]): what the scope watcher recomputes drift on.
+    changes: Arc<watch::Sender<u64>>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -332,9 +339,22 @@ impl Registry {
             entries: Arc::default(),
             hooks: Arc::default(),
             provisional: Arc::default(),
+            changes: Arc::new(watch::Sender::new(0)),
         };
         registry.reload_all().await?;
         Ok(registry)
+    }
+
+    /// A receiver that sees each later [`Self::touch`] (every reload makes
+    /// one).
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Tell every [`Self::changes`] receiver that a labeler or one of its
+    /// published records changed.
+    pub fn touch(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Serve `p` for identity `identity` until [`Self::clear_provisional`].
@@ -379,11 +399,12 @@ impl Registry {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|id, _| ids.contains(id));
+        self.touch();
         Ok(())
     }
 
     /// Re-read labeler `id`, replacing its entry's slots in place (or
-    /// dropping the entry when the labeler is gone).
+    /// dropping the entry when the labeler is gone), then [`Self::touch`].
     ///
     /// # Errors
     ///
@@ -391,6 +412,12 @@ impl Registry {
     pub async fn reload(&self, id: i64) -> Result<(), sqlx::Error> {
         let mut conn = self.pool.acquire().await?;
         let read = read(&mut conn, id).await?;
+        self.replace(id, read);
+        self.touch();
+        Ok(())
+    }
+
+    fn replace(&self, id: i64, read: Option<(Labeler, LabelValues, ReasonList)>) {
         let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         match read {
             None => {
@@ -414,7 +441,6 @@ impl Registry {
                 }
             },
         }
-        Ok(())
     }
 
     /// Labeler `id`'s entry.

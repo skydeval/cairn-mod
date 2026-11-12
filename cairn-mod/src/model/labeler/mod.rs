@@ -43,6 +43,12 @@ pub use self::registry::Registry;
 /// labeler id.
 pub const CONFIG_CHANNEL: &str = "cairn_labeler_config";
 
+/// The `NOTIFY` channel of a committed change to a published record's row
+/// (`labeler_publish`: a publish, an unpublish, a read-back); the payload is
+/// the identity id. It reloads nothing: it tells the registry's
+/// [`Registry::changes`] receivers (the drift in the status header).
+pub const PUBLISH_CHANNEL: &str = "cairn_labeler_publish";
+
 /// The primary labeler's id.
 pub const PRIMARY: i64 = 1;
 
@@ -106,6 +112,21 @@ pub async fn notify(conn: &mut PgConnection, labeler_id: i64) -> Result<(), sqlx
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(CONFIG_CHANNEL)
         .bind(labeler_id.to_string())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Send [`PUBLISH_CHANNEL`] for identity `identity_id` on `conn` (inside the
+/// writing transaction, if there is one).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn notify_publish(conn: &mut PgConnection, identity_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(PUBLISH_CHANNEL)
+        .bind(identity_id.to_string())
         .execute(conn)
         .await?;
     Ok(())

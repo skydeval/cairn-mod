@@ -371,16 +371,36 @@ impl<S: MembershipSource> ScopeWatcher<S> {
         ok
     }
 
-    /// Run forever: every 60 s, every 10 s after a failure.
+    /// Run forever: a tick every 60 s, every 10 s after a failure; and,
+    /// with a registry, drift again at each of its changes (a labeler
+    /// reloaded, disabled, re-enabled or deleted, a record published,
+    /// unpublished or read back), so the status header follows them at
+    /// once rather than at the next tick.
     pub async fn run(mut self) {
-        let mut wait = INTERVAL;
+        let mut changes = self.registry.as_ref().map(Registry::changes);
+        let mut next = tokio::time::Instant::now() + INTERVAL;
         loop {
-            tokio::time::sleep(wait).await;
-            wait = if self.tick().await {
-                INTERVAL
-            } else {
-                RETRY_INTERVAL
+            let changed = async {
+                let ok = match changes.as_mut() {
+                    Some(rx) => rx.changed().await.is_ok(),
+                    None => false,
+                };
+                if !ok {
+                    // No registry, or it is gone: ticks only.
+                    std::future::pending::<()>().await;
+                }
             };
+            tokio::select! {
+                () = tokio::time::sleep_until(next) => {
+                    let wait = if self.tick().await {
+                        INTERVAL
+                    } else {
+                        RETRY_INTERVAL
+                    };
+                    next = tokio::time::Instant::now() + wait;
+                }
+                () = changed => self.check_drift().await,
+            }
         }
     }
 }

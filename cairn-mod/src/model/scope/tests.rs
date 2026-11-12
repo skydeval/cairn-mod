@@ -559,6 +559,145 @@ async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     assert_eq!(drift[0].state, "missing");
 }
 
+/// A labeler disabled, re-enabled or deleted on a running server, and its
+/// records unpublished or published: the status header's drift follows each
+/// change as it commits, through the registry `cairn serve` shares with the
+/// watcher and the sequencer's `LISTEN` connection; no restart, and no wait
+/// for the watcher's minute tick (none comes during the test).
+#[crate::testing::cairn_test]
+async fn a_disabled_labelers_drift_leaves_without_a_restart(pool: PgPool) {
+    use crate::model::labeler::lifecycle;
+    use crate::model::labeler::publish::{self, ReadBack, RecordKind};
+    use crate::model::labeler::registry::Kind;
+    use crate::model::labels::sequencer::Sequencer;
+    use crate::testing::labelers::{NewIdentity, import_primary, insert_labeler};
+    let loaded = crate::testing::config_with("postgres://u@h/d", "/k", "");
+    let registry = import_primary(&pool, &loaded.config).await;
+    // As `cairn serve` wires it: one registry, the sequencer's listener
+    // reloading it, the watcher reading it.
+    let _sequencer = Sequencer::start_with_registry(pool.clone(), &[], registry.clone())
+        .await
+        .unwrap();
+    let id = insert_labeler(
+        &pool,
+        "cairn-ii",
+        Kind::LabelsOnly,
+        NewIdentity {
+            did: "did:web:two.example",
+            origin: "https://two.example",
+            key: None,
+        },
+        None,
+    )
+    .await;
+    let state = |want: &'static str| {
+        let registry = registry.clone();
+        async move {
+            for _ in 0..100 {
+                if registry
+                    .entry(id)
+                    .is_some_and(|e| e.labeler.get().state == want)
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+    };
+    assert!(
+        state("active").await,
+        "the new labeler reached the registry"
+    );
+    let identity: i64 = sqlx::query_scalar("SELECT id FROM labeler_identity WHERE labeler_id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    publish::store_read(&mut c, identity, RecordKind::Service, &ReadBack::Missing)
+        .await
+        .unwrap();
+    drop(c);
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let (w, h) = ScopeWatcher::new(pool.clone(), e1.clone(), None);
+    let mut w = w.with_registry(registry.clone());
+    w.startup().await;
+    let drift = h.current().drift;
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert_eq!(
+        (drift[0].did.as_str(), drift[0].state),
+        ("did:web:two.example", "missing")
+    );
+    let reads = e1.calls.load(Ordering::SeqCst);
+    let watcher = tokio::spawn(w.run());
+    // The header's drift lines, once they settle on `n` (10 s at most).
+    let lines = |n: usize| {
+        let h = h.clone();
+        async move {
+            for _ in 0..100 {
+                if h.current().drift.len() == n {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+    };
+
+    // Disabled: gone.
+    lifecycle::disable(&pool, "did:plc:admin", id)
+        .await
+        .unwrap();
+    assert!(lines(0).await, "{:?}", h.current().drift);
+    // Re-enabled: back.
+    lifecycle::enable(&pool, "did:plc:admin", id).await.unwrap();
+    assert!(lines(1).await, "{:?}", h.current().drift);
+    // Unpublished, from another connection (the CLI's or the UI's): a
+    // missing record cairn deleted is not drift.
+    let mut c = pool.acquire().await.unwrap();
+    publish::store_unpublished(&mut c, identity, RecordKind::Service)
+        .await
+        .unwrap();
+    drop(c);
+    assert!(lines(0).await, "{:?}", h.current().drift);
+    // Published again (still read back missing): drift again.
+    let mut c = pool.acquire().await.unwrap();
+    let who = publish::Publisher {
+        by: "operator",
+        via: "cli",
+        plan_hash: None,
+    };
+    publish::store_published(&mut c, identity, RecordKind::Service, "bafyx", who, None)
+        .await
+        .unwrap();
+    drop(c);
+    assert!(lines(1).await, "{:?}", h.current().drift);
+    // Disabled and deleted (hidden): gone, and stays gone.
+    lifecycle::disable(&pool, "did:plc:admin", id)
+        .await
+        .unwrap();
+    lifecycle::hide(&pool, "did:plc:admin", id).await.unwrap();
+    assert!(lines(0).await, "{:?}", h.current().drift);
+    let mut hidden = false;
+    for _ in 0..100 {
+        if registry.entry(id).is_some_and(|e| e.labeler.get().hidden) {
+            hidden = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(hidden);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(h.current().drift.is_empty(), "{:?}", h.current().drift);
+    assert_eq!(
+        e1.calls.load(Ordering::SeqCst),
+        reads,
+        "no tick ran: each change alone recomputed the drift"
+    );
+    watcher.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_startup_read_gives_up_after_10_s() {
     // Only the read is exercised; the pool is never used.
