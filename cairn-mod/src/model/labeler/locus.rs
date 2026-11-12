@@ -99,8 +99,13 @@ pub mod error {
 /// The claim binding a POST's token to its body.
 pub const BODY_HASH_CLAIM: &str = "bodyHash";
 
-/// The collections the record writes take.
-pub const ALLOWED_COLLECTIONS: [&str; 2] = ["app.bsky.labeler.service", "app.bsky.actor.profile"];
+/// The collections the record writes take (the reason set since Locus
+/// d79cc0d, which checks only its `$type` and a 64 KB cap).
+pub const ALLOWED_COLLECTIONS: [&str; 3] = [
+    "app.bsky.labeler.service",
+    "app.bsky.actor.profile",
+    "tools.cairn.report.reasonSet",
+];
 
 /// The largest blob (Bluesky's image limit).
 pub const MAX_BLOB_BYTES: usize = 1_000_000;

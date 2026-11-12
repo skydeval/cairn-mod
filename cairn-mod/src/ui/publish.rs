@@ -730,8 +730,8 @@ fn asks(p: &IdentityPlan) -> String {
 
 fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) -> IdentityView {
     let (doc_line, doc_ok) = doc_line(p);
-    // A record the trust link does not write (the reason set), or a PLC
-    // change, needs the sign-in.
+    // A record the trust link does not write, or a PLC change, needs the
+    // sign-in.
     let route = if p.plc_planned()
         || p.records.iter().any(|r| {
             r.writes()
@@ -1405,7 +1405,7 @@ async fn try_managed(
         return ManagedRun::NotOpen("a PLC change needs the account's own sign-in".into());
     }
     // The trust link writes only its collections; a plan touching another
-    // (a moderation labeler's reason set) is written in one sign-in.
+    // is written in one sign-in.
     let touched: Vec<&str> = match op {
         Op::Publish => plan
             .records
