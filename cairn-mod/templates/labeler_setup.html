@@ -8,12 +8,13 @@
 <h1>{% if name.is_empty() %}New labeler{% else %}Set up {{ name }}{% endif %}</h1>
 <ol class="steps">{% for s in steps %}<li class="{% if s.done %}done{% endif %}{% if s.current %} current{% endif %}">{% if s.href.is_empty() %}{{ s.title }}{% else %}<a href="{{ s.href }}"{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}</a>{% endif %}{% if s.done %} ✓{% endif %}</li>{% endfor %}</ol>
 {% if side == "private" %}<p class="banner twin-steps">These steps set up the private twin.</p>{% endif %}
-{% if !notice.is_empty() %}<p class="banner setup-notice">{{ notice }}</p>{% endif %}
+<div id="setup-panel" hx-target="this">
+{% if !notice.is_empty() %}<p class="banner setup-notice" data-notice>{{ notice }}</p>{% endif %}
 {% if !missing.is_empty() %}<p class="banner missing-permissions">Your role does not hold {% for m in missing %}<code>{{ m }}</code>{% if !loop.last %}, {% endif %}{% endfor %}{% if step == 1 %}, which setting up a labeler needs; ask a member who holds them{% else %}, which this step needs{% endif %}. Nothing is saved without them.</p>{% endif %}
 {% if missing.is_empty() %}
 <section class="card step" id="step-{{ step }}">
 {% if step == 1 %}<h2>Type and name</h2>
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}
 <fieldset><legend>Type (fixed once created)</legend>
 <label><input type="radio" name="kind" value="moderation" required> Moderation labeler: reports, cases, takedowns and labels, as its own Ozone instance</label>
 {% if !contract_needed.is_empty() %}<p class="muted contract-needed">{{ contract_needed }}</p>{% endif %}
@@ -23,7 +24,7 @@
 <button>Save and continue</button></form>
 {% else if step == 2 %}<h2>Identity</h2>
 <p>The labeler's DID and the host it is served on. No identity of this instance may use the same DID or host.</p>
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}
 <fieldset><legend>DID method</legend>
 <label><input type="radio" name="doc_mode" value="cairn_web"{% if facts.doc_mode == "cairn_web" || facts.doc_mode.is_empty() %} checked{% endif %}> did:web on a host cairn serves (cairn hosts the document; the DID is did:web:&lt;host&gt;)</label>
 <label><input type="radio" name="doc_mode" value="external_web"{% if facts.doc_mode == "external_web" %} checked{% endif %}> did:web hosted elsewhere</label>
@@ -37,7 +38,7 @@
 {% if facts.doc_mode == "cairn_web" %}
 {% if !facts.handle.is_empty() && !facts.pds_url.is_empty() %}<section class="finish-account"><h3>Finish the account</h3>
 <p>cairn created <code>{{ facts.did }}</code> at <code>{{ facts.pds_url }}</code> as <code>{{ facts.handle }}</code>{% if facts.repo_key.is_empty() %}, without its repo key yet{% endif %}. Sign in with its password to read the repo key and activate it.</p>
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="finish">
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="finish">
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
 <button>Sign in and finish</button></form></section>{% endif %}
 <section class="create-account"><h3>Create the account for me</h3>
@@ -47,7 +48,7 @@
 <label>PDS URL <input name="pds" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
 <button class="secondary">Check this PDS</button></form>
 {% if facts.checked %}{% if facts.trusted %}<p class="pds-trusted">This PDS has registered this cairn: no invite code is needed.{% if !facts.cap.is_empty() %} {{ facts.cap }}{% endif %}{% if !facts.handle_domains.is_empty() %} Its handle domains: {% for d in facts.handle_domains %}<code>{{ d }}</code>{% if !loop.last %}, {% endif %}{% endfor %} (or the handle above, proved by this host).{% endif %}</p>{% else %}<p class="pds-standard">This PDS takes a standard sign-up; give an invite code if it asks for one.{% if !facts.pds_why.is_empty() %} Why: {{ facts.pds_why }}.{% endif %}</p>{% endif %}{% endif %}
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}<input type="hidden" name="op" value="create">
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="create">
 <label>PDS URL <input name="pds_url" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
 <label>Handle <input name="handle" value="{{ facts.handle_default }}" required></label>
 <label>Email <input type="email" name="email" required></label>
@@ -56,19 +57,19 @@
 <button>Create the account</button></form></section>
 <h3>Or give an existing account</h3>
 {% else %}<p>Make an account at a PDS for this DID, then give its PDS URL here.</p>{% endif %}
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}
 <label>PDS URL <input name="pds_url" value="{{ facts.pds_url }}" required></label>
 {% if facts.doc_mode == "cairn_web" %}<label>Repo key (<code>did:key</code>) <input name="repo_key" value="{{ facts.repo_key }}" required></label>{% endif %}
 <button>Save and continue</button></form>
 {% else if step == 4 %}<h2>Key</h2>
 {% if facts.active_key.is_empty() %}<p>cairn generates the signing key in its key directory.</p>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Generate the key</button></form>
-{% else %}<p>Active key <code>{{ facts.active_key }}</code>.</p><form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>{% endif %}
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Generate the key</button></form>
+{% else %}<p>Active key <code>{{ facts.active_key }}</code>.</p><form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>{% endif %}
 {% else if step == 5 %}<h2>Proxy</h2>
 <p>Add these blocks to the reverse proxy for <code>{{ facts.host }}</code>, then continue.</p>
 <p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
 <p class="reach">{{ facts.reach }}</p>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
 {% else if step == 6 %}<h2>DID document</h2>
 {% if facts.doc_mode == "cairn_web" %}<p>cairn serves this document now.</p>
 {% else if facts.doc_mode == "plc" %}<p>The document change runs on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen: sign in as the labeler account, enter the emailed PLC code. This step completes when the document check matches.</p>
@@ -76,9 +77,9 @@
 {% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
 <ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
 {% if !facts.served.is_empty() %}<pre class="served">{{ facts.served }}</pre>{% endif %}
-<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Check and continue</button></form>
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Check and continue</button></form>
 {% else if step == 7 %}<h2>Definitions{% if moderation %} and reasons{% endif %}</h2>
-<form method="post" action="{{ action }}" class="stack">{% call csrf_input() %}
+<form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}
 <label><input type="radio" name="source" value="default" checked> The default set</label>
 <label><input type="radio" name="source" value="copy"> A copy of <select name="from">{% for (oid, oname) in facts.others %}<option value="{{ oid }}">{{ oname }}</option>{% endfor %}</select></label>
 <label><input type="radio" name="source" value="empty"> Empty</label>
@@ -96,25 +97,26 @@
 {% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
 <ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
 {% if !facts.served.is_empty() %}<details><summary>The document cairn serves</summary><pre class="served">{{ facts.served }}</pre></details>{% endif %}
-<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="done"><button>Continue</button></form>
-{% if facts.doc_mode == "cairn_web" %}<form method="post" action="{{ action }}" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="add">
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="done"><button>Continue</button></form>
+{% if facts.doc_mode == "cairn_web" %}<form method="post" action="{{ action }}" class="inline" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="add">
 <label>Change the twin's host <input name="host" value="{{ facts.host }}" required></label> <button class="secondary">Save host</button></form>{% endif %}
 <details><summary>The twin's steps by hand</summary><ol class="twin-steps">{% for t in facts.twin_steps %}<li class="{% if t.done %}done{% endif %}"><a href="{{ t.href }}">{{ t.title }}</a>{% if t.done %} ✓{% endif %}</li>{% endfor %}</ol></details>
 </section>
-{% else %}<form method="post" action="{{ action }}" class="stack add-twin">{% call csrf_input() %}<input type="hidden" name="op" value="add">
+{% else %}<form method="post" action="{{ action }}" class="stack add-twin" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="add">
 <label>Twin host <input name="host" value="{{ facts.twin_host_default }}" required></label>
 <button>Add a private twin (recommended for kryphocron private posts)</button></form>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>
 <p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=private">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
 {% endif %}
 {% else if step == 9 %}<h2>Publish</h2>
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">Before you publish: apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %} {{ crate::ui::reportable::SUBSCRIBERS_ONLY }}</p>{% endif %}
 <p>Publish the records on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen, then continue. Until they are published, the status header shows their drift.</p>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
 {% else %}<h2>Activate</h2>
 <p>Activation needs every identity's document check to match. From then on its DIDs and hosts are fixed. The first roles are granted on the Team screen.</p>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<button>Activate</button></form>
+<form method="post" action="{{ action }}" hx-post="{{ action }}">{% call csrf_input() %}<button>Activate</button></form>
 {% endif %}
 </section>
 {% endif %}
+</div>
 {% endblock %}

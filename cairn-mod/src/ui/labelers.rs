@@ -1111,7 +1111,9 @@ async fn labeler_page_with(
             keys,
             team,
             has_twin: l.identity(Side::Private).is_some(),
-            reportable: if tab.is_empty() {
+            // The Who can report tab shows it too: saving there changes it
+            // (live editing updates it beside the form).
+            reportable: if tab.is_empty() || tab == "reporting" {
                 super::reportable::of_labeler(&entry, p.mode_now())
             } else {
                 None

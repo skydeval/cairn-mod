@@ -497,7 +497,7 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     assert_eq!(r.status(), 200);
     let page = unescape(&r.text().await.unwrap());
     assert!(
-        page.contains("<p class=\"banner publish-notice ok\">Published ")
+        page.contains("<p class=\"banner publish-notice ok\" data-notice>Published ")
             && page.contains("cairn has already signed out of the labeler account."),
         "{page}"
     );

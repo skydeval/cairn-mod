@@ -6,10 +6,10 @@
 {% block content %}
 <p class="back"><a href="/ui/labelers/{{ view.id }}">← {{ view.name }}</a></p>
 <h1>Publish {{ view.name }}</h1>
-{% if !notice.is_empty() %}<p class="banner publish-notice{% if notice_ok %} ok{% endif %}">{{ notice }}</p>{% endif %}
+{% if !notice.is_empty() %}<p class="banner publish-notice{% if notice_ok %} ok{% endif %}" data-notice>{{ notice }}</p>{% endif %}
 <p>Publishing puts this labeler's profile{% if view.reportable.is_some() %} and report reasons{% endif %} in its account, where apps read them.</p>
 {% if let Some(r) = view.reportable %}{% include "reportable.html" %}{% endif %}
-<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>
+<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form" data-quiet hx-post="/ui/labelers/{{ view.id }}/publish/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>
 {% for i in view.identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.heading }}</h2>
 <p class="muted identity-who">{% if !i.handle.is_empty() %}{{ i.handle }} · {% endif %}<code>{{ i.did }}</code></p>
