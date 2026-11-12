@@ -383,6 +383,14 @@ impl KeyRing {
         let mut conn = self.0.pool.acquire().await?;
         let identities = keys::identities(&mut conn).await?;
         let rows = keys::all_key_rows(&mut conn).await?;
+        // A draft labeler has no key until its setup's key step; it is still
+        // unable to sign, but that is not a header alarm.
+        let drafts: Vec<i64> = sqlx::query_scalar(
+            "SELECT li.id FROM labeler_identity li JOIN labeler l ON l.id = li.labeler_id \
+             WHERE l.state = 'draft'",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
         drop(conn);
         if unreadable.is_none()
             && dir.access() == &Access::Unset
@@ -416,7 +424,11 @@ impl KeyRing {
                 &self.0.toml,
                 rotated.get(&identity.did).map(String::as_str),
             );
-            if let Some(b) = &v.blocked {
+            if let Some(b) = v
+                .blocked
+                .as_ref()
+                .filter(|_| !drafts.contains(&identity.id))
+            {
                 found
                     .header
                     .unable
