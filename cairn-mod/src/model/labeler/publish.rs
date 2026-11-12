@@ -56,13 +56,16 @@ use crate::model::label_values::LabelValues;
 use crate::model::reasons::ReasonList;
 use crate::xrpc::discovery::multibase_of;
 
+/// The OAuth scope of an image upload (the profile's avatar and banner).
+pub const BLOB_SCOPE: &str = "blob:image/*";
+
 /// A record read's limits (an unauthenticated `getRecord`).
 pub const READ_LIMITS: Limits = Limits {
     timeout: std::time::Duration::from_secs(15),
     max_bytes: 1024 * 1024,
 };
 
-/// The two records a labeler publishes (`labeler_publish.record_kind`).
+/// The records a labeler publishes (`labeler_publish.record_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecordKind {
     /// `app.bsky.labeler.service`.
@@ -70,6 +73,9 @@ pub enum RecordKind {
     /// `tools.cairn.report.reasonSet` (a moderation labeler's public
     /// identity).
     ReasonSet,
+    /// `app.bsky.actor.profile` (a public identity whose profile is set in
+    /// cairn, A4): only the fields cairn owns ([`super::profile`]).
+    Profile,
 }
 
 impl RecordKind {
@@ -78,6 +84,7 @@ impl RecordKind {
         match self {
             Self::Service => "service",
             Self::ReasonSet => "reason_set",
+            Self::Profile => "profile",
         }
     }
 
@@ -86,6 +93,7 @@ impl RecordKind {
         match self {
             Self::Service => SERVICE_COLLECTION,
             Self::ReasonSet => REASON_SET_COLLECTION,
+            Self::Profile => super::profile::PROFILE_COLLECTION,
         }
     }
 
@@ -93,9 +101,43 @@ impl RecordKind {
         match s {
             "service" => Some(Self::Service),
             "reason_set" => Some(Self::ReasonSet),
+            "profile" => Some(Self::Profile),
             _ => None,
         }
     }
+}
+
+/// Whether identity `i` of `l` publishes a profile when one is set: a
+/// public identity that publishes records. Never a twin ( A4: its
+/// profile is served only to prism).
+pub fn publishes_profile(l: &Labeler, i: &Identity) -> bool {
+    i.side == Side::Public && !kinds_of(l, i).is_empty()
+}
+
+/// The profile fields cairn would write for identity `i` of the labeler in
+/// `entry` (`None`: none set, or an identity that publishes none).
+pub fn local_profile(entry: &Entry, l: &Labeler, i: &Identity) -> Option<Value> {
+    if !publishes_profile(l, i) {
+        return None;
+    }
+    entry
+        .profiles
+        .get()
+        .get(&i.id)
+        .and_then(super::profile::local_record)
+}
+
+/// The state of the profile fields `local` against `read`: [`status_of`] on
+/// the owned fields only.
+pub fn profile_status(local: &Value, read: Option<&ReadBack>) -> RecordStatus {
+    let read = read.map(|r| match r {
+        ReadBack::Found { cid, value } => ReadBack::Found {
+            cid: cid.clone(),
+            value: super::profile::owned(value, local),
+        },
+        other => other.clone(),
+    });
+    status_of(Some(&super::profile::owned(local, local)), read.as_ref())
 }
 
 /// The record kinds identity `i` of labeler `l` publishes. A further
@@ -146,7 +188,7 @@ pub fn local_record(
             mode?;
             Some(reasons.reason_set_record(created_at))
         }
-        RecordKind::ReasonSet => None,
+        RecordKind::ReasonSet | RecordKind::Profile => None,
     }
 }
 
@@ -588,7 +630,22 @@ pub async fn read_back(
 ) -> Result<Vec<(RecordKind, ReadBack)>, sqlx::Error> {
     let pds = pds_of(resolver, i).await;
     let mut out = Vec::new();
-    for kind in kinds_of(l, i) {
+    // The profile is read when cairn has one for the identity, or keeps the
+    // account's original (an unpublish puts it back).
+    let mut kinds = kinds_of(l, i);
+    if publishes_profile(l, i) {
+        let ours: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM labeler_profile WHERE identity_id = $1)
+                 OR EXISTS (SELECT 1 FROM labeler_profile_original WHERE identity_id = $1)",
+        )
+        .bind(i.id)
+        .fetch_one(pool)
+        .await?;
+        if ours {
+            kinds.push(RecordKind::Profile);
+        }
+    }
+    for kind in kinds {
         let read = match &pds {
             Ok(pds) => get_record(http, pds, &i.did, kind.collection()).await,
             Err(why) => ReadBack::Failed(why.clone()),
@@ -715,6 +772,9 @@ pub struct IdentityPlan {
     pub doc: DocPlan,
     /// The mode a moderation public record declares.
     pub mode: Option<Mode>,
+    /// The account's original profile is kept (cairn wrote the profile):
+    /// whether it holds an image. An unpublish puts it back.
+    pub profile_original: Option<bool>,
 }
 
 impl IdentityPlan {
@@ -782,22 +842,37 @@ impl IdentityPlan {
         None
     }
 
-    /// The records an unpublish deletes: every one the last read-back found.
+    /// The records an unpublish deletes: every one the last read-back found
+    /// (the profile is put back instead, [`Self::restores_profile`]).
     pub fn deletes(&self) -> impl Iterator<Item = &RecordPlan> {
-        self.records
-            .iter()
-            .filter(|r| matches!(r.read, Some(ReadBack::Found { .. })))
+        self.records.iter().filter(|r| {
+            r.kind != RecordKind::Profile && matches!(r.read, Some(ReadBack::Found { .. }))
+        })
+    }
+
+    /// The profile record's plan, when there is one.
+    pub fn profile(&self) -> Option<&RecordPlan> {
+        self.records.iter().find(|r| r.kind == RecordKind::Profile)
+    }
+
+    /// Whether an unpublish puts the account's original profile back.
+    pub fn restores_profile(&self) -> bool {
+        self.profile_original.is_some() && self.profile().is_some()
     }
 
     /// The content hash of what an unpublish of this plan deletes: each
-    /// record and the CID it swaps, as hex SHA-256.
+    /// record and the CID it swaps, and the profile it restores, as hex
+    /// SHA-256.
     pub fn unpublish_hash(&self) -> String {
         let deletes: Vec<Value> = self
             .deletes()
             .map(|r| json!({"kind": r.kind.as_str(), "cid": r.base_cid()}))
             .collect();
-        let text = json!({"did": self.identity.did, "unpublish": deletes}).to_string();
-        hex::encode(Sha256::digest(text.as_bytes()))
+        let mut v = json!({"did": self.identity.did, "unpublish": deletes});
+        if self.restores_profile() {
+            v["restoreProfile"] = json!(self.profile().and_then(RecordPlan::base_cid));
+        }
+        hex::encode(Sha256::digest(v.to_string().as_bytes()))
     }
 
     /// Why an unpublish cannot start from this plan, if it cannot.
@@ -812,7 +887,7 @@ impl IdentityPlan {
                 r.kind.collection()
             ));
         }
-        if self.deletes().next().is_none() {
+        if self.deletes().next().is_none() && !self.restores_profile() {
             return Some("nothing to unpublish: no record is published".into());
         }
         None
@@ -824,6 +899,12 @@ impl IdentityPlan {
         for r in self.deletes() {
             s.push(format!("repo:{}", r.kind.collection()));
         }
+        if self.restores_profile() {
+            s.push(format!("repo:{}", RecordKind::Profile.collection()));
+            if self.profile_original == Some(true) {
+                s.push(BLOB_SCOPE.into());
+            }
+        }
         s
     }
 
@@ -832,6 +913,14 @@ impl IdentityPlan {
         let mut s = vec!["atproto".to_owned()];
         for r in self.records.iter().filter(|r| r.writes()) {
             s.push(format!("repo:{}", r.kind.collection()));
+        }
+        if self
+            .profile()
+            .filter(|r| r.writes())
+            .and_then(|r| r.local.as_ref())
+            .is_some_and(|l| l.get("avatar").is_some() || l.get("banner").is_some())
+        {
+            s.push(BLOB_SCOPE.into());
         }
         if self.plc_planned() {
             s.push("identity:*".into());
@@ -921,7 +1010,7 @@ pub async fn identity_plan(
         .into_iter()
         .map(|r| (r.kind, r))
         .collect();
-    let records = local_records(&l, i, (&*definitions, &*reasons), mode, "")
+    let mut records: Vec<RecordPlan> = local_records(&l, i, (&*definitions, &*reasons), mode, "")
         .into_iter()
         .map(|(kind, local)| {
             let local = local.map(|v| normalized_created_at(&v));
@@ -935,6 +1024,29 @@ pub async fn identity_plan(
             }
         })
         .collect();
+    let profile_original = if publishes_profile(&l, i) {
+        super::profile::original(pool, i.id)
+            .await?
+            .map(|o| o.avatar.is_some() || o.banner.is_some())
+    } else {
+        None
+    };
+    // The profile's plan: what cairn would write, or (none set any more)
+    // only what an unpublish puts back.
+    let local = local_profile(entry, &l, i);
+    if local.is_some() || profile_original.is_some() {
+        let read = stored
+            .get(&RecordKind::Profile)
+            .and_then(|r| r.read.clone());
+        records.push(RecordPlan {
+            kind: RecordKind::Profile,
+            status: local
+                .as_ref()
+                .map_or(RecordStatus::InSync, |l| profile_status(l, read.as_ref())),
+            local,
+            read,
+        });
+    }
     Ok(IdentityPlan {
         identity: i.clone(),
         records,
@@ -942,6 +1054,7 @@ pub async fn identity_plan(
         mode: (l.kind == Kind::Moderation && i.side == Side::Public)
             .then_some(mode)
             .flatten(),
+        profile_original,
     })
 }
 
@@ -1028,9 +1141,21 @@ pub async fn drift(
             .collect();
         let (definitions, reasons) = (entry.definitions.get(), entry.reasons.get());
         for i in &l.identities {
-            for (kind, local) in local_records(&l, i, (&*definitions, &*reasons), mode, "") {
-                let status = status_of(local.as_ref(), stored.get(&(i.id, kind)));
-                if status == RecordStatus::Missing && unpublished.contains(&(i.id, kind)) {
+            let mut all = local_records(&l, i, (&*definitions, &*reasons), mode, "");
+            if let Some(p) = local_profile(&entry, &l, i) {
+                all.push((RecordKind::Profile, Some(p)));
+            }
+            for (kind, local) in all {
+                let read = stored.get(&(i.id, kind));
+                let status = match (kind, &local) {
+                    (RecordKind::Profile, Some(p)) => profile_status(p, read),
+                    _ => status_of(local.as_ref(), read),
+                };
+                // A record cairn unpublished is missing on purpose; a
+                // profile it put back differs on purpose.
+                if unpublished.contains(&(i.id, kind))
+                    && (status == RecordStatus::Missing || kind == RecordKind::Profile)
+                {
                     continue;
                 }
                 if status.drifts() {

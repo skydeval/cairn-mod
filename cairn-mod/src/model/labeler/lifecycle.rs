@@ -509,6 +509,13 @@ pub async fn delete(
             .await?
             .rows_affected();
     }
+    // Its trust-link write ledger (by DID; profiles and their originals go
+    // with the identities).
+    rows += sqlx::query("DELETE FROM labeler_write_pending WHERE did = ANY($1)")
+        .bind(&plan.dids)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
     for table in labeler_tables(&mut *conn).await? {
         rows += run(
             &mut *conn,

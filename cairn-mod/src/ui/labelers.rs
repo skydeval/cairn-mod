@@ -211,6 +211,10 @@ struct ListTemplate<'a> {
     csrf: &'a str,
     rows: Vec<LabelerRow>,
     can_create: bool,
+    /// The Locus trust link's key, or empty when none is loaded.
+    locus_key: String,
+    /// The line the Locus admin runs to pin it.
+    set_key: String,
 }
 
 /// The identity facts the registry does not hold.
@@ -326,6 +330,15 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
             }
         })
         .collect();
+    let locus_key = p
+        .signer()
+        .and_then(crate::model::labeler::locus::TrustLink::pinned_did_key)
+        .unwrap_or_default();
+    let set_key = if locus_key.is_empty() {
+        String::new()
+    } else {
+        crate::model::labeler::locus::set_key_line(&st.service_did, &locus_key)
+    };
     no_store(render(
         StatusCode::OK,
         &ListTemplate {
@@ -335,6 +348,8 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
             csrf: &s.csrf,
             rows,
             can_create,
+            locus_key,
+            set_key,
         },
     ))
 }
@@ -374,6 +389,7 @@ pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
         tabs.push(("labels", "Labels"));
     }
     tabs.extend([
+        ("profile", "Profile"),
         ("keys", "Keys"),
         ("publish", "Publish"),
         ("team", "Team"),

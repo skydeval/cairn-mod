@@ -10,9 +10,10 @@
 //!   context ([`AppState::origin`]): its own Ozone instance, with
 //!   inbound service JWTs addressed to its DID only. The primary's
 //!   also carries the UI, `/metrics` and the OAuth client;
-//! - a twin, any labeler's: [`twin_router`], its DID document and two label
-//!   routes, prism's service JWT required on both, `404` for everything
-//!   else;
+//! - a twin, any labeler's: [`twin_router`], its DID document, two label
+//!   routes and its profile's two ([`labeler_profile`]), prism's service JWT
+//!   required on each, `404` for everything else (`design.md` "Private
+//!   labeler access");
 //! - a labels-only labeler: [`labels_only_router`].
 //!
 //! [`router`] serves:
@@ -38,9 +39,10 @@
 //! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
 //!   `cancelScheduledActions` (, [`scheduled`]);
-//! - `tools.cairn.labeler.notifyAccountCreated`, the primary's only: a
-//!   trusted PDS's notice of a labeler account it created
-//!   ([`labeler_notify`]);
+//! - `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten` and
+//!   `notifyAccountReleased`, the primary's only: a trusted PDS's notices of
+//!   a labeler account it created, a write to one it manages for cairn, and
+//!   its release ([`labeler_notify`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
 //! `com.atproto.moderation.createReport` and
@@ -65,6 +67,7 @@ pub mod inbox;
 pub mod input;
 pub mod label;
 pub mod labeler_notify;
+pub mod labeler_profile;
 pub mod moderation;
 pub mod proxy;
 pub mod report;
@@ -342,6 +345,10 @@ pub fn twin_router(
     twin: &Identity,
     auth: Arc<ServiceAuth>,
 ) -> Router {
+    // Its profile, under the same auth; never on a public
+    // origin.
+    let profile =
+        labeler_profile::routes(&state.pool, &state.registry, labeler, twin.id, auth.clone());
     let auth = Some(auth);
     label::routes(
         label::LabelStream {
@@ -358,6 +365,7 @@ pub fn twin_router(
         },
     )
     .merge(did_json_route(&state.registry, labeler, twin.id))
+    .merge(profile)
     .fallback(|| async { StatusCode::NOT_FOUND })
 }
 
@@ -674,6 +682,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", labeler_notify::NOTIFY_ACCOUNT_CREATED),
             post(labeler_notify::notify_account_created),
+        )
+        .route(
+            &format!("/xrpc/{}", labeler_notify::NOTIFY_RECORD_WRITTEN),
+            post(labeler_notify::notify_record_written),
+        )
+        .route(
+            &format!("/xrpc/{}", labeler_notify::NOTIFY_ACCOUNT_RELEASED),
+            post(labeler_notify::notify_account_released),
         )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)

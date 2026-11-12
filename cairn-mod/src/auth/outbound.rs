@@ -44,13 +44,34 @@ impl ServiceSigner {
         }
     }
 
+    /// A signer whose `iss` is the bare `did` (no fragment), with `key`: the
+    /// Locus trust link's pinned-key form ([`crate::model::labeler::locus`]).
+    pub fn bare(did: &str, key: Arc<SigningKey>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            iss: did.to_owned(),
+            key: Live::from_arc(key),
+            clock,
+        }
+    }
+
     /// The `iss` every token carries.
     pub fn iss(&self) -> &str {
         &self.iss
     }
 
+    /// The signing key's `did:key`.
+    pub fn did_key(&self) -> String {
+        self.key.get().did_key()
+    }
+
     /// A token for `aud` bound to method `lxm`.
     pub fn token(&self, aud: &str, lxm: &str) -> String {
+        self.token_bound(aud, lxm, None)
+    }
+
+    /// A token for `aud` bound to method `lxm` and, when given, to a request
+    /// body by its hash (the claim `bodyHash`).
+    pub fn token_bound(&self, aud: &str, lxm: &str, body_hash: Option<&str>) -> String {
         let now = self.clock.now().timestamp();
         let header = Header {
             alg: "ES256K".to_owned(),
@@ -65,7 +86,14 @@ impl ServiceSigner {
             lxm: lxm.to_owned(),
         };
         let key = self.key.get();
-        jwt::assemble(&header, &claims, |input| key.sign(input).to_vec())
+        match body_hash {
+            None => jwt::assemble(&header, &claims, |input| key.sign(input).to_vec()),
+            Some(h) => {
+                let mut v = serde_json::to_value(&claims).expect("claims json");
+                v[crate::model::labeler::locus::BODY_HASH_CLAIM] = serde_json::Value::from(h);
+                jwt::assemble(&header, &v, |input| key.sign(input).to_vec())
+            }
+        }
     }
 
     /// The `Authorization` header value for a token for `aud` and `lxm`.

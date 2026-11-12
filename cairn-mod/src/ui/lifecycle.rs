@@ -188,7 +188,14 @@ async fn render_page(
         .map(|plan| UnpublishView {
             side: plan.identity.side.as_str(),
             did: plan.identity.did.clone(),
-            published: plan.deletes().map(|r| r.kind.collection()).collect(),
+            published: plan
+                .deletes()
+                .map(|r| r.kind.collection())
+                .chain(
+                    plan.restores_profile()
+                        .then_some("app.bsky.actor.profile (put back as the account had it)"),
+                )
+                .collect(),
             blocked: plan.unpublish_blocked().unwrap_or_default(),
             hash: plan.unpublish_hash(),
         })

@@ -19,6 +19,8 @@
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
 //!   new-labeler wizard, under `/ui/configure/labelers`
 //!   and `/ui/labelers/`;
+//! - [`profile`]: a labeler's Profile tab, each identity's name, bio,
+//!   avatar and banner, under `/ui/labelers/{id}/profile`;
 //! - [`lifecycle`]: a labeler's Disable or delete tab, under
 //!   `/ui/labelers/{id}/disable`;
 //! - [`publish`]: a labeler's Publish screen and its publish sessions,
@@ -87,6 +89,7 @@ pub mod lifecycle;
 pub mod live;
 pub mod oauth;
 pub mod outbox;
+pub mod profile;
 pub mod publish;
 pub mod queues;
 pub mod relay_words;
@@ -652,6 +655,22 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/labelers/{id}/definitions/check",
             axum::routing::post(labelers::definitions_check),
+        )
+        //  A4: each identity's profile; the image upload alone
+        // takes a body past the default limit.
+        .route(
+            "/ui/labelers/{id}/profile",
+            get(profile::tab).post(profile::post),
+        )
+        .route(
+            "/ui/labelers/{id}/profile/image",
+            axum::routing::post(profile::image_post).layer(axum::extract::DefaultBodyLimit::max(
+                profile::IMAGE_BODY_LIMIT,
+            )),
+        )
+        .route(
+            "/ui/labelers/{id}/profile/image/{identity}/{which}",
+            get(profile::image_get),
         )
         .route(
             "/ui/labelers/{id}/{tab}",

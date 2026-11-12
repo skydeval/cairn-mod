@@ -999,13 +999,40 @@ where
         .with_own_takedown(OwnTakedownRule::from_config(&loaded.config))
     };
     let ui_http = upstream_http(loaded);
+    // The Locus trust link: the pinned Locus key in
+    // `key_dir` first (generated there on the first start), the label key
+    // while a Locus has not pinned it.
+    let trust = {
+        let t = crate::model::labeler::locus::TrustLink::from(signer(Arc::new(SystemClock)));
+        let dir =
+            crate::model::labeler::keys::KeyDir::open(loaded.config.labelers.key_dir.as_deref());
+        match crate::model::labeler::locus::load_or_create(&dir) {
+            Ok(Some(k)) => {
+                tracing::info!(event = "locus_key_loaded", did_key = %k.did_key());
+                t.with_pinned(public_did, Arc::new(k), Arc::new(SystemClock))
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    event = "locus_key_unavailable",
+                    why = "no key_dir, or it is read-only and holds no locus.key",
+                    "trust-link calls are signed with the label key only"
+                );
+                t
+            }
+            Err(e) => {
+                tracing::error!(event = "locus_key_refused", error = %e,
+                                "trust-link calls are signed with the label key only");
+                t
+            }
+        }
+    };
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
     let publisher = Arc::new(
         ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
             .with_key_dir(loaded.config.labelers.key_dir.clone())
             .with_labelers(labelers.clone())
-            .with_signer(signer(Arc::new(SystemClock))),
+            .with_signer(trust.clone()),
     );
     let flows = Flows::new(
         Arc::new(Client::new(&loaded.config, oauth_key)),
@@ -1343,7 +1370,7 @@ where
         crate::model::labeler::account_delete::Outbox {
             pool: pool.clone(),
             http: upstream_http(loaded),
-            signer: signer(Arc::new(SystemClock)),
+            signer: trust.clone(),
         }
         .run(),
     );

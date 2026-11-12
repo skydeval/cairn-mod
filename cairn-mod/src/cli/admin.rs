@@ -147,6 +147,10 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: super::key::KeyCommand,
     },
+    /// The Locus trust link's key: print its `did:key`
+    /// and the line the Locus admin runs to pin it. It lives in `[labelers]
+    /// key_dir` as `locus.key` (mode 0600), generated there when missing.
+    LocusKey,
 }
 
 /// `cairn admin labeler …`.
@@ -359,6 +363,13 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
             super::runtime().block_on(reindex_note_resolve(&loaded, id, &reason))
         }
         AdminCommand::Key { command } => super::key::run(command, config_path),
+        AdminCommand::LocusKey => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            locus_key(&loaded)
+        }
         AdminCommand::Labeler {
             command: LabelerCommand::Probe { did },
         } => {
@@ -376,6 +387,36 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 Err(code) => return code,
             };
             super::runtime().block_on(labeler_delete(&loaded, &labeler, yes))
+        }
+    }
+}
+
+/// `cairn admin locus-key`: the Locus key's `did:key` (generated when
+/// missing) and the `set-key` line. Exit 78 without a usable `key_dir`.
+fn locus_key(loaded: &crate::config::Loaded) -> ExitCode {
+    use crate::model::labeler::keys::KeyDir;
+    use crate::model::labeler::locus;
+    let dir = KeyDir::open(loaded.config.labelers.key_dir.as_deref());
+    match locus::load_or_create(&dir) {
+        Ok(Some(k)) => {
+            let did_key = k.did_key();
+            println!("{did_key}");
+            println!(
+                "give this to the Locus admin: {}",
+                locus::set_key_line(loaded.config.service.did.as_str(), &did_key)
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(None) => {
+            eprintln!(
+                "cairn admin locus-key: [labelers] key_dir is not set, or it is read-only and holds no {}",
+                locus::LOCUS_KEY_FILE
+            );
+            ExitCode::from(exit::CONFIG)
+        }
+        Err(e) => {
+            eprintln!("cairn admin locus-key: {e}");
+            ExitCode::from(exit::CONFIG)
         }
     }
 }

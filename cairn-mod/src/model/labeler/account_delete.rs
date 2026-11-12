@@ -8,10 +8,10 @@
 //! serve`) sends each due row:
 //!
 //! - **The call.** `POST <pds>/xrpc/app.nearhorizon.locus.deleteLabelerAccount`,
-//!   body `{"did"}`, with the primary public labeler's service JWT: `iss`
-//!   its DID (`#atproto_labeler`), `aud` the PDS's DID (its
-//!   `describeServer`), `lxm` the NSID, a single-use `jti`, a minute's
-//!   life ([`crate::auth::outbound`]).
+//!   body `{"did"}`, with the trust link's service JWT ([`super::locus`]:
+//!   the pinned Locus key first, the label key on `KeyNotPinned`), `aud` the
+//!   PDS's DID (its `describeServer`), `lxm` the NSID, a single-use `jti`, a
+//!   minute's life, `bodyHash` over the body.
 //! - **Done** (the row is deleted): `200`, or `404 AccountNotFound` (already
 //!   gone).
 //! - **Final** (the row is deleted, a warning logged; retrying cannot
@@ -27,14 +27,12 @@ use std::time::Duration;
 
 use serde_json::json;
 use sqlx::PgPool;
-use zeroize::Zeroizing;
 
-use super::account::{LIMITS, bearer, body_of, pds_did, xrpc};
-use crate::auth::outbound::ServiceSigner;
+use super::account::{LIMITS, body_of, pds_did, xrpc};
+use super::locus::{Fallback, TrustLink};
 use crate::clients::http::HttpClient;
 
-/// The call.
-pub const DELETE_LABELER_ACCOUNT: &str = "app.nearhorizon.locus.deleteLabelerAccount";
+pub use super::locus::nsid::DELETE_LABELER_ACCOUNT;
 
 /// `401` answers before a row is dropped.
 pub const MAX_AUTH_ATTEMPTS: i32 = 8;
@@ -68,7 +66,7 @@ pub enum Outcome {
 }
 
 /// Ask the PDS at `pds` to delete `did`'s account (module docs).
-pub async fn deliver(http: &HttpClient, signer: &ServiceSigner, pds: &str, did: &str) -> Outcome {
+pub async fn deliver(http: &HttpClient, signer: &TrustLink, pds: &str, did: &str) -> Outcome {
     let retry = |why: String| Outcome::Retry { why, auth: false };
     let url = match xrpc(pds, DELETE_LABELER_ACCOUNT) {
         Ok(u) => u,
@@ -78,12 +76,19 @@ pub async fn deliver(http: &HttpClient, signer: &ServiceSigner, pds: &str, did: 
         Ok(a) => a,
         Err(e) => return retry(e.to_string()),
     };
-    let token = Zeroizing::new(signer.token(&aud, DELETE_LABELER_ACCOUNT));
-    let a = match http
-        .post_json(&url, bearer(&token), &json!({"did": did}), LIMITS)
+    let a = match signer
+        .post_json(
+            http,
+            &url,
+            &aud,
+            DELETE_LABELER_ACCOUNT,
+            &json!({"did": did}),
+            LIMITS,
+            Fallback::LabelKey,
+        )
         .await
     {
-        Ok(a) => a,
+        Ok((a, _)) => a,
         Err(e) => return retry(format!("the PDS could not be reached: {e}")),
     };
     let status = a.status;
@@ -114,8 +119,8 @@ pub struct Outbox {
     pub pool: PgPool,
     /// The outbound client.
     pub http: HttpClient,
-    /// The primary public labeler's signer.
-    pub signer: ServiceSigner,
+    /// The trust link's signer.
+    pub signer: TrustLink,
 }
 
 /// What one pass did.

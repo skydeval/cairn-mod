@@ -95,6 +95,12 @@ pub struct StatusView {
     /// Labeler accounts a trusted PDS created that this cairn did not ask
     /// for, the last 30 days': `(pds, handle, did)`.
     pub unrequested: Vec<(String, String, String)>,
+    /// Writes to a managed account that this cairn did not make, the last
+    /// 30 days': `(pds, did, what)`.
+    pub unrequested_writes: Vec<(String, String, String)>,
+    /// Managed accounts a PDS released from this cairn, the last 30 days':
+    /// `(handle or DID, did, when)`.
+    pub released: Vec<(String, String, String)>,
 }
 
 /// Where the header's facts come from.
@@ -183,8 +189,55 @@ impl StatusView {
             }
         }
         v.unrequested = unrequested_accounts(pool).await?;
+        v.unrequested_writes = unrequested_writes(pool).await?;
+        v.released = released_accounts(pool).await?;
         Ok(v)
     }
+}
+
+/// The writes to a managed account that this cairn did not make, the last
+/// 30 days' (at most 20): `(pds, did, what)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn unrequested_writes(
+    pool: &PgPool,
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT coalesce(body->>'pdsDid', ''), coalesce(body->>'did', ''),
+                trim(coalesce(body->>'op', '') || ' ' || coalesce(body->>'collection', '')
+                     || ' at ' || coalesce(body->>'at', ''))
+         FROM config_change
+         WHERE kind = $1 AND created_at > $2
+         ORDER BY id DESC LIMIT 20",
+    )
+    .bind(crate::model::labeler::managed::WRITE_UNREQUESTED)
+    .bind(Utc::now() - chrono::TimeDelta::days(30))
+    .fetch_all(pool)
+    .await
+}
+
+/// The managed accounts a PDS released from this cairn, the last 30 days'
+/// (at most 20): `(handle or DID, did, when)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn released_accounts(
+    pool: &PgPool,
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT coalesce(body->>'handle', body->>'did', ''), coalesce(body->>'did', ''),
+                coalesce(body->>'at', '')
+         FROM config_change
+         WHERE kind = $1 AND created_at > $2
+         ORDER BY id DESC LIMIT 20",
+    )
+    .bind(crate::model::labeler::managed::ACCOUNT_RELEASED)
+    .bind(Utc::now() - chrono::TimeDelta::days(30))
+    .fetch_all(pool)
+    .await
 }
 
 /// The labeler accounts a trusted PDS created that this cairn did not ask

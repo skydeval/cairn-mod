@@ -69,9 +69,10 @@ pub const JWKS_PATH: &str = "/ui/oauth/jwks.json";
 pub const CALLBACK_PATH: &str = "/ui/oauth/callback";
 /// The redirect path of a publish session.
 pub const PUBLISH_CALLBACK_PATH: &str = "/ui/oauth/publish-callback";
-/// Every scope the client metadata declares.
-pub const DECLARED_SCOPE: &str =
-    "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet identity:*";
+/// Every scope the client metadata declares ( step 1; the
+/// profile and its images since A4).
+pub const DECLARED_SCOPE: &str = "atproto repo:app.bsky.labeler.service \
+     repo:tools.cairn.report.reasonSet repo:app.bsky.actor.profile blob:image/* identity:*";
 /// How long a started sign-in may take.
 pub const FLOW_TTL: Duration = Duration::from_secs(600);
 /// Each OAuth call's limits.
@@ -877,6 +878,23 @@ impl Flows {
         url: &Url,
         body: &Value,
     ) -> Result<Answer, crate::clients::http::FetchError> {
+        let bytes = serde_json::to_vec(body).expect("json");
+        self.rs_post_bytes(t, url, "application/json", &bytes).await
+    }
+
+    /// [`Self::rs_post`] of exactly `body` (`content_type`): an image for
+    /// `com.atproto.repo.uploadBlob`.
+    ///
+    /// # Errors
+    ///
+    /// The fetch failed.
+    pub async fn rs_post_bytes(
+        &self,
+        t: &mut Tokens,
+        url: &Url,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<Answer, crate::clients::http::FetchError> {
         let mut last = None;
         for _ in 0..2 {
             let mut h = HeaderMap::new();
@@ -894,7 +912,10 @@ impl Flows {
                 v.set_sensitive(true);
                 h.insert(reqwest::header::AUTHORIZATION, v);
             }
-            let a = self.http.post_json(url, h, body, LIMITS).await?;
+            let a = self
+                .http
+                .post_bytes(url, h, content_type, body.to_vec(), LIMITS)
+                .await?;
             if let Some(n) = a.header("dpop-nonce") {
                 t.rs_nonce = Some(n.to_owned());
             }

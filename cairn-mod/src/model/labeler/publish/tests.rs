@@ -460,6 +460,7 @@ fn the_hash_follows_what_would_be_written() {
                 unreadable: None,
             },
             mode: None,
+            profile_original: None,
         }
     };
     let a = mk(&labels);

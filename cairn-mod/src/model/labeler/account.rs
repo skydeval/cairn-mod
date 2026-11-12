@@ -30,11 +30,17 @@
 //! **Secrets.** The password, the tokens and the temporary key are held in
 //! memory for the request only, zeroed when dropped; none is stored, logged
 //! or put in the audit row, which names the DID, handle, PDS and repo key.
+//! The trusted path takes no password at all: Locus refuses every sign-in to
+//! an account it made for cairn, so there is none to give.
 //!
 //! **Failures.** Before or at the create call nothing is created or saved
-//! ([`AccountError::Refused`]). After it, the PDS and handle are saved and
-//! the error says what state the account is in ([`AccountError::Partial`]);
-//! [`finish`] then signs in with the password and completes steps 4 and 5.
+//! ([`AccountError::Refused`]). After it, on the standard path, the PDS and
+//! handle are saved and the error says what state the account is in
+//! ([`AccountError::Partial`]); [`finish`] then signs in with the password
+//! and completes steps 4 and 5. On the trusted path nobody can sign in to
+//! finish it, so an account that was not activated is deleted again
+//! (`deleteLabelerAccount`, at once or through the deletion outbox) and
+//! nothing is saved.
 
 use std::time::Duration;
 
@@ -44,19 +50,16 @@ use sqlx::PgPool;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::Registry;
+use super::locus::{Fallback, TrustLink};
 use super::registry::{DocMode, Identity, Provisional, Side};
 use super::setup::{self, SetupError};
 use crate::auth::jwt::{self, Claims, Header};
 use crate::auth::key::SigningKey;
-use crate::auth::outbound::ServiceSigner;
 use crate::clients::http::{Answer, HttpClient, Limits};
 
 /// `createAccount`, the DID proof's `lxm`.
 pub const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
-/// The trusted PDS's probe.
-pub const GET_LABELER_ACCESS: &str = "app.nearhorizon.locus.getLabelerAccess";
-/// The trusted PDS's create call.
-pub const CREATE_LABELER_ACCOUNT: &str = "app.nearhorizon.locus.createLabelerAccount";
+pub use super::locus::nsid::{CREATE_LABELER_ACCOUNT, GET_LABELER_ACCESS};
 const DESCRIBE: &str = "com.atproto.server.describeServer";
 const CREDENTIALS: &str = "com.atproto.identity.getRecommendedDidCredentials";
 const ACTIVATE: &str = "com.atproto.server.activateAccount";
@@ -79,7 +82,7 @@ pub struct Form {
     pub handle: String,
     /// The account's email.
     pub email: String,
-    /// The password (sent to the PDS only).
+    /// The password (sent to the PDS only; the trusted path takes none).
     pub password: Zeroizing<String>,
     /// An invite code, or empty.
     pub invite_code: String,
@@ -112,8 +115,8 @@ pub struct Ctx<'a> {
     pub http: &'a HttpClient,
     /// The registry (the served document reads it).
     pub registry: &'a Registry,
-    /// The primary public labeler's signer (the trusted path), when set.
-    pub signer: Option<&'a ServiceSigner>,
+    /// The trust link's signer (the trusted path), when set.
+    pub signer: Option<&'a TrustLink>,
     /// The member.
     pub actor: &'a str,
     /// The labeler.
@@ -209,12 +212,7 @@ pub(super) async fn pds_did(http: &HttpClient, pds: &str) -> Result<String, Acco
 /// `getLabelerAccess`, called as the primary public labeler. Any answer but
 /// `200 {registered: true}` (`403 NotRegisteredLabeler`, `404` or `501`
 /// from another PDS, an unreachable one) is the standard path.
-pub async fn probe(
-    http: &HttpClient,
-    signer: Option<&ServiceSigner>,
-    pds: &str,
-    aud: &str,
-) -> Access {
+pub async fn probe(http: &HttpClient, signer: Option<&TrustLink>, pds: &str, aud: &str) -> Access {
     let standard = |why: String| {
         tracing::info!(event = "labeler_access_probe", pds, route = "standard", why = %why);
         Access {
@@ -230,9 +228,11 @@ pub async fn probe(
     let Ok(url) = xrpc(pds, GET_LABELER_ACCESS) else {
         return standard("the PDS URL is not usable".into());
     };
-    let token = Zeroizing::new(signer.token(aud, GET_LABELER_ACCESS));
-    let a = match http.get(&url, bearer(&token), LIMITS).await {
-        Ok(a) => a,
+    let a = match signer
+        .get(http, &url, aud, GET_LABELER_ACCESS, LIMITS)
+        .await
+    {
+        Ok((a, _)) => a,
         Err(e) => return standard(format!("the PDS could not be reached: {e}")),
     };
     let status = a.status;
@@ -288,7 +288,7 @@ pub struct Access {
 /// cannot be described.
 pub async fn access_for(
     http: &HttpClient,
-    signer: Option<&ServiceSigner>,
+    signer: Option<&TrustLink>,
     pds_url: &str,
 ) -> Option<Access> {
     let pds = setup::pds_of(pds_url).ok()?;
@@ -377,15 +377,19 @@ async fn create_call(
                 return Err(refused("This cairn cannot sign for the trusted path."));
             };
             body["didProof"] = Value::String(proof.to_owned());
-            let token = Zeroizing::new(signer.token(aud, CREATE_LABELER_ACCOUNT));
-            ctx.http
+            // `bodyHash` covers this JSON, the proof included.
+            signer
                 .post_json(
+                    ctx.http,
                     &xrpc(pds, CREATE_LABELER_ACCOUNT)?,
-                    bearer(&token),
+                    aud,
+                    CREATE_LABELER_ACCOUNT,
                     body,
                     LIMITS,
+                    Fallback::LabelKey,
                 )
                 .await
+                .map(|(a, _)| a)
         }
     };
     scrub(body);
@@ -548,11 +552,11 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
     if !email.contains('@') {
         return Err(refused("Give the account's email address."));
     }
-    if form.password.is_empty() {
-        return Err(refused("Give the account a password."));
-    }
     let aud = pds_did(ctx.http, &pds).await?;
     let route = probe(ctx.http, ctx.signer, &pds, &aud).await.route;
+    if route == Route::Standard && form.password.is_empty() {
+        return Err(refused("Give the account a password."));
+    }
     // Step 1: the temporary key, served for this request only.
     let key = SigningKey::generate();
     ctx.registry.set_provisional(
@@ -570,8 +574,12 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
     // Step 2: the proof; the private key is dropped (zeroed) at once.
     let proof = did_proof(&key, &i.did, &aud);
     drop(key);
-    let mut body = json!({"did": i.did, "handle": handle, "email": email,
-                          "password": form.password.as_str()});
+    let mut body = json!({"did": i.did, "handle": handle, "email": email});
+    if route == Route::Standard {
+        // The trusted path sends none: nobody signs in to such an account.
+        body["password"] = form.password.as_str().into();
+    }
+    drop(form.password);
     let invite = form.invite_code.trim();
     if route == Route::Standard && !invite.is_empty() {
         body["inviteCode"] = invite.into();
@@ -595,11 +603,16 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
             return Err(e.into());
         }
     }
-    let created = create_call(ctx, route, &pds, &aud, &mut body, &proof).await?;
+    let created = match create_call(ctx, route, &pds, &aud, &mut body, &proof).await {
+        Err(AccountError::Partial(why)) if route == Route::Trusted => {
+            return Err(abandon(ctx, &i.did, &pds, &why).await);
+        }
+        other => other?,
+    };
     drop(proof);
     // A trusted PDS names its endpoint for `#atproto_pds`.
     let pds = created.pds_endpoint.clone().unwrap_or(pds);
-    complete(
+    match complete(
         ctx,
         &i.did,
         &pds,
@@ -608,8 +621,67 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
         created.signing_key,
         Some(served),
     )
-    .await?;
-    Ok(route)
+    .await
+    {
+        Err(AccountError::Partial(why)) if route == Route::Trusted => {
+            Err(abandon(ctx, &i.did, &pds, &why).await)
+        }
+        other => other.map(|()| route),
+    }
+}
+
+/// A trusted-path account that was not activated: nobody can sign in to
+/// finish it (Locus refuses every sign-in to it), so it is deleted again
+/// (`deleteLabelerAccount` now, or through the deletion outbox) and the
+/// identity's account fields are cleared. The error to show.
+async fn abandon(ctx: &Ctx<'_>, did: &str, pds: &str, why: &str) -> AccountError {
+    tracing::warn!(event = "labeler_account_abandoned", did, pds, why);
+    let now = match ctx.signer {
+        Some(t) => matches!(
+            super::account_delete::deliver(ctx.http, t, pds, did).await,
+            super::account_delete::Outcome::Done { .. }
+        ),
+        None => false,
+    };
+    let queued = if now {
+        Ok(())
+    } else {
+        sqlx::query(
+            "INSERT INTO labeler_account_deletion (did, pds_url, attempts, next_attempt_at)
+             VALUES ($1, $2, 0, clock_timestamp())
+             ON CONFLICT (did) DO UPDATE SET pds_url = EXCLUDED.pds_url, attempts = 0,
+                                             next_attempt_at = EXCLUDED.next_attempt_at",
+        )
+        .bind(did)
+        .bind(pds)
+        .execute(ctx.pool)
+        .await
+        .map(|_| ())
+    };
+    if let Err(e) =
+        setup::clear_created_account(ctx.pool, ctx.actor, ctx.labeler_id, ctx.side, why).await
+    {
+        return e.into();
+    }
+    if let Err(e) = ctx.registry.reload(ctx.labeler_id).await {
+        return SetupError::from(e).into();
+    }
+    if let Err(e) = queued {
+        return SetupError::from(e).into();
+    }
+    AccountError::Refused(if now {
+        format!(
+            "The PDS created the account but it could not be finished ({why}). Nobody can sign in \
+             to an account the PDS made for cairn, so cairn deleted it again; nothing is kept. Try \
+             again."
+        )
+    } else {
+        format!(
+            "The PDS created the account but it could not be finished ({why}). Nobody can sign in \
+             to an account the PDS made for cairn, so cairn will delete it there shortly; nothing \
+             is kept. Try again in a few minutes."
+        )
+    })
 }
 
 /// Finish an account cairn created whose repo key or activation failed:

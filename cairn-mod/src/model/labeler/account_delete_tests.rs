@@ -59,11 +59,12 @@ async fn the_outbox_delivers_retries_and_clears(pool: PgPool) {
             allow_http: true,
             allow_private: true,
         }),
-        signer: ServiceSigner::new(
+        signer: crate::auth::outbound::ServiceSigner::new(
             "did:web:mod.example",
             Arc::new(crate::auth::key::SigningKey::from_bytes([0x42; 32])),
             Arc::new(crate::clock::SystemClock),
-        ),
+        )
+        .into(),
     };
     let p = outbox.pass().await.unwrap();
     assert_eq!((p.done, p.dropped, p.retried), (2, 1, 1));

@@ -79,7 +79,8 @@
 //!   linked ([`router_linked`], as `cairn stubs` does).
 //! - Account creation for the wizard's step 3 ([`mod@account`]): the
 //!   standard `createAccount`, a trusted PDS's labeler-account calls, the
-//!   repo key, activation and sign-in.
+//!   repo key, activation and sign-in; a managed account's record writes
+//!   through the trust link.
 
 use std::time::Duration;
 
@@ -95,6 +96,7 @@ use super::{Ctl, control, oauth, param, params, xrpc_error};
 
 pub mod account;
 pub mod email;
+pub mod locus;
 pub mod plc_ops;
 pub mod write;
 
@@ -558,6 +560,7 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
     let oauth = oauth::router(ctl.clone());
     let writes = write::router(ctl.clone());
     let accounts = account::router(ctl.clone());
+    let managed = locus::router(ctl.clone());
     let plc = plc_ops::router(ctl.clone(), links.plc, links.relays);
     Router::new()
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
@@ -580,5 +583,6 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
         .merge(oauth)
         .merge(writes)
         .merge(accounts)
+        .merge(managed)
         .merge(plc)
 }

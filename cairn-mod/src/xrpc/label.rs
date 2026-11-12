@@ -62,7 +62,11 @@ pub struct LabelQuery {
 
 /// Check the private labeler's token for `nsid`; `None` when it passed (or
 /// there is nothing to check), else the refusal to send.
-async fn refused(auth: Option<&ServiceAuth>, headers: &HeaderMap, nsid: &str) -> Option<Response> {
+pub(crate) async fn refused(
+    auth: Option<&ServiceAuth>,
+    headers: &HeaderMap,
+    nsid: &str,
+) -> Option<Response> {
     let auth = auth?;
     let authorization = headers
         .get(axum::http::header::AUTHORIZATION)

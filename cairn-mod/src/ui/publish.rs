@@ -95,9 +95,10 @@ use crate::auth::roles::Role;
 use crate::clients::did::Freshness;
 use crate::error::Error;
 use crate::model::labeler::Registry;
+use crate::model::labeler::locus::TrustLink;
 use crate::model::labeler::publish::{
-    self as model, DocHow, IdentityPlan, Publisher as Who, ReadBack, RecordKind, RecordStatus,
-    audit_logged, get_record, identity_plan, pds_of, read_back, store_published,
+    self as model, DocHow, IdentityPlan, RecordKind, RecordStatus, audit_logged, identity_plan,
+    pds_of, read_back,
 };
 use crate::model::labeler::registry::Identity;
 use crate::model::scope::ScopeHandle;
@@ -245,9 +246,9 @@ pub struct Publisher {
     /// The routing labelers, when
     /// attached.
     labelers: Option<crate::model::labels::Labelers>,
-    /// The primary public labeler's outbound signer (the account step's
-    /// trusted-PDS probe), when attached.
-    signer: Option<crate::auth::outbound::ServiceSigner>,
+    /// The Locus trust link's signer (the account step's trusted-PDS probe,
+    /// a managed account's writes), when attached.
+    signer: Option<TrustLink>,
     inner: Mutex<Inner>,
     /// Test builds only: every secret a session held (the verifier, the
     /// code, the tokens, the PLC code), for the no-stored-secret greps.
@@ -319,15 +320,17 @@ impl Publisher {
         self
     }
 
-    /// This store with the primary public labeler's outbound signer.
+    /// This store with the trust link's signer: the label key's form alone
+    /// (a [`crate::auth::outbound::ServiceSigner`]), or with the pinned
+    /// Locus key too (a [`TrustLink`]).
     #[must_use]
-    pub fn with_signer(mut self, signer: crate::auth::outbound::ServiceSigner) -> Self {
-        self.signer = Some(signer);
+    pub fn with_signer(mut self, signer: impl Into<TrustLink>) -> Self {
+        self.signer = Some(signer.into());
         self
     }
 
-    /// The primary public labeler's outbound signer, when attached.
-    pub fn signer(&self) -> Option<&crate::auth::outbound::ServiceSigner> {
+    /// The trust link's signer, when attached.
+    pub fn signer(&self) -> Option<&TrustLink> {
         self.signer.as_ref()
     }
 
@@ -516,11 +519,14 @@ impl Publisher {
 
     /// The registry's current row of the session's identity.
     fn identity_now(&self, s: &PublishSession) -> Option<Identity> {
-        let l = self.registry.entry(s.labeler_id)?.labeler.get();
-        l.identities
-            .iter()
-            .find(|i| i.id == s.plan.identity.id)
-            .cloned()
+        self.identity_of(s.labeler_id, s.plan.identity.id)
+    }
+
+    /// The registry's current row of identity `identity` of labeler
+    /// `labeler`.
+    fn identity_of(&self, labeler: i64, identity: i64) -> Option<Identity> {
+        let l = self.registry.entry(labeler)?.labeler.get();
+        l.identities.iter().find(|i| i.id == identity).cloned()
     }
 }
 
@@ -549,6 +555,7 @@ fn record_title(k: RecordKind) -> &'static str {
     match k {
         RecordKind::Service => "Labeler profile (what Bluesky apps show)",
         RecordKind::ReasonSet => "Report reasons",
+        RecordKind::Profile => "Account profile (name, bio, avatar and banner)",
     }
 }
 
@@ -625,6 +632,13 @@ pub struct IdentityView {
     pub hash: String,
     /// The scopes a publish asks for.
     pub scopes: String,
+    /// How a publish writes: `managed` (the trust link, no
+    /// sign-in), `oauth` (a sign-in as the account) or `unknown` (the trust
+    /// link is tried first).
+    pub route: &'static str,
+    /// The publish writes the account profile with a sign-in: the account
+    /// grants cairn the profile and image scopes once more.
+    pub profile_sign_in: bool,
 }
 
 /// One history line.
@@ -701,6 +715,7 @@ fn asks(p: &IdentityPlan) -> String {
         .map(|r| match r.kind {
             RecordKind::Service => "the labeler profile",
             RecordKind::ReasonSet => "the report reasons",
+            RecordKind::Profile => "the account profile (and upload its images)",
         })
         .collect();
     let mut parts = Vec::new();
@@ -713,8 +728,23 @@ fn asks(p: &IdentityPlan) -> String {
     parts.join(", and ")
 }
 
-fn identity_view(p: &IdentityPlan, handle: Option<String>) -> IdentityView {
+fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) -> IdentityView {
     let (doc_line, doc_ok) = doc_line(p);
+    // A record the trust link does not write (the reason set), or a PLC
+    // change, needs the sign-in.
+    let route = if p.plc_planned()
+        || p.records.iter().any(|r| {
+            r.writes()
+                && !crate::model::labeler::locus::ALLOWED_COLLECTIONS.contains(&r.kind.collection())
+        }) {
+        "oauth"
+    } else {
+        route
+    };
+    let profile_sign_in = route != "managed"
+        && p.records
+            .iter()
+            .any(|r| r.kind == RecordKind::Profile && r.writes());
     IdentityView {
         side: p.identity.side.as_str(),
         heading: match p.identity.side {
@@ -755,6 +785,8 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>) -> IdentityView {
         blocked: p.blocked().unwrap_or_default(),
         hash: p.hash(),
         scopes: p.scopes().join(" "),
+        route,
+        profile_sign_in,
     }
 }
 
@@ -860,9 +892,21 @@ async fn screen_with(
         .await?
         .into_iter()
         .collect();
-        Ok::<_, sqlx::Error>((plans, history, can, status, handles))
+        let routes: HashMap<i64, bool> = sqlx::query_as::<_, (i64, bool)>(
+            "SELECT r.identity_id, r.route = 'managed' FROM labeler_write_route r
+             JOIN labeler_identity i ON i.id = r.identity_id
+             WHERE i.labeler_id = $1 AND (r.route = 'managed'
+                   OR r.at > clock_timestamp() - ($2::bigint || ' hours')::interval)",
+        )
+        .bind(id)
+        .bind(crate::model::labeler::managed::OAUTH_ROUTE_HOURS)
+        .fetch_all(&st.pool)
+        .await?
+        .into_iter()
+        .collect();
+        Ok::<_, sqlx::Error>((plans, history, can, status, handles, routes))
     };
-    let (plans, history, can_publish, header, handles) = match gathered.await {
+    let (plans, history, can_publish, header, handles, routes) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -879,7 +923,15 @@ async fn screen_with(
         name,
         identities: plans
             .iter()
-            .map(|plan| identity_view(plan, handles.get(&plan.identity.id).cloned()))
+            .map(|plan| {
+                let route = match routes.get(&plan.identity.id) {
+                    _ if p.signer().is_none() => "oauth",
+                    Some(true) => "managed",
+                    Some(false) => "oauth",
+                    None => "unknown",
+                };
+                identity_view(plan, handles.get(&plan.identity.id).cloned(), route)
+            })
             .collect(),
         history,
         reportable: entry
@@ -927,15 +979,18 @@ pub async fn screen(
             let notice = format!("Published. {REVOKE_FAILED}");
             screen_response(&st, &s, id, StatusCode::OK, &notice).await
         }
-        _ => {
+        how => {
             let name = st
                 .flows
                 .publisher()
                 .and_then(|p| p.registry.entry(id))
                 .map(|e| e.labeler.get().display_name.clone())
                 .unwrap_or_default();
-            let notice =
-                format!("Published {name}. cairn has already signed out of the labeler account.");
+            let notice = if how == "managed" {
+                format!("Published {name} through the Locus trust link; no sign-in was needed.")
+            } else {
+                format!("Published {name}. cairn has already signed out of the labeler account.")
+            };
             screen_with(&st, &s, id, StatusCode::OK, &notice, true).await
         }
     }
@@ -1070,6 +1125,22 @@ pub async fn start(
             "A publish of this labeler is already open.",
         )
         .await;
+    }
+    // A managed account first: written at once through the trust link.
+    match try_managed(&st, p, Op::Publish, &s.did, id, &plan, &hash).await {
+        ManagedRun::Done => {
+            p.lock().open.remove(&id);
+            return no_store(see_other(&format!(
+                "/ui/labelers/{id}/publish?published=managed"
+            )));
+        }
+        ManagedRun::Stopped(m) => {
+            p.lock().open.remove(&id);
+            return screen_response(&st, &s, id, StatusCode::CONFLICT, &m).await;
+        }
+        ManagedRun::NotOpen(why) => {
+            tracing::info!(event = "publish_trust_link_not_open", did = %did, why = %why);
+        }
     }
     let scope = plan.scopes().join(" ");
     let mut session = PublishSession {
@@ -1224,6 +1295,22 @@ pub async fn unpublish_start(
         )
         .await;
     }
+    match try_managed(&st, p, Op::Unpublish, &s.did, id, &plan, &hash).await {
+        ManagedRun::Done => {
+            p.lock().open.remove(&id);
+            return no_store(see_other(&format!(
+                "{}?done=unpublished",
+                super::lifecycle::page_path(id)
+            )));
+        }
+        ManagedRun::Stopped(m) => {
+            p.lock().open.remove(&id);
+            return back(StatusCode::CONFLICT, m).await;
+        }
+        ManagedRun::NotOpen(why) => {
+            tracing::info!(event = "unpublish_trust_link_not_open", did = %did, why = %why);
+        }
+    }
     let scope = plan.unpublish_scopes().join(" ");
     let records: Vec<&str> = plan.deletes().map(|r| r.kind.collection()).collect();
     audit_logged(
@@ -1280,6 +1367,130 @@ pub async fn unpublish_start(
                 format!("The unpublish could not start: {reason}."),
             )
             .await
+        }
+    }
+}
+
+/// What a try through the trust link came to.
+enum ManagedRun {
+    /// Written (or unpublished); nothing more to do.
+    Done,
+    /// The trust link is not open for this account, and nothing was
+    /// written: sign in instead.
+    NotOpen(String),
+    /// Stopped: what the admin is told.
+    Stopped(String),
+}
+
+/// A publish or unpublish of `plan` through the Locus trust link, for an
+/// account the PDS manages for this cairn: no
+/// sign-in. Skipped (not open) when cairn has no trust-link signer, a PLC
+/// change is planned (it needs the account's own session), or the
+/// account's PDS answered within the last day that the link is not open
+/// for it; what the PDS answers is remembered either way.
+async fn try_managed(
+    st: &UiState,
+    p: &Publisher,
+    op: Op,
+    actor: &str,
+    labeler_id: i64,
+    plan: &IdentityPlan,
+    hash: &str,
+) -> ManagedRun {
+    use crate::model::labeler::managed;
+    let Some(trust) = p.signer() else {
+        return ManagedRun::NotOpen("this cairn has no trust-link signer".into());
+    };
+    if op == Op::Publish && plan.plc_planned() {
+        return ManagedRun::NotOpen("a PLC change needs the account's own sign-in".into());
+    }
+    // The trust link writes only its collections; a plan touching another
+    // (a moderation labeler's reason set) is written in one sign-in.
+    let touched: Vec<&str> = match op {
+        Op::Publish => plan
+            .records
+            .iter()
+            .filter(|r| r.writes())
+            .map(|r| r.kind.collection())
+            .collect(),
+        Op::Unpublish => plan.deletes().map(|r| r.kind.collection()).collect(),
+    };
+    if let Some(c) = touched
+        .iter()
+        .find(|c| !crate::model::labeler::locus::ALLOWED_COLLECTIONS.contains(c))
+    {
+        return ManagedRun::NotOpen(format!("the trust link does not write {c}"));
+    }
+    let i = &plan.identity;
+    let pds = match pds_of(st.flows.resolver(), i).await {
+        Ok(u) => u,
+        Err(why) => return ManagedRun::NotOpen(why),
+    };
+    let pds_key = pds.as_str().trim_end_matches('/').to_owned();
+    match managed::remembered(&st.pool, i.id, &pds_key).await {
+        Ok(Some((false, why))) => return ManagedRun::NotOpen(why),
+        Ok(_) => {}
+        Err(e) => return ManagedRun::NotOpen(Error::from(e).to_string()),
+    }
+    let m =
+        match managed::Managed::connect(&st.pool, st.flows.http(), trust, &pds_key, &i.did).await {
+            Ok(m) => m,
+            Err(e) => return ManagedRun::NotOpen(e.to_string()),
+        };
+    let job = repo::Job {
+        labeler_id,
+        actor,
+        plan,
+        hash,
+    };
+    let mut r = repo::Repo::Managed { m, pds };
+    let written = match op {
+        Op::Publish => repo::write_records(st, p, &job, &mut r).await,
+        Op::Unpublish => repo::delete_records(st, p, &job, &mut r).await,
+    };
+    let prefix = op.prefix();
+    match written {
+        Ok(()) => {
+            managed::remember(&st.pool, i.id, &pds_key, true, "").await;
+            audit_logged(
+                &st.pool,
+                labeler_id,
+                actor,
+                &format!("{prefix}_finished"),
+                json!({"did": i.did, "planHash": hash, "via": "trust link",
+                       "reason": format!("{prefix}ed through the Locus trust link")}),
+            )
+            .await;
+            tracing::info!(event = "publish_finished", did = %i.did, plan = %hash, via = "trust link");
+            if let (Some(l), Some(now)) = (
+                p.registry.entry(labeler_id).map(|e| e.labeler.get()),
+                p.identity_of(labeler_id, i.id),
+            ) && let Err(e) =
+                read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, &now).await
+            {
+                tracing::warn!(event = "service_record_read_failed", error = %Error::from(e));
+            }
+            ManagedRun::Done
+        }
+        Err(repo::Stop::Fallback(why)) => {
+            // A key not pinned yet is probed again within minutes, not
+            // remembered for a day.
+            if !why.contains(crate::model::labeler::locus::error::KEY_NOT_PINNED) {
+                managed::remember(&st.pool, i.id, &pds_key, false, &why).await;
+            }
+            ManagedRun::NotOpen(why)
+        }
+        Err(repo::Stop::Message(m)) => {
+            audit_logged(
+                &st.pool,
+                labeler_id,
+                actor,
+                &format!("{prefix}_stopped"),
+                json!({"did": i.did, "planHash": hash, "via": "trust link", "reason": m}),
+            )
+            .await;
+            tracing::warn!(event = "publish_stopped", did = %i.did, reason = %m, via = "trust link");
+            ManagedRun::Stopped(m)
         }
     }
 }
@@ -1586,9 +1797,25 @@ pub async fn continue_post(
         }
     };
     let mut tokens = tokens;
-    let written = match s.op {
-        Op::Publish => write_records(&st, &p, &s, &mut tokens, &pds).await,
-        Op::Unpublish => delete_records(&st, &p, &s, &mut tokens, &pds).await,
+    let written = {
+        let job = repo::Job {
+            labeler_id: s.labeler_id,
+            actor: &s.actor,
+            plan: &s.plan,
+            hash: &s.hash,
+        };
+        let mut r = repo::Repo::OAuth {
+            flows: &st.flows,
+            tokens: &mut tokens,
+            pds: pds.clone(),
+        };
+        let w = match s.op {
+            Op::Publish => repo::write_records(&st, &p, &job, &mut r).await,
+            Op::Unpublish => repo::delete_records(&st, &p, &job, &mut r).await,
+        };
+        w.map_err(|e| match e {
+            repo::Stop::Message(m) | repo::Stop::Fallback(m) => m,
+        })
     };
     if let Err(why) = written {
         let failed = p
@@ -1680,205 +1907,6 @@ fn error_of(body: &[u8]) -> (String, String) {
             .unwrap_or_default()
     };
     (f("error"), f("message"))
-}
-
-/// Step 4: the plan re-computed and its hash compared, then each record
-/// read fresh, compared with the plan's read-back, and written with
-/// `swapRecord` (or created). `Err` is the reason, shown to the admin.
-async fn write_records(
-    st: &UiState,
-    p: &Publisher,
-    s: &PublishSession,
-    tokens: &mut Tokens,
-    pds: &Url,
-) -> Result<(), String> {
-    let changed_plan = "The plan changed since you confirmed it (a definition, a reason or the \
-                        document changed); nothing was written. Review the new plan."
-        .to_owned();
-    let entry = p
-        .registry
-        .entry(s.labeler_id)
-        .ok_or("the labeler is gone")?;
-    let identity = p.identity_now(s).ok_or("the identity is gone")?;
-    let fresh = identity_plan(
-        &st.pool,
-        st.flows.resolver(),
-        &entry,
-        &identity,
-        p.mode(),
-        Freshness::Fresh,
-    )
-    .await
-    .map_err(|_| "the plan could not be re-computed".to_owned())?;
-    if fresh.hash() != s.hash {
-        return Err(changed_plan);
-    }
-    let created_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&st.pool)
-        .await
-        .map_err(|_| "the database could not be read".to_owned())?;
-    let created_at = crate::model::labels::label_time(created_at);
-    let did = s.did();
-    for r in s.plan.records.iter().filter(|r| r.writes()) {
-        let collection = r.kind.collection();
-        let now = match get_record(st.flows.http(), pds, did, collection).await {
-            ReadBack::Found { cid, .. } => Some(cid),
-            ReadBack::Missing => None,
-            ReadBack::Failed(why) => {
-                return Err(format!(
-                    "{collection} could not be read before the write ({why}); nothing more was \
-                     written."
-                ));
-            }
-        };
-        if now.as_deref() != r.base_cid() {
-            return Err(CHANGED_AT_PDS.into());
-        }
-        let mut record = r.local.clone().unwrap_or(Value::Null);
-        record["createdAt"] = json!(created_at);
-        let (nsid, input) = match r.base_cid() {
-            Some(cid) => (
-                "com.atproto.repo.putRecord",
-                json!({"repo": did, "collection": collection, "rkey": "self", "record": record,
-                       "swapRecord": cid}),
-            ),
-            None => (
-                "com.atproto.repo.createRecord",
-                json!({"repo": did, "collection": collection, "rkey": "self", "record": record}),
-            ),
-        };
-        let url = xrpc(pds, nsid).ok_or("the PDS URL is not usable")?;
-        let a = st
-            .flows
-            .rs_post(tokens, &url, &input)
-            .await
-            .map_err(|e| format!("{nsid} failed: {e}; nothing more was written."))?;
-        if a.status != 200 {
-            let (error, message) = error_of(&a.body);
-            if error == "InvalidSwap"
-                || (r.base_cid().is_none() && message.contains("already exists"))
-            {
-                return Err(CHANGED_AT_PDS.into());
-            }
-            return Err(format!(
-                "{nsid} {collection} was refused (status {} {error}); nothing more was written.",
-                a.status
-            ));
-        }
-        let cid = serde_json::from_slice::<Value>(&a.body)
-            .ok()
-            .and_then(|v| v.get("cid")?.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        audit_logged(
-            &st.pool,
-            s.labeler_id,
-            &s.actor,
-            "publish_record_written",
-            json!({"did": did, "collection": collection, "cidBefore": r.base_cid(),
-                   "cidAfter": cid}),
-        )
-        .await;
-        let stored = async {
-            let mut conn = st.pool.acquire().await?;
-            store_published(
-                &mut conn,
-                identity.id,
-                r.kind,
-                &cid,
-                Who {
-                    by: &s.actor,
-                    via: "ui",
-                    plan_hash: Some(&s.hash),
-                },
-                s.plan.mode,
-            )
-            .await
-        };
-        if let Err(e) = stored.await {
-            tracing::error!(event = "publish_record_store_failed", error = %Error::from(e));
-        }
-    }
-    Ok(())
-}
-
-/// The unpublish's writes: the plan re-computed and its unpublish hash
-/// compared, then each published record read fresh, compared with the
-/// plan's read-back, and deleted with `deleteRecord` and `swapRecord`.
-/// `Err` is the reason, shown to the admin.
-async fn delete_records(
-    st: &UiState,
-    p: &Publisher,
-    s: &PublishSession,
-    tokens: &mut Tokens,
-    pds: &Url,
-) -> Result<(), String> {
-    let entry = p
-        .registry
-        .entry(s.labeler_id)
-        .ok_or("the labeler is gone")?;
-    let identity = p.identity_now(s).ok_or("the identity is gone")?;
-    let fresh = identity_plan(
-        &st.pool,
-        st.flows.resolver(),
-        &entry,
-        &identity,
-        p.mode(),
-        Freshness::Fresh,
-    )
-    .await
-    .map_err(|_| "the plan could not be re-computed".to_owned())?;
-    if fresh.unpublish_hash() != s.hash {
-        return Err("The published records changed since you confirmed; nothing was deleted.                     Check again and unpublish."
-            .into());
-    }
-    let did = s.did();
-    for r in s.plan.deletes() {
-        let collection = r.kind.collection();
-        match get_record(st.flows.http(), pds, did, collection).await {
-            ReadBack::Found { cid, .. } if Some(cid.as_str()) == r.base_cid() => {}
-            ReadBack::Failed(why) => {
-                return Err(format!(
-                    "{collection} could not be read before the delete ({why}); nothing more was                      deleted."
-                ));
-            }
-            _ => return Err(CHANGED_AT_PDS.into()),
-        }
-        let input = json!({"repo": did, "collection": collection, "rkey": "self",
-                           "swapRecord": r.base_cid()});
-        let nsid = "com.atproto.repo.deleteRecord";
-        let url = xrpc(pds, nsid).ok_or("the PDS URL is not usable")?;
-        let a = st
-            .flows
-            .rs_post(tokens, &url, &input)
-            .await
-            .map_err(|e| format!("{nsid} failed: {e}; nothing more was deleted."))?;
-        if a.status != 200 {
-            let (error, _) = error_of(&a.body);
-            if error == "InvalidSwap" {
-                return Err(CHANGED_AT_PDS.into());
-            }
-            return Err(format!(
-                "{nsid} {collection} was refused (status {} {error}); nothing more was deleted.",
-                a.status
-            ));
-        }
-        audit_logged(
-            &st.pool,
-            s.labeler_id,
-            &s.actor,
-            "unpublish_record_deleted",
-            json!({"did": did, "collection": collection, "cidBefore": r.base_cid()}),
-        )
-        .await;
-        let stored = async {
-            let mut conn = st.pool.acquire().await?;
-            model::store_unpublished(&mut conn, identity.id, r.kind).await
-        };
-        if let Err(e) = stored.await {
-            tracing::error!(event = "unpublish_record_store_failed", error = %Error::from(e));
-        }
-    }
-    Ok(())
 }
 
 /// Revoke, read back what was written, and record the end.
@@ -2212,6 +2240,8 @@ pub async fn cancel_post(
         lid,
     )
 }
+
+mod repo;
 
 #[cfg(test)]
 mod tests;

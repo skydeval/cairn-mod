@@ -341,6 +341,34 @@ impl HttpClient {
         self.exchange(req, limits).await
     }
 
+    /// `POST url` with exactly `body` (of `content_type`) and `headers`,
+    /// under `limits`: the bytes sent are these bytes, so a hash of them
+    /// (the Locus trust link's `bodyHash`) covers what the server reads.
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`].
+    pub async fn post_bytes(
+        &self,
+        url: &Url,
+        mut headers: HeaderMap,
+        content_type: &str,
+        body: Vec<u8>,
+        limits: Limits,
+    ) -> Result<Answer, FetchError> {
+        self.check_url(url)?;
+        let ct =
+            reqwest::header::HeaderValue::from_str(content_type).map_err(|_| FetchError::BadUrl)?;
+        headers.insert(reqwest::header::CONTENT_TYPE, ct);
+        let req = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .body(body)
+            .timeout(limits.timeout);
+        self.exchange(req, limits).await
+    }
+
     /// `POST url` with no body and `headers`, under `limits` (an XRPC
     /// procedure without input).
     ///

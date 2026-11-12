@@ -665,6 +665,40 @@ pub async fn set_created_account(
     .await
 }
 
+/// Clear identity `side`'s account fields after a trusted-path account was
+/// abandoned ([`super::account`]): its PDS, handle and repo key. The
+/// `labeler_account_abandoned` audit row says why.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn clear_created_account(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    side: Side,
+    why: &str,
+) -> Result<(), SetupError> {
+    let (mut tx, _) = begin(pool).await?;
+    let conn = tx.after_chain_tip()?;
+    let did: Option<String> = sqlx::query_scalar(
+        "UPDATE labeler_identity SET pds_url = NULL, handle = NULL, repo_key = NULL
+         WHERE labeler_id = $1 AND side = $2 RETURNING did",
+    )
+    .bind(labeler_id)
+    .bind(side.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    finish(
+        tx,
+        labeler_id,
+        actor,
+        "labeler_account_abandoned",
+        json!({"side": side.as_str(), "did": did, "why": why}),
+    )
+    .await
+}
+
 /// Wizard step 4: generate identity `side`'s first key (an
 /// identity with an active key keeps it). Returns its `did:key`.
 ///

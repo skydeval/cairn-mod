@@ -20,7 +20,9 @@
 //!   signs through, with each identity's unable-to-sign verdict
 //!   ([`keyring`]).
 //! - **Publishing**: the records each identity publishes, their
-//!   read-back, drift and the publish plan ([`publish`]).
+//!   read-back, drift and the publish plan ([`publish`]); each identity's
+//!   profile; the Locus trust link ([`locus`]) and the
+//!   writes it makes for a managed account ([`managed`]).
 
 pub mod account;
 pub mod account_delete;
@@ -28,6 +30,9 @@ pub mod import;
 pub mod keyring;
 pub mod keys;
 pub mod lifecycle;
+pub mod locus;
+pub mod managed;
+pub mod profile;
 pub mod publish;
 pub mod registry;
 pub mod reporting;

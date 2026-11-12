@@ -7,8 +7,8 @@
 //!   without an invite code while `accountCtl.inviteRequired`;
 //!   `400 AlreadyExists` for a DID that has an account here.
 //! - `app.nearhorizon.locus.getLabelerAccess` and `createLabelerAccount`:
-//!   the trusted path. The bearer's `iss` (bare, or `#atproto_labeler`) must
-//!   be in `accountCtl.trusted`, else `403 NotRegisteredLabeler`; the
+//!   the trusted path, authed as [`super::locus::admit`] says (the pinned
+//!   key or, before pinning, the label key's `#atproto_labeler` form); the
 //!   create's body `didProof` must be a DID proof for the body's `did`, else
 //!   `401 InvalidDidProof`. With `accountCtl.locusApi: false` both answer
 //!   `501 MethodNotImplemented` (another PDS). The create answers the
@@ -37,7 +37,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
-use crate::stubs::{Ctl, claims_of};
+use crate::stubs::Ctl;
 
 const CREATE: &str = "/xrpc/com.atproto.server.createAccount";
 const ACCESS: &str = "/xrpc/app.nearhorizon.locus.getLabelerAccess";
@@ -113,17 +113,6 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-/// The DID a trusted call's bearer names, when it is registered.
-fn registered(st: &Value, headers: &HeaderMap) -> bool {
-    let iss = claims_of(headers)
-        .and_then(|c| c["iss"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let bare = iss.split('#').next().unwrap_or_default().to_owned();
-    st["accountCtl"]["trusted"]
-        .as_array()
-        .is_some_and(|t| t.iter().any(|d| d.as_str() == Some(bare.as_str())))
-}
-
 /// The stub's own origin, from the request's `Host`.
 fn origin(headers: &HeaderMap) -> String {
     let host = headers
@@ -178,17 +167,13 @@ async fn create_account(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
 }
 
 async fn labeler_access(State(c): State<Ctl>, headers: HeaderMap) -> Response {
-    c.record_with("GET", ACCESS, None, &headers, json!({}));
     let st = c.state();
     if !locus_api(&st) {
+        c.record_with("GET", ACCESS, None, &headers, json!({}));
         return err(501, "MethodNotImplemented", "Method Not Implemented");
     }
-    if !registered(&st, &headers) {
-        return err(
-            403,
-            "NotRegisteredLabeler",
-            "This labeler is not registered here",
-        );
+    if let Err(r) = super::locus::admit(&c, "GET", ACCESS, &headers, None) {
+        return r;
     }
     let domains = st["accountCtl"]["handleDomains"].clone();
     let mut out = json!({"registered": true,
@@ -208,22 +193,19 @@ fn trusted_used(st: &Value) -> u64 {
 }
 
 async fn trusted_create(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
-    c.record_with("POST", TRUSTED, None, &headers, json!({}));
     let st = c.state();
     if !locus_api(&st) {
+        c.record_with("POST", TRUSTED, None, &headers, json!({}));
         return err(501, "MethodNotImplemented", "Method Not Implemented");
     }
     if crate::stubs::lxm_of(&headers).as_deref()
         != Some("app.nearhorizon.locus.createLabelerAccount")
     {
+        c.record_with("POST", TRUSTED, None, &headers, json!({}));
         return err(401, "BadJwtLexiconMethod", "Wrong lxm");
     }
-    if !registered(&st, &headers) {
-        return err(
-            403,
-            "NotRegisteredLabeler",
-            "This labeler is not registered here",
-        );
+    if let Err(r) = super::locus::admit(&c, "POST", TRUSTED, &headers, Some(&body)) {
+        return r;
     }
     if let Some(r) = scripted(&st, "trustedCreate") {
         return r;
@@ -252,22 +234,19 @@ async fn trusted_create(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
 /// account, `403 NotCreatedByThisCairn` for one the trusted call did not
 /// make; else the account is removed (`200 {}`).
 async fn trusted_delete(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
-    c.record_with("POST", TRUSTED_DELETE, None, &headers, json!({}));
     let st = c.state();
     if !locus_api(&st) {
+        c.record_with("POST", TRUSTED_DELETE, None, &headers, json!({}));
         return err(501, "MethodNotImplemented", "Method Not Implemented");
     }
     if crate::stubs::lxm_of(&headers).as_deref()
         != Some("app.nearhorizon.locus.deleteLabelerAccount")
     {
+        c.record_with("POST", TRUSTED_DELETE, None, &headers, json!({}));
         return err(401, "BadJwtLexiconMethod", "Wrong lxm");
     }
-    if !registered(&st, &headers) {
-        return err(
-            403,
-            "NotRegisteredLabeler",
-            "This labeler is not registered here",
-        );
+    if let Err(r) = super::locus::admit(&c, "POST", TRUSTED_DELETE, &headers, Some(&body)) {
+        return r;
     }
     if let Some(r) = scripted(&st, "trustedDelete") {
         return r;

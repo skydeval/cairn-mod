@@ -33,6 +33,12 @@
 {% for (pds, handle, did) in status.unrequested %}
   <p class="banner account-unrequested bad">The PDS {{ pds }} created a labeler account {{ handle }} ({{ did }}) that this cairn did not request; its key may be misused.</p>
 {% endfor %}
+{% for (pds, did, what) in status.unrequested_writes %}
+  <p class="banner write-unrequested bad">The PDS {{ pds }} reports a write to the managed labeler account {{ did }} ({{ what }}) that this cairn did not make; its Locus key may be misused.</p>
+{% endfor %}
+{% for (who, did, at) in status.released %}
+  <p class="banner account-released">The labeler account {{ who }}{% if who != did %} ({{ did }}){% endif %} is no longer locked to this cairn: its PDS released it{% if !at.is_empty() %} at {{ at }}{% endif %}. Publishing it now signs in as the account.</p>
+{% endfor %}
 {% for (did, why) in status.keys.unable %}
   <p class="banner unable-to-sign bad">Unable to sign: {{ did }} writes no label until this is fixed ({{ why }}). Its labels will not verify at consumers while its key and its DID document disagree.</p>
 {% endfor %}

@@ -78,6 +78,12 @@ async fn admin_session(pool: &PgPool, did: &str) -> (String, String) {
 /// second moderation labeler (`did:plc`, no twin) whose document at the PLC
 /// stub names the PDS stub, an old labeler endpoint and an old key.
 async fn env(pool: &PgPool) -> Env {
+    env_with(pool, Kind::Moderation, None).await
+}
+
+/// [`env`] with a labeler of `kind`, and the trust link's signer when
+/// given.
+async fn env_with(pool: &PgPool, kind: Kind, trust: Option<TrustLink>) -> Env {
     let loaded = config_with("postgres://u@h/d", "/k", "");
     let registry = import_primary(pool, &loaded.config).await;
     let pds = Ctl::new(crate::stubs::pds::initial());
@@ -115,7 +121,7 @@ async fn env(pool: &PgPool) -> Env {
     let labeler = insert_labeler(
         pool,
         "eu",
-        Kind::Moderation,
+        kind,
         NewIdentity {
             did: DID,
             origin: ORIGIN,
@@ -141,7 +147,11 @@ async fn env(pool: &PgPool) -> Env {
         ceiling: None,
         confirmed_at: chrono::Utc::now(),
     });
-    let publisher = Arc::new(Publisher::new(pool.clone(), registry, scope.clone()));
+    let mut publisher = Publisher::new(pool.clone(), registry, scope.clone());
+    if let Some(t) = trust {
+        publisher = publisher.with_signer(t);
+    }
+    let publisher = Arc::new(publisher);
     let state = UiState {
         pool: pool.clone(),
         flows: Flows::new(Arc::new(c), http, resolver).with_publisher(publisher.clone()),
@@ -984,7 +994,8 @@ fn the_client_metadata_declares_the_publish_scopes() {
     let m = c.metadata();
     assert_eq!(
         m["scope"],
-        "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet identity:*"
+        "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet \
+         repo:app.bsky.actor.profile blob:image/* identity:*"
     );
     assert_eq!(
         m["redirect_uris"],
@@ -1269,4 +1280,217 @@ async fn an_unpublish_deletes_both_records_revokes_and_stores_no_secret(pool: Pg
         .await
         .unwrap();
     assert_eq!(state, "active");
+}
+
+///  A4, path (a) and safety invariant (d): an account the PDS
+/// manages for this cairn (its key pinned there) is published without a
+/// sign-in. The profile is read, changed and written back: cairn's name and
+/// avatar replace the account's, and every field cairn does not own stays.
+/// The first write keeps the account's profile and its avatar's bytes; a
+/// change at the PDS is drift; an unpublish (after the PDS dropped the
+/// replaced avatar) uploads the old avatar again and puts the old record
+/// back verbatim, then drops the copy.
+#[crate::testing::cairn_test]
+async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_original(pool: PgPool) {
+    use base64::Engine as _;
+
+    use crate::model::labeler::profile::{self, PROFILE_COLLECTION, Which};
+    const CAIRN: &str = "did:web:mod.example";
+    let locus_key = SigningKey::from_bytes([0x77; 32]);
+    let trust = TrustLink::from(crate::auth::outbound::ServiceSigner::new(
+        CAIRN,
+        Arc::new(SigningKey::from_bytes([0x42; 32])),
+        Arc::new(crate::clock::SystemClock),
+    ))
+    .with_pinned(
+        CAIRN,
+        Arc::new(SigningKey::from_bytes([0x77; 32])),
+        Arc::new(crate::clock::SystemClock),
+    );
+    let e = env_with(&pool, Kind::LabelsOnly, Some(trust)).await;
+    // The document already says what cairn would: no PLC change.
+    let mut data = e.plc.state()["data"][DID].clone();
+    data["verificationMethods"]["atproto_label"] = json!(e.key.did_key());
+    data["services"]["atproto_labeler"]["endpoint"] = json!(ORIGIN);
+    e.plc.update(|s| {
+        s["docs"][DID] = plc::doc_from_data(DID, &data);
+        s["data"][DID] = data.clone();
+    });
+    // Locus has pinned cairn's key and manages the account; its profile is
+    // white.
+    let white = b"\x89PNG\r\n\x1a\nwhite".to_vec();
+    let white_cid = profile::blob_cid(&white);
+    let original = json!({"$type": PROFILE_COLLECTION, "displayName": "White",
+        "description": "kept: cairn sets none",
+        "avatar": {"$type": "blob", "ref": {"$link": white_cid}, "mimeType": "image/png",
+                   "size": white.len()},
+        "pinnedPost": {"uri": "at://did:plc:eulabeler/app.bsky.feed.post/3k", "cid": "bafyreipinned"},
+        "createdAt": "2024-01-01T00:00:00.000Z"});
+    let ocid = crate::model::record::check_version(&original, None)
+        .unwrap()
+        .cid
+        .canonical();
+    let uri = format!("at://{DID}/{PROFILE_COLLECTION}/self");
+    let service_uri = format!("at://{DID}/app.bsky.labeler.service/self");
+    e.pds.update(|s| {
+        s["accountCtl"] = json!({"trusted": [CAIRN], "pinnedKey": locus_key.did_key()});
+        s["accounts"][DID] = json!({"handle": "eu-labeler.example", "via": "trusted"});
+        s["records"][&uri] = json!({"cid": ocid, "value": original});
+        s["blobs"][&white_cid] = base64::engine::general_purpose::STANDARD
+            .encode(&white)
+            .into();
+    });
+    // The sword, set in cairn.
+    let identity = e
+        .publisher
+        .registry()
+        .entry(e.labeler)
+        .unwrap()
+        .labeler
+        .get()
+        .identities[0]
+        .id;
+    let sword = b"\x89PNG\r\n\x1a\nsword".to_vec();
+    profile::save_text(&pool, ADMIN, e.labeler, identity, "Sword", "")
+        .await
+        .unwrap();
+    profile::save_image(
+        &pool,
+        ADMIN,
+        e.labeler,
+        identity,
+        Which::Avatar,
+        Some(&sword),
+    )
+    .await
+    .unwrap();
+    e.publisher.registry().reload(e.labeler).await.unwrap();
+    let refresh = format!("/ui/labelers/{}/publish/refresh", e.labeler);
+    let csrf = [("csrf", e.csrf.as_str())];
+    assert_eq!(e.post(&refresh, Some(&e.cookie), &csrf).await.status(), 303);
+
+    // Publish: no sign-in.
+    let html = e.screen().await;
+    assert!(html.contains("Account profile"), "{html}");
+    let plan = hidden(&html, "plan");
+    let r = e
+        .post(
+            &format!("/ui/labelers/{}/publish", e.labeler),
+            Some(&e.cookie),
+            &[
+                ("csrf", e.csrf.as_str()),
+                ("identity", DID),
+                ("plan", plan.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert!(
+        r.headers()["location"]
+            .to_str()
+            .unwrap()
+            .ends_with("?published=managed")
+    );
+    let st = e.pds.state();
+    let rec = &st["records"][&uri]["value"];
+    assert_eq!(rec["displayName"], "Sword");
+    assert_eq!(rec["avatar"]["ref"]["$link"], profile::blob_cid(&sword));
+    for k in ["description", "pinnedPost", "createdAt", "$type"] {
+        assert_eq!(rec[k], original[k], "{k} kept");
+    }
+    assert!(
+        st["records"][&service_uri].is_object(),
+        "the service record too"
+    );
+    assert!(
+        e.revocations().is_empty()
+            && e.grants()["access"]
+                .as_object()
+                .is_none_or(|a| a.is_empty()),
+        "no OAuth session was opened"
+    );
+    let writes: Vec<Value> = e
+        .pds
+        .log()
+        .into_iter()
+        .filter(|l| {
+            l["path"]
+                .as_str()
+                .is_some_and(|p| p.contains("LabelerRecord") || p.contains("LabelerBlob"))
+        })
+        .collect();
+    assert!(writes.len() >= 3, "{writes:?}");
+    for w in &writes {
+        assert_eq!(w["claims"]["iss"], CAIRN, "pinned: {w}");
+        assert_eq!(w["bodyHashOk"], true, "bound to its body: {w}");
+    }
+    let kept = profile::original(&pool, identity).await.unwrap().unwrap();
+    assert_eq!(kept.record.as_ref(), Some(&original));
+    assert_eq!(kept.avatar.as_ref().map(|a| &a.0), Some(&white));
+    let drift = |pool: PgPool| {
+        let registry = e.publisher.registry().clone();
+        async move {
+            crate::model::labeler::publish::drift(&pool, &registry, Some(Mode::Community))
+                .await
+                .unwrap()
+        }
+    };
+    assert!(drift(pool.clone()).await.is_empty());
+
+    // Changed at the PDS: drift on the profile.
+    e.pds
+        .update(|s| s["records"][&uri]["value"]["displayName"] = json!("Changed elsewhere"));
+    assert_eq!(e.post(&refresh, Some(&e.cookie), &csrf).await.status(), 303);
+    let d = drift(pool.clone()).await;
+    assert!(
+        d.iter()
+            .any(|l| l.record == PROFILE_COLLECTION && l.state == "drift"),
+        "{d:?}"
+    );
+
+    // The PDS drops the replaced white avatar; unpublish puts it all back.
+    e.pds.update(|s| {
+        s["blobs"].as_object_mut().unwrap().remove(&white_cid);
+    });
+    let r = e
+        .get(
+            &format!("/ui/labelers/{}/disable", e.labeler),
+            Some(&e.cookie),
+        )
+        .await;
+    let html = unescape(&r.text().await.unwrap());
+    let plan = hidden(&html, "plan");
+    let r = e
+        .post(
+            &format!("/ui/labelers/{}/publish/unpublish", e.labeler),
+            Some(&e.cookie),
+            &[
+                ("csrf", e.csrf.as_str()),
+                ("identity", DID),
+                ("plan", plan.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert!(
+        r.headers()["location"]
+            .to_str()
+            .unwrap()
+            .contains("done=unpublished")
+    );
+    let st = e.pds.state();
+    assert_eq!(
+        st["records"][&uri]["value"], original,
+        "the original, verbatim"
+    );
+    assert!(
+        st["blobs"][&white_cid].is_string(),
+        "its avatar uploaded again"
+    );
+    assert!(
+        st["records"][&service_uri].is_null(),
+        "the service record deleted"
+    );
+    assert!(profile::original(&pool, identity).await.unwrap().is_none());
+    assert!(drift(pool.clone()).await.is_empty(), "restored on purpose");
 }

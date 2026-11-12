@@ -52,8 +52,9 @@
 <label>PDS URL <input name="pds_url" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
 <label>Handle <input name="handle" value="{{ facts.handle_default }}" required></label>
 <label>Email <input type="email" name="email" required></label>
-<label>Password <input type="password" name="password" autocomplete="new-password" required></label>
-{% if !facts.trusted %}<label>Invite code (if the PDS asks for one) <input name="invite_code" autocomplete="off"></label>{% endif %}
+{% if facts.trusted %}<p class="muted no-password">No password: the PDS locks this account to this cairn, so nobody signs in to it. cairn publishes its records through the trust link.</p>
+{% else %}<label>Password <input type="password" name="password" autocomplete="new-password"{% if !facts.checked %} placeholder="not needed at a PDS that has registered this cairn"{% else %} required{% endif %}></label>
+<label>Invite code (if the PDS asks for one) <input name="invite_code" autocomplete="off"></label>{% endif %}
 <button>Create the account</button></form></section>
 <h3>Or give an existing account</h3>
 {% else %}<p>Make an account at a PDS for this DID, then give its PDS URL here.</p>{% endif %}

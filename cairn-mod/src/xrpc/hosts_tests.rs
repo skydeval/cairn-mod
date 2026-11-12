@@ -876,3 +876,129 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     .await;
     assert!(!body.contains("LabelerRetired"), "{status} {body}");
 }
+
+///  A4, safety invariant (a): a twin's profile is served on the
+/// twin's own host only, to prism's service JWT addressed to that twin
+/// (the label routes' auth), with its labeler's definitions as `policies`,
+/// a stable `indexedAt` and an `ETag`; no public origin serves it, and it is
+/// never part of what a publish writes to a PDS.
+#[crate::testing::cairn_test]
+async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
+    use crate::model::labeler::profile::{self, Which};
+    let e = env(&pool).await;
+    let id = add_l2(&e).await;
+    add_l3(&e).await;
+    let entry = e.state.registry.entry(id).unwrap();
+    let l = entry.labeler.get();
+    let twin = l.identity(Side::Private).unwrap().clone();
+    let png = b"\x89PNG\r\n\x1a\ntwin avatar".to_vec();
+    profile::save_text(
+        &pool,
+        "operator",
+        id,
+        twin.id,
+        "Secret twin",
+        "seen by prism only",
+    )
+    .await
+    .unwrap();
+    profile::save_image(&pool, "operator", id, twin.id, Which::Avatar, Some(&png))
+        .await
+        .unwrap();
+    // Even with an account, a twin never publishes a profile.
+    sqlx::query("UPDATE labeler_identity SET pds_url = 'https://pds.example' WHERE id = $1")
+        .bind(twin.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    e.state.registry.reload(id).await.unwrap();
+    let entry = e.state.registry.entry(id).unwrap();
+    let l = entry.labeler.get();
+    let twin = l.identity(Side::Private).unwrap().clone();
+    assert!(!crate::model::labeler::publish::publishes_profile(
+        &l, &twin
+    ));
+    assert!(crate::model::labeler::publish::local_profile(&entry, &l, &twin).is_none());
+
+    let prism = e.issuer(PRISM);
+    let nsid = labeler_profile::GET_PRIVATE_PROFILE;
+    let path = format!("/xrpc/{nsid}");
+    let host = "eu-private.mod.example";
+    // Refused without prism's token for this twin.
+    let stranger = e.issuer("did:plc:stranger");
+    for t in [
+        None,
+        Some(token(&prism, L2, nsid)),
+        Some(token(&stranger, L2_TWIN, nsid)),
+    ] {
+        let (status, body) = call(&e, Method::GET, host, &path, t.as_deref()).await;
+        assert_eq!(status, 401, "{t:?}");
+        assert!(!body.contains("Secret twin"), "{body}");
+    }
+    let resp = reqwest::Client::new()
+        .get(e.url(&path))
+        .header("host", host)
+        .bearer_auth(token(&prism, L2_TWIN, nsid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let etag = resp.headers()["etag"].to_str().unwrap().to_owned();
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["did"], L2_TWIN);
+    assert_eq!(v["displayName"], "Secret twin");
+    assert_eq!(v["avatar"]["cid"], profile::blob_cid(&png));
+    assert_eq!(v["avatar"]["mimeType"], "image/png");
+    assert!(v["policies"]["labelValues"].is_array(), "{v}");
+    assert!(v["policies"]["labelValueDefinitions"].is_array(), "{v}");
+    // Unchanged: the same indexedAt, and 304 to its ETag.
+    let again = reqwest::Client::new()
+        .get(e.url(&path))
+        .header("host", host)
+        .header("if-none-match", &etag)
+        .bearer_auth(token(&prism, L2_TWIN, nsid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 304);
+    let (_, body) = call(
+        &e,
+        Method::GET,
+        host,
+        &path,
+        Some(&token(&prism, L2_TWIN, nsid)),
+    )
+    .await;
+    let w: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(w["indexedAt"], v["indexedAt"]);
+    // The image, to prism.
+    let bnsid = labeler_profile::GET_PRIVATE_PROFILE_BLOB;
+    let blob = reqwest::Client::new()
+        .get(e.url(&format!("/xrpc/{bnsid}?cid={}", profile::blob_cid(&png))))
+        .header("host", host)
+        .bearer_auth(token(&prism, L2_TWIN, bnsid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blob.status(), 200);
+    assert_eq!(blob.headers()["content-type"], "image/png");
+    assert_eq!(blob.headers()["cache-control"], "no-store");
+    assert_eq!(blob.bytes().await.unwrap().to_vec(), png);
+
+    // No public origin serves it, with prism's token or without.
+    for public in ["eu.mod.example", "mod.example", "pronouns.example"] {
+        for p in [
+            path.clone(),
+            format!("/xrpc/{bnsid}?cid={}", profile::blob_cid(&png)),
+        ] {
+            for t in [None, Some(token(&prism, L2_TWIN, nsid))] {
+                let (status, body) = call(&e, Method::GET, public, &p, t.as_deref()).await;
+                assert!(matches!(status, 404 | 501), "{public}{p}: {status}");
+                assert!(
+                    !body.contains("Secret twin") && !body.contains("twin avatar"),
+                    "{body}"
+                );
+            }
+        }
+    }
+}

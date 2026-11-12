@@ -640,6 +640,9 @@ impl Target {
             }
             (RecordKind::Service, _) => private_service_record(labels, created_at),
             (RecordKind::ReasonSet, _) => reasons.reason_set_record(created_at),
+            // The profile is the UI's to publish; `kinds`
+            // never lists it here.
+            (RecordKind::Profile, _) => Value::Null,
         }
     }
 }

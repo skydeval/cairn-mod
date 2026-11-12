@@ -824,11 +824,21 @@ async fn a_trusted_pds_creates_the_account_without_an_invite(pool: PgPool) {
             && !page.contains("name=\"invite_code\""),
         "{page}"
     );
-    let (code, to) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert!(
+        !page.contains("name=\"password\"") && page.contains("No password"),
+        "{page}"
+    );
+    // No password is asked for or sent.
+    let form: Vec<(&str, &str)> = create_form(&pds, "")
+        .into_iter()
+        .filter(|(k, _)| *k != "password")
+        .collect();
+    let (code, to) = e.post(a, &step3, &form).await;
     assert_eq!(code, 303, "{to}");
     let st = ctl.state();
     assert_eq!(st["accounts"][L2]["via"], "trusted");
     assert_eq!(st["accounts"][L2]["active"], true);
+    assert!(st["accounts"][L2]["password"].is_null(), "no password sent");
     let trusted = ctl
         .log()
         .into_iter()
@@ -849,6 +859,133 @@ async fn a_trusted_pds_creates_the_account_without_an_invite(pool: PgPool) {
         1
     );
     assert_no_secrets(&ctl, &stored_text(&e).await, &cap.text());
+}
+
+///  A4: a trusted-path account that cannot be activated cannot
+/// be finished by a sign-in (the PDS refuses every one), so cairn deletes it
+/// again at once and keeps nothing; the step can be run again.
+#[crate::testing::cairn_test]
+async fn a_trusted_account_that_is_not_activated_is_deleted_again(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    let a = &e.admin;
+    ctl.update(|s| {
+        s["accountCtl"] = json!({"trusted": ["did:web:mod.example"],
+            "activate": {"status": 500, "error": "InternalServerError", "message": "boom"}});
+    });
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    let (code, page) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 400, "{page}");
+    assert!(page.contains("deleted it again"), "{page}");
+    assert!(ctl.state()["accounts"][L2].is_null(), "deleted at the PDS");
+    assert_eq!(account_row(&e, id).await, (None, None, None));
+    assert!(!page.contains("Finish the account"), "{page}");
+    assert_eq!(
+        e.n("SELECT count(*) FROM config_change WHERE kind = 'labeler_account_abandoned'")
+            .await,
+        1
+    );
+    // Run again: created and activated.
+    ctl.update(|s| s["accountCtl"]["activate"] = Value::Null);
+    let (code, to) = e.post(a, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 303, "{to}");
+    assert_eq!(ctl.state()["accounts"][L2]["active"], true);
+}
+
+///  A4, safety invariant (e): the profile is edited only with
+/// `labeler.definitions` and the CSRF token; a member without it changes
+/// nothing (text or image), and the image is checked from its bytes.
+#[crate::testing::cairn_test]
+async fn only_labeler_definitions_edits_the_profile(pool: PgPool) {
+    let e = env(&pool).await;
+    let path = "/ui/labelers/1/profile";
+    let identity: i64 = sqlx::query_scalar(
+        "SELECT id FROM labeler_identity WHERE labeler_id = 1 AND side = 'public'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ident = identity.to_string();
+    let form = [
+        ("identity", ident.as_str()),
+        ("display_name", "Sword"),
+        ("description", "a bio"),
+    ];
+    let rows = || e.n("SELECT count(*) FROM labeler_profile");
+    // Readable by every member.
+    let (code, page) = e.get(&e.moderator, path).await;
+    assert_eq!(code, 200);
+    assert!(page.contains("Your role does not hold"), "{page}");
+    let (code, _) = e.post(&e.moderator, path, &form).await;
+    assert_eq!(code, 403);
+    assert_eq!(rows().await, 0);
+    // No CSRF token: refused.
+    let r = e
+        .http
+        .post(format!("http://{}{path}", e.addr))
+        .header("cookie", &e.admin.0)
+        .form(&form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert_eq!(rows().await, 0);
+    // An image upload without the permission, then with it.
+    let upload = |who: &(String, String), bytes: Vec<u8>| {
+        let b = "cairnTestBoundary7";
+        let mut body = Vec::new();
+        for (k, v) in [
+            ("csrf", who.1.as_str()),
+            ("identity", ident.as_str()),
+            ("which", "avatar"),
+        ] {
+            body.extend_from_slice(
+                format!("--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                    .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
+                 Content-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        let req = e
+            .http
+            .post(format!("http://{}{path}/image", e.addr))
+            .header("cookie", &who.0)
+            .header("content-type", format!("multipart/form-data; boundary={b}"))
+            .body(body);
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    let png = b"\x89PNG\r\n\x1a\nimage".to_vec();
+    assert_eq!(upload(&e.moderator, png.clone()).await, 403);
+    assert_eq!(rows().await, 0);
+    assert_eq!(
+        upload(&e.admin, b"GIF89a....".to_vec()).await,
+        400,
+        "not a PNG or JPEG"
+    );
+    assert_eq!(
+        upload(&e.admin, [png.as_slice(), &vec![0; 1_000_001]].concat()).await,
+        400,
+        "over 1,000,000 bytes"
+    );
+    assert_eq!(rows().await, 0);
+    assert_eq!(upload(&e.admin, png.clone()).await, 303);
+    let (code, _) = e.post(&e.admin, path, &form).await;
+    assert_eq!(code, 303);
+    let saved: (Option<String>, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT display_name, avatar FROM labeler_profile WHERE identity_id = $1")
+            .bind(identity)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, (Some("Sword".into()), Some(png)));
+    let (_, page) = e.get(&e.admin, path).await;
+    assert!(page.contains("value=\"Sword\""), "{page}");
 }
 
 /// A PDS that has not registered this cairn (`403 NotRegisteredLabeler`;

@@ -115,6 +115,12 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "labeler_identity",
         "labeler_key",
         "labeler_publish",
+        //  A4.
+        "labeler_profile",
+        "labeler_profile_original",
+        "labeler_twin_profile_served",
+        "labeler_write_pending",
+        "labeler_write_route",
         "member_role",
         "ozone_wire_default",
         "report_reason",

@@ -19,6 +19,7 @@ use sqlx::{PgConnection, PgPool};
 use tokio::sync::watch;
 
 use super::keyring::ReloadHook;
+use super::profile::{self, Profiles};
 use super::reporting::Reporting;
 use super::{Live, PRIMARY, store};
 use crate::model::label_values::LabelValues;
@@ -174,6 +175,9 @@ pub struct Entry {
     pub definitions: Live<LabelValues>,
     /// Its active reasons.
     pub reasons: Live<ReasonList>,
+    /// Its identities' profiles, by identity id, without the image bytes
+    ///.
+    pub profiles: Live<Profiles>,
 }
 
 /// The registry; cloning shares the cache.
@@ -199,10 +203,10 @@ impl std::fmt::Debug for Registry {
 }
 
 /// Read one labeler, or `None` when no row has `id`.
-async fn read(
-    conn: &mut PgConnection,
-    id: i64,
-) -> Result<Option<(Labeler, LabelValues, ReasonList)>, sqlx::Error> {
+/// What [`read`] reads of one labeler.
+type Read = (Labeler, LabelValues, ReasonList, Profiles);
+
+async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Error> {
     type LabelerRow = (
         String,
         String,
@@ -310,6 +314,7 @@ async fn read(
             reasons: Vec::new(),
         }
     };
+    let profiles = profile::load(conn, id).await?;
     Ok(Some((
         Labeler {
             id,
@@ -324,6 +329,7 @@ async fn read(
         },
         definitions,
         reasons,
+        profiles,
     )))
 }
 
@@ -417,17 +423,18 @@ impl Registry {
         Ok(())
     }
 
-    fn replace(&self, id: i64, read: Option<(Labeler, LabelValues, ReasonList)>) {
+    fn replace(&self, id: i64, read: Option<Read>) {
         let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         match read {
             None => {
                 entries.remove(&id);
             }
-            Some((labeler, definitions, reasons)) => match entries.get(&id) {
+            Some((labeler, definitions, reasons, profiles)) => match entries.get(&id) {
                 Some(e) => {
                     e.labeler.set(Arc::new(labeler));
                     e.definitions.set(Arc::new(definitions));
                     e.reasons.set(Arc::new(reasons));
+                    e.profiles.set(Arc::new(profiles));
                 }
                 None => {
                     entries.insert(
@@ -436,6 +443,7 @@ impl Registry {
                             labeler: Live::new(labeler),
                             definitions: Live::new(definitions),
                             reasons: Live::new(reasons),
+                            profiles: Live::new(profiles),
                         },
                     );
                 }

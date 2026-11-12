@@ -169,11 +169,46 @@ async fn delete_record(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) ->
     )
 }
 
+/// `com.atproto.repo.uploadBlob`, under a session whose scope covers
+/// `blob:image/*`: the bytes stored under `blobs[<cid>]`, `{blob}` answered.
+async fn upload_blob(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
+    c.note(
+        json!({"method": "POST", "path": UPLOAD, "query": null, "lxm": null,
+                  "body": {"size": body.len()}}),
+    );
+    if let Err(r) = resource(&c, &headers, "POST", UPLOAD, "blob:image/*") {
+        return *r;
+    }
+    let mime = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let cid = crate::model::labeler::profile::blob_cid(&body);
+    {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&body);
+        c.update(|s| s["blobs"][&cid] = b64.into());
+    }
+    rs_answer(
+        &c,
+        axum::Json(
+            json!({"blob": {"$type": "blob", "ref": {"$link": cid}, "mimeType": mime,
+                                   "size": body.len()}}),
+        )
+        .into_response(),
+    )
+}
+
+/// `com.atproto.repo.uploadBlob`.
+pub const UPLOAD: &str = "/xrpc/com.atproto.repo.uploadBlob";
+
 /// The write routes.
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route(PUT, post(put_record))
         .route(CREATE, post(create_record))
         .route(DELETE, post(delete_record))
+        .route(UPLOAD, post(upload_blob))
         .with_state(ctl)
 }
