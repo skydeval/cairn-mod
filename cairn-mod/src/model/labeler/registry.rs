@@ -216,17 +216,8 @@ async fn read(
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((
-        slug,
-        display_name,
-        kind,
-        state,
-        is_primary,
-        community_only,
-        clients,
-        hide,
-        hidden,
-    )) = row
+    let Some((slug, display_name, kind, state, is_primary, community_only, clients, hide, hidden)) =
+        row
     else {
         return Ok(None);
     };
