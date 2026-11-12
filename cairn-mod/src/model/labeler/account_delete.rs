@@ -51,8 +51,11 @@ const TICK: Duration = Duration::from_secs(30);
 /// What one delivery came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Deleted, or already gone.
-    Done,
+    /// Deleted (`200`), or already gone (`404 AccountNotFound`).
+    Done {
+        /// The PDS answered `404 AccountNotFound`.
+        already_gone: bool,
+    },
     /// Refused for good: the row is dropped (the PDS's words).
     Final(String),
     /// Try again later; `auth` for a `401`.
@@ -91,8 +94,10 @@ pub async fn deliver(http: &HttpClient, signer: &ServiceSigner, pds: &str, did: 
         v["message"].as_str().unwrap_or_default()
     );
     match status {
-        200..=299 => Outcome::Done,
-        404 if name == "AccountNotFound" => Outcome::Done,
+        200..=299 => Outcome::Done {
+            already_gone: false,
+        },
+        404 if name == "AccountNotFound" => Outcome::Done { already_gone: true },
         401 => Outcome::Retry {
             why: words,
             auth: true,
@@ -142,8 +147,17 @@ impl Outbox {
         for (did, pds, attempts) in due {
             let outcome = deliver(&self.http, &self.signer, &pds, &did).await;
             let drop_row = match &outcome {
-                Outcome::Done => {
-                    tracing::info!(event = "labeler_account_deleted", did, pds);
+                Outcome::Done { already_gone } => {
+                    if *already_gone {
+                        tracing::info!(
+                            event = "labeler_account_already_gone",
+                            did,
+                            pds,
+                            status = 404
+                        );
+                    } else {
+                        tracing::info!(event = "labeler_account_deleted", did, pds, status = 200);
+                    }
                     pass.done += 1;
                     true
                 }
