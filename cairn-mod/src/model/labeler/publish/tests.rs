@@ -83,7 +83,9 @@ fn drift_ignores_created_at_and_the_order_of_definitions_and_reasons() {
     );
     for (s, drifts) in [
         (RecordStatus::Missing, true),
-        (RecordStatus::Unreadable, true),
+        // A failed read (usually no #atproto_pds yet) is shown on the
+        // labeler's page, not as a header banner.
+        (RecordStatus::Unreadable, false),
         (RecordStatus::Drift(vec![]), true),
         (RecordStatus::InSync, false),
         (RecordStatus::NotRead, false),

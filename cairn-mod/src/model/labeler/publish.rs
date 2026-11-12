@@ -273,10 +273,12 @@ pub enum RecordStatus {
 }
 
 impl RecordStatus {
-    /// Whether this state is drift for the banner (a diff, a missing record
-    /// or a failed read).
+    /// Whether this state is drift for the status-header banner: a diff, or
+    /// a record missing from a readable repo. A failed read is not: it is
+    /// usually a labeler whose DID document names no `#atproto_pds` yet
+    /// (setup unfinished), and the labeler's own page shows it.
     pub fn drifts(&self) -> bool {
-        matches!(self, Self::Drift(_) | Self::Missing | Self::Unreadable)
+        matches!(self, Self::Drift(_) | Self::Missing)
     }
 
     /// A short word for screens and logs.
