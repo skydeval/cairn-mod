@@ -645,13 +645,17 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     );
     let owner = &roles[0].4;
     let admin = &roles[1].4;
-    // 26, with 0023's two splits ().
-    assert_eq!(owner.len(), 28, "every permission of");
+    // 26, with 0023's two splits () and 0028's
+    // `horizon.reveal`.
+    assert_eq!(owner.len(), 29, "every permission of");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }
     let missing: Vec<&String> = owner.iter().filter(|p| !admin.contains(p)).collect();
-    assert_eq!(missing, ["instance.labelers", "instance.roles"]);
+    assert_eq!(
+        missing,
+        ["instance.labelers", "instance.roles", "horizon.reveal"]
+    );
     for r in &roles {
         assert!(r.4.contains(&"cases.view".to_owned()), "{}", r.0);
         assert_eq!(r.3.as_deref(), Some(r.0.as_str()));

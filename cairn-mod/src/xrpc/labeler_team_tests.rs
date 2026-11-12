@@ -461,8 +461,8 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
     let r1 = &who["did:plc:r1"];
     for t in [
         None,
-        Some(tok(&r1, L2_DID, GET_MY_PERMISSIONS)),
-        Some(tok(&r1, PRIMARY_DID, GET_REVEAL_HOLDERS)),
+        Some(tok(r1, L2_DID, GET_MY_PERMISSIONS)),
+        Some(tok(r1, PRIMARY_DID, GET_REVEAL_HOLDERS)),
     ] {
         let a = call(
             format!("{}/xrpc/{GET_MY_PERMISSIONS}", e.url("")),
