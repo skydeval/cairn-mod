@@ -18,9 +18,11 @@
 //! - **The wizard** (`/ui/labelers/new`, `/ui/labelers/{id}/setup/{step}`),
 //!   in the spirit of Ozone's `ConfigurationFlow`: one step per screen,
 //!   each saved as a draft and resumable at its first step not done
-//!   (`/ui/labelers/{id}/setup`). Steps 2–6 take `?side=private` for the
-//!   twin (step 8). Each POST checks the step's permission first and writes
-//!   nothing without it.
+//!   (`/ui/labelers/{id}/setup`). Step 8 adds the twin in one step: a
+//!   cairn-hosted `did:web` of `<host>` with `-private` before its first
+//!   dot, its key, no account; steps 2–6 take `?side=private` to set it up
+//!   by hand instead. Each POST checks the step's permission first and
+//!   writes nothing without it.
 //!
 //! **Permissions** ([`may`]): `instance.labelers` (instance role),
 //! `labeler.setup`, `labeler.definitions` and `labeler.publish` (effective
@@ -500,7 +502,16 @@ async fn identity_view(
         handle: extra.handle.clone().unwrap_or_default(),
         origin: i.origin.clone(),
         doc_mode: doc_mode_words(i.doc_mode),
-        checks: check_lines(&c, record),
+        // A twin with no account publishes no record: its PDS and record
+        // lines do not apply.
+        checks: if model_publish::kinds_of(l, i).is_empty() {
+            check_lines(&c, record)
+                .into_iter()
+                .filter(|c| !matches!(c.term, "needs.record" | "needs.pds"))
+                .collect()
+        } else {
+            check_lines(&c, record)
+        },
         unreadable: c.unreadable.clone().unwrap_or_default(),
         served: c.served.clone().unwrap_or_default(),
         prism: if extra.prism_confirmed {
@@ -1099,7 +1110,8 @@ impl Progress {
     }
 }
 
-/// Steps 2–6 of `side`: identity, account, key, proxy, document.
+/// Steps 2–6 of `side`: identity, account (optional for a twin), key,
+/// proxy, document.
 fn side_steps(l: &Labeler, side: Side, marked: &BTreeSet<(u8, String)>) -> [bool; 5] {
     let Some(i) = l.identity(side) else {
         return [false; 5];
@@ -1107,7 +1119,9 @@ fn side_steps(l: &Labeler, side: Side, marked: &BTreeSet<(u8, String)>) -> [bool
     let m = |n: u8| marked.contains(&(n, side.as_str().to_owned()));
     [
         true,
-        i.pds_url.is_some() && (i.doc_mode != DocMode::CairnWeb || i.repo_key.is_some()),
+        // A twin needs no account (it publishes no record without one).
+        side == Side::Private
+            || (i.pds_url.is_some() && (i.doc_mode != DocMode::CairnWeb || i.repo_key.is_some())),
         i.active_key.is_some(),
         m(5),
         m(6),
@@ -1205,6 +1219,27 @@ pub struct StepFacts {
     pub handle_domains: Vec<String>,
     /// Step 3: why the PDS was not treated as trusted, or empty.
     pub pds_why: String,
+    /// Step 8: the host a new twin is offered (`<host>` with `-private`
+    /// before its first dot).
+    pub twin_host_default: String,
+}
+
+/// The host step 8 offers a new twin: the public host with `-private`
+/// before its first dot (`mod2.example.com` → `mod2-private.example.com`),
+/// or before its port when it has no dot.
+pub fn twin_host(public_host: &str) -> String {
+    let (name, port) = match public_host.rsplit_once(':') {
+        Some((n, p)) if !n.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (n, Some(p)),
+        _ => (public_host, None),
+    };
+    let named = match name.split_once('.') {
+        Some((first, rest)) => format!("{first}-private.{rest}"),
+        None => format!("{name}-private"),
+    };
+    match port {
+        Some(p) => format!("{named}:{p}"),
+        None => named,
+    }
 }
 
 #[derive(Template)]
@@ -1501,6 +1536,28 @@ async fn step_response(
                 .collect();
         }
         if step == 8 {
+            facts.twin_host_default = l
+                .identity(Side::Public)
+                .map(|i| twin_host(&i.host))
+                .unwrap_or_default();
+            if let Some(t) = l.identity(Side::Private) {
+                facts.did.clone_from(&t.did);
+                facts.host.clone_from(&t.host);
+                facts.doc_mode = t.doc_mode.as_str().to_owned();
+                facts.active_key = t.active_key.clone().unwrap_or_default();
+                facts.pds_url = t.pds_url.clone().unwrap_or_default();
+                let b = blocks(HostKind::of(l.kind, Side::Private), &t.host);
+                facts.caddy = b.caddy;
+                facts.nginx = b.nginx;
+                facts.reach = reach(st, t).await;
+                let c = setup::doc_check(st.flows.resolver(), t).await;
+                facts.checks = check_lines(&c, true)
+                    .into_iter()
+                    .filter(|c| !matches!(c.term, "needs.record" | "needs.pds"))
+                    .collect();
+                facts.unreadable = c.unreadable.clone().unwrap_or_default();
+                facts.served = c.served.clone().unwrap_or_default();
+            }
             let marked = setup::marked(&st.pool, id).await?;
             let twin = side_steps(&l, Side::Private, &marked);
             facts.twin_steps = (2..=6)
@@ -1714,19 +1771,62 @@ pub async fn step_post(
                 setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
                     .await
                     .map(|()| None)
-            } else {
-                let marked = match setup::marked(&st.pool, id).await {
-                    Ok(m) => m,
-                    Err(e) => return Error::from(e).into_response(),
+            } else if f.get("op") == "add" {
+                // The twin in one step: a cairn-hosted did:web of its host,
+                // its key; no account. The page then shows
+                // its proxy block and document.
+                let host = match f.get("host").trim() {
+                    "" => l
+                        .identity(Side::Public)
+                        .map(|i| twin_host(&i.host))
+                        .unwrap_or_default(),
+                    h => h.to_owned(),
                 };
-                if side_steps(&l, Side::Private, &marked).iter().all(|d| *d) {
-                    setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
+                let added = setup::set_identity(
+                    &st.pool,
+                    &dir,
+                    &s.did,
+                    id,
+                    &IdentityInput {
+                        side: Side::Private,
+                        doc_mode: DocMode::CairnWeb,
+                        did: String::new(),
+                        host,
+                    },
+                )
+                .await;
+                let keyed = match added {
+                    Ok(_) => setup::generate_key(&st.pool, &dir, &s.did, id, Side::Private)
                         .await
-                        .map(|()| None)
-                } else {
-                    Ok(Some(
-                        "Finish the twin's steps 2 to 6 first, or set up no twin.".to_owned(),
-                    ))
+                        .map(|_| ()),
+                    Err(e) => Err(e),
+                };
+                match keyed {
+                    Ok(()) => {
+                        if let Err(e) = p.registry().reload(id).await {
+                            return Error::from(e).into_response();
+                        }
+                        tracing::info!(event = "ui_labeler_twin_added", did = %s.did, labeler = id);
+                        return no_store(see_other(&format!("/ui/labelers/{id}/setup/8")));
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                match l.identity(Side::Private) {
+                    None => Err(SetupError::Refused(
+                        "Add a private twin, or choose no twin.".into(),
+                    )),
+                    Some(t) => {
+                        if setup::doc_check(st.flows.resolver(), t).await.matches() {
+                            setup::mark_step(&st.pool, &s.did, id, 8, Side::Public)
+                                .await
+                                .map(|()| None)
+                        } else {
+                            Ok(Some(
+                                "The twin's document check does not match yet: it must name the twin's origin as #atproto_labeler and its active key as #atproto_label.".to_owned(),
+                            ))
+                        }
+                    }
                 }
             }
         }

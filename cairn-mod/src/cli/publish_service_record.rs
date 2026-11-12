@@ -207,7 +207,9 @@ pub fn service_record(
 }
 
 /// A moderation labeler's public `app.bsky.labeler.service` record for
-/// `mode`, with or without a twin.
+/// `mode`, with or without a twin. With no collection to
+/// report (`kryphocron_only` and no twin) it declares accounts only: account
+/// subjects are in scope in every mode, and no record is.
 pub fn service_record_for(
     mode: Mode,
     has_twin: bool,
@@ -215,6 +217,12 @@ pub fn service_record_for(
     labels: &LabelValues,
     created_at: &str,
 ) -> Value {
+    let collections = subject_collections_for(mode, has_twin);
+    let types: &[&str] = if collections.is_empty() {
+        &["account"]
+    } else {
+        &["account", "record"]
+    };
     json!({
         "$type": SERVICE_COLLECTION,
         "policies": {
@@ -222,8 +230,8 @@ pub fn service_record_for(
             "labelValueDefinitions": labels.service_record_definitions(),
         },
         "reasonTypes": reasons.tokens(),
-        "subjectTypes": ["account", "record"],
-        "subjectCollections": subject_collections_for(mode, has_twin),
+        "subjectTypes": types,
+        "subjectCollections": collections,
         "createdAt": created_at,
     })
 }

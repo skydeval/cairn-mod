@@ -174,9 +174,16 @@ locales = [{ lang = "en", name = "x", description = "y" }]
         let r = service_record(mode, &reasons, &labels, "t");
         assert_eq!(r["subjectCollections"].as_array().unwrap().len(), 6);
     }
-    // A labeler with no twin leaves postPrivate out.
+    // A labeler with no twin leaves postPrivate out; in kryphocron_only it
+    // then takes reports on accounts only.
     let r = service_record_for(Mode::KryphocronOnly, false, &reasons, &labels, "t");
     assert_eq!(r["subjectCollections"], json!([]));
+    assert_eq!(r["subjectTypes"], json!(["account"]));
+    assert_eq!(r["reasonTypes"].as_array().unwrap().len(), 61);
+    let r = service_record_for(Mode::Community, false, &reasons, &labels, "t");
+    assert_eq!(r["subjectTypes"], json!(["account", "record"]));
+    let r = service_record(Mode::KryphocronOnly, &reasons, &labels, "t");
+    assert_eq!(r["subjectTypes"], json!(["account", "record"]));
 }
 
 #[test]

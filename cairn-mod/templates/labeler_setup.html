@@ -32,6 +32,7 @@
 <label>Origin host <input name="host" value="{{ facts.host }}" required></label>
 <button>Save and continue</button></form>
 {% else if step == 3 %}<h2>Account</h2>
+{% if side == "private" %}<p class="twin-no-account">A twin needs no account: without one it publishes no service record, and nothing reads one. <a href="/ui/labelers/{{ id }}/setup/4?side=private">Skip this step</a>.</p>{% endif %}
 <p>The labeler needs an atproto account with a repo at a PDS, for its service record.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
 {% if facts.doc_mode == "cairn_web" %}
 {% if !facts.handle.is_empty() && !facts.pds_url.is_empty() %}<section class="finish-account"><h3>Finish the account</h3>
@@ -83,11 +84,25 @@
 <label><input type="radio" name="source" value="empty"> Empty</label>
 <button>Save and continue</button></form>
 {% else if step == 8 %}<h2>Private twin</h2>
-{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>). Without one, this labeler does not moderate private posts.</p>
-{% if facts.has_twin %}<ol class="twin-steps">{% for t in facts.twin_steps %}<li class="{% if t.done %}done{% endif %}"><a href="{{ t.href }}">{{ t.title }}</a>{% if t.done %} ✓{% endif %}</li>{% endfor %}</ol>
+{% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a private label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
+{% if facts.has_twin %}<section class="twin-added">
+<p>Twin <code>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
+<p class="twin-manual"><strong>Left for you:</strong> a DNS record for <code>{{ facts.host }}</code> pointing at this server (as for the labeler's own host), and this block in its reverse proxy. A wildcard certificate that covers the host serves its TLS; otherwise the proxy needs a certificate for it.</p>
+<p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
+<p class="reach">{{ facts.reach }}</p>
+{% if !facts.unreadable.is_empty() %}<p class="doc-unreadable">{{ facts.unreadable }}</p>{% endif %}
+<ul class="checks">{% for c in facts.checks %}<li class="{% if c.ok %}ok{% else %}missing{% endif %}"><code>{{ c.term }}</code> {{ c.what }}: {% if c.ok %}yes{% else %}no{% endif %}</li>{% endfor %}</ul>
+{% if !facts.served.is_empty() %}<details><summary>The document cairn serves</summary><pre class="served">{{ facts.served }}</pre></details>{% endif %}
 <form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="done"><button>Continue</button></form>
-{% else %}<p><a class="button" href="/ui/labelers/{{ id }}/setup/2?side=private">Add a private twin</a></p>
-<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>{% endif %}
+{% if facts.doc_mode == "cairn_web" %}<form method="post" action="{{ action }}" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="add">
+<label>Change the twin's host <input name="host" value="{{ facts.host }}" required></label> <button class="secondary">Save host</button></form>{% endif %}
+<details><summary>The twin's steps by hand</summary><ol class="twin-steps">{% for t in facts.twin_steps %}<li class="{% if t.done %}done{% endif %}"><a href="{{ t.href }}">{{ t.title }}</a>{% if t.done %} ✓{% endif %}</li>{% endfor %}</ol></details>
+</section>
+{% else %}<form method="post" action="{{ action }}" class="stack add-twin">{% call csrf_input() %}<input type="hidden" name="op" value="add">
+<label>Twin host <input name="host" value="{{ facts.twin_host_default }}" required></label>
+<button>Add a private twin (recommended for kryphocron private posts)</button></form>
+<form method="post" action="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="skip"><button class="secondary">No twin</button></form>
+<p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=private">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
 {% endif %}
 {% else if step == 9 %}<h2>Publish</h2>
 <p>Publish the records on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen, then continue. Until they are published, the status header shows their drift.</p>

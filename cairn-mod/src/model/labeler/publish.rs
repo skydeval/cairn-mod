@@ -97,8 +97,16 @@ impl RecordKind {
     }
 }
 
-/// The record kinds identity `i` of labeler `l` publishes.
+/// The record kinds identity `i` of labeler `l` publishes. A further
+/// labeler's twin with no account (no `pds_url`) publishes none: nothing
+/// reads a twin's record (prism verifies its labels with the document's
+/// `#atproto_label` key, and the record's report lists are empty), so it
+/// has no repo to write to. The primary's twin keeps `design.md`
+/// record.
 pub fn kinds_of(l: &Labeler, i: &Identity) -> Vec<RecordKind> {
+    if !l.is_primary && i.side == Side::Private && i.pds_url.is_none() {
+        return Vec::new();
+    }
     if l.kind == Kind::Moderation && i.side == Side::Public {
         vec![RecordKind::Service, RecordKind::ReasonSet]
     } else {
@@ -732,6 +740,12 @@ impl IdentityPlan {
             return Some("the DID document cannot be read; try again later".into());
         }
         if !self.needs_sign_in() {
+            if self.records.is_empty() {
+                return Some(
+                    "nothing to publish: this twin has no account, so it publishes no record (none is needed)"
+                        .into(),
+                );
+            }
             return Some("nothing to publish: the records and document are in sync".into());
         }
         None

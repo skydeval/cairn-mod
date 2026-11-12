@@ -289,6 +289,116 @@ async fn the_wizard_takes_a_moderation_labeler_with_a_twin_to_active(pool: PgPoo
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
+/// Step 8 adds the twin in one step: a cairn-hosted `did:web` of the
+/// derived host, its key and its document, with no account; it publishes no
+/// record, and the labeler activates with it.
+#[crate::testing::cairn_test]
+async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
+    let e = env(&pool).await;
+    contract_uniqueness(&pool).await;
+    let a = &e.admin;
+    let (_, to) = e
+        .post(
+            a,
+            NEW_PATH,
+            &[("kind", "moderation"), ("name", "EU"), ("slug", "eu")],
+        )
+        .await;
+    let id: i64 = to
+        .trim_start_matches("/ui/labelers/")
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let step = |n: u8| format!("/ui/labelers/{id}/setup/{n}");
+    let posts: [(u8, Vec<(&str, &str)>); 6] = [
+        (2, vec![("doc_mode", "cairn_web"), ("host", "eu.example")]),
+        (
+            3,
+            vec![("pds_url", "https://pds.example"), ("repo_key", REPO_KEY)],
+        ),
+        (4, vec![]),
+        (5, vec![]),
+        (6, vec![]),
+        (7, vec![("source", "default")]),
+    ];
+    for (n, form) in posts {
+        let (code, to) = e.post(a, &step(n), &form).await;
+        assert_eq!((code, to), (303, step(n + 1)), "step {n}");
+    }
+    let (code, page) = e.get(a, &step(8)).await;
+    assert_eq!(code, 200, "{page}");
+    assert!(
+        page.contains("Add a private twin (recommended for kryphocron private posts)")
+            && page.contains("value=\"eu-private.example\""),
+        "{page}"
+    );
+    // One step, the host left to its default.
+    let (code, to) = e.post(a, &step(8), &[("op", "add"), ("host", "")]).await;
+    assert_eq!((code, to.as_str()), (303, step(8).as_str()));
+    let (did, doc_mode, pds, handle): (String, String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT did, doc_mode, pds_url, handle FROM labeler_identity
+             WHERE labeler_id = $1 AND side = 'private'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (did.as_str(), doc_mode.as_str(), pds, handle),
+        ("did:web:eu-private.example", "cairn_web", None, None)
+    );
+    assert_eq!(
+        e.n(&format!(
+            "SELECT count(*) FROM labeler_key k JOIN labeler_identity i ON i.id = k.identity_id
+             WHERE i.labeler_id = {id} AND i.side = 'private' AND k.state = 'active'"
+        ))
+        .await,
+        1
+    );
+    // The page shows its proxy block, the DNS step and the served document.
+    let (_, page) = e.get(a, &step(8)).await;
+    assert!(
+        page.contains("did:web:eu-private.example")
+            && page.contains("twin-manual")
+            && page.contains("eu-private.example {")
+            && page.contains("#atproto_labeler")
+            && page.contains("<code>matching.key</code> #atproto_label is the active key: yes")
+            && !page.contains("needs.pds"),
+        "{page}"
+    );
+    // It publishes no record.
+    let (code, publish) = e.get(a, &format!("/ui/labelers/{id}/publish")).await;
+    assert_eq!(code, 200, "{publish}");
+    assert!(publish.contains("publishes no record"), "{publish}");
+    for (n, form) in [(8u8, vec![("op", "done")]), (9, vec![]), (10, vec![])] {
+        let (code, to) = e.post(a, &step(n), &form).await;
+        assert_eq!(code, 303, "step {n}: {to}");
+    }
+    assert_eq!(
+        e.n(&format!(
+            "SELECT count(*) FROM labeler_identity WHERE labeler_id = {id}
+             AND activated_at IS NOT NULL"
+        ))
+        .await,
+        2
+    );
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+#[test]
+fn the_twin_host_puts_private_before_the_first_dot() {
+    assert_eq!(
+        twin_host("mod2.example.com"),
+        "mod2-private.example.com"
+    );
+    assert_eq!(twin_host("eu.example:8443"), "eu-private.example:8443");
+    assert_eq!(twin_host("localhost:3000"), "localhost-private:3000");
+    assert_eq!(twin_host("solo"), "solo-private");
+}
+
 ///: a member without the permissions is told at step 1, and every
 /// step is refused with nothing saved; a second moderation labeler is
 /// refused before the contract step, and the wizard says so.
