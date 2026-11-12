@@ -1,3 +1,4 @@
 {% extends "base.html" %}
 {% block title %}{{ title }}{% endblock %}
-{% block content %}<p class="banner">{{ message }}</p>{% endblock %}
+{% block content %}<p class="banner{% if ok %} ok{% endif %}">{{ message }}</p>
+<p class="back"><a href="{{ back }}">← {{ back_label }}</a></p>{% endblock %}

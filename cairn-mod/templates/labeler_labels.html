@@ -2,7 +2,7 @@
 {% block title %}labels{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Configure · Labelers · {{ name }} · Labels{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · {{ name }} · Labels{% endblock %}
 {% block content %}
 <h1>Labels</h1>
 <form method="get" action="{{ action }}" class="card find-subject"><label>Subject (a DID or an app.bsky.* record URI) <input name="subject" value="{{ subject }}" required></label><button>Find</button></form>

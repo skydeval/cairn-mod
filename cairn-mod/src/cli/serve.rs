@@ -1009,6 +1009,8 @@ where
     )
     .with_publisher(publisher.clone());
     let sweeper_task = tokio::spawn(publisher.run_sweeper(flows.clone()));
+    // The sidebar's member line verifies handles through these flows.
+    ui::who::install(flows.clone());
     let mut ui_state = UiState {
         pool: pool.clone(),
         flows,

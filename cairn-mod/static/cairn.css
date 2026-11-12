@@ -504,6 +504,9 @@ td.actions .button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 .layout td.text { overflow-wrap: anywhere; }
 .layout td.text > .cell-text { min-width: 16rem; }
 .layout td .wrap { white-space: normal; }
+/* A DID, NSID, handle or key in a cell never splits: the cell grows and
+   the table scrolls in its .scroll box instead. */
+.layout td code:not(.rule-url), .layout td .token { white-space: nowrap; overflow-wrap: normal; word-break: normal; display: inline-block; }
 
 /* The other text inputs share the text input's look, and a narrow form
    column for sign-in. */
@@ -565,6 +568,9 @@ textarea { min-height: 4.5rem; resize: vertical; }
 .sidebar .brand-name svg { color: var(--side-accent); flex: none; }
 .sidebar .who .pill { background: var(--side-current); color: var(--side-accent); padding: 0 8px; font-size: 11.52px; margin-left: 4px; }
 .layout main > .eyebrow { margin-bottom: 0.25rem; }
+.eyebrow a { color: inherit; }
+.eyebrow a:hover { text-decoration: underline; }
+.layout main p.back { margin: 0 0 0.25rem; font-size: 0.9rem; }
 
 /* The status lines at the top of every signed-in screen. */
 header.status { margin: 0 0 1rem; }
@@ -662,6 +668,35 @@ svg.chart rect.missed, .legend .key.missed::before { fill: var(--bad); backgroun
 nav.tabs.periods { margin-bottom: 0.5rem; }
 tr.other-reasons td { font-style: italic; }
 .queue-stats .stat { padding: 0.3rem 0; }
+
+/* The Publish screen: one plain status line per record, its preview or
+   diff behind a details; what apps can report. */
+ul.publish-status { list-style: none; padding-left: 0; margin: 0.5rem 0 1rem; }
+ul.publish-status > li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); }
+ul.publish-status > li:last-child { border-bottom: none; }
+ul.publish-status details { margin-top: 0.35rem; }
+pre.preview { max-height: 20rem; font-size: 0.8rem; }
+p.publish-caption { margin: 0.5rem 0 0.25rem; font-size: 0.9rem; }
+.card.reportable.no-posts { border-left: 4px solid var(--warn); }
+.card.reportable p { margin: 0.25rem 0; }
+
+/* A labeler's Definitions and Reasons: one compact entry each (the
+   identifier whole, the name and badges on one line, the description
+   under it), and one entry's form with its fields stacked. */
+ul.entries { list-style: none; padding: 0; margin: 0.5rem 0 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card-glass); }
+ul.entries > li { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
+ul.entries > li:last-child { border-bottom: none; }
+ul.entries > li.removed { opacity: 0.65; }
+.entry-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; }
+.entry-head code { white-space: nowrap; overflow-wrap: normal; }
+.entry-head .entry-name { font-weight: 600; color: var(--fg-strong); }
+.entry-head .badges { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+.entry-head .entry-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.entry-head .entry-actions button, .entry-head .entry-actions .button { padding: 0.25rem 0.65rem; font-size: 0.82rem; }
+ul.entries p.entry-desc { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.9rem; }
+.layout main form fieldset.locale { display: block; }
+.layout main form fieldset.locale label { margin-top: 0.4rem; }
+p.entries-summary { margin: 0.25rem 0 0.5rem; }
 
 /* Email (): an email's stored content as escaped source in a
    scrolling block; the composer's fixed warning. */

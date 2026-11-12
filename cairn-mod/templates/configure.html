@@ -11,7 +11,7 @@
 {% if tab == "thresholds" %}<p class="muted">The configured <code>[strikes] suspension</code>: <code>{{ thresholds_raw }}</code>. Standing reads the second count as the warning threshold and the third as at-risk; the action panel applies them. Change it in the configuration file.</p>{% endif %}
 {% if rows.is_empty() %}<p class="empty">Nothing configured.</p>{% else %}
 <div class="scroll"><table class="settings"><thead><tr>{% for h in heads %}<th>{{ h }}</th>{% endfor %}{% if edit && tab != "sets" %}<th></th>{% endif %}{% if tab == "sets" %}<th></th>{% endif %}</tr></thead>
-<tbody>{% for r in rows %}<tr>{% for c in r.cells %}<td>{{ c }}</td>{% endfor %}
+<tbody>{% for r in rows %}<tr>{% for c in r.cells %}<td{% if loop.first %} class="name"{% endif %}>{{ c }}</td>{% endfor %}
 {% if tab == "sets" %}<td class="actions"><a href="{{ r.href }}">Values</a></td>{% else if edit %}<td class="actions"><form method="post" action="/ui/configure/{{ tab }}" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="remove"><input type="hidden" name="key" value="{{ r.key }}"><button class="danger">Remove</button></form></td>{% endif %}</tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% if !rows2.is_empty() %}<h2>Report reasons</h2>

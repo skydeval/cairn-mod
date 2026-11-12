@@ -6,9 +6,9 @@
 {% block content %}
 <h1>Configure</h1>
 {% let ctab = "labelers" %}{% include "configure_tabs.html" %}
-<p class="muted">Every labeler of this instance. A moderation labeler has the full moderation surface; a labels-only labeler publishes labels only. The type is fixed when a labeler is created.</p>
+<p class="muted">Every labeler of this instance. A moderation labeler has the full moderation surface; a labels-only labeler publishes labels only. The type is fixed when a labeler is created. Open a labeler by its name.</p>
 {% if can_create %}<p><a class="button new-labeler" href="/ui/labelers/new">New labeler</a></p>{% endif %}
 <div class="scroll"><table class="labelers"><thead><tr><th>Name</th><th>Type</th><th>State</th><th>Public DID</th><th>Handle</th><th>Twin</th><th>Documents</th><th>Records</th><th>Signing</th></tr></thead>
-<tbody>{% for r in rows %}<tr class="labeler-row" id="labeler-{{ r.id }}"><td><a href="{{ r.href }}">{{ r.name }}</a></td><td>{{ r.kind }}</td><td>{{ r.state }}</td><td><code>{{ r.did }}</code></td><td>{{ r.handle }}</td><td>{% if r.twin %}yes{% else %}no{% endif %}</td><td>{% for d in r.docs %}<span class="doc-state">{{ d }}</span> {% endfor %}</td><td>{{ r.records }}</td><td>{% if r.unable.is_empty() %}ok{% else %}{% for u in r.unable %}<span class="unable">{{ u }}</span> {% endfor %}{% endif %}</td></tr>
+<tbody>{% for r in rows %}<tr class="labeler-row" id="labeler-{{ r.id }}"><td class="name"><a href="{{ r.href }}">{{ r.name }}</a>{% if r.current %} <span class="pill info current-labeler">working on</span>{% endif %}</td><td class="state">{{ r.kind }}</td><td class="state">{{ r.state }}</td><td class="name">{% if !r.did.is_empty() %}<code>{{ r.did }}</code>{% endif %}</td><td class="name">{{ r.handle }}</td><td class="state">{% if r.twin %}yes{% else %}no{% endif %}</td><td class="list"><span class="chips">{% for d in r.docs %}<span class="doc-state token">{{ d }}</span>{% endfor %}</span></td><td class="list">{{ r.records }}</td><td class="list">{% if r.unable.is_empty() %}ok{% else %}<span class="chips">{% for u in r.unable %}<span class="unable token">{{ u }}</span>{% endfor %}</span>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 {% endblock %}

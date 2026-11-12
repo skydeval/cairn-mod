@@ -317,7 +317,7 @@ async fn a_missing_record_and_a_failed_read_are_stored(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(p.records[0].status, RecordStatus::Unreadable);
-    assert!(p.blocked().unwrap().contains("Refresh"));
+    assert!(p.blocked().unwrap().contains("Check again"));
     // Unscoped: the moderation records are not computed.
     let p = identity_plan(&pool, &r, &entry, &l.identities[0], None, Freshness::Fresh)
         .await

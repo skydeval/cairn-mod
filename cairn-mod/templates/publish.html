@@ -2,26 +2,34 @@
 {% block title %}publish {{ view.name }}{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Labelers · {{ view.name }} · Publish{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · <a href="/ui/labelers/{{ view.id }}">{{ view.name }}</a> · Publish{% endblock %}
 {% block content %}
+<p class="back"><a href="/ui/labelers/{{ view.id }}">← {{ view.name }}</a></p>
 <h1>Publish {{ view.name }}</h1>
-<p class="back"><a href="/ui/labelers/{{ view.id }}">{{ view.name }}: its pages</a></p>
-{% if !notice.is_empty() %}<p class="banner publish-notice">{{ notice }}</p>{% endif %}
-<p>The records cairn would write now, the last read-back of the published ones, and the document change each identity needs. Publishing signs in as the labeler account; cairn keeps nothing of that session.</p>
-<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Refresh</button></form>
+{% if !notice.is_empty() %}<p class="banner publish-notice{% if notice_ok %} ok{% endif %}">{{ notice }}</p>{% endif %}
+<p>Publishing puts this labeler's profile{% if view.reportable.is_some() %} and report reasons{% endif %} in its account, where apps read them.</p>
+{% if let Some(r) = view.reportable %}{% include "reportable.html" %}{% endif %}
+<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>
 {% for i in view.identities %}
-<section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity <code>{{ i.did }}</code></h2>
+<section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.heading }}</h2>
+<p class="muted identity-who">{% if !i.handle.is_empty() %}{{ i.handle }} · {% endif %}<code>{{ i.did }}</code></p>
+<ul class="publish-status">
 {% for r in i.records %}
-<h3>{{ r.collection }}: <span class="record-status">{{ r.status }}</span></h3>
-{% if !r.read_cid.is_empty() %}<p class="read-cid">Published CID <code>{{ r.read_cid }}</code></p>{% endif %}
-{% if !r.diffs.is_empty() %}<table class="diff"><thead><tr><th>Field</th><th>cairn would write</th><th>Published</th></tr></thead><tbody>
-{% for d in r.diffs %}<tr><td><code>{{ d.field }}</code></td><td><code>{{ d.local }}</code></td><td><code>{{ d.published }}</code></td></tr>
-{% endfor %}</tbody></table>{% endif %}
+<li class="record"><span class="record-title">{{ r.title }}:</span> <strong class="record-status {% if r.ok %}ok{% else %}warn{% endif %}">{{ r.status }}</strong>
+{% if !r.diffs.is_empty() || !r.preview.is_empty() || !r.read_cid.is_empty() %}<details class="record-detail"><summary>{% if !r.diffs.is_empty() %}What will change{% else if !r.preview.is_empty() %}What will be published{% else %}Details{% endif %}</summary>
+{% if !r.diffs.is_empty() %}<div class="scroll"><table class="diff"><thead><tr><th>Field</th><th>cairn would write</th><th>Published now</th></tr></thead><tbody>
+{% for d in r.diffs %}<tr><td class="name"><code>{{ d.field }}</code></td><td class="text"><div class="cell-text">{{ d.local }}</div></td><td class="text"><div class="cell-text">{{ d.published }}</div></td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+{% if !r.preview.is_empty() %}<pre class="preview">{{ r.preview }}</pre>{% endif %}
+<p class="tech">Record <code>{{ r.collection }}</code>{% if !r.read_cid.is_empty() %} · published CID <code class="read-cid">{{ r.read_cid }}</code>{% endif %}</p>
+</details>{% endif %}</li>
 {% endfor %}
-<h3>DID document: {{ i.doc_how }}</h3>
-{% if !i.doc_unreadable.is_empty() %}<p class="doc-unreadable">{{ i.doc_unreadable }}</p>{% endif %}
-{% if i.doc_lines.is_empty() %}<p class="doc-in-sync">No change needed.</p>{% else %}<ul class="doc-change">{% for l in i.doc_lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}
-{% if can_publish %}{% if i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ view.id }}/publish" class="publish-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button>Publish</button> <span class="scopes">signs in as {{ i.did }} asking for {{ i.scopes }}</span></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}
+<li class="doc"><span class="record-title">Identity document:</span> <strong class="doc-status {% if i.doc_ok %}ok{% else %}warn{% endif %}">{{ i.doc_line }}</strong>
+{% if !i.doc_lines.is_empty() %}<ul class="doc-change">{% for l in i.doc_lines %}<li>{{ l }}</li>{% endfor %}</ul>{% endif %}</li>
+</ul>
+{% if can_publish %}{% if i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ view.id }}/publish" class="publish-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button>Publish</button>
+<p class="publish-caption">You'll sign in as <code>{% if i.handle.is_empty() %}{{ i.did }}{% else %}{{ i.handle }}{% endif %}</code> (use the password from setup). cairn only gets permission to {{ i.asks }}, and forgets the sign-in right after.</p>
+<details class="scopes"><summary>Permissions asked for</summary><p><code>{{ i.scopes }}</code></p></details></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}
 </section>
 {% endfor %}
 <section class="card history"><h2>Publish history</h2>

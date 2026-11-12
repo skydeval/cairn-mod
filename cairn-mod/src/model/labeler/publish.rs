@@ -731,7 +731,7 @@ impl IdentityPlan {
                     r.kind.collection()
                 ),
                 _ => format!(
-                    "{} has not been read back; press Refresh first",
+                    "{} has not been read back; press Check again first",
                     r.kind.collection()
                 ),
             });

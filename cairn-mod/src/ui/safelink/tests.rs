@@ -143,7 +143,7 @@ async fn every_role_sees_the_lists_and_urls_are_inert(pool: PgPool) {
         .await;
     assert_eq!(s, 200);
     assert_eq!(ev.matches("<tr class=\"event\">").count(), 1, "{ev}");
-    assert!(ev.contains("<td>Add</td>"));
+    assert!(ev.contains("<td class=\"state\">Add</td>"));
     let (s, raw_ev) = raw_get(&e, EVENTS_PATH, &t).await;
     assert_eq!(s, 200);
     inert(&raw_ev, "javascript:");
@@ -470,7 +470,7 @@ async fn no_other_screen_offers_a_rule_action(pool: PgPool) {
             (),
         )
     };
-    assert_eq!((s, loc.as_str()), (303, SAFELINK_PATH));
+    assert_eq!((s, loc.as_str()), (303, crate::ui::labelers::LIST_PATH));
 }
 
 #[test]

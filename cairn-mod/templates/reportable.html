@@ -1,0 +1,2 @@
+<section class="card reportable{% if r.no_posts %} no-posts{% endif %}"><p class="reportable-what"><strong>Reportable in apps:</strong> {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>
+<p class="muted">{{ crate::ui::reportable::SUBSCRIBERS_ONLY }}</p></section>

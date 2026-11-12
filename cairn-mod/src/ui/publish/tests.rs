@@ -396,9 +396,24 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     let e = env(&pool).await;
     let html = e.screen().await;
     // The plan: both records missing, the document change by PLC operation.
-    assert!(html.contains("app.bsky.labeler.service: <span class=\"record-status\">missing"));
-    assert!(html.contains("tools.cairn.report.reasonSet: <span class=\"record-status\">missing"));
-    assert!(html.contains("DID document: PLC operation"), "{html}");
+    assert!(html.contains(
+        "Labeler profile (what Bluesky apps show):</span> <strong class=\"record-status warn\">not published yet"
+    ), "{html}");
+    assert!(html.contains(
+        "Report reasons:</span> <strong class=\"record-status warn\">not published yet"
+    ));
+    assert!(html.contains("What will be published") && html.contains("<code>app.bsky.labeler.service</code>"));
+    assert!(html.contains("Identity document:</span> <strong class=\"doc-status warn\">needs a change"), "{html}");
+    assert!(html.contains(
+        "cairn only gets permission to write the labeler profile and the report reasons, and change the identity document"
+    ), "{html}");
+    // The fixture's labeler has no reasons: apps can report nothing to it.
+    assert!(
+        html.contains("Reportable in apps:</strong> nothing. This instance is in community mode")
+            && html.contains("no report reasons"),
+        "{html}"
+    );
+    assert!(html.contains("Check again"));
     assert!(html.contains(&format!("#atproto_labeler: https://old.example → {ORIGIN}")));
     assert!(
         html.contains(&e.key.did_key()),
@@ -463,8 +478,18 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
             ],
         )
         .await;
-    let page = r.text().await.unwrap();
-    assert!(page.contains("Published"), "{page}");
+    // Back to the Publish screen, with the green notice.
+    assert_eq!(r.status(), 303);
+    let to = r.headers()["location"].to_str().unwrap().to_owned();
+    assert_eq!(to, format!("/ui/labelers/{}/publish?published=1", e.labeler));
+    let r = e.get(&to, Some(&e.cookie)).await;
+    assert_eq!(r.status(), 200);
+    let page = unescape(&r.text().await.unwrap());
+    assert!(
+        page.contains("<p class=\"banner publish-notice ok\">Published ")
+            && page.contains("cairn has already signed out of the labeler account."),
+        "{page}"
+    );
     // The PLC directory names the origin and the active key; the PDS sent
     // its #identity frame.
     let doc = e.plc.state()["docs"][DID].clone();
@@ -519,7 +544,9 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     assert_eq!(e.publisher.held(), 0);
     // The screen now shows both records in sync and no document change.
     let html = e.screen().await;
-    assert!(html.contains("app.bsky.labeler.service: <span class=\"record-status\">in sync"));
+    assert!(html.contains(
+        "Labeler profile (what Bluesky apps show):</span> <strong class=\"record-status ok\">up to date"
+    ), "{html}");
     assert!(html.contains("nothing to publish"), "{html}");
 
     // No secret anywhere cairn writes.
@@ -703,7 +730,15 @@ async fn a_concurrent_change_at_the_pds_stops_the_publish(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status(), 409);
-    assert!(r.text().await.unwrap().contains("changed at the PDS"));
+    let page = unescape(&r.text().await.unwrap());
+    assert!(page.contains("changed at the PDS"));
+    assert!(
+        page.contains(&format!(
+            "<a href=\"/ui/labelers/{}/publish\">← Back to the Publish page</a>",
+            e.labeler
+        )),
+        "{page}"
+    );
     assert_eq!(e.record("app.bsky.labeler.service")["value"], theirs);
     assert!(e.record("tools.cairn.report.reasonSet").is_null());
     assert_eq!(e.revocations().len(), 2, "revoked at once");
@@ -720,7 +755,11 @@ async fn a_concurrent_change_at_the_pds_stops_the_publish(pool: PgPool) {
         .await;
     assert_eq!(r.status(), 303);
     let html = e.screen().await;
-    assert!(html.contains("app.bsky.labeler.service: <span class=\"record-status\">drift"));
+    assert!(
+        html.contains("<strong class=\"record-status warn\">out of date: ")
+            && html.contains("What will change"),
+        "{html}"
+    );
 }
 
 /// The scopes refused: at PAR the publish never starts; in

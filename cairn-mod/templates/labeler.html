@@ -3,15 +3,16 @@
 {% block title %}labeler {{ name }}{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Labelers · {{ name }}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · {{ name }}{% endblock %}
 {% block content %}
+<p class="back"><a href="/ui/configure/labelers">← All labelers</a></p>
 <h1>{{ name }}</h1>
 <p class="labeler-facts">{{ kind }} labeler · {{ state }}{% if draft %} · <a href="/ui/labelers/{{ id }}/setup">continue setup</a>{% endif %}</p>
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 {% if !notice.is_empty() %}<p class="banner labeler-notice">{{ notice }}</p>{% endif %}
 {% if tab.is_empty() || tab == "twin" %}
 {% if tab == "twin" %}{% if !has_twin %}<p class="muted no-twin">This labeler has no private twin: it does not moderate private posts.{% if draft && can_setup %} <a href="/ui/labelers/{{ id }}/setup/2?side=private">Add a twin</a>.{% else %} A twin is added during setup; adding one to an active labeler is not available yet.{% endif %}</p>{% endif %}{% endif %}
-{% if tab.is_empty() %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
+{% if tab.is_empty() %}{% if let Some(r) = reportable %}{% include "reportable.html" %}{% endif %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
 {% for i in identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity</h2>
 <dl class="facts"><dt>DID</dt><dd><code>{{ i.did }}</code></dd><dt>Handle</dt><dd>{{ i.handle }}</dd><dt>Origin</dt><dd><code>{{ i.origin }}</code></dd><dt>DID document</dt><dd>{{ i.doc_mode }}</dd><dt>Active key</dt><dd><code>{{ i.active_key }}</code></dd></dl>
@@ -63,14 +64,14 @@
 {% if tab == "keys" %}
 <p class="muted">Each identity's signing keys. Rotation is not available yet.</p>
 {% for k in keys %}<section class="card keys" id="keys-{{ k.side }}"><h2>{{ k.side }} identity <code>{{ k.did }}</code></h2>
-{% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<table class="keys"><thead><tr><th>n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
-{% for r in k.keys %}<tr><td>{{ r.n }}</td><td><code>{{ r.file }}</code></td><td><code>{{ r.public_key }}</code></td><td>{{ r.state }}</td>{% if can_setup %}<td>{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>
-{% endfor %}</tbody></table>{% endif %}
+{% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<div class="scroll"><table class="keys"><thead><tr><th class="num">n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
+{% for r in k.keys %}<tr><td class="num">{{ r.n }}</td><td class="name"><code>{{ r.file }}</code></td><td class="name"><code>{{ r.public_key }}</code></td><td class="state">{{ r.state }}</td>{% if can_setup %}<td class="actions">{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}
 {% if can_setup && !k.active %}<form method="post" action="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="generate"><input type="hidden" name="side" value="{{ k.side }}"><button>Generate a key</button></form>{% endif %}
 </section>{% endfor %}
 {% endif %}
 {% if tab == "team" %}
 <p class="muted">Members with a role on this labeler. <a href="/ui/team?labeler={{ id }}">Manage this labeler's team</a>.</p>
-{% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<table class="team"><thead><tr><th>Member</th><th>Role</th><th>Disabled</th></tr></thead><tbody>{% for m in team %}<tr><td><code>{{ m.did }}</code></td><td>{{ m.role }}</td><td>{% if m.disabled %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody></table>{% endif %}
+{% if team.is_empty() %}<p class="empty">No member has a role on this labeler.</p>{% else %}<div class="scroll"><table class="team"><thead><tr><th>Member</th><th>Role</th><th>Disabled</th></tr></thead><tbody>{% for m in team %}<tr><td class="name"><code>{{ m.did }}</code></td><td class="name">{{ m.role }}</td><td class="state">{% if m.disabled %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% endif %}
 {% endblock %}

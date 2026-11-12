@@ -3,7 +3,7 @@
 {% block title %}new labeler{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
-{% block eyebrow %}Service · Labelers · {% if name.is_empty() %}New labeler{% else %}{{ name }}{% endif %} · Setup{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · <a href="/ui/configure/labelers">Labelers</a> · {% if name.is_empty() %}New labeler{% else %}{% if id > 0 %}<a href="/ui/labelers/{{ id }}">{{ name }}</a>{% else %}{{ name }}{% endif %}{% endif %} · Setup{% endblock %}
 {% block content %}
 <h1>{% if name.is_empty() %}New labeler{% else %}Set up {{ name }}{% endif %}</h1>
 <ol class="steps">{% for s in steps %}<li class="{% if s.done %}done{% endif %}{% if s.current %} current{% endif %}">{% if s.href.is_empty() %}{{ s.title }}{% else %}<a href="{{ s.href }}"{% if s.current %} aria-current="step"{% endif %}>{{ s.title }}</a>{% endif %}{% if s.done %} ✓{% endif %}</li>{% endfor %}</ol>
@@ -84,6 +84,7 @@
 <label><input type="radio" name="source" value="empty"> Empty</label>
 <button>Save and continue</button></form>
 {% else if step == 8 %}<h2>Private twin</h2>
+{% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">As set up now, apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}
 {% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a private label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
 {% if facts.has_twin %}<section class="twin-added">
 <p>Twin <code>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
@@ -105,6 +106,7 @@
 <p class="muted">Or <a href="/ui/labelers/{{ id }}/setup/2?side=private">set the twin up by hand</a> (a did:plc, a document hosted elsewhere, or an account of its own).</p>{% endif %}
 {% endif %}
 {% else if step == 9 %}<h2>Publish</h2>
+{% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">Before you publish: apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %} {{ crate::ui::reportable::SUBSCRIBERS_ONLY }}</p>{% endif %}
 <p>Publish the records on the <a href="/ui/labelers/{{ id }}/publish">Publish</a> screen, then continue. Until they are published, the status header shows their drift.</p>
 <form method="post" action="{{ action }}">{% call csrf_input() %}<button>Continue</button></form>
 {% else %}<h2>Activate</h2>

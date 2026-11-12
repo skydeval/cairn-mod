@@ -527,6 +527,29 @@ async fn the_definitions_editor_saves_and_validates_live(pool: PgPool) {
     );
 }
 
+/// The list links each labeler and marks the one the member is working
+/// on; a labeler's pages link back to the list and to Configure.
+#[crate::testing::cairn_test]
+async fn the_list_and_a_labelers_pages_link_both_ways(pool: PgPool) {
+    let e = env(&pool).await;
+    let a = &e.admin;
+    let (code, list) = e.get(a, LIST_PATH).await;
+    assert_eq!(code, 200);
+    assert!(
+        list.contains("href=\"/ui/labelers/1") && list.contains("working on"),
+        "{list}"
+    );
+    for p in ["/ui/labelers/1", "/ui/labelers/1/definitions"] {
+        let (code, page) = e.get(a, p).await;
+        assert_eq!(code, 200, "{p}");
+        assert!(
+            page.contains("<a href=\"/ui/configure/labelers\">← All labelers</a>")
+                && page.contains("<a href=\"/ui/configure\">Configure</a>"),
+            "{p}: {page}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Step 3: "create the account for me"
 // ---------------------------------------------------------------------------

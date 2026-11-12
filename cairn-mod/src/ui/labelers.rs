@@ -197,6 +197,8 @@ pub struct LabelerRow {
     pub records: String,
     /// The identities unable to sign.
     pub unable: Vec<String>,
+    /// The session's labeler (the one the member is working on).
+    pub current: bool,
 }
 
 #[derive(Template)]
@@ -316,6 +318,7 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                     .filter(|i| !ex(i).can_sign)
                     .map(|i| format!("{} unable to sign", i.side.as_str()))
                     .collect(),
+                current: l.id == s.labeler_id,
             }
         })
         .collect();
@@ -636,6 +639,8 @@ struct LabelerTemplate<'a> {
     keys: Vec<KeysView>,
     team: Vec<TeamRow>,
     has_twin: bool,
+    /// What apps can report to it (the Overview of a moderation labeler).
+    reportable: Option<super::reportable::Reportable>,
 }
 
 const LABELER_TABS: [&str; 7] = [
@@ -826,6 +831,11 @@ async fn labeler_page(
             keys,
             team,
             has_twin: l.identity(Side::Private).is_some(),
+            reportable: if tab.is_empty() {
+                super::reportable::of_labeler(&entry, p.mode_now())
+            } else {
+                None
+            },
         },
     ))
 }
@@ -1222,6 +1232,8 @@ pub struct StepFacts {
     /// Step 8: the host a new twin is offered (`<host>` with `-private`
     /// before its first dot).
     pub twin_host_default: String,
+    /// Steps 8 and 9: what apps could report to it, when no post is.
+    pub reportable: Option<super::reportable::Reportable>,
 }
 
 /// The host step 8 offers a new twin: the public host with `-private`
@@ -1569,6 +1581,11 @@ async fn step_response(
                     href: format!("/ui/labelers/{id}/setup/{n}?side=private"),
                 })
                 .collect();
+        }
+        if matches!(step, 8 | 9) {
+            // A warning before publishing when apps could report no post.
+            facts.reportable = super::reportable::of_labeler(&entry, p.mode_now())
+                .filter(|r| r.no_posts);
         }
         Ok::<_, sqlx::Error>((status, pr, missing, facts))
     };

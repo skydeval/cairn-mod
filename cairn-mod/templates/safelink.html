@@ -24,8 +24,8 @@
 <div class="scroll"><table class="rules"><thead><tr><th>URL or domain</th><th>Pattern</th><th>Action</th><th>Reason</th><th>Source</th><th>Author</th><th>Created</th><th>Updated</th><th>Comment</th><th></th></tr></thead>
 <tbody>{% for r in rules %}<tr class="rule">
 <td><code class="rule-url" id="rule-url-{{ r.id }}">{{ r.url }}</code> <button type="button" class="copy" data-copy-from="rule-url-{{ r.id }}">Copy</button></td>
-<td>{{ r.pattern_label }}</td><td class="action action-{{ r.action }}">{{ r.action_label }}</td><td>{{ r.reason_label }}</td><td class="source">{{ r.source }}</td><td>{{ r.created_by }}</td><td>{{ r.created_at }}</td><td>{{ r.updated_at }}</td><td class="comment">{{ r.comment }}</td>
-<td><a href="/ui/configure/safelink/rules/{{ r.id }}">{% if edit %}Edit{% else %}View{% endif %}</a>
+<td class="state">{{ r.pattern_label }}</td><td class="state action action-{{ r.action }}">{{ r.action_label }}</td><td class="name">{{ r.reason_label }}</td><td class="source name">{{ r.source }}</td><td class="name">{{ r.created_by }}</td><td class="when">{{ r.created_at }}</td><td class="when">{{ r.updated_at }}</td><td class="comment text"><div class="cell-text">{{ r.comment }}</div></td>
+<td class="actions"><a href="/ui/configure/safelink/rules/{{ r.id }}">{% if edit %}Edit{% else %}View{% endif %}</a>
 <form method="post" action="/ui/configure/safelink/events" class="rule-events">{% call csrf_input() %}<input type="hidden" name="url" value="{{ r.url }}"><input type="hidden" name="pattern" value="{{ r.pattern }}"><button class="secondary">Events</button></form></td>
 </tr>
 {% endfor %}</tbody></table></div>{% endif %}
@@ -52,8 +52,8 @@
 {% if events.is_empty() %}<p class="empty">No events.</p>{% else %}
 <div class="scroll"><table class="events"><thead><tr><th>Type</th><th>URL or domain</th><th>Pattern</th><th>Action</th><th>Reason</th><th>Source</th><th>Author</th><th>Time</th><th>Comment</th></tr></thead>
 <tbody>{% for e in events %}<tr class="event">
-<td>{{ e.kind }}</td><td><code class="rule-url" id="event-url-{{ e.id }}">{{ e.url }}</code> <button type="button" class="copy" data-copy-from="event-url-{{ e.id }}">Copy</button></td>
-<td>{{ e.pattern_label }}</td><td class="action action-{{ e.action }}">{{ e.action_label }}</td><td>{{ e.reason_label }}</td><td class="source">{{ e.source }}</td><td>{{ e.created_by }}</td><td>{{ e.created_at }}</td><td class="comment">{{ e.comment }}</td>
+<td class="state">{{ e.kind }}</td><td><code class="rule-url" id="event-url-{{ e.id }}">{{ e.url }}</code> <button type="button" class="copy" data-copy-from="event-url-{{ e.id }}">Copy</button></td>
+<td class="state">{{ e.pattern_label }}</td><td class="state action action-{{ e.action }}">{{ e.action_label }}</td><td class="name">{{ e.reason_label }}</td><td class="source name">{{ e.source }}</td><td class="name">{{ e.created_by }}</td><td class="when">{{ e.created_at }}</td><td class="comment text"><div class="cell-text">{{ e.comment }}</div></td>
 </tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% if !next.is_empty() %}<form method="post" action="/ui/configure/safelink/events" class="next-page">{% call csrf_input() %}<input type="hidden" name="urls" value="{{ ef.urls }}"><input type="hidden" name="url" value="{{ ef.url }}"><input type="hidden" name="pattern" value="{{ ef.pattern }}"><input type="hidden" name="sort" value="{{ ef.sort }}"><input type="hidden" name="cursor" value="{{ next }}"><button>Next page</button></form>{% endif %}

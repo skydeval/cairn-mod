@@ -87,6 +87,7 @@ pub mod queues;
 pub mod relay_words;
 pub mod report;
 pub mod report_actions;
+pub mod reportable;
 pub mod reports;
 pub mod reveal;
 pub mod roles_tab;
@@ -100,6 +101,7 @@ pub mod status;
 pub mod strikes;
 pub mod subject;
 pub mod team;
+pub mod who;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -161,6 +163,11 @@ impl std::fmt::Debug for dyn service::UiService {
 struct MessageTemplate<'a> {
     title: &'a str,
     message: &'a str,
+    /// Where the page's back link goes (a fixed same-origin path).
+    back: &'a str,
+    back_label: &'a str,
+    /// A success (a green banner), not a refusal.
+    ok: bool,
 }
 
 #[derive(Template)]
@@ -226,7 +233,28 @@ fn continue_to(to: &'static str) -> Response {
 }
 
 fn page(status: StatusCode, title: &str, message: &str) -> Response {
-    render(status, &MessageTemplate { title, message })
+    page_back(status, title, message, "/ui", "Back to cairn")
+}
+
+/// A one-off message page whose back link goes to `back` (a fixed
+/// same-origin path), labelled `back_label`.
+fn page_back(
+    status: StatusCode,
+    title: &str,
+    message: &str,
+    back: &str,
+    back_label: &str,
+) -> Response {
+    render(
+        status,
+        &MessageTemplate {
+            title,
+            message,
+            back,
+            back_label,
+            ok: status.is_success(),
+        },
+    )
 }
 
 async fn client_metadata(State(st): State<UiState>) -> Response {
@@ -328,7 +356,13 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
 /// A response to return as is (a redirect, or a `500`).
 pub async fn signed_in(pool: &PgPool, headers: &HeaderMap) -> Result<Session, Response> {
     match session::standing(pool, headers).await {
-        Ok(session::Standing::Member(s)) => Ok(s),
+        Ok(session::Standing::Member(s)) => {
+            // The sidebar's member line; a failure here only shows the DID.
+            if let Err(e) = who::note(pool, &s).await {
+                tracing::warn!(event = "member_line_failed", error = %crate::error::Error::from(e));
+            }
+            Ok(s)
+        }
         Ok(session::Standing::None) => Err(no_store(see_other("/ui/login"))),
         Ok(session::Standing::NoRoleHere) => Err(no_store(page(
             StatusCode::FORBIDDEN,

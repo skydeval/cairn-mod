@@ -4,7 +4,7 @@
 //!
 //!  Configure screen is not built yet, so the tab is mounted at
 //! [`SAFELINK_PATH`] under a minimal Configure shell (one tab), which 
-//! absorbs; `GET /ui/configure` leads to it.
+//! absorbs. `GET /ui/configure` opens the first tab, Labelers.
 //!
 //! - **Rules** (`GET` [`SAFELINK_PATH`], every role): 25 per page, newest
 //!   first, with URL or domain, pattern, action (coloured as the stock UI),
@@ -536,9 +536,9 @@ async fn tab(
     ))
 }
 
-/// `GET /ui/configure`: the Configure screen's one tab for now.
+/// `GET /ui/configure`: opens the first tab, Labelers.
 pub async fn configure() -> Response {
-    no_store(see_other(SAFELINK_PATH))
+    no_store(see_other(crate::ui::labelers::LIST_PATH))
 }
 
 /// `GET /ui/configure/safelink`: the rules, first page, no filter.

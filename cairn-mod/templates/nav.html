@@ -1,6 +1,6 @@
 <nav class="sidebar" aria-label="cairn menu">
 <div class="brand"><span class="brand-name">{% include "mark.html" %}<span>cairn</span></span>
-<details class="who"><summary><span class="who-name">{{ did }}</span> <span class="pill role">{{ role }}</span> <span aria-hidden="true">▾</span></summary>
+<details class="who"><summary title="{{ did }}"><span class="who-name">{{ crate::ui::who::name(csrf, did) }}</span> <span class="pill role">{{ crate::ui::who::badge(csrf, role) }}</span> <span aria-hidden="true">▾</span></summary>
 <div class="who-menu">
 <a class="item" href="/ui/appearance"{% if current == "appearance" %} aria-current="page"{% endif %}><span>Appearance</span></a>
 <form method="post" action="/ui/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="item" type="submit">Sign out</button></form>

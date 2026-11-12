@@ -88,7 +88,7 @@ use zeroize::Zeroizing;
 
 use super::oauth::{FLOW_TTL, FlowKind, Flows, Grant, OAuthError, Tokens};
 use super::status::StatusView;
-use super::{UiState, csrf_refusal, no_store, page, render, see_other, signed_in};
+use super::{UiState, csrf_refusal, no_store, page, page_back, render, see_other, signed_in};
 use crate::auth::roles;
 #[cfg(test)]
 use crate::auth::roles::Role;
@@ -487,14 +487,48 @@ impl Publisher {
 /// The screen's record row.
 #[derive(Debug, Clone)]
 pub struct RecordView {
-    /// Its collection.
+    /// What it is, in plain words.
+    pub title: &'static str,
+    /// Its collection (shown small).
     pub collection: &'static str,
-    /// Its state, in words.
-    pub status: &'static str,
+    /// Its state, in plain words.
+    pub status: String,
+    /// Up to date.
+    pub ok: bool,
     /// The read-back's CID, or empty.
     pub read_cid: String,
     /// The differing fields.
     pub diffs: Vec<DiffView>,
+    /// What cairn would write, as indented JSON (shown when nothing is
+    /// published yet), or empty.
+    pub preview: String,
+}
+
+/// A record's title in plain words.
+fn record_title(k: RecordKind) -> &'static str {
+    match k {
+        RecordKind::Service => "Labeler profile (what Bluesky apps show)",
+        RecordKind::ReasonSet => "Report reasons",
+    }
+}
+
+/// A record's state in plain words, and whether it is up to date.
+fn status_words(s: &RecordStatus) -> (String, bool) {
+    match s {
+        RecordStatus::InSync => ("up to date".into(), true),
+        RecordStatus::Drift(d) => (
+            format!(
+                "out of date: {} change{}",
+                d.len(),
+                if d.len() == 1 { "" } else { "s" }
+            ),
+            false,
+        ),
+        RecordStatus::Missing => ("not published yet".into(), false),
+        RecordStatus::Unreadable => ("could not be read; press Check again".into(), false),
+        RecordStatus::NotRead => ("not checked yet; press Check again".into(), false),
+        RecordStatus::NotComputed => ("waiting for prism to tell cairn this instance's mode".into(), false),
+    }
 }
 
 /// One differing field, side by side (`absent` for a missing side).
@@ -524,14 +558,22 @@ impl From<&model::FieldDiff> for DiffView {
 pub struct IdentityView {
     /// `public` or `private`.
     pub side: &'static str,
+    /// Its heading.
+    pub heading: &'static str,
     /// The DID.
     pub did: String,
+    /// The account's handle, or empty.
+    pub handle: String,
     /// Its records.
     pub records: Vec<RecordView>,
-    /// How its document is changed.
-    pub doc_how: &'static str,
+    /// Its identity document's state, in one line.
+    pub doc_line: String,
+    /// The identity document is up to date.
+    pub doc_ok: bool,
     /// The document entries to change, as lines.
     pub doc_lines: Vec<String>,
+    /// What Publish asks permission for, in plain words.
+    pub asks: String,
     /// Why the document could not be read, or empty.
     pub doc_unreadable: String,
     /// Why Publish is not offered, or empty.
@@ -566,6 +608,8 @@ pub struct ScreenView {
     pub identities: Vec<IdentityView>,
     /// The last publish steps.
     pub history: Vec<HistoryLine>,
+    /// What apps can report to it (a moderation labeler).
+    pub reportable: Option<super::reportable::Reportable>,
 }
 
 fn doc_lines(p: &IdentityPlan) -> Vec<String> {
@@ -587,25 +631,83 @@ fn doc_lines(p: &IdentityPlan) -> Vec<String> {
     out
 }
 
-fn identity_view(p: &IdentityPlan) -> IdentityView {
+/// The identity document's state in one line, and whether it is up to
+/// date.
+fn doc_line(p: &IdentityPlan) -> (String, bool) {
+    if let Some(why) = &p.doc.unreadable {
+        return (format!("could not be read ({why})"), false);
+    }
+    match (p.doc.how, p.doc.change.is_empty()) {
+        (DocHow::CairnServes, _) => ("✓ served by cairn, up to date".into(), true),
+        (_, true) => ("✓ up to date".into(), true),
+        (DocHow::PlcOperation, false) => (
+            "needs a change, made when you publish (the account's PDS emails a code to confirm it)"
+                .into(),
+            false,
+        ),
+        (DocHow::HostPublishes, false) => ("needs a change at the document's host".into(), false),
+    }
+}
+
+/// What a publish of `p` asks permission for, in plain words.
+fn asks(p: &IdentityPlan) -> String {
+    let records: Vec<&str> = p
+        .records
+        .iter()
+        .filter(|r| r.writes())
+        .map(|r| match r.kind {
+            RecordKind::Service => "the labeler profile",
+            RecordKind::ReasonSet => "the report reasons",
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !records.is_empty() {
+        parts.push(format!("write {}", records.join(" and ")));
+    }
+    if p.plc_planned() {
+        parts.push("change the identity document".to_owned());
+    }
+    parts.join(", and ")
+}
+
+fn identity_view(p: &IdentityPlan, handle: Option<String>) -> IdentityView {
+    let (doc_line, doc_ok) = doc_line(p);
     IdentityView {
         side: p.identity.side.as_str(),
+        heading: match p.identity.side {
+            crate::model::labeler::registry::Side::Public => "Public identity",
+            crate::model::labeler::registry::Side::Private => "Private twin",
+        },
         did: p.identity.did.clone(),
+        handle: handle.unwrap_or_default(),
         records: p
             .records
             .iter()
-            .map(|r| RecordView {
-                collection: r.kind.collection(),
-                status: r.status.word(),
-                read_cid: r.base_cid().unwrap_or_default().to_owned(),
-                diffs: match &r.status {
-                    RecordStatus::Drift(d) => d.iter().map(DiffView::from).collect(),
-                    _ => Vec::new(),
-                },
+            .map(|r| {
+                let (status, ok) = status_words(&r.status);
+                RecordView {
+                    title: record_title(r.kind),
+                    collection: r.kind.collection(),
+                    status,
+                    ok,
+                    read_cid: r.base_cid().unwrap_or_default().to_owned(),
+                    diffs: match &r.status {
+                        RecordStatus::Drift(d) => d.iter().map(DiffView::from).collect(),
+                        _ => Vec::new(),
+                    },
+                    preview: match (&r.status, &r.local) {
+                        (RecordStatus::Missing, Some(v)) => {
+                            serde_json::to_string_pretty(v).unwrap_or_default()
+                        }
+                        _ => String::new(),
+                    },
+                }
             })
             .collect(),
-        doc_how: p.doc.how.words(),
+        doc_line,
+        doc_ok,
         doc_lines: doc_lines(p),
+        asks: asks(p),
         doc_unreadable: p.doc.unreadable.clone().unwrap_or_default(),
         blocked: p.blocked().unwrap_or_default(),
         hash: p.hash(),
@@ -643,6 +745,8 @@ struct PublishTemplate<'a> {
     view: &'a ScreenView,
     can_publish: bool,
     notice: &'a str,
+    /// The notice is a success (a green banner).
+    notice_ok: bool,
 }
 
 #[derive(Template)]
@@ -684,6 +788,17 @@ async fn screen_response(
     status: StatusCode,
     notice: &str,
 ) -> Response {
+    screen_with(st, s, id, status, notice, false).await
+}
+
+async fn screen_with(
+    st: &UiState,
+    s: &super::session::Session,
+    id: i64,
+    status: StatusCode,
+    notice: &str,
+    notice_ok: bool,
+) -> Response {
     let Some(p) = st.flows.publisher() else {
         return unavailable();
     };
@@ -692,25 +807,39 @@ async fn screen_response(
         let history = history(&st.pool, id).await?;
         let can = may_publish(&st.pool, &s.did, id).await?;
         let status = StatusView::gather(&st.pool, &st.status).await?;
-        Ok::<_, sqlx::Error>((plans, history, can, status))
+        let handles: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, handle FROM labeler_identity WHERE labeler_id = $1 AND handle IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_all(&st.pool)
+        .await?
+        .into_iter()
+        .collect();
+        Ok::<_, sqlx::Error>((plans, history, can, status, handles))
     };
-    let (plans, history, can_publish, header) = match gathered.await {
+    let (plans, history, can_publish, header, handles) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
     let Some(plans) = plans else {
         return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
     };
-    let name = p
-        .registry
-        .entry(id)
+    let entry = p.registry.entry(id);
+    let name = entry
+        .as_ref()
         .map(|e| e.labeler.get().display_name.clone())
         .unwrap_or_default();
     let view = ScreenView {
         id,
         name,
-        identities: plans.iter().map(identity_view).collect(),
+        identities: plans
+            .iter()
+            .map(|plan| identity_view(plan, handles.get(&plan.identity.id).cloned()))
+            .collect(),
         history,
+        reportable: entry
+            .as_ref()
+            .and_then(|e| super::reportable::of_labeler(e, p.mode())),
     };
     no_store(render(
         status,
@@ -722,21 +851,50 @@ async fn screen_response(
             view: &view,
             can_publish,
             notice,
+            notice_ok,
         },
     ))
+}
+
+/// The screen's query: `published` after a publish finished (`1`, or
+/// `signout-failed` when the revocation failed).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ScreenQuery {
+    /// Set by a finished publish.
+    pub published: String,
 }
 
 /// `GET /ui/labelers/{id}/publish`.
 pub async fn screen(
     State(st): State<UiState>,
     Path(id): Path<i64>,
+    Query(q): Query<ScreenQuery>,
     headers: HeaderMap,
 ) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    screen_response(&st, &s, id, StatusCode::OK, "").await
+    match q.published.as_str() {
+        "" => screen_response(&st, &s, id, StatusCode::OK, "").await,
+        "signout-failed" => {
+            let notice = format!("Published. {REVOKE_FAILED}");
+            screen_response(&st, &s, id, StatusCode::OK, &notice).await
+        }
+        _ => {
+            let name = st
+                .flows
+                .publisher()
+                .and_then(|p| p.registry.entry(id))
+                .map(|e| e.labeler.get().display_name.clone())
+                .unwrap_or_default();
+            let notice = format!(
+                "Published {name}. cairn has already signed out of the labeler account."
+            );
+            screen_with(&st, &s, id, StatusCode::OK, &notice, true).await
+        }
+    }
 }
 
 fn form(body: &[u8]) -> HashMap<String, String> {
@@ -1033,13 +1191,21 @@ async fn bound(
     }
 }
 
-fn outcome_page(status: StatusCode, message: &str, revoke_failed: bool) -> Response {
+/// A publish's one-off result page, with a link back to labeler
+/// `labeler_id`'s Publish screen.
+fn outcome_page(status: StatusCode, message: &str, revoke_failed: bool, labeler_id: i64) -> Response {
     let text = if revoke_failed {
         format!("{message} {REVOKE_FAILED}")
     } else {
         message.to_owned()
     };
-    no_store(page(status, "publish", &text))
+    no_store(page_back(
+        status,
+        "publish",
+        &text,
+        &format!("/ui/labelers/{labeler_id}/publish"),
+        "Back to the Publish page",
+    ))
 }
 
 /// Take the session a POST names and run [`bound`]; on a failed check the
@@ -1063,6 +1229,7 @@ async fn admit(
     };
     let token = f.get("token").map(String::as_str).unwrap_or_default();
     if let Err(why) = bound(st, headers, &s, token).await {
+        let lid = s.labeler_id;
         let tokens = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
             Stage::AwaitingCode { tokens, .. } => Some(tokens),
             _ => None,
@@ -1082,6 +1249,7 @@ async fn admit(
             StatusCode::FORBIDDEN,
             &format!("Refused: {why}. The publish was stopped; nothing more was written."),
             failed,
+            lid,
         ));
     }
     Ok((p, s, f))
@@ -1098,6 +1266,7 @@ pub async fn continue_post(
         Ok(v) => v,
         Err(r) => return r,
     };
+    let lid = s.labeler_id;
     let (grant, code, callback_at) = match std::mem::replace(&mut s.stage, Stage::Authorizing) {
         Stage::Parked {
             grant,
@@ -1130,6 +1299,7 @@ pub async fn continue_post(
             StatusCode::GONE,
             "The sign-in expired before Continue; nothing was written. Publish again.",
             false,
+            lid,
         );
     }
     let asked = grant.scope().to_owned();
@@ -1149,6 +1319,7 @@ pub async fn continue_post(
                 StatusCode::BAD_GATEWAY,
                 "The authorization server did not issue tokens; nothing was written.",
                 false,
+                lid,
             );
         }
     };
@@ -1200,7 +1371,7 @@ pub async fn continue_post(
             } else {
                 format!("Refused: {reason}. Nothing was written.")
             };
-            return outcome_page(status, &message, failed);
+            return outcome_page(status, &message, failed, lid);
         }
     };
     let mut tokens = tokens;
@@ -1216,7 +1387,7 @@ pub async fn continue_post(
                 },
             )
             .await;
-        return outcome_page(StatusCode::CONFLICT, &why, failed);
+        return outcome_page(StatusCode::CONFLICT, &why, failed, lid);
     }
     if s.plan.plc_planned() {
         let url = xrpc(&pds, "com.atproto.identity.requestPlcOperationSignature");
@@ -1240,6 +1411,7 @@ pub async fn continue_post(
                 "The records were written, but the PDS did not send the PLC code; the DID \
                  document was not changed.",
                 failed,
+                lid,
             );
         }
         s.stage = Stage::AwaitingCode {
@@ -1445,13 +1617,12 @@ async fn finish(st: &UiState, p: &Publisher, s: PublishSession, tokens: Tokens) 
     {
         tracing::warn!(event = "service_record_read_failed", error = %Error::from(e));
     }
-    outcome_page(
-        StatusCode::OK,
-        &format!(
-            "Published. cairn's session as the labeler account was revoked. Back to /ui/labelers/{labeler_id}/publish."
-        ),
-        failed,
-    )
+    // Back to the Publish screen, which now shows the records up to date,
+    // with the notice.
+    let how = if failed { "signout-failed" } else { "1" };
+    no_store(see_other(&format!(
+        "/ui/labelers/{labeler_id}/publish?published={how}"
+    )))
 }
 
 /// What the signed operation must equal: the PLC data with
@@ -1534,6 +1705,7 @@ pub async fn plc_post(
         |p: Arc<Publisher>, s: PublishSession, tokens: Tokens, reason: String, message: String| {
             let flows = st.flows.clone();
             async move {
+                let lid = s.labeler_id;
                 let failed = p
                     .end(
                         &flows,
@@ -1545,7 +1717,7 @@ pub async fn plc_post(
                         },
                     )
                     .await;
-                outcome_page(StatusCode::BAD_GATEWAY, &message, failed)
+                outcome_page(StatusCode::BAD_GATEWAY, &message, failed, lid)
             }
         };
     let Some(identity) = p.identity_now(&s) else {
@@ -1707,6 +1879,7 @@ pub async fn cancel_post(
         Stage::AwaitingCode { tokens, .. } => Some(tokens),
         _ => None,
     };
+    let lid = s.labeler_id;
     let failed = p
         .end(
             &st.flows,
@@ -1718,7 +1891,12 @@ pub async fn cancel_post(
             },
         )
         .await;
-    outcome_page(StatusCode::OK, "Cancelled.", failed)
+    outcome_page(
+        StatusCode::OK,
+        "Cancelled. Nothing more was written.",
+        failed,
+        lid,
+    )
 }
 
 #[cfg(test)]
