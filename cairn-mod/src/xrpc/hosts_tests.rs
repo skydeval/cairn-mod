@@ -716,7 +716,9 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     let id = add_l2(&e).await;
     let admin = e.member("did:plc:admin", Role::Admin).await;
     let reporter = e.issuer("did:plc:reporter");
-    // A label L2 signed with its key.
+    // A label L2 signed with its key (the fixture's row, given its real
+    // signature).
+    let now = chrono::Utc::now();
     let mut label = Label {
         ver: 1,
         src: L2.into(),
@@ -724,23 +726,20 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
         cid: None,
         val: "spam".into(),
         neg: false,
-        cts: label_time(chrono::Utc::now()),
+        cts: label_time(now),
         exp: None,
         sig: None,
     };
     label.sig = Some(sign_label(&l2_key(), &label).unwrap());
-    sqlx::query(
-        "INSERT INTO label (src, seq, uri, val, neg, cts, sig)
-         VALUES ($1, 1, $2, $3, false, $4, $5)",
-    )
-    .bind(&label.src)
-    .bind(&label.uri)
-    .bind(&label.val)
-    .bind(&label.cts)
-    .bind(label.sig.unwrap().to_vec())
-    .execute(&pool)
-    .await
-    .unwrap();
+    let row = LabelFixture::new(L2, &label.uri, &label.val, now)
+        .insert(&pool)
+        .await;
+    sqlx::query("UPDATE label SET sig = $2 WHERE id = $1")
+        .bind(row)
+        .bind(label.sig.unwrap().to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
     // L2's records read back as missing: drift while it is active.
     let identities: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM labeler_identity WHERE labeler_id = $1")
@@ -852,7 +851,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
         exp: None,
         sig: Some(sig),
     };
-    verify_label(&key, &got).expect("the served label verifies against the served key");
+    verify_label(key, &got).expect("the served label verifies against the served key");
     // The twin's document is still served too.
     assert_eq!(
         get(&e, "eu-private.mod.example", "/.well-known/did.json")
