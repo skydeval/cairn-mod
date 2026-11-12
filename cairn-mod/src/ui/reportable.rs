@@ -139,11 +139,7 @@ pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
         mode,
         "",
     );
-    let mut r = of_record(
-        record.as_ref(),
-        mode,
-        l.identity(Side::Private).is_some(),
-    );
+    let mut r = of_record(record.as_ref(), mode, l.identity(Side::Private).is_some());
     if l.reporting.community_only {
         r.why = if r.why.is_empty() {
             COMMUNITY_ONLY.to_owned()
