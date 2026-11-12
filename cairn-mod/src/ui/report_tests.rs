@@ -305,8 +305,8 @@ async fn the_viewer_claim_is_a_post_after_load_and_fails_silently(pool: PgPool) 
     );
     assert!(
         html.contains(&format!(
-            "<form hx-post=\"/ui/reports/{id}/view\" hx-trigger=\"load\" hx-swap=\"none\" \
-             class=\"viewer-claim\">"
+            "<form hx-post=\"/ui/reports/{id}/view\" hx-trigger=\"load\" hx-target=\"this\" \
+             hx-swap=\"none\" hx-headers='{{\"X-Cairn-Live\":\"0\"}}' class=\"viewer-claim\">"
         )),
         "{html}"
     );

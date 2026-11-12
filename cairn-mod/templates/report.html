@@ -26,7 +26,7 @@
 <form method="post" action="/ui/reports/{{ r.id }}/unclaim" class="unclaim-form" hx-post="/ui/reports/{{ r.id }}/unclaim">{% call back() %}<button class="secondary">Unclaim</button></form>
 {% endif %}
 {{ viewers|safe }}
-<form hx-post="/ui/reports/{{ r.id }}/view" hx-trigger="load" hx-target="this" hx-swap="none" class="viewer-claim"><input type="hidden" name="csrf" value="{{ r.csrf }}"></form>
+<form hx-post="/ui/reports/{{ r.id }}/view" hx-trigger="load" hx-target="this" hx-swap="none" hx-headers='{"X-Cairn-Live":"0"}' class="viewer-claim"><input type="hidden" name="csrf" value="{{ r.csrf }}"></form>
 </section>
 {{ actions|safe }}
 <section class="card activities">

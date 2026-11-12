@@ -105,7 +105,8 @@ impl Live {
     fn of(req: &Request) -> Option<Self> {
         let h = req.headers();
         if !h.contains_key("hx-request")
-            || !h.contains_key(LIVE_HEADER)
+            // `0`: an element that opts out (a request that fails silently).
+            || header_str(h, LIVE_HEADER) != Some("1")
             || h.contains_key("hx-history-restore-request")
         {
             return None;
