@@ -394,7 +394,13 @@ fn hiding_reporting_publishes_empty_report_lists() {
             "t",
         )
     };
-    assert_eq!(set(&l), set(&Labeler { reporting: Reporting::default(), ..l.clone() }));
+    assert_eq!(
+        set(&l),
+        set(&Labeler {
+            reporting: Reporting::default(),
+            ..l.clone()
+        })
+    );
 }
 
 /// The plan's hash covers what is written: the same lists hash the same,

@@ -563,7 +563,10 @@ pub(crate) mod tests {
         let (_stub, auth, alice, _) = setup().await;
         let v = auth.verify(&alice.token(|_, _| {}), NSID).await.unwrap();
         assert_eq!(v.community_client, None);
-        let t = alice.token_with(serde_json::json!({COMMUNITY_CLAIM: "https://a.example/c"}), |_| {});
+        let t = alice.token_with(
+            serde_json::json!({COMMUNITY_CLAIM: "https://a.example/c"}),
+            |_| {},
+        );
         let v = auth.verify(&t, NSID).await.unwrap();
         assert_eq!(v.community_client.as_deref(), Some("https://a.example/c"));
         let t = alice.token_with(serde_json::json!({COMMUNITY_CLAIM: 7}), |_| {});

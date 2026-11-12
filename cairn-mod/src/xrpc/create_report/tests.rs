@@ -439,7 +439,10 @@ async fn a_community_only_labeler_takes_reports_only_with_an_accepted_claim(pool
     let calls = *r.intake.index.calls.lock().unwrap();
     for (name, headers) in [
         ("no claim", plain()),
-        ("another app", with_client("https://other.example/client.json")),
+        (
+            "another app",
+            with_client("https://other.example/client.json"),
+        ),
     ] {
         let err = handle(&r, &headers, &report()).await.unwrap_err();
         assert_eq!(

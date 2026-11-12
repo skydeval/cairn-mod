@@ -78,8 +78,7 @@ impl Reporting {
     /// Whether a caller whose verified token carried `client` (the
     /// community claim's value) may report.
     pub fn admits(&self, client: Option<&str>) -> bool {
-        !self.community_only
-            || client.is_some_and(|c| self.accepted_clients().iter().any(|a| *a == c))
+        !self.community_only || client.is_some_and(|c| self.accepted_clients().contains(&c))
     }
 }
 
@@ -223,7 +222,10 @@ mod tests {
             ..Reporting::default()
         };
         assert!(custom.admits(Some("https://app.example/c.json")));
-        assert!(!custom.admits(Some(DEFAULT_CLIENTS[0])), "replaces the default");
+        assert!(
+            !custom.admits(Some(DEFAULT_CLIENTS[0])),
+            "replaces the default"
+        );
         let e = check(&only, None).unwrap_err();
         assert_eq!(
             (e.status().as_u16(), &*e.body().error),
