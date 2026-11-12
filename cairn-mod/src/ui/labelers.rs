@@ -1203,6 +1203,8 @@ pub struct StepFacts {
     pub cap: String,
     /// Step 3: a trusted PDS's handle domains (suggestions).
     pub handle_domains: Vec<String>,
+    /// Step 3: why the PDS was not treated as trusted, or empty.
+    pub pds_why: String,
 }
 
 #[derive(Template)]
@@ -1469,6 +1471,7 @@ async fn step_response(
                             );
                         }
                         facts.handle_domains = a.handle_domains;
+                        facts.pds_why = a.why;
                     }
                 }
             }

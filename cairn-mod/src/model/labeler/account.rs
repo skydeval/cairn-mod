@@ -215,26 +215,44 @@ pub async fn probe(
     pds: &str,
     aud: &str,
 ) -> Access {
-    let standard = Access {
-        route: Route::Standard,
-        cap: None,
-        handle_domains: Vec::new(),
+    let standard = |why: String| {
+        tracing::info!(event = "labeler_access_probe", pds, route = "standard", why = %why);
+        Access {
+            route: Route::Standard,
+            cap: None,
+            handle_domains: Vec::new(),
+            why,
+        }
     };
-    let (Some(signer), Ok(url)) = (signer, xrpc(pds, GET_LABELER_ACCESS)) else {
-        return standard;
+    let Some(signer) = signer else {
+        return standard("this cairn has no service signing key loaded".into());
+    };
+    let Ok(url) = xrpc(pds, GET_LABELER_ACCESS) else {
+        return standard("the PDS URL is not usable".into());
     };
     let token = Zeroizing::new(signer.token(aud, GET_LABELER_ACCESS));
-    let Ok(a) = http.get(&url, bearer(&token), LIMITS).await else {
-        return standard;
+    let a = match http.get(&url, bearer(&token), LIMITS).await {
+        Ok(a) => a,
+        Err(e) => return standard(format!("the PDS could not be reached: {e}")),
     };
-    if a.status != 200 {
-        return standard;
-    }
+    let status = a.status;
     let v = body_of(a);
+    if status != 200 {
+        let name = v["error"].as_str().unwrap_or("");
+        let msg = v["message"].as_str().unwrap_or("");
+        return standard(match (status, name) {
+            (403, "NotRegisteredLabeler") => {
+                "this PDS has not registered this cairn (NotRegisteredLabeler)".to_owned()
+            }
+            (404 | 501, _) => "this PDS does not offer the cairn trust link".to_owned(),
+            _ => format!("the PDS answered {status} {name}: {msg}"),
+        });
+    }
     if v["registered"].as_bool() != Some(true) {
-        return standard;
+        return standard("the PDS answered without registered: true".into());
     }
     Access {
+        why: String::new(),
         route: Route::Trusted,
         cap: v["cap"]
             .as_u64()
@@ -261,6 +279,9 @@ pub struct Access {
     /// A trusted PDS's handle domains (suggestions; a handle that is the
     /// identity's host works too).
     pub handle_domains: Vec<String>,
+    /// Why the standard route was taken (empty when trusted): shown on the
+    /// step page and logged, so a refusal is never silent.
+    pub why: String,
 }
 
 /// What the PDS at `pds_url` offers, for the step page: `None` when it
