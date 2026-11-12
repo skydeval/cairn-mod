@@ -161,7 +161,26 @@ pub enum LabelerCommand {
         /// The identity's DID.
         did: String,
     },
+    /// Delete a labeler for good ( A3; operator tier, as the
+    /// UI's Delete): every row of it, its key files and sidecars; its DIDs
+    /// and hosts are freed and its DID documents stop being served (the
+    /// running server drops it at once). Its accounts are queued for
+    /// deletion at their PDS (the Locus trust link), which the running
+    /// server delivers. Refused for the primary, an active labeler (disable
+    /// it first), one with a record still published, or one whose takedowns
+    /// are in force. Without `--yes` it prints what it would delete and
+    /// changes nothing (exit 65).
+    Delete {
+        /// The labeler: an identity's DID or handle, or its slug.
+        labeler: String,
+        /// Delete it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
+
+/// `cairn admin labeler delete`: refused, or not confirmed with `--yes`.
+pub const DELETE_REFUSED: u8 = 65;
 
 /// `cairn admin labeler probe`: prism refused the identity (`401`).
 pub const PROBE_REFUSED: u8 = 65;
@@ -246,8 +265,9 @@ pub const BAD_ARGUMENT: u8 = 64;
 /// `cairn admin audit …`.
 #[derive(Debug, Subcommand)]
 pub enum AuditCommand {
-    /// Recompute the audit chain and report every broken link. Exits 0 when
-    /// the chain is intact, 1 when a link is broken.
+    /// Recompute every labeler's audit chain and report each, and every
+    /// broken link. Exits 0 when every chain is intact, 1 when a link is
+    /// broken.
     Verify,
 }
 
@@ -347,6 +367,140 @@ pub fn run(command: AdminCommand, config_path: &Path) -> ExitCode {
                 Err(code) => return code,
             };
             super::runtime().block_on(labeler_probe(&loaded, &did))
+        }
+        AdminCommand::Labeler {
+            command: LabelerCommand::Delete { labeler, yes },
+        } => {
+            let loaded = match super::load_config(config_path) {
+                Ok(l) => l,
+                Err(code) => return code,
+            };
+            super::runtime().block_on(labeler_delete(&loaded, &labeler, yes))
+        }
+    }
+}
+
+/// The labeler `input` names: an identity's DID, a handle (resolved, then
+/// its DID), or a slug.
+async fn labeler_named(pool: &sqlx::PgPool, input: &str) -> Result<Option<i64>, ExitCode> {
+    let input = input.trim();
+    let by = |sql: &'static str, v: String| async move {
+        sqlx::query_scalar::<_, i64>(sql)
+            .bind(v)
+            .fetch_optional(pool)
+            .await
+    };
+    let db = |e: sqlx::Error| {
+        eprintln!(
+            "cairn admin labeler delete: {}",
+            crate::db::describe_connect_error(&e)
+        );
+        ExitCode::from(exit::DATABASE)
+    };
+    let did_sql = "SELECT labeler_id FROM labeler_identity WHERE did = $1";
+    if input.starts_with("did:") {
+        return by(did_sql, input.to_owned()).await.map_err(db);
+    }
+    if let Some(id) = by("SELECT id FROM labeler WHERE slug = $1", input.to_owned())
+        .await
+        .map_err(db)?
+    {
+        return Ok(Some(id));
+    }
+    // A handle: the identity whose handle it is, else the DID it resolves
+    // to.
+    if let Some(id) = by(
+        "SELECT labeler_id FROM labeler_identity WHERE lower(handle) = lower($1)",
+        input.to_owned(),
+    )
+    .await
+    .map_err(db)?
+    {
+        return Ok(Some(id));
+    }
+    match super::account_of(input).await {
+        Ok(a) => by(did_sql, a.did).await.map_err(db),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `cairn admin labeler delete <labeler> [--yes]`.
+async fn labeler_delete(loaded: &crate::config::Loaded, input: &str, yes: bool) -> ExitCode {
+    use crate::model::labeler::keys::KeyDir;
+    use crate::model::labeler::lifecycle;
+    let pool = match super::connect(loaded).await {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let id = match labeler_named(&pool, input).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            eprintln!("cairn admin labeler delete: no labeler is {input:?}");
+            return ExitCode::from(BAD_ARGUMENT);
+        }
+        Err(code) => return code,
+    };
+    let plan = match lifecycle::delete_plan(&pool, id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            eprintln!("cairn admin labeler delete: no labeler is {input:?}");
+            return ExitCode::from(BAD_ARGUMENT);
+        }
+        Err(e) => {
+            eprintln!(
+                "cairn admin labeler delete: {}",
+                crate::db::describe_connect_error(&e)
+            );
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    println!(
+        "labeler {} ({}, {:?}): {}",
+        plan.id,
+        plan.slug,
+        plan.name,
+        if plan.dids.is_empty() {
+            "no identities".to_owned()
+        } else {
+            plan.dids.join(", ")
+        }
+    );
+    for a in &plan.locus {
+        println!(
+            "  its account {} at {} (created by cairn through the Locus trust link) is deleted there too",
+            a.did, a.pds
+        );
+    }
+    for a in &plan.elsewhere {
+        println!(
+            "  its account {} at {} was not created through the trust link; cairn asks that PDS, but it will most likely remain: delete it there",
+            a.did, a.pds
+        );
+    }
+    if let Some(why) = &plan.refusal {
+        eprintln!("cairn admin labeler delete: refused: {why}");
+        return ExitCode::from(DELETE_REFUSED);
+    }
+    if !yes {
+        eprintln!(
+            "cairn admin labeler delete: this removes every row of it for good; run it again with --yes to delete it"
+        );
+        return ExitCode::from(DELETE_REFUSED);
+    }
+    let dir = KeyDir::open(loaded.config.labelers.key_dir.as_deref());
+    match lifecycle::delete(&pool, &dir, "operator", id).await {
+        Ok(d) => {
+            println!("deleted labeler {} ({}): {} rows", id, d.plan.slug, d.rows);
+            ExitCode::SUCCESS
+        }
+        Err(crate::model::labeler::setup::SetupError::Refused(why)) => {
+            eprintln!("cairn admin labeler delete: refused: {why}");
+            ExitCode::from(DELETE_REFUSED)
+        }
+        Err(e) => {
+            tracing::error!(event = "labeler_delete_failed", error = %e);
+            eprintln!("cairn admin labeler delete: {e}");
+            ExitCode::from(exit::DATABASE)
         }
     }
 }
@@ -1020,8 +1174,39 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
             return ExitCode::from(exit::DATABASE);
         }
     };
+    // One chain per labeler, each named by its slug.
+    let slugs: std::collections::BTreeMap<i64, String> =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, slug FROM labeler")
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let name = |id: i64| match slugs.get(&id) {
+        Some(slug) => format!("labeler {id} ({slug})"),
+        None => format!("labeler {id}"),
+    };
+    let lines = || {
+        for (id, c) in &report.chains {
+            if c.broken == 0 {
+                println!("  {}: intact, {} rows", name(*id), c.rows);
+            } else {
+                println!(
+                    "  {}: BROKEN, {} rows, {} broken links",
+                    name(*id),
+                    c.rows,
+                    c.broken
+                );
+            }
+        }
+    };
     if report.is_clean() {
-        println!("audit chain intact: {} rows", report.rows);
+        println!(
+            "audit chains intact: {} rows in {} labeler chain(s)",
+            report.rows,
+            report.chains.len()
+        );
+        lines();
         return ExitCode::SUCCESS;
     }
     println!(
@@ -1029,9 +1214,11 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
         report.rows,
         report.broken.len()
     );
+    lines();
     for b in &report.broken {
         println!(
-            "  {} id {} (chain_seq {}): {}",
+            "  {} {} id {} (chain_seq {}): {}",
+            name(b.labeler_id),
             b.table.name(),
             b.id,
             b.chain_seq,

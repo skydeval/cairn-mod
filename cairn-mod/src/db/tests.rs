@@ -111,6 +111,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "label_rule_match",
         "label_sig_history",
         "labeler",
+        "labeler_account_deletion",
         "labeler_identity",
         "labeler_key",
         "labeler_publish",

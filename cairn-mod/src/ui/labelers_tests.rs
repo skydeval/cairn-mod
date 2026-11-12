@@ -895,3 +895,53 @@ async fn an_unregistered_pds_falls_back_and_trusted_refusals_are_shown(pool: PgP
     let (_, page) = e.get(a, &format!("{step3}?pds={pds}")).await;
     assert!(page.contains("standard sign-up"), "{page}");
 }
+
+/// A3 (d): a member without `instance.labelers` cannot delete a
+/// labeler (nothing changes); an owner sees the plain-words confirmation,
+/// naming the Locus account cairn created, and the delete removes the
+/// labeler and queues that account's deletion at the PDS.
+#[crate::testing::cairn_test]
+async fn only_an_owner_deletes_a_labeler_and_is_told_what_goes(pool: PgPool) {
+    let (e, ctl, pds, id) = account_env(&pool).await;
+    ctl.update(|s| s["accountCtl"] = json!({"trusted": ["did:web:mod.example"]}));
+    let step3 = format!("/ui/labelers/{id}/setup/3");
+    let (code, to) = e.post(&e.admin, &step3, &create_form(&pds, "")).await;
+    assert_eq!(code, 303, "{to}");
+    let tab = format!("/ui/labelers/{id}/disable");
+    let delete = [("op", "delete"), ("confirm", "yes")];
+
+    let (code, _) = e.post(&e.moderator, &tab, &delete).await;
+    assert_eq!(code, 403);
+    assert_eq!(
+        e.n(&format!("SELECT count(*) FROM labeler WHERE id = {id}"))
+            .await,
+        1
+    );
+
+    let (_, page) = e.get(&e.admin, &format!("{tab}?confirm=delete")).await;
+    assert!(
+        page.contains("This is permanent")
+            && page.contains("the labels it published and their history")
+            && page.contains(&format!("Its Locus account <code>{L2}</code>"))
+            && page.contains("is deleted there too"),
+        "{page}"
+    );
+    let (code, to) = e.post(&e.admin, &tab, &delete).await;
+    assert_eq!((code, to.as_str()), (303, LIST_PATH), "{to}");
+    for sql in [
+        format!("SELECT count(*) FROM labeler WHERE id = {id}"),
+        format!("SELECT count(*) FROM labeler_identity WHERE labeler_id = {id}"),
+        format!("SELECT count(*) FROM config_change WHERE labeler_id = {id}"),
+    ] {
+        assert_eq!(e.n(&sql).await, 0, "{sql}");
+    }
+    assert_eq!(
+        e.n(&format!(
+            "SELECT count(*) FROM labeler_account_deletion WHERE did = '{L2}'"
+        ))
+        .await,
+        1
+    );
+    let (code, _) = e.get(&e.admin, &tab).await;
+    assert_eq!(code, 404);
+}

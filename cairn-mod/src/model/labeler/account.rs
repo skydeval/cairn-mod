@@ -62,7 +62,7 @@ const CREDENTIALS: &str = "com.atproto.identity.getRecommendedDidCredentials";
 const ACTIVATE: &str = "com.atproto.server.activateAccount";
 const CREATE_SESSION: &str = "com.atproto.server.createSession";
 
-const LIMITS: Limits = Limits {
+pub(super) const LIMITS: Limits = Limits {
     timeout: Duration::from_secs(20),
     max_bytes: 64 * 1024,
 };
@@ -150,7 +150,7 @@ fn take_secret(v: &mut Value, k: &str) -> Option<Zeroizing<String>> {
 }
 
 /// An answer's JSON, its body zeroed.
-fn body_of(mut a: Answer) -> Value {
+pub(super) fn body_of(mut a: Answer) -> Value {
     let v = serde_json::from_slice(&a.body).unwrap_or(Value::Null);
     a.body.zeroize();
     v
@@ -171,12 +171,12 @@ fn pds_words(a: Answer) -> String {
     }
 }
 
-fn xrpc(pds: &str, nsid: &str) -> Result<url::Url, AccountError> {
+pub(super) fn xrpc(pds: &str, nsid: &str) -> Result<url::Url, AccountError> {
     url::Url::parse(&format!("{}/xrpc/{nsid}", pds.trim_end_matches('/')))
         .map_err(|_| refused("The PDS URL is not a URL."))
 }
 
-fn bearer(token: &str) -> HeaderMap {
+pub(super) fn bearer(token: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
     let mut value = Zeroizing::new(format!("Bearer {token}"));
     if let Ok(mut v) = HeaderValue::from_str(&value) {
@@ -188,7 +188,7 @@ fn bearer(token: &str) -> HeaderMap {
 }
 
 /// The PDS's DID, from `describeServer`.
-async fn pds_did(http: &HttpClient, pds: &str) -> Result<String, AccountError> {
+pub(super) async fn pds_did(http: &HttpClient, pds: &str) -> Result<String, AccountError> {
     let a = http
         .get(&xrpc(pds, DESCRIBE)?, HeaderMap::new(), LIMITS)
         .await

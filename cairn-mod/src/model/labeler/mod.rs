@@ -23,6 +23,7 @@
 //!   read-back, drift and the publish plan ([`publish`]).
 
 pub mod account;
+pub mod account_delete;
 pub mod import;
 pub mod keyring;
 pub mod keys;

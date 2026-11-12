@@ -8,9 +8,12 @@
 //!   does.
 //! - **Re-enable** a disabled labeler; publishing again stays a separate
 //!   step on the Publish tab.
-//! - **Delete**: a draft that has published nothing is deleted outright; a
-//!   used labeler must be disabled and unpublished, and is then hidden from
-//!   every list, its DID kept and its labels still served.
+//! - **Delete** for good: every row of it
+//!   is removed, its DIDs freed and its documents no longer served. A draft
+//!   is deleted as it is; any other labeler is disabled and unpublished
+//!   first. The confirmation says so in plain words, and which of its
+//!   accounts are deleted at their PDS (the Locus trust link) and which
+//!   stay. A labeler an earlier version hid is deleted the same way.
 //!
 //! Every button asks first: `?confirm=disable|enable|delete` shows what the
 //! step does in plain words with a "Yes" button that posts it. Disable,
@@ -33,7 +36,7 @@ use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::db::TxError;
 use crate::error::Error;
-use crate::model::labeler::lifecycle::{self, PRIMARY_FIXED};
+use crate::model::labeler::lifecycle::{self, AccountAt, PRIMARY_FIXED};
 use crate::model::labeler::publish::{self as model_publish, ReadBack};
 use crate::model::labeler::setup::SetupError;
 
@@ -75,13 +78,16 @@ struct DisableTemplate<'a> {
     /// `instance.labelers`.
     can: bool,
     can_unpublish: bool,
-    draft: bool,
     disabled: bool,
     hidden: bool,
     identities: Vec<UnpublishView>,
     any_published: bool,
-    /// Why a draft cannot be deleted outright, or empty.
-    draft_refusal: String,
+    /// Why it cannot be deleted now, or empty.
+    delete_refusal: String,
+    /// Accounts cairn created through the Locus trust link (deleted too).
+    locus: Vec<AccountAt>,
+    /// Accounts elsewhere (they stay).
+    elsewhere: Vec<AccountAt>,
     confirm: &'a str,
 }
 
@@ -166,14 +172,14 @@ async fn render_page(
             .await?
             .unwrap_or_default()
         };
-        let refusal = if l.state == "draft" {
-            lifecycle::draft_delete_refusal(&st.pool, id).await?
-        } else {
+        let delete = if l.is_primary {
             None
+        } else {
+            lifecycle::delete_plan(&st.pool, id).await?
         };
-        Ok::<_, sqlx::Error>((status, can, can_unpublish, plans, refusal))
+        Ok::<_, sqlx::Error>((status, can, can_unpublish, plans, delete))
     };
-    let (status, can, can_unpublish, plans, refusal) = match gathered.await {
+    let (status, can, can_unpublish, plans, delete) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -192,10 +198,16 @@ async fn render_page(
             .iter()
             .any(|r| matches!(r.read, Some(ReadBack::Found { .. })))
     });
+    let delete_refusal = match &delete {
+        Some(p) => p.refusal.clone().unwrap_or_default(),
+        None => PRIMARY_FIXED.to_owned(),
+    };
     let confirm = match confirm {
-        "disable" | "enable" | "delete" if can && !l.is_primary => confirm,
+        "disable" | "enable" if can && !l.is_primary => confirm,
+        "delete" if can && !l.is_primary && delete_refusal.is_empty() => confirm,
         _ => "",
     };
+    let (locus, elsewhere) = delete.map(|p| (p.locus, p.elsewhere)).unwrap_or_default();
     no_store(render(
         code,
         &DisableTemplate {
@@ -216,12 +228,13 @@ async fn render_page(
             primary_why: PRIMARY_FIXED,
             can,
             can_unpublish,
-            draft: l.state == "draft",
             disabled: l.state == "retired",
             hidden: l.hidden,
             identities,
             any_published,
-            draft_refusal: refusal.unwrap_or_default(),
+            delete_refusal,
+            locus,
+            elsewhere,
             confirm,
         },
     ))
@@ -329,18 +342,15 @@ pub async fn post(
         )
         .await;
     }
-    let draft = p
-        .registry()
-        .entry(id)
-        .is_some_and(|e| e.labeler.get().state == "draft");
     let r = match op.as_str() {
         "disable" => lifecycle::disable(&st.pool, &s.did, id).await,
         "enable" => lifecycle::enable(&st.pool, &s.did, id).await,
-        "delete" if draft => {
+        "delete" => {
             let dir = p.key_dir();
-            lifecycle::delete_draft(&st.pool, &dir, &s.did, id).await
+            lifecycle::delete(&st.pool, &dir, &s.did, id)
+                .await
+                .map(|_| ())
         }
-        "delete" => lifecycle::hide(&st.pool, &s.did, id).await,
         _ => {
             return page_response(&st, &s, id, StatusCode::BAD_REQUEST, "Unknown step.").await;
         }

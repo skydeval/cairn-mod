@@ -722,6 +722,11 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    //  A2: no row is appended before the audit chain is one
+    // chain per labeler (a single read once done).
+    if let Err(code) = super::relink_chains(&pool, "cairn serve").await {
+        return code;
+    }
     // : the derived `modTool` columns of rows written before
     // it, before any request is accepted (a single read once done).
     if let Err(e) = crate::db::audit::backfill_mod_tool(&pool).await {
@@ -1332,6 +1337,16 @@ where
     }
     let strike_task =
         tokio::spawn(crate::workers::strike_expiry::StrikeExpiry { pool: pool.clone() }.run());
+    //  A3: a deleted labeler's accounts, deleted at their PDS
+    // through the Locus trust link, signed as the primary public labeler.
+    let account_delete_task = tokio::spawn(
+        crate::model::labeler::account_delete::Outbox {
+            pool: pool.clone(),
+            http: upstream_http(loaded),
+            signer: signer(Arc::new(SystemClock)),
+        }
+        .run(),
+    );
     // The stats computer, in every mode and while unscoped;
     // not held by the restore holds.
     let stats_task = tokio::spawn(
@@ -1408,6 +1423,7 @@ where
     scheduler_task.abort();
     router_task.abort();
     strike_task.abort();
+    account_delete_task.abort();
     stats_task.abort();
     if let Some(t) = &prism_probe_task {
         t.abort();

@@ -9,15 +9,36 @@
 //! the map, so absent and empty hash differently. Times are integer
 //! microseconds since the epoch (Postgres's own precision).
 //!
-//!  adds two link types to the same chain: `config_change`
-//! (labeler, identity, key, definition, role and publish changes) and
-//! `label_action` (labels-only label writes).
+//!  adds two link types: `config_change` (labeler, identity,
+//! key, definition, role and publish changes) and `label_action`
+//! (labels-only label writes).
 //!
-//! Rows from every link table join one chain from different transactions,
-//! so each append holds the chain-tip lock ([`OrderedTx::lock_chain_tip`])
-//! before it reads the tip. `chain_seq` orders the chain across the tables.
-//! [`verify`] recomputes it and reports every broken link; nothing is
-//! repaired.
+//! **One chain per labeler**. Each labeler has its
+//! own chain, with its own genesis, so a labeler's log never shares links
+//! with another's and deleting one labeler (and its chain) leaves every
+//! other chain verifying. A row's chain is:
+//!
+//! - `moderation_event`, `label_action`: its `labeler_id`;
+//! - `config_change`: its `labeler_id`, or the primary's chain for an
+//!   instance-wide change (`labeler_id` null: roles, wire defaults);
+//! - `private_view`: the primary's chain (a reveal names no labeler).
+//!
+//! The hashed content is unchanged by this (the primary's events still omit
+//! `labeler_id`); only which row is a link's predecessor changed.
+//! `chain_seq` stays one sequence across every table and chain: it orders
+//! each chain (a chain's rows are its rows in `chain_seq` order, with gaps
+//! where other chains' rows sit) and keeps its per-table uniqueness.
+//!
+//! Every append holds the chain-tip lock ([`OrderedTx::lock_chain_tip`])
+//! before it reads its chain's tip and the next `chain_seq`. That lock is
+//! one lock for every chain: it serializes each labeler's appends (what a
+//! chain needs) and also the other invariants the lock order builds on
+//!, so it stays as it was. [`verify`] recomputes every chain and
+//! reports every broken link per labeler; nothing is repaired.
+//!
+//! Databases written before the split hold one global chain; the re-link
+//! ([`relink_per_labeler`]) rewrites them once, after checking the global
+//! chain.
 
 use std::collections::BTreeMap;
 
@@ -361,31 +382,61 @@ fn link_hash(prev: &[u8; 32], content: &LexValue) -> [u8; 32] {
     proto_blue::crypto::sha256(&input)
 }
 
-/// The chain tip: the latest link's `(chain_seq, hash)` across every link
-/// table.
-async fn tip(conn: &mut PgConnection) -> Result<(i64, [u8; 32]), sqlx::Error> {
-    let row: Option<(i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT chain_seq, hash FROM (
-             (SELECT chain_seq, hash FROM moderation_event ORDER BY chain_seq DESC LIMIT 1)
-             UNION ALL
-             (SELECT chain_seq, hash FROM private_view ORDER BY chain_seq DESC LIMIT 1)
-             UNION ALL
-             (SELECT chain_seq, hash FROM config_change ORDER BY chain_seq DESC LIMIT 1)
-             UNION ALL
-             (SELECT chain_seq, hash FROM label_action ORDER BY chain_seq DESC LIMIT 1)
-         ) t ORDER BY chain_seq DESC LIMIT 1",
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(match row {
-        None => (0, GENESIS),
-        Some((seq, hash)) => (seq, hash.try_into().unwrap_or(GENESIS)),
-    })
+/// The chain an instance-wide `config_change` row (`labeler_id` null) and
+/// every `private_view` row are on: the primary's.
+pub const SHARED_CHAIN: i64 = crate::model::labeler::PRIMARY;
+
+/// The chain of a `config_change` row with `labeler_id`.
+fn config_change_chain(labeler_id: Option<i64>) -> i64 {
+    labeler_id.unwrap_or(SHARED_CHAIN)
 }
 
-/// Append a `moderation_event` row at the chain tip. The transaction must
-/// hold the chain-tip lock; the row's `created_at` is the transaction's
-/// [`OrderedTx::db_now`].
+/// The tip of the chain of labeler `chain` and the next `chain_seq`: the
+/// chain's latest link's hash ([`GENESIS`] for an empty chain), and one past
+/// the latest `chain_seq` of every table.
+async fn tip(conn: &mut PgConnection, chain: i64) -> Result<(i64, [u8; 32]), sqlx::Error> {
+    let seq: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(chain_seq), 0) FROM (
+             (SELECT chain_seq FROM moderation_event ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq FROM private_view ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq FROM config_change ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq FROM label_action ORDER BY chain_seq DESC LIMIT 1)
+         ) t",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    // `private_view` rows are on the shared chain only.
+    let row: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT hash FROM (
+             (SELECT chain_seq, hash FROM moderation_event WHERE labeler_id = $1
+              ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq, hash FROM private_view WHERE $1 = $2
+              ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq, hash FROM config_change WHERE coalesce(labeler_id, $2) = $1
+              ORDER BY chain_seq DESC LIMIT 1)
+             UNION ALL
+             (SELECT chain_seq, hash FROM label_action WHERE labeler_id = $1
+              ORDER BY chain_seq DESC LIMIT 1)
+         ) t ORDER BY chain_seq DESC LIMIT 1",
+    )
+    .bind(chain)
+    .bind(SHARED_CHAIN)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok((
+        seq + 1,
+        row.and_then(|h| h.try_into().ok()).unwrap_or(GENESIS),
+    ))
+}
+
+/// Append a `moderation_event` row at the tip of its labeler's chain. The
+/// transaction must hold the chain-tip lock; the row's `created_at` is the
+/// transaction's [`OrderedTx::db_now`].
 ///
 /// # Errors
 ///
@@ -394,9 +445,9 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     tx.after_chain_tip()?;
     let created_at = tx.db_now().await?;
     let conn = tx.after_chain_tip()?;
-    let (seq, prev) = tip(conn).await?;
+    let chain = e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
+    let (chain_seq, prev) = tip(conn, chain).await?;
     let hash = link_hash(&prev, &event_content(e, created_at));
-    let chain_seq = seq + 1;
     // : `modTool`'s JSON decoding, bound as `jsonb` so the
     // database derives the two unchained filter columns with Ozone's `->>`.
     let mod_tool_json = e
@@ -550,7 +601,8 @@ pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
     }
 }
 
-/// Append a `private_view` row at the chain tip, as [`append_event`].
+/// Append a `private_view` row at the tip of the shared chain
+/// ([`SHARED_CHAIN`]), as [`append_event`].
 ///
 /// # Errors
 ///
@@ -562,9 +614,8 @@ pub async fn append_private_view(
     tx.after_chain_tip()?;
     let created_at = tx.db_now().await?;
     let conn = tx.after_chain_tip()?;
-    let (seq, prev) = tip(conn).await?;
+    let (chain_seq, prev) = tip(conn, SHARED_CHAIN).await?;
     let hash = link_hash(&prev, &view_content(v, created_at));
-    let chain_seq = seq + 1;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO private_view
              (moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
@@ -592,7 +643,8 @@ pub async fn append_private_view(
     })
 }
 
-/// Append a `config_change` row at the chain tip, as
+/// Append a `config_change` row at the tip of its labeler's
+/// chain (the shared chain for an instance-wide change), as
 /// [`append_event`].
 ///
 /// # Errors
@@ -605,9 +657,8 @@ pub async fn append_config_change(
     tx.after_chain_tip()?;
     let created_at = tx.db_now().await?;
     let conn = tx.after_chain_tip()?;
-    let (seq, prev) = tip(conn).await?;
+    let (chain_seq, prev) = tip(conn, config_change_chain(c.labeler_id)).await?;
     let hash = link_hash(&prev, &config_change_content(c, created_at));
-    let chain_seq = seq + 1;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO config_change
              (labeler_id, actor, kind, body, created_at, chain_seq, prev_hash, hash)
@@ -631,8 +682,8 @@ pub async fn append_config_change(
     })
 }
 
-/// Append a `label_action` row at the chain tip, as
-/// [`append_event`].
+/// Append a `label_action` row at the tip of its labeler's
+/// chain, as [`append_event`].
 ///
 /// # Errors
 ///
@@ -644,9 +695,8 @@ pub async fn append_label_action(
     tx.after_chain_tip()?;
     let created_at = tx.db_now().await?;
     let conn = tx.after_chain_tip()?;
-    let (seq, prev) = tip(conn).await?;
+    let (chain_seq, prev) = tip(conn, a.labeler_id).await?;
     let hash = link_hash(&prev, &label_action_content(a, created_at));
-    let chain_seq = seq + 1;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO label_action
              (labeler_id, subject_did, subject_uri, identifier, neg, exp, source, actor,
@@ -719,21 +769,34 @@ pub struct BrokenLink {
     pub id: i64,
     /// Its `chain_seq`.
     pub chain_seq: i64,
+    /// The chain it is on (its labeler).
+    pub labeler_id: i64,
     /// The fault.
     pub fault: LinkFault,
+}
+
+/// One labeler's chain, as [`verify`] found it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChainReport {
+    /// Rows walked.
+    pub rows: u64,
+    /// Broken links.
+    pub broken: usize,
 }
 
 /// The result of [`verify`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VerifyReport {
-    /// Rows walked.
+    /// Rows walked, every chain.
     pub rows: u64,
-    /// Every broken link, in chain order.
+    /// Every broken link, in `chain_seq` order.
     pub broken: Vec<BrokenLink>,
+    /// Each labeler's chain that holds a row, by labeler id.
+    pub chains: BTreeMap<i64, ChainReport>,
 }
 
 impl VerifyReport {
-    /// Whether the chain is intact.
+    /// Whether every chain is intact.
     pub fn is_clean(&self) -> bool {
         self.broken.is_empty()
     }
@@ -741,21 +804,222 @@ impl VerifyReport {
 
 const PAGE: i64 = 1000;
 
-/// Recompute the whole chain across every link table (`moderation_event`,
-/// `private_view`, `config_change`, `label_action`), in `chain_seq` order. A
-/// row's link is checked against the previous row's **stored** hash, so one
-/// edited row is reported alone and the rest of the chain still checks.
+/// Recompute every labeler's chain across every link table
+/// (`moderation_event`, `private_view`, `config_change`, `label_action`),
+/// each in `chain_seq` order from its own genesis. A row's link is checked
+/// against the previous row **of its chain**'s stored hash, so one edited
+/// row is reported alone and the rest of its chain still checks, and no
+/// chain's rows bear on another's.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
     let mut report = VerifyReport::default();
-    let mut prev = GENESIS;
+    let mut prev: BTreeMap<i64, [u8; 32]> = BTreeMap::new();
     let mut after = 0_i64;
     loop {
-        let rows = sqlx::query(
-            "SELECT 'e' AS t, id, chain_seq, prev_hash, hash,
+        let links = page(&mut conn, after).await?;
+        if links.is_empty() {
+            break;
+        }
+        for l in links {
+            after = l.chain_seq;
+            let expected = prev.get(&l.chain).copied().unwrap_or(GENESIS);
+            let faults = l.faults(&expected);
+            let chain = report.chains.entry(l.chain).or_default();
+            chain.rows += 1;
+            chain.broken += faults.len();
+            report.rows += 1;
+            report
+                .broken
+                .extend(faults.into_iter().map(|fault| BrokenLink {
+                    table: l.table,
+                    id: l.id,
+                    chain_seq: l.chain_seq,
+                    labeler_id: l.chain,
+                    fault,
+                }));
+            prev.insert(l.chain, l.stored_hash());
+        }
+    }
+    Ok(report)
+}
+
+/// The `service_state` key of the one-time re-link into per-labeler chains
+/// ([`relink_per_labeler`]): `{"pending": true}` until it has run (written
+/// by migration 0026 when the database held chain rows), then `{"done":
+/// true, …}`.
+pub const PER_LABELER_KEY: &str = "audit_chain_per_labeler";
+
+/// Why the re-link did not run.
+#[derive(Debug, thiserror::Error)]
+pub enum RelinkError {
+    /// The stored rows do not verify as the one global chain they were
+    /// written as, so they are not re-linked: re-hashing them would hide
+    /// the break. Nothing was changed.
+    #[error(
+        "the audit chain does not verify as the one chain it was written as ({broken} broken \
+         link(s) in {rows} rows; run cairn admin audit verify with the previous binary to see \
+         them); nothing was re-linked"
+    )]
+    Broken {
+        /// Rows walked.
+        rows: u64,
+        /// Broken links.
+        broken: usize,
+    },
+    /// A database or lock-order error; nothing was changed.
+    #[error(transparent)]
+    Tx(#[from] TxError),
+}
+
+impl From<sqlx::Error> for RelinkError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Tx(TxError::Db(e))
+    }
+}
+
+impl From<super::txn::LockOrderError> for RelinkError {
+    fn from(e: super::txn::LockOrderError) -> Self {
+        Self::Tx(TxError::Order(e))
+    }
+}
+
+/// One table's rewritten links in a re-link page: ids, new `prev_hash`,
+/// new `hash`.
+type Relinks = (Vec<i64>, Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// What [`relink_per_labeler`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Relinked {
+    /// Rows walked.
+    pub rows: u64,
+    /// Rows whose `prev_hash` and `hash` were rewritten (a row of the
+    /// primary's chain before any other chain's first row keeps its link).
+    pub changed: u64,
+    /// Chains found.
+    pub chains: usize,
+}
+
+/// Re-link a database written as one global chain into one chain per
+/// labeler, once: only while [`PER_LABELER_KEY`]
+/// is pending. One transaction under the chain-tip lock, so no append runs
+/// beside it:
+///
+/// 1. every row is walked in `chain_seq` order and checked as the global
+///    chain it was written as (each link against the previous row of any
+///    table, from [`GENESIS`]); one broken link refuses the whole re-link
+///    ([`RelinkError::Broken`]) and the transaction is rolled back;
+/// 2. each row's link is recomputed on its own chain (module docs):
+///    `prev_hash` the previous row of that chain (its genesis for the
+///    first), `hash` over the row's content as stored, which does not
+///    change (the primary's events still omit `labeler_id`);
+/// 3. the key is set to done.
+///
+/// It is idempotent: once done it is a single read. `cairn migrate` runs it
+/// after the sqlx files, and `cairn serve` before it serves (a database the
+/// old binary went on writing after migration 0026 is still one global
+/// chain, and is re-linked then). Every global fingerprint changes once.
+///
+/// Returns `None` when there was nothing to do.
+///
+/// # Errors
+///
+/// [`RelinkError`]; nothing is changed then.
+pub async fn relink_per_labeler(pool: &PgPool) -> Result<Option<Relinked>, RelinkError> {
+    let pending = |v: Option<serde_json::Value>| {
+        v.and_then(|v| v.get("pending").and_then(serde_json::Value::as_bool)) == Some(true)
+    };
+    let state: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+            .bind(PER_LABELER_KEY)
+            .fetch_optional(pool)
+            .await?;
+    if !pending(state) {
+        return Ok(None);
+    }
+    let mut tx = OrderedTx::begin(pool).await?;
+    tx.lock_chain_tip().await?;
+    let conn = tx.after_chain_tip()?;
+    let state: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1 FOR UPDATE")
+            .bind(PER_LABELER_KEY)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if !pending(state) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let mut global = GENESIS;
+    let mut chains: BTreeMap<i64, [u8; 32]> = BTreeMap::new();
+    let (mut rows, mut broken, mut changed) = (0_u64, 0_usize, 0_u64);
+    let mut after = 0_i64;
+    loop {
+        let links = page(&mut *conn, after).await?;
+        if links.is_empty() {
+            break;
+        }
+        // Per table: (ids, new prev_hash, new hash).
+        let mut updates: BTreeMap<&'static str, Relinks> = BTreeMap::new();
+        for l in links {
+            after = l.chain_seq;
+            rows += 1;
+            broken += l.faults(&global).len();
+            global = l.stored_hash();
+            let prev = chains.get(&l.chain).copied().unwrap_or(GENESIS);
+            let hash = link_hash(&prev, &l.content);
+            chains.insert(l.chain, hash);
+            if l.stored_prev.as_slice() != prev || l.stored_hash.as_slice() != hash {
+                changed += 1;
+                let u = updates.entry(l.table.name()).or_default();
+                u.0.push(l.id);
+                u.1.push(prev.to_vec());
+                u.2.push(hash.to_vec());
+            }
+        }
+        // Rolled back with everything else if a later page is broken.
+        for (table, (ids, prevs, hashes)) in updates {
+            sqlx::query(&format!(
+                "UPDATE {table} t SET prev_hash = u.p, hash = u.h
+                 FROM unnest($1::bigint[], $2::bytea[], $3::bytea[]) AS u(id, p, h)
+                 WHERE t.id = u.id"
+            ))
+            .bind(&ids)
+            .bind(&prevs)
+            .bind(&hashes)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    if broken > 0 {
+        tx.rollback().await?;
+        return Err(RelinkError::Broken { rows, broken });
+    }
+    sqlx::query(
+        "UPDATE service_state SET value = $2, updated_at = clock_timestamp() WHERE key = $1",
+    )
+    .bind(PER_LABELER_KEY)
+    .bind(
+        serde_json::json!({"done": true, "rows": rows, "relinked": changed,
+                             "chains": chains.len()}),
+    )
+    .execute(&mut *conn)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Relinked {
+        rows,
+        changed,
+        chains: chains.len(),
+    }))
+}
+
+/// The links above `chain_seq` `after`, at most [`PAGE`], in `chain_seq`
+/// order across every table.
+async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT 'e' AS t, id, chain_seq, prev_hash, hash,
                     action, subject_type, subject_did, subject_record_path, subject_uri,
                     subject_cid, subject_blob_cids, create_label_vals, negate_label_vals,
                     added_tags, removed_tags, comment, report_type, duration_in_hours,
@@ -780,114 +1044,94 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
                     NULL::text, NULL::text, NULL::boolean, NULL::bigint
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
-        )
-        .bind(after)
-        .bind(PAGE)
-        .fetch_all(pool)
-        .await?;
-        let mut links = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let kind: String = row.try_get("t")?;
-            let id: i64 = row.try_get("id")?;
-            let chain_seq: i64 = row.try_get("chain_seq")?;
-            let stored_prev: Vec<u8> = row.try_get("prev_hash")?;
-            let stored_hash: Vec<u8> = row.try_get("hash")?;
-            let created_at: DateTime<Utc> = row.try_get("created_at")?;
-            let (table, content) = if kind == "e" {
-                let e = NewEvent {
-                    action: row.try_get("action")?,
-                    subject_type: row.try_get("subject_type")?,
-                    subject_did: row.try_get("subject_did")?,
-                    subject_record_path: row.try_get("subject_record_path")?,
-                    subject_uri: row.try_get("subject_uri")?,
-                    subject_cid: row.try_get("subject_cid")?,
-                    subject_blob_cids: row.try_get("subject_blob_cids")?,
-                    create_label_vals: row.try_get("create_label_vals")?,
-                    negate_label_vals: row.try_get("negate_label_vals")?,
-                    added_tags: row.try_get("added_tags")?,
-                    removed_tags: row.try_get("removed_tags")?,
-                    comment: row.try_get("comment")?,
-                    report_type: row.try_get("report_type")?,
-                    duration_in_hours: row.try_get("duration_in_hours")?,
-                    expires_at: row.try_get("expires_at")?,
-                    external_id: row.try_get("external_id")?,
-                    meta: row.try_get("meta")?,
-                    created_by: row.try_get("created_by")?,
-                    mod_tool: row.try_get("mod_tool")?,
-                    appeal_action_type: row.try_get("appeal_action_type")?,
-                    appeal_action_id: row.try_get("appeal_action_id")?,
-                    appeal_label: row.try_get("appeal_label")?,
-                    appeal_submitted_by: row.try_get("appeal_submitted_by")?,
-                    target_services: row.try_get("target_services")?,
-                    severity_level: row.try_get("severity_level")?,
-                    strike_count: row.try_get("strike_count")?,
-                    strike_expires_at: row.try_get("strike_expires_at")?,
-                    policies: row.try_get("policies")?,
-                    priority_score: row.try_get("priority_score")?,
-                    reporter_muted: row.try_get("reporter_muted")?,
-                    execute_at: row.try_get("execute_at")?,
-                    execute_after: row.try_get("execute_after")?,
-                    execute_until: row.try_get("execute_until")?,
-                    email_subject_line: row.try_get("email_subject_line")?,
-                    email_content: row.try_get("email_content")?,
-                    email_is_delivered: row.try_get("email_is_delivered")?,
-                    labeler_id: row.try_get("e_labeler_id")?,
-                };
-                (ChainTable::Event, event_content(&e, created_at))
-            } else {
-                let v = NewPrivateView {
-                    moderator_did: row.try_get("moderator_did")?,
-                    subject_uri: row.try_get("v_subject_uri")?,
-                    cid: row.try_get("cid")?,
-                    basis: row.try_get("basis")?,
-                    anchor_uri: row.try_get("anchor_uri")?,
-                    relation: row.try_get("relation")?,
-                    rationale: row.try_get("rationale")?,
-                };
-                (ChainTable::PrivateView, view_content(&v, created_at))
+    )
+    .bind(after)
+    .bind(PAGE)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut links = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let kind: String = row.try_get("t")?;
+        let id: i64 = row.try_get("id")?;
+        let chain_seq: i64 = row.try_get("chain_seq")?;
+        let stored_prev: Vec<u8> = row.try_get("prev_hash")?;
+        let stored_hash: Vec<u8> = row.try_get("hash")?;
+        let created_at: DateTime<Utc> = row.try_get("created_at")?;
+        let (table, chain, content) = if kind == "e" {
+            let e = NewEvent {
+                action: row.try_get("action")?,
+                subject_type: row.try_get("subject_type")?,
+                subject_did: row.try_get("subject_did")?,
+                subject_record_path: row.try_get("subject_record_path")?,
+                subject_uri: row.try_get("subject_uri")?,
+                subject_cid: row.try_get("subject_cid")?,
+                subject_blob_cids: row.try_get("subject_blob_cids")?,
+                create_label_vals: row.try_get("create_label_vals")?,
+                negate_label_vals: row.try_get("negate_label_vals")?,
+                added_tags: row.try_get("added_tags")?,
+                removed_tags: row.try_get("removed_tags")?,
+                comment: row.try_get("comment")?,
+                report_type: row.try_get("report_type")?,
+                duration_in_hours: row.try_get("duration_in_hours")?,
+                expires_at: row.try_get("expires_at")?,
+                external_id: row.try_get("external_id")?,
+                meta: row.try_get("meta")?,
+                created_by: row.try_get("created_by")?,
+                mod_tool: row.try_get("mod_tool")?,
+                appeal_action_type: row.try_get("appeal_action_type")?,
+                appeal_action_id: row.try_get("appeal_action_id")?,
+                appeal_label: row.try_get("appeal_label")?,
+                appeal_submitted_by: row.try_get("appeal_submitted_by")?,
+                target_services: row.try_get("target_services")?,
+                severity_level: row.try_get("severity_level")?,
+                strike_count: row.try_get("strike_count")?,
+                strike_expires_at: row.try_get("strike_expires_at")?,
+                policies: row.try_get("policies")?,
+                priority_score: row.try_get("priority_score")?,
+                reporter_muted: row.try_get("reporter_muted")?,
+                execute_at: row.try_get("execute_at")?,
+                execute_after: row.try_get("execute_after")?,
+                execute_until: row.try_get("execute_until")?,
+                email_subject_line: row.try_get("email_subject_line")?,
+                email_content: row.try_get("email_content")?,
+                email_is_delivered: row.try_get("email_is_delivered")?,
+                labeler_id: row.try_get("e_labeler_id")?,
             };
-            links.push(Link {
-                table,
-                id,
-                chain_seq,
-                stored_prev,
-                stored_hash,
-                content,
-            });
-        }
-        //  two link tables, each its own page above `after`;
-        // the first PAGE of the merge lies within every table's first PAGE.
-        links.extend(config_change_links(pool, after).await?);
-        links.extend(label_action_links(pool, after).await?);
-        if links.is_empty() {
-            break;
-        }
-        links.sort_by_key(|l| l.chain_seq);
-        links.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
-        for l in links {
-            report.rows += 1;
-            if l.stored_prev.as_slice() != prev {
-                report.broken.push(BrokenLink {
-                    table: l.table,
-                    id: l.id,
-                    chain_seq: l.chain_seq,
-                    fault: LinkFault::PrevMismatch,
-                });
-            }
-            let stored_prev_arr: [u8; 32] = l.stored_prev.try_into().unwrap_or(GENESIS);
-            if link_hash(&stored_prev_arr, &l.content).as_slice() != l.stored_hash.as_slice() {
-                report.broken.push(BrokenLink {
-                    table: l.table,
-                    id: l.id,
-                    chain_seq: l.chain_seq,
-                    fault: LinkFault::HashMismatch,
-                });
-            }
-            prev = l.stored_hash.try_into().unwrap_or(GENESIS);
-            after = l.chain_seq;
-        }
+            let chain = e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
+            (ChainTable::Event, chain, event_content(&e, created_at))
+        } else {
+            let v = NewPrivateView {
+                moderator_did: row.try_get("moderator_did")?,
+                subject_uri: row.try_get("v_subject_uri")?,
+                cid: row.try_get("cid")?,
+                basis: row.try_get("basis")?,
+                anchor_uri: row.try_get("anchor_uri")?,
+                relation: row.try_get("relation")?,
+                rationale: row.try_get("rationale")?,
+            };
+            (
+                ChainTable::PrivateView,
+                SHARED_CHAIN,
+                view_content(&v, created_at),
+            )
+        };
+        links.push(Link {
+            table,
+            id,
+            chain_seq,
+            chain,
+            stored_prev,
+            stored_hash,
+            content,
+        });
     }
-    Ok(report)
+    //  two link tables, each its own page above `after`;
+    // the first PAGE of the merge lies within every table's first PAGE.
+    links.extend(config_change_links(&mut *conn, after).await?);
+    links.extend(label_action_links(&mut *conn, after).await?);
+    links.sort_by_key(|l| l.chain_seq);
+    links.truncate(usize::try_from(PAGE).unwrap_or(usize::MAX));
+    Ok(links)
 }
 
 /// One stored link, its content recomputed from its row.
@@ -895,20 +1139,46 @@ struct Link {
     table: ChainTable,
     id: i64,
     chain_seq: i64,
+    /// The chain it is on: its labeler (module docs).
+    chain: i64,
     stored_prev: Vec<u8>,
     stored_hash: Vec<u8>,
     content: LexValue,
 }
 
+impl Link {
+    /// What is wrong with this link, its predecessor's stored hash being
+    /// `expected`.
+    fn faults(&self, expected: &[u8; 32]) -> Vec<LinkFault> {
+        let mut out = Vec::new();
+        if self.stored_prev.as_slice() != expected {
+            out.push(LinkFault::PrevMismatch);
+        }
+        let stored_prev: [u8; 32] = self.stored_prev.clone().try_into().unwrap_or(GENESIS);
+        if link_hash(&stored_prev, &self.content).as_slice() != self.stored_hash.as_slice() {
+            out.push(LinkFault::HashMismatch);
+        }
+        out
+    }
+
+    /// Its stored hash, as the next link's expected predecessor.
+    fn stored_hash(&self) -> [u8; 32] {
+        self.stored_hash.clone().try_into().unwrap_or(GENESIS)
+    }
+}
+
 /// `config_change` rows above `after`, at most [`PAGE`], in chain order.
-async fn config_change_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+async fn config_change_links(
+    conn: &mut PgConnection,
+    after: i64,
+) -> Result<Vec<Link>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, chain_seq, prev_hash, hash, labeler_id, actor, kind, body, created_at
          FROM config_change WHERE chain_seq > $1 ORDER BY chain_seq LIMIT $2",
     )
     .bind(after)
     .bind(PAGE)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     rows.iter()
         .map(|row| {
@@ -922,6 +1192,7 @@ async fn config_change_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sql
                 table: ChainTable::ConfigChange,
                 id: row.try_get("id")?,
                 chain_seq: row.try_get("chain_seq")?,
+                chain: config_change_chain(c.labeler_id),
                 stored_prev: row.try_get("prev_hash")?,
                 stored_hash: row.try_get("hash")?,
                 content: config_change_content(&c, row.try_get("created_at")?),
@@ -931,7 +1202,7 @@ async fn config_change_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sql
 }
 
 /// `label_action` rows above `after`, at most [`PAGE`], in chain order.
-async fn label_action_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+async fn label_action_links(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT id, chain_seq, prev_hash, hash, labeler_id, subject_did, subject_uri,
                 identifier, neg, exp, source, actor, label_id, created_at
@@ -939,7 +1210,7 @@ async fn label_action_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx
     )
     .bind(after)
     .bind(PAGE)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     rows.iter()
         .map(|row| {
@@ -958,6 +1229,7 @@ async fn label_action_links(pool: &PgPool, after: i64) -> Result<Vec<Link>, sqlx
                 table: ChainTable::LabelAction,
                 id: row.try_get("id")?,
                 chain_seq: row.try_get("chain_seq")?,
+                chain: a.labeler_id,
                 stored_prev: row.try_get("prev_hash")?,
                 stored_hash: row.try_get("hash")?,
                 content: label_action_content(&a, row.try_get("created_at")?),
@@ -1433,14 +1705,15 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
+            // The row's content changed, and it now sits on another
+            // labeler's chain, so that chain breaks too.
             let report = verify(&pool).await.unwrap();
-            assert_eq!(
+            assert!(
                 report
                     .broken
                     .iter()
-                    .map(|b| (b.id, b.fault))
-                    .collect::<Vec<_>>(),
-                [(id, LinkFault::HashMismatch)]
+                    .any(|b| (b.id, b.fault) == (id, LinkFault::HashMismatch)),
+                "{report:?}"
             );
             sqlx::query("UPDATE moderation_event SET labeler_id = $2 WHERE id = $1")
                 .bind(id)
@@ -1610,5 +1883,310 @@ mod tests {
         let report = verify(&pool).await.unwrap();
         assert!(report.is_clean(), "{report:?}");
         assert_eq!(report.rows, u64::try_from(n + 11).unwrap());
+    }
+
+    async fn labeler_2(pool: &PgPool) {
+        sqlx::query(
+            "INSERT INTO labeler (id, slug, display_name, kind, state, created_at, created_by)
+             VALUES (2, 'eu', 'EU', 'moderation', 'active', clock_timestamp(), 'operator')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Rows of every link table on labelers 1 and 2, interleaved: an
+    /// instance-wide change and a reveal (the shared chain) among them.
+    async fn two_chains(pool: &PgPool) {
+        use crate::model::events::{Event, EventType};
+        use crate::model::subject::Subject;
+        labeler_2(pool).await;
+        for i in 0..3_i64 {
+            for labeler in [1, 2] {
+                // One subject per labeler: before the contract step a status
+                // row is unique per subject across labelers.
+                let subject = if labeler == 1 {
+                    "did:plc:a"
+                } else {
+                    "did:plc:b"
+                };
+                let mut e = Event::new(
+                    EventType::Comment,
+                    Subject::account(subject).unwrap(),
+                    "did:plc:mod",
+                );
+                e.labeler_id = labeler;
+                write(pool, &e).await;
+                append_change(
+                    pool,
+                    &NewConfigChange {
+                        labeler_id: Some(labeler),
+                        actor: "operator".into(),
+                        kind: "definition_edited".into(),
+                        body: serde_json::json!({"i": i}),
+                    },
+                )
+                .await;
+                append_action(
+                    pool,
+                    &NewLabelAction {
+                        labeler_id: labeler,
+                        subject_did: "did:plc:a".into(),
+                        identifier: "x".into(),
+                        source: "manual".into(),
+                        actor: "did:plc:mod".into(),
+                        label_id: i,
+                        ..NewLabelAction::default()
+                    },
+                )
+                .await;
+            }
+            append_change(
+                pool,
+                &NewConfigChange {
+                    labeler_id: None,
+                    actor: "operator".into(),
+                    kind: "role_created".into(),
+                    body: serde_json::json!({"i": i}),
+                },
+            )
+            .await;
+            let mut tx = OrderedTx::begin(pool).await.unwrap();
+            tx.lock_chain_tip().await.unwrap();
+            append_private_view(
+                &mut tx,
+                &NewPrivateView {
+                    moderator_did: "did:plc:mod".into(),
+                    subject_uri: format!("at://did:plc:a/app.bsky.feed.post/{i}"),
+                    cid: "bafyreicid".into(),
+                    basis: "record".into(),
+                    rationale: "why".into(),
+                    ..NewPrivateView::default()
+                },
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+
+    /// Every chain row's `(table, id, labeler chain, prev_hash)` in
+    /// `chain_seq` order.
+    async fn links_of(pool: &PgPool) -> Vec<(String, i64, i64, Vec<u8>)> {
+        sqlx::query_as(
+            "SELECT t, id, chain, prev_hash FROM (
+                 SELECT 'e' AS t, id, labeler_id AS chain, prev_hash, chain_seq
+                 FROM moderation_event
+                 UNION ALL SELECT 'v', id, 1, prev_hash, chain_seq FROM private_view
+                 UNION ALL SELECT 'c', id, coalesce(labeler_id, 1), prev_hash, chain_seq
+                 FROM config_change
+                 UNION ALL SELECT 'a', id, labeler_id, prev_hash, chain_seq FROM label_action
+             ) x ORDER BY chain_seq",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A2: each labeler's chain starts at its own genesis and links only
+    /// its own rows (an instance-wide change and a reveal on the primary's);
+    /// verify reports per labeler; and removing every row of labeler 2 leaves
+    /// the primary's chain verifying, untouched.
+    #[crate::testing::cairn_test]
+    async fn each_labeler_has_its_own_chain(pool: PgPool) {
+        two_chains(&pool).await;
+        let links = links_of(&pool).await;
+        for chain in [1_i64, 2] {
+            let first = links.iter().find(|l| l.2 == chain).unwrap();
+            assert_eq!(first.3, GENESIS.to_vec(), "chain {chain} starts at genesis");
+        }
+        let report = verify(&pool).await.unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        // Labeler 1: 3 events, 3 + 3 changes, 3 actions, 3 reveals.
+        assert_eq!(
+            report.chains[&1],
+            ChainReport {
+                rows: 15,
+                broken: 0
+            }
+        );
+        assert_eq!(report.chains[&2], ChainReport { rows: 9, broken: 0 });
+
+        let hashes = |pool: PgPool| async move {
+            sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT hash FROM moderation_event WHERE labeler_id = 1 ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let before = hashes(pool.clone()).await;
+        for sql in [
+            "DELETE FROM moderation_event WHERE labeler_id = 2",
+            "DELETE FROM config_change WHERE labeler_id = 2",
+            "DELETE FROM label_action WHERE labeler_id = 2",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let report = verify(&pool).await.unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.chains.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(hashes(pool.clone()).await, before);
+        // An edit on labeler 1 is still found.
+        sqlx::query(
+            "UPDATE label_action SET identifier = 'y' WHERE labeler_id = 1 AND label_id = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let report = verify(&pool).await.unwrap();
+        assert_eq!(report.chains[&1].broken, 1, "{report:?}");
+        assert!(report.broken.iter().all(|b| b.labeler_id == 1));
+    }
+
+    /// Rewrite every row as the one global chain the binary before A2
+    /// wrote.
+    async fn globalize(pool: &PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        let mut prev = GENESIS;
+        let mut after = 0;
+        loop {
+            let links = page(&mut conn, after).await.unwrap();
+            if links.is_empty() {
+                break;
+            }
+            for l in links {
+                after = l.chain_seq;
+                let hash = link_hash(&prev, &l.content);
+                sqlx::query(&format!(
+                    "UPDATE {} SET prev_hash = $2, hash = $3 WHERE id = $1",
+                    l.table.name()
+                ))
+                .bind(l.id)
+                .bind(&prev[..])
+                .bind(&hash[..])
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                prev = hash;
+            }
+        }
+    }
+
+    async fn set_pending(pool: &PgPool) {
+        sqlx::query(
+            "INSERT INTO service_state (key, value, updated_at)
+             VALUES ($1, '{\"pending\": true}', clock_timestamp())
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(PER_LABELER_KEY)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Every chain row's content columns (everything but `prev_hash` and
+    /// `hash`), as JSON, in a fixed order.
+    async fn contents(pool: &PgPool) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        for t in [
+            "moderation_event",
+            "private_view",
+            "config_change",
+            "label_action",
+        ] {
+            out.extend(
+                sqlx::query_scalar::<_, serde_json::Value>(&format!(
+                    "SELECT to_jsonb(t) - 'prev_hash' - 'hash' FROM {t} t ORDER BY id"
+                ))
+                .fetch_all(pool)
+                .await
+                .unwrap(),
+            );
+        }
+        out
+    }
+
+    /// A2's re-link: a database written as one
+    /// global chain, rows of two labelers interleaved, is refused while one
+    /// link is broken (nothing changes, the key stays pending), and once
+    /// intact is re-linked: every row's content is as it was, every chain
+    /// starts at genesis and verifies, the key is done, and a second run is
+    /// a no-op.
+    #[crate::testing::cairn_test]
+    async fn the_relink_checks_the_global_chain_then_splits_it(pool: PgPool) {
+        two_chains(&pool).await;
+        globalize(&pool).await;
+        // As one global chain, only the primary's first row starts at genesis
+        // and the per-labeler verify fails.
+        assert!(!verify(&pool).await.unwrap().is_clean());
+        set_pending(&pool).await;
+        let content = contents(&pool).await;
+
+        // A broken global link refuses the whole re-link.
+        sqlx::query(
+            "UPDATE label_action SET identifier = 'y' WHERE labeler_id = 2 AND label_id = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = links_of(&pool).await;
+        match relink_per_labeler(&pool).await {
+            Err(RelinkError::Broken { rows, broken }) => {
+                assert_eq!((rows, broken), (24, 1));
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+        assert_eq!(links_of(&pool).await, before, "nothing re-linked");
+        let state: serde_json::Value =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(PER_LABELER_KEY)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, serde_json::json!({"pending": true}));
+        sqlx::query(
+            "UPDATE label_action SET identifier = 'x' WHERE labeler_id = 2 AND label_id = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let done = relink_per_labeler(&pool).await.unwrap().unwrap();
+        assert_eq!((done.rows, done.chains), (24, 2));
+        assert_eq!(
+            contents(&pool).await,
+            content,
+            "every row's content as it was"
+        );
+        let report = verify(&pool).await.unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.chains[&1].rows, 15);
+        assert_eq!(report.chains[&2].rows, 9);
+        let links = links_of(&pool).await;
+        for chain in [1_i64, 2] {
+            let first = links.iter().find(|l| l.2 == chain).unwrap();
+            assert_eq!(first.3, GENESIS.to_vec());
+        }
+        let state: serde_json::Value =
+            sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+                .bind(PER_LABELER_KEY)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state["done"], true);
+        assert!(relink_per_labeler(&pool).await.unwrap().is_none());
+        // New appends land on the per-labeler chains.
+        append_change(
+            &pool,
+            &NewConfigChange {
+                labeler_id: Some(2),
+                actor: "operator".into(),
+                kind: "definition_edited".into(),
+                body: serde_json::json!({}),
+            },
+        )
+        .await;
+        assert!(verify(&pool).await.unwrap().is_clean());
     }
 }

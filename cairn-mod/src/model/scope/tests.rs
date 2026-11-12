@@ -673,21 +673,24 @@ async fn a_disabled_labelers_drift_leaves_without_a_restart(pool: PgPool) {
         .unwrap();
     drop(c);
     assert!(lines(1).await, "{:?}", h.current().drift);
-    // Disabled and deleted (hidden): gone, and stays gone.
+    // Disabled and deleted: gone, and stays gone.
     lifecycle::disable(&pool, "did:plc:admin", id)
         .await
         .unwrap();
-    lifecycle::hide(&pool, "did:plc:admin", id).await.unwrap();
+    let dir = crate::model::labeler::keys::KeyDir::open(None);
+    lifecycle::delete(&pool, &dir, "did:plc:admin", id)
+        .await
+        .unwrap();
     assert!(lines(0).await, "{:?}", h.current().drift);
-    let mut hidden = false;
+    let mut gone = false;
     for _ in 0..100 {
-        if registry.entry(id).is_some_and(|e| e.labeler.get().hidden) {
-            hidden = true;
+        if registry.entry(id).is_none() {
+            gone = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(hidden);
+    assert!(gone);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(h.current().drift.is_empty(), "{:?}", h.current().drift);
     assert_eq!(

@@ -21,11 +21,12 @@
 <p>{{ name }} takes reports and moderation actions again, and comes back to the labeler switcher.</p>
 <p>Its records are not published again by this. Publish them from the <a href="/ui/labelers/{{ id }}/publish">Publish</a> tab when you are ready.</p>
 <form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="enable"><input type="hidden" name="confirm" value="yes"><button>Yes, re-enable {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
-{% if confirm == "delete" %}<section class="card confirm" id="confirm-delete"><h2>Delete {{ name }}?</h2>
-{% if draft %}<p>This draft has published nothing, so it is deleted for good: its identities, signing keys and setup are removed, and its DID and host become free to use again. An account made for it at a PDS is not deleted; remove it there if you no longer need it.</p>
-<p>This cannot be undone.</p>{% else %}<p>{{ name }} is removed from cairn's lists, and nobody can act as it again.</p>
-<p>Because it has been used, its DID stays reserved: cairn keeps serving its DID document and the labels it published, so they stay verifiable, and no new labeler can take its DID or host.</p>
-<p>This cannot be undone from the UI.</p>{% endif %}
+{% if confirm == "delete" %}<section class="card confirm" id="confirm-delete"><h2>Delete {{ name }} for good?</h2>
+<p>This is permanent. It removes everything cairn holds about {{ name }}: the labels it published and their history, its reports, moderation actions and audit log, its settings, team roles, label definitions and report reasons, and its identities and signing keys.</p>
+<p>Its DID document stops being served, so its labels can no longer be verified, and its DIDs and hosts become free to use again.</p>
+{% for a in locus %}<p>Its Locus account <code>{{ a.did }}</code> at <code>{{ a.pds }}</code>, which cairn created, is deleted there too.</p>
+{% endfor %}{% for a in elsewhere %}<p>Its account <code>{{ a.did }}</code> at <code>{{ a.pds }}</code> was not created by cairn through the Locus trust link, so it will remain: delete it there.</p>
+{% endfor %}<p>This cannot be undone.</p>
 <form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="delete"><input type="hidden" name="confirm" value="yes"><button class="danger">Yes, delete {{ name }}</button></form> <a href="/ui/labelers/{{ id }}/disable">Cancel</a></section>{% endif %}
 
 {% if !hidden %}
@@ -45,14 +46,13 @@
 {% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=disable">Disable {{ name }}</a></p>{% endif %}{% endif %}
 {% if !can %}<p class="muted">Disabling and re-enabling need the instance.labelers permission.</p>{% endif %}
 </section>
+{% else %}<p class="muted">This labeler was hidden by an earlier version of cairn. It is still retired, and cairn still serves its DID document and labels until you delete it for good below.</p>{% endif %}
 
 <section class="card" id="delete"><h2>Delete</h2>
-{% if draft %}{% if draft_refusal.is_empty() %}<p>This draft has published nothing, so it can be deleted outright.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete this draft</a></p>{% endif %}{% else %}<p class="muted">{{ draft_refusal }}</p>{% endif %}
-{% else %}{% if disabled %}{% if any_published %}<p class="muted">Unpublish its records first (step 1), so no app keeps offering a labeler nobody can find.</p>{% else %}<p>Deleting hides it from cairn's lists. It has been used, so its DID stays reserved and its labels stay verifiable.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete {{ name }}</a></p>{% endif %}{% endif %}
-{% else %}<p class="muted">It has been used, so it is deleted by disabling it first (above). Its DID then stays reserved and its labels stay verifiable.</p>{% endif %}{% endif %}
+{% if delete_refusal.is_empty() %}<p>Deleting removes {{ name }} and everything cairn holds about it, permanently: its labels, its history and its audit log.</p>{% if can %}<p><a class="button danger" href="/ui/labelers/{{ id }}/disable?confirm=delete">Delete {{ name }}</a></p>{% endif %}
+{% else %}<p class="muted">{{ delete_refusal }}</p>{% endif %}
 {% if !can %}<p class="muted">Deleting needs the instance.labelers permission.</p>{% endif %}
 </section>
-{% else %}<p class="muted">This labeler is deleted. Its DID stays reserved, and cairn still serves its DID document and labels so they stay verifiable.</p>{% endif %}
 {% endif %}
 </div>
 {% endblock %}

@@ -299,6 +299,40 @@ pub(crate) async fn account_of(
     crate::clients::handle::account_of(&handles, &dids, input).await
 }
 
+/// The one-time re-link of the audit chain into one chain per labeler
+/// ([`db::audit::relink_per_labeler`]), for `cairn migrate` and `cairn
+/// serve` (`who`): exit 65 when the old chain does not verify (nothing was
+/// changed), 70 on a database error.
+pub(crate) async fn relink_chains(pool: &sqlx::PgPool, who: &str) -> Result<(), ExitCode> {
+    use db::audit::{RelinkError, relink_per_labeler};
+    match relink_per_labeler(pool).await {
+        Ok(None) => Ok(()),
+        Ok(Some(r)) => {
+            tracing::info!(
+                event = "audit_chain_relinked",
+                rows = r.rows,
+                relinked = r.changed,
+                chains = r.chains
+            );
+            println!(
+                "{who}: re-linked the audit chain into {} per-labeler chain(s): {} rows, {} rewritten",
+                r.chains, r.rows, r.changed
+            );
+            Ok(())
+        }
+        Err(e @ RelinkError::Broken { .. }) => {
+            tracing::error!(event = "audit_chain_relink_refused", error = %e);
+            eprintln!("{who}: {e}");
+            Err(ExitCode::from(65))
+        }
+        Err(e) => {
+            tracing::error!(event = "audit_chain_relink_failed", error = %e);
+            eprintln!("{who}: re-linking the audit chain failed: {e}; run it again to resume");
+            Err(ExitCode::from(exit::DATABASE))
+        }
+    }
+}
+
 async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCode {
     // `--owner` is checked before anything is applied: a DID, or a
     // handle resolved both ways.
@@ -380,6 +414,11 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
             e.index
         );
         return ExitCode::from(exit::DATABASE);
+    }
+    //  A2: the one global audit chain re-linked into one chain
+    // per labeler, once, after checking it.
+    if let Err(code) = relink_chains(&pool, "cairn migrate").await {
+        return code;
     }
     // : the derived `modTool` columns of earlier rows.
     match db::audit::backfill_mod_tool(&pool).await {

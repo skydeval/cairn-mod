@@ -42,6 +42,7 @@ use crate::stubs::{Ctl, claims_of};
 const CREATE: &str = "/xrpc/com.atproto.server.createAccount";
 const ACCESS: &str = "/xrpc/app.nearhorizon.locus.getLabelerAccess";
 const TRUSTED: &str = "/xrpc/app.nearhorizon.locus.createLabelerAccount";
+const TRUSTED_DELETE: &str = "/xrpc/app.nearhorizon.locus.deleteLabelerAccount";
 const CREDENTIALS: &str = "/xrpc/com.atproto.identity.getRecommendedDidCredentials";
 const ACTIVATE: &str = "/xrpc/com.atproto.server.activateAccount";
 const SESSION: &str = "/xrpc/com.atproto.server.createSession";
@@ -245,6 +246,53 @@ async fn trusted_create(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
     open(&c, &input, "trusted", &origin(&headers))
 }
 
+/// `deleteLabelerAccount` (the trusted path): `501` without the Locus API,
+/// `401 BadJwtLexiconMethod` for another `lxm`, `403 NotRegisteredLabeler`,
+/// `accountCtl.trustedDelete` when scripted, `404 AccountNotFound` for no
+/// account, `403 NotCreatedByThisCairn` for one the trusted call did not
+/// make; else the account is removed (`200 {}`).
+async fn trusted_delete(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
+    c.record_with("POST", TRUSTED_DELETE, None, &headers, json!({}));
+    let st = c.state();
+    if !locus_api(&st) {
+        return err(501, "MethodNotImplemented", "Method Not Implemented");
+    }
+    if crate::stubs::lxm_of(&headers).as_deref()
+        != Some("app.nearhorizon.locus.deleteLabelerAccount")
+    {
+        return err(401, "BadJwtLexiconMethod", "Wrong lxm");
+    }
+    if !registered(&st, &headers) {
+        return err(
+            403,
+            "NotRegisteredLabeler",
+            "This labeler is not registered here",
+        );
+    }
+    if let Some(r) = scripted(&st, "trustedDelete") {
+        return r;
+    }
+    let input: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let did = input["did"].as_str().unwrap_or_default().to_owned();
+    let account = &st["accounts"][&did];
+    if !account.is_object() {
+        return err(404, "AccountNotFound", "No such account");
+    }
+    if account["via"] != "trusted" {
+        return err(
+            403,
+            "NotCreatedByThisCairn",
+            "This account was not created by this cairn",
+        );
+    }
+    c.update(|s| {
+        if let Some(a) = s["accounts"].as_object_mut() {
+            a.remove(&did);
+        }
+    });
+    axum::Json(json!({})).into_response()
+}
+
 /// The DID the bearer's access token belongs to.
 fn session(c: &Ctl, headers: &HeaderMap) -> Option<String> {
     let token = bearer(headers)?;
@@ -314,6 +362,7 @@ pub fn router(ctl: Ctl) -> Router {
         .route(CREATE, post(create_account))
         .route(ACCESS, get(labeler_access))
         .route(TRUSTED, post(trusted_create))
+        .route(TRUSTED_DELETE, post(trusted_delete))
         .route(CREDENTIALS, get(credentials))
         .route(ACTIVATE, post(activate))
         .route(SESSION, post(create_session))

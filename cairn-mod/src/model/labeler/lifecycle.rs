@@ -1,5 +1,5 @@
 //! Disabling, re-enabling and deleting a labeler (,
-//!).
+//!, A3).
 //!
 //! - **Disable** is retirement ([`disable`]): `state = 'retired'`.
 //!   Its host keeps serving its DID document, its labels and its streams,
@@ -11,26 +11,33 @@
 //!   ([`crate::ui::publish`]).
 //! - **Re-enable** ([`enable`]) undoes it: back to `active` (or `draft`, if
 //!   it was never activated). Publishing again is a separate step.
-//! - **Delete a draft** ([`delete_draft`]) that has published nothing and
-//!   signed nothing: its key files and sidecars go first
-//!   ([`keys::delete_orphan`], [`KeyDir::remove_identity`]), then its
-//!   identity, key and read-back rows and its role assignments. The
-//!   labeler row stays as `deleted`, so every `config_change` row naming it
-//!   keeps verifying; its slug is freed.
-//! - **Delete a used labeler** ([`hide`]): it must be disabled and its
-//!   records unpublished; it is then hidden from every list. Its DIDs stay
-//!   reserved and its host keeps serving.
+//! - **Delete** removes the labeler for good, used or
+//!   not: every row that names it, in one transaction, leaving no record of
+//!   it in cairn's database. A draft is deleted as it is; any other labeler
+//!   must be disabled first; and its records must be unpublished, so nothing
+//!   is left behind on its PDS ([`delete_plan`] says why not). Its key files
+//!   and sidecars go first ([`KeyDir::remove_identity`]), so a key file
+//!   never outlives its row. Its DIDs and hosts are free again, and its
+//!   DID document stops being served once the registry drops it (the
+//!   change notification). Its audit chain goes with it ( A2: no other
+//!   labeler's chain links to it), so the delete itself writes no audit row;
+//!   the server log records it (`labeler_deleted`). Its accounts are asked
+//!   to be deleted at their PDS by the outbox of [`super::account_delete`]
+//!   (Locus's `deleteLabelerAccount`), the one thing left until it is
+//!   delivered. Only an account cairn created through the trust link is
+//!   deleted that way; any other stays, and the UI says so.
 //!
-//! The primary cannot be disabled or deleted. Each step is one transaction
-//! under the chain-tip lock with its `config_change` row and the registry's
-//! notification ([`super::setup`]'s convention); the caller checks
-//! `instance.labelers` first.
+//! The primary cannot be disabled or deleted. Disable and re-enable are one
+//! transaction each under the chain-tip lock with its `config_change` row
+//! and the registry's notification ([`super::setup`]'s convention); the
+//! caller checks `instance.labelers` first.
 
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
-use super::keys::{self, KeyDir, KeyError};
-use super::setup::{SetupError, begin, finish, refused, used};
+use super::keys::{KeyDir, KeyError};
+use super::notify;
+use super::setup::{SetupError, begin, finish, refused};
 
 /// Why the primary's buttons are not offered.
 pub const PRIMARY_FIXED: &str = "The primary labeler cannot be disabled or deleted: it is this \
@@ -40,10 +47,6 @@ pub const PRIMARY_FIXED: &str = "The primary labeler cannot be disabled or delet
 pub const DISABLED: &str = "labeler_retired";
 /// Re-enabled.
 pub const ENABLED: &str = "labeler_unretired";
-/// A used labeler deleted (hidden).
-pub const HIDDEN: &str = "labeler_hidden";
-/// A draft deleted.
-pub const DELETED: &str = "labeler_deleted";
 
 /// The row a lifecycle step reads under its lock.
 struct Row {
@@ -53,7 +56,7 @@ struct Row {
     activated: bool,
 }
 
-async fn lock(conn: &mut sqlx::PgConnection, id: i64) -> Result<Option<Row>, sqlx::Error> {
+async fn lock(conn: &mut PgConnection, id: i64) -> Result<Option<Row>, sqlx::Error> {
     let row: Option<(String, bool, bool, bool)> = sqlx::query_as(
         "SELECT state, is_primary, hidden_at IS NOT NULL, activated_at IS NOT NULL
          FROM labeler WHERE id = $1 FOR UPDATE",
@@ -70,8 +73,7 @@ async fn lock(conn: &mut sqlx::PgConnection, id: i64) -> Result<Option<Row>, sql
 }
 
 /// Disable labeler `id`. A draft can be disabled
-/// too. Every UI
-/// session on it moves to the primary.
+/// too. Every UI session on it moves to the primary.
 ///
 /// # Errors
 ///
@@ -159,6 +161,14 @@ pub async fn enable(pool: &PgPool, actor: &str, id: i64) -> Result<(), SetupErro
 ///
 /// A database error.
 pub async fn still_published(pool: &PgPool, id: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    published_on(&mut conn, id).await
+}
+
+async fn published_on(
+    conn: &mut PgConnection,
+    id: i64,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT i.did, p.record_kind FROM labeler_publish p
          JOIN labeler_identity i ON i.id = p.identity_id
@@ -166,7 +176,7 @@ pub async fn still_published(pool: &PgPool, id: i64) -> Result<Vec<(String, Stri
          ORDER BY i.id, p.record_kind",
     )
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -180,197 +190,370 @@ pub async fn still_published(pool: &PgPool, id: i64) -> Result<Vec<(String, Stri
         .collect())
 }
 
-/// Delete the disabled labeler `id`, which has been used: hide it from
-/// every list. Refused while a record is still published (unpublish
-/// first), so no app keeps offering a labeler nobody can find.
-///
-/// # Errors
-///
-/// [`SetupError::Refused`]: no such labeler, the primary, not disabled,
-/// already deleted, or a record still published.
-pub async fn hide(pool: &PgPool, actor: &str, id: i64) -> Result<(), SetupError> {
-    let published = still_published(pool, id).await?;
-    let (mut tx, at) = begin(pool).await?;
-    let conn = tx.after_chain_tip()?;
-    let why = match lock(conn, id).await? {
-        None => Some("No such labeler.".to_owned()),
-        Some(r) if r.is_primary => Some(PRIMARY_FIXED.to_owned()),
-        Some(r) if r.state == "deleted" || r.hidden => {
-            Some("This labeler is already deleted.".to_owned())
-        }
-        Some(r) if r.state != "retired" => Some("Disable this labeler first.".to_owned()),
-        Some(_) if !published.is_empty() => Some(format!(
-            "Unpublish its records first: {} {} still published.",
-            published
-                .iter()
-                .map(|(_, c)| c.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            if published.len() == 1 { "is" } else { "are" }
-        )),
-        Some(_) => None,
-    };
-    if let Some(m) = why {
-        tx.rollback().await?;
-        return Err(refused(m));
-    }
-    sqlx::query("UPDATE labeler SET hidden_at = $2 WHERE id = $1")
-        .bind(id)
-        .bind(at)
-        .execute(&mut *conn)
-        .await?;
-    finish(tx, id, actor, HIDDEN, json!({})).await
+/// A labeler account at a PDS: its DID and the PDS URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountAt {
+    /// The account's DID (an identity's).
+    pub did: String,
+    /// The PDS.
+    pub pds: String,
 }
 
-/// Why draft `id` cannot be deleted outright, if it cannot: it is
-/// not a draft, or an identity has published, signed a label or been
-/// activated, or a PLC operation was submitted for it.
+/// What deleting a labeler does ([`delete_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletePlan {
+    /// The labeler.
+    pub id: i64,
+    /// Its slug.
+    pub slug: String,
+    /// Its display name.
+    pub name: String,
+    /// Its identities' DIDs (public first).
+    pub dids: Vec<String>,
+    /// Accounts cairn created through the Locus trust link: deleted there
+    /// too (`deleteLabelerAccount`).
+    pub locus: Vec<AccountAt>,
+    /// Accounts cairn did not create through the trust link (another PDS,
+    /// or the invite path): cairn asks their PDS too, but they will most
+    /// likely stay, to be deleted there.
+    pub elsewhere: Vec<AccountAt>,
+    /// Why it cannot be deleted now, or `None`.
+    pub refusal: Option<String>,
+}
+
+/// What deleting labeler `id` would do, and why it cannot be deleted now
+/// if it cannot: the primary; an active labeler (disable it first); a record
+/// still published (unpublish it first, so nothing is left on its PDS); a
+/// takedown of it still in force at a PDS (reverse it first). `None` when
+/// there is no such labeler.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn draft_delete_refusal(pool: &PgPool, id: i64) -> Result<Option<String>, sqlx::Error> {
+pub async fn delete_plan(pool: &PgPool, id: i64) -> Result<Option<DeletePlan>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
-    let row: Option<(String, bool)> =
-        sqlx::query_as("SELECT state, is_primary FROM labeler WHERE id = $1")
+    plan_on(&mut conn, id).await
+}
+
+async fn plan_on(conn: &mut PgConnection, id: i64) -> Result<Option<DeletePlan>, sqlx::Error> {
+    let row: Option<(String, String, String, bool)> =
+        sqlx::query_as("SELECT slug, display_name, state, is_primary FROM labeler WHERE id = $1")
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some((state, is_primary)) = row else {
-        return Ok(Some("No such labeler.".into()));
+    let Some((slug, name, state, is_primary)) = row else {
+        return Ok(None);
     };
-    if is_primary {
-        return Ok(Some(PRIMARY_FIXED.into()));
-    }
-    if state != "draft" {
-        return Ok(Some("Only a draft is deleted outright.".into()));
-    }
-    let ids: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, did FROM labeler_identity WHERE labeler_id = $1")
-            .bind(id)
-            .fetch_all(&mut *conn)
-            .await?;
-    for (identity, did) in &ids {
-        if used(&mut conn, *identity, did).await? {
-            return Ok(Some(format!(
-                "{did} has published a record or signed a label, so its DID is fixed; disable this labeler instead."
-            )));
-        }
-    }
-    let plc: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM config_change
-                        WHERE labeler_id = $1 AND kind = 'plc_operation_submitted')",
+    let identities: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT did, pds_url FROM labeler_identity WHERE labeler_id = $1
+         ORDER BY side = 'private', id",
     )
     .bind(id)
-    .fetch_one(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    if plc {
-        return Ok(Some(
-            "A DID-document change was published for it, so its DID is fixed; disable this labeler instead."
-                .into(),
-        ));
+    // What cairn asked the trust link for (`labeler_account_requested`,
+    // recorded before the call), latest first.
+    let requested: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT body->>'did', body->>'pdsUrl' FROM config_change
+         WHERE labeler_id = $1 AND kind = $2 ORDER BY chain_seq DESC",
+    )
+    .bind(id)
+    .bind(super::setup::ACCOUNT_REQUESTED)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (mut locus, mut elsewhere) = (Vec::new(), Vec::new());
+    for (did, pds_url) in &identities {
+        let trusted = requested
+            .iter()
+            .find_map(|(d, p)| (d.as_deref() == Some(did.as_str())).then_some(p.clone()))
+            .flatten();
+        match (trusted, pds_url) {
+            (Some(pds), _) => locus.push(AccountAt {
+                did: did.clone(),
+                pds,
+            }),
+            (None, Some(pds)) => elsewhere.push(AccountAt {
+                did: did.clone(),
+                pds: pds.clone(),
+            }),
+            (None, None) => {}
+        }
     }
-    Ok(None)
+    let refusal = if is_primary {
+        Some(PRIMARY_FIXED.to_owned())
+    } else if state == "active" {
+        Some("Disable this labeler first.".to_owned())
+    } else {
+        let published = published_on(&mut *conn, id).await?;
+        let held: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM enforcement_outbox
+             WHERE $1 = ANY(holders)
+                OR EXISTS (SELECT 1 FROM unnest(parents) p WHERE split_part(p, ' ', 1) = $1::text)",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !published.is_empty() {
+            Some(format!(
+                "Unpublish its records first: {} {} still published.",
+                published
+                    .iter()
+                    .map(|(_, c)| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if published.len() == 1 { "is" } else { "are" }
+            ))
+        } else if held > 0 {
+            Some(format!(
+                "Its takedowns are still in force at a PDS ({held} outbox row(s)). Re-enable it, \
+                 reverse them, and disable it again before deleting it, so no takedown is left \
+                 without a labeler."
+            ))
+        } else {
+            None
+        }
+    };
+    Ok(Some(DeletePlan {
+        id,
+        slug,
+        name,
+        dids: identities.into_iter().map(|(d, _)| d).collect(),
+        locus,
+        elsewhere,
+        refusal,
+    }))
 }
 
-/// Delete draft `id` outright (module docs). Its key files and sidecars
-/// are removed first, so a key file never outlives its row; a failure
-/// there leaves the draft as it was, and the delete can be retried.
+/// What [`delete`] removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deleted {
+    /// The plan it carried out.
+    pub plan: DeletePlan,
+    /// Rows deleted.
+    pub rows: u64,
+}
+
+/// The tables with a `labeler_id` column, in the current schema (views
+/// left out): the generic part of the delete, so a table added later is
+/// covered too.
+async fn labeler_tables(conn: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT c.table_name::text FROM information_schema.columns c
+         JOIN information_schema.tables t
+           ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+         WHERE c.table_schema = current_schema() AND c.column_name = 'labeler_id'
+           AND t.table_type = 'BASE TABLE'
+         ORDER BY c.table_name",
+    )
+    .fetch_all(conn)
+    .await
+}
+
+async fn run(conn: &mut PgConnection, sql: &str, id: i64) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(sql)
+        .bind(id)
+        .execute(conn)
+        .await?
+        .rows_affected())
+}
+
+/// Delete labeler `id` for good: every row naming
+/// it, in one transaction under the chain-tip lock, after its key files and
+/// sidecars. Its UI sessions move to the primary. The Locus accounts of
+/// [`DeletePlan::locus`] are queued for `deleteLabelerAccount`.
 ///
 /// # Errors
 ///
-/// [`SetupError::Refused`] with [`draft_delete_refusal`]'s reason, or a
-/// key directory cairn cannot write while the draft has keys or
-/// identities in it; a key or database error.
-pub async fn delete_draft(
+/// [`SetupError::Refused`] with [`delete_plan`]'s reason (nothing is
+/// changed), or a key directory cairn cannot write while the labeler has
+/// identities; a key or database error (the transaction is rolled back).
+pub async fn delete(
     pool: &PgPool,
     dir: &KeyDir,
     actor: &str,
     id: i64,
-) -> Result<(), SetupError> {
-    if let Some(why) = draft_delete_refusal(pool, id).await? {
+) -> Result<Deleted, SetupError> {
+    let Some(plan) = delete_plan(pool, id).await? else {
+        return Err(refused("No such labeler."));
+    };
+    if let Some(why) = plan.refusal {
         return Err(refused(why));
     }
-    let identities: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, uuid::text, did FROM labeler_identity WHERE labeler_id = $1 ORDER BY id",
-    )
-    .bind(id)
-    .fetch_all(pool)
-    .await?;
-    let identity_ids: Vec<i64> = identities.iter().map(|i| i.0).collect();
+    let uuids: Vec<String> =
+        sqlx::query_scalar("SELECT uuid::text FROM labeler_identity WHERE labeler_id = $1")
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
     // Key files and sidecars first: only when `key_dir` is set can
     // there be any.
-    if dir.path().is_some() && !identities.is_empty() {
+    if dir.path().is_some() && !uuids.is_empty() {
         if !dir.writable() {
             return Err(SetupError::Key(KeyError::DirUnusable(
-                "the key directory is not writable, so cairn cannot remove this draft's key \
+                "the key directory is not writable, so cairn cannot remove this labeler's key \
                  files and sidecars"
                     .into(),
             )));
         }
-        let orphans: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM labeler_key WHERE identity_id = ANY($1) AND state = 'generating'",
-        )
-        .bind(&identity_ids)
-        .fetch_all(pool)
-        .await?;
-        for k in orphans {
-            keys::delete_orphan(pool, dir, k).await?;
-        }
-        for (_, uuid, _) in &identities {
+        for uuid in &uuids {
             dir.remove_identity(uuid).map_err(KeyError::from)?;
         }
     }
     let (mut tx, at) = begin(pool).await?;
     let conn = tx.after_chain_tip()?;
-    let state: Option<String> =
-        sqlx::query_scalar("SELECT state FROM labeler WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *conn)
+    lock(&mut *conn, id).await?;
+    // Read again under the lock.
+    let plan = match plan_on(&mut *conn, id).await? {
+        Some(p) if p.refusal.is_none() => p,
+        Some(p) => {
+            tx.rollback().await?;
+            return Err(refused(p.refusal.unwrap_or_default()));
+        }
+        None => {
+            tx.rollback().await?;
+            return Err(refused("No such labeler."));
+        }
+    };
+    let (identities, dids): (Vec<i64>, Vec<String>) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, did FROM labeler_identity WHERE labeler_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .unzip();
+    let keys: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM labeler_key WHERE identity_id = ANY($1)")
+            .bind(&identities)
+            .fetch_all(&mut *conn)
             .await?;
-    if state.as_deref() != Some("draft") {
-        tx.rollback().await?;
-        return Err(refused("Only a draft is deleted outright."));
-    }
-    sqlx::query("DELETE FROM labeler_publish WHERE identity_id = ANY($1)")
-        .bind(&identity_ids)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DELETE FROM labeler_key WHERE identity_id = ANY($1)")
-        .bind(&identity_ids)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DELETE FROM labeler_identity WHERE labeler_id = $1")
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
-    let roles = sqlx::query("DELETE FROM member_role WHERE labeler_id = $1")
-        .bind(id)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
+    let mut rows = 0_u64;
+    // Its UI sessions fall back to the primary, as on disable.
     sqlx::query("UPDATE ui_session SET labeler_id = 1 WHERE labeler_id = $1")
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    sqlx::query(
-        "UPDATE labeler SET state = 'deleted', deleted_at = $2,
-                slug = 'deleted-' || id || '-' || slug
-         WHERE id = $1",
+    // The labels it signed (its label streams), their replaced signatures,
+    // and the re-index checks that wait on one of them or ask as it.
+    rows += sqlx::query(
+        "DELETE FROM label_sig_history
+         WHERE key_id = ANY($1) OR label_id IN (SELECT id FROM label WHERE src = ANY($2))",
     )
-    .bind(id)
-    .bind(at)
+    .bind(&keys)
+    .bind(&dids)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    rows += sqlx::query(
+        "DELETE FROM prism_reindex_check
+         WHERE negation_label_id IN (SELECT id FROM label WHERE src = ANY($1))",
+    )
+    .bind(&dids)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE prism_reindex_check
+         SET ask_as = ARRAY(SELECT a FROM unnest(ask_as) a WHERE a <> ALL($1))
+         WHERE ask_as && $1",
+    )
+    .bind(&identities)
     .execute(&mut *conn)
     .await?;
-    finish(
-        tx,
-        id,
-        actor,
-        DELETED,
-        json!({"identities": identities.iter().map(|i| i.2.clone()).collect::<Vec<_>>(),
-               "rolesRemoved": roles}),
+    rows += sqlx::query("DELETE FROM label WHERE src = ANY($1) OR signed_by_key = ANY($2)")
+        .bind(&dids)
+        .bind(&keys)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    // Rows another table of it references, children first: its reports
+    // (and any on one of its events), their activities and claims; its set
+    // values, request posts and rule matches.
+    let reports: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM report WHERE labeler_id = $1
+            OR event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
     )
-    .await
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for sql in [
+        "DELETE FROM report_activity WHERE labeler_id = $1 OR report_id = ANY($2)",
+        "DELETE FROM moderator_assignment WHERE labeler_id = $1 OR report_id = ANY($2)",
+        "DELETE FROM report WHERE labeler_id = $1 OR id = ANY($2)",
+    ] {
+        rows += sqlx::query(sql)
+            .bind(id)
+            .bind(&reports)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    for sql in [
+        "DELETE FROM set_value
+         WHERE labeler_id = $1 OR set_id IN (SELECT id FROM set_detail WHERE labeler_id = $1)",
+        "DELETE FROM label_request_post WHERE labeler_id = $1",
+        "DELETE FROM label_rule_match
+         WHERE rule_id IN (SELECT id FROM label_rule WHERE labeler_id = $1)",
+    ] {
+        rows += run(&mut *conn, sql, id).await?;
+    }
+    // Its identities' keys and read-backs, then every table with its
+    // `labeler_id` (its identities, events, statuses, queues, inbox,
+    // settings, definitions, reasons, roles, audit chain …).
+    for sql in [
+        "DELETE FROM labeler_publish WHERE identity_id = ANY($1)",
+        "DELETE FROM labeler_key WHERE identity_id = ANY($1)",
+    ] {
+        rows += sqlx::query(sql)
+            .bind(&identities)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    for table in labeler_tables(&mut *conn).await? {
+        rows += run(
+            &mut *conn,
+            &format!(
+                "DELETE FROM \"{}\" WHERE labeler_id = $1",
+                table.replace('"', "")
+            ),
+            id,
+        )
+        .await?;
+    }
+    // Its accounts are deleted at their PDS too, delivered by the outbox
+    // (`super::account_delete`). Locus decides from its own records whether
+    // this cairn created an account, so every account is asked for; a PDS
+    // that did not (or cannot) answers a final refusal, logged.
+    for a in plan.locus.iter().chain(&plan.elsewhere) {
+        sqlx::query(
+            "INSERT INTO labeler_account_deletion (did, pds_url, attempts, next_attempt_at)
+             VALUES ($1, $2, 0, $3)
+             ON CONFLICT (did) DO UPDATE SET pds_url = EXCLUDED.pds_url, attempts = 0,
+                                             next_attempt_at = EXCLUDED.next_attempt_at",
+        )
+        .bind(&a.did)
+        .bind(&a.pds)
+        .bind(at)
+        .execute(&mut *conn)
+        .await?;
+    }
+    rows += run(&mut *conn, "DELETE FROM labeler WHERE id = $1", id).await?;
+    // The registry drops it on commit: its hosts and DID documents stop
+    // being served.
+    notify(&mut *conn, id).await?;
+    tx.commit().await?;
+    tracing::info!(
+        event = "labeler_deleted",
+        labeler = id,
+        slug = %plan.slug,
+        name = %plan.name,
+        dids = ?plan.dids,
+        actor,
+        rows,
+        locus_accounts = ?plan.locus.iter().map(|a| a.did.as_str()).collect::<Vec<_>>(),
+        accounts_left = ?plan.elsewhere.iter().map(|a| format!("{} at {}", a.did, a.pds)).collect::<Vec<_>>(),
+    );
+    Ok(Deleted { plan, rows })
 }
 
 #[cfg(test)]
