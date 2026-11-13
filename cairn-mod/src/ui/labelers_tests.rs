@@ -1090,3 +1090,273 @@ async fn only_an_owner_deletes_a_labeler_and_is_told_what_goes(pool: PgPool) {
     let (code, _) = e.get(&e.admin, &tab).await;
     assert_eq!(code, 404);
 }
+
+// ---------------------------------------------------------------------------
+// Drag and drop: a list's whole new order
+// ---------------------------------------------------------------------------
+
+/// Every definition's and reason's place, and the audit rows: what a
+/// refused order must leave as it was.
+async fn lists_state(e: &Env) -> String {
+    let lists: Option<String> = sqlx::query_scalar(
+        "SELECT coalesce((SELECT string_agg(labeler_id || ' ' || identifier || ' ' || position,
+                                            ',' ORDER BY id) FROM label_definition), '')
+             || ' | ' ||
+             coalesce((SELECT string_agg(labeler_id || ' ' || token || ' ' || position || ' '
+                                         || group_id || ' ' || coalesce(group_position::text, '-'),
+                                         ',' ORDER BY id) FROM report_reason), '')",
+    )
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    format!(
+        "{} / {}",
+        lists.unwrap_or_default(),
+        e.n("SELECT count(*) FROM config_change").await
+    )
+}
+
+async fn texts(e: &Env, sql: &str) -> Vec<String> {
+    sqlx::query_scalar(sql).fetch_all(&e.pool).await.unwrap()
+}
+
+async fn post_owned(
+    e: &Env,
+    who: &(String, String),
+    p: &str,
+    form: &[(String, String)],
+) -> (u16, String) {
+    let f: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    e.post(who, p, &f).await
+}
+
+fn items_form(ids: &[String]) -> Vec<(String, String)> {
+    ids.iter().map(|k| ("item".to_owned(), k.clone())).collect()
+}
+
+fn reasons_form(groups: &[String], items: &[(String, String)]) -> Vec<(String, String)> {
+    groups
+        .iter()
+        .map(|g| ("group".to_owned(), g.clone()))
+        .chain(items.iter().flat_map(|(k, g)| {
+            [
+                ("item".to_owned(), k.clone()),
+                ("item_group".to_owned(), g.clone()),
+            ]
+        }))
+        .collect()
+}
+
+/// Drag and drop (`sort-1.js`): one request saves a list's whole order,
+/// with the arrows' audit row, and the records cairn would publish follow
+/// it; a reason can move to another group and the groups can move. A wrong
+/// set of ids, another labeler's ids, a missing CSRF token or a member
+/// without `labeler.definitions` is refused and changes nothing.
+#[crate::testing::cairn_test]
+async fn a_dragged_order_saves_whole_or_not_at_all(pool: PgPool) {
+    let e = env(&pool).await;
+    let a = &e.admin;
+    for ident in ["alpha", "beta", "gamma"] {
+        let (code, body) = e
+            .post(
+                a,
+                "/ui/labelers/1/definitions",
+                &[
+                    ("op", "save"),
+                    ("identifier", ident),
+                    ("severity", "alert"),
+                    ("blurs", "none"),
+                    ("default_setting", "warn"),
+                    ("locales", "en | A value | Its description"),
+                ],
+            )
+            .await;
+        assert_eq!(code, 303, "{ident}: {body}");
+    }
+    let defs = "SELECT identifier FROM label_definition WHERE labeler_id = 1 AND state = 'active'
+                ORDER BY position, id";
+    let mut want = texts(&e, defs).await;
+    assert!(want.len() >= 3, "{want:?}");
+    want.reverse();
+    let path = "/ui/labelers/1/definitions/order";
+    // Another labeler, to send labeler 1's ids to.
+    let (code, _) = e
+        .post(
+            a,
+            NEW_PATH,
+            &[("kind", "labels_only"), ("name", "Tags"), ("slug", "tags")],
+        )
+        .await;
+    assert_eq!(code, 303);
+    let other = e.n("SELECT max(id) FROM labeler").await;
+
+    // Refused, each changing nothing.
+    let before = lists_state(&e).await;
+    let mut missing = want.clone();
+    missing.pop();
+    let mut extra = want.clone();
+    extra.push("nope".into());
+    let mut twice = want.clone();
+    twice.push(want[0].clone());
+    let mut grouped = items_form(&want);
+    grouped.push(("item_group".into(), String::new()));
+    for (p, f) in [
+        (path.to_owned(), items_form(&missing)),
+        (path.to_owned(), items_form(&extra)),
+        (path.to_owned(), items_form(&twice)),
+        (path.to_owned(), Vec::new()),
+        (path.to_owned(), grouped),
+        (
+            format!("/ui/labelers/{other}/definitions/order"),
+            items_form(&want),
+        ),
+    ] {
+        let (code, body) = post_owned(&e, a, &p, &f).await;
+        assert_eq!(code, 400, "{p} {f:?}: {body}");
+    }
+    let (code, _) = post_owned(&e, &e.moderator, path, &items_form(&want)).await;
+    assert_eq!(code, 403, "the arrows' permission");
+    let r = e
+        .http
+        .post(format!("http://{}{path}", e.addr))
+        .header("cookie", &a.0)
+        .form(&items_form(&want))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403, "no CSRF token");
+    assert_eq!(lists_state(&e).await, before);
+
+    // Saved in one request, audited as the arrows are.
+    let (code, to) = post_owned(&e, a, path, &items_form(&want)).await;
+    assert_eq!((code, to.as_str()), (303, "/ui/labelers/1/definitions"));
+    assert_eq!(texts(&e, defs).await, want);
+    assert_eq!(
+        e.n("SELECT count(*) FROM config_change WHERE labeler_id = 1 AND kind = 'definitions_reordered'")
+            .await,
+        1
+    );
+    // The service record cairn would publish lists them in that order.
+    let registry = crate::model::labeler::Registry::load(&pool).await.unwrap();
+    let entry = registry.entry(1).unwrap();
+    let l = entry.labeler.get();
+    let public = l.identity(Side::Public).unwrap();
+    let record = model_publish::local_record(
+        &l,
+        public,
+        model_publish::RecordKind::Service,
+        (&*entry.definitions.get(), &*entry.reasons.get()),
+        Some(Mode::Community),
+        "",
+    )
+    .unwrap();
+    assert_eq!(record["policies"]["labelValues"], json!(want));
+
+    // Reasons: the groups reversed, and a reason moved to another group.
+    if e.n("SELECT count(*) FROM report_reason WHERE labeler_id = 1")
+        .await
+        == 0
+    {
+        let (code, _) = e
+            .post(a, "/ui/labelers/1/reasons", &[("op", "default")])
+            .await;
+        assert_eq!(code, 303);
+    }
+    let groups = texts(
+        &e,
+        "SELECT group_id FROM report_reason WHERE labeler_id = 1 AND group_position IS NOT NULL
+         GROUP BY group_id ORDER BY min(group_position)",
+    )
+    .await;
+    assert!(groups.len() >= 2, "{groups:?}");
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT token, group_id FROM report_reason WHERE labeler_id = 1 AND state = 'active'
+         ORDER BY group_position NULLS LAST, position, id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let new_groups: Vec<String> = groups.iter().rev().cloned().collect();
+    let moved = rows.iter().find(|r| r.1 == groups[0]).unwrap().0.clone();
+    let last = groups.last().unwrap().clone();
+    let mut items: Vec<(String, String)> = Vec::new();
+    for g in &new_groups {
+        for r in rows.iter().filter(|r| &r.1 == g && r.0 != moved) {
+            items.push((r.0.clone(), g.clone()));
+        }
+        if *g == last {
+            items.push((moved.clone(), last.clone()));
+        }
+    }
+    let rpath = "/ui/labelers/1/reasons/order";
+    let before = lists_state(&e).await;
+    let mut unknown = items.clone();
+    unknown[0].1 = "nowhere".into();
+    let mut ungrouped = items.clone();
+    ungrouped[0].1 = String::new();
+    let mut short = reasons_form(&new_groups, &items);
+    short.pop();
+    for f in [
+        reasons_form(&new_groups, &unknown),
+        reasons_form(&new_groups, &ungrouped),
+        reasons_form(&new_groups[1..], &items),
+        short,
+    ] {
+        let (code, body) = post_owned(&e, a, rpath, &f).await;
+        assert_eq!(code, 400, "{f:?}: {body}");
+    }
+    assert_eq!(lists_state(&e).await, before);
+    let (code, to) = post_owned(&e, a, rpath, &reasons_form(&new_groups, &items)).await;
+    assert_eq!((code, to.as_str()), (303, "/ui/labelers/1/reasons"));
+    let (group, place): (String, Option<i32>) = sqlx::query_as(
+        "SELECT group_id, group_position FROM report_reason WHERE labeler_id = 1 AND token = $1",
+    )
+    .bind(&moved)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((group.as_str(), place), (last.as_str(), Some(0)));
+    // The reason set cairn would publish: the groups in their new order,
+    // the moved reason last in its new group.
+    let registry = crate::model::labeler::Registry::load(&pool).await.unwrap();
+    let set = registry
+        .entry(1)
+        .unwrap()
+        .reasons
+        .get()
+        .reason_set_record("");
+    let ids: Vec<&str> = set["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["id"].as_str().unwrap())
+        .collect();
+    let kept: Vec<&str> = new_groups
+        .iter()
+        .filter(|g| items.iter().any(|i| &i.1 == *g))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(ids, kept);
+    let first = &set["groups"][0]["reasons"];
+    let tokens: Vec<&str> = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["token"].as_str().unwrap())
+        .collect();
+    assert_eq!(tokens.last().copied(), Some(moved.as_str()));
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+
+    // The tab: grouped, a handle on each row and group, the arrows the
+    // no-script fallback; a filtered list has no handles (it is not whole).
+    let (_, page) = e.get(a, "/ui/labelers/1/reasons").await;
+    assert!(
+        page.contains("data-sort-form=\"reasons-order\"")
+            && page.contains("data-sort-handle")
+            && page.contains("class=\"moves sort-fallback\"")
+            && page.contains("<section class=\"reason-group\""),
+        "{page}"
+    );
+    let (_, page) = e.get(a, "/ui/labelers/1/reasons?q=zzzz").await;
+    assert!(!page.contains("data-sort-handle"), "{page}");
+}

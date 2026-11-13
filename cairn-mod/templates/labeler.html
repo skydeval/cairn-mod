@@ -7,6 +7,8 @@
 <label>Name <input name="locale_name" value="{{ l.name }}"></label>
 <label>Description <textarea name="locale_description">{% if let Some(d) = l.description %}{{ d }}{% endif %}</textarea></label></fieldset>
 {% endfor %}{% endmacro %}
+{% macro grip(what) %}<button type="button" class="sort-handle" data-sort-handle aria-label="Move {{ what }}" aria-describedby="sort-help" title="Drag to move"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5.5" cy="3.5" r="1.5"/><circle cx="10.5" cy="3.5" r="1.5"/><circle cx="5.5" cy="8" r="1.5"/><circle cx="10.5" cy="8" r="1.5"/><circle cx="5.5" cy="12.5" r="1.5"/><circle cx="10.5" cy="12.5" r="1.5"/></svg></button>{% endmacro %}
+{% macro sort_help(what, extra) %}<p class="sort-help muted sort-only" id="sort-help">Drag a {{ what }} by its handle to move it{{ extra }}. From the keyboard: focus the handle, then Space picks it up, the arrow keys move it and Space drops it (Escape puts it back); or Alt+↑ and Alt+↓ move it at once.</p>{% endmacro %}
 {% block title %}labeler {{ name }}{% endblock %}
 {% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
 {% block banners %}{% include "status.html" %}{% endblock %}
@@ -39,11 +41,13 @@
 <p class="muted">The label values this labeler applies. An identifier cannot change once saved. A removed value can no longer be applied; labels in force keep it. Changes apply at once; publish to update the service record.{% if !moderation %} Request modes and request posts for user requests are not available yet.{% endif %}</p>
 <div id="definitions-list" hx-target="this" data-oob>
 {% call list_filter("definitions") %}
+{% let sortable = can_definitions && q.is_empty() %}
 {% if definitions.is_empty() %}<p class="empty">{% if q.is_empty() %}No definitions.{% else %}No definition matches.{% endif %}</p>{% else %}
-<ul class="entries definitions">{% for d in definitions %}<li class="definition{% if d.state == "removed" %} removed{% endif %}" id="definition-{{ d.identifier }}">
-<div class="entry-head"><code>{{ d.identifier }}</code>{% if !d.name.is_empty() %} <span class="entry-name">{{ d.name }}</span>{% endif %}
+{% if sortable %}{% call sort_help("definition", "") %}<form id="definitions-order" method="post" action="/ui/labelers/{{ id }}/definitions/order" hx-post="/ui/labelers/{{ id }}/definitions/order" hidden>{% call csrf_input() %}</form>{% endif %}
+<ul class="entries definitions" id="definitions-sort"{% if sortable %} data-sort data-sort-items data-sort-form="definitions-order"{% endif %}>{% for d in definitions %}<li class="definition{% if d.state == "removed" %} removed{% endif %}" id="definition-{{ d.identifier }}"{% if sortable && d.state == "active" %} data-sort-item data-sort-id="{{ d.identifier }}" data-sort-label="{% if d.name.is_empty() %}{{ d.identifier }}{% else %}{{ d.name }}{% endif %}"{% endif %}>
+<div class="entry-head">{% if sortable && d.state == "active" %}{% call grip(d.identifier) %}{% endif %}<code>{{ d.identifier }}</code>{% if !d.name.is_empty() %} <span class="entry-name">{{ d.name }}</span>{% endif %}
 <span class="badges"><span class="badge">{{ d.severity }}</span><span class="badge">blurs {{ d.blurs }}</span><span class="badge">default {{ d.default_setting }}</span>{% if d.adult_only %}<span class="badge muted">adult only</span>{% endif %}{% if d.state == "removed" %}<span class="badge muted">removed</span>{% endif %}{% if d.in_force > 0 %}<span class="badge status">{{ d.in_force }} in force</span>{% endif %}</span>
-{% if can_definitions && d.state == "active" %}<span class="entry-actions"><a class="button secondary" href="/ui/labelers/{{ id }}/definitions?edit={{ d.identifier }}#entry-form">Edit</a><form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline" hx-post="/ui/labelers/{{ id }}/definitions">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> <button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/definitions" hx-confirm="Remove {{ d.identifier }}?">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form></span>{% endif %}</div>
+{% if can_definitions && d.state == "active" %}<span class="entry-actions"><a class="button secondary" href="/ui/labelers/{{ id }}/definitions?edit={{ d.identifier }}#entry-form">Edit</a><form method="post" action="/ui/labelers/{{ id }}/definitions" class="inline" hx-post="/ui/labelers/{{ id }}/definitions">{% call csrf_input() %}<input type="hidden" name="key" value="{{ d.identifier }}"><span class="moves{% if sortable %} sort-fallback{% endif %}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> </span><button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/definitions" hx-confirm="Remove {{ d.identifier }}?">Remove{% if d.in_force > 0 %} ({{ d.in_force }} in force){% endif %}</button></form></span>{% endif %}</div>
 {% if !d.description.is_empty() %}<p class="entry-desc">{{ d.description }}</p>{% endif %}</li>
 {% endfor %}</ul>{% endif %}
 </div>
@@ -63,13 +67,18 @@
 <div id="reasons-list" hx-target="this" data-oob>
 {% if reasons.is_empty() && q.is_empty() %}<p class="empty">No reasons.</p>{% if can_definitions %}<form method="post" action="/ui/labelers/{{ id }}/reasons" hx-post="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="op" value="default"><button>Start from the default list</button></form>{% endif %}{% else %}
 {% call list_filter("reasons") %}
+{% let sortable = can_definitions && q.is_empty() %}
 {% if reasons.is_empty() %}<p class="empty">No reason matches.</p>{% endif %}
-<ul class="entries reasons">{% for r in reasons %}<li class="reason{% if r.state == "removed" %} removed{% endif %}">
-<div class="entry-head"><code>{{ r.token }}</code>{% if !r.name.is_empty() %} <span class="entry-name">{{ r.name }}</span>{% endif %}
-<span class="badges"><span class="badge">{{ r.group }}</span>{% if r.state == "removed" %}<span class="badge muted">removed</span>{% endif %}</span>
-{% if can_definitions && r.state == "active" %}<span class="entry-actions"><a class="button secondary" href="{{ r.edit_href }}">Edit</a><form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline" hx-post="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><button name="op" value="up" class="secondary" title="Move up">↑</button> <button name="op" value="down" class="secondary" title="Move down">↓</button> <button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/reasons" hx-confirm="Remove {{ r.token }}?">Remove</button></form></span>{% endif %}</div>
+{% if sortable %}{% call sort_help("reason", " within its group or into another; a group moves by the handle beside its name") %}<form id="reasons-order" method="post" action="/ui/labelers/{{ id }}/reasons/order" hx-post="/ui/labelers/{{ id }}/reasons/order" hidden>{% call csrf_input() %}</form>{% endif %}
+<div class="reason-groups" id="reasons-sort"{% if sortable %} data-sort data-sort-across data-sort-form="reasons-order"{% endif %}>
+{% for g in reason_groups %}<section class="reason-group{% if g.ungrouped %} ungrouped{% endif %}"{% if sortable %} data-sort-group data-sort-id="{{ g.id }}" data-sort-label="{{ g.name }}"{% if g.ungrouped %} data-sort-closed{% endif %}{% endif %}>
+<h3 class="group-head">{% if sortable && !g.ungrouped %}{% call grip(g.name) %}{% endif %}<span class="group-name">{{ g.name }}</span>{% if !g.ungrouped %} <code>{{ g.id }}</code>{% endif %}</h3>
+<ul class="entries reasons" data-sort-items>{% for r in g.reasons %}<li class="reason{% if r.state == "removed" %} removed{% endif %}"{% if sortable && r.state == "active" %} data-sort-item data-sort-id="{{ r.token }}" data-sort-label="{% if r.name.is_empty() %}{{ r.token }}{% else %}{{ r.name }}{% endif %}"{% endif %}>
+<div class="entry-head">{% if sortable && r.state == "active" %}{% call grip(r.token) %}{% endif %}<code>{{ r.token }}</code>{% if !r.name.is_empty() %} <span class="entry-name">{{ r.name }}</span>{% endif %}
+<span class="badges">{% if g.ungrouped %}<span class="badge">{{ r.group }}</span>{% endif %}{% if r.state == "removed" %}<span class="badge muted">removed</span>{% endif %}</span>
+{% if can_definitions && r.state == "active" %}<span class="entry-actions"><a class="button secondary" href="{{ r.edit_href }}">Edit</a><form method="post" action="/ui/labelers/{{ id }}/reasons" class="inline" hx-post="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="key" value="{{ r.token }}"><span class="moves{% if sortable %} sort-fallback{% endif %}"><button name="op" value="up" class="secondary" title="Move up within its group">↑</button> <button name="op" value="down" class="secondary" title="Move down within its group">↓</button> </span><button name="op" value="remove" class="danger" hx-post="/ui/labelers/{{ id }}/reasons" hx-confirm="Remove {{ r.token }}?">Remove</button></form></span>{% endif %}</div>
 {% if !r.description.is_empty() %}<p class="entry-desc">{{ r.description }}</p>{% endif %}</li>
-{% endfor %}</ul>{% endif %}
+{% endfor %}</ul></section>{% endfor %}</div>{% endif %}
 </div>
 {% if can_definitions %}<section class="card" id="entry-form" hx-target="this"><h2>{% if form.existing %}Edit <code>{{ form.key }}</code>{% else %}Add a reason{% endif %}</h2>
 <form method="post" action="/ui/labelers/{{ id }}/reasons" class="stack" hx-post="/ui/labelers/{{ id }}/reasons">{% call csrf_input() %}<input type="hidden" name="op" value="save">

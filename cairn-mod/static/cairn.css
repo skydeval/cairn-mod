@@ -698,6 +698,30 @@ ul.entries p.entry-desc { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.
 .layout main form fieldset.locale label { margin-top: 0.4rem; }
 p.entries-summary { margin: 0.25rem 0 0.5rem; }
 
+/* Drag-and-drop reordering (sort-1.js, which marks <html> sort-js): a grip
+   handle on each row, and the arrow buttons only without script. The drop
+   line takes no room, so rows do not shift under the pointer. */
+.sort-handle, .sort-only { display: none; }
+html.sort-js .sort-handle { display: inline-flex; }
+html.sort-js .sort-only { display: block; }
+html.sort-js .sort-fallback { display: none; }
+button.sort-handle { align-items: center; justify-content: center; padding: 0.2rem; margin: -0.2rem 0; background: transparent; border-color: transparent; color: var(--muted); cursor: grab; touch-action: none; box-shadow: none; }
+button.sort-handle:hover { background: var(--accent-subtle); border-color: var(--line); color: var(--accent); box-shadow: none; }
+button.sort-handle:active, button.sort-handle[aria-pressed="true"] { cursor: grabbing; color: var(--accent); border-color: var(--accent); }
+button.sort-handle svg { display: block; }
+.sort-dragging { opacity: 0.4; }
+.sort-held { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sort-indicator { list-style: none; height: 0; padding: 0 !important; margin: -1.5px 0; border: 0 !important; border-top: 3px solid var(--accent) !important; border-radius: 2px; pointer-events: none; }
+.sort-busy { opacity: 0.75; }
+.sort-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+p.sort-help { margin: 0.25rem 0 0.5rem; font-size: 0.85rem; }
+/* The Reasons tab: one section per group, in its order. */
+.reason-group { margin: 0 0 0.75rem; }
+.reason-group > h3.group-head { display: flex; align-items: center; gap: 0.4rem; margin: 0.75rem 0 0.25rem; font-size: 0.95rem; }
+.reason-group > h3.group-head code { font-weight: 400; font-size: 0.8rem; color: var(--muted); }
+.reason-group.ungrouped > h3.group-head { color: var(--muted); }
+.reason-group ul.entries { margin-top: 0.25rem; min-height: 2.2rem; }
+
 /* Email (): an email's stored content as escaped source in a
    scrolling block; the composer's fixed warning. */
 pre.email-content { max-height: 18rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }

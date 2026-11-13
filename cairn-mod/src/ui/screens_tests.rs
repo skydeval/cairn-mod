@@ -625,17 +625,38 @@ async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
         super::live::SCRIPT_PATH,
         super::live::SCRIPT_INTEGRITY
     );
+    // And the reordering script, with its hash.
+    let digest = STANDARD.encode(sha2::Sha384::digest(super::sort::SCRIPT));
+    assert_eq!(format!("sha384-{digest}"), super::sort::SCRIPT_INTEGRITY);
+    let sort_tag = format!(
+        "<script src=\"{}\" integrity=\"{}\"></script>",
+        super::sort::SCRIPT_PATH,
+        super::sort::SCRIPT_INTEGRITY
+    );
     for path in ["/ui", "/ui/queue", "/ui/events", "/ui/team"] {
         let (status, html) = e.get(path, &t).await;
         assert_eq!(status, 200, "{path}");
         assert!(html.contains(&tag), "{path}");
         assert!(html.contains(&live_tag), "{path}");
+        assert!(html.contains(&sort_tag), "{path}");
         assert_eq!(
             html.matches("<script").count(),
-            2,
+            3,
             "{path}: no other script"
         );
     }
+    let r = e
+        .http
+        .get(e.url(super::sort::SCRIPT_PATH))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(r.bytes().await.unwrap().as_ref(), super::sort::SCRIPT);
 }
 
 /// The queue hides a mute ending 2 minutes after the database's now and

@@ -657,6 +657,60 @@ pub struct ReasonRow {
     pub state: String,
     /// Its Edit link.
     pub edit_href: String,
+    /// Its group's place, or `None` when it names no group of the list.
+    pub group_position: Option<i32>,
+    /// Its group's name (English, else its first language), or empty.
+    pub group_name: String,
+}
+
+/// One group of the Reasons tab, in its place, with its reasons in order
+/// (the active ones, then the removed); last, the reasons in no group.
+#[derive(Debug, Clone)]
+pub struct ReasonGroupView {
+    /// The group id (empty for the reasons in no group).
+    pub id: String,
+    /// Its name, or its id when it has none.
+    pub name: String,
+    /// The reasons that name no group of the list.
+    pub ungrouped: bool,
+    /// Its reasons.
+    pub reasons: Vec<ReasonRow>,
+}
+
+/// `reasons`, in their order, by group (see [`ReasonGroupView`]).
+fn reason_groups(reasons: &[ReasonRow]) -> Vec<ReasonGroupView> {
+    let mut grouped: std::collections::BTreeMap<i32, ReasonGroupView> =
+        std::collections::BTreeMap::new();
+    let mut ungrouped = Vec::new();
+    for r in reasons {
+        match r.group_position {
+            Some(p) => grouped
+                .entry(p)
+                .or_insert_with(|| ReasonGroupView {
+                    id: r.group.clone(),
+                    name: if r.group_name.is_empty() {
+                        r.group.clone()
+                    } else {
+                        r.group_name.clone()
+                    },
+                    ungrouped: false,
+                    reasons: Vec::new(),
+                })
+                .reasons
+                .push(r.clone()),
+            None => ungrouped.push(r.clone()),
+        }
+    }
+    let mut out: Vec<ReasonGroupView> = grouped.into_values().collect();
+    if !ungrouped.is_empty() {
+        out.push(ReasonGroupView {
+            id: String::new(),
+            name: "Not in any group".into(),
+            ungrouped: true,
+            reasons: ungrouped,
+        });
+    }
+    out
 }
 
 /// The name and description to show for `l`: English, else the first.
@@ -814,6 +868,8 @@ struct LabelerTemplate<'a> {
     identities: Vec<IdentityView>,
     definitions: Vec<DefinitionRow>,
     reasons: Vec<ReasonRow>,
+    /// The reasons shown, by group.
+    reason_groups: Vec<ReasonGroupView>,
     keys: Vec<KeysView>,
     team: Vec<TeamRow>,
     has_twin: bool,
@@ -996,17 +1052,30 @@ async fn labeler_page_with(
         }
         let mut reasons = Vec::new();
         if tab == "reasons" {
-            let rows: Vec<(String, String, serde_json::Value, String)> = sqlx::query_as(
-                "SELECT token, group_id, locales, state FROM report_reason WHERE labeler_id = $1
+            type Row = (
+                String,
+                String,
+                serde_json::Value,
+                String,
+                Option<i32>,
+                Option<serde_json::Value>,
+            );
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT token, group_id, locales, state, group_position, group_locales
+                 FROM report_reason WHERE labeler_id = $1
                  ORDER BY state = 'removed', position, id",
             )
             .bind(id)
             .fetch_all(&st.pool)
             .await?;
-            for (token, group, loc, state) in rows {
+            for (token, group, loc, state, group_position, group_loc) in rows {
                 let locales: Vec<crate::model::reasons::Locale> =
                     serde_json::from_value(loc).unwrap_or_default();
                 let (name, description) = shown_locale(&locales);
+                let group_locales: Vec<crate::model::reasons::Locale> = group_loc
+                    .and_then(|l| serde_json::from_value(l).ok())
+                    .unwrap_or_default();
+                let (group_name, _) = shown_locale(&group_locales);
                 let edit_href = format!(
                     "/ui/labelers/{id}/reasons?edit={}#entry-form",
                     url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>()
@@ -1020,6 +1089,8 @@ async fn labeler_page_with(
                     name,
                     description,
                     state,
+                    group_position,
+                    group_name,
                 });
             }
         }
@@ -1163,6 +1234,7 @@ async fn labeler_page_with(
             can_definitions,
             identities,
             definitions,
+            reason_groups: reason_groups(&reasons),
             reasons,
             keys,
             team,
@@ -1426,6 +1498,109 @@ pub async fn tab_post(
             } else {
                 labeler_page(&st, &s, id, tab, false, StatusCode::OK, &notice).await
             }
+        }
+        Err(e) => setup_refusal(e),
+    }
+}
+
+/// `POST /ui/labelers/{id}/definitions/order` (CSRF): the Definitions
+/// list's whole new order, from a drag and drop: `item` per definition,
+/// in order; the arrows' permission, then [`setup::set_order`].
+pub async fn definitions_order(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    order_post(&st, id, List::Definitions, &headers, &body).await
+}
+
+/// `POST /ui/labelers/{id}/reasons/order` (CSRF): the Reasons list's whole
+/// new order, groups and all, from a drag and drop: `group` per group and
+/// `item` with `item_group` per reason, in order; the arrows' permission,
+/// then [`setup::set_order`].
+pub async fn reasons_order(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    order_post(&st, id, List::Reasons, &headers, &body).await
+}
+
+/// A list's new order (`static/sort-1.js` sends it): `item` for each
+/// active entry's key in order and, for reasons, `group` for each group's
+/// id in order and `item_group` beside each `item` (empty: in no group).
+/// The arrows' permission (`labeler.definitions`), then
+/// [`setup::set_order`]: anything but exactly the list's entries is refused
+/// and changes nothing. Answered as the arrows are: back to the tab.
+async fn order_post(
+    st: &UiState,
+    id: i64,
+    list: List,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response {
+    let s = match signed_in(&st.pool, headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, headers, csrf_field(body).as_deref()) {
+        return r;
+    }
+    let Some(p) = setup_ctx(st) else {
+        return unavailable();
+    };
+    if p.registry().entry(id).is_none() {
+        return not_found();
+    }
+    let tab = match list {
+        List::Definitions => "definitions",
+        List::Reasons => "reasons",
+    };
+    match may(&st.pool, &s.did, Perm::Definitions, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(event = "ui_labeler_refused", did = %s.did, labeler = id, tab);
+            return forbidden(Perm::Definitions);
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let f = Fields::parse(body);
+    let all = |name: &str| -> Vec<String> {
+        f.pairs()
+            .iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let (items, item_groups) = (all("item"), all("item_group"));
+    let order = match list {
+        List::Definitions if item_groups.is_empty() => Some(setup::Order {
+            groups: all("group"),
+            items: items.into_iter().map(|k| (k, None)).collect(),
+        }),
+        List::Reasons if item_groups.len() == items.len() => Some(setup::Order {
+            groups: all("group"),
+            items: items
+                .into_iter()
+                .zip(item_groups)
+                .map(|(k, g)| (k, (!g.is_empty()).then_some(g)))
+                .collect(),
+        }),
+        _ => None,
+    };
+    let r = match order {
+        Some(order) => setup::set_order(&st.pool, &s.did, id, list, &order).await,
+        None => Err(SetupError::Refused("Nothing to reorder.".into())),
+    };
+    match r {
+        Ok(()) => {
+            if let Err(e) = p.registry().reload(id).await {
+                return Error::from(e).into_response();
+            }
+            tracing::info!(event = "ui_labeler_saved", did = %s.did, labeler = id, tab, op = "order");
+            no_store(see_other(&format!("/ui/labelers/{id}/{tab}")))
         }
         Err(e) => setup_refusal(e),
     }

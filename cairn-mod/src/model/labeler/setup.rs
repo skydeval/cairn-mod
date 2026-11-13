@@ -1061,7 +1061,9 @@ pub enum List {
     Reasons,
 }
 
-/// Move one active entry of a list up or down by one place.
+/// Move one active entry of a list up or down by one place. A reason moves
+/// within its group (the Reasons tab shows them by group): at the top or
+/// bottom of its group it stays where it is.
 ///
 /// # Errors
 ///
@@ -1074,25 +1076,31 @@ pub async fn reorder(
     key: &str,
     up: bool,
 ) -> Result<(), SetupError> {
-    let (table, column) = match list {
-        List::Definitions => ("label_definition", "identifier"),
-        List::Reasons => ("report_reason", "token"),
-    };
+    let table = list_table(list);
     let (mut tx, _) = begin(pool).await?;
     let conn = tx.after_chain_tip()?;
-    let rows: Vec<(i64, String, i32)> = sqlx::query_as(&format!(
-        "SELECT id, {column}, position FROM {table}
-         WHERE labeler_id = $1 AND state = 'active' ORDER BY position, id FOR UPDATE"
-    ))
-    .bind(labeler_id)
-    .fetch_all(&mut *conn)
-    .await?;
+    // `(id, key, group)`: the group of a reason in one, else null.
+    let sql = match list {
+        List::Definitions => {
+            "SELECT id, identifier, NULL::text FROM label_definition
+             WHERE labeler_id = $1 AND state = 'active' ORDER BY position, id FOR UPDATE"
+        }
+        List::Reasons => {
+            "SELECT id, token, CASE WHEN group_position IS NULL THEN NULL ELSE group_id END
+             FROM report_reason WHERE labeler_id = $1 AND state = 'active'
+             ORDER BY group_position NULLS LAST, position, id FOR UPDATE"
+        }
+    };
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(sql)
+        .bind(labeler_id)
+        .fetch_all(&mut *conn)
+        .await?;
     let Some(at) = rows.iter().position(|r| r.1 == key) else {
         tx.rollback().await?;
         return Err(refused("No such entry."));
     };
     let other = if up { at.checked_sub(1) } else { Some(at + 1) };
-    let Some(other) = other.filter(|o| *o < rows.len()) else {
+    let Some(other) = other.filter(|o| *o < rows.len() && rows[*o].2 == rows[at].2) else {
         tx.rollback().await?;
         return Ok(());
     };
@@ -1117,6 +1125,180 @@ pub async fn reorder(
         json!({"key": key, "up": up}),
     )
     .await
+}
+
+fn list_table(list: List) -> &'static str {
+    match list {
+        List::Definitions => "label_definition",
+        List::Reasons => "report_reason",
+    }
+}
+
+/// A list's whole new order, as a drag and drop on its tab sends it
+/// ([`set_order`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Order {
+    /// Reasons: every group's id, in its new order. Definitions: empty.
+    pub groups: Vec<String>,
+    /// Every active entry's key (identifier or token) in its new order.
+    /// Reasons: with the group it is now in, or `None` for a reason in no
+    /// group (it stays in none). Definitions: `None`.
+    pub items: Vec<(String, Option<String>)>,
+}
+
+/// What a stale or forged order is told.
+const STALE_ORDER: &str =
+    "This list has changed since the page was drawn. Reload the page and try again.";
+
+fn has_duplicates<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut seen = BTreeSet::new();
+    keys.into_iter().any(|k| !seen.insert(k))
+}
+
+/// Put a list of labeler `labeler_id` in `order`, in one transaction with
+/// the same audit row an arrow's move writes (`definitions_reordered`,
+/// `reasons_reordered`).
+///
+/// `order` names exactly the list's active entries, each once (and, for
+/// reasons, exactly its groups, each once), or it is refused and nothing
+/// changes. Reasons: the groups take their new places (their removed
+/// reasons with them); a reason moved to another group takes that group's
+/// id, place and names; a reason in no group cannot be put in one by
+/// staying out of the groups, and a reason in a group cannot leave all of
+/// them. Positions are renumbered in the order shown (group by group), so
+/// the published reason set follows it.
+///
+/// # Errors
+///
+/// [`SetupError::Refused`]: an empty, stale or forged order; a database
+/// error.
+pub async fn set_order(
+    pool: &PgPool,
+    actor: &str,
+    labeler_id: i64,
+    list: List,
+    order: &Order,
+) -> Result<(), SetupError> {
+    if order.items.is_empty() {
+        return Err(refused("Nothing to reorder."));
+    }
+    if has_duplicates(order.items.iter().map(|(k, _)| k.as_str()))
+        || has_duplicates(order.groups.iter().map(String::as_str))
+    {
+        return Err(refused(STALE_ORDER));
+    }
+    let keys: BTreeSet<&str> = order.items.iter().map(|(k, _)| k.as_str()).collect();
+    let (mut tx, _) = begin(pool).await?;
+    let conn = tx.after_chain_tip()?;
+    match list {
+        List::Definitions => {
+            let rows: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT id, identifier FROM label_definition
+                 WHERE labeler_id = $1 AND state = 'active' ORDER BY id FOR UPDATE",
+            )
+            .bind(labeler_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            let have: BTreeSet<&str> = rows.iter().map(|r| r.1.as_str()).collect();
+            if have != keys || !order.groups.is_empty() || order.items.iter().any(|i| i.1.is_some())
+            {
+                tx.rollback().await?;
+                return Err(refused(STALE_ORDER));
+            }
+            for (i, (key, _)) in order.items.iter().enumerate() {
+                let id = rows.iter().find(|r| &r.1 == key).map_or(0, |r| r.0);
+                sqlx::query("UPDATE label_definition SET position = $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(i32::try_from(i).unwrap_or(i32::MAX))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        List::Reasons => {
+            type Row = (i64, String, String, Option<i32>, Option<Value>, String);
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT id, token, group_id, group_position, group_locales, state
+                 FROM report_reason WHERE labeler_id = $1 ORDER BY position, id FOR UPDATE",
+            )
+            .bind(labeler_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            // Each group's names, from the first row that holds them.
+            let mut groups: std::collections::BTreeMap<&str, &Value> =
+                std::collections::BTreeMap::new();
+            for (_, _, g, p, l, _) in &rows {
+                if let (Some(_), Some(l)) = (p, l) {
+                    groups.entry(g.as_str()).or_insert(l);
+                }
+            }
+            let active: Vec<&Row> = rows.iter().filter(|r| r.5 == "active").collect();
+            let have: BTreeSet<&str> = active.iter().map(|r| r.1.as_str()).collect();
+            let named: BTreeSet<&str> = order.groups.iter().map(String::as_str).collect();
+            let fits = order.items.iter().all(|(key, g)| {
+                let grouped = active
+                    .iter()
+                    .find(|r| &r.1 == key)
+                    .is_some_and(|r| r.3.is_some());
+                match g {
+                    Some(g) => groups.contains_key(g.as_str()),
+                    None => !grouped,
+                }
+            });
+            let known: BTreeSet<&str> = groups.keys().copied().collect();
+            if have != keys || named != known || !fits {
+                tx.rollback().await?;
+                return Err(refused(STALE_ORDER));
+            }
+            for (i, g) in order.groups.iter().enumerate() {
+                sqlx::query(
+                    "UPDATE report_reason SET group_position = $3
+                     WHERE labeler_id = $1 AND group_id = $2 AND group_position IS NOT NULL",
+                )
+                .bind(labeler_id)
+                .bind(g)
+                .bind(i32::try_from(i).unwrap_or(i32::MAX))
+                .execute(&mut *conn)
+                .await?;
+            }
+            for (i, (key, g)) in order.items.iter().enumerate() {
+                let id = active.iter().find(|r| &r.1 == key).map_or(0, |r| r.0);
+                let position = i32::try_from(i).unwrap_or(i32::MAX);
+                match g {
+                    Some(g) => {
+                        let at = order.groups.iter().position(|x| x == g).unwrap_or(0);
+                        sqlx::query(
+                            "UPDATE report_reason SET position = $2, group_id = $3,
+                                 group_position = $4, group_locales = $5
+                             WHERE id = $1",
+                        )
+                        .bind(id)
+                        .bind(position)
+                        .bind(g)
+                        .bind(i32::try_from(at).unwrap_or(i32::MAX))
+                        .bind(groups.get(g.as_str()).map(|l| (*l).clone()))
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    None => {
+                        sqlx::query("UPDATE report_reason SET position = $2 WHERE id = $1")
+                            .bind(id)
+                            .bind(position)
+                            .execute(&mut *conn)
+                            .await?;
+                    }
+                }
+            }
+        }
+    }
+    let keys: Vec<&str> = order.items.iter().map(|(k, _)| k.as_str()).collect();
+    let (kind, body) = match list {
+        List::Definitions => ("definitions_reordered", json!({"order": keys})),
+        List::Reasons => (
+            "reasons_reordered",
+            json!({"order": keys, "groups": order.groups}),
+        ),
+    };
+    finish(tx, labeler_id, actor, kind, body).await
 }
 
 /// Add or edit one reason of moderation labeler `labeler_id`: its

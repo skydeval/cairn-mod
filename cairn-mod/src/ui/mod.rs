@@ -107,6 +107,7 @@ pub mod scheduled;
 pub mod screens;
 pub mod service;
 pub mod session;
+pub mod sort;
 pub mod standing;
 pub mod status;
 pub mod strikes;
@@ -664,6 +665,7 @@ pub fn router(state: UiState) -> Router {
         )
         .route(screens::HTMX_PATH, get(screens::htmx))
         .route(live::SCRIPT_PATH, get(live::script))
+        .route(sort::SCRIPT_PATH, get(sort::script))
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
@@ -694,6 +696,15 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/labelers/{id}/definitions/check",
             axum::routing::post(labelers::definitions_check),
+        )
+        // Drag and drop (`sort-1.js`): a list's whole new order.
+        .route(
+            "/ui/labelers/{id}/definitions/order",
+            axum::routing::post(labelers::definitions_order),
+        )
+        .route(
+            "/ui/labelers/{id}/reasons/order",
+            axum::routing::post(labelers::reasons_order),
         )
         //  A4: each identity's profile; the image upload alone
         // takes a body past the default limit.
