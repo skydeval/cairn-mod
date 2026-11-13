@@ -413,7 +413,12 @@ pub async fn update(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     match update_queue_as(&st.pool, s.labeler_id, &u, &s.did, s.role).await {
         Ok(_) => {
             tracing::info!(event = "ui_queue_updated", queue = queue_id, by = %s.did);
-            back_to(queue_id)
+            // Other cards name the queue too (their move lists).
+            if super::live::renamed(f.get("name"), f.get("was")) {
+                super::live::navigate(back_to(queue_id))
+            } else {
+                back_to(queue_id)
+            }
         }
         Err(e) => refusal(&e),
     }

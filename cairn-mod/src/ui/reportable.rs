@@ -24,6 +24,20 @@ pub struct Reportable {
     pub nothing: bool,
     /// No post (public or private) is reportable.
     pub no_posts: bool,
+    /// The labeler is not published (its public identity has no account,
+    /// or its service record is not in it): apps cannot show it, so nothing
+    /// is reportable yet; `what` and `why` are what it would be once
+    /// published ([`Self::unless_published`]).
+    pub unpublished: bool,
+}
+
+impl Reportable {
+    /// This summary, marked not published unless `published`.
+    #[must_use]
+    pub fn unless_published(mut self, published: bool) -> Self {
+        self.unpublished = !published;
+        self
+    }
 }
 
 fn collection_words(nsid: &str) -> &str {
@@ -56,6 +70,7 @@ pub fn of_record(record: Option<&Value>, mode: Option<Mode>, has_twin: bool) -> 
             why: "prism has not told cairn this instance's mode yet.".into(),
             nothing: false,
             no_posts: false,
+            unpublished: false,
         };
     };
     let types = strings(record, "subjectTypes");
@@ -96,6 +111,7 @@ pub fn of_record(record: Option<&Value>, mode: Option<Mode>, has_twin: bool) -> 
     Reportable {
         nothing: what.is_empty(),
         no_posts: !what.iter().any(|w| w.ends_with("posts")),
+        unpublished: false,
         what: if what.is_empty() {
             "nothing".into()
         } else {
@@ -128,6 +144,7 @@ pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
             why: format!("{HIDDEN} {COMMUNITY_ONLY}"),
             nothing: false,
             no_posts: false,
+            unpublished: false,
         });
     }
     let (definitions, reasons) = (entry.definitions.get(), entry.reasons.get());

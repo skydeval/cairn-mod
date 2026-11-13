@@ -33,10 +33,21 @@
 //!   swapped and the address bar set), except the ones that are a real
 //!   navigation by nature: sign-in and sign-out, the labeler switcher, the
 //!   Appearance form (the page draws in the new theme), publish and
-//!   unpublish (they leave for the account's OAuth), a reveal of private
+//!   unpublish (they leave for the account's OAuth), Add and Recreate
+//!   account (the whole Publish screen changes), a reveal of private
 //!   content (its own `no-store` page, kept out of htmx's history with
 //!   `hx-history="false"`), the wizard's steps, and Link safety's Events
 //!   button (it opens the Events view for one rule).
+//!
+//! - **A rename is a navigation** ([`Navigate`]): a live change that alters
+//!   a name the page shows outside the section it updates (the eyebrow
+//!   trail, the `<h1>`, the `<title>` or another section) answers with
+//!   [`navigate`], so its redirect is `HX-Redirect` even back to the same
+//!   screen and the whole page is drawn with the new name. The rename forms
+//!   send the name as shown in a hidden `was` field, so only a save that
+//!   changes it navigates ([`renamed`]): a template's, a queue's and a
+//!   role's edit form; a set's create and delete do too (the trail names
+//!   the set shown).
 //!
 //! Without script, every form is a plain POST and redirect, as before; the
 //! redirect comes back to the section the form was in (`#<id>`, see
@@ -70,6 +81,25 @@ pub struct Message {
     pub text: String,
     /// A success, not a refusal.
     pub ok: bool,
+}
+
+/// Left on a change's redirect: a live request follows it as a real
+/// navigation (`HX-Redirect`) even when it is back to the same screen (see
+/// the module docs).
+#[derive(Debug, Clone, Copy)]
+pub struct Navigate;
+
+/// `r`, marked as a [`Navigate`].
+pub fn navigate(mut r: Response) -> Response {
+    r.extensions_mut().insert(Navigate);
+    r
+}
+
+/// Whether a rename form's save changes the name: its `name` field against
+/// the name it showed (`was`). An empty `name` leaves the name unchanged.
+pub fn renamed(name: &str, was: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name != was.trim()
 }
 
 /// `GET /ui/static/live-1.js`: versioned, so cacheable.
@@ -220,7 +250,7 @@ fn redirect(mut r: Response, current: Option<&str>) -> Response {
         return r;
     };
     let local = to.starts_with('/') && !to.starts_with("//");
-    if local && current == Some(path_of(&to)) {
+    if local && current == Some(path_of(&to)) && r.extensions().get::<Navigate>().is_none() {
         return r;
     }
     *r.status_mut() = StatusCode::OK;

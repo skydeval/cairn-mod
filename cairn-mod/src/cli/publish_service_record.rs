@@ -615,6 +615,11 @@ pub struct Target {
     pub side: Side,
     /// Its `pds_url`, when set.
     pub pds_url: Option<String>,
+    /// It has no PDS account (a cairn-hosted `did:web` with no `pds_url`,
+    /// [`crate::model::labeler::publish::no_account`]): there is nowhere to
+    /// write, which is not a failure. A twin is skipped (none by design); a
+    /// public identity is refused before anything is read or written.
+    pub no_account: bool,
     /// Its labeler's lists.
     pub lists: (ReasonList, LabelValues),
 }
@@ -658,6 +663,7 @@ fn target_of(l: &Labeler, i: &Identity, lists: (ReasonList, LabelValues)) -> Tar
         primary_public: l.is_primary && i.side == Side::Public,
         side: i.side,
         pds_url: i.pds_url.clone(),
+        no_account: crate::model::labeler::publish::no_account(i),
         lists,
     }
 }
@@ -691,6 +697,7 @@ pub async fn targets(
                     primary_public: false,
                     side: Side::Private,
                     pds_url: c.private_labeler.pds_url.as_ref().map(|u| u.to_string()),
+                    no_account: false,
                     lists: (reasons.clone(), labels.clone()),
                 });
             }
@@ -705,6 +712,7 @@ pub async fn targets(
                     primary_public: true,
                     side: Side::Public,
                     pds_url: c.service.pds_url.as_ref().map(|u| u.to_string()),
+                    no_account: false,
                     lists: (reasons, labels),
                 });
             }
@@ -812,6 +820,14 @@ pub async fn write_identity(
                 ReadBack::Failed(why) => {
                     return Err(PublishError::Pds(format!(
                         "{} could not be read back first ({why}); nothing was written",
+                        kind.collection()
+                    )));
+                }
+                // `get_record` reads a record, not the account's state.
+                ReadBack::AccountGone | ReadBack::AccountDown(_) => {
+                    return Err(PublishError::Pds(format!(
+                        "{} could not be read back first (the account is not active); nothing \
+                         was written",
                         kind.collection()
                     )));
                 }
@@ -942,7 +958,29 @@ pub async fn publish<M: MembershipSource>(
     passwords: PasswordFiles<'_>,
     which: &Which,
 ) -> Result<Vec<Written>, PublishError> {
-    let targets = targets(loaded, pool, which).await?;
+    let mut targets = targets(loaded, pool, which).await?;
+    // No account: a twin publishes nothing by design; a public identity has
+    // nowhere to publish to, said before any password file is read.
+    if let Some(t) = targets
+        .iter()
+        .find(|t| t.no_account && t.side == Side::Public)
+    {
+        return Err(PublishError::Config(format!(
+            "{} has no PDS account, so nothing is published and apps cannot show it; it needs an \
+             account first (its Publish page in the UI)",
+            t.did
+        )));
+    }
+    targets.retain(|t| {
+        if t.no_account {
+            eprintln!(
+                "{}: a private twin with no account publishes nothing (by design: its profile and \
+                 label definitions are served to prism privately); skipped",
+                t.did
+            );
+        }
+        !t.no_account
+    });
     let mut passwords_read = Vec::new();
     for t in &targets {
         let file = match (which, t.side) {

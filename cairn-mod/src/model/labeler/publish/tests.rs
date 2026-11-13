@@ -461,6 +461,7 @@ fn the_hash_follows_what_would_be_written() {
             },
             mode: None,
             profile_original: None,
+            account: Account::Present,
         }
     };
     let a = mk(&labels);

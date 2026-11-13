@@ -578,6 +578,9 @@ fn status_words(s: &RecordStatus) -> (String, bool) {
             "waiting for prism to tell cairn this instance's mode".into(),
             false,
         ),
+        // Shown as the identity's account line instead (rows are hidden).
+        RecordStatus::AccountGone => ("the account is gone".into(), false),
+        RecordStatus::AccountDown(s) => (format!("the account is {s}"), false),
     }
 }
 
@@ -639,7 +642,56 @@ pub struct IdentityView {
     /// The publish writes the account profile with a sign-in: the account
     /// grants cairn the profile and image scopes once more.
     pub profile_sign_in: bool,
+    /// Its account: `present`, `none` (a public identity with no PDS
+    /// account), `twin` (a twin with none, by design), `gone` (its PDS has
+    /// no such account any more) or `down` (taken down, suspended or
+    /// deactivated there).
+    pub account: &'static str,
+    /// The account's state in plain words, unless `present`.
+    pub account_line: String,
 }
+
+/// The account state of plan `p`, as [`IdentityView::account`], and its
+/// line.
+fn account_words(p: &IdentityPlan) -> (&'static str, String) {
+    use crate::model::labeler::publish::Account;
+    let pds = p.identity.pds_url.clone().unwrap_or_default();
+    match &p.account {
+        Account::Present => ("present", String::new()),
+        Account::None if p.identity.side == crate::model::labeler::registry::Side::Private => {
+            ("twin", TWIN_NO_ACCOUNT.to_owned())
+        }
+        Account::None => ("none", NO_ACCOUNT.to_owned()),
+        Account::Gone => (
+            "gone",
+            format!(
+                "Account missing: the account at {pds} is gone (its PDS has no repo for this DID), \
+                 so nothing is published and apps can't show it."
+            ),
+        ),
+        Account::Down(s) => {
+            let s = if s == "takendown" {
+                "taken down"
+            } else {
+                s.as_str()
+            };
+            (
+                "down",
+                format!(
+                    "Account {s}: the account is {s} on the PDS at {pds}; the PDS admin must \
+                     restore it. cairn does not recreate it."
+                ),
+            )
+        }
+    }
+}
+
+/// What a public identity with no account is said to be.
+pub const NO_ACCOUNT: &str = "No account: this identity has no PDS account, so nothing is \
+     published and apps can't show it. To publish, it needs an account.";
+/// What a twin with no account is said to be.
+pub const TWIN_NO_ACCOUNT: &str = "Private twin: not published to any account by design; its \
+     profile and label definitions are served to prism privately.";
 
 /// One history line.
 #[derive(Debug, Clone)]
@@ -667,6 +719,33 @@ pub struct ScreenView {
     pub history: Vec<HistoryLine>,
     /// What apps can report to it (a moderation labeler).
     pub reportable: Option<super::reportable::Reportable>,
+    /// Some identity has an account to read: Check again is offered.
+    pub checkable: bool,
+    /// Add or Recreate account, for a public identity that has none or
+    /// whose account is gone.
+    pub add: AddOffer,
+}
+
+/// The Publish page's Add / Recreate account offer
+/// ([`crate::model::labeler::account::add`]).
+#[derive(Debug, Clone, Default)]
+pub struct AddOffer {
+    /// A public identity needs it: `add`, `recreate`, or empty.
+    pub kind: &'static str,
+    /// A linked Locus answers `getLabelerAccess` for this cairn.
+    pub ready: bool,
+    /// The linked Locus's URL, or empty.
+    pub locus: String,
+    /// The handle the account would take, or empty.
+    pub handle: String,
+    /// `N of M account slots used`, when the Locus names its cap, or empty.
+    pub slots: String,
+    /// Every slot is used.
+    pub full: bool,
+    /// Why it is not offered (no linked Locus), or empty.
+    pub why: String,
+    /// The member holds `labeler.setup`.
+    pub may: bool,
 }
 
 fn doc_lines(p: &IdentityPlan) -> Vec<String> {
@@ -745,7 +824,10 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) 
         && p.records
             .iter()
             .any(|r| r.kind == RecordKind::Profile && r.writes());
+    let (account, account_line) = account_words(p);
     IdentityView {
+        account,
+        account_line,
         side: p.identity.side.as_str(),
         heading: match p.identity.side {
             crate::model::labeler::registry::Side::Public => "Public identity",
@@ -788,6 +870,71 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) 
         route,
         profile_sign_in,
     }
+}
+
+/// The Add / Recreate account offer for labeler `id`'s public identity:
+/// none when it has an account (or is not a cairn-hosted `did:web`, the only
+/// kind cairn creates accounts for); else whether the linked Locus answers
+/// `getLabelerAccess` for this cairn, its slots, and the handle.
+async fn add_offer(
+    st: &UiState,
+    s: &super::session::Session,
+    p: &Publisher,
+    id: i64,
+    plans: &[IdentityPlan],
+) -> Result<AddOffer, sqlx::Error> {
+    use crate::model::labeler::account;
+    use crate::model::labeler::publish::Account;
+    use crate::model::labeler::registry::{DocMode, Side};
+    let Some(plan) = plans.iter().find(|pl| {
+        pl.identity.side == Side::Public
+            && pl.identity.doc_mode == DocMode::CairnWeb
+            && matches!(pl.account, Account::None | Account::Gone)
+    }) else {
+        return Ok(AddOffer::default());
+    };
+    let mut offer = AddOffer {
+        kind: if plan.account == Account::Gone {
+            "recreate"
+        } else {
+            "add"
+        },
+        may: super::labelers::may(&st.pool, &s.did, super::labelers::Perm::Setup, id).await?,
+        ..AddOffer::default()
+    };
+    let Some((locus, _)) = crate::model::labeler::linked_locus::url(&st.pool).await? else {
+        offer.why = account::NEEDS_LOCUS.to_owned();
+        return Ok(offer);
+    };
+    offer.locus.clone_from(&locus);
+    match account::access_for(st.flows.http(), p.signer(), &locus).await {
+        Some(a) if a.route == account::Route::Trusted => {
+            offer.ready = true;
+            if let Some((cap, used)) = a.cap {
+                offer.slots = format!(
+                    "{used} of {cap} account slots on this Locus used (every account it ever \
+                     created for this cairn counts, deleted ones too)."
+                );
+                if used >= cap {
+                    offer.full = true;
+                    offer.slots = format!(
+                        "This cairn has used all {cap} account slots on this Locus; ask the Locus \
+                         admin to raise the cap."
+                    );
+                }
+            }
+            offer.handle =
+                account::handle_for(&plan.identity, &a.handle_domains).unwrap_or_default();
+        }
+        Some(a) => offer.why = format!("{} ({locus}: {}.)", account::NEEDS_LOCUS, a.why),
+        None => {
+            offer.why = format!(
+                "{} ({locus} could not be reached or described.)",
+                account::NEEDS_LOCUS
+            );
+        }
+    }
+    Ok(offer)
 }
 
 async fn history(pool: &PgPool, id: i64) -> Result<Vec<HistoryLine>, sqlx::Error> {
@@ -918,25 +1065,43 @@ async fn screen_with(
         .as_ref()
         .map(|e| e.labeler.get().display_name.clone())
         .unwrap_or_default();
+    let identities: Vec<IdentityView> = plans
+        .iter()
+        .map(|plan| {
+            let route = match routes.get(&plan.identity.id) {
+                _ if p.signer().is_none() => "oauth",
+                Some(true) => "managed",
+                Some(false) => "oauth",
+                None => "unknown",
+            };
+            identity_view(plan, handles.get(&plan.identity.id).cloned(), route)
+        })
+        .collect();
+    // Published: the public identity's account holds its service record.
+    let published = plans.iter().any(|plan| {
+        plan.identity.side == crate::model::labeler::registry::Side::Public
+            && plan.account == crate::model::labeler::publish::Account::Present
+            && plan.records.iter().any(|r| {
+                r.kind == RecordKind::Service
+                    && matches!(r.read, Some(model::ReadBack::Found { .. }))
+            })
+    });
+    let add = match add_offer(st, s, p, id, &plans).await {
+        Ok(a) => a,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let view = ScreenView {
         id,
         name,
-        identities: plans
+        checkable: identities
             .iter()
-            .map(|plan| {
-                let route = match routes.get(&plan.identity.id) {
-                    _ if p.signer().is_none() => "oauth",
-                    Some(true) => "managed",
-                    Some(false) => "oauth",
-                    None => "unknown",
-                };
-                identity_view(plan, handles.get(&plan.identity.id).cloned(), route)
-            })
-            .collect(),
+            .any(|i| !matches!(i.account, "none" | "twin")),
+        identities,
         history,
-        reportable: entry
-            .as_ref()
-            .and_then(|e| super::reportable::of_labeler(e, p.mode())),
+        reportable: entry.as_ref().and_then(|e| {
+            super::reportable::of_labeler(e, p.mode()).map(|r| r.unless_published(published))
+        }),
+        add,
     };
     no_store(render(
         status,
@@ -960,6 +1125,8 @@ async fn screen_with(
 pub struct ScreenQuery {
     /// Set by a finished publish.
     pub published: String,
+    /// Set by Add (`added`) or Recreate account (`recreated`).
+    pub account: String,
 }
 
 /// `GET /ui/labelers/{id}/publish`.
@@ -973,11 +1140,32 @@ pub async fn screen(
         Ok(s) => s,
         Err(r) => return r,
     };
+    match (q.published.as_str(), q.account.as_str()) {
+        ("", "added" | "recreated") => {
+            let notice = if q.account == "added" {
+                "Account added on the linked Locus and activated; nobody can sign in to it. \
+                 Publish its records below."
+            } else {
+                "Account recreated on the linked Locus with a new key; the old account's records \
+                 are gone. Publish its records below."
+            };
+            screen_with(&st, &s, id, StatusCode::OK, notice, true).await
+        }
+        _ => published_screen(&st, &s, id, &q).await,
+    }
+}
+
+async fn published_screen(
+    st: &UiState,
+    s: &super::session::Session,
+    id: i64,
+    q: &ScreenQuery,
+) -> Response {
     match q.published.as_str() {
-        "" => screen_response(&st, &s, id, StatusCode::OK, "").await,
+        "" => screen_response(st, s, id, StatusCode::OK, "").await,
         "signout-failed" => {
             let notice = format!("Published. {REVOKE_FAILED}");
-            screen_response(&st, &s, id, StatusCode::OK, &notice).await
+            screen_response(st, s, id, StatusCode::OK, &notice).await
         }
         how => {
             let name = st
@@ -991,7 +1179,7 @@ pub async fn screen(
             } else {
                 format!("Published {name}. cairn has already signed out of the labeler account.")
             };
-            screen_with(&st, &s, id, StatusCode::OK, &notice, true).await
+            screen_with(st, s, id, StatusCode::OK, &notice, true).await
         }
     }
 }
@@ -1029,6 +1217,119 @@ pub async fn refresh(
         }
     }
     no_store(see_other(&format!("/ui/labelers/{id}/publish")))
+}
+
+/// `POST /ui/labelers/{id}/publish/account` (CSRF, `labeler.setup`): Add
+/// account for the public identity that has none, or Recreate account for
+/// one whose account is gone (`op` `add` or `recreate`, the latter with
+/// `confirm`), on the linked Locus through the trust link only
+/// ([`crate::model::labeler::account::add`]); then its records are read
+/// back. Form: `email`.
+pub async fn account_post(
+    State(st): State<UiState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    use crate::model::labeler::account::{self, AccountError, AddKind};
+    use crate::model::labeler::registry::Side;
+    let f = form(&body);
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, f.get("csrf").map(String::as_str)) {
+        return r;
+    }
+    let Some(p) = st.flows.publisher() else {
+        return unavailable();
+    };
+    match super::labelers::may(&st.pool, &s.did, super::labelers::Perm::Setup, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(event = "ui_labeler_refused", did = %s.did, labeler = id, op = "account");
+            return no_store(page(
+                StatusCode::FORBIDDEN,
+                "refused",
+                "Adding a labeler's account needs the labeler.setup permission.",
+            ));
+        }
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let Some(entry) = p.registry.entry(id) else {
+        return no_store(page(StatusCode::NOT_FOUND, "publish", "No such labeler."));
+    };
+    if entry.labeler.get().state == "retired" {
+        return screen_response(&st, &s, id, StatusCode::CONFLICT, DISABLED_NO_PUBLISH).await;
+    }
+    let op = f.get("op").map_or("", String::as_str);
+    if op == "recreate" && f.get("confirm").map(String::as_str) != Some("on") {
+        return screen_response(
+            &st,
+            &s,
+            id,
+            StatusCode::BAD_REQUEST,
+            "Tick the box first: the old account's records are gone, and the new account has a new key.",
+        )
+        .await;
+    }
+    let locus = match crate::model::labeler::linked_locus::url(&st.pool).await {
+        Ok(Some((u, _))) => u,
+        Ok(None) => {
+            return screen_response(&st, &s, id, StatusCode::CONFLICT, account::NEEDS_LOCUS).await;
+        }
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let ctx = account::Ctx {
+        pool: &st.pool,
+        http: st.flows.http(),
+        registry: &p.registry,
+        signer: p.signer(),
+        actor: &s.did,
+        labeler_id: id,
+        side: Side::Public,
+    };
+    let email = f.get("email").map_or("", String::as_str);
+    let r = account::add(&ctx, &locus, email).await;
+    if let Err(e) = p.registry.reload(id).await {
+        return Error::from(e).into_response();
+    }
+    match r {
+        Ok(kind) => {
+            // Read the new account's records (none yet), so the screen
+            // offers Publish at once.
+            if let Some(entry) = p.registry.entry(id) {
+                let l = entry.labeler.get();
+                if let Some(i) = l.identity(Side::Public)
+                    && let Err(e) =
+                        read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, i).await
+                {
+                    return Error::from(e).into_response();
+                }
+            }
+            tracing::info!(event = "ui_labeler_account_added", did = %s.did, labeler = id,
+                           recreated = kind == AddKind::Recreate);
+            let done = if kind == AddKind::Recreate {
+                "recreated"
+            } else {
+                "added"
+            };
+            no_store(see_other(&format!(
+                "/ui/labelers/{id}/publish?account={done}"
+            )))
+        }
+        Err(AccountError::Refused(m) | AccountError::Partial(m)) => {
+            screen_response(&st, &s, id, StatusCode::BAD_REQUEST, &m).await
+        }
+        Err(AccountError::Setup(e)) => {
+            tracing::error!(event = "labeler_account_add_failed", error = %e);
+            no_store(page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "publish",
+                "The account could not be saved.",
+            ))
+        }
+    }
 }
 
 /// `POST /ui/labelers/{id}/publish`: start a publish session for one

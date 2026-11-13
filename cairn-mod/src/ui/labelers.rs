@@ -215,6 +215,10 @@ struct ListTemplate<'a> {
     locus_key: String,
     /// The line the Locus admin runs to pin it.
     set_key: String,
+    /// The linked Locus's URL (set, or the default), or empty.
+    linked_locus: String,
+    /// It is the setting, not the default.
+    linked_set: bool,
 }
 
 /// The identity facts the registry does not hold.
@@ -270,9 +274,10 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let extra = extras(&st.pool).await?;
         let drift = model_publish::drift(&st.pool, p.registry(), p.mode_now()).await?;
         let can = may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await?;
-        Ok::<_, sqlx::Error>((status, extra, drift, can))
+        let linked = crate::model::labeler::linked_locus::url(&st.pool).await?;
+        Ok::<_, sqlx::Error>((status, extra, drift, can, linked))
     };
-    let (status, extra, drift, can_create) = match gathered.await {
+    let (status, extra, drift, can_create, linked) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
@@ -315,7 +320,9 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
                         )
                     })
                     .collect(),
-                records: if drifting.is_empty() {
+                records: if public.is_some_and(model_publish::no_account) {
+                    "not published (no account)".into()
+                } else if drifting.is_empty() {
                     "in sync".into()
                 } else {
                     drifting.join(", ")
@@ -350,8 +357,36 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
             can_create,
             locus_key,
             set_key,
+            linked_locus: linked.as_ref().map(|(u, _)| u.clone()).unwrap_or_default(),
+            linked_set: linked.is_some_and(|(_, set)| set),
         },
     ))
+}
+
+/// `POST /ui/configure/labelers/locus` (CSRF, `instance.labelers`): set the
+/// linked Locus (`url`; empty for the default,
+/// [`crate::model::labeler::linked_locus`]).
+pub async fn locus_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    match may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await {
+        Ok(true) => {}
+        Ok(false) => return forbidden(Perm::InstanceLabelers),
+        Err(e) => return Error::from(e).into_response(),
+    }
+    let f = Fields::parse(&body);
+    match crate::model::labeler::linked_locus::set(&st.pool, &s.did, f.get("url")).await {
+        Ok(()) => {
+            tracing::info!(event = "ui_linked_locus_set", did = %s.did);
+            no_store(see_other(&format!("{LIST_PATH}#linked-locus")))
+        }
+        Err(e) => setup_refusal(e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1103,6 +1138,11 @@ async fn labeler_page_with(
         "reasons" => summary_of("reasons", n_rea, removed_rea, reasons.len(), &q),
         _ => String::new(),
     };
+    // Not reportable in apps until its service record is published.
+    let published = match model_publish::service_published(&st.pool, &l).await {
+        Ok(p) => p,
+        Err(e) => return Error::from(e).into_response(),
+    };
     no_store(render(
         status_code,
         &LabelerTemplate {
@@ -1131,6 +1171,7 @@ async fn labeler_page_with(
             // (live editing updates it beside the form).
             reportable: if tab.is_empty() || tab == "reporting" {
                 super::reportable::of_labeler(&entry, p.mode_now())
+                    .map(|r| r.unless_published(published))
             } else {
                 None
             },

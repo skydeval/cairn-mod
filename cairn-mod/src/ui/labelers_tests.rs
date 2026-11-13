@@ -372,7 +372,10 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
     // It publishes no record.
     let (code, publish) = e.get(a, &format!("/ui/labelers/{id}/publish")).await;
     assert_eq!(code, 200, "{publish}");
-    assert!(publish.contains("publishes no record"), "{publish}");
+    assert!(
+        publish.contains("Private twin: not published to any account by design"),
+        "{publish}"
+    );
     for (n, form) in [(8u8, vec![("op", "done")]), (9, vec![]), (10, vec![])] {
         let (code, to) = e.post(a, &step(n), &form).await;
         assert_eq!(code, 303, "step {n}: {to}");
@@ -1013,7 +1016,8 @@ async fn an_unregistered_pds_falls_back_and_trusted_refusals_are_shown(pool: PgP
     let (code, page) = e.post(a, &step3, &create_form(&pds, "")).await;
     assert_eq!(code, 400, "{page}");
     assert!(
-        page.contains("used every labeler account") && page.contains("LabelerAccountCapReached"),
+        page.contains("used all 0 account slots on this Locus")
+            && page.contains("LabelerAccountCapReached"),
         "{page}"
     );
     assert_eq!(account_row(&e, id).await, (None, None, None));

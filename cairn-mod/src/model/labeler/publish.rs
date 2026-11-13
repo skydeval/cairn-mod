@@ -19,6 +19,12 @@
 //!   serves, else a fresh resolution), stored in `labeler_publish` as `ok`
 //!   (CID and value), `missing` or `failed`. It runs after every publish,
 //!   with the hourly document check, and on the Publish screen's Refresh.
+//!   First, `getRepoStatus` there ([`account_at`]): an account the PDS has
+//!   deleted, or holds taken down, suspended or deactivated, is stored for
+//!   each record as that state ([`ReadBack::AccountGone`],
+//!   [`ReadBack::AccountDown`]), not as a failed read. An identity with no
+//!   account at all ([`no_account`]) is not read: its rows' read state is
+//!   cleared, so it is neither drift nor a failure.
 //! - **Drift** ([`status_of`], [`drift`]): the diff between the record cairn
 //!   would write now and the last read-back, ignoring `createdAt`, with
 //!   `labelValueDefinitions` compared as a set keyed by `identifier` and
@@ -138,6 +144,31 @@ pub fn profile_status(local: &Value, read: Option<&ReadBack>) -> RecordStatus {
         other => other.clone(),
     });
     status_of(Some(&super::profile::owned(local, local)), read.as_ref())
+}
+
+/// Whether identity `i` has no PDS account: a cairn-hosted `did:web` with no
+/// `pds_url` (cairn's served document then names no `#atproto_pds`). Its
+/// records are not read back (there is nowhere to read them), so it is
+/// neither drift nor a failed read: the Publish screen says it has no
+/// account. A twin is so by design ( A1: its profile and
+/// definitions are served to prism privately).
+pub fn no_account(i: &Identity) -> bool {
+    i.doc_mode == DocMode::CairnWeb && i.pds_url.is_none()
+}
+
+/// The account of an identity, as its last read-back found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Account {
+    /// It has one (or its PDS did not say otherwise).
+    Present,
+    /// It has none ([`no_account`]).
+    None,
+    /// Its PDS has no such account any more (`RepoNotFound`, or status
+    /// `deleted`): cairn can create it again.
+    Gone,
+    /// Its PDS holds it `takendown`, `suspended` or `deactivated`: only the
+    /// PDS admin can restore it.
+    Down(String),
 }
 
 /// The record kinds identity `i` of labeler `l` publishes. A further
@@ -303,6 +334,13 @@ pub enum ReadBack {
     Missing,
     /// The read failed (the reason, fixed text).
     Failed(String),
+    /// The account is gone from its PDS ([`Account::Gone`]). Stored as
+    /// `read_state = 'failed'` with `read_value = {"account": "gone"}`, so
+    /// no migration was needed (an older binary reads it as a failed read).
+    AccountGone,
+    /// The account is `takendown`, `suspended` or `deactivated` at its PDS
+    /// ([`Account::Down`]); stored as `failed` with `{"account": <status>}`.
+    AccountDown(String),
 }
 
 /// A record's state against its read-back.
@@ -320,13 +358,18 @@ pub enum RecordStatus {
     NotRead,
     /// The local record cannot be computed (no effective mode).
     NotComputed,
+    /// The account is gone from its PDS.
+    AccountGone,
+    /// The account is taken down, suspended or deactivated at its PDS.
+    AccountDown(String),
 }
 
 impl RecordStatus {
     /// Whether this state is drift for the status-header banner: a diff, or
     /// a record missing from a readable repo. A failed read is not: it is
     /// usually a labeler whose DID document names no `#atproto_pds` yet
-    /// (setup unfinished), and the labeler's own page shows it.
+    /// (setup unfinished), and the labeler's own page shows it. Nor is an
+    /// account that is gone or down: the Publish screen says so plainly.
     pub fn drifts(&self) -> bool {
         matches!(self, Self::Drift(_) | Self::Missing)
     }
@@ -340,6 +383,8 @@ impl RecordStatus {
             Self::Unreadable => "unreadable",
             Self::NotRead => "not read yet",
             Self::NotComputed => "not computed",
+            Self::AccountGone => "account missing",
+            Self::AccountDown(_) => "account down",
         }
     }
 }
@@ -353,6 +398,8 @@ pub fn status_of(local: Option<&Value>, read: Option<&ReadBack>) -> RecordStatus
         None => RecordStatus::NotRead,
         Some(ReadBack::Missing) => RecordStatus::Missing,
         Some(ReadBack::Failed(_)) => RecordStatus::Unreadable,
+        Some(ReadBack::AccountGone) => RecordStatus::AccountGone,
+        Some(ReadBack::AccountDown(s)) => RecordStatus::AccountDown(s.clone()),
         Some(ReadBack::Found { value, .. }) => {
             let d = diff(local, value);
             if d.is_empty() {
@@ -427,7 +474,13 @@ pub async fn rows(pool: &PgPool, identity_ids: &[i64]) -> Result<Vec<PublishRow>
                     value: r.3.unwrap_or(Value::Null),
                 }),
                 Some("missing") => Some(ReadBack::Missing),
-                Some("failed") => Some(ReadBack::Failed("the last read failed".into())),
+                Some("failed") => Some(
+                    match r.3.as_ref().and_then(|v| v.get("account")?.as_str()) {
+                        Some("gone") => ReadBack::AccountGone,
+                        Some(s) => ReadBack::AccountDown(s.to_owned()),
+                        None => ReadBack::Failed("the last read failed".into()),
+                    },
+                ),
                 _ => None,
             };
             Some(PublishRow {
@@ -458,10 +511,16 @@ pub async fn store_read(
     kind: RecordKind,
     read: &ReadBack,
 ) -> Result<(), sqlx::Error> {
+    let account = match read {
+        ReadBack::AccountGone => Some(json!({"account": "gone"})),
+        ReadBack::AccountDown(s) => Some(json!({"account": s})),
+        _ => None,
+    };
     let (cid, value, state) = match read {
         ReadBack::Found { cid, value } => (Some(cid.as_str()), Some(value), "ok"),
         ReadBack::Missing => (None, None, "missing"),
         ReadBack::Failed(_) => (None, None, "failed"),
+        ReadBack::AccountGone | ReadBack::AccountDown(_) => (None, account.as_ref(), "failed"),
     };
     sqlx::query(
         "INSERT INTO labeler_publish (identity_id, record_kind, read_cid, read_value, read_at,
@@ -616,7 +675,62 @@ pub async fn get_record(http: &HttpClient, pds: &Url, did: &str, collection: &st
     }
 }
 
-/// Read back every record of identity `i` of `l` and store each.
+/// The account's state at `pds`, from an unauthenticated
+/// `com.atproto.sync.getRepoStatus`: `Some(AccountGone)` for
+/// `RepoNotFound` or status `deleted`; `Some(AccountDown(status))` for
+/// `takendown`, `suspended` or `deactivated` (as status, or as the
+/// `RepoTakendown`, `RepoSuspended` or `RepoDeactivated` error); `None`
+/// for an active account or any answer that says neither (the records are
+/// then read as usual, and a failure there is a failed read).
+pub async fn account_at(http: &HttpClient, pds: &Url, did: &str) -> Option<ReadBack> {
+    let base = pds.as_str().trim_end_matches('/');
+    let mut url = Url::parse(&format!("{base}/xrpc/com.atproto.sync.getRepoStatus")).ok()?;
+    url.query_pairs_mut().append_pair("did", did);
+    let a = http.get(&url, HeaderMap::new(), READ_LIMITS).await.ok()?;
+    let body: Value = serde_json::from_slice(&a.body).unwrap_or(Value::Null);
+    let word = match a.status {
+        200 if body["active"].as_bool() == Some(false) => body["status"].as_str()?.to_owned(),
+        400 => match body["error"].as_str()? {
+            "RepoNotFound" => "deleted".to_owned(),
+            "RepoTakendown" => "takendown".to_owned(),
+            "RepoSuspended" => "suspended".to_owned(),
+            "RepoDeactivated" => "deactivated".to_owned(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match word.as_str() {
+        "deleted" => Some(ReadBack::AccountGone),
+        "takendown" | "suspended" | "deactivated" => Some(ReadBack::AccountDown(word)),
+        _ => None,
+    }
+}
+
+/// Forget identity `identity_id`'s read-backs: it has no account, so there
+/// is nothing to read and nothing earlier read still holds. Notifies only
+/// when a row changed.
+async fn forget_reads(pool: &PgPool, identity_id: i64) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let changed = sqlx::query(
+        "UPDATE labeler_publish
+         SET read_state = NULL, read_cid = NULL, read_value = NULL, read_at = NULL
+         WHERE identity_id = $1 AND read_state IS NOT NULL",
+    )
+    .bind(identity_id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if changed > 0 {
+        super::notify_publish(&mut conn, identity_id).await?;
+    }
+    Ok(())
+}
+
+/// Read back every record of identity `i` of `l` and store each. An
+/// identity with no account ([`no_account`]) is not read: its earlier
+/// read-backs are forgotten and none is returned. An account its PDS says
+/// is gone or down is stored so for each record ([`account_at`]), with no
+/// record read.
 ///
 /// # Errors
 ///
@@ -628,7 +742,19 @@ pub async fn read_back(
     l: &Labeler,
     i: &Identity,
 ) -> Result<Vec<(RecordKind, ReadBack)>, sqlx::Error> {
+    if no_account(i) {
+        forget_reads(pool, i.id).await?;
+        return Ok(Vec::new());
+    }
     let pds = pds_of(resolver, i).await;
+    let lost = match &pds {
+        Ok(pds) => account_at(http, pds, &i.did).await,
+        Err(_) => None,
+    };
+    if let Some(lost) = &lost {
+        tracing::warn!(event = "labeler_account_missing", did = %i.did,
+                       state = match lost { ReadBack::AccountDown(s) => s.as_str(), _ => "deleted" });
+    }
     let mut out = Vec::new();
     // The profile is read when cairn has one for the identity, or keeps the
     // account's original (an unpublish puts it back).
@@ -646,9 +772,10 @@ pub async fn read_back(
         }
     }
     for kind in kinds {
-        let read = match &pds {
-            Ok(pds) => get_record(http, pds, &i.did, kind.collection()).await,
-            Err(why) => ReadBack::Failed(why.clone()),
+        let read = match (&pds, &lost) {
+            (_, Some(lost)) => lost.clone(),
+            (Ok(pds), None) => get_record(http, pds, &i.did, kind.collection()).await,
+            (Err(why), None) => ReadBack::Failed(why.clone()),
         };
         if let ReadBack::Failed(why) = &read {
             tracing::warn!(event = "service_record_read_failed", did = %i.did,
@@ -775,9 +902,36 @@ pub struct IdentityPlan {
     /// The account's original profile is kept (cairn wrote the profile):
     /// whether it holds an image. An unpublish puts it back.
     pub profile_original: Option<bool>,
+    /// The identity's account. Without one ([`Account::None`]) the plan has
+    /// no records.
+    pub account: Account,
 }
 
 impl IdentityPlan {
+    /// Why nothing can be written to this identity's account, when it has
+    /// none that cairn can write to.
+    fn account_blocked(&self) -> Option<String> {
+        let twin = self.identity.side == Side::Private;
+        match &self.account {
+            Account::Present => None,
+            Account::None if twin => Some(
+                "nothing to publish: a private twin has no account by design; its profile and label \
+                 definitions are served to prism privately"
+                    .into(),
+            ),
+            Account::None => Some(
+                "nothing to publish: this identity has no PDS account; it needs an account first"
+                    .into(),
+            ),
+            Account::Gone => Some(
+                "nothing to publish: the account is gone from its PDS; recreate it first".into(),
+            ),
+            Account::Down(s) => Some(format!(
+                "nothing to publish: the account is {s} on its PDS; the PDS admin must restore it"
+            )),
+        }
+    }
+
     /// The content hash of what this plan would write: the records
     /// it writes, without `createdAt`, and the document entries it sets, as
     /// hex SHA-256.
@@ -810,6 +964,9 @@ impl IdentityPlan {
 
     /// Why a publish cannot start from this plan, if it cannot.
     pub fn blocked(&self) -> Option<String> {
+        if let Some(why) = self.account_blocked() {
+            return Some(why);
+        }
         if let Some(r) = self.records.iter().find(|r| {
             matches!(
                 r.status,
@@ -877,6 +1034,9 @@ impl IdentityPlan {
 
     /// Why an unpublish cannot start from this plan, if it cannot.
     pub fn unpublish_blocked(&self) -> Option<String> {
+        if self.account != Account::Present {
+            return Some("nothing to unpublish: no record is published (no account)".into());
+        }
         if let Some(r) = self
             .records
             .iter()
@@ -1047,6 +1207,21 @@ pub async fn identity_plan(
             read,
         });
     }
+    // No account: nothing to read or write, so no records (the stored rows
+    // are stale reads at most).
+    let account = if no_account(i) {
+        records.clear();
+        Account::None
+    } else {
+        records
+            .iter()
+            .find_map(|r| match &r.read {
+                Some(ReadBack::AccountGone) => Some(Account::Gone),
+                Some(ReadBack::AccountDown(s)) => Some(Account::Down(s.clone())),
+                _ => None,
+            })
+            .unwrap_or(Account::Present)
+    };
     Ok(IdentityPlan {
         identity: i.clone(),
         records,
@@ -1055,7 +1230,29 @@ pub async fn identity_plan(
             .then_some(mode)
             .flatten(),
         profile_original,
+        account,
     })
+}
+
+/// Whether labeler `l`'s public identity has published its service record:
+/// it has an account, and the last read-back found the record there. Until
+/// then apps cannot show it, so it is not reportable in apps
+/// ([`crate::ui::reportable`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn service_published(pool: &PgPool, l: &Labeler) -> Result<bool, sqlx::Error> {
+    let Some(i) = l.identity(Side::Public) else {
+        return Ok(false);
+    };
+    if no_account(i) {
+        return Ok(false);
+    }
+    Ok(rows(pool, &[i.id])
+        .await?
+        .iter()
+        .any(|r| r.kind == RecordKind::Service && matches!(r.read, Some(ReadBack::Found { .. }))))
 }
 
 /// A record without `createdAt` (the plan holds it so; the write sets it).

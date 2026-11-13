@@ -246,6 +246,11 @@ async fn current(
         ReadBack::Failed(why) => Err(Fail::Failed(format!(
             "{collection} could not be read before the {what} ({why}); nothing more was written."
         ))),
+        // `get_record` reads a record, not the account's state.
+        ReadBack::AccountGone | ReadBack::AccountDown(_) => Err(Fail::Failed(format!(
+            "{collection} could not be read before the {what} (the account is not active); \
+             nothing more was written."
+        ))),
     }
 }
 

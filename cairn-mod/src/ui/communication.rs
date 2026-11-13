@@ -355,10 +355,16 @@ pub async fn edit(
         // Back to this template's screen, at the form.
         Ok(_) => {
             after_write(&st).await;
-            no_store(see_other_at(
+            let back = no_store(see_other_at(
                 &format!("{TEMPLATES_PATH}/{id}"),
                 "template-edit",
-            ))
+            ));
+            // The trail names the template: a rename redraws the page.
+            if super::live::renamed(&v.name, f.get("was")) {
+                super::live::navigate(back)
+            } else {
+                back
+            }
         }
         Err(e) => match form_error(e) {
             Ok(msg) => {

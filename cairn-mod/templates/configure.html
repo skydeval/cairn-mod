@@ -56,7 +56,7 @@
 <label>Level id (empty: remove the mapping) <input name="level"></label>
 <button>Save</button></form></section>{% endif %}
 {% if tab == "sets" %}<section class="card" id="create-set" hx-target="this"><h2>Create a set</h2>
-<form method="post" action="/ui/configure/sets" class="stack" hx-post="/ui/configure/sets">{% call csrf_input() %}<input type="hidden" name="op" value="create">
+<form method="post" action="/ui/configure/sets" class="stack" hx-post="/ui/configure/sets">{% call csrf_input() %}<input type="hidden" name="op" value="create"><input type="hidden" name="was" value="{{ set_name }}">
 <label>Name <input name="name" required></label>
 <label>Description <input name="description"></label>
 <button>Create</button></form></section>{% endif %}

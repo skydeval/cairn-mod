@@ -682,18 +682,25 @@ async fn sets_post(st: &UiState, s: &Session, f: &Fields) -> Response {
             tracing::info!(event = "ui_set_changed", did = %s.did, op = f.get("op"));
             // A new or changed set: its values; a deleted one: the list,
             // with a notice.
+            // The trail names the set shown: a set created or deleted
+            // redraws the page (`super::live::Navigate`).
             if f.get("op") == "delete" {
-                return no_store(see_other(&nav::with_outcome(
+                return super::live::navigate(no_store(see_other(&nav::with_outcome(
                     "/ui/configure/sets",
                     "deleted",
-                )));
+                ))));
             }
             let mut q = url::form_urlencoded::Serializer::new(String::new());
             q.append_pair("set", &name);
-            no_store(see_other_at(
+            let back = no_store(see_other_at(
                 &format!("/ui/configure/sets?{}", q.finish()),
                 "set-values",
-            ))
+            ));
+            if f.get("op") == "create" && super::live::renamed(&name, f.get("was")) {
+                super::live::navigate(back)
+            } else {
+                back
+            }
         }
         Err(e) => xrpc_refusal(&e),
     }

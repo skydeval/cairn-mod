@@ -30,6 +30,7 @@ pub mod import;
 pub mod keyring;
 pub mod keys;
 pub mod lifecycle;
+pub mod linked_locus;
 pub mod locus;
 pub mod managed;
 pub mod profile;

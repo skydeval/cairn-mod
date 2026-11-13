@@ -10,7 +10,7 @@
 <p class="note-warning">{{ note }}</p>
 {% if !form.error.is_empty() %}<div class="banner bad">{{ form.error }}</div>{% endif %}
 <form method="post" action="/ui/communication-templates/{{ id }}/edit" class="stack template-form" hx-post="/ui/communication-templates/{{ id }}/edit">
-<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ form.name }}">
 <label>Name <input name="name" value="{{ form.name }}" required></label>
 <label>Subject <input name="subject" value="{{ form.subject }}" required></label>
 <label>Language <input name="lang" value="{{ form.lang }}" placeholder="en"></label>

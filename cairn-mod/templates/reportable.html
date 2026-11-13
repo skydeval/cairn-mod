@@ -1,2 +1,3 @@
-<section id="reportable" data-oob class="card reportable{% if r.no_posts %} no-posts{% endif %}"><p class="reportable-what"><strong>Reportable in apps:</strong> {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>
+<section id="reportable" data-oob class="card reportable{% if r.no_posts || r.unpublished %} no-posts{% endif %}">{% if r.unpublished %}<p class="reportable-what not-published"><strong>Not reportable yet:</strong> not published. Apps cannot show a labeler whose record is not in its account.</p>
+<p class="muted reportable-once">Once published, reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% else %}<p class="reportable-what"><strong>Reportable in apps:</strong> {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}
 <p class="muted">{{ crate::ui::reportable::SUBSCRIBERS_ONLY }}</p></section>

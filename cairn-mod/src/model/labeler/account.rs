@@ -27,6 +27,10 @@
 //! 5. **Activate.** `com.atproto.server.activateAccount`, retried with a
 //!    short backoff (the PDS may have read a cached document).
 //!
+//! The Publish screen's **Add account** and **Recreate account** ([`add`])
+//! run the same steps for an active labeler's public identity, on the
+//! linked Locus ([`super::linked_locus`]) and by the trusted path only.
+//!
 //! **Secrets.** The password, the tokens and the temporary key are held in
 //! memory for the request only, zeroed when dropped; none is stored, logged
 //! or put in the audit row, which names the DID, handle, PDS and repo key.
@@ -357,6 +361,24 @@ fn identity_of(ctx: &Ctx<'_>) -> Result<Identity, AccountError> {
     Ok(i)
 }
 
+/// Why an account is created: the wizard's step 3, or the Publish page's
+/// Add or Recreate account ([`add`]), which take the trusted path only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Wizard,
+    Add,
+    Recreate,
+}
+
+/// What a create call's refusals are told in: the PDS's cap on this
+/// cairn's accounts, when its probe named one, and whether this recreates
+/// an account the PDS deleted.
+#[derive(Debug, Clone, Copy)]
+struct Words {
+    cap: Option<u64>,
+    recreate: bool,
+}
+
 /// The create call (step 3), by `route`. Nothing is created on an error.
 async fn create_call(
     ctx: &Ctx<'_>,
@@ -365,6 +387,7 @@ async fn create_call(
     aud: &str,
     body: &mut Value,
     proof: &str,
+    said: Words,
 ) -> Result<Created, AccountError> {
     let answer = match route {
         Route::Standard => {
@@ -407,9 +430,18 @@ async fn create_call(
         let status = a.status;
         let words = pds_words(a);
         return Err(refused(if words.starts_with("LabelerAccountCapReached") {
+            // Every account ever created counts, deleted ones included.
+            let n = said.cap.map_or_else(|| "its".to_owned(), |c| c.to_string());
             format!(
-                "This cairn has used every labeler account the PDS allows it ({words}); a PDS \
-                 admin can raise the cap. Nothing was created."
+                "This cairn has used all {n} account slots on this Locus ({words}); ask the \
+                 Locus admin to raise the cap. Nothing was created."
+            )
+        } else if said.recreate && words.starts_with("AlreadyExists") {
+            // A Locus deletes an account in a job; until it has run, the DID
+            // still has a repo there.
+            format!(
+                "Locus is still deleting the old account; try again in a minute ({words}). \
+                 Nothing was created."
             )
         } else if route == Route::Trusted && status == 401 && !words.starts_with("InvalidDidProof")
         {
@@ -544,6 +576,10 @@ async fn complete(
 ///
 /// [`AccountError`].
 pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
+    create_as(ctx, form, Purpose::Wizard).await
+}
+
+async fn create_as(ctx: &Ctx<'_>, form: Form, purpose: Purpose) -> Result<Route, AccountError> {
     let i = identity_of(ctx)?;
     let pds = setup::pds_of(&form.pds_url).map_err(|e| refused(e.to_string()))?;
     let handle = crate::clients::handle::normalize(&form.handle)
@@ -553,7 +589,15 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
         return Err(refused("Give the account's email address."));
     }
     let aud = pds_did(ctx.http, &pds).await?;
-    let route = probe(ctx.http, ctx.signer, &pds, &aud).await.route;
+    let access = probe(ctx.http, ctx.signer, &pds, &aud).await;
+    let route = access.route;
+    if purpose != Purpose::Wizard && route != Route::Trusted {
+        return Err(refused(format!("{NEEDS_LOCUS} ({}).", access.why)));
+    }
+    let said = Words {
+        cap: access.cap.map(|(cap, _)| cap),
+        recreate: purpose == Purpose::Recreate,
+    };
     if route == Route::Standard && form.password.is_empty() {
         return Err(refused("Give the account a password."));
     }
@@ -603,7 +647,7 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
             return Err(e.into());
         }
     }
-    let created = match create_call(ctx, route, &pds, &aud, &mut body, &proof).await {
+    let created = match create_call(ctx, route, &pds, &aud, &mut body, &proof, said).await {
         Err(AccountError::Partial(why)) if route == Route::Trusted => {
             return Err(abandon(ctx, &i.did, &pds, &why).await);
         }
@@ -628,6 +672,121 @@ pub async fn create(ctx: &Ctx<'_>, form: Form) -> Result<Route, AccountError> {
         }
         other => other.map(|()| route),
     }
+}
+
+/// Said where no linked Locus can take an account ([`add`]).
+pub const NEEDS_LOCUS: &str =
+    "Adding an account needs a linked Aurora Locus. Register this cairn on a Locus first.";
+
+/// The handle an added account takes: the identity's own host when cairn
+/// serves that handle's proof (a `did:web` of its origin's host,
+/// [`crate::xrpc::discovery::handle_proof`]); else its host's first label
+/// under the Locus's first handle domain, as the wizard's step 3 offers.
+pub fn handle_for(i: &Identity, handle_domains: &[String]) -> Option<String> {
+    let origin = crate::config::NormalizedUrl::parse(&i.origin).ok()?;
+    if i.did == crate::xrpc::discovery::did_web_of(&origin) {
+        return Some(origin.host().to_owned());
+    }
+    let label = i.host.split('.').next().filter(|l| !l.is_empty())?;
+    let domain = handle_domains.first()?.trim_start_matches('.');
+    (!domain.is_empty()).then(|| format!("{label}.{domain}"))
+}
+
+/// How [`add`] stands for an identity: what the Publish page offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddKind {
+    /// No account: Add account.
+    Add,
+    /// Its PDS says the account is gone: Recreate account.
+    Recreate,
+}
+
+/// Add a cairn-managed account for public identity `ctx.side` (a
+/// cairn-hosted `did:web` with none) at the linked Locus `locus`, or
+/// recreate one its PDS says is gone (`RepoNotFound` or `deleted`): the
+/// wizard's step-3 trusted path ([`create`]), and only that path, so nobody
+/// can sign in to the account. The temporary key and the handle proof are
+/// served before `createLabelerAccount`; the account's `signingKey` and
+/// `pdsEndpoint` are stored, and so served as `#atproto` and
+/// `#atproto_pds`, before `activateAccount`; a failure after the create
+/// deletes the account again (`deleteLabelerAccount`) and clears the
+/// identity's account fields. Never a twin (it has no account by design),
+/// never over an account that is there or taken down, suspended or
+/// deactivated (only the PDS admin restores those), and not while an
+/// earlier account's deletion is still queued.
+///
+/// # Errors
+///
+/// [`AccountError`]: [`AccountError::Refused`] when nothing was created.
+pub async fn add(ctx: &Ctx<'_>, locus: &str, email: &str) -> Result<AddKind, AccountError> {
+    if ctx.side != Side::Public {
+        return Err(refused(
+            "A private twin has no account, by design; nothing was created.",
+        ));
+    }
+    let i = identity_of(ctx)?;
+    let kind = match &i.pds_url {
+        None => AddKind::Add,
+        Some(pds) => {
+            let url = url::Url::parse(pds)
+                .map_err(|_| refused("The identity's PDS URL is not usable."))?;
+            match super::publish::account_at(ctx.http, &url, &i.did).await {
+                Some(super::publish::ReadBack::AccountGone) => AddKind::Recreate,
+                Some(super::publish::ReadBack::AccountDown(s)) => {
+                    let s = if s == "takendown" {
+                        "taken down"
+                    } else {
+                        s.as_str()
+                    };
+                    return Err(refused(format!(
+                        "The account is {s} on its PDS; the PDS admin must restore it. cairn does \
+                         not recreate it."
+                    )));
+                }
+                _ => {
+                    return Err(refused(
+                        "The identity's account is still at its PDS; nothing was created.",
+                    ));
+                }
+            }
+        }
+    };
+    let pending: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM labeler_account_deletion WHERE did = $1)")
+            .bind(&i.did)
+            .fetch_one(ctx.pool)
+            .await
+            .map_err(SetupError::from)?;
+    if pending {
+        return Err(refused(
+            "cairn is still deleting an earlier account of this identity at its PDS; try again in \
+             a few minutes.",
+        ));
+    }
+    let pds = setup::pds_of(locus).map_err(|e| refused(format!("{NEEDS_LOCUS} ({e}).")))?;
+    let aud = pds_did(ctx.http, &pds)
+        .await
+        .map_err(|e| refused(format!("{NEEDS_LOCUS} ({e})")))?;
+    let access = probe(ctx.http, ctx.signer, &pds, &aud).await;
+    if access.route != Route::Trusted {
+        return Err(refused(format!("{NEEDS_LOCUS} ({}).", access.why)));
+    }
+    let handle = handle_for(&i, &access.handle_domains).ok_or_else(|| {
+        refused("cairn has no handle to give the account: its DID is not its host's did:web, and the Locus names no handle domain.")
+    })?;
+    let form = Form {
+        pds_url: pds,
+        handle,
+        email: email.to_owned(),
+        password: Zeroizing::new(String::new()),
+        invite_code: String::new(),
+    };
+    let purpose = match kind {
+        AddKind::Add => Purpose::Add,
+        AddKind::Recreate => Purpose::Recreate,
+    };
+    create_as(ctx, form, purpose).await?;
+    Ok(kind)
 }
 
 /// A trusted-path account that was not activated: nobody can sign in to

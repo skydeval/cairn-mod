@@ -425,9 +425,13 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     assert!(html.contains(
         "cairn only gets permission to write the labeler profile and the report reasons, and change the identity document"
     ), "{html}");
-    // The fixture's labeler has no reasons: apps can report nothing to it.
+    // Not published yet, so not reportable; once it is, the fixture's
+    // labeler has no reasons: apps can report nothing to it.
     assert!(
-        html.contains("Reportable in apps:</strong> nothing. This instance is in community mode")
+        html.contains("Not reportable yet:</strong> not published.")
+            && html.contains(
+                "Once published, reportable in apps: nothing. This instance is in community mode"
+            )
             && html.contains("no report reasons"),
         "{html}"
     );
@@ -1493,4 +1497,424 @@ async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_orig
     );
     assert!(profile::original(&pool, identity).await.unwrap().is_none());
     assert!(drift(pool.clone()).await.is_empty(), "restored on purpose");
+}
+
+// ---------------------------------------------------------------------------
+// No account, Add account and Recreate account (the primary, labeler 1: a
+// cairn-hosted did:web public identity and twin, both without a pds_url)
+// ---------------------------------------------------------------------------
+
+const CAIRN: &str = "did:web:mod.example";
+const TWIN: &str = "did:web:labels-private.mod.example";
+
+/// The trust link, unpinned (the label key's `#atproto_labeler` form).
+fn trust() -> TrustLink {
+    TrustLink::from(crate::auth::outbound::ServiceSigner::new(
+        CAIRN,
+        Arc::new(SigningKey::from_bytes([0x42; 32])),
+        Arc::new(crate::clock::SystemClock),
+    ))
+}
+
+/// [`env_with`] with the trust link, the admin an owner (so it holds
+/// `labeler.setup` on labeler 1), and the PDS stub's URL.
+async fn account_env(pool: &PgPool) -> (Env, String) {
+    let e = env_with(pool, Kind::Moderation, Some(trust())).await;
+    sqlx::query(
+        "UPDATE member SET instance_role_id = (SELECT id FROM role WHERE built_in = 'owner')
+         WHERE did = $1",
+    )
+    .bind(ADMIN)
+    .execute(pool)
+    .await
+    .unwrap();
+    let pds = e.plc.state()["data"][DID]["services"]["atproto_pds"]["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (e, pds)
+}
+
+/// A labeler whose public identity is a cairn-hosted `did:web` with a real
+/// domain for a handle ([`L2`]), no account and no twin: its id.
+async fn l2(e: &Env) -> i64 {
+    let key = SigningKey::from_bytes([0x66; 32]);
+    let id = insert_labeler(
+        &e.pool,
+        "eu-web",
+        Kind::Moderation,
+        NewIdentity {
+            did: L2,
+            origin: "https://eu.labelers.test",
+            key: Some(&key),
+        },
+        None,
+    )
+    .await;
+    e.publisher.registry().reload(id).await.unwrap();
+    id
+}
+
+/// [`l2`]'s DID.
+const L2: &str = "did:web:eu.labelers.test";
+
+impl Env {
+    async fn screen_of(&self, id: i64) -> String {
+        let r = self
+            .get(&format!("/ui/labelers/{id}/publish"), Some(&self.cookie))
+            .await;
+        assert_eq!(r.status(), 200);
+        unescape(&r.text().await.unwrap())
+    }
+
+    async fn post_to(&self, id: i64, path: &str, form: &[(&str, &str)]) -> reqwest::Response {
+        let mut f = vec![("csrf", self.csrf.as_str())];
+        f.extend_from_slice(form);
+        self.post(
+            &format!("/ui/labelers/{id}/publish{path}"),
+            Some(&self.cookie),
+            &f,
+        )
+        .await
+    }
+
+    /// Labeler `id`'s public identity as the registry holds it.
+    fn public_of(&self, id: i64) -> Identity {
+        self.publisher
+            .registry()
+            .entry(id)
+            .unwrap()
+            .labeler
+            .get()
+            .identity(crate::model::labeler::registry::Side::Public)
+            .cloned()
+            .unwrap()
+    }
+
+    /// The document cairn serves for it now.
+    fn doc_of(&self, id: i64) -> Value {
+        crate::xrpc::discovery::identity_document(&self.public_of(id)).unwrap()
+    }
+}
+
+/// The section of identity `side` on a Publish screen.
+fn section<'a>(html: &'a str, side: &str) -> &'a str {
+    let at = html
+        .find(&format!("id=\"identity-{side}\""))
+        .unwrap_or_else(|| panic!("no {side} section in {html}"));
+    let rest = &html[at..];
+    &rest[..rest.find("</section>").unwrap()]
+}
+
+/// Serves labeler `id`'s public identity's document as cairn's origin does
+/// (its provisional entries included while cairn creates its account): the
+/// URL of its `did.json`.
+async fn serve_document(registry: Registry, id: i64) -> String {
+    use crate::model::labeler::registry::Side;
+    async fn doc(State((r, id)): State<(Registry, i64)>) -> Response {
+        let Some(entry) = r.entry(id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Some(mut i) = entry.labeler.get().identity(Side::Public).cloned() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Some(p) = r.provisional(i.id) {
+            p.apply(&mut i);
+        }
+        crate::xrpc::discovery::identity_document(&i).map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |d| axum::Json(d).into_response(),
+        )
+    }
+    let app = axum::Router::new()
+        .route("/did.json", axum::routing::get(doc))
+        .with_state((registry, id));
+    let (addr, _) = spawn(app, "127.0.0.1:0".parse().unwrap()).await;
+    format!("http://{addr}/did.json")
+}
+
+/// An identity without a `pds_url` has no account: its read-back reads
+/// nothing, forgets an earlier failed read, logs no failure and raises no
+/// drift; the screen says so plainly per identity (the twin: by design),
+/// shows no record rows, no "Check again" and no "press Check again first",
+/// and says the labeler is not reportable yet. With no linked Locus there is
+/// no Add account button, only why; a twin never gets the action.
+#[crate::testing::cairn_test]
+async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool) {
+    let cap = Capture::default();
+    let _guard = cap.install_at(tracing::Level::DEBUG);
+    let (e, _) = account_env(&pool).await;
+    let l = 1;
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM labeler_identity WHERE labeler_id = 1 ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    // What a database may hold: a failed read of every record.
+    for id in &ids {
+        sqlx::query(
+            "INSERT INTO labeler_publish (identity_id, record_kind, read_at, read_state)
+             VALUES ($1, 'service', clock_timestamp(), 'failed')",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let r = e.post_to(l, "/refresh", &[]).await;
+    assert_eq!(r.status(), 303);
+    let states: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT read_state FROM labeler_publish WHERE identity_id = ANY($1)")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(states.iter().all(Option::is_none), "{states:?}");
+    assert!(!cap.text().contains("service_record_read_failed"));
+    let lines =
+        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
+            .await
+            .unwrap();
+    assert!(
+        !lines.iter().any(|d| d.did == CAIRN || d.did == TWIN),
+        "{lines:?}"
+    );
+    let html = e.screen_of(l).await;
+    let public = section(&html, "public");
+    let twin = section(&html, "private");
+    assert!(public.contains(NO_ACCOUNT), "{public}");
+    assert!(twin.contains(TWIN_NO_ACCOUNT), "{twin}");
+    for s in [public, twin] {
+        assert!(
+            !s.contains("class=\"record\"") && !s.contains("publish-form"),
+            "{s}"
+        );
+        assert!(!s.contains("could not be read") && !s.contains("press Check again"));
+    }
+    assert!(
+        !html.contains("Check again</button>"),
+        "no identity has an account"
+    );
+    assert!(
+        html.contains("Not reportable yet:</strong> not published."),
+        "{html}"
+    );
+    // No linked Locus: the reason, not a button that does nothing.
+    assert!(
+        public.contains(crate::model::labeler::account::NEEDS_LOCUS),
+        "{public}"
+    );
+    assert!(!html.contains("add-account-form"));
+    assert!(!twin.contains("add-account"), "{twin}");
+    // A twin is refused by the model too.
+    let ctx = crate::model::labeler::account::Ctx {
+        pool: &pool,
+        http: &HttpClient::with_policy(FetchPolicy {
+            allow_http: true,
+            allow_private: true,
+        }),
+        registry: e.publisher.registry(),
+        signer: None,
+        actor: ADMIN,
+        labeler_id: 1,
+        side: crate::model::labeler::registry::Side::Private,
+    };
+    assert!(matches!(
+        crate::model::labeler::account::add(&ctx, "http://127.0.0.1:9", "a@b.example").await,
+        Err(crate::model::labeler::account::AccountError::Refused(m)) if m.contains("by design")
+    ));
+}
+
+/// Add account through the linked Locus: the served document names the
+/// Locus's `signingKey` as `#atproto` and the Locus as `#atproto_pds`, and
+/// already did when the Locus activated the account; the label key is
+/// unchanged; nobody can sign in (no password sent). A failure before
+/// activation deletes the account again and leaves the document as it was.
+#[crate::testing::cairn_test]
+async fn add_account_serves_the_locus_key_before_activation(pool: PgPool) {
+    let (e, pds) = account_env(&pool).await;
+    let l = l2(&e).await;
+    let doc_url = serve_document(e.publisher.registry().clone(), l).await;
+    crate::model::labeler::linked_locus::set(&pool, ADMIN, &pds)
+        .await
+        .unwrap();
+    e.pds.update(|s| {
+        s["accountCtl"] = json!({"trusted": [CAIRN], "cap": 5,
+            "activate": {"status": 500, "error": "InternalServerError", "message": "boom"}});
+    });
+    let before = e.doc_of(l);
+    let html = e.screen_of(l).await;
+    assert!(
+        section(&html, "public").contains("add-account-form")
+            && html.contains("0 of 5 account slots")
+            && html.contains("as <code>eu.labelers.test</code>"),
+        "{html}"
+    );
+    // (b) Activation fails: deleted again, the document unchanged.
+    let r = e
+        .post_to(
+            l,
+            "/account",
+            &[("op", "add"), ("email", "labeler@mod.example")],
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    let page = unescape(&r.text().await.unwrap());
+    assert!(page.contains("deleted it again"), "{page}");
+    assert!(
+        e.pds.state()["accounts"][L2].is_null(),
+        "deleted at the Locus"
+    );
+    assert_eq!(e.doc_of(l), before);
+    assert!(e.public_of(l).pds_url.is_none());
+    // (a) It works: the document names the Locus's key and PDS, and did so
+    // when the account was activated.
+    e.pds.update(|s| {
+        s["accountCtl"]["activate"] = Value::Null;
+        s["accountCtl"]["docAtActivate"] = json!(doc_url);
+    });
+    let r = e
+        .post_to(
+            l,
+            "/account",
+            &[("op", "add"), ("email", "labeler@mod.example")],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert_eq!(
+        r.headers()["location"],
+        format!("/ui/labelers/{l}/publish?account=added").as_str()
+    );
+    let key = crate::stubs::pds::account::default_repo_key();
+    let multibase = key.strip_prefix("did:key:").unwrap();
+    let i = e.public_of(l);
+    assert_eq!(i.repo_key.as_deref(), Some(key.as_str()));
+    assert_eq!(i.handle.as_deref(), Some("eu.labelers.test"));
+    let host = pds.trim_start_matches("http://").trim_end_matches('/');
+    let after = e.doc_of(l).to_string();
+    assert!(after.contains(multibase) && after.contains(host), "{after}");
+    let label = |d: &Value| {
+        d["verificationMethod"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_str().unwrap().ends_with("#atproto_label"))
+            .cloned()
+    };
+    assert_eq!(
+        label(&e.doc_of(l)),
+        label(&before),
+        "the label key is unchanged"
+    );
+    let st = e.pds.state();
+    let account = &st["accounts"][L2];
+    assert_eq!(account["via"], "trusted");
+    assert_eq!(account["active"], true);
+    assert!(account["password"].is_null(), "nobody can sign in");
+    let at_activate = account["docAtActivate"].to_string();
+    assert!(
+        at_activate.contains(multibase) && at_activate.contains(host),
+        "the document named the key and PDS before activation: {at_activate}"
+    );
+    // The screen: records to publish, no "no account".
+    let html = e.screen_of(l).await;
+    let public = section(&html, "public");
+    assert!(
+        !public.contains(NO_ACCOUNT) && public.contains("not published yet"),
+        "{public}"
+    );
+    let r = e
+        .get(
+            &format!("/ui/labelers/{l}/publish?account=added"),
+            Some(&e.cookie),
+        )
+        .await;
+    assert!(r.text().await.unwrap().contains("Account added"));
+}
+
+/// An account the PDS deleted is its own state ("Account missing", not
+/// "could not be read"), raises no drift, and offers Recreate account, which
+/// makes a new account with the Locus's new key; one the PDS took down is
+/// said so, gets no Recreate, and a recreate is refused.
+#[crate::testing::cairn_test]
+async fn a_deleted_account_offers_recreate_and_a_taken_down_one_does_not(pool: PgPool) {
+    let (e, pds) = account_env(&pool).await;
+    let l = l2(&e).await;
+    crate::model::labeler::linked_locus::set(&pool, ADMIN, &pds)
+        .await
+        .unwrap();
+    e.pds
+        .update(|s| s["accountCtl"] = json!({"trusted": [CAIRN]}));
+    let r = e
+        .post_to(
+            l,
+            "/account",
+            &[("op", "add"), ("email", "labeler@mod.example")],
+        )
+        .await;
+    assert_eq!(r.status(), 303);
+    // Deleted at the Locus by mistake.
+    e.pds.update(|s| {
+        s["accounts"].as_object_mut().unwrap().remove;
+        s["repos"][L2] = json!({"deleted": true});
+    });
+    assert_eq!(e.post_to(l, "/refresh", &[]).await.status(), 303);
+    let html = e.screen_of(l).await;
+    let public = section(&html, "public");
+    assert!(
+        public.contains("Account missing") && !public.contains("could not be read"),
+        "{public}"
+    );
+    assert!(
+        public.contains("Recreate account") && public.contains("name=\"confirm\""),
+        "{public}"
+    );
+    let lines =
+        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
+            .await
+            .unwrap();
+    assert!(!lines.iter().any(|d| d.did == L2), "{lines:?}");
+    // Recreated, with the Locus's new key.
+    let new_key = SigningKey::from_bytes([12; 32]).did_key();
+    e.pds
+        .update(|s| s["accountCtl"]["repoKey"] = json!(new_key));
+    let r = e
+        .post_to(
+            l,
+            "/account",
+            &[
+                ("op", "recreate"),
+                ("confirm", "on"),
+                ("email", "labeler@mod.example"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert_eq!(e.public_of(l).repo_key.as_deref(), Some(new_key.as_str()));
+    assert_eq!(e.pds.state()["accounts"][L2]["active"], true);
+    // Taken down: said so, and no Recreate.
+    e.pds
+        .update(|s| s["repos"][L2] = json!({"status": "takendown"}));
+    assert_eq!(e.post_to(l, "/refresh", &[]).await.status(), 303);
+    let html = e.screen_of(l).await;
+    let public = section(&html, "public");
+    assert!(
+        public.contains("Account taken down") && public.contains("the PDS admin must restore it"),
+        "{public}"
+    );
+    assert!(!public.contains("Recreate account") && !public.contains("add-account-form"));
+    let r = e
+        .post_to(
+            l,
+            "/account",
+            &[
+                ("op", "recreate"),
+                ("confirm", "on"),
+                ("email", "labeler@mod.example"),
+            ],
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    assert!(unescape(&r.text().await.unwrap()).contains("the PDS admin must restore it"));
+    assert_eq!(e.public_of(l).repo_key.as_deref(), Some(new_key.as_str()));
 }

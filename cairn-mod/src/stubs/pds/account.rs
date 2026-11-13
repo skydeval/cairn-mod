@@ -5,7 +5,12 @@
 //!   ES256K JWT whose `iss` is the body's `did` and `lxm` `createAccount`,
 //!   with a `jti`; the signature is not checked); `400 InvalidInviteCode`
 //!   without an invite code while `accountCtl.inviteRequired`;
-//!   `400 AlreadyExists` for a DID that has an account here.
+//!   `400 AlreadyExists` "Repo already exists" for a DID that has an
+//!   account here, whose deletion is still running (`repos[did].deleting`)
+//!   or whose repo is taken down, suspended or deactivated (as a Locus
+//!   answers: no more specific error). A deleted repo (`repos[did].deleted`,
+//!   which `deleteLabelerAccount` sets) is free again: the create is a fresh
+//!   account, and its repo entry is dropped.
 //! - `app.nearhorizon.locus.getLabelerAccess` and `createLabelerAccount`:
 //!   the trusted path, authed as [`super::locus::admit`] says (the pinned
 //!   key or, before pinning, the label key's `#atproto_labeler` form); the
@@ -18,8 +23,11 @@
 //!   `createSession` (handle and password), under the access token a create
 //!   or sign-in issued.
 //!
-//! `accountCtl.cap` caps the trusted creations (the probe answers `{cap,
-//! used}`; past it, `403 LabelerAccountCapReached`).
+//! `accountCtl.cap` caps the trusted creations, every one ever made
+//! counting (`trustedCreated`, deleted accounts included); the probe
+//! answers `{cap, used}`; past it, `403 LabelerAccountCapReached`.
+//! `accountCtl.docAtActivate` names a URL the activation reads first (the
+//! account's DID document), kept as `accounts[did].docAtActivate`.
 //! `accountCtl.create`, `.trustedCreate`, `.credentials` and `.activate`,
 //! when set to `{status, error, message}`, make that call answer it.
 //! Accounts are kept under `accounts[<did>]` (`{handle, email, active,
@@ -126,18 +134,34 @@ fn origin(headers: &HeaderMap) -> String {
 /// answer's `pdsEndpoint`).
 fn open(c: &Ctl, input: &Value, via: &str, endpoint: &str) -> Response {
     let did = input["did"].as_str().unwrap_or_default().to_owned();
-    if c.state()["accounts"][&did].is_object() {
-        return err(400, "AlreadyExists", "This DID already has an account here");
+    let st = c.state();
+    let repo = &st["repos"][&did];
+    // As a Locus answers: a DID with an account here, one whose deletion
+    // job is still running (`repos[did].deleting`), or one taken down,
+    // suspended or deactivated is `AlreadyExists`, with no more specific
+    // error. A deleted repo (`repos[did].deleted`) is free again: the create
+    // is a fresh account.
+    let held = matches!(super::account_state(&st, &did), "takendown" | "deactivated")
+        || repo["status"].as_str() == Some("suspended");
+    if st["accounts"][&did].is_object() || repo["deleting"].as_bool() == Some(true) || held {
+        return err(400, "AlreadyExists", "Repo already exists");
     }
     let token = format!(
         "stub-access-{}",
         hex::encode(proto_blue::crypto::random_bytes(12))
     );
-    let key = repo_key(&c.state());
+    let key = repo_key(&st);
     c.update(|s| {
         s["accounts"][&did] = json!({"handle": input["handle"], "email": input["email"],
                                      "password": input["password"], "active": false, "via": via});
         s["accessTokens"][&token] = did.clone().into();
+        if let Some(r) = s["repos"].as_object_mut() {
+            r.remove(&did);
+        }
+        if via == "trusted" {
+            // Every trusted create counts against the cap, deleted ones too.
+            s["trustedCreated"] = (s["trustedCreated"].as_u64().unwrap_or(0) + 1).into();
+        }
     });
     let mut out = json!({"did": did, "handle": input["handle"], "accessJwt": token,
                          "refreshJwt": format!("{token}-refresh")});
@@ -185,11 +209,10 @@ async fn labeler_access(State(c): State<Ctl>, headers: HeaderMap) -> Response {
     axum::Json(out).into_response()
 }
 
-/// The accounts made by the trusted call.
+/// The accounts the trusted call ever made, deleted ones included (as a
+/// Locus counts its cap).
 fn trusted_used(st: &Value) -> u64 {
-    st["accounts"].as_object().map_or(0, |a| {
-        a.values().filter(|v| v["via"] == "trusted").count() as u64
-    })
+    st["trustedCreated"].as_u64().unwrap_or(0)
 }
 
 async fn trusted_create(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
@@ -268,6 +291,8 @@ async fn trusted_delete(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
         if let Some(a) = s["accounts"].as_object_mut() {
             a.remove(&did);
         }
+        // Its repo is gone: `getRepoStatus` answers `RepoNotFound`.
+        s["repos"][&did] = json!({"deleted": true});
     });
     axum::Json(json!({})).into_response()
 }
@@ -302,6 +327,21 @@ async fn activate(State(c): State<Ctl>, headers: HeaderMap) -> Response {
     };
     if let Some(r) = scripted(&c.state(), "activate") {
         return r;
+    }
+    // `accountCtl.docAtActivate`: the URL of the account's DID document, read
+    // as activation runs and kept as `accounts[did].docAtActivate` (a test
+    // sees what the document named when the PDS activated the repo).
+    if let Some(url) = c.state()["accountCtl"]["docAtActivate"]
+        .as_str()
+        .map(str::to_owned)
+    {
+        let doc = match reqwest::get(&url).await {
+            Ok(r) => {
+                serde_json::from_str(&r.text().await.unwrap_or_default()).unwrap_or(Value::Null)
+            }
+            Err(_) => Value::Null,
+        };
+        c.update(|s| s["accounts"][&did]["docAtActivate"] = doc);
     }
     c.update(|s| s["accounts"][&did]["active"] = true.into());
     StatusCode::OK.into_response()

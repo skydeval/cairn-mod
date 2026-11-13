@@ -678,6 +678,10 @@ pub fn router(state: UiState) -> Router {
         // the new-labeler wizard.
         .route(labelers::LIST_PATH, get(labelers::list))
         .route(
+            "/ui/configure/labelers/locus",
+            axum::routing::post(labelers::locus_post),
+        )
+        .route(
             labelers::NEW_PATH,
             get(labelers::new_page).post(labelers::new_post),
         )
@@ -723,6 +727,10 @@ pub fn router(state: UiState) -> Router {
         .route(
             "/ui/labelers/{id}/publish/unpublish",
             axum::routing::post(publish::unpublish_start),
+        )
+        .route(
+            "/ui/labelers/{id}/publish/account",
+            axum::routing::post(publish::account_post),
         )
         // Disable, re-enable and delete a labeler.
         .route(

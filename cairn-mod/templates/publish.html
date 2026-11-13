@@ -9,11 +9,22 @@
 {% if !notice.is_empty() %}<p class="banner publish-notice{% if notice_ok %} ok{% endif %}" data-notice>{{ notice }}</p>{% endif %}
 <p>Publishing puts this labeler's profile{% if view.reportable.is_some() %} and report reasons{% endif %} in its account, where apps read them.</p>
 {% if let Some(r) = view.reportable %}{% include "reportable.html" %}{% endif %}
-<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form" data-quiet hx-post="/ui/labelers/{{ view.id }}/publish/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>
+{% if view.checkable %}<form method="post" action="/ui/labelers/{{ view.id }}/publish/refresh" class="refresh-form" data-quiet hx-post="/ui/labelers/{{ view.id }}/publish/refresh"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Check again</button> <span class="muted">Reads what is published now.</span></form>{% endif %}
 {% for i in view.identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.heading }}</h2>
 <p class="muted identity-who">{% if !i.handle.is_empty() %}{{ i.handle }} · {% endif %}<code>{{ i.did }}</code></p>
-<ul class="publish-status">
+{% if i.account != "present" %}<p class="account-state account-{{ i.account }}{% if i.account != "twin" %} warn{% endif %}">{{ i.account_line }}</p>
+{% if i.side == "public" && !view.add.kind.is_empty() %}<div class="add-account">
+{% if !view.add.ready %}<p class="add-account-why">{{ view.add.why }}</p>
+{% else if view.add.full %}<p class="add-account-why">{{ view.add.slots }}</p>
+{% else if view.add.may %}<form method="post" action="/ui/labelers/{{ view.id }}/publish/account" class="add-account-form stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="op" value="{{ view.add.kind }}">
+<p>{% if view.add.kind == "recreate" %}Recreate the account{% else %}Add an account{% endif %} on the linked Locus <code>{{ view.add.locus }}</code>{% if !view.add.handle.is_empty() %} as <code>{{ view.add.handle }}</code>{% endif %}. cairn creates it through the Locus trust link, so nobody can sign in to it, and then serves its key and PDS in this identity's document.</p>
+{% if !view.add.slots.is_empty() %}<p class="muted add-account-slots">{{ view.add.slots }}</p>{% endif %}
+<label>The account's email <input name="email" type="email" required></label>
+{% if view.add.kind == "recreate" %}<label class="check"><input type="checkbox" name="confirm" required> The old account's records are gone; the new account starts empty, with a new key.</label>{% endif %}
+<button>{% if view.add.kind == "recreate" %}Recreate account{% else %}Add account{% endif %}</button></form>
+{% else %}<p class="muted add-account-why">Adding the account needs the labeler.setup permission.</p>{% endif %}</div>{% endif %}
+{% else %}<ul class="publish-status">
 {% for r in i.records %}
 <li class="record"><span class="record-title">{{ r.title }}:</span> <strong class="record-status {% if r.ok %}ok{% else %}warn{% endif %}">{{ r.status }}</strong>
 {% if !r.diffs.is_empty() || !r.preview.is_empty() || !r.read_cid.is_empty() %}<details class="record-detail"><summary>{% if !r.diffs.is_empty() %}What will change{% else if !r.preview.is_empty() %}What will be published{% else %}Details{% endif %}</summary>
@@ -31,7 +42,7 @@
 {% if i.route == "managed" %}<p class="publish-caption publish-managed">The account's PDS manages it for this cairn: cairn writes it through the Locus trust link at once, with no sign-in. It will {{ i.asks }}.</p>
 {% else %}<p class="publish-caption">{% if i.route == "unknown" %}cairn first tries the Locus trust link (no sign-in) in case the account's PDS manages it for this cairn; otherwise you{% else %}You{% endif %}'ll sign in as <code>{% if i.handle.is_empty() %}{{ i.did }}{% else %}{{ i.handle }}{% endif %}</code> (use the password from setup). cairn only gets permission to {{ i.asks }}, and forgets the sign-in right after.</p>
 {% if i.profile_sign_in %}<p class="publish-caption profile-sign-in">This publish writes the account profile, so the sign-in asks for two permissions cairn has not asked for before: the profile record and image uploads. The account approves them once, in this one new sign-in.</p>{% endif %}{% endif %}
-<details class="scopes"><summary>Permissions asked for</summary><p><code>{{ i.scopes }}</code></p></details></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}
+<details class="scopes"><summary>Permissions asked for</summary><p><code>{{ i.scopes }}</code></p></details></form>{% else %}<p class="blocked">{{ i.blocked }}</p>{% endif %}{% endif %}{% endif %}
 </section>
 {% endfor %}
 <section class="card history"><h2>Publish history</h2>

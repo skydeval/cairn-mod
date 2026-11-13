@@ -8,7 +8,7 @@
 <p class="muted">Roles in rank order, highest first. A member's instance role counts on every labeler; a role on a labeler counts there only. {% if !can_edit %}Editing roles needs instance.roles.{% endif %}</p>
 <div id="roles" hx-target="this">
 {% for r in roles %}<section class="card role" id="role-{{ r.id }}">
-<form method="post" action="/ui/roles/update" hx-target="#role-{{ r.id }}" hx-post="/ui/roles/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}">
+<form method="post" action="/ui/roles/update" hx-target="#role-{{ r.id }}" hx-post="/ui/roles/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="was" value="{{ r.name }}">
 <h2><label>Name <input name="name" value="{{ r.name }}"{% if !r.locked.is_empty() %} disabled{% endif %}></label> <span class="muted">rank {{ r.rank }} · {{ r.members }} member(s)</span></h2>
 {% if !r.locked.is_empty() %}<p class="muted locked">Not editable: {{ r.locked }}.</p>{% endif %}
 <label>Ozone token <select name="token"{% if !r.locked.is_empty() %} disabled{% endif %}><option value="admin"{% if r.token == "admin" %} selected{% endif %}>roleAdmin</option><option value="moderator"{% if r.token == "moderator" %} selected{% endif %}>roleModerator</option><option value="triage"{% if r.token == "triage" %} selected{% endif %}>roleTriage</option></select></label>

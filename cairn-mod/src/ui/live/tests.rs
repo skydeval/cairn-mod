@@ -301,6 +301,63 @@ async fn a_live_change_keeps_its_csrf_and_permission_checks(pool: PgPool) {
     );
 }
 
+/// A rename is a navigation: a live save of a template's edit form that
+/// changes its name answers `HX-Redirect` back to the template's screen
+/// (the trail, which names it, is drawn again); a save that keeps the name
+/// is the redirect the browser follows into the card.
+#[crate::testing::cairn_test]
+async fn a_live_rename_is_a_navigation(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let fields = |name: &'static str, was: &'static str| {
+        vec![
+            ("csrf", a.csrf.clone()),
+            ("name", name.to_owned()),
+            ("was", was.to_owned()),
+            ("subject", "About your account".to_owned()),
+            ("lang", "en".to_owned()),
+            ("content", "Hello.".to_owned()),
+        ]
+    };
+    let created: Vec<(&str, String)> = fields("Warning", "")
+        .into_iter()
+        .filter(|(k, _)| *k != "was")
+        .collect();
+    let r = e
+        .http
+        .post(e.url("/ui/communication-templates/create"))
+        .header("cookie", &a.cookie)
+        .form(&created)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    let screen = path_of(r.headers()["location"].to_str().unwrap()).to_owned();
+    let edit = format!("{screen}/edit");
+    let r = live(e.http.post(e.url(&edit)), &e, "template-edit", &screen)
+        .header("cookie", &a.cookie)
+        .form(&fields("Final warning", "Warning"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["hx-redirect"],
+        format!("{screen}#template-edit").as_str()
+    );
+    let (_, page) = e.get(&screen, &a).await;
+    assert!(page.contains("Templates</a> · Final warning"), "{page}");
+    // The name kept: the card is updated in place.
+    let r = live(e.http.post(e.url(&edit)), &e, "template-edit", &screen)
+        .header("cookie", &a.cookie)
+        .form(&fields("Final warning", "Final warning"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert!(r.headers().get("hx-redirect").is_none());
+}
+
 #[crate::testing::cairn_test]
 async fn the_script_is_served_with_its_hash(pool: PgPool) {
     use base64::Engine;

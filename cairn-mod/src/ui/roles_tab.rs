@@ -381,7 +381,13 @@ pub async fn update(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     let r = service::update_role(&mut tx, Actor::Member(&s.did), id, &patch)
         .await
         .map(|_| ());
-    done(service::finish(tx, r).await, &card(id))
+    let back = done(service::finish(tx, r).await, &card(id));
+    // Other sections name the role too (the wire defaults).
+    if back.status().is_redirection() && super::live::renamed(f.get("name"), f.get("was")) {
+        super::live::navigate(back)
+    } else {
+        back
+    }
 }
 
 /// `POST /ui/roles/move`: `id`, `dir` (`up` or `down`): swap it with its

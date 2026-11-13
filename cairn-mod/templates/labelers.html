@@ -17,4 +17,9 @@
 <p>Give this to the Locus admin: <code class="set-key">{{ set_key }}</code></p>
 <p class="muted">Until the Locus pins it, cairn signs with the label key; once pinned, the Locus takes only this key, and cairn writes the profile and service record of the accounts it manages there without a sign-in.</p>{% endif %}
 </section>
+<section class="card linked-locus" id="linked-locus" hx-target="this"><h2>Linked Locus</h2>
+<p>The Aurora Locus PDS where a labeler's Publish page adds an account for a public identity that has none, or recreates one that was deleted. cairn offers it only when that Locus has registered this cairn.</p>
+<p>{% if linked_locus.is_empty() %}None: no setting, and no identity has a trust-link account yet.{% else %}<code class="linked-locus-url">{{ linked_locus }}</code>{% if !linked_set %} <span class="muted">(the default: the PDS of an identity with a trust-link account)</span>{% endif %}{% endif %}</p>
+{% if can_create %}<form method="post" action="/ui/configure/labelers/locus" class="inline" hx-post="/ui/configure/labelers/locus"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Locus URL <input name="url" value="{% if linked_set %}{{ linked_locus }}{% endif %}" placeholder="https://locus.example"></label> <button class="secondary">Save</button> <span class="muted">Empty: the default.</span></form>{% endif %}
+</section>
 {% endblock %}

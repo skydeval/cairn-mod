@@ -28,7 +28,7 @@
 {% if q.joined && edit %}<form method="post" action="/ui/queues/leave" class="leave-form" hx-post="/ui/queues/leave">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><button class="secondary">Leave</button></form>{% endif %}
 {% if admin %}<form method="post" action="/ui/queues/join" class="add-member" hx-post="/ui/queues/join">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
 <label>Add member <select name="did">{% for d in team %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</select></label><button>Add</button></form>{% endif %}
-{% if edit %}<form method="post" action="/ui/queues/update" class="edit-form" hx-post="/ui/queues/update">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}">
+{% if edit %}<form method="post" action="/ui/queues/update" class="edit-form" hx-post="/ui/queues/update">{% call csrf_input() %}<input type="hidden" name="queue" value="{{ q.id }}"><input type="hidden" name="was" value="{{ q.name }}">
 <label>Name <input name="name" value="{{ q.name }}"></label>
 <label>Description <input name="description" value="{{ q.description }}"></label>
 <label>Recommended labels <input name="recommended_labels" value="{{ q.recommended_labels }}"></label>
