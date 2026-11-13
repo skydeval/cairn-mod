@@ -557,12 +557,13 @@ async fn notices_and_a_failed_step(pool: PgPool) {
     );
 }
 
-/// (13.16): after a reveal, the note-to-the-reporter inputs carry the
-/// reporter warning; before it they do not.
+/// (13.16): on a private post's report, shown decoded, the
+/// note-to-the-reporter inputs carry the reporter warning; on a public
+/// post's they do not.
 #[crate::testing::cairn_test]
-async fn the_reporter_note_warning_follows_a_reveal(pool: PgPool) {
-    use super::reveal_tests::{post, sign_in, stored, uri};
-    let e = super::reveal_tests::env(&pool).await;
+async fn the_reporter_note_warning_is_on_a_private_posts_report(pool: PgPool) {
+    use super::private_tests::{post, sign_in, stored};
+    let e = super::private_tests::env(&pool).await;
     let (cid, block) = stored(&post("3kw1", json!({})));
     let subject = TestSubject::private_post(AUTHOR, "3kw1");
     crate::testing::fixtures::VersionFixture::new(&subject, &cid)
@@ -570,11 +571,11 @@ async fn the_reporter_note_warning_follows_a_reveal(pool: PgPool) {
         .insert(&pool)
         .await;
     let (id, _) = ReportFixture::new(&subject).insert(&pool).await;
+    let public = TestSubject::public_post(AUTHOR, "3kw2");
+    let (public_id, _) = ReportFixture::new(&public).insert(&pool).await;
     let m = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let (_, html) = e.get(&m.0, &format!("/ui/reports/{id}"), &[]).await;
+    let (_, html) = e.get(&m.0, &format!("/ui/reports/{public_id}"), &[]).await;
     assert!(!html.contains(PUBLIC_NOTE_WARNING));
-    let a = e.reveal(&m, &uri("3kw1"), &[]).await;
-    assert_eq!(a.status, 200, "{}", a.body);
     let (_, html) = e.get(&m.0, &format!("/ui/reports/{id}"), &[]).await;
     let label = form(&html, "action-label");
     assert!(label.contains("class=\"reporter-note-warning\""), "{label}");

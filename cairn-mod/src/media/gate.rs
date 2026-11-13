@@ -1,10 +1,10 @@
 //! The two media routes and their gates ( "The gate for private
 //! media", "Public media", "Headers", "Concurrency"; L38).
 //!
-//! - `GET /ui/media/t/<token>`: a token from a reveal response. Served only
-//!   when the session's moderator is the row's `moderator_did` (an active
-//!   member: the session check re-reads `member`) and the row is under an
-//!   hour old ([`super::token`]).
+//! - `GET /ui/media/private/<did>/<cid>`: a decoded private post's media.
+//!   Served only to a member of the moderation team, for a CID that a stored
+//!   private-tier version of that DID references, held or decoded
+//!   ([`super::private::private_refs`]).
 //! - `GET /ui/media/public/<did>/<cid>`: served only for a CID that a stored
 //!   version of an `app.bsky.*` record of that DID references anywhere in
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
@@ -32,7 +32,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 
 use super::kind::MediaType;
-use super::token::TOKEN_PREFIX;
+use super::private::{PRIVATE_PREFIX, private_refs};
 use super::{MediaRequest, PathKind};
 use crate::clients::hydration::MediaUrl;
 use crate::model::cid::BlobCid;
@@ -61,12 +61,12 @@ pub fn busy() -> Response {
 
 /// Set every media response's headers: the detected type,
 /// `nosniff`, an inline disposition (`<cid>.<ext>` on the public path,
-/// `media.<ext>` on the token path, so no header carries a private CID), the
+/// `media.<ext>` on the private path, so no header carries a private CID), the
 /// sandbox CSP, `same-origin` CORP and `no-store`.
 pub fn set_headers(h: &mut HeaderMap, ty: MediaType, path: PathKind, cid: &BlobCid) {
     let name = match path {
         PathKind::Public => format!("{}.{}", cid.canonical(), ty.ext()),
-        PathKind::Token => format!("media.{}", ty.ext()),
+        PathKind::Private => format!("media.{}", ty.ext()),
     };
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ty.mime()));
     h.insert(
@@ -162,7 +162,7 @@ pub fn rewrite(
 
 fn log_request(path: PathKind) {
     let prefix = match path {
-        PathKind::Token => TOKEN_PREFIX,
+        PathKind::Private => PRIVATE_PREFIX,
         PathKind::Public => PUBLIC_PREFIX,
     };
     tracing::info!(event = "media_request", path = prefix);
@@ -206,35 +206,46 @@ fn range_of(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `GET /ui/media/t/<token>`.
-pub async fn token_route(
+/// `GET /ui/media/private/<did>/<cid>`.
+pub async fn private_route(
     State(st): State<UiState>,
-    Path(token): Path<String>,
+    Path((did, cid)): Path<(String, String)>,
     version: Version,
     headers: HeaderMap,
 ) -> Response {
-    log_request(PathKind::Token);
+    log_request(PathKind::Private);
     let s = match pre_gate(&st, version, &headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let Some(e) = st.media.tokens.get(&token) else {
+    let Ok(cid) = BlobCid::parse(&cid) else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    if e.moderator_did != s.did {
-        return refusal(StatusCode::NOT_FOUND);
-    }
+    let gate = async {
+        if !crate::auth::roles::on_moderation_team(&st.pool, &s.did).await? {
+            return Ok(None);
+        }
+        Ok::<_, sqlx::Error>(private_refs(&st.pool, &did).await?.remove(&cid))
+    };
+    let r = match gate.await {
+        Ok(Some(r)) => r,
+        Ok(None) => return refusal(StatusCode::NOT_FOUND),
+        Err(e) => {
+            tracing::error!(event = "media_gate_failed", error = %crate::error::Error::from(e));
+            return refusal(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
     st.media
         .serve
         .serve(MediaRequest {
-            did: e.did,
-            cid: e.cid,
-            declared: e.declared,
-            path: PathKind::Token,
-            stored_value: e.stored_value,
+            did,
+            cid,
+            declared: r.declared,
+            path: PathKind::Private,
+            stored_value: r.stored_value,
             range: range_of(&headers),
             session: s.key(),
-            hard_end: Some(e.expires),
+            hard_end: None,
             arrived: Instant::now(),
         })
         .await

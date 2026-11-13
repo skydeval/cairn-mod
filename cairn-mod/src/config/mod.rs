@@ -232,6 +232,10 @@ pub struct ServiceConfig {
     /// an https URL template holding `{actor}` once (the labeler's handle,
     /// else its DID). Default [`DEFAULT_PROFILE_LINK`].
     pub profile_link: String,
+    /// `horizon_url`: Horizon's https origin, for the Post card's "Open in
+    /// Horizon" (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost` for a
+    /// private post). Optional: without it the card has no such link.
+    pub horizon_url: Option<String>,
 }
 
 /// `[service] profile_link`'s default.

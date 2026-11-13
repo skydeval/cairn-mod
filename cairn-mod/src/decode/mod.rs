@@ -3,17 +3,19 @@
 //! `disallowed-types` (`clippy.toml`) forbid the codec everywhere else, and
 //! the `#[expect]` for them appears only here.
 //!
-//! - [`PrivateViewGrant`]: built only by [`PrivateViewGrant::from_committed`],
-//!   which reads a **committed** `private_view` row on its own connection
-//!   (so a row still inside an open transaction is not seen). Its fields are
-//!   private: no other code can make one.
+//! A private post is decoded wherever cairn shows a version it captured:
+//! the screens call [`decode`] on the stored block as they render, so the
+//! decoded content is never stored, logged or traced, and a purge of
+//! the stored block leaves nothing decoded behind.
+//!
 //! - [`Registry`]: decoders keyed exactly by `encodedContentCodec`; 
 //!   registers `laquna/0.2` with a 1,000,000-byte decoded-length bound. Each
-//!   entry has a [`KeySource`] slot, unused by laquna.
-//! - [`reveal`]: steps 1–7 for one stored version, returning the
+//!   entry has a [`KeySource`] slot, unused by laquna. [`registry`] is the
+//!   process's one registry.
+//! - [`decode`]: steps 1–7 for one stored version, returning the
 //!   gated fields for rendering, the context references and the held blob
-//!   refs ([`Revealed`]). Nothing it returns or fails with prints content:
-//!   [`Revealed`]'s `Debug` is redacted and [`RevealError`] carries only
+//!   refs ([`Decoded`]). Nothing it returns or fails with prints content:
+//!   [`Decoded`]'s `Debug` is redacted and [`DecodeError`] carries only
 //!   cairn-written text.
 #![expect(
     clippy::disallowed_methods,
@@ -22,7 +24,7 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use kryphocron::codec::laquna::Codec as Laquna;
@@ -32,7 +34,6 @@ use kryphocron::{
 use proto_blue::lex_data::LexValue;
 use proto_blue::syntax::{AtUri, Did, Nsid, RecordKey};
 use serde_json::Value;
-use sqlx::PgPool;
 
 use crate::model::record::{ENCODED_CONTENT, blob_cids, decode_block, value_to_json};
 
@@ -47,69 +48,10 @@ pub const DECODE_DEADLINE: Duration = Duration::from_secs(5);
 /// The content-form marker byte.
 pub const CONTENT_FORM_MARKER: u8 = 0xFF;
 
-/// Permission to decode one version, from a committed `private_view` row.
-#[derive(Debug)]
-pub struct PrivateViewGrant {
-    view_id: i64,
-    moderator_did: String,
-    subject_uri: String,
-    cid: String,
-}
-
-/// Why a grant was not issued.
-#[derive(Debug, thiserror::Error)]
-pub enum GrantError {
-    /// No committed row with that id.
-    #[error("no committed private_view row")]
-    NoRow,
-    /// A database error.
-    #[error("database error")]
-    Db(#[from] sqlx::Error),
-}
-
-impl PrivateViewGrant {
-    /// Issue a grant from the committed `private_view` row `view_id`, read on
-    /// a fresh connection of `pool`, so only a committed row counts. The
-    /// reveal flow calls this after its transaction commits.
-    ///
-    /// # Errors
-    ///
-    /// No such committed row, or a database error.
-    pub async fn from_committed(pool: &PgPool, view_id: i64) -> Result<Self, GrantError> {
-        let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT moderator_did, subject_uri, cid FROM private_view WHERE id = $1",
-        )
-        .bind(view_id)
-        .fetch_optional(pool)
-        .await?;
-        let (moderator_did, subject_uri, cid) = row.ok_or(GrantError::NoRow)?;
-        Ok(Self {
-            view_id,
-            moderator_did,
-            subject_uri,
-            cid,
-        })
-    }
-
-    /// The `private_view` row.
-    pub fn view_id(&self) -> i64 {
-        self.view_id
-    }
-
-    /// The moderator it was issued to.
-    pub fn moderator_did(&self) -> &str {
-        &self.moderator_did
-    }
-
-    /// The revealed record.
-    pub fn subject_uri(&self) -> &str {
-        &self.subject_uri
-    }
-
-    /// The revealed version.
-    pub fn cid(&self) -> &str {
-        &self.cid
-    }
+/// The process's decoder registry ([`Registry::`]), built once.
+pub fn registry() -> &'static Registry {
+    static R: OnceLock<Registry> = OnceLock::new();
+    R.get_or_init(Registry::)
 }
 
 /// Key material for an encrypting codec (none for laquna). cairn's own
@@ -179,10 +121,10 @@ pub enum Form {
     EncodedContent,
 }
 
-/// What [`reveal`] returns for rendering. Its `Debug` prints nothing of the
+/// What [`decode`] returns for rendering. Its `Debug` prints nothing of the
 /// content.
 #[derive(Clone, PartialEq)]
-pub struct Revealed {
+pub struct Decoded {
     /// The shape.
     pub form: Form,
     /// The text.
@@ -205,9 +147,9 @@ pub struct Revealed {
     pub held_blobs: Vec<String>,
 }
 
-impl std::fmt::Debug for Revealed {
+impl std::fmt::Debug for Decoded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Revealed")
+        f.debug_struct("Decoded")
             .field("form", &self.form)
             .field("dropped", &self.dropped)
             .field("clear_mismatch", &self.clear_mismatch)
@@ -215,12 +157,9 @@ impl std::fmt::Debug for Revealed {
     }
 }
 
-/// Why a reveal produced no content. Carries no content.
+/// Why a decode produced no content. Carries no content.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RevealError {
-    /// The grant is for another record or version.
-    #[error("the grant does not cover this version")]
-    WrongGrant,
+pub enum DecodeError {
     /// The stored block is not a record value.
     #[error("the stored version is not a record")]
     BadRecord,
@@ -290,25 +229,20 @@ fn payload_field(
     }
 }
 
-/// Reveal the version `(uri, cid)` whose stored DAG-CBOR block is
-/// `value_cbor`, under `grant`.
+/// Decode a stored version of `uri` whose DAG-CBOR block is `value_cbor`
+///.
 ///
 /// # Errors
 ///
-/// [`RevealError`]; none carries content.
-pub async fn reveal(
-    grant: &PrivateViewGrant,
+/// [`DecodeError`]; none carries content.
+pub async fn decode(
     registry: &Registry,
     uri: &str,
-    cid: &str,
     value_cbor: &[u8],
-) -> Result<Revealed, RevealError> {
-    if grant.subject_uri != uri || grant.cid != cid {
-        return Err(RevealError::WrongGrant);
-    }
-    let value = decode_block(value_cbor).map_err(|_| RevealError::BadRecord)?;
+) -> Result<Decoded, DecodeError> {
+    let value = decode_block(value_cbor).map_err(|_| DecodeError::BadRecord)?;
     let LexValue::Map(rec) = &value else {
-        return Err(RevealError::BadRecord);
+        return Err(DecodeError::BadRecord);
     };
     let held_blobs: Vec<String> = blob_cids(&value).iter().map(|c| c.canonical()).collect();
     let record_facets = json_field(rec, "facets");
@@ -325,9 +259,9 @@ pub async fn reveal(
     // Step 1: text form.
     let encoded = match field(rec, ENCODED_CONTENT) {
         Some(LexValue::Bytes(b)) => b,
-        Some(_) => return Err(RevealError::BadRecord),
+        Some(_) => return Err(DecodeError::BadRecord),
         None => {
-            return Ok(Revealed {
+            return Ok(Decoded {
                 form: Form::Text,
                 text: string_field(rec, "text"),
                 facets: record_facets,
@@ -343,41 +277,41 @@ pub async fn reveal(
 
     // Step 2: codec metadata.
     let codec_text =
-        string_field(rec, "encodedContentCodec").ok_or(RevealError::MalformedCodecMetadata)?;
+        string_field(rec, "encodedContentCodec").ok_or(DecodeError::MalformedCodecMetadata)?;
     let generation_text = match field(rec, "encodedContentGeneration") {
         None => None,
         Some(LexValue::String(s)) => Some(s.clone()),
-        Some(_) => return Err(RevealError::MalformedCodecMetadata),
+        Some(_) => return Err(DecodeError::MalformedCodecMetadata),
     };
     let codec_id =
-        CodecId::new(codec_text.clone()).map_err(|_| RevealError::MalformedCodecMetadata)?;
+        CodecId::new(codec_text.clone()).map_err(|_| DecodeError::MalformedCodecMetadata)?;
     let generation = generation_text
         .clone()
         .map(RotationGenerationMark::new)
         .transpose()
-        .map_err(|_| RevealError::MalformedCodecMetadata)?;
+        .map_err(|_| DecodeError::MalformedCodecMetadata)?;
 
     // Step 3: lookup.
     let decoder = registry
         .get(codec_id.as_str())
-        .ok_or(RevealError::CodecNotInstalled {
+        .ok_or(DecodeError::CodecNotInstalled {
             codec: codec_text,
             generation: generation_text,
         })?;
     if encoded.len() > MAX_ENCODED_LEN {
-        return Err(RevealError::TooLong);
+        return Err(DecodeError::TooLong);
     }
 
     // Step 4: the record and its context, from the subject's at-URI.
-    let at = AtUri::new(uri).map_err(|_| RevealError::BadRecord)?;
-    let originator = Did::new(at.authority()).map_err(|_| RevealError::BadRecord)?;
-    let nsid = Nsid::new(at.collection().ok_or(RevealError::BadRecord)?)
-        .map_err(|_| RevealError::BadRecord)?;
-    let rkey = RecordKey::new(at.rkey().ok_or(RevealError::BadRecord)?)
-        .map_err(|_| RevealError::BadRecord)?;
+    let at = AtUri::new(uri).map_err(|_| DecodeError::BadRecord)?;
+    let originator = Did::new(at.authority()).map_err(|_| DecodeError::BadRecord)?;
+    let nsid = Nsid::new(at.collection().ok_or(DecodeError::BadRecord)?)
+        .map_err(|_| DecodeError::BadRecord)?;
+    let rkey = RecordKey::new(at.rkey().ok_or(DecodeError::BadRecord)?)
+        .map_err(|_| DecodeError::BadRecord)?;
     let audience = match string_field(rec, "audienceList") {
         // An audience that does not parse decodes as a mismatch would.
-        Some(a) => Some(AtUri::new(&a).map_err(|_| RevealError::DecodeFailed)?),
+        Some(a) => Some(AtUri::new(&a).map_err(|_| DecodeError::DecodeFailed)?),
         None => None,
     };
     let record = EncodedRecord::new(codec_id, encoded.clone(), generation);
@@ -386,7 +320,7 @@ pub async fn reveal(
         rkey,
         originator,
         audience,
-        TraceId::from_bytes(trace_for(grant.view_id)),
+        TraceId::from_bytes([0u8; 16]),
         Default::default(),
     );
 
@@ -398,20 +332,20 @@ pub async fn reveal(
     )
     .await
     {
-        Err(_) => return Err(RevealError::Deadline),
+        Err(_) => return Err(DecodeError::Deadline),
         Ok(Err(e)) if e.class() == kryphocron::CodecErrorClass::DeadlineExceeded => {
-            return Err(RevealError::Deadline);
+            return Err(DecodeError::Deadline);
         }
-        Ok(Err(_)) => return Err(RevealError::DecodeFailed),
+        Ok(Err(_)) => return Err(DecodeError::DecodeFailed),
         Ok(Ok(p)) => p,
     };
 
     // Step 6: the payload, field by field.
     let Some(json) = payload.strip_prefix(&[CONTENT_FORM_MARKER]) else {
-        let text = String::from_utf8(payload).map_err(|_| RevealError::BadPayload)?;
+        let text = String::from_utf8(payload).map_err(|_| DecodeError::BadPayload)?;
         // A text-form payload has no keys: facets and embed are the
         // record's, and there is nothing to compare (step 7).
-        return Ok(Revealed {
+        return Ok(Decoded {
             form: Form::EncodedText,
             text: Some(text),
             facets: record_facets,
@@ -424,10 +358,10 @@ pub async fn reveal(
         });
     };
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(json) else {
-        return Err(RevealError::BadPayload);
+        return Err(DecodeError::BadPayload);
     };
     let Some(Value::String(text)) = obj.get("text") else {
-        return Err(RevealError::BadPayload);
+        return Err(DecodeError::BadPayload);
     };
     let facets = payload_field(&obj, "facets", Value::is_array);
     let embed = payload_field(&obj, "embed", Value::is_object);
@@ -510,7 +444,7 @@ pub async fn reveal(
         _ => None,
     };
 
-    Ok(Revealed {
+    Ok(Decoded {
         form: Form::EncodedContent,
         text: Some(text.clone()),
         facets: shown_facets,
@@ -521,12 +455,4 @@ pub async fn reveal(
         payload_quote,
         held_blobs,
     })
-}
-
-/// The codec context's trace id: the `private_view` row id, so a codec-side
-/// trace correlates with the audit row.
-fn trace_for(view_id: i64) -> [u8; 16] {
-    let mut b = [0u8; 16];
-    b[8..].copy_from_slice(&view_id.to_be_bytes());
-    b
 }

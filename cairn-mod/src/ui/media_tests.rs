@@ -1,6 +1,7 @@
-//! The media routes and gates: gate cases and
-//! public-path cases, with a recording [`Serve`] standing in for the fetch,
-//! so "the source sees no request" is "the gate never reached it".
+//! The media routes and gates: gate cases on the private
+//! path and public-path cases, with a recording [`Serve`] standing
+//! in for the fetch, so "the source sees no request" is "the gate never
+//! reached it".
 
 use std::sync::{Arc, Mutex};
 
@@ -10,22 +11,18 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::reveal_tests::{
+use super::private_tests::{
     MODERATOR, PP, TRIAGE, env_with, event_on, post_with, sign_in, stored, uri,
 };
 use crate::auth::roles::Role;
 use crate::intake::tests::AUTHOR;
 use crate::media::gate::{NOT_SHOWN_HERE, Shown, public_path, public_refs, rewrite, set_headers};
 use crate::media::kind::MediaType;
-use crate::media::token::{
-    COVERED, DECODE_ONLY, IN_RECORD_NOT_IN_POST, LISTED_NOT_IN_POST, TOKEN_PREFIX, row_expiry,
-};
+use crate::media::private::{private_path, private_refs};
 use crate::media::{Media, MediaRequest, PathKind, Serve};
 use crate::model::cid::BlobCid;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
 use crate::testing::log_capture::Capture;
-
-const OTHER: &str = "did:plc:revealothermoderator";
 
 /// Answers every gated request with a PNG and remembers it.
 #[derive(Default)]
@@ -113,21 +110,7 @@ async fn public_post(pool: &PgPool, rkey: &str, image: &BlobCid) {
         .await;
 }
 
-/// The token URLs on a reveal page, in order.
-fn tokens(body: &str) -> Vec<String> {
-    body.match_indices(TOKEN_PREFIX)
-        .map(|(i, _)| body[i..i + TOKEN_PREFIX.len() + 32].to_owned())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .fold(Vec::new(), |mut acc, t| {
-            if !acc.contains(&t) {
-                acc.push(t);
-            }
-            acc
-        })
-}
-
-async fn get(e: &super::reveal_tests::Env, cookie: Option<&str>, path: &str) -> reqwest::Response {
+async fn get(e: &super::private_tests::Env, cookie: Option<&str>, path: &str) -> reqwest::Response {
     let mut r = e.http.get(format!("http://{}{path}", e.addr));
     if let Some(c) = cookie {
         r = r.header("cookie", c);
@@ -135,85 +118,55 @@ async fn get(e: &super::reveal_tests::Env, cookie: Option<&str>, path: &str) -> 
     r.send().await.unwrap()
 }
 
+/// A decoded private post's media loads from the private path like public
+/// media: shown on its card, served to every role of the team for the CIDs
+/// its stored versions reference (held or decoded), no row written, no CID
+/// logged; refused before the fetch otherwise.
 #[crate::testing::cairn_test]
-async fn a_reveal_issues_one_token_per_blob_for_that_moderator_only(pool: PgPool) {
+async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     let cap = Capture::default();
     let _guard = cap.install();
     let rec = Arc::new(Recording::default());
-    let media = Media::new(rec.clone());
-    let e = env_with(&pool, media.clone()).await;
+    let e = env_with(&pool, Media::new(rec.clone())).await;
     let f = private_post(&pool, "3km1").await;
     let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let y = sign_in(&pool, OTHER, Role::Moderator).await;
+    let t = sign_in(&pool, TRIAGE, Role::Triage).await;
 
-    // Before any reveal: no token exists, a made-up one is refused, and the
-    // public path refuses the private post's CIDs.
-    assert!(media.tokens.is_empty());
-    let r = get(
-        &e,
-        Some(&x.0),
-        &format!("{TOKEN_PREFIX}{}", "ab".repeat(16)),
-    )
-    .await;
-    assert_eq!(r.status(), 404);
-    for c in [&f.a, &f.b, &f.d] {
-        let r = get(&e, Some(&x.0), &public_path(AUTHOR, c)).await;
-        assert_eq!(r.status(), 404);
-    }
-    assert!(rec.seen().is_empty());
-
-    let page = e.reveal(&x, &f.post, &[]).await;
-    assert_eq!(page.status, 200, "{}", page.body);
-    let urls = tokens(&page.body);
-    assert_eq!(
-        urls.len(),
-        3,
-        "one token per CID, however spelled: {urls:?}"
+    // The card shows the decoded embed's media through the private path.
+    let screen = e.screen(&t.0, &f.post).await;
+    assert!(
+        screen.contains(&format!("src=\"{}\"", private_path(AUTHOR, &f.d))),
+        "{screen}"
     );
-    assert_eq!(media.tokens.len(), 3);
-    // The panel: the decoded embed's media first, then the held refs the
-    // post does not show.
-    assert!(page.body.contains(&format!("CID {}", f.d.canonical())));
-    assert!(page.body.contains(DECODE_ONLY));
-    assert!(page.body.contains(LISTED_NOT_IN_POST));
-    assert!(page.body.contains(IN_RECORD_NOT_IN_POST));
-    assert!(page.body.contains(COVERED));
-    assert!(page.body.contains("<video controls preload=\"none\""));
-    // No token URL carries a CID.
-    for u in &urls {
+    // The gate's set: every held and decoded ref, decode-only marked.
+    let refs = private_refs(&pool, AUTHOR).await.unwrap();
+    assert_eq!(refs.len(), 3, "one entry per CID, however spelled");
+    assert!(refs[&f.a].stored_value && refs[&f.b].stored_value);
+    assert!(!refs[&f.d].stored_value);
+
+    for who in [&x, &t] {
         for c in [&f.a, &f.b, &f.d] {
-            assert!(!u.contains(&c.canonical()));
+            let r = get(&e, Some(&who.0), &private_path(AUTHOR, c)).await;
+            assert_eq!(r.status(), 200);
+            assert_eq!(r.headers()["cache-control"], "no-store");
+            assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+            assert_eq!(
+                r.headers()["content-disposition"],
+                "inline; filename=\"media.png\""
+            );
+            assert_eq!(
+                r.headers()["content-security-policy"],
+                "default-src 'none'; sandbox"
+            );
+            assert_eq!(r.headers()["cross-origin-resource-policy"], "same-origin");
         }
     }
-
-    // X's browser loads each; each is served with the headers, and the
-    // serve sees the right blob, DID and origin.
-    for u in &urls {
-        let r = get(&e, Some(&x.0), u).await;
-        assert_eq!(r.status(), 200);
-        assert_eq!(r.headers()["cache-control"], "no-store");
-        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
-        assert_eq!(
-            r.headers()["content-disposition"],
-            "inline; filename=\"media.png\""
-        );
-        assert_eq!(
-            r.headers()["content-security-policy"],
-            "default-src 'none'; sandbox"
-        );
-        assert_eq!(r.headers()["cross-origin-resource-policy"], "same-origin");
-    }
     let seen = rec.seen();
-    assert_eq!(seen.len(), 3);
-    let mut cids: Vec<BlobCid> = seen.iter().map(|s| s.cid.clone()).collect();
-    cids.sort();
-    let mut want = vec![f.a.clone(), f.b.clone(), f.d.clone()];
-    want.sort();
-    assert_eq!(cids, want);
+    assert_eq!(seen.len(), 6);
     for s in &seen {
         assert_eq!(s.did, AUTHOR);
-        assert_eq!(s.path, PathKind::Token);
-        assert!(s.hard_end.is_some());
+        assert_eq!(s.path, PathKind::Private);
+        assert!(s.hard_end.is_none());
         // Stored-value CIDs may be recorded; the decode-only one may not.
         assert_eq!(s.stored_value, s.cid != f.d, "{:?}", s.cid);
     }
@@ -222,89 +175,69 @@ async fn a_reveal_issues_one_token_per_blob_for_that_moderator_only(pool: PgPool
     let d = seen.iter().find(|s| s.cid == f.d).unwrap();
     assert!(!d.declared.declares_image());
 
-    // Y replaying X's URLs is refused, before the serve.
-    for u in &urls {
-        assert_eq!(get(&e, Some(&y.0), u).await.status(), 404);
+    // Refused before the fetch: a CID no stored version names, the CIDs
+    // under another DID, the public path for the private CIDs, a CID that
+    // does not parse, no session, a removed member.
+    let stray = blob("not referenced");
+    assert_eq!(
+        get(&e, Some(&x.0), &private_path(AUTHOR, &stray))
+            .await
+            .status(),
+        404
+    );
+    for c in [&f.a, &f.b, &f.d] {
+        assert_eq!(
+            get(&e, Some(&x.0), &private_path("did:plc:someoneelse", c))
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(
+            get(&e, Some(&x.0), &public_path(AUTHOR, c)).await.status(),
+            404
+        );
     }
-    // No session at all: refused before any lookup.
-    assert_eq!(get(&e, None, &urls[0]).await.status(), 401);
-    assert_eq!(rec.seen().len(), 3);
-    // No media request wrote a row.
-    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM private_view")
-        .fetch_one(&pool)
+    assert_eq!(
+        get(
+            &e,
+            Some(&x.0),
+            &format!("/ui/media/private/{AUTHOR}/Qmnotacid")
+        )
         .await
-        .unwrap();
-    assert_eq!(views, 1);
-
-    // X removed from `member`: refused.
+        .status(),
+        404
+    );
+    assert_eq!(
+        get(&e, None, &private_path(AUTHOR, &f.a)).await.status(),
+        401
+    );
     sqlx::query("UPDATE member SET disabled = true WHERE did = $1")
         .bind(MODERATOR)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(get(&e, Some(&x.0), &urls[0]).await.status(), 401);
-    assert_eq!(rec.seen().len(), 3);
-
-    // The request log has the path prefix only: no token, no CID.
-    let log = cap.text();
-    assert!(
-        log.contains("media_request") && log.contains("path=\"/ui/media/t/\""),
-        "{log}"
+    assert_eq!(
+        get(&e, Some(&x.0), &private_path(AUTHOR, &f.a))
+            .await
+            .status(),
+        401
     );
-    for u in &urls {
-        assert!(!log.contains(&u[TOKEN_PREFIX.len()..]), "token logged");
-    }
-    for c in [&f.a, &f.b, &f.d] {
-        assert!(!log.contains(&c.canonical()), "CID logged: {log}");
-    }
-}
-
-#[crate::testing::cairn_test]
-async fn a_restart_drops_every_token(pool: PgPool) {
-    let first = Media::new(Arc::new(Recording::default()));
-    let e = env_with(&pool, first).await;
-    let f = private_post(&pool, "3km2").await;
-    let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let page = e.reveal(&x, &f.post, &[]).await;
-    let urls = tokens(&page.body);
-    assert!(!urls.is_empty());
-    // A new process: same database, a fresh token map.
-    let rec = Arc::new(Recording::default());
-    let e2 = env_with(&pool, Media::new(rec.clone())).await;
-    for u in &urls {
-        assert_eq!(get(&e2, Some(&x.0), u).await.status(), 404);
-    }
-    assert!(rec.seen().is_empty());
-}
-
-#[crate::testing::cairn_test]
-async fn a_token_ends_with_its_rows_hour(pool: PgPool) {
-    let e = env_with(&pool, Media::default()).await;
-    let f = private_post(&pool, "3km3").await;
-    let x = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    assert_eq!(e.reveal(&x, &f.post, &[]).await.status, 200);
-    let id: i64 = sqlx::query_scalar("SELECT id FROM private_view")
+    assert_eq!(rec.seen().len(), 6, "no refused request reached the fetch");
+    let views: i64 = sqlx::query_scalar("SELECT count(*) FROM private_view")
         .fetch_one(&pool)
         .await
         .unwrap();
-    let fresh = row_expiry(&pool, id).await.unwrap();
-    let left = fresh - tokio::time::Instant::now();
+    assert_eq!(views, 0, "no media request wrote a row");
+
+    // The request log has the path prefix only: no CID.
+    let log = cap.text();
     assert!(
-        left > std::time::Duration::from_secs(3590) && left <= std::time::Duration::from_secs(3600)
+        log.contains("media_request") && log.contains("path=\"/ui/media/private/\""),
+        "{log}"
     );
-    sqlx::query("UPDATE private_view SET created_at = clock_timestamp() - interval '61 minutes'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(row_expiry(&pool, id).await.unwrap() <= tokio::time::Instant::now());
-    sqlx::query("UPDATE private_view SET created_at = clock_timestamp() - interval '59 minutes'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let left = row_expiry(&pool, id).await.unwrap() - tokio::time::Instant::now();
-    assert!(
-        left > std::time::Duration::from_secs(50) && left <= std::time::Duration::from_secs(60)
-    );
+    for c in [&f.a, &f.b, &f.d] {
+        assert!(!log.contains(&c.canonical()), "CID logged: {log}");
+    }
 }
 
 #[crate::testing::cairn_test]
@@ -318,7 +251,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     let f = private_post(&pool, "3kp2").await;
     let triage = sign_in(&pool, TRIAGE, Role::Triage).await;
 
-    // A triage session, no reveal: served, as the public type's name.
+    // A triage session: served, as the public type's name.
     let r = get(&e, Some(&triage.0), &public_path(AUTHOR, &public)).await;
     assert_eq!(r.status(), 200);
     assert_eq!(
@@ -400,7 +333,8 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
     assert!(!log.contains(&public.canonical()), "{log}");
 
     // The public subject screen renders the image through the public path;
-    // the private post's screen renders none of its media.
+    // the private post's screen renders its media through the private path
+    // only.
     let screen = e
         .screen(
             &triage_again(&pool).await,
@@ -412,7 +346,8 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
         "{screen}"
     );
     let screen = e.screen(&mod_.0, &f.post).await;
-    assert!(!screen.contains("/ui/media/"), "{screen}");
+    assert!(screen.contains("/ui/media/private/"), "{screen}");
+    assert!(!screen.contains("/ui/media/public/"), "{screen}");
 }
 
 async fn triage_again(pool: &PgPool) -> String {
@@ -445,7 +380,11 @@ async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
     assert_eq!(r.status(), 405);
     let r = e
         .http
-        .head(format!("http://{}{TOKEN_PREFIX}{}", e.addr, "0".repeat(32)))
+        .head(format!(
+            "http://{}{}",
+            e.addr,
+            private_path(AUTHOR, &public)
+        ))
         .header("cookie", &t.0)
         .send()
         .await
@@ -461,7 +400,7 @@ async fn head_other_methods_and_http_1_0_are_refused(pool: PgPool) {
 }
 
 /// An HTTP/1.0 request for `path` with `cookie`, by hand: the raw answer.
-async fn http_1_0(e: &super::reveal_tests::Env, path: &str, cookie: &str) -> String {
+async fn http_1_0(e: &super::private_tests::Env, path: &str, cookie: &str) -> String {
     let mut sock = tokio::net::TcpStream::connect(e.addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\nCookie: {cookie}\r\n\r\n");
     sock.write_all(req.as_bytes()).await.unwrap();

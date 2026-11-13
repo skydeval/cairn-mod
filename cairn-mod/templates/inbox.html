@@ -24,7 +24,7 @@
 {% if v.subjects.is_empty() %}<p class="empty">No actioned subjects.</p>{% endif %}
 {% for s in v.subjects %}<details class="actioned-subject">
 <summary><a href="{{ s.link }}">{{ s.subject }}</a>: {{ s.latest }} · {{ s.enforcement }} · appeal {{ s.appeal }}{% if !s.read %} · unread{% endif %}</summary>
-{% if s.private %}<p class="private-note">A private post: its clear fields, from cairn's newest stored snapshot. Reveal on the subject screen.</p>
+{% if s.private %}<p class="private-note">A private post: its clear fields, from cairn's newest stored snapshot. The subject screen shows it decoded.</p>
 {% if s.clear.is_empty() %}<p class="empty">No stored snapshot.</p>{% else %}<dl class="clear-fields">{% for f in s.clear %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>{% endif %}{% endif %}
 <p class="enforcement">Enforcement: {{ s.enforcement }}{% if !s.labels.is_empty() %}; labels {{ s.labels }}{% endif %}</p>
 <p class="appeal-state">Appeal: {{ s.appeal }}{% if !s.appealable_until.is_empty() %}; appealable until {{ s.appealable_until }}{% endif %}{% if !s.outcome.is_empty() %}; outcome {{ s.outcome }}{% endif %}</p>

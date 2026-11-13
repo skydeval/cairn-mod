@@ -198,6 +198,7 @@ fn load_service(
     let profile_link = s
         .strict_opt("profile_link", profile_link)?
         .unwrap_or_else(|| super::DEFAULT_PROFILE_LINK.to_owned());
+    let horizon_url = s.strict_opt("horizon_url", horizon_url)?;
     s.finish(out);
     Ok(ServiceConfig {
         mode,
@@ -207,7 +208,21 @@ fn load_service(
         pds_url: id.pds_url,
         repo_key: id.repo_key,
         profile_link,
+        horizon_url,
     })
+}
+
+/// `[service] horizon_url`: an https origin (no path, query or fragment),
+/// kept without a trailing slash.
+fn horizon_url(v: &str) -> Result<String, String> {
+    let u = ::url::Url::parse(v).map_err(|_| "must be an https URL".to_owned())?;
+    if u.scheme() != "https" || u.host_str().is_none() {
+        return Err("must be an https URL".to_owned());
+    }
+    if u.path() != "/" || u.query().is_some() || u.fragment().is_some() {
+        return Err("must be an origin, with no path, query or fragment".to_owned());
+    }
+    Ok(v.trim_end_matches('/').to_owned())
 }
 
 /// `[service] profile_link`: an https URL template holding `{actor}` exactly

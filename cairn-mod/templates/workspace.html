@@ -24,7 +24,6 @@
 <fieldset><legend>Action</legend>
 <label>Event <select name="action">{% for t in types %}<option value="{{ t.value }}">{{ t.text }}</option>{% endfor %}</select></label>
 <label>Comment <input name="comment"></label>
-{% if !comment_warning.is_empty() %}<p class="warn comment-warning">{{ comment_warning }}</p>{% endif %}
 <label class="check"><input type="checkbox" name="sticky"> Sticky comment</label>
 <label>Labels to add <input name="create" placeholder="comma-separated"></label>
 <label>Labels to remove <input name="negate" placeholder="comma-separated"></label>

@@ -62,6 +62,10 @@ use crate::model::subject::Subject;
 /// The method's NSID.
 pub const CREATE_REPORT: &str = "com.atproto.moderation.createReport";
 
+/// The longest a report's answer waits for the thread above a reported
+/// post ([`Intake::capture_ancestors`]).
+pub const ANCESTOR_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// `reason`'s lexicon `maxLength` (bytes).
 pub const MAX_REASON_BYTES: usize = 20_000;
 
@@ -288,6 +292,19 @@ where
         labeler_id,
     };
     let filed = st.intake.file_report(&report, budget.deadline()).await?;
+    // The thread above a reported post, for the report screen: read once
+    // the report has committed, within what is left of the request's budget
+    // and at most ANCESTOR_WAIT; a failure leaves the report as filed.
+    if let Some(uri) = report.subject.uri() {
+        let until = budget
+            .deadline()
+            .min(tokio::time::Instant::now() + ANCESTOR_WAIT);
+        match tokio::time::timeout_at(until, st.intake.capture_ancestors(&uri)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!(event = "ancestor_capture_failed", uri = %uri, error = %e),
+            Err(_) => tracing::info!(event = "ancestor_capture_timed_out", uri = %uri),
+        }
+    }
     let mut out = json!({
         "id": filed.event_id,
         "reasonType": report.reason_type,

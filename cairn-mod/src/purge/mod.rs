@@ -38,8 +38,11 @@
 //!   takedown's capture transactions do too
 //!   ([`OrderedTx::clear_purge_marks`]).
 //! - **Kept**: `moderation_event`, `private_view`, `label`, outbox,
-//!   report-layer, inbox and safelink rows. A reveal of a purged version is
-//!   refused with [`snapshot_purged`] and writes no row.
+//!   report-layer, inbox and safelink rows. A capture of a purged DID's post
+//!   is refused with [`snapshot_purged`] and writes no row.
+//! - **Nothing decoded** is ever stored: private posts are decoded from the
+//!   stored block as a screen renders them ([`crate::decode`]), so deleting
+//!   the `subject_snapshot` rows leaves nothing decoded behind.
 //!
 //! Every time is the database clock ( S13).
 
@@ -96,7 +99,7 @@ pub async fn purged_at<'e>(
     .flatten())
 }
 
-/// The refusal of a reveal of a purged version: `404 SnapshotPurged`.
+/// The refusal of a read for a purged DID: `404 SnapshotPurged`.
 pub fn snapshot_purged() -> XrpcError {
     XrpcError::new(
         axum::http::StatusCode::NOT_FOUND,

@@ -1,0 +1,11 @@
+{% extends "screen.html" %}
+{% block title %}capture{% endblock %}
+{% block nav %}{% let current = "subject" %}{% include "nav.html" %}{% endblock %}
+{% block eyebrow %}<a href="{{ crate::ui::nav::subject_href(crate::ui::nav::account_of(uri)) }}">{{ crate::ui::nav::account_of(uri) }}</a> · <a href="{{ crate::ui::nav::subject_href(uri) }}">Post</a> · Capture{% endblock %}
+{% block content %}
+<p class="back"><a href="{{ crate::ui::nav::subject_href(uri) }}">← The post</a></p>
+<h1>Nothing captured</h1>
+<p class="fetch-refused banner bad">{{ error }}: {{ why }}</p>
+<p>{{ uri }}</p>
+<p>The versions cairn already holds show on <a href="{{ crate::ui::nav::subject_href(uri) }}">the post's screen</a>.</p>
+{% endblock %}

@@ -1,6 +1,5 @@
 //! The Subject screen's action panels ( action panel,
-//! comment warning, for a takedown,
-//! "The warning"; L45, L67).
+//! "What the panel shows" for a takedown,; L45, L67).
 //!
 //! `POST /ui/subject/action` builds the event from the form
 //! and hands it to [`super::service::UiService::emit`]: the same role and
@@ -16,11 +15,6 @@
 //!
 //! What the panels show, from stored rows only:
 //!
-//! - **the comment warning** (L23, [`has_private_view`]): on every comment
-//!   input once this moderator has a `private_view` row with the subject's
-//!   URI, or with it as the row's `anchor_uri`, or, on an account's screen,
-//!   for any post by that DID. It needs no state beyond those rows, so it
-//!   survives signing out and in;
 //! - **a record takedown** has no blob checkboxes: it says
 //!   [`COVERS_MEDIA`], lists the covered set's clear-field CIDs (a private
 //!   post's gated fields are never walked here) and the other records whose
@@ -32,7 +26,8 @@
 //!   typed: [`crate::reindex::suspension_warns`] from stored check rows
 //!   (no E5 or prism call), advisory, writing nothing;
 //! - **label and mute** offer blob checkboxes limited to the covered set's
-//!   clear-field CIDs.
+//!   CIDs: the clear-field ones, and on a private post its gated-field ones,
+//!   marked gated with [`GATED_CIDS_WARNING`].
 //!
 //! "May write outbox rows" is read from the DID document cairn stores with
 //! the subject's snapshots against `[[enforcement.pds]]`, with no
@@ -74,10 +69,6 @@ pub const SUSPENSION_PATH: &str = "/ui/subject/suspension-warning";
 /// The manual re-read's form target (, "When the re-read
 /// stops").
 pub const REREAD_PATH: &str = "/ui/subject/reread";
-
-/// The comment warning, word for word.
-pub const COMMENT_WARNING: &str = "Comments are stored and visible to every team member, triage \
-     included. Do not paste revealed content.";
 
 /// A record takedown's media line.
 pub const COVERS_MEDIA: &str = "Every media file this post's record names is taken down with it";
@@ -121,6 +112,8 @@ pub struct PanelConfig {
     /// The service's name signing the automated strike email (`[ui]
     /// oauth_client_name`).
     pub service_name: String,
+    /// `[service] horizon_url` (the Post card's Open in Horizon).
+    pub horizon_url: Option<String>,
 }
 
 impl Default for PanelConfig {
@@ -139,6 +132,7 @@ impl Default for PanelConfig {
             email_pds_domains: Vec::new(),
             strike_email_template_id: None,
             service_name: "cairn".to_owned(),
+            horizon_url: None,
         }
     }
 }
@@ -157,6 +151,7 @@ impl PanelConfig {
             email_pds_domains: c.ui.email_pds_domains.clone(),
             strike_email_template_id: c.ui.strike_email_template_id,
             service_name: c.ui.oauth_client_name.clone(),
+            horizon_url: c.service.horizon_url.clone(),
         }
     }
 }
@@ -182,45 +177,6 @@ pub async fn may_write_rows(
             .pds_endpoint()
             .is_some_and(|u| match_target(targets, &u).is_some()),
     })
-}
-
-/// Whether `moderator` has a `private_view` row on `subject` ( comment
-/// warning, L23): for a record, a row with its URI or with it as the
-/// `anchor_uri` (a context reveal from its screen); for an account, a row
-/// for any post by that DID.  note warnings use the same check.
-///
-/// # Errors
-///
-/// A database error.
-pub async fn has_private_view(
-    conn: &mut PgConnection,
-    moderator: &str,
-    subject: &Subject,
-) -> Result<bool, sqlx::Error> {
-    match subject.uri() {
-        Some(uri) => {
-            sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM private_view
-                                WHERE moderator_did = $1 AND (subject_uri = $2 OR anchor_uri = $2))",
-            )
-            .bind(moderator)
-            .bind(uri)
-            .fetch_one(conn)
-            .await
-        }
-        None => {
-            let prefix = format!("at://{}/", subject.did());
-            sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM private_view
-                                WHERE moderator_did = $1
-                                  AND left(subject_uri, length($2)) = $2)",
-            )
-            .bind(moderator)
-            .bind(prefix)
-            .fetch_one(conn)
-            .await
-        }
-    }
 }
 
 /// The blob CIDs a stored version names in its clear fields: every blob ref
@@ -393,8 +349,6 @@ pub struct ActionPanel {
     /// The member may take this subject down (`takedowns`; a feed
     /// generator also `takedowns.feedgen`).
     pub can_takedown: bool,
-    /// [`COMMENT_WARNING`], or empty.
-    pub comment_warning: String,
     /// The record takedown's media line ([`COVERS_MEDIA`]), or empty.
     pub covers_media: String,
     /// The covered set's clear-field CIDs.
@@ -475,9 +429,6 @@ impl ActionPanel {
         .bind(s.labeler_id)
         .fetch_one(&mut *conn)
         .await?;
-        if has_private_view(&mut conn, &s.did, subject).await? {
-            COMMENT_WARNING.clone_into(&mut p.comment_warning);
-        }
         let rows = may_write_rows(pool, &cfg.targets, did).await?;
         match subject.uri() {
             Some(uri) => {
@@ -706,6 +657,28 @@ async fn record_media(
             gated: false,
         })
         .collect();
+    // A private post shows decoded on its screens, so its gated-field CIDs
+    // of the covered set are offered too, marked gated, with the warning
+    //.
+    if is_private_collection(&collection) {
+        let gated: BTreeSet<String> = blocks
+            .iter()
+            .filter_map(|b| decode_block(b).ok())
+            .flat_map(|v| {
+                blob_cids(&v)
+                    .iter()
+                    .map(|c| c.canonical())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|c| covered.cids.contains(c) && !clear.contains(c))
+            .collect();
+        for cid in gated {
+            p.blob_choices.push(BlobChoice { cid, gated: true });
+        }
+        if p.blob_choices.iter().any(|b| b.gated) {
+            GATED_CIDS_WARNING.clone_into(&mut p.choice_warning);
+        }
+    }
     if covered.cids.is_empty() {
         return Ok(());
     }

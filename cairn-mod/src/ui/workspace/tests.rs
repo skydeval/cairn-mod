@@ -380,8 +380,8 @@ async fn chunks_and_scheduled(pool: PgPool) {
 }
 
 /// The screen: Scheduled is offered only when every listed subject is an
-/// account; the comment warning when the member revealed private
-/// content of a listed subject; a listed account's pending schedule.
+/// account; no comment warning, whatever reveal rows exist; a listed
+/// account's pending schedule.
 #[crate::testing::cairn_test]
 async fn the_screen_offers(pool: PgPool) {
     let e = env(&pool, false).await;
@@ -389,7 +389,7 @@ async fn the_screen_offers(pool: PgPool) {
     add(&pool, MODERATOR, A).await.unwrap();
     let (_, body) = e.get(WORKSPACE_PATH, &m).await;
     assert!(body.contains("value=\"scheduled\""));
-    assert!(!body.contains(COMMENT_WARNING));
+    assert!(!body.contains("comment-warning"));
     add(
         &pool,
         MODERATOR,
@@ -411,7 +411,7 @@ async fn the_screen_offers(pool: PgPool) {
     .await
     .unwrap();
     let (_, body) = e.get(WORKSPACE_PATH, &m).await;
-    assert!(body.contains(COMMENT_WARNING));
+    assert!(!body.contains("comment-warning"));
     sqlx::query(
         "INSERT INTO scheduled_action (action, did, execute_at, created_by, created_at,
                                        updated_at)

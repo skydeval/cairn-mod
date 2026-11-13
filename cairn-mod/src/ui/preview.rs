@@ -3,6 +3,12 @@
 //!
 //! Built only from what cairn already holds; nothing here fetches:
 //!
+//! - **the thread**: up to two posts the shown version replies to (its
+//!   parent, then the parent's parent), oldest first, each compact (avatar,
+//!   name, handle, relative time, the post) above the focused post with a
+//!   line joining the avatars, as a client's thread view shows them. An
+//!   ancestor cairn has not captured is a short "not captured" stub with a
+//!   link to its subject screen;
 //! - **the version shown**: the record's current version where cairn holds
 //!   it, else the newest captured one; on a report screen, when the report
 //!   names another version, the card says "edited since the report" and
@@ -16,13 +22,15 @@
 //!   link only for an `http(s)` URL, a mention to the subject screen), its
 //!   images with their alt text, a video, an external link card, a quote
 //!   (built from the quoted record's captured version, else a link to its
-//!   subject screen), "Replying to …", `createdAt`, and the labels in force;
-//! - **a private post** goes through the compat redaction step
-//!   ([`compat::compat_value`]) like every other surface, so its gated fields
-//!   never reach the card: it shows the clear fields the encoder asserts and
-//!   "Content held for a reveal", with a link to the screen's reveal forms.
-//!   Nothing is revealed from here: a reveal is an audited, explicit act.
-//!   A private post's media is never shown;
+//!   subject screen), "Replying to …", `createdAt` (absolute on the focused
+//!   post), and the labels in force; "Open in Horizon" when `[service]
+//!   horizon_url` is set;
+//! - **a private post** is decoded from the stored block as the card is
+//!   built ([`crate::decode::decode`]) and shown as any post is, its media
+//!   through cairn's private media path
+//!   ([`crate::media::private::private_path`]); a block that does not decode
+//!   says so. Decoded content lives only in this response. A viewer
+//!   who is not on the moderation team sees that it is not shown;
 //! - **an account** shows its profile card (display name, handle, avatar,
 //!   bio) where cairn captured the profile record, else its handle and DID.
 //!
@@ -30,17 +38,24 @@
 //! safe.
 
 use askama::Template;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::subject::{FieldLine, SubjectView};
+use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::Subject;
-use crate::xrpc::compat::{self, REDACTED_KEY};
+use crate::xrpc::compat;
 
 /// A profile record's path under its DID.
 pub const PROFILE_PATH: &str = "app.bsky.actor.profile/self";
+
+/// How many posts above the focused one the thread shows.
+pub const ANCESTORS: usize = 2;
+
+/// A private post the viewer may not read (not on the moderation team).
+pub const NOT_SHOWN: &str = "A private post. Its content is shown to the moderation team only.";
 
 /// One run of a post's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +71,7 @@ pub struct Segment {
 /// An image or video.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaLine {
-    /// cairn's public media path.
+    /// cairn's public or private media path.
     pub src: String,
     /// The alt text, or empty.
     pub alt: String,
@@ -75,7 +90,7 @@ pub struct External {
     pub description: String,
     /// The URL's host.
     pub domain: String,
-    /// The thumbnail's public path, or empty.
+    /// The thumbnail's media path, or empty.
     pub thumb: String,
 }
 
@@ -92,8 +107,9 @@ pub struct Quote {
     pub text: String,
     /// cairn captured a version of it.
     pub captured: bool,
-    /// Its content is held for a reveal (a private post).
-    pub held: bool,
+    /// A note in place of its text (a private post that does not decode or
+    /// is not shown to this viewer), or empty.
+    pub note: String,
 }
 
 /// A link with its text.
@@ -129,6 +145,11 @@ pub struct PostCard {
     pub cid: String,
     /// `createdAt` as the record gives it, or empty.
     pub created: String,
+    /// `createdAt` as a client shows it on a focused post ("5:31 PM · Nov
+    /// 13, 2026 UTC"), or empty.
+    pub created_long: String,
+    /// `createdAt` relative to now ("3h"), or empty.
+    pub created_ago: String,
     /// The languages, comma-separated, or empty.
     pub langs: String,
     /// "Replying to …".
@@ -143,14 +164,30 @@ pub struct PostCard {
     pub external: Option<External>,
     /// A quoted record.
     pub quote: Option<Quote>,
-    /// The content is held for a reveal.
-    pub held: bool,
-    /// The fields held back.
-    pub gated: Vec<String>,
-    /// A held version's other clear fields.
-    pub clear: Vec<FieldLine>,
+    /// A private-tier post (shown decoded).
+    pub private: bool,
+    /// A private post this viewer may not read ([`NOT_SHOWN`]).
+    pub hidden: bool,
+    /// Notes on the decoded content (a dropped field, clear fields that
+    /// disagree with it).
+    pub notes: Vec<String>,
     /// The stored block does not decode.
     pub unreadable: bool,
+    /// Shown compact, as a thread's ancestor (no reply line or meta line).
+    pub compact: bool,
+}
+
+/// A post above the focused one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadPost {
+    /// Its at-URI.
+    pub uri: String,
+    /// Its subject screen.
+    pub href: String,
+    /// Its author.
+    pub author: Author,
+    /// Its newest captured version, or `None` when cairn holds none.
+    pub post: Option<PostCard>,
 }
 
 /// The Post card.
@@ -162,6 +199,8 @@ pub struct Preview {
     pub author: Author,
     /// The record's collection, or empty.
     pub collection: String,
+    /// The posts above the shown version, oldest first.
+    pub ancestors: Vec<ThreadPost>,
     /// The version shown, or `None` when cairn holds none.
     pub post: Option<PostCard>,
     /// The version the report names, when it is not the one shown.
@@ -172,8 +211,8 @@ pub struct Preview {
     pub deleted: String,
     /// The labels in force.
     pub labels: Vec<String>,
-    /// The screen's reveal forms (`#reveal`), or empty when it has none.
-    pub reveal_href: String,
+    /// The post in Horizon, or empty.
+    pub horizon_href: String,
 }
 
 /// The Post card, rendered.
@@ -188,16 +227,68 @@ pub struct PreviewTemplate<'a> {
     pub card_label: &'a str,
 }
 
-/// cairn's public path of a blob ref (`{$type: blob, ref: {$link}}` or the
-/// legacy `{cid}`) of `did`.
-fn blob_src(did: &str, v: &Value) -> Option<String> {
+/// One post's body (text, media, quote, meta), rendered alone: the Context
+/// section's entries.
+#[derive(Template)]
+#[template(path = "post_body.html")]
+pub struct PostBodyTemplate<'a> {
+    /// The post.
+    pub c: &'a PostCard,
+}
+
+/// A compact post with its author (a context entry), rendered.
+#[derive(Template)]
+#[template(path = "post_compact.html")]
+pub struct CompactTemplate<'a> {
+    /// The post.
+    pub a: &'a ThreadPost,
+}
+
+/// What the card may show: whether this viewer reads private posts, and
+/// the moment relative times count from.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewing {
+    /// The viewer is on the moderation team: private posts are decoded.
+    pub decode: bool,
+    /// Now (one database clock read per request,  S13).
+    pub now: DateTime<Utc>,
+}
+
+impl Viewing {
+    /// For the session's member `did`: its team membership and the
+    /// database clock.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn of(conn: &mut PgConnection, did: &str) -> Result<Self, sqlx::Error> {
+        let (decode, now): (bool, DateTime<Utc>) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM member_effective
+                            WHERE did = $1 AND labeler_kind = 'moderation'),
+                    clock_timestamp()",
+        )
+        .bind(did)
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(Self { decode, now })
+    }
+}
+
+/// cairn's media path of a blob ref (`{$type: blob, ref: {$link}}` or the
+/// legacy `{cid}`) of `did`: the public path, or the private one for a
+/// private post's.
+fn blob_src(did: &str, v: &Value, private: bool) -> Option<String> {
     let link = v
         .get("ref")
         .and_then(|r| r.get("$link"))
         .and_then(Value::as_str)
         .or_else(|| v.get("cid").and_then(Value::as_str))?;
     let cid = BlobCid::parse(link).ok()?;
-    Some(crate::media::gate::public_path(did, &cid))
+    Some(if private {
+        crate::media::private::private_path(did, &cid)
+    } else {
+        crate::media::gate::public_path(did, &cid)
+    })
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -209,6 +300,34 @@ fn web_link(uri: &str) -> String {
     match url::Url::parse(uri) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => u.to_string(),
         _ => String::new(),
+    }
+}
+
+/// `createdAt` as a focused post shows it.
+pub fn long_time(created: &str) -> String {
+    DateTime::parse_from_rfc3339(created).map_or_else(
+        |_| String::new(),
+        |t| {
+            t.with_timezone(&Utc)
+                .format("%-I:%M %p · %b %-d, %Y UTC")
+                .to_string()
+        },
+    )
+}
+
+/// `createdAt` relative to `now`, as a thread's compact post shows it.
+pub fn ago(created: &str, now: DateTime<Utc>) -> String {
+    let Ok(t) = DateTime::parse_from_rfc3339(created) else {
+        return String::new();
+    };
+    let t = t.with_timezone(&Utc);
+    let secs = (now - t).num_seconds();
+    match secs {
+        s if s < 60 => "now".to_owned(),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s if s < 30 * 86_400 => format!("{}d", s / 86_400),
+        _ => t.format("%b %-d, %Y").to_string(),
     }
 }
 
@@ -319,26 +438,69 @@ async fn version(
     .await
 }
 
-/// A stored block as a compat answer may carry it ([`compat::compat_value`]:
-/// a private value's gated fields removed) and the fields held back.
-fn shown_value(collection: &str, block: &[u8]) -> Option<(Value, Vec<String>)> {
-    let value = value_to_json(&decode_block(block).ok()?);
-    let mut shown = compat::compat_value(collection, value);
-    let gated = shown
-        .as_object_mut()
-        .and_then(|m| m.remove(REDACTED_KEY))
-        .and_then(|m| m.get("fields").cloned())
-        .and_then(|f| serde_json::from_value::<Vec<String>>(f).ok())
-        .unwrap_or_default();
-    Some((shown, gated))
+/// The newest captured version of `uri`, or that of the current CID when
+/// cairn knows it.
+async fn shown_version(
+    conn: &mut PgConnection,
+    uri: &str,
+) -> Result<Option<(String, Vec<u8>)>, sqlx::Error> {
+    let current: Option<Option<String>> =
+        sqlx::query_scalar("SELECT current_cid FROM subject_record_state WHERE uri = $1")
+            .bind(uri)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some(c) = current.flatten()
+        && let Some(v) = version(conn, uri, Some(&c)).await?
+    {
+        return Ok(Some(v));
+    }
+    version(conn, uri, None).await
 }
 
 fn collection_of(uri: &str) -> &str {
     compat::split_uri(uri).map_or("", |(_, c, _)| c)
 }
 
+/// The post a stored block shows: its value with, for a private post, the
+/// decoded `text`, `facets` and `embed` in place of the gated fields, and
+/// the notes on the decode. `Err(())` when it does not decode.
+async fn readable(uri: &str, block: &[u8], decode: bool) -> Result<(Value, bool, Vec<String>), ()> {
+    let mut value = value_to_json(&decode_block(block).map_err(|_| ())?);
+    if !compat::is_private_collection(collection_of(uri)) {
+        return Ok((value, false, Vec::new()));
+    }
+    if !decode {
+        return Ok((value, true, Vec::new()));
+    }
+    let d = crate::decode::decode(crate::decode::registry(), uri, block)
+        .await
+        .map_err(|_| ())?;
+    let mut notes: Vec<String> = d
+        .dropped
+        .iter()
+        .map(|f| format!("The content's {f} has the wrong type and is not shown."))
+        .collect();
+    if d.clear_mismatch {
+        notes.push("The clear fields the encoder asserts do not match the content.".to_owned());
+    }
+    if let Some(m) = value.as_object_mut() {
+        let mut put = |k: &str, v: Option<Value>| match v {
+            Some(v) => {
+                m.insert(k.to_owned(), v);
+            }
+            None => {
+                m.remove(k);
+            }
+        };
+        put("text", d.text.map(Value::String));
+        put("facets", d.facets);
+        put("embed", d.embed);
+    }
+    Ok((value, false, notes))
+}
+
 /// The quoted record `uri`, from its captured version.
-async fn quote(conn: &mut PgConnection, uri: &str) -> Result<Quote, sqlx::Error> {
+async fn quote(conn: &mut PgConnection, uri: &str, decode: bool) -> Result<Quote, sqlx::Error> {
     let did = crate::ui::nav::account_of(uri);
     let handle = handle_of(conn, &did).await?;
     let mut q = Quote {
@@ -347,18 +509,19 @@ async fn quote(conn: &mut PgConnection, uri: &str) -> Result<Quote, sqlx::Error>
         author: if handle.is_empty() { did } else { handle },
         ..Quote::default()
     };
-    if let Some((_, block)) = version(conn, uri, None).await?
-        && let Some((v, gated)) = shown_value(collection_of(uri), &block)
-    {
+    if let Some((_, block)) = version(conn, uri, None).await? {
         q.captured = true;
-        q.held = !gated.is_empty();
-        q.text = str_of(&v, "text").to_owned();
+        match readable(uri, &block, decode).await {
+            Ok((_, true, _)) => NOT_SHOWN.clone_into(&mut q.note),
+            Ok((v, false, _)) => q.text = str_of(&v, "text").to_owned(),
+            Err(()) => "The stored block does not decode.".clone_into(&mut q.note),
+        }
     }
     Ok(q)
 }
 
-/// The images, video and external card of a (public) embed.
-fn media_of(did: &str, embed: &Value, card: &mut PostCard) {
+/// The images, video and external card of an embed.
+fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
     match str_of(embed, "$type") {
         "app.bsky.embed.images" => {
             for i in embed
@@ -367,7 +530,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard) {
                 .into_iter()
                 .flatten()
             {
-                if let Some(src) = i.get("image").and_then(|b| blob_src(did, b)) {
+                if let Some(src) = i.get("image").and_then(|b| blob_src(did, b, private)) {
                     card.images.push(MediaLine {
                         src,
                         alt: str_of(i, "alt").to_owned(),
@@ -378,7 +541,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard) {
         "app.bsky.embed.video" => {
             card.video = embed
                 .get("video")
-                .and_then(|b| blob_src(did, b))
+                .and_then(|b| blob_src(did, b, private))
                 .map(|src| MediaLine {
                     src,
                     alt: str_of(embed, "alt").to_owned(),
@@ -400,7 +563,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard) {
                     .unwrap_or_default(),
                 thumb: e
                     .get("thumb")
-                    .and_then(|b| blob_src(did, b))
+                    .and_then(|b| blob_src(did, b, private))
                     .unwrap_or_default(),
             });
         }
@@ -421,42 +584,48 @@ fn quoted_uri(embed: &Value) -> Option<&str> {
         .filter(|u| u.starts_with("at://"))
 }
 
-/// The fields the card shows in their own places (a held version's other
-/// clear fields are listed).
-const PLACED: [&str; 7] = [
-    "$type",
-    "text",
-    "facets",
-    "embed",
-    "createdAt",
-    "reply",
-    "langs",
-];
+/// The parent a stored version replies to.
+fn parent_of(v: &Value) -> Option<&str> {
+    v.get("reply")
+        .and_then(|r| r.get("parent"))
+        .and_then(|p| p.get("uri"))
+        .and_then(Value::as_str)
+        .filter(|u| u.starts_with("at://"))
+}
 
-/// One stored version of a record of `collection` by `did`, as a client
-/// shows it. Media only for a public (`app.bsky.*`) record.
+/// One stored version of `uri` (by `did`), as a client shows it: a public
+/// post's media through the public path; a private post decoded, its media
+/// through the private path.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn card(
     conn: &mut PgConnection,
-    collection: &str,
-    did: &str,
+    uri: &str,
     cid: &str,
     block: &[u8],
+    viewing: Viewing,
 ) -> Result<PostCard, sqlx::Error> {
+    let did = crate::ui::nav::account_of(uri);
+    let collection = collection_of(uri);
     let mut c = PostCard {
         cid: cid.to_owned(),
+        private: compat::is_private_collection(collection),
         ..PostCard::default()
     };
-    let Some((v, gated)) = shown_value(collection, block) else {
-        c.unreadable = true;
-        return Ok(c);
+    let (v, hidden, notes) = match readable(uri, block, viewing.decode).await {
+        Ok(x) => x,
+        Err(()) => {
+            c.unreadable = true;
+            return Ok(c);
+        }
     };
-    c.held = !gated.is_empty() || compat::is_private_collection(collection);
-    c.gated = gated;
+    c.hidden = hidden;
+    c.notes = notes;
     c.created = str_of(&v, "createdAt").to_owned();
+    c.created_long = long_time(&c.created);
+    c.created_ago = ago(&c.created, viewing.now);
     c.langs = v
         .get("langs")
         .and_then(Value::as_array)
@@ -467,13 +636,7 @@ pub async fn card(
                 .join(", ")
         })
         .unwrap_or_default();
-    if let Some(parent) = v
-        .get("reply")
-        .and_then(|r| r.get("parent"))
-        .and_then(|p| p.get("uri"))
-        .and_then(Value::as_str)
-        .filter(|u| u.starts_with("at://"))
-    {
+    if let Some(parent) = parent_of(&v) {
         let pdid = crate::ui::nav::account_of(parent);
         let handle = handle_of(conn, &pdid).await?;
         c.reply_to = Some(LinkLine {
@@ -485,31 +648,21 @@ pub async fn card(
             href: crate::ui::nav::subject_href(parent),
         });
     }
-    if !c.held {
-        c.text = segments(str_of(&v, "text"), v.get("facets"));
-        if let Some(embed) = v.get("embed") {
-            if collection.starts_with("app.bsky.") {
-                media_of(did, embed, &mut c);
-                if let Some(m) = embed.get("media") {
-                    media_of(did, m, &mut c);
-                }
-            }
-            if let Some(u) = quoted_uri(embed) {
-                c.quote = Some(quote(conn, u).await?);
+    if c.hidden {
+        return Ok(c);
+    }
+    c.text = segments(str_of(&v, "text"), v.get("facets"));
+    if let Some(embed) = v.get("embed") {
+        let private = c.private;
+        if collection.starts_with("app.bsky.") || private {
+            media_of(&did, embed, &mut c, private);
+            if let Some(m) = embed.get("media") {
+                media_of(&did, m, &mut c, private);
             }
         }
-    } else if let Some(map) = v.as_object() {
-        c.clear = map
-            .iter()
-            .filter(|(k, _)| !PLACED.contains(&k.as_str()))
-            .map(|(k, v)| FieldLine {
-                name: k.clone(),
-                value: match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                },
-            })
-            .collect();
+        if let Some(u) = quoted_uri(embed) {
+            c.quote = Some(quote(conn, u, viewing.decode).await?);
+        }
     }
     Ok(c)
 }
@@ -525,21 +678,99 @@ async fn author(conn: &mut PgConnection, did: &str, handle: &str) -> Result<Auth
     };
     let uri = format!("at://{did}/{PROFILE_PATH}");
     if let Some((_, block)) = version(conn, &uri, None).await?
-        && let Some((v, _)) = shown_value("app.bsky.actor.profile", &block)
+        && let Ok(value) = decode_block(&block)
     {
+        let v = compat::compat_value("app.bsky.actor.profile", value_to_json(&value));
         a.name = str_of(&v, "displayName").to_owned();
         a.bio = str_of(&v, "description").to_owned();
         a.avatar = v
             .get("avatar")
-            .and_then(|b| blob_src(did, b))
+            .and_then(|b| blob_src(did, b, false))
             .unwrap_or_default();
     }
     Ok(a)
 }
 
+/// The compact post `uri` (a thread's ancestor or a context entry): its
+/// author and newest captured version, or a stub when cairn holds none.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn compact(
+    conn: &mut PgConnection,
+    uri: &str,
+    viewing: Viewing,
+) -> Result<ThreadPost, sqlx::Error> {
+    let did = crate::ui::nav::account_of(uri);
+    let handle = handle_of(conn, &did).await?;
+    let mut t = ThreadPost {
+        uri: uri.to_owned(),
+        href: crate::ui::nav::subject_href(uri),
+        author: author(conn, &did, &handle).await?,
+        post: None,
+    };
+    if let Some((cid, block)) = shown_version(conn, uri).await? {
+        let mut c = card(conn, uri, &cid, &block, viewing).await?;
+        c.compact = true;
+        t.post = Some(c);
+    }
+    Ok(t)
+}
+
+/// The posts above the version `block` of a record: its parent and the
+/// parent's parent, oldest first, at most [`ANCESTORS`].
+async fn ancestors(
+    conn: &mut PgConnection,
+    block: &[u8],
+    viewing: Viewing,
+) -> Result<Vec<ThreadPost>, sqlx::Error> {
+    let mut out = Vec::new();
+    let mut next = decode_block(block)
+        .ok()
+        .and_then(|v| parent_of(&value_to_json(&v)).map(str::to_owned));
+    while let Some(uri) = next.take() {
+        if out.len() == ANCESTORS || out.iter().any(|a: &ThreadPost| a.uri == uri) {
+            break;
+        }
+        let t = compact(conn, &uri, viewing).await?;
+        if let Some((_, b)) = shown_version(conn, &uri).await? {
+            next = decode_block(&b)
+                .ok()
+                .and_then(|v| parent_of(&value_to_json(&v)).map(str::to_owned));
+        }
+        out.push(t);
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The post in Horizon (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost`
+/// for a private post), or empty without a link or a record.
+pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
+    let (Some(base), Some(path)) = (horizon_url, subject.record_path()) else {
+        return String::new();
+    };
+    let segment = if compat::is_private_collection(path.collection()) {
+        "ppost"
+    } else if path.collection() == "app.bsky.feed.post" {
+        "post"
+    } else {
+        return String::new();
+    };
+    let did = subject.did();
+    let rkey = subject
+        .uri()
+        .and_then(|u| u.rsplit('/').next().map(str::to_owned))
+        .unwrap_or_default();
+    format!(
+        "{}/profile/{did}/{segment}/{rkey}",
+        base.trim_end_matches('/')
+    )
+}
+
 /// The Post card of `subject`: `view` gives the handle and the labels,
-/// `reported_cid` the version a report names (a report screen), and
-/// `reveal_here` whether the screen carries the reveal forms.
+/// `reported_cid` the version a report names (a report screen).
 ///
 /// # Errors
 ///
@@ -549,7 +780,7 @@ pub async fn gather(
     subject: &Subject,
     view: &SubjectView,
     reported_cid: Option<&str>,
-    reveal_here: bool,
+    viewing: Viewing,
 ) -> Result<Preview, sqlx::Error> {
     let did = subject.did();
     let mut labels: Vec<String> = Vec::new();
@@ -562,11 +793,6 @@ pub async fn gather(
         is_record: subject.is_record(),
         author: author(conn, did, &view.handle).await?,
         labels,
-        reveal_href: if reveal_here {
-            "#reveal".to_owned()
-        } else {
-            String::new()
-        },
         ..Preview::default()
     };
     let Some(uri) = subject.uri() else {
@@ -576,34 +802,28 @@ pub async fn gather(
         .record_path()
         .map(|r| r.collection().to_owned())
         .unwrap_or_default();
-    let state: Option<(Option<String>, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as("SELECT current_cid, deleted_at FROM subject_record_state WHERE uri = $1")
+    let deleted: Option<Option<DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT deleted_at FROM subject_record_state WHERE uri = $1")
             .bind(&uri)
             .fetch_optional(&mut *conn)
             .await?;
-    let (current, deleted) = state.unwrap_or_default();
-    if let Some(t) = deleted {
+    if let Some(t) = deleted.flatten() {
         p.deleted = format!(
             "Deleted at the author's PDS (found deleted at {}); shown as cairn captured it.",
             t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         );
     }
-    let mut shown = match current.as_deref() {
-        Some(c) => version(conn, &uri, Some(c)).await?,
-        None => None,
-    };
-    if shown.is_none() {
-        shown = version(conn, &uri, None).await?;
-    }
+    let shown = shown_version(conn, &uri).await?;
     if let Some((cid, block)) = &shown {
-        p.post = Some(card(conn, &collection, did, cid, block).await?);
+        p.post = Some(card(conn, &uri, cid, block, viewing).await?);
+        p.ancestors = ancestors(conn, block, viewing).await?;
     }
     if let Some(rc) = reported_cid
         && shown.as_ref().is_some_and(|(c, _)| c != rc)
     {
         match version(conn, &uri, Some(rc)).await? {
             Some((cid, block)) => {
-                p.reported = Some(card(conn, &collection, did, &cid, &block).await?);
+                p.reported = Some(card(conn, &uri, &cid, &block, viewing).await?);
             }
             None => {
                 p.reported_missing = format!(
@@ -617,7 +837,8 @@ pub async fn gather(
     Ok(p)
 }
 
-/// The Post card of `subject`, rendered (see [`gather`]).
+/// The Post card of `subject` for the member `viewer`, rendered (see
+/// [`gather`]); `horizon_url` is `[service] horizon_url`.
 ///
 /// # Errors
 ///
@@ -627,11 +848,14 @@ pub async fn render_for(
     subject: &Subject,
     view: &SubjectView,
     reported_cid: Option<&str>,
-    reveal_here: bool,
+    viewer: &str,
+    horizon_url: Option<&str>,
     sortable: bool,
 ) -> Result<String, crate::error::Error> {
     let mut conn = pool.acquire().await?;
-    let p = gather(&mut conn, subject, view, reported_cid, reveal_here).await?;
+    let viewing = Viewing::of(&mut conn, viewer).await?;
+    let mut p = gather(&mut conn, subject, view, reported_cid, viewing).await?;
+    p.horizon_href = horizon_link(horizon_url, subject);
     PreviewTemplate {
         p: &p,
         sortable,
@@ -686,5 +910,41 @@ mod tests {
         assert_eq!(s[1].href, "/ui/subject?subject=did%3Aplc%3Aal");
         assert_eq!(s[3].href, "https://x.example/");
         assert!(segments("plain", None).iter().all(|x| x.href.is_empty()));
+    }
+
+    #[test]
+    fn times_read_as_a_client_shows_them() {
+        let now = DateTime::parse_from_rfc3339("2026-11-13T20:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            long_time("2026-11-13T17:31:00.000Z"),
+            "5:31 PM · Nov 13, 2026 UTC"
+        );
+        assert_eq!(ago("2026-11-13T19:59:30Z", now), "now");
+        assert_eq!(ago("2026-11-13T19:15:00Z", now), "45m");
+        assert_eq!(ago("2026-11-13T17:31:00Z", now), "2h");
+        assert_eq!(ago("2026-11-10T20:00:00Z", now), "3d");
+        assert_eq!(ago("2025-01-02T00:00:00Z", now), "Jan 2, 2025");
+        assert_eq!(ago("not a time", now), "");
+    }
+
+    #[test]
+    fn the_horizon_link_names_post_or_ppost() {
+        let public = Subject::record("at://did:plc:a/app.bsky.feed.post/3kx").unwrap();
+        let private =
+            Subject::record("at://did:plc:a/tools.kryphocron.feed.postPrivate/3ky").unwrap();
+        let base = Some("https://nearhorizon.app/");
+        assert_eq!(
+            horizon_link(base, &public),
+            "https://nearhorizon.app/profile/did:plc:a/post/3kx"
+        );
+        assert_eq!(
+            horizon_link(base, &private),
+            "https://nearhorizon.app/profile/did:plc:a/ppost/3ky"
+        );
+        assert_eq!(horizon_link(None, &public), "");
+        let account = Subject::account("did:plc:a").unwrap();
+        assert_eq!(horizon_link(base, &account), "");
     }
 }

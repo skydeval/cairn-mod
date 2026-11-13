@@ -93,7 +93,7 @@ async fn every_ui_answer_carries_the_csp_and_the_security_headers(pool: PgPool) 
     // A media answer keeps its own sandbox CSP.
     let media = e
         .http
-        .get(e.url("/ui/media/t/not-a-token"))
+        .get(e.url("/ui/media/private/did:plc:x/not-a-cid"))
         .header("cookie", &t.cookie)
         .send()
         .await

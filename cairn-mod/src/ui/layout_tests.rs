@@ -3,7 +3,7 @@
 //! shown keeping its place), Reset, the CSRF and refusal paths, the closed
 //! drawers, and the Post card of a public post (facets escaped, images with
 //! alt text, the reported version when edited since) and of a private post
-//! (held for a reveal, nothing revealed).
+//! (decoded, with the thread above it).
 
 use serde_json::json;
 use sqlx::PgPool;
@@ -165,7 +165,7 @@ const IMAGE: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka
 
 #[crate::testing::cairn_test]
 async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
-    use super::reveal_tests::stored;
+    use super::private_tests::stored;
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let did = "did:plc:author";
@@ -263,15 +263,34 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
     assert!(ack.contains("class=\"action-acknowledge\""));
 }
 
+/// A captured private post renders decoded on the report page, with no
+/// POST and no audit row; the posts it replies to show above it, oldest
+/// first, a parent cairn has not captured as a stub with a link.
 #[crate::testing::cairn_test]
-async fn a_private_post_is_held_for_a_reveal(pool: PgPool) {
-    use super::reveal_tests::{MARK_TEXT, post, sign_in, stored, views};
-    let e = super::reveal_tests::env(&pool).await;
+async fn a_captured_private_post_renders_decoded_on_the_report_page(pool: PgPool) {
+    use super::private_tests::{MARK_TEXT, post, post_with, sign_in, stored, views};
+    let e = super::private_tests::env(&pool).await;
     let author = crate::intake::tests::AUTHOR;
-    let (cid, block) = stored(&post("3kp1", json!({})));
+    let parent = format!("at://{author}/app.bsky.feed.post/3kparent");
+    let grand = "at://did:plc:elder/app.bsky.feed.post/3kgrand".to_owned();
+    let reply = |u: &str| {
+        json!({"reply": {"parent": {"uri": u, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"},
+                                           "root": {"uri": u, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}})
+    };
+    let (cid, block) = stored(&post("3kp1", reply(&parent)));
     let subject = TestSubject::private_post(author, "3kp1");
     VersionFixture::new(&subject, &cid)
         .value(block)
+        .insert(&pool)
+        .await;
+    // The parent is a captured public post replying to one cairn never
+    // captured.
+    let mut pv = json!({"$type": "app.bsky.feed.post", "text": "zq-parent-words",
+                        "createdAt": "2026-01-01T00:00:00.000Z"});
+    pv["reply"] = reply(&grand)["reply"].clone();
+    let (pcid, pblock) = stored(&pv);
+    VersionFixture::new(&TestSubject::public_post(author, "3kparent"), &pcid)
+        .value(pblock)
         .insert(&pool)
         .await;
     let (id, _) = ReportFixture::new(&subject).insert(&pool).await;
@@ -280,9 +299,38 @@ async fn a_private_post_is_held_for_a_reveal(pool: PgPool) {
     assert_eq!(s, 200, "{html}");
     let preview = &html[html.find("id=\"post-preview\"").unwrap()..];
     let preview = &preview[..preview.find("</section>").unwrap()];
-    assert!(preview.contains("Content held for a reveal."), "{preview}");
-    assert!(preview.contains("href=\"#reveal\""), "{preview}");
-    assert!(preview.contains("2026-01-01T00:00:00.000Z"), "{preview}");
-    assert!(!html.contains(MARK_TEXT), "nothing is revealed");
-    assert!(views(&pool).await.is_empty(), "no reveal is recorded");
+    // The positive control: the decoded text is on the card, with its tag
+    // facet and its external card; nothing asks for a reveal.
+    assert!(preview.contains(MARK_TEXT), "{preview}");
+    assert!(preview.contains("class=\"facet-tag\""), "{preview}");
+    assert!(preview.contains("class=\"post-external\""), "{preview}");
+    assert!(!html.contains("held for a reveal"), "{html}");
+    assert!(!html.contains("Rationale"), "{html}");
+    assert!(!html.contains("action=\"/ui/reveal\""), "{html}");
+    // The thread: the uncaptured grandparent, then the parent, then the
+    // focused post.
+    let stub = preview
+        .find("Not captured by cairn")
+        .expect("the grandparent's stub");
+    let words = preview.find("zq-parent-words").expect("the parent");
+    let focused = preview.find("thread-post focused").unwrap();
+    assert!(stub < words && words < focused, "{preview}");
+    assert!(
+        preview.contains(&crate::ui::nav::subject_href(&grand)),
+        "{preview}"
+    );
+    assert!(views(&pool).await.is_empty(), "no reveal row");
+
+    // A block that does not decode says so.
+    let broken = post_with("3kother", &json!({"text": "x"}), json!({}));
+    let (bcid, bblock) = stored(&broken);
+    let other = TestSubject::private_post(author, "3kp2");
+    VersionFixture::new(&other, &bcid)
+        .value(bblock)
+        .insert(&pool)
+        .await;
+    let (id, _) = ReportFixture::new(&other).insert(&pool).await;
+    let (s, html) = e.get(&m.0, &path(id, ""), &[]).await;
+    assert_eq!(s, 200, "{html}");
+    assert!(html.contains("The stored block does not decode."), "{html}");
 }

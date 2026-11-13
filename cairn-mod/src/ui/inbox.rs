@@ -15,8 +15,8 @@
 //!   `appealableUntil` and outcome, and the reports summary. A private post
 //!   shows its URI and the clear fields of its newest stored snapshot, read
 //!   here from the snapshot (the inbox response carries none), never a
-//!   gated field; there is no reveal on this tab: the subject link opens the
-//!   subject screen, where the reveal gate applies.
+//!   gated field; the subject link opens the subject screen, where a
+//!   private post shows decoded.
 //! - **Reports filed**: `listReports`, each expanding to `getReport`'s
 //!   resolution, linking to the report screen.
 //! - **Notifications**: `listNotifications` with section, reason and unread
@@ -26,8 +26,7 @@
 //! **Appeal on behalf** ([`appeal`], `POST /ui/inbox/appeal`, CSRF): on an
 //! actioned subject the author could appeal now (`availableActions`), and on
 //! the subject screen of a subject with an appealable action ([`form_for`]):
-//! the action picked from the history, an optional reason with L23's warning
-//! after the member's reveal on the subject, calling
+//! the action picked from the history, an optional reason, calling
 //! `appealActionedSubject` as the member. A step-8 refusal
 //! (`400 SubjectOutOfScope`, `503 MembershipUnavailable`) is shown with the
 //! note that the author can still appeal themselves.
@@ -42,7 +41,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use super::actions::{COMMENT_WARNING, Fields, has_private_view};
+use super::actions::Fields;
 use super::status::StatusView;
 use super::subject::{FieldLine, version_fields};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
@@ -124,9 +123,6 @@ pub struct AppealForm {
     pub cid: String,
     /// The appealable events, newest first.
     pub choices: Vec<AppealChoice>,
-    /// [`COMMENT_WARNING`] after the member's reveal on the subject, or
-    /// empty.
-    pub warning: String,
     /// Where to go after filing.
     pub back: String,
 }
@@ -328,7 +324,7 @@ async fn clear_fields(conn: &mut PgConnection, uri: &str) -> Result<Vec<FieldLin
 /// A database error.
 pub async fn form_for(
     pool: &PgPool,
-    member: &str,
+    _member: &str,
     subject: &Subject,
     back: &str,
 ) -> Result<Option<AppealForm>, sqlx::Error> {
@@ -362,12 +358,10 @@ pub async fn form_for(
             },
         })
         .collect();
-    let revealed = has_private_view(&mut conn, member, subject).await?;
     Ok(Some(AppealForm {
         subject: subject.label_uri(),
         cid,
         choices,
-        warning: if revealed { COMMENT_WARNING } else { "" }.to_owned(),
         back: back.to_owned(),
     }))
 }

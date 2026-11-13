@@ -15,8 +15,8 @@ use sqlx::PgPool;
 use url::Url;
 
 use super::actions::{
-    ACTION_PATH, COMMENT_WARNING, COVERS_MEDIA, GATED_CIDS_WARNING, PanelConfig, REREAD_PATH,
-    SHARED_LEAD, SUSPENSION_PATH,
+    ACTION_PATH, COVERS_MEDIA, GATED_CIDS_WARNING, PanelConfig, REREAD_PATH, SHARED_LEAD,
+    SUSPENSION_PATH,
 };
 use super::oauth::{Client, EcKey};
 use super::*;
@@ -401,106 +401,38 @@ async fn panel_refusals_write_nothing(pool: PgPool) {
     }
 }
 
-/// A `private_view` row, appended at the chain tip like any fixture.
-async fn view(
-    pool: &PgPool,
-    by: &str,
-    uri: &str,
-    basis: &str,
-    anchor: Option<&str>,
-    relation: Option<&str>,
-) {
+/// A `private_view` row recorded before decode on capture: its screen
+/// shows it in the reveal history and carries no comment warning.
+#[crate::testing::cairn_test]
+async fn a_historical_reveal_row_is_listed_and_warns_nothing(pool: PgPool) {
+    let e = env(&pool, PanelConfig::default()).await;
+    let p1 = TestSubject::private_post(AUTHOR, "3kpanelp1")
+        .uri()
+        .unwrap();
+    let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    let page = e.screen(&m, &p1).await;
+    assert!(!page.contains("Reveal history"), "no rows, no section");
     sqlx::query(
         "INSERT INTO private_view
              (moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
               created_at, chain_seq, prev_hash, hash)
-         VALUES ($1, $2, 'bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm', $3, $4,
-                 $5, 'checking', clock_timestamp(),
+         VALUES ($1, $2, 'bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm', 'record',
+                 NULL, NULL, 'checking', clock_timestamp(),
                  (SELECT 1 + greatest(
                       (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
                       (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
                  decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
     )
-    .bind(by)
-    .bind(uri)
-    .bind(basis)
-    .bind(anchor)
-    .bind(relation)
-    .execute(pool)
+    .bind(MODERATOR)
+    .bind(&p1)
+    .execute(&pool)
     .await
     .unwrap();
-}
-
-fn warnings(page: &str) -> usize {
-    page.matches(COMMENT_WARNING).count()
-}
-
-///: after a reveal the subject's comment and sticky-comment inputs
-/// carry the warning, still after signing out and in; another moderator
-/// sees none. An account-basis reveal of one of the account's posts warns
-/// on the account's screen; a context reveal from P1's screen warns on
-/// P1's screen; a `via_reveal` row (no anchor) does not.
-#[crate::testing::cairn_test]
-async fn the_comment_warning_follows_private_view_rows(pool: PgPool) {
-    let e = env(&pool, PanelConfig::default()).await;
-    let p1 = TestSubject::private_post(AUTHOR, "3kpanelp1")
-        .uri()
-        .unwrap();
-    let r = TestSubject::private_post("did:plc:contextauthor", "3kpanelr")
-        .uri()
-        .unwrap();
-    let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let (o, _) = sign_in(&pool, OTHER_MOD, Role::Moderator).await;
-    assert_eq!(warnings(&e.screen(&m, &p1).await), 0, "no reveal yet");
-
-    view(&pool, MODERATOR, &p1, "record", None, None).await;
     let page = e.screen(&m, &p1).await;
-    assert!(
-        form(&page, "action-comment").contains(COMMENT_WARNING),
-        "{page}"
-    );
-    assert!(
-        form(&page, "action-comment").contains("name=\"sticky\""),
-        "the sticky-comment input carries it"
-    );
-    // Every comment input on the panel carries it.
-    assert_eq!(
-        warnings(&page),
-        page.matches("<textarea name=\"comment\">").count()
-    );
-    assert_eq!(warnings(&e.screen(&o, &p1).await), 0, "another moderator");
-    // Signing out (every session of the moderator ends) and in again.
-    sqlx::query("DELETE FROM ui_session WHERE did = $1")
-        .bind(MODERATOR)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (status, _) = e.get(&m, "/ui/subject", &[("subject", &p1)]).await;
-    assert_eq!(status, 303, "the old session is gone");
-    let (m_again2, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    assert!(
-        warnings(&e.screen(&m_again2, &p1).await) > 0,
-        "after re-login"
-    );
-
-    // The account's screen: a reveal of one of its posts.
-    assert!(warnings(&e.screen(&m_again2, AUTHOR).await) > 0);
-    assert_eq!(warnings(&e.screen(&o, AUTHOR).await), 0);
-    assert_eq!(
-        warnings(&e.screen(&o, "did:plc:contextauthor").await),
-        0,
-        "no row for that DID's posts yet"
-    );
-
-    // A context reveal of R from P1's screen warns on P1's screen.
-    view(&pool, OTHER_MOD, &r, "context", Some(&p1), Some("reply")).await;
-    assert!(warnings(&e.screen(&o, &p1).await) > 0);
-    assert!(warnings(&e.screen(&o, &r).await) > 0, "and on R's own");
-    // A via_reveal row names no anchor, so it warns only on R's screen.
-    let (t, _) = sign_in(&pool, TRIAGE, Role::Triage).await;
-    view(&pool, TRIAGE, &r, "context", None, Some("via_reveal")).await;
-    assert!(warnings(&e.screen(&t, &r).await) > 0);
-    assert_eq!(warnings(&e.screen(&t, &p1).await), 0);
+    assert!(page.contains("Reveal history"), "{page}");
+    assert!(page.contains("checking"), "the rationale stays readable");
+    assert!(!page.contains("Do not paste revealed content"), "{page}");
+    assert!(!page.contains("comment-warning"), "{page}");
 }
 
 /// A blob CIDv1 (raw, sha2-256) over `[n]`, canonical.
@@ -543,7 +475,8 @@ async fn store_doc(pool: &PgPool, pds: &str) {
 /// down with it, lists only its clear-field CIDs (never a record-level
 /// `embed` CID) and the records whose clear fields, or public values, name
 /// a covered blob; it carries the gated-field warning whenever the takedown
-/// may write outbox rows. Label and mute offer the clear-field CIDs only.
+/// may write outbox rows. Label and mute offer the clear-field CIDs and,
+/// since the post shows decoded, its gated-field ones marked gated.
 #[crate::testing::cairn_test]
 async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     let e = env(&pool, with_targets()).await;
@@ -600,8 +533,8 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
     assert!(td.contains(COVERS_MEDIA), "{td}");
     assert!(td.contains(&clear), "the clear-field CID");
     assert!(
-        !page.contains(&gated),
-        "a gated-field CID never reaches the page"
+        !td.contains(&gated),
+        "the takedown lists clear-field CIDs only"
     );
     assert!(
         !td.contains("name=\"blob\""),
@@ -625,6 +558,10 @@ async fn a_private_takedown_panel_shows_clear_media_only(pool: PgPool) {
         let f = form(&page, f);
         assert!(
             f.contains(&format!("name=\"blob\" value=\"{clear}\"")),
+            "{f}"
+        );
+        assert!(
+            f.contains(&format!("value=\"{gated}\"> {gated} (gated field)")),
             "{f}"
         );
     }

@@ -2,13 +2,11 @@
 //! author's behalf: each section renders, the tab writes
 //! nothing and moves no watermark, a private post shows only its clear
 //! fields, and the appeal form files as the member in the author's name,
-//! with its CSRF check, L23's warning after a reveal and the step-8
-//! refusals.
+//! with its CSRF check and the step-8 refusals.
 
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::actions::COMMENT_WARNING;
 use super::inbox::{AUTHOR_CAN_STILL, FILED_AS_AUTHOR};
 use super::reports_tests::{TRIAGE, cbor, env, signed_in_as};
 use crate::auth::roles::Role;
@@ -125,25 +123,6 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     assert!(page.contains("Inbox preview"), "{page}");
 }
 
-async fn reveal(pool: &PgPool, by: &str, uri: &str) {
-    sqlx::query(
-        "INSERT INTO private_view
-             (moderator_did, subject_uri, cid, basis, anchor_uri, relation, rationale,
-              created_at, chain_seq, prev_hash, hash)
-         VALUES ($1, $2, 'bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm',
-                 'record', NULL, NULL, 'checking', clock_timestamp(),
-                 (SELECT 1 + greatest(
-                      (SELECT coalesce(max(chain_seq), 0) FROM moderation_event),
-                      (SELECT coalesce(max(chain_seq), 0) FROM private_view))),
-                 decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
-    )
-    .bind(by)
-    .bind(uri)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 #[crate::testing::cairn_test]
 async fn the_appeal_on_behalf(pool: PgPool) {
     let e = env(&pool, true).await;
@@ -152,7 +131,6 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     let (_, html) = e.get(&tab(AUTHOR), &t).await;
     assert!(html.contains("class=\"appeal-form\""), "{html}");
     assert!(html.contains(FILED_AS_AUTHOR), "{html}");
-    assert!(!html.contains(COMMENT_WARNING));
     let (_, page) = e.get(&format!("/ui/subject?subject={AUTHOR}"), &t).await;
     assert!(page.contains("Appeal for the account"), "{page}");
     let id = td.to_string();
@@ -199,19 +177,17 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     assert!(html.contains(super::inbox::APPEAL_FILED), "{html}");
 
     // Another author's private post (the account appeal above would block
-    // one of this author's): after the member's reveal its form carries
-    // L23's warning; with the author out of the community the member is
-    // refused, and told the author can still appeal. (A public post is
+    // one of this author's): its screen carries the form; with the author
+    // out of the community the member is refused, and told the author can
+    // still appeal. (A public post is
     // never refused so,  A6.)
     let post_s = TestSubject::private_post("did:plc:inboxtabother", "2");
     let uri = post_s.uri().unwrap();
     let mut tp = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);
     tp.subject_cid = Some("bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm".into());
     let tp = write(&pool, &tp).await;
-    reveal(&pool, TRIAGE, &uri).await;
     let (_, page) = e.get(&format!("/ui/subject?subject={uri}"), &t).await;
-    let at = page.find("class=\"appeal-on-behalf\"").expect("the form");
-    assert!(page[at..].contains(COMMENT_WARNING), "{page}");
+    assert!(page.contains("class=\"appeal-on-behalf\""), "{page}");
     *e.e1.as_ref().unwrap().member.lock().unwrap() = false;
     let tp = tp.to_string();
     let pairs = vec![

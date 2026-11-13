@@ -13,7 +13,7 @@
 //!   (, `/ui/analytics`);
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
-//! - [`reveal`]: the reveal flow (audit row before decode, `no-store`);
+//! - [`capture`]: capturing a private post cairn does not hold yet;
 //! - [`context`]: the Context section and the Private posts listing;
 //! - [`outbox`]: the Outbox screen and re-index note resolution;
 //! - [`labelers`]: Configure → Labelers, a labeler's pages and the
@@ -63,11 +63,11 @@
 //! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
-//! `POST /ui/reveal`, `GET /ui/context`,
+//! `POST /ui/capture`, `GET /ui/context`,
 //! `GET /ui/private-posts`, `GET /ui/outbox`,
 //! `POST /ui/reindex-note/resolve`, `GET /ui/configure` and the Link safety
 //! routes under `/ui/configure/safelink` ([`safelink`]), the media routes
-//! `GET /ui/media/t/<token>` and `GET /ui/media/public/<did>/<cid>`
+//! `GET /ui/media/private/<did>/<cid>` and `GET /ui/media/public/<did>/<cid>`
 //! ([`crate::media::gate`]), the htmx script, the Link safety copy script,
 //! the stylesheet and the fonts. Every `/ui` answer is `Cache-Control:
 //! no-store`, except the two versioned scripts, the stylesheet and the
@@ -79,6 +79,7 @@ pub mod analytics;
 pub mod appearance;
 pub mod assets;
 pub mod automated;
+pub mod capture;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -102,7 +103,6 @@ pub mod report;
 pub mod report_actions;
 pub mod reportable;
 pub mod reports;
-pub mod reveal;
 pub mod roles_tab;
 pub mod safelink;
 pub mod scheduled;
@@ -162,7 +162,7 @@ pub struct UiState {
     pub refresh_gate: Arc<service::RefreshGate>,
     /// What the action panels read from the configuration.
     pub panel: Arc<actions::PanelConfig>,
-    /// The media tokens and what serves a gated media request.
+    /// What serves a gated media request.
     pub media: crate::media::Media,
 }
 
@@ -639,7 +639,7 @@ pub fn router(state: UiState) -> Router {
             actions::REREAD_PATH,
             axum::routing::post(actions::manual_reread),
         )
-        .route(reveal::REVEAL_PATH, axum::routing::post(reveal::reveal))
+        .route(capture::CAPTURE_PATH, axum::routing::post(capture::capture))
         .route(context::CONTEXT_PATH, get(context::context_listing))
         .route(context::PRIVATE_POSTS_PATH, get(context::private_posts))
         .route(labels::LABELS_PATH, get(labels::screen).post(labels::write))
@@ -679,8 +679,8 @@ pub fn router(state: UiState) -> Router {
         .route(assets::css_href(), get(assets::css))
         .route("/ui/static/fonts/{name}", get(assets::font))
         .route(
-            "/ui/media/t/{token}",
-            get(crate::media::gate::token_route).head(crate::media::gate::method_refused),
+            "/ui/media/private/{did}/{cid}",
+            get(crate::media::gate::private_route).head(crate::media::gate::method_refused),
         )
         .route(
             "/ui/media/public/{did}/{cid}",
@@ -991,6 +991,8 @@ mod media_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]
+mod private_tests;
+#[cfg(test)]
 mod queues_tests;
 #[cfg(test)]
 mod report_actions_tests;
@@ -1000,8 +1002,6 @@ mod report_sees_tests;
 mod report_tests;
 #[cfg(test)]
 mod reports_tests;
-#[cfg(test)]
-mod reveal_tests;
 #[cfg(test)]
 mod screens_tests;
 #[cfg(test)]

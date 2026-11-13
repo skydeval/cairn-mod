@@ -258,7 +258,7 @@ pub(crate) async fn front(serve: Arc<dyn Serve>) -> std::net::SocketAddr {
                         cid: BlobCid::parse(&q.cid).unwrap(),
                         declared,
                         path: if q.hard_ms.is_some() {
-                            PathKind::Token
+                            PathKind::Private
                         } else {
                             PathKind::Public
                         },

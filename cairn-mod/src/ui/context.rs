@@ -1,31 +1,31 @@
 //! The Context section and the Private posts listing ( "Context
 //!", "Reaching an account's posts"; L32, L35, L40, L53, L54, L67).
 //!
-//! **Context** (a private post revealable on its own, the anchor A): its
-//! subject screen lists the parent, root and clear-quote references of A's
-//! held versions (URI and CID, marked with the version, and the clear fields
-//! of the target's current version when cairn holds it), and two paged
-//! listings from prism, `GET /ui/context?anchor=A&relation=reply|quoted_by`
-//! (E5 `replyParent = A` / `quoteOf = A`, 25 per page). A record-level
-//! `embed` quote and a quote only in the payload are never read here: the
-//! reveal panel lists them from that reveal's own decode output.
+//! Every post here is shown as a client shows it, a private one decoded
+//! ([`super::preview::compact`]); a private post cairn has not captured yet
+//! is offered **Capture** ([`super::capture`]), after which it shows
+//! decoded too.
 //!
-//! **Private posts** (an account with the account basis): the `postPrivate`
-//! posts of the DID cairn holds, and `GET /ui/private-posts?did=D` pages,
-//! prism first (E5 `author = D`); when that listing fails the page says so
-//! and lists from the author's PDS at once, and once it ends it offers
+//! **Context** (a private post with a basis of its own, the anchor A): its
+//! subject screen lists the parent, root and quoted posts of A's held
+//! versions (the quote from the clear `quote`, the record-level `embed` or
+//! the decoded content), each marked with the versions that name it, and
+//! two paged listings from prism, `GET /ui/context?anchor=A&relation=reply|
+//! quoted_by` (E5 `replyParent = A` / `quoteOf = A`, 25 per page).
+//!
+//! **Private posts** (an account with the account basis): the private posts
+//! of the DID cairn holds, and `GET /ui/private-posts?did=D` pages, prism
+//! first (E5 `author = D`); when that listing fails the page says so and
+//! lists from the author's PDS at once, and once it ends it offers
 //! "Continue with the author's PDS" (`source=pds`): the account check of
 //! "Reading the author's PDS" first, then `listRecords` 5 per page, nothing
 //! listed for an inactive account.
 //!
 //! Every listing page re-checks the session (an active member, any role,
 //! L29) and the basis before any upstream call: no basis of A is `403
-//! NotRevealable`, no account basis is `403 NoAccountBasis`. Entries show
-//! URI, CID, created-at and clear fields only;
-//! an entry not a `postPrivate` of the expected shape is dropped. Listings
-//! write no rows and log no record values. Each private entry has
-//! **Reveal** (a reveal-time fetch), or **Reveal as context** with the
-//! anchor and relation.
+//! NotRevealable`, no account basis is `403 NoAccountBasis`. An entry not a
+//! private post of the expected shape is dropped. Listings write no rows and
+//! log no record values.
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -36,9 +36,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
-use super::reveal::{not_revealable, own_basis};
+pub use super::capture::account_basis;
+use super::capture::{not_revealable, own_basis};
+use super::preview::{CompactTemplate, Viewing, compact};
 use super::session::{self, Session};
-use super::subject::FieldLine;
 use super::{UiState, no_store, page, render};
 use crate::clients::pds::Version;
 use crate::clients::prism::e5::{ListAnswer, ListBy, ListedPost};
@@ -46,7 +47,6 @@ use crate::error::{Error, XrpcError};
 use crate::model::context::{self, Relation};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::subject::{POST_PRIVATE, Subject};
-use crate::xrpc::compat::{REDACTED_KEY, compat_value};
 
 /// The context listing route.
 pub const CONTEXT_PATH: &str = "/ui/context";
@@ -57,6 +57,8 @@ pub const E5_PAGE: u8 = 25;
 /// A PDS `listRecords` page (5 records of at most 1,000,000 bytes of
 /// `encodedContent` each fit the 8 MiB cap).
 pub const PDS_PAGE: u32 = 5;
+/// The most held private posts the Private posts section shows.
+pub const HELD_SHOWN: i64 = 50;
 
 /// What the author's PDS listing gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,84 +81,134 @@ fn when(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// The clear fields of a private-post value, through the serializer.
-pub fn clear_fields(value: Value) -> Vec<FieldLine> {
-    let mut shown = compat_value(POST_PRIVATE, value);
-    let Some(map) = shown.as_object_mut() else {
-        return Vec::new();
-    };
-    map.remove(REDACTED_KEY);
-    map.iter()
-        .map(|(k, v)| FieldLine {
-            name: k.clone(),
-            value: match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            },
-        })
-        .collect()
-}
-
 /// Whether `uri` is a `postPrivate` record URI (by `did`, when given).
 fn private_uri(uri: &str, did: Option<&str>) -> bool {
     Subject::record(uri).is_ok_and(|s| s.is_private_post() && did.is_none_or(|d| s.did() == d))
 }
 
-/// One listed post.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListedLine {
+/// One post shown in a listing: decoded when cairn holds it, else with
+/// Capture.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostEntry {
     /// The URI.
     pub uri: String,
-    /// The CID.
+    /// Its subject screen.
+    pub href: String,
+    /// The post, rendered compact ([`CompactTemplate`]), when cairn holds a
+    /// version; else empty.
+    pub html: String,
+    /// A private post cairn has not captured: Capture is offered.
+    pub capture: bool,
+    /// The CID the listing or reference names, or empty.
     pub cid: String,
-    /// Its `createdAt`, or empty.
+    /// Its `createdAt` as listed, or empty.
     pub created_at: String,
-    /// Clear fields only.
-    pub fields: Vec<FieldLine>,
-    /// prism assembled the value from indexed fields.
+    /// prism assembled the listed value from indexed fields.
     pub unverified: bool,
+    /// A context reference's relation (`parent`, `root`, `quote`), or empty.
+    pub relation: &'static str,
+    /// The versions of A that name it (a context reference), or empty.
+    pub versions: Vec<String>,
 }
 
-fn e5_line(p: &ListedPost) -> ListedLine {
-    ListedLine {
-        uri: p.uri.clone(),
-        cid: p.cid.clone(),
-        created_at: when(p.created_at),
-        fields: clear_fields(p.value.0.clone()),
-        unverified: !p.verified,
-    }
+/// Whether cairn holds a version of `uri`.
+async fn held(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM subject_snapshot WHERE uri = $1)")
+        .bind(uri)
+        .fetch_one(conn)
+        .await
 }
 
-fn pds_line(v: &Version) -> ListedLine {
-    ListedLine {
-        uri: v.uri.clone(),
-        cid: v.cid.clone().unwrap_or_default(),
-        created_at: v
-            .value
-            .0
-            .get("createdAt")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        fields: clear_fields(v.value.0.clone()),
-        unverified: false,
+fn render_err(_: askama::Error) -> Error {
+    Error::Xrpc(XrpcError::internal())
+}
+
+/// The entry for `uri`: the post decoded when held, else Capture for a
+/// private post (and a link for a public one).
+async fn entry(conn: &mut PgConnection, uri: &str, viewing: Viewing) -> Result<PostEntry, Error> {
+    let mut e = PostEntry {
+        uri: uri.to_owned(),
+        href: crate::ui::nav::subject_href(uri),
+        ..PostEntry::default()
+    };
+    if held(&mut *conn, uri).await? {
+        let t = compact(conn, uri, viewing).await?;
+        e.html = CompactTemplate { a: &t }.render().map_err(render_err)?;
+    } else {
+        e.capture = private_uri(uri, None);
     }
+    Ok(e)
+}
+
+async fn listed_entry(
+    conn: &mut PgConnection,
+    uri: &str,
+    cid: String,
+    created_at: String,
+    unverified: bool,
+    viewing: Viewing,
+) -> Result<PostEntry, Error> {
+    Ok(PostEntry {
+        cid,
+        created_at,
+        unverified,
+        ..entry(conn, uri, viewing).await?
+    })
+}
+
+async fn e5_entry(
+    conn: &mut PgConnection,
+    p: &ListedPost,
+    viewing: Viewing,
+) -> Result<PostEntry, Error> {
+    listed_entry(
+        conn,
+        &p.uri,
+        p.cid.clone(),
+        when(p.created_at),
+        !p.verified,
+        viewing,
+    )
+    .await
+}
+
+async fn pds_entry(
+    conn: &mut PgConnection,
+    v: &Version,
+    viewing: Viewing,
+) -> Result<PostEntry, Error> {
+    let created = v
+        .value
+        .0
+        .get("createdAt")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    listed_entry(
+        conn,
+        &v.uri,
+        v.cid.clone().unwrap_or_default(),
+        created,
+        false,
+        viewing,
+    )
+    .await
 }
 
 /// A listing page (an htmx fragment).
 #[derive(Template)]
 #[template(path = "listing.html")]
 pub struct ListingTemplate<'a> {
-    /// The CSRF token for the reveal forms.
+    /// The CSRF token for the Capture forms.
     pub csrf: &'a str,
-    /// The anchor, for Reveal as context (else empty).
+    /// The anchor, for a context capture (else empty).
     pub anchor: &'a str,
-    /// The relation, for Reveal as context (else empty).
+    /// The relation, for a context capture (else empty).
     pub relation: &'a str,
     /// A note above the entries (a failed or inactive source), or empty.
     pub note: &'a str,
     /// The entries.
-    pub entries: &'a [ListedLine],
+    pub entries: &'a [PostEntry],
     /// The next page's URL, or empty.
     pub next: &'a str,
     /// "Continue with the author's PDS", or empty.
@@ -184,21 +236,6 @@ pub fn no_account_basis() -> XrpcError {
         "NoAccountBasis",
         Some("this account has no event in cairn's log"),
     )
-}
-
-/// Whether `did` has the account basis: an event on its account subject.
-///
-/// # Errors
-///
-/// A database error.
-pub async fn account_basis(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_event
-                        WHERE subject_did = $1 AND subject_record_path = '')",
-    )
-    .bind(did)
-    .fetch_one(conn)
-    .await
 }
 
 /// The session for a listing page: an active member, else `401`.
@@ -264,30 +301,41 @@ pub async fn context_listing(
         ));
     };
     let cursor = Some(q.cursor.as_str()).filter(|c| !c.is_empty());
-    let (note, entries, next) = match svc.list_e5(by, cursor.map(str::to_owned)).await {
-        ListAnswer::Page { posts, cursor, .. } => {
-            let entries: Vec<ListedLine> = posts
-                .iter()
-                .filter(|p| private_uri(&p.uri, None) && p.uri != a)
-                .map(e5_line)
-                .collect();
-            let next = cursor.map_or_else(String::new, |c| {
-                url(
-                    CONTEXT_PATH,
-                    &[
-                        ("anchor", &a),
-                        ("relation", relation.as_str()),
-                        ("cursor", &c),
-                    ],
-                )
-            });
-            (String::new(), entries, next)
-        }
-        ListAnswer::Failed(_) => (
-            "The listing from prism failed.".to_owned(),
-            Vec::new(),
-            String::new(),
-        ),
+    let answer = svc.list_e5(by, cursor.map(str::to_owned)).await;
+    let r = async {
+        let mut conn = st.pool.acquire().await?;
+        let viewing = Viewing::of(&mut conn, &s.did).await?;
+        Ok::<_, Error>(match answer {
+            ListAnswer::Page { posts, cursor, .. } => {
+                let mut entries = Vec::new();
+                for p in posts
+                    .iter()
+                    .filter(|p| private_uri(&p.uri, None) && p.uri != a)
+                {
+                    entries.push(e5_entry(&mut conn, p, viewing).await?);
+                }
+                let next = cursor.map_or_else(String::new, |c| {
+                    url(
+                        CONTEXT_PATH,
+                        &[
+                            ("anchor", &a),
+                            ("relation", relation.as_str()),
+                            ("cursor", &c),
+                        ],
+                    )
+                });
+                (String::new(), entries, next)
+            }
+            ListAnswer::Failed(_) => (
+                "The listing from prism failed.".to_owned(),
+                Vec::new(),
+                String::new(),
+            ),
+        })
+    };
+    let (note, entries, next) = match r.await {
+        Ok(x) => x,
+        Err(e) => return e.into_response(),
     };
     no_store(render(
         StatusCode::OK,
@@ -346,7 +394,8 @@ pub async fn private_posts(
     };
     let cursor = Some(q.cursor.clone()).filter(|c| !c.is_empty());
     let mut note = String::new();
-    let mut entries = Vec::new();
+    let mut e5_posts: Vec<ListedPost> = Vec::new();
+    let mut pds_posts: Vec<Version> = Vec::new();
     let mut next = String::new();
     let mut continue_pds = String::new();
     let mut from_pds = q.source == "pds";
@@ -356,10 +405,9 @@ pub async fn private_posts(
             .await
         {
             ListAnswer::Page { posts, cursor, .. } => {
-                entries = posts
-                    .iter()
+                e5_posts = posts
+                    .into_iter()
                     .filter(|p| private_uri(&p.uri, Some(&did)))
-                    .map(e5_line)
                     .collect();
                 match cursor {
                     Some(c) => {
@@ -385,10 +433,9 @@ pub async fn private_posts(
         let pds_cursor = if q.source == "pds" { cursor } else { None };
         match svc.list_pds(&did, pds_cursor).await {
             PdsListing::Page { posts, cursor } => {
-                entries = posts
-                    .iter()
+                pds_posts = posts
+                    .into_iter()
                     .filter(|v| private_uri(&v.uri, Some(&did)))
-                    .map(pds_line)
                     .collect();
                 if let Some(c) = cursor {
                     next = url(
@@ -411,6 +458,22 @@ pub async fn private_posts(
             }
         }
     }
+    let r = async {
+        let mut conn = st.pool.acquire().await?;
+        let viewing = Viewing::of(&mut conn, &s.did).await?;
+        let mut entries = Vec::new();
+        for p in &e5_posts {
+            entries.push(e5_entry(&mut conn, p, viewing).await?);
+        }
+        for v in &pds_posts {
+            entries.push(pds_entry(&mut conn, v, viewing).await?);
+        }
+        Ok::<_, Error>(entries)
+    };
+    let entries = match r.await {
+        Ok(e) => e,
+        Err(e) => return e.into_response(),
+    };
     no_store(render(
         StatusCode::OK,
         &ListingTemplate {
@@ -425,23 +488,9 @@ pub async fn private_posts(
     ))
 }
 
-/// One reference of A's held versions (parent, root or clear quote).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextRef {
-    /// `parent`, `root` or `quote`.
-    pub relation: &'static str,
-    /// The target's URI.
-    pub uri: String,
-    /// The CID the reference names, or empty.
-    pub cid: String,
-    /// The versions of A that name it.
-    pub versions: Vec<String>,
-    /// The target's current version's clear fields, when cairn holds it.
-    pub fields: Vec<FieldLine>,
-}
-
-/// The parent, root and clear-quote references of A's held versions, to
-/// `postPrivate` targets.
+/// The parent, root and quoted posts of A's held versions (the quote from
+/// the clear `quote`, the record-level `embed` or the decoded content):
+/// `(relation, URI, CID, the versions of A naming it)`.
 ///
 /// # Errors
 ///
@@ -449,7 +498,7 @@ pub struct ContextRef {
 pub async fn anchor_refs(
     conn: &mut PgConnection,
     anchor: &str,
-) -> Result<Vec<ContextRef>, sqlx::Error> {
+) -> Result<Vec<(&'static str, String, String, Vec<String>)>, sqlx::Error> {
     let versions: Vec<(String, Vec<u8>)> = sqlx::query_as(
         "SELECT cid, value_cbor FROM subject_snapshot WHERE uri = $1
          ORDER BY observed_at DESC, id DESC",
@@ -457,7 +506,7 @@ pub async fn anchor_refs(
     .bind(anchor)
     .fetch_all(&mut *conn)
     .await?;
-    let mut refs: Vec<ContextRef> = Vec::new();
+    let mut refs: Vec<(&'static str, String, String, Vec<String>)> = Vec::new();
     for (vcid, block) in versions {
         let Ok(value) = decode_block(&block) else {
             continue;
@@ -472,37 +521,32 @@ pub async fn anchor_refs(
                 found.push((rel, u.to_owned(), c.to_owned()));
             }
         }
-        if let Some(u) = context::clear_quote(&v) {
-            let c = v["quote"]
-                .get("cid")
+        let quote = match context::quote_reference(&v).0 {
+            Some(q) => Some(q),
+            None => match crate::decode::decode(crate::decode::registry(), anchor, &block).await {
+                Ok(d) => context::embed_quote(d.embed.as_ref()),
+                Err(_) => None,
+            },
+        };
+        if let Some(u) = quote {
+            let c = v
+                .get("quote")
+                .and_then(|q| q.get("cid"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            found.push(("quote", u.to_owned(), c.to_owned()));
+            found.push(("quote", u, c.to_owned()));
         }
         for (relation, uri, cid) in found {
-            if !private_uri(&uri, None) || uri == anchor {
+            if !uri.starts_with("at://") || uri == anchor {
                 continue;
             }
             match refs
                 .iter_mut()
-                .find(|r| r.relation == relation && r.uri == uri && r.cid == cid)
+                .find(|r| r.0 == relation && r.1 == uri && r.2 == cid)
             {
-                Some(r) => r.versions.push(vcid.clone()),
-                None => refs.push(ContextRef {
-                    relation,
-                    uri,
-                    cid,
-                    versions: vec![vcid.clone()],
-                    fields: Vec::new(),
-                }),
+                Some(r) => r.3.push(vcid.clone()),
+                None => refs.push((relation, uri, cid, vec![vcid.clone()])),
             }
-        }
-    }
-    for r in &mut refs {
-        if let Some(cur) = crate::model::snapshot::current_version(&mut *conn, &r.uri).await?
-            && let Ok(value) = decode_block(&cur.value_cbor)
-        {
-            r.fields = clear_fields(value_to_json(&value));
         }
     }
     Ok(refs)
@@ -516,8 +560,8 @@ pub struct ContextSectionTemplate<'a> {
     pub csrf: &'a str,
     /// A's URI.
     pub anchor: &'a str,
-    /// The references of A's held versions.
-    pub refs: &'a [ContextRef],
+    /// The posts A's held versions name.
+    pub refs: &'a [PostEntry],
     /// The direct replies listing's URL.
     pub replies: &'a str,
     /// The quoting posts listing's URL.
@@ -528,34 +572,38 @@ pub struct ContextSectionTemplate<'a> {
 #[derive(Template)]
 #[template(path = "private_posts_section.html")]
 pub struct PrivatePostsTemplate<'a> {
-    /// The CSRF token.
-    pub csrf: &'a str,
-    /// The held posts: `(URI, subject screen link)`.
-    pub held: &'a [(String, String)],
+    /// The held posts, rendered compact, newest first.
+    pub held: &'a [PostEntry],
+    /// cairn holds more than the section shows.
+    pub more: bool,
     /// The first listing page's URL.
     pub listing: &'a str,
 }
 
-/// The Context section (a private post revealable on its own) or the
+/// The Context section (a private post with a basis of its own) or the
 /// Private posts section (an account with the account basis), rendered, or
 /// empty.
 ///
 /// # Errors
 ///
-/// A database error.
-pub async fn section_for(
-    pool: &PgPool,
-    s: &Session,
-    subject: &Subject,
-) -> Result<String, sqlx::Error> {
+/// A database or template error.
+pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Result<String, Error> {
     let mut c = pool.acquire().await?;
+    let viewing = Viewing::of(&mut c, &s.did).await?;
     match subject.uri() {
         Some(a) => {
             if own_basis(&mut c, subject).await?.is_none() {
                 return Ok(String::new());
             }
-            let refs = anchor_refs(&mut c, &a).await?;
-            Ok(ContextSectionTemplate {
+            let mut refs = Vec::new();
+            for (relation, uri, cid, versions) in anchor_refs(&mut c, &a).await? {
+                let mut e = entry(&mut c, &uri, viewing).await?;
+                e.relation = relation;
+                e.cid = cid;
+                e.versions = versions;
+                refs.push(e);
+            }
+            ContextSectionTemplate {
                 csrf: &s.csrf,
                 anchor: &a,
                 refs: &refs,
@@ -563,35 +611,35 @@ pub async fn section_for(
                 quotes: &url(CONTEXT_PATH, &[("anchor", &a), ("relation", "quoted_by")]),
             }
             .render()
-            .unwrap_or_default())
+            .map_err(render_err)
         }
         None => {
             let did = subject.did();
             if !account_basis(&mut c, did).await? {
                 return Ok(String::new());
             }
-            let held: Vec<String> = sqlx::query_scalar(
-                "SELECT DISTINCT uri FROM subject_snapshot
-                 WHERE did = $1 AND left(uri, length($2)) = $2 ORDER BY uri",
+            let uris: Vec<String> = sqlx::query_scalar(
+                "SELECT uri FROM subject_snapshot
+                 WHERE did = $1 AND left(uri, length($2)) = $2
+                 GROUP BY uri ORDER BY max(observed_at) DESC LIMIT $3",
             )
             .bind(did)
             .bind(format!("at://{did}/{POST_PRIVATE}/"))
+            .bind(HELD_SHOWN + 1)
             .fetch_all(&mut *c)
             .await?;
-            let held: Vec<(String, String)> = held
-                .into_iter()
-                .map(|u| {
-                    let link = url("/ui/subject", &[("subject", &u)]);
-                    (u, link)
-                })
-                .collect();
-            Ok(PrivatePostsTemplate {
-                csrf: &s.csrf,
+            let more = uris.len() > usize::try_from(HELD_SHOWN).unwrap_or(usize::MAX);
+            let mut held = Vec::new();
+            for u in uris.iter().take(usize::try_from(HELD_SHOWN).unwrap_or(0)) {
+                held.push(entry(&mut c, u, viewing).await?);
+            }
+            PrivatePostsTemplate {
                 held: &held,
+                more,
                 listing: &url(PRIVATE_POSTS_PATH, &[("did", did), ("source", "e5")]),
             }
             .render()
-            .unwrap_or_default())
+            .map_err(render_err)
         }
     }
 }

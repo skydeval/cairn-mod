@@ -40,8 +40,7 @@
 //! group's events in order, then one account follow-up per group
 //! (`run_enforcing`); the chunk is cut so its worst case, follow-ups
 //! included, fits the budget ([`enforce_chunk_len`]). Scheduled needs every
-//! selected subject to be an account. The comment carries L23's warning when
-//! the member revealed private content of a listed subject.
+//! selected subject to be an account.
 //!
 //! **Email**, moderator+ only, for
 //! account subjects only: the form's Email button posts to [`EMAIL_PATH`],
@@ -73,7 +72,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::actions::{COMMENT_WARNING, Fields, build, has_private_view};
+use super::actions::{Fields, build};
 use super::compose::{EMAIL_WARNING, may_email};
 use super::email::fill_handle_and_render;
 use super::status::StatusView;
@@ -384,8 +383,6 @@ pub struct WorkspaceTemplate<'a> {
     pub policies: Vec<String>,
     /// The instance severity levels.
     pub severities: Vec<String>,
-    /// [`COMMENT_WARNING`], or empty.
-    pub comment_warning: &'a str,
     /// The member may take enforcing actions.
     pub enforce: bool,
     /// Every listed subject is an account (Scheduled is offered).
@@ -471,8 +468,6 @@ pub async fn screen(
         let (rows, more) = items(&st.pool, &s.did, page_no * PAGE).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut list = Vec::new();
-        let mut warn = false;
-        let mut conn = st.pool.acquire().await?;
         for (subject, added) in rows {
             let parsed = parse_subject(&subject);
             let account = parsed.as_ref().is_some_and(|p| !p.is_record());
@@ -483,11 +478,6 @@ pub async fn screen(
             {
                 let c = super::scheduled::card(&st.pool, &r, now, None);
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
-            }
-            if let Some(p) = &parsed
-                && has_private_view(&mut conn, &s.did, p).await?
-            {
-                warn = true;
             }
             list.push(Item {
                 link: super::screens::href("/ui/subject", &[("subject", &subject)]),
@@ -543,7 +533,6 @@ pub async fn screen(
                     .collect(),
                 policies,
                 severities,
-                comment_warning: if warn { COMMENT_WARNING } else { "" },
                 enforce: s.role.has(Permission::Takedowns),
                 all_accounts,
                 email: may_email(s.role),

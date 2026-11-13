@@ -9,8 +9,9 @@
 # - An upstream abort must reach the browser as a broken response; it does
 #   on Caddy 2.8.4 (the compose file's pin, and the minimum release), with
 #   and without a source Content-Length, over HTTP/1.1 and HTTP/2.
-# - /ui/media/t/* is never written to an access log (log_skip, Caddy 2.8+):
-#   a response's size is a private blob's size.
+# - /ui/media/private/* is never written to an access log (log_skip, Caddy
+#   2.8+): its path names a private blob and a response's size is that
+#   blob's size.
 # - subscribeLabels' WebSocket upgrade passes through reverse_proxy as is.
 # - Long requests (@long) get a 200 s read timeout, set explicitly so the
 #   bound is stated: emitEvent and cairn's email form posts (a send is
@@ -46,7 +47,7 @@
 {$CAIRN_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
-	log_skip /ui/media/t/*
+	log_skip /ui/media/private/*
 
 	@long path /xrpc/tools.ozone.moderation.emitEvent /xrpc/tools.ozone.report.refreshStats /ui/email/* /ui/analytics/refresh /ui/workspace/run/*
 	handle @long {

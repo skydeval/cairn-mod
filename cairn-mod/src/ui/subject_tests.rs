@@ -1,5 +1,6 @@
 //! The subject screen: a private post's versions show clear fields
-//! only (no gated field in any pre-reveal response, the refresh's included),
+//! only in the history (the refresh's included) while its Post card shows it
+//! decoded,
 //! each report status in words, labels marked by labeler, prism's
 //! restore state and notes, the capture lines only while a takedown stands,
 //! the hosting log, the purge line, and the refresh's 5-minute pace.
@@ -186,9 +187,10 @@ async fn status_row(pool: &PgPool, s: &TestSubject, takendown: bool) {
     .unwrap();
 }
 
-///,: before a reveal no response carries a gated field, in either
-/// stored form; the clear fields are shown, marked encoder-asserted, with
-/// the fallback and reported marks.
+///,: the history of what cairn captured carries no gated field, in
+/// either stored form; the clear fields are shown, marked encoder-asserted,
+/// with the fallback and reported marks. The screen's Post card shows the
+/// newest version decoded.
 #[crate::testing::cairn_test]
 async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
     let e = env(&pool).await;
@@ -238,13 +240,26 @@ async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
         let (status, cc, body) = e.get(path, &uri).await;
         assert_eq!(status, 200, "{path}: {body}");
         assert_eq!(cc, "no-store");
+        let at = body.find("What cairn captured").expect(path);
+        let history = &body[at..];
         for secret in [SECRET_TEXT, SECRET_BYTES_B64, "SECRET-BYTES", "x.example"] {
-            assert!(!body.contains(secret), "{path} leaks {secret}");
+            assert!(!history.contains(secret), "{path} leaks {secret}");
         }
-        assert!(body.contains("What cairn captured"), "{path}");
+        if path == "/ui/subject" {
+            let card = &body[..at];
+            assert!(
+                card.contains(SECRET_TEXT),
+                "the Post card decodes it: {card}"
+            );
+            assert!(card.contains("x.example"), "{card}");
+        } else {
+            assert!(
+                !body.contains(SECRET_TEXT),
+                "the refresh is the history only"
+            );
+        }
         assert!(body.contains("Clear fields, as the encoder asserts them"));
-        assert!(body.contains("Held for a reveal: facets, encodedContent"));
-        assert!(body.contains("Held for a reveal: text, embed"));
+        assert!(!body.contains("Held for a reveal"));
         assert!(body.contains("laquna/0.2") && body.contains("2026-01-02T00:00:00Z"));
         assert!(
             body.contains("tools.kryphocron.graph.list/3kaud"),

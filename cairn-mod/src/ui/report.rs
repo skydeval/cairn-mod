@@ -8,11 +8,11 @@
 //! - **header badges**: reason, status, priority (empty until ),
 //!   muted, automated, queue; the reporter and the reporter's comment;
 //! - **the subject panel**: the subject screen's panels
-//!   ([`super::subject::SubjectPanelTemplate`], refreshed as there), its
-//!   reveal forms and Context or Private posts section, unchanged. A report
-//!   always has its report event on the subject, so a private record is
-//!   revealable by the record basis and an account's private posts by the
-//!   account basis; strict access never decides it;
+//!   ([`super::subject::SubjectPanelTemplate`], refreshed as there) and its
+//!   Context or Private posts section, unchanged. A report always has its
+//!   report event on the subject, so a private record's context and an
+//!   account's private posts are listed; strict access never decides
+//!   it;
 //! - **claim / unclaim**: a permanent claim for oneself (an admin may pick
 //!   an active member), `report.assignModerator`'s checks and transaction;
 //!   unclaim on any active permanent claim, anyone's
@@ -34,8 +34,8 @@
 //! - **previous and next** report in the list the member came from (the
 //!   list's filters ride on the query string);
 //! - **the Post card** at the top: the subject as a client shows it
-//!   ([`super::preview`]), with the reported version when it was edited
-//!   since;
+//!   ([`super::preview`]), a private post decoded, with the posts it replies
+//!   to above it and the reported version when it was edited since;
 //! - **a card layout**: each top-level card (Post, Summary, Actions, Claim,
 //!   Activity, Reassign, Subject details) is dragged by its handle into the
 //!   order the member prefers, saved per member ([`super::layout`];
@@ -43,10 +43,10 @@
 //!   sit in closed drawers (`details.drawer`, each with a stable id that
 //!   the live script keeps open across a swap).
 //!
-//! **Note warnings.** Once the member has revealed on the subject
-//! (the comment warning's own check, [`super::actions::has_private_view`]),
-//! the internal-note inputs and the routing comment carry [`NOTE_WARNING`]
-//! and the public-note input [`PUBLIC_NOTE_WARNING`]. No filter.
+//! **Note warnings.** On a private post's report, whose content the
+//! screen shows decoded, the internal-note inputs and the routing comment
+//! carry [`NOTE_WARNING`] and the public-note input [`PUBLIC_NOTE_WARNING`].
+//! No filter.
 //!
 //! Every state-changing form carries the CSRF token; a written change
 //! redirects back to the screen, a refusal answers its status with the
@@ -60,7 +60,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::actions::{ActionPanel, ActionPanelTemplate, Fields, has_private_view};
+use super::actions::{ActionPanel, ActionPanelTemplate, Fields};
 use super::report_actions::{
     ReportForm, actionable, default_report_types, no_action_scope, queue_types,
 };
@@ -85,8 +85,8 @@ use crate::xrpc::report::moves::reassign_as;
 use crate::xrpc::report::reads::query_report_rows;
 use crate::xrpc::report::views::{ActivityRow, ReportRow, report_by_id};
 
-/// The note warning on internal notes and routing comments after a
-/// reveal on the subject, word for word.
+/// The note warning on internal notes and routing comments on a
+/// private post's report, word for word.
 pub const NOTE_WARNING: &str = "Stored and visible to all team members, triage included.";
 /// The public-note and note-to-the-reporter warning, word for
 /// word.
@@ -209,9 +209,9 @@ pub struct ReportDetail {
     pub activities: Vec<ActivityLine>,
     /// The timeline's next page, or empty.
     pub older: String,
-    /// [`NOTE_WARNING`] after a reveal, or empty.
+    /// [`NOTE_WARNING`] on a private post's report, or empty.
     pub note_warning: String,
-    /// [`PUBLIC_NOTE_WARNING`] after a reveal, or empty.
+    /// [`PUBLIC_NOTE_WARNING`] on a private post's report, or empty.
     pub public_warning: String,
     /// The previous report in the list, or empty.
     pub prev: String,
@@ -343,7 +343,7 @@ pub struct ReportTemplate<'a> {
     pub viewers: &'a str,
     /// The subject panel, rendered.
     pub panel: &'a str,
-    /// The reveal forms and Context section, rendered, or empty.
+    /// The Context or Private posts section, rendered, or empty.
     pub reveal: &'a str,
     /// The action form, rendered, or empty.
     pub actions: &'a str,
@@ -546,13 +546,7 @@ pub async fn gather(
         })
         .unwrap_or_default();
     let subject = parse_subject(&subject_text(&r.did, &r.record_path));
-    let revealed = match &subject {
-        Some(sub) => {
-            let mut conn = pool.acquire().await?;
-            has_private_view(&mut conn, &s.did, sub).await?
-        }
-        None => false,
-    };
+    let revealed = subject.as_ref().is_some_and(Subject::is_private_post);
     let mut moves = Vec::new();
     if status != Some(ReportStatus::Closed) {
         moves.push(MoveOption {
@@ -673,13 +667,9 @@ pub async fn report(
     let Ok((panel, viewers)) = rendered else {
         return XrpcError::internal().into_response();
     };
-    let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {
-        Ok(r) => r,
-        Err(e) => return Error::from(e).into_response(),
-    };
     let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
-        Ok(c) => format!("{reveal}{c}"),
-        Err(e) => return Error::from(e).into_response(),
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
     };
     let actions = if detail.actionable {
         let action_panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
@@ -724,7 +714,8 @@ pub async fn report(
         &subject,
         &view,
         reported_cid.as_deref(),
-        reveal.contains("id=\"reveal\""),
+        &s.did,
+        st.panel.horizon_url.as_deref(),
         true,
     )
     .await

@@ -11,7 +11,8 @@
 //! - for a record: the history of **what cairn captured**, newest
 //!   first, with CID, source, provenance, `observed_at`, the fallback mark
 //!   and the `e5_reread_due` note; for a private post each version
-//!   shows its clear fields only, marked encoder-asserted, the gated
+//!   shows its clear fields, marked encoder-asserted (; the Post card
+//!   above shows it decoded), the gated
 //!   fields never reaching the page; the live state (current, changed,
 //!   deleted); the reports with their snapshot status in words and
 //!   their ticket's status, queue and permanent assignee, linking to the
@@ -21,7 +22,9 @@
 //!   the failing-restore line and the re-index notes;
 //! - cairn's hosting log for the URI and its DID, "per the relay log",
 //!   worded by each row's class, and the purge line;
-//! - the event history and the `private_view` history.
+//! - the event history and, where there is one, the `private_view` history
+//!   of reveals recorded before cairn decoded private posts on capture
+//!  .
 //!
 //! Below the panels, outside the refreshed part, the action panels
 //! ([`super::actions`]).
@@ -159,13 +162,11 @@ pub struct VersionLine {
     pub reported: bool,
     /// The fields shown: a private post's clear fields only.
     pub fields: Vec<FieldLine>,
-    /// The gated fields held back until a reveal (a private post).
-    pub gated: Vec<String>,
     /// The stored block does not decode.
     pub unreadable: bool,
     /// A public (`app.bsky.*`) version's media, through cairn's public path
-    ///; never a private post's, which needs a reveal.
-    pub media: Vec<crate::media::token::MediaItem>,
+    ///; a private post's show on its Post card.
+    pub media: Vec<crate::media::private::MediaItem>,
 }
 
 /// The media of a stored public version: every blob ref, served from
@@ -174,7 +175,7 @@ pub fn public_media(
     collection: &str,
     did: &str,
     block: &[u8],
-) -> Vec<crate::media::token::MediaItem> {
+) -> Vec<crate::media::private::MediaItem> {
     if !collection.starts_with("app.bsky.") {
         return Vec::new();
     }
@@ -183,10 +184,10 @@ pub fn public_media(
     };
     crate::model::record::blob_refs(&value)
         .into_iter()
-        .map(|(cid, d)| crate::media::token::MediaItem {
+        .map(|(cid, d)| crate::media::private::MediaItem {
             src: crate::media::gate::public_path(did, &cid),
             cid: cid.canonical(),
-            kind: crate::media::token::kind_of(&d),
+            kind: crate::media::private::kind_of(&d),
             place: "",
             coverage: "",
             facts: String::new(),
@@ -341,7 +342,7 @@ pub struct SubjectView {
     pub hosting: Vec<String>,
     /// The event history.
     pub events: Vec<EventLine>,
-    /// The reveal history.
+    /// The reveal history (rows recorded before decode on capture).
     pub views: Vec<ViewLine>,
 }
 
@@ -886,9 +887,9 @@ async fn record_parts(
             reason.as_deref(),
             proof_rev.as_deref(),
         );
-        let (fields, gated, unreadable) = match version_fields(&collection, &block) {
-            Some((f, g)) => (f, g, false),
-            None => (Vec::new(), Vec::new(), true),
+        let (fields, unreadable) = match version_fields(&collection, &block) {
+            Some((f, _)) => (f, false),
+            None => (Vec::new(), true),
         };
         let mut media = public_media(&collection, subject.did(), &block);
         for m in &mut media {
@@ -909,7 +910,6 @@ async fn record_parts(
             relay: relay.unwrap_or_default(),
             proof,
             fields,
-            gated,
             unreadable,
         });
     }
@@ -1258,9 +1258,8 @@ pub struct SubjectTemplate<'a> {
     /// The action panels, rendered ([`super::actions::ActionPanelTemplate`]),
     /// outside the refreshed panel so a refresh never clears a form.
     pub actions: &'a str,
-    /// The reveal forms ([`super::reveal::forms_for`]) and the Context or
-    /// Private posts section ([`super::context::section_for`]), rendered, or
-    /// empty.
+    /// The Context or Private posts section
+    /// ([`super::context::section_for`]), rendered, or empty.
     pub reveal: &'a str,
     /// An account's inbox preview tab ([`super::inbox::inbox_link`]), or
     /// empty for a record.
@@ -1387,20 +1386,17 @@ pub async fn subject(
     .render() else {
         return crate::error::XrpcError::internal().into_response();
     };
-    let reveal = match super::reveal::forms_for(&st.pool, &s, &subject).await {
-        Ok(r) => r,
-        Err(e) => return Error::from(e).into_response(),
-    };
     let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
-        Ok(c) => format!("{reveal}{c}"),
-        Err(e) => return Error::from(e).into_response(),
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
     };
     let preview = match super::preview::render_for(
         &st.pool,
         &subject,
         &view,
         None,
-        reveal.contains("id=\"reveal\""),
+        &s.did,
+        st.panel.horizon_url.as_deref(),
         false,
     )
     .await

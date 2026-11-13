@@ -4,6 +4,5 @@
 <p class="appeal-filed-as">The appeal is filed in the author's name and goes to the moderation queue.</p>
 <label>Action <select name="action">{% for c in form.choices %}<option value="{{ c.id }}">{{ c.text }}</option>{% endfor %}<option value="">No specific action</option></select></label>
 <label>Reason <textarea name="reason"></textarea></label>
-{% if !form.warning.is_empty() %}<p class="note-warning">{{ form.warning }}</p>{% endif %}
 <button>Appeal for the account</button></form>
 </section>

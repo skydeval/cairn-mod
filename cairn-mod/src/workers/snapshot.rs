@@ -306,6 +306,77 @@ where
             .map_err(crate::db::TxError::Db)?;
         self.store_read(uri, did, &outcome, None).await.map(|_| ())
     }
+
+    /// The thread above a reported post: its parent and the parent's
+    /// parent ([`ANCESTORS`] at most), each a post (public or private) cairn
+    /// does not hold yet, read and stored as a manual re-read is, so the
+    /// report screen can show the conversation that led to it. Each parent
+    /// is taken from the newest stored version of the post below it; a read
+    /// that fails stops the walk. Returns how many posts were read.
+    ///
+    /// # Errors
+    ///
+    /// A database or lock-order error.
+    pub async fn capture_ancestors(&self, uri: &str) -> Result<usize, crate::db::TxError> {
+        let mut read = 0;
+        let mut below = uri.to_owned();
+        for _ in 0..ANCESTORS {
+            let Some(parent) = stored_parent(&self.pool, &below)
+                .await
+                .map_err(crate::db::TxError::Db)?
+            else {
+                break;
+            };
+            let Ok(subject) = crate::model::subject::Subject::record(&parent) else {
+                break;
+            };
+            if !held(&self.pool, &parent)
+                .await
+                .map_err(crate::db::TxError::Db)?
+            {
+                self.reread(&parent, subject.did()).await?;
+                read += 1;
+            }
+            below = parent;
+        }
+        Ok(read)
+    }
+}
+
+/// How many posts above a reported one [`Intake::capture_ancestors`] reads.
+pub const ANCESTORS: usize = 2;
+
+/// Whether cairn holds a version of `uri`.
+async fn held(pool: &sqlx::PgPool, uri: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM subject_snapshot WHERE uri = $1)")
+        .bind(uri)
+        .fetch_one(pool)
+        .await
+}
+
+/// The post the newest stored version of `uri` replies to: a public post or
+/// a private one.
+async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>, sqlx::Error> {
+    let block: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT value_cbor FROM subject_snapshot WHERE uri = $1
+         ORDER BY observed_at DESC, id DESC LIMIT 1",
+    )
+    .bind(uri)
+    .fetch_optional(pool)
+    .await?;
+    Ok(block
+        .and_then(|b| crate::model::record::decode_block(&b).ok())
+        .and_then(|v| {
+            crate::model::context::reply_parent(&crate::model::record::value_to_json(&v))
+                .map(str::to_owned)
+        })
+        .filter(|p| {
+            crate::model::subject::Subject::record(p).is_ok_and(|s| {
+                s.is_private_post()
+                    || s.record_path()
+                        .is_some_and(|r| r.collection() == "app.bsky.feed.post")
+            })
+        }))
 }
 
 /// A record URI's collection and record key.

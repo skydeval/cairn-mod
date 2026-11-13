@@ -586,6 +586,35 @@ fn service_profile_link() {
     }
 }
 
+/// `[service] horizon_url`: absent by default; an https origin loads without
+/// its trailing slash; anything else is exit 78.
+#[test]
+fn service_horizon_url() {
+    assert_eq!(ok(MINIMAL).config.service.horizon_url, None);
+    let c = ok(&set(
+        "service",
+        r#"horizon_url = "https://nearhorizon.app/""#,
+    ))
+    .config;
+    assert_eq!(
+        c.service.horizon_url.as_deref(),
+        Some("https://nearhorizon.app")
+    );
+    for line in [
+        r#"horizon_url = "http://nearhorizon.app""#,
+        r#"horizon_url = "https://nearhorizon.app/profile""#,
+        r#"horizon_url = "not a url""#,
+        "horizon_url = 3",
+    ] {
+        let e = err(&set("service", line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == "service.horizon_url"),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+}
+
 /// : `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
 /// never set aside; an interval of 0 or below loads (it disables the
 /// computer).

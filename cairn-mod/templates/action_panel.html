@@ -6,8 +6,7 @@
 <input type="hidden" name="cid" value="{{ panel.cid }}">
 <input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro drawer(id, title, hint) %}<details class="drawer" id="drawer-{{ id }}"><summary><span class="drawer-title">{{ title }}</span><span class="drawer-hint">{{ hint }}</span></summary>{% endmacro %}
-{% macro comment_input() %}<label>Comment <textarea name="comment"></textarea></label>
-{% if !panel.comment_warning.is_empty() %}<p class="comment-warning">{{ panel.comment_warning }}</p>{% endif %}{% endmacro %}
+{% macro comment_input() %}<label>Comment <textarea name="comment"></textarea></label>{% endmacro %}
 {% macro report_fields(status, scope) %}{% match report %}{% when Some with (rp) %}<input type="hidden" name="back" value="{{ rp.back }}">
 {% if status %}<label>Reports <select name="scope"><option value="this"{% if scope == "this" %} selected{% endif %}>this report</option><option value="all"{% if scope == "all" %} selected{% endif %}>all eligible reports on the subject</option><option value="types"{% if scope == "types" %} selected{% endif %}>reports of these types</option></select></label>
 <label>Types <input name="types" value="{{ rp.types }}"></label>

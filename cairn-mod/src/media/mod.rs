@@ -1,11 +1,12 @@
 //! Media: blob fetch and serving to
-//! moderators, the image check, tokens and blob facts. **No media bytes are
+//! moderators, the image check, the private path and blob facts. **No media bytes are
 //! kept**: not in the database, on disk, in a cache or a log. Bytes exist
 //! only in process memory, for the one response that fetched them.
 //!
 //! - [`kind`]: the type allowlist, from magic numbers;
-//! - [`token`]: the in-memory media tokens a reveal response issues;
-//! - [`gate`]: the routes `/ui/media/t/<token>` and
+//! - [`private`]: what the private path serves for a DID (held and decoded
+//!   refs of its stored private posts);
+//! - [`gate`]: the routes `/ui/media/private/<did>/<cid>` and
 //!   `/ui/media/public/<did>/<cid>`, their gates and the response headers;
 //! - [`fetch`]: the sources, the head, video streaming with the withheld
 //!   tail and the check at the end, and range responses;
@@ -26,7 +27,7 @@ pub mod image;
 pub mod kind;
 pub mod limits;
 pub mod memory;
-pub mod token;
+pub mod private;
 
 #[cfg(test)]
 mod bounds_tests;
@@ -51,8 +52,8 @@ use crate::model::record::Declared;
 pub enum PathKind {
     /// `/ui/media/public/<did>/<cid>`.
     Public,
-    /// `/ui/media/t/<token>`.
-    Token,
+    /// `/ui/media/private/<did>/<cid>`.
+    Private,
 }
 
 /// A media request that passed its gate. Its `Debug` prints no CID.
@@ -74,7 +75,8 @@ pub struct MediaRequest {
     pub range: Option<String>,
     /// The UI session's key (its image-check share).
     pub session: Vec<u8>,
-    /// A token response's hard end: its row's hour.
+    /// A hard end set by the caller; without one, the response ends 10
+    /// minutes after its first byte.
     pub hard_end: Option<Instant>,
     /// When the request arrived (its 120 s wait for a status line).
     pub arrived: Instant,
@@ -109,8 +111,6 @@ impl Serve for NoSources {
 /// The media state the UI routes share.
 #[derive(Clone)]
 pub struct Media {
-    /// The token map.
-    pub tokens: Arc<token::TokenMap>,
     /// What serves a gated request.
     pub serve: Arc<dyn Serve>,
     /// `[dev] media_allow_http10` (a `stubs` build only): answer
@@ -142,10 +142,9 @@ impl Default for Media {
 }
 
 impl Media {
-    /// A fresh token map with `serve`.
+    /// The media state with `serve`.
     pub fn new(serve: Arc<dyn Serve>) -> Self {
         Self {
-            tokens: Arc::default(),
             serve,
             #[cfg(feature = "stubs")]
             allow_http10: false,

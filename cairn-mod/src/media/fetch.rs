@@ -640,10 +640,10 @@ pub(crate) struct Relay {
     /// The stream slot the upstream holds, released when the relay ends
     /// (or when a drain starts).
     pub(crate) slot: Option<StreamSlot>,
-    /// The hard end: a token's row hour, or (public) 10 minutes after the
-    /// first byte sent.
+    /// The hard end: the caller's, or 10 minutes after the first byte sent.
     pub(crate) hard_end: Option<Instant>,
-    /// A public response (its hard end starts at its first byte).
+    /// A response with no caller's hard end (its hard end starts at its
+    /// first byte).
     pub(crate) public: bool,
     /// Where a drain slot comes from, and the source host.
     pub(crate) drains: Option<(Arc<Limits>, String)>,
@@ -694,7 +694,7 @@ impl Relay {
     ) -> Self {
         self.hard_end = req.hard_end;
         self.write_progress = bounds.write_progress;
-        self.public = req.path == PathKind::Public;
+        self.public = req.hard_end.is_none();
         if self.checked {
             self.drains = Some((limits.clone(), host.to_owned()));
         }
@@ -908,7 +908,7 @@ impl Inner {
     /// `503` "busy" (every hold is dropped with the attempt).
     pub(crate) async fn serve(self: Arc<Self>, req: MediaRequest) -> Response {
         let wait = req.arrived + self.bounds.status_wait;
-        // A token whose row turns an hour old before the status line ends
+        // A hard end that passes before the status line ends
         // the request with nothing sent (its copy and slots dropped).
         let until = req.hard_end.map_or(wait, |h| h.min(wait));
         match tokio::time::timeout_at(until, self.answer(&req)).await {

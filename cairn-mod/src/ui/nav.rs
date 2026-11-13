@@ -195,7 +195,7 @@ const SUBJECT_VIEWS: [&str; 6] = [
     "/ui/subject",
     "/ui/inbox",
     "/ui/subject/standing",
-    "/ui/reveal",
+    "/ui/capture",
     "/ui/context",
     "/ui/private-posts",
 ];

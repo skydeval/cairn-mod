@@ -2,11 +2,8 @@ use std::path::Path;
 
 use base64::Engine;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
-use crate::db::OrderedTx;
-use crate::db::audit::{NewPrivateView, append_private_view};
 use crate::model::record::{encode_block, value_from_json};
 
 const DID: &str = "did:plc:author";
@@ -61,91 +58,16 @@ fn content_payload(content: Value) -> Vec<u8> {
     p
 }
 
-async fn grant(pool: &PgPool, uri: &str, cid: &str) -> PrivateViewGrant {
-    let mut tx = OrderedTx::begin(pool).await.unwrap();
-    tx.lock_chain_tip().await.unwrap();
-    let a = append_private_view(
-        &mut tx,
-        &NewPrivateView {
-            moderator_did: "did:plc:moderator".into(),
-            subject_uri: uri.into(),
-            cid: cid.into(),
-            basis: "record".into(),
-            anchor_uri: None,
-            relation: None,
-            rationale: "reviewing a report".into(),
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    PrivateViewGrant::from_committed(pool, a.id).await.unwrap()
+async fn open(rkey: &str, block: &[u8]) -> Result<Decoded, DecodeError> {
+    decode(&Registry::(), &uri(rkey), block).await
 }
 
-async fn open(pool: &PgPool, rkey: &str, block: &[u8]) -> Result<Revealed, RevealError> {
-    let u = uri(rkey);
-    let g = grant(pool, &u, "bafycid").await;
-    reveal(&g, &Registry::(), &u, "bafycid", block).await
-}
-
-#[crate::testing::cairn_test]
-async fn a_grant_needs_a_committed_row_and_covers_one_version(pool: PgPool) {
-    let u = uri("3k1");
-    let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    tx.lock_chain_tip().await.unwrap();
-    let a = append_private_view(
-        &mut tx,
-        &NewPrivateView {
-            moderator_did: "did:plc:m".into(),
-            subject_uri: u.clone(),
-            cid: "bafycid".into(),
-            basis: "record".into(),
-            anchor_uri: None,
-            relation: None,
-            rationale: "r".into(),
-        },
-    )
-    .await
-    .unwrap();
-    // Not committed yet: no grant.
-    assert!(matches!(
-        PrivateViewGrant::from_committed(&pool, a.id).await,
-        Err(GrantError::NoRow)
-    ));
-    tx.commit().await.unwrap();
-    let g = PrivateViewGrant::from_committed(&pool, a.id).await.unwrap();
-    assert_eq!(
-        (g.subject_uri(), g.cid(), g.view_id()),
-        (u.as_str(), "bafycid", a.id)
-    );
-    let block = encoded("3k1", b"hello", json!({}));
-    let r = Registry::();
-    assert_eq!(
-        reveal(&g, &r, &u, "bafyother", &block).await.unwrap_err(),
-        RevealError::WrongGrant
-    );
-    assert_eq!(
-        reveal(&g, &r, &uri("3k2"), "bafycid", &block)
-            .await
-            .unwrap_err(),
-        RevealError::WrongGrant
-    );
-    assert_eq!(
-        reveal(&g, &r, &u, "bafycid", &block)
-            .await
-            .unwrap()
-            .text
-            .as_deref(),
-        Some("hello")
-    );
-}
-
-#[crate::testing::cairn_test]
-async fn text_form_passes_the_fields_through(pool: PgPool) {
+#[tokio::test]
+async fn text_form_passes_the_fields_through() {
     let rec = json!({"$type": PP, "createdAt": "2026-01-01T00:00:00.000Z", "text": "plain",
                      "facets": [{"features": []}], "embed": images(BLOB_A)});
     let block = encode_block(&value_from_json(&rec).unwrap()).unwrap();
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert_eq!(r.form, Form::Text);
     assert_eq!(r.text.as_deref(), Some("plain"));
     assert_eq!(r.facets, Some(json!([{"features": []}])));
@@ -153,14 +75,14 @@ async fn text_form_passes_the_fields_through(pool: PgPool) {
     assert_eq!(r.held_blobs, [BLOB_A]);
 }
 
-#[crate::testing::cairn_test]
-async fn a_text_form_payload_takes_facets_and_embed_from_the_record(pool: PgPool) {
+#[tokio::test]
+async fn a_text_form_payload_takes_facets_and_embed_from_the_record() {
     let block = encoded(
         "3k1",
         "encoded words".as_bytes(),
         json!({"facets": [{"features": []}], "embed": images(BLOB_A), "text": "record-level"}),
     );
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert_eq!(r.form, Form::EncodedText);
     // Both text and encodedContent: treated as encoded; record text not shown.
     assert_eq!(r.text.as_deref(), Some("encoded words"));
@@ -169,8 +91,8 @@ async fn a_text_form_payload_takes_facets_and_embed_from_the_record(pool: PgPool
     assert!(!r.clear_mismatch, "a text-form payload is not compared");
 }
 
-#[crate::testing::cairn_test]
-async fn content_form_merges_per_field(pool: PgPool) {
+#[tokio::test]
+async fn content_form_merges_per_field() {
     let payload = content_payload(json!({
         "text": "decoded",
         "facets": [{"features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:m1"}]}],
@@ -186,7 +108,7 @@ async fn content_form_merges_per_field(pool: PgPool) {
             "mediaKinds": ["image"],
         }),
     );
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert_eq!(r.form, Form::EncodedContent);
     assert_eq!(r.text.as_deref(), Some("decoded"));
     // The payload's embed wins over the record-level one.
@@ -206,7 +128,7 @@ async fn content_form_merges_per_field(pool: PgPool) {
     // A payload without embed shows the record's; a null key counts as absent.
     let payload = content_payload(json!({"text": "t", "embed": null}));
     let block = encoded("3k2", &payload, json!({"embed": images(BLOB_A)}));
-    let r = open(&pool, "3k2", &block).await.unwrap();
+    let r = open("3k2", &block).await.unwrap();
     assert_eq!(
         r.embed.unwrap()["images"][0]["image"]["ref"]["$link"],
         BLOB_A
@@ -217,36 +139,36 @@ async fn content_form_merges_per_field(pool: PgPool) {
     );
 }
 
-#[crate::testing::cairn_test]
-async fn a_wrong_typed_field_is_dropped_and_flagged(pool: PgPool) {
+#[tokio::test]
+async fn a_wrong_typed_field_is_dropped_and_flagged() {
     let payload = content_payload(json!({"text": "still shown", "facets": {"not": "an array"}}));
     let block = encoded("3k1", &payload, json!({"facets": [{"features": []}]}));
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert_eq!(r.text.as_deref(), Some("still shown"));
     assert_eq!(r.dropped, ["facets"]);
     assert_eq!(r.facets, None, "the record-level value does not stand in");
     // text not a string: the decode fails.
     let block = encoded("3k2", &content_payload(json!({"text": 5})), json!({}));
     assert_eq!(
-        open(&pool, "3k2", &block).await.unwrap_err(),
-        RevealError::BadPayload
+        open("3k2", &block).await.unwrap_err(),
+        DecodeError::BadPayload
     );
     let block = encoded("3k3", &[0xC3, 0x28], json!({}));
     assert_eq!(
-        open(&pool, "3k3", &block).await.unwrap_err(),
-        RevealError::BadPayload
+        open("3k3", &block).await.unwrap_err(),
+        DecodeError::BadPayload
     );
 }
 
-#[crate::testing::cairn_test]
-async fn clear_field_mismatch_is_flagged(pool: PgPool) {
+#[tokio::test]
+async fn clear_field_mismatch_is_flagged() {
     // The payload's embed hides a different record-level quote.
     let r_target = "at://did:plc:q/app.bsky.feed.post/1";
     let payload = content_payload(
         json!({"text": "t", "embed": quote_embed("at://did:plc:other/app.bsky.feed.post/9")}),
     );
     let block = encoded("3k1", &payload, json!({"embed": quote_embed(r_target)}));
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert!(r.clear_mismatch);
     assert_eq!(
         r.quote_ref.as_deref(),
@@ -263,7 +185,7 @@ async fn clear_field_mismatch_is_flagged(pool: PgPool) {
         &content_payload(json!({"text": "t"})),
         json!({"embed": quote_embed(r_target)}),
     );
-    let r = open(&pool, "3k2", &block).await.unwrap();
+    let r = open("3k2", &block).await.unwrap();
     assert!(!r.clear_mismatch);
     assert_eq!(r.payload_quote, None);
     // A clear `quote` decides the accepted reference.
@@ -273,7 +195,7 @@ async fn clear_field_mismatch_is_flagged(pool: PgPool) {
         json!({"quote": {"uri": r_target, "cid": "bafyreiquotedcid"},
                "embed": quote_embed("at://did:plc:x/app.bsky.feed.post/2")}),
     );
-    let r = open(&pool, "3k3", &block).await.unwrap();
+    let r = open("3k3", &block).await.unwrap();
     assert_eq!(r.quote_ref.as_deref(), Some(r_target));
     assert_eq!(
         r.payload_quote, None,
@@ -281,8 +203,8 @@ async fn clear_field_mismatch_is_flagged(pool: PgPool) {
     );
 }
 
-#[crate::testing::cairn_test]
-async fn codec_failures(pool: PgPool) {
+#[tokio::test]
+async fn codec_failures() {
     let good = kryphocron::codec::laquna::encode_standalone(b"x", DID, PP, "3k1", 1).unwrap();
     let rec = |codec: &str, content: &[u8], gen_: Value| {
         let v = json!({"$type": PP, "createdAt": "2026-01-01T00:00:00.000Z",
@@ -290,64 +212,57 @@ async fn codec_failures(pool: PgPool) {
                        "encodedContentCodec": codec, "encodedContentGeneration": gen_});
         encode_block(&value_from_json(&v).unwrap()).unwrap()
     };
-    let r = open(&pool, "3k1", &rec("other/1.0", &good.content, json!("g1"))).await;
+    let r = open("3k1", &rec("other/1.0", &good.content, json!("g1"))).await;
     assert_eq!(
         r.unwrap_err(),
-        RevealError::CodecNotInstalled {
+        DecodeError::CodecNotInstalled {
             codec: "other/1.0".into(),
             generation: Some("g1".into())
         }
     );
-    let r = open(&pool, "3k1", &rec("bad codec!", &good.content, Value::Null)).await;
-    assert_eq!(r.unwrap_err(), RevealError::MalformedCodecMetadata);
+    let r = open("3k1", &rec("bad codec!", &good.content, Value::Null)).await;
+    assert_eq!(r.unwrap_err(), DecodeError::MalformedCodecMetadata);
     let r = open(
-        &pool,
         "3k1",
         &rec("laquna/0.2", &vec![0u8; MAX_ENCODED_LEN + 1], Value::Null),
     )
     .await;
-    assert_eq!(r.unwrap_err(), RevealError::TooLong);
+    assert_eq!(r.unwrap_err(), DecodeError::TooLong);
     // Encoded for another rkey: the context mismatch decodes as a failure.
-    let r = open(&pool, "3k9", &rec("laquna/0.2", &good.content, Value::Null)).await;
-    assert_eq!(r.unwrap_err(), RevealError::DecodeFailed);
+    let r = open("3k9", &rec("laquna/0.2", &good.content, Value::Null)).await;
+    assert_eq!(r.unwrap_err(), DecodeError::DecodeFailed);
     // Exactly the registry key: a near spelling is not installed.
-    let r = open(
-        &pool,
-        "3k1",
-        &rec("laquna/0.20", &good.content, Value::Null),
-    )
-    .await;
+    let r = open("3k1", &rec("laquna/0.20", &good.content, Value::Null)).await;
     assert!(matches!(
         r.unwrap_err(),
-        RevealError::CodecNotInstalled { .. }
+        DecodeError::CodecNotInstalled { .. }
     ));
 }
 
 use crate::testing::log_capture::Capture;
 
-#[crate::testing::cairn_test]
-async fn decode_output_never_reaches_a_log(pool: PgPool) {
+#[tokio::test]
+async fn decode_output_never_reaches_a_log() {
     let cap = Capture::default();
     let _guard = cap.install_at(tracing::Level::TRACE);
     let payload = content_payload(json!({"text": MARKER, "facets": {"bad": MARKER}}));
     let block = encoded("3k1", &payload, json!({}));
-    let r = open(&pool, "3k1", &block).await.unwrap();
+    let r = open("3k1", &block).await.unwrap();
     assert_eq!(
         r.text.as_deref(),
         Some(MARKER),
         "the positive control decodes"
     );
-    tracing::info!(revealed = ?r, "after reveal");
-    let err = open(&pool, "3k1", &encoded("3k2", MARKER.as_bytes(), json!({}))).await;
-    tracing::info!(error = ?err, "a failed reveal");
+    tracing::info!(decoded = ?r, "after decode");
+    let err = open("3k1", &encoded("3k2", MARKER.as_bytes(), json!({}))).await;
+    tracing::info!(error = ?err, "a failed decode");
     let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
-    assert!(log.contains("after reveal"), "the capture works");
+    assert!(log.contains("after decode"), "the capture works");
     assert!(!log.contains(MARKER), "{log}");
     assert!(!format!("{r:?}").contains(MARKER));
 }
 
-/// Module privacy: the grant's fields are private (the compiler enforces it
-/// outside `decode`), and the lint `#[expect]` exists only here.
+/// The lint `#[expect]` exists only here.
 #[test]
 fn the_boundary_is_this_module() {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -372,7 +287,6 @@ fn the_boundary_is_this_module() {
         for needle in [
             ["clippy::disallowed", "_methods"].concat(),
             ["clippy::disallowed", "_types"].concat(),
-            ["PrivateViewGrant", " {"].concat(),
         ] {
             assert!(!text.contains(&needle), "{} has {needle}", f.display());
         }

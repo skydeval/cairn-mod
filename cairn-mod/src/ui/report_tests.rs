@@ -451,14 +451,14 @@ async fn reassign_and_previous_next(pool: PgPool) {
     assert_eq!(r.status(), 303);
 }
 
-///, (13.16): the report screen offers the subject's reveal; a
-/// reveal from it writes a `private_view` row by the record basis (also for
-/// a report in a strict queue) or the account basis; the note warnings
-/// appear only after the member's reveal.
+///, (13.16): the report screen shows a private post decoded,
+/// also for a report in a strict queue, with no reveal and no audit row;
+/// its note inputs carry the note warnings for every member; an account's
+/// report lists its held private posts decoded.
 #[crate::testing::cairn_test]
-async fn reveal_from_the_report_screen_and_the_note_warnings(pool: PgPool) {
-    use super::reveal_tests::{PP, post, sign_in, stored, uri, views};
-    let e = super::reveal_tests::env(&pool).await;
+async fn the_report_screen_shows_private_posts_decoded_with_the_note_warnings(pool: PgPool) {
+    use super::private_tests::{MARK_TEXT, post, sign_in, stored, views};
+    let e = super::private_tests::env(&pool).await;
     let author = crate::intake::tests::AUTHOR;
     let strict = queue(&pool, "Strict queue", true).await;
     let (cid, block) = stored(&post("3kr1", json!({})));
@@ -485,18 +485,8 @@ async fn reveal_from_the_report_screen_and_the_note_warnings(pool: PgPool) {
     .unwrap();
     let (s, html) = e.get(&m.0, &path(id, ""), &[]).await;
     assert_eq!(s, 200, "{html}");
-    assert!(
-        html.contains("class=\"reveal-held\""),
-        "the reveal is offered"
-    );
-    assert!(!html.contains(super::reveal_tests::MARK_TEXT));
-    assert!(!html.contains(NOTE_WARNING), "no warning before a reveal");
-    let a = e.reveal(&m, &uri("3kr1"), &[]).await;
-    assert_eq!(a.status, 200, "{}", a.body);
-    let v = views(&pool).await;
-    assert_eq!(v.len(), 1);
-    assert_eq!((v[0].0.as_str(), v[0].3.as_str()), (MODERATOR, "record"));
-    let (_, html) = e.get(&m.0, &path(id, ""), &[]).await;
+    assert!(html.contains(MARK_TEXT), "decoded on the card: {html}");
+    assert!(!html.contains("reveal-held") && !html.contains("Rationale"));
     // A queued report: the internal note, the public note (whose warning
     // begins with the same words) and the routing comment.
     assert_eq!(html.matches(NOTE_WARNING).count(), 3, "{html}");
@@ -507,12 +497,14 @@ async fn reveal_from_the_report_screen_and_the_note_warnings(pool: PgPool) {
     }
     assert!(form(&html, "public-note-form").contains(PUBLIC_NOTE_WARNING));
     assert!(!form(&html, "note-form").contains("reporter may be shown"));
-    // Another member who has not revealed sees no warning.
+    // Every member sees the same, with no row written.
     let admin = sign_in(&pool, ADMIN, Role::Admin).await;
     let (_, html) = e.get(&admin.0, &path(id, ""), &[]).await;
-    assert!(!html.contains(NOTE_WARNING));
+    assert!(html.contains(MARK_TEXT));
+    assert!(html.contains(NOTE_WARNING));
+    assert!(views(&pool).await.is_empty());
 
-    // The account basis: a report on the author's account.
+    // An account's report: its Private posts section shows the held post.
     let (acct, _) = ReportFixture::new(&TestSubject::account(author))
         .insert(&pool)
         .await;
@@ -522,10 +514,9 @@ async fn reveal_from_the_report_screen_and_the_note_warnings(pool: PgPool) {
         .insert(&pool)
         .await;
     let t = sign_in(&pool, TRIAGE, Role::Triage).await;
-    let (s, _) = e.get(&t.0, &path(acct, ""), &[]).await;
+    let (s, html) = e.get(&t.0, &path(acct, ""), &[]).await;
     assert_eq!(s, 200);
-    let a = e.reveal(&t, &format!("at://{author}/{PP}/3kr2"), &[]).await;
-    assert_eq!(a.status, 200, "{}", a.body);
-    let v = views(&pool).await;
-    assert_eq!((v[1].0.as_str(), v[1].3.as_str()), (TRIAGE, "account"));
+    let section = &html[html.find("id=\"private-posts\"").expect("the section")..];
+    assert!(section.contains(MARK_TEXT), "{section}");
+    assert!(views(&pool).await.is_empty());
 }

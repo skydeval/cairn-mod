@@ -112,7 +112,7 @@ pub struct ReportForm {
     pub types: String,
     /// A record report ("apply to the account").
     pub is_record: bool,
-    /// The note-to-the-reporter warning after a reveal
+    /// The note-to-the-reporter warning on a private post's report
     /// ([`super::report::PUBLIC_NOTE_WARNING`]), or empty.
     pub reporter_warning: String,
 }
