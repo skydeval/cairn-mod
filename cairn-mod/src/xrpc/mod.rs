@@ -50,6 +50,9 @@
 //!   its release ([`labeler_notify`]);
 //! - every other `/xrpc/<nsid>`: `501 MethodNotImplemented`.
 //!
+//! `tools.cairn.instance.getPrimaryLabeler` is not on any surface: the host
+//! map answers it the same on every served host ([`instance`]).
+//!
 //! `com.atproto.moderation.createReport` and
 //! `tools.ozone.moderation.emitEvent` are their own routers,
 //! [`create_report::routes`] and [`emit_event::routes`], merged onto this one
@@ -70,6 +73,7 @@ pub mod get_subjects;
 pub mod hosts;
 pub mod inbox;
 pub mod input;
+pub mod instance;
 pub mod label;
 pub mod labeler_notify;
 pub mod labeler_profile;

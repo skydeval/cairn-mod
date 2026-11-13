@@ -1065,3 +1065,140 @@ async fn a_public_origins_root_redirects_to_its_profile(pool: PgPool) {
     );
     assert_eq!(path_segment("a/b c"), "a%2Fb%20c");
 }
+
+/// `tools.cairn.instance.getPrimaryLabeler`: the primary's public DID on
+/// every served host (its own, a second labeler's, a labels-only one's, a
+/// twin's, an unknown one), live with its publish state: `404 NotPublished`
+/// before a publish and after an unpublish. CORS on every answer; a lost
+/// host stays `404` with an empty body.
+#[crate::testing::cairn_test]
+async fn the_primary_labeler_is_named_on_every_host_while_published(pool: PgPool) {
+    use crate::model::labeler::publish::{self, Publisher, RecordKind};
+    // With a PDS, so the primary has an account to publish from.
+    let mut config = config_with("postgres://u@h/d", "/k", "").config;
+    config.prism.did = Did::parse(PRISM).unwrap();
+    config.service.pds_url = Some(NormalizedUrl::https("https://pds.mod.example").unwrap());
+    let e = env_of(&pool, config).await;
+    add_l2(&e).await;
+    add_l3(&e).await;
+    let path = format!("/xrpc/{}", instance::GET_PRIMARY_LABELER);
+    let ask = |host: &'static str| {
+        let (e, path) = (&e, &path);
+        async move {
+            let r = reqwest::Client::new()
+                .get(e.url(path))
+                .header("host", host)
+                .header("origin", "https://app.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.headers()["access-control-allow-origin"], "*", "{host}");
+            let cache = r
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (r.status().as_u16(), cache, r.json::<Value>().await.unwrap())
+        }
+    };
+    let served = [
+        "mod.example",
+        "eu.mod.example",
+        "eu-private.mod.example",
+        "pronouns.example",
+        "labels-private.mod.example",
+        "elsewhere.example",
+    ];
+    let not_published = |host| async move {
+        let (status, _, body) = ask(host).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (404, &json!("NotPublished")),
+            "{host}"
+        );
+    };
+    for host in served {
+        not_published(host).await;
+    }
+
+    let public = e
+        .state
+        .registry
+        .primary()
+        .unwrap()
+        .labeler
+        .get()
+        .identity(Side::Public)
+        .unwrap()
+        .id;
+    let mut c = pool.acquire().await.unwrap();
+    let who = Publisher {
+        by: "operator",
+        via: "cli",
+        plan_hash: None,
+    };
+    // Published (a publish alone is not enough: the read-back must find it).
+    publish::store_published(
+        &mut c,
+        public,
+        RecordKind::Service,
+        "bafyservice",
+        who,
+        None,
+    )
+    .await
+    .unwrap();
+    let found = publish::ReadBack::Found {
+        cid: "bafyservice".into(),
+        value: json!({}),
+    };
+    publish::store_read(&mut c, public, RecordKind::Service, &found)
+        .await
+        .unwrap();
+    for host in served {
+        let (status, cache, body) = ask(host).await;
+        assert_eq!(status, 200, "{host}: {body}");
+        assert_eq!(body, json!({"did": PRIMARY_DID}), "{host}");
+        assert_eq!(cache.as_deref(), Some("public, max-age=60"), "{host}");
+    }
+    // A preflight is answered.
+    let r = reqwest::Client::new()
+        .request(Method::OPTIONS, e.url(&path))
+        .header("host", "eu.mod.example")
+        .header("origin", "https://app.example")
+        .header("access-control-request-method", "GET")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    assert_eq!(r.headers()["access-control-allow-origin"], "*");
+
+    // Unpublished, as the Publish screen records it (the delete, then its
+    // read-back): gone at once, on every host.
+    publish::store_unpublished(&mut c, public, RecordKind::Service)
+        .await
+        .unwrap();
+    publish::store_read(
+        &mut c,
+        public,
+        RecordKind::Service,
+        &publish::ReadBack::Missing,
+    )
+    .await
+    .unwrap();
+    for host in served {
+        not_published(host).await;
+    }
+    // Published again: back.
+    publish::store_read(&mut c, public, RecordKind::Service, &found)
+        .await
+        .unwrap();
+    assert_eq!(ask("eu.mod.example").await.0, 200);
+
+    // A lost host serves nothing.
+    e.lost.set(Arc::new(hosts::LostHosts {
+        hosts: BTreeMap::from([("gone.mod.example".into(), "did:web:gone.mod.example".into())]),
+        key_dir_unreadable: false,
+    }));
+    let (status, body) = get(&e, "gone.mod.example", &path).await;
+    assert_eq!((status, body.as_str()), (404, ""));
+}

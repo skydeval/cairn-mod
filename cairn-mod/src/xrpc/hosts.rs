@@ -171,6 +171,15 @@ impl Dispatch {
         r
     }
 
+    /// Whether `host` is served at all: every host but a lost one and a
+    /// closed unknown one.
+    fn serves(&self, host: Option<&str>) -> bool {
+        !matches!(
+            target(&self.registry.labelers(), &self.lost.get(), host),
+            Target::Lost | Target::Closed
+        )
+    }
+
     fn route(&self, host: Option<&str>) -> Option<Router> {
         let labelers = self.registry.labelers();
         let lost = self.lost.get();
@@ -192,7 +201,8 @@ impl Dispatch {
 /// The one router `cairn serve` listens with: every request goes to the
 /// surface its host selects (module docs). A lost host, a closed unknown
 /// host, and a registry without the primary answer `404` with an empty
-/// body.
+/// body. `tools.cairn.instance.getPrimaryLabeler` is answered here, the same
+/// on every served host ([`super::instance`]).
 pub fn dispatch(registry: Registry, lost: Live<LostHosts>, surfaces: Arc<Surfaces>) -> Router {
     let d = Arc::new(Dispatch {
         registry,
@@ -202,8 +212,18 @@ pub fn dispatch(registry: Registry, lost: Live<LostHosts>, surfaces: Arc<Surface
     });
     Router::new().fallback(move |req: Request| {
         let host = request_host(&req);
-        let target = d.route(host.as_deref());
+        let instance = super::instance::is_path(req.uri().path()) && d.serves(host.as_deref());
+        let target = if instance {
+            None
+        } else {
+            d.route(host.as_deref())
+        };
+        let d = d.clone();
         async move {
+            if instance {
+                let p = &d.surfaces.primary;
+                return super::instance::respond(&p.pool, &d.registry, req.method()).await;
+            }
             let Some(mut target) = target else {
                 return StatusCode::NOT_FOUND.into_response();
             };

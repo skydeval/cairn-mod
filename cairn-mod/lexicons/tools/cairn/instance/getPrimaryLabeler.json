@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.instance.getPrimaryLabeler",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "This cairn instance's primary labeler: the one labeler a client treats as the instance's moderation labeler. The same answer on every host the instance serves (the primary's origin, another labeler's, a twin's, or an unknown host). No auth; CORS open (Access-Control-Allow-Origin *). Read live: a changed DID, a publish or an unpublish is answered at once; cacheable for 60 seconds.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["did"],
+          "properties": {
+            "did": { "type": "string", "format": "did", "description": "The primary labeler's public DID." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "NotFound", "description": "The instance has no primary labeler, or it has no public identity." },
+        { "name": "NotPublished", "description": "The primary labeler's app.bsky.labeler.service record is not published." }
+      ]
+    }
+  }
+}
