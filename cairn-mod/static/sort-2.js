@@ -1,6 +1,8 @@
 // cairn's drag-and-drop reordering (cairn-mod/src/ui/sort.rs). Any list
 // marked up as below is sortable; its whole new order is saved in one
-// request through the list's own form, which htmx sends live.
+// request through the list's own form, which htmx sends live. The answer
+// may redraw the list, or (a form whose hx-target is elsewhere, such as the
+// report screen's cards) leave it as moved.
 //
 //   [data-sort]          the list. data-sort-form names its save form (an
 //                        id); data-sort-across lets items change group.
@@ -539,6 +541,8 @@
       }
       pending = null;
       announce("Not saved. The order is as it was.");
+    } else {
+      pending.done = true;
     }
   });
   document.addEventListener("htmx:afterSettle", function () {
@@ -547,8 +551,15 @@
     }
     var p = pending;
     var root = document.getElementById(p.root);
-    if (!root || root.classList.contains("sort-busy")) {
+    if (!root) {
       return;
+    }
+    if (root.classList.contains("sort-busy")) {
+      // Saved, and the answer left the list in place: it is ready again.
+      if (!p.done) {
+        return;
+      }
+      root.classList.remove("sort-busy");
     }
     pending = null;
     var el = find(root, p.id, p.group);

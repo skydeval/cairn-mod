@@ -1264,6 +1264,8 @@ pub struct SubjectTemplate<'a> {
     /// : the action panel's Email form on an account, moderator+
     /// ([`super::compose::panel_for`]), rendered, or empty.
     pub email_panel: &'a str,
+    /// The Post card ([`super::preview`]), rendered.
+    pub preview: &'a str,
 }
 
 /// The screen's query.
@@ -1375,6 +1377,19 @@ pub async fn subject(
         Ok(c) => format!("{reveal}{c}"),
         Err(e) => return Error::from(e).into_response(),
     };
+    let preview = match super::preview::render_for(
+        &st.pool,
+        &subject,
+        &view,
+        None,
+        reveal.contains("id=\"reveal\""),
+        false,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
     let refresh = refresh_url(&view.subject);
     let subject_link = {
         let mut q = url::form_urlencoded::Serializer::new(String::new());
@@ -1445,6 +1460,7 @@ pub async fn subject(
             appeal: &appeal,
             communication: &communication,
             email_panel: &email_panel,
+            preview: &preview,
         },
     ))
 }

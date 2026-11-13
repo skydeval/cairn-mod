@@ -13,7 +13,9 @@
 //!   Its endpoint checks the same permission as the page's arrow buttons and
 //!   refuses anything but exactly the list's entries (the Definitions and
 //!   Reasons tabs: [`super::labelers::definitions_order`],
-//!   [`super::labelers::reasons_order`]).
+//!   [`super::labelers::reasons_order`]; the report screen's cards:
+//!   [`super::layout`]). A save form whose `hx-target` is not the list
+//!   leaves the list as moved; the script makes it ready again once saved.
 //! - **Keyboard:** the handle is a real button: Space picks the row up, the
 //!   arrow keys move it, Space drops it, Escape puts it back; Alt+arrow
 //!   moves it at once. Each move is announced in an `aria-live` region.
@@ -24,14 +26,14 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 
 /// Where cairn serves the reordering script.
-pub const SCRIPT_PATH: &str = "/ui/static/sort-1.js";
+pub const SCRIPT_PATH: &str = "/ui/static/sort-2.js";
 /// Its subresource-integrity hash (`screen.html` carries the same string).
 pub const SCRIPT_INTEGRITY: &str =
-    "sha384-TQTUw3Tsz1h33BdedfB8N2KaCCW2XSjCo8dMzDiV56dSuD4hAQCVg/pCINYsFZ4U";
-/// `cairn-mod/static/sort-1.js`.
-pub static SCRIPT: &[u8] = include_bytes!("../../static/sort-1.js");
+    "sha384-SEQfTjRfgTW9gFrZfmBNaupmqrQhqoHx3d9SjCDsVKKphivyz8D1HoHGAm4UBQnW";
+/// `cairn-mod/static/sort-2.js`.
+pub static SCRIPT: &[u8] = include_bytes!("../../static/sort-2.js");
 
-/// `GET /ui/static/sort-1.js`: versioned, so cacheable.
+/// `GET /ui/static/sort-2.js`: versioned, so cacheable.
 pub async fn script() -> Response {
     (
         [

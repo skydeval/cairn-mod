@@ -87,11 +87,13 @@ pub mod email;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
+pub mod layout;
 pub mod lifecycle;
 pub mod live;
 pub mod nav;
 pub mod oauth;
 pub mod outbox;
+pub mod preview;
 pub mod profile;
 pub mod publish;
 pub mod queues;
@@ -552,6 +554,14 @@ pub fn router(state: UiState) -> Router {
             "/ui/reports/{id}/no-action",
             axum::routing::post(report_actions::no_action),
         )
+        .route(
+            "/ui/reports/{id}/layout",
+            axum::routing::post(report::layout_order),
+        )
+        .route(
+            "/ui/reports/{id}/layout/reset",
+            axum::routing::post(report::layout_reset),
+        )
         .route(queues::QUEUES_PATH, get(queues::queues))
         .route("/ui/queues/create", axum::routing::post(queues::create))
         .route("/ui/queues/update", axum::routing::post(queues::update))
@@ -697,7 +707,7 @@ pub fn router(state: UiState) -> Router {
             "/ui/labelers/{id}/definitions/check",
             axum::routing::post(labelers::definitions_check),
         )
-        // Drag and drop (`sort-1.js`): a list's whole new order.
+        // Drag and drop (`sort-2.js`): a list's whole new order.
         .route(
             "/ui/labelers/{id}/definitions/order",
             axum::routing::post(labelers::definitions_order),
@@ -974,6 +984,8 @@ mod claims_tests;
 mod context_tests;
 #[cfg(test)]
 mod inbox_tests;
+#[cfg(test)]
+mod layout_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

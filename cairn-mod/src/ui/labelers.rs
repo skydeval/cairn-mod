@@ -1527,7 +1527,7 @@ pub async fn reasons_order(
     order_post(&st, id, List::Reasons, &headers, &body).await
 }
 
-/// A list's new order (`static/sort-1.js` sends it): `item` for each
+/// A list's new order (`static/sort-2.js` sends it): `item` for each
 /// active entry's key in order and, for reasons, `group` for each group's
 /// id in order and `item_group` beside each `item` (empty: in no group).
 /// The arrows' permission (`labeler.definitions`), then

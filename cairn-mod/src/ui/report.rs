@@ -32,7 +32,16 @@
 //! - **reassign queue** (`reassignQueue`; the member's visible live enabled
 //!   queues, or Unmatched), offered while the report is not closed;
 //! - **previous and next** report in the list the member came from (the
-//!   list's filters ride on the query string).
+//!   list's filters ride on the query string);
+//! - **the Post card** at the top: the subject as a client shows it
+//!   ([`super::preview`]), with the reported version when it was edited
+//!   since;
+//! - **a card layout**: each top-level card (Post, Summary, Actions, Claim,
+//!   Activity, Reassign, Subject details) is dragged by its handle into the
+//!   order the member prefers, saved per member ([`super::layout`];
+//!   `POST …/layout`, `POST …/layout/reset`). The action and activity forms
+//!   sit in closed drawers (`details.drawer`, each with a stable id that
+//!   the live script keeps open across a swap).
 //!
 //! **Note warnings.** Once the member has revealed on the subject
 //! (the comment warning's own check, [`super::actions::has_private_view`]),
@@ -338,6 +347,10 @@ pub struct ReportTemplate<'a> {
     pub reveal: &'a str,
     /// The action form, rendered, or empty.
     pub actions: &'a str,
+    /// The Post card ([`super::preview`]), rendered.
+    pub preview: &'a str,
+    /// The member's order of the cards ([`super::layout::REPORT`]).
+    pub cards: &'a [super::layout::Card],
 }
 
 /// The active permanent claim's DID on report `id`.
@@ -695,6 +708,34 @@ pub async fn report(
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
+    // The Post card: the version the report names, beside the latest.
+    let reported_cid: Option<String> = match sqlx::query_scalar::<_, Option<String>>(
+        "SELECT reported_cid FROM report_snapshot WHERE event_id = $1",
+    )
+    .bind(r.event_id)
+    .fetch_optional(&st.pool)
+    .await
+    {
+        Ok(c) => c.flatten(),
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let preview = match super::preview::render_for(
+        &st.pool,
+        &subject,
+        &view,
+        reported_cid.as_deref(),
+        reveal.contains("id=\"reveal\""),
+        true,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let cards = match super::layout::order(&st.pool, &s.did, &super::layout::REPORT).await {
+        Ok(c) => c,
+        Err(e) => return Error::from(e).into_response(),
+    };
     no_store(render(
         StatusCode::OK,
         &ReportTemplate {
@@ -707,8 +748,40 @@ pub async fn report(
             panel: &panel,
             reveal: &reveal,
             actions: &actions,
+            preview: &preview,
+            cards: &cards,
         },
     ))
+}
+
+/// `POST /ui/reports/{id}/layout` (CSRF): the member's new order of the
+/// screen's cards, from a drag and drop ([`super::layout::reorder`], [`super::layout::save`]);
+/// back to the screen.
+pub async fn layout_order(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    match super::layout::post_order(&st.pool, &headers, &body, &super::layout::REPORT).await {
+        Ok(f) => back_to(id, f.get("back")),
+        Err(r) => r,
+    }
+}
+
+/// `POST /ui/reports/{id}/layout/reset` (CSRF): the member's layout back
+/// to the default order ([`super::layout::reset`]); back to the
+/// screen.
+pub async fn layout_reset(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    match super::layout::post_reset(&st.pool, &headers, &body, &super::layout::REPORT).await {
+        Ok(f) => back_to(id, f.get("back")),
+        Err(r) => r,
+    }
 }
 
 /// The line a notice code names (the redirect after an action or

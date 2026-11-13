@@ -127,6 +127,8 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "role",
         //  A5.
         "reveal_holders",
+        // Per-member card layouts (0029).
+        "ui_layout",
     ];
     want.sort();
     assert_eq!(tables, want);

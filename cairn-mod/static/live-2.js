@@ -6,7 +6,35 @@
 // - After it lands, the updated section says "Saved." unless cairn's answer
 //   brought a notice of its own, or the form is marked data-quiet (a filter,
 //   a page of results, or a form whose answer says what happened itself).
+// - Drawers (details.drawer, each with a stable id) that are open stay open
+//   when an answer swaps their section, and so does the drawer of the form
+//   just sent, so its notice and what was typed stay in view.
 (function () {
+  var reopen = null;
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var ids = [];
+    document.querySelectorAll("details.drawer[open][id]").forEach(function (d) {
+      ids.push(d.id);
+    });
+    var elt = e.detail.elt;
+    var own = elt && elt.closest ? elt.closest("details.drawer[id]") : null;
+    if (own && ids.indexOf(own.id) < 0) {
+      ids.push(own.id);
+    }
+    reopen = ids;
+  });
+  document.addEventListener("htmx:afterSwap", function () {
+    if (!reopen) {
+      return;
+    }
+    reopen.forEach(function (id) {
+      var d = document.getElementById(id);
+      if (d && d.tagName === "DETAILS") {
+        d.open = true;
+      }
+    });
+    reopen = null;
+  });
   function change(d) {
     var c = d.requestConfig;
     var ev = c && c.triggeringEvent;

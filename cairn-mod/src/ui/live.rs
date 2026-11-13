@@ -27,7 +27,9 @@
 //!     was typed in it.
 //! - **Script:** [`SCRIPT_PATH`] clears the last change's notices before
 //!   the next is sent and says "Saved." in the updated section when the
-//!   answer has no notice of its own.
+//!   answer has no notice of its own. A drawer (`details.drawer` with an
+//!   id) that is open when a swap lands, or holds the form just sent, is
+//!   open again after it.
 //!
 //! - **Every form is live**, a filter too (`hx-get`, the results section
 //!   swapped and the address bar set), except the ones that are a real
@@ -64,12 +66,12 @@ use axum::response::{IntoResponse, Response};
 /// The header that marks a live request (set by `hx-headers` on `<main>`).
 pub const LIVE_HEADER: &str = "x-cairn-live";
 /// Where cairn serves the live-editing script.
-pub const SCRIPT_PATH: &str = "/ui/static/live-1.js";
+pub const SCRIPT_PATH: &str = "/ui/static/live-2.js";
 /// Its subresource-integrity hash (`screen.html` carries the same string).
 pub const SCRIPT_INTEGRITY: &str =
-    "sha384-ualSHIxFUitQv/apvY/NjE4Kv6bJc/22FaZEjrAdphI6tpqgtprNnUqRkYx3CM/1";
-/// `cairn-mod/static/live-1.js`.
-pub static SCRIPT: &[u8] = include_bytes!("../../static/live-1.js");
+    "sha384-wvW8/aW0kEQEccQDmF7tB1uEPfqrZUmBvGf40dnVKuEc8HpVL3WkiGRsDSX+Fx2f";
+/// `cairn-mod/static/live-2.js`.
+pub static SCRIPT: &[u8] = include_bytes!("../../static/live-2.js");
 
 /// The largest page [`layer`] reads to cut a section from.
 const MAX_PAGE: usize = 16 * 1024 * 1024;
@@ -102,7 +104,7 @@ pub fn renamed(name: &str, was: &str) -> bool {
     !name.is_empty() && name != was.trim()
 }
 
-/// `GET /ui/static/live-1.js`: versioned, so cacheable.
+/// `GET /ui/static/live-2.js`: versioned, so cacheable.
 pub async fn script() -> Response {
     (
         [
