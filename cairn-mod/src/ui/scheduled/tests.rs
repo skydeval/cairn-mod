@@ -115,14 +115,21 @@ async fn the_deferred_line(pool: PgPool) {
     let due = row(&pool, DID, "2020-01-01T00:00:00Z", "pending").await;
     let (_, body) = e.get(SCHEDULED_PATH, &m).await;
     assert!(!body.contains("deferred since"));
-    // A scheduler pass with E1 down defers it.
+    // A scheduler pass while labels are held after a restore defers it.
     let x = crate::xrpc::tests::env(&pool).await;
     let r = crate::xrpc::scheduled::tests::route(
         x.state.clone(),
         &pool,
         crate::intake::tests::scoped(crate::config::Mode::Community),
     );
-    *r.intake.membership.fail.lock().unwrap() = true;
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at) VALUES ($1, 'true', clock_timestamp())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(crate::model::labels::sequencer::HOLD_KEY)
+    .execute(&pool)
+    .await
+    .unwrap();
     let report = crate::workers::scheduler::Scheduler::new(r)
         .pass()
         .await
@@ -130,7 +137,7 @@ async fn the_deferred_line(pool: PgPool) {
     assert_eq!(report.deferred.len(), 1, "{report:?}");
     let (_, body) = e.get(SCHEDULED_PATH, &m).await;
     assert!(
-        body.contains("deferred since") && body.contains("MembershipUnavailable"),
+        body.contains("deferred since") && body.contains("labels are held"),
         "{due}"
     );
 }

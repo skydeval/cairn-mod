@@ -779,17 +779,6 @@ async fn scope_refusals_write_no_rows_and_read_nothing(pool: PgPool) {
         "the pre-add was not made"
     );
 
-    // A public post in `kryphocron_only`.
-    let h = intake(&pool, scoped(Mode::KryphocronOnly));
-    let e = h
-        .file_report(&report(&pub_uri(), cid.clone()), deadline())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        (e.status().as_u16(), &*e.body().error),
-        (400, "SubjectOutOfScope")
-    );
-
     // Unscoped (first boot with E1 unreachable).
     let h = intake(&pool, ModeView::Unscoped);
     let e = h
@@ -802,6 +791,51 @@ async fn scope_refusals_write_no_rows_and_read_nothing(pool: PgPool) {
     );
 
     no_rows(&pool).await;
+}
+
+///  A6 (safety point (a), intake): a non-member's public post,
+/// a non-member's list and a non-member's account are filed in
+/// `kryphocron_only`, unscoped and with E1 down, with no E1 call; the
+/// snapshot comes from the author's PDS (prism holds none of them).
+#[crate::testing::cairn_test]
+async fn a_non_members_public_subjects_are_filed_in_every_mode(pool: PgPool) {
+    for (n, mode) in [scoped(Mode::KryphocronOnly), ModeView::Unscoped]
+        .into_iter()
+        .enumerate()
+    {
+        let h = intake(&pool, mode);
+        *h.membership.member.lock().unwrap() = false;
+        *h.membership.fail.lock().unwrap() = true;
+        let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kn{n}");
+        let v = value("app.bsky.feed.post", 10 + u32::try_from(n).unwrap());
+        // prism does not hold it; the author's PDS does.
+        *h.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
+        *h.pds.answer.lock().unwrap() = Some(pds_version(&uri, &v));
+        let filed = h
+            .file_report(&report(&uri, Some(cid_of(&v))), deadline())
+            .await
+            .unwrap();
+        assert_eq!(filed.snapshot, Some(SnapshotStatus::Matched));
+        // Whatever the reads find, the report is filed.
+        *h.pds.answer.lock().unwrap() = Some(RecordAnswer::NotFound);
+        let list = format!("at://{AUTHOR}/app.bsky.graph.list/3kl{n}");
+        h.file_report(&report(&list, None), deadline())
+            .await
+            .unwrap();
+        let account = Report {
+            subject: Subject::account(AUTHOR).unwrap(),
+            cid: None,
+            ..report(&priv_uri(), None)
+        };
+        h.file_report(&account, deadline()).await.unwrap();
+        assert!(h.membership.calls.lock().unwrap().is_empty(), "no E1 call");
+    }
+    let reports: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM moderation_event WHERE action = 'modEventReport'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reports, 6);
 }
 
 #[crate::testing::cairn_test]

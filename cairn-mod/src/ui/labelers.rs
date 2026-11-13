@@ -272,7 +272,7 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
     let gathered = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let extra = extras(&st.pool).await?;
-        let drift = model_publish::drift(&st.pool, p.registry(), p.mode_now()).await?;
+        let drift = model_publish::drift(&st.pool, p.registry()).await?;
         let can = may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await?;
         let linked = crate::model::labeler::linked_locus::url(&st.pool).await?;
         Ok::<_, sqlx::Error>((status, extra, drift, can, linked))
@@ -1242,8 +1242,7 @@ async fn labeler_page_with(
             // The Who can report tab shows it too: saving there changes it
             // (live editing updates it beside the form).
             reportable: if tab.is_empty() || tab == "reporting" {
-                super::reportable::of_labeler(&entry, p.mode_now())
-                    .map(|r| r.unless_published(published))
+                super::reportable::of_labeler(&entry).map(|r| r.unless_published(published))
             } else {
                 None
             },
@@ -2119,8 +2118,7 @@ async fn step_response(
         }
         if matches!(step, 8 | 9) {
             // A warning before publishing when apps could report no post.
-            facts.reportable =
-                super::reportable::of_labeler(&entry, p.mode_now()).filter(|r| r.no_posts);
+            facts.reportable = super::reportable::of_labeler(&entry).filter(|r| r.no_posts);
         }
         Ok::<_, sqlx::Error>((status, pr, missing, facts))
     };

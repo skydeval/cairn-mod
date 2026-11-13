@@ -5,14 +5,12 @@
 //! - **The record cairn writes** for an identity:
 //!   a moderation labeler's public identity gets today's
 //!   `app.bsky.labeler.service` from its labeler's definitions and reasons,
-//!   `subjectCollections` per the effective mode (without
-//!   `tools.kryphocron.feed.postPrivate` when it has no twin), and its
-//!   `tools.cairn.report.reasonSet`; a twin gets today's private record from
-//!   its parent's definitions; a labels-only labeler gets `policies` with
-//!   empty `reasonTypes`, `subjectTypes` and `subjectCollections`. While
-//!   cairn is unscoped there is no effective mode, so a moderation labeler's
-//!   public record is not computed; the twin's and labels-only records do
-//!   not depend on the mode.
+//!   accounts and records, `subjectCollections` left out with a twin
+//!   (every collection) and the public collections apps report without one
+//!  , and its `tools.cairn.report.reasonSet`; a twin gets
+//!   today's private record from its parent's definitions; a labels-only
+//!   labeler gets `policies` with empty `reasonTypes`, `subjectTypes` and
+//!   `subjectCollections`. No record depends on the mode.
 //! - **Read-back** ([`read_back`]): an unauthenticated
 //!   `com.atproto.repo.getRecord` at the identity's `#atproto_pds` (its
 //!   registry `pds_url` for a cairn-hosted `did:web`, whose document cairn
@@ -30,8 +28,7 @@
 //!   `labelValueDefinitions` compared as a set keyed by `identifier` and
 //!   `reasonTypes` as a set of tokens ([`normalized`]). A missing record, a
 //!   failed read and a diff are three states. It replaces `design.md`
-//!   mode-only comparison: a mode change shows as drift in every moderation
-//!   labeler's `subjectCollections`.
+//!   mode-only comparison; since A6 a mode change is not drift.
 //! - **The plan**: per identity, each record's local
 //!   value, last read-back and diff, and the DID-document change needed and
 //!   how it is made ([`DocHow`]); its content hash ([`IdentityPlan::hash`])
@@ -189,21 +186,21 @@ pub fn kinds_of(l: &Labeler, i: &Identity) -> Vec<RecordKind> {
 }
 
 /// One record cairn would write now (`createdAt` set to `created_at`), or
-/// `None` when it cannot be computed (a moderation labeler's public records
-/// while there is no effective mode).
+/// `None` for a kind the identity has no record of here (a profile, or a
+/// reason set off a moderation labeler's public identity). No record
+/// depends on the mode.
 pub fn local_record(
     l: &Labeler,
     i: &Identity,
     kind: RecordKind,
     (definitions, reasons): (&LabelValues, &ReasonList),
-    mode: Option<Mode>,
     created_at: &str,
 ) -> Option<Value> {
     let public_moderation = l.kind == Kind::Moderation && i.side == Side::Public;
     match kind {
         RecordKind::Service if public_moderation => {
             let has_twin = l.identity(Side::Private).is_some();
-            let mut r = service_record_for(mode?, has_twin, reasons, definitions, created_at);
+            let mut r = service_record_for(has_twin, reasons, definitions, created_at);
             // "Also hide reporting from other apps" (`super::reporting`).
             if l.reporting.hides_from_other_apps() {
                 hide_report_lists(&mut r);
@@ -213,12 +210,7 @@ pub fn local_record(
         // A twin's record and a labels-only record have the same shape:
         // the value set, and the three lists present and empty.
         RecordKind::Service => Some(private_service_record(definitions, created_at)),
-        RecordKind::ReasonSet if public_moderation => {
-            // The reason set does not depend on the mode, but it is
-            // published with the service record, so it waits for it too.
-            mode?;
-            Some(reasons.reason_set_record(created_at))
-        }
+        RecordKind::ReasonSet if public_moderation => Some(reasons.reason_set_record(created_at)),
         RecordKind::ReasonSet | RecordKind::Profile => None,
     }
 }
@@ -228,12 +220,11 @@ pub fn local_records(
     l: &Labeler,
     i: &Identity,
     lists: (&LabelValues, &ReasonList),
-    mode: Option<Mode>,
     created_at: &str,
 ) -> Vec<(RecordKind, Option<Value>)> {
     kinds_of(l, i)
         .into_iter()
-        .map(|k| (k, local_record(l, i, k, lists, mode, created_at)))
+        .map(|k| (k, local_record(l, i, k, lists, created_at)))
         .collect()
 }
 
@@ -356,7 +347,9 @@ pub enum RecordStatus {
     Unreadable,
     /// Never read back yet.
     NotRead,
-    /// The local record cannot be computed (no effective mode).
+    /// The local record cannot be computed. Since  A6 no record
+    /// waits for the mode, so the plan's records never are; kept for
+    /// [`status_of`] without a local record.
     NotComputed,
     /// The account is gone from its PDS.
     AccountGone,
@@ -974,10 +967,7 @@ impl IdentityPlan {
             )
         }) {
             return Some(match r.status {
-                RecordStatus::NotComputed => format!(
-                    "{} cannot be computed while prism's scope is unknown",
-                    r.kind.collection()
-                ),
+                RecordStatus::NotComputed => format!("{} cannot be computed", r.kind.collection()),
                 _ => format!(
                     "{} has not been read back; press Check again first",
                     r.kind.collection()
@@ -1170,7 +1160,7 @@ pub async fn identity_plan(
         .into_iter()
         .map(|r| (r.kind, r))
         .collect();
-    let mut records: Vec<RecordPlan> = local_records(&l, i, (&*definitions, &*reasons), mode, "")
+    let mut records: Vec<RecordPlan> = local_records(&l, i, (&*definitions, &*reasons), "")
         .into_iter()
         .map(|(kind, local)| {
             let local = local.map(|v| normalized_created_at(&v));
@@ -1302,18 +1292,14 @@ pub struct DriftLine {
     pub state: &'static str,
 }
 
-/// Every drifting record of every labeler, from the stored read-backs and
-/// the effective `mode` (`None`: unscoped, when moderation public records
-/// are not computed).
+/// Every drifting record of every labeler, from the stored read-backs. No
+/// record depends on the mode, so a mode change is not
+/// drift.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn drift(
-    pool: &PgPool,
-    registry: &Registry,
-    mode: Option<Mode>,
-) -> Result<Vec<DriftLine>, sqlx::Error> {
+pub async fn drift(pool: &PgPool, registry: &Registry) -> Result<Vec<DriftLine>, sqlx::Error> {
     let mut out = Vec::new();
     for id in registry.labelers().iter().map(|l| l.id) {
         let Some(entry) = registry.entry(id) else {
@@ -1338,7 +1324,7 @@ pub async fn drift(
             .collect();
         let (definitions, reasons) = (entry.definitions.get(), entry.reasons.get());
         for i in &l.identities {
-            let mut all = local_records(&l, i, (&*definitions, &*reasons), mode, "");
+            let mut all = local_records(&l, i, (&*definitions, &*reasons), "");
             if let Some(p) = local_profile(&entry, &l, i) {
                 all.push((RecordKind::Profile, Some(p)));
             }

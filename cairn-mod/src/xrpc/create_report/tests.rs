@@ -117,6 +117,53 @@ async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
         .unwrap();
 }
 
+///  A6 (safety point (a)): in `kryphocron_only`, with E1 saying
+/// "not a member", `createReport` on the public labeler takes a
+/// non-member's public post (prism does not hold it), a like and an
+/// account, with no E1 call. A private post still needs its author's
+/// membership.
+#[crate::testing::cairn_test]
+async fn a_non_members_public_subjects_are_reportable_in_kryphocron_only(pool: PgPool) {
+    use crate::model::snapshot::chain::IndexAnswer;
+    let e = env(&pool).await;
+    let mut r = route(e.state.clone(), &pool);
+    r.intake = Arc::new(intake(&pool, scoped(Mode::KryphocronOnly)));
+    *r.intake.membership.member.lock().unwrap() = false;
+    *r.intake.index.answer.lock().unwrap() = Some(IndexAnswer::NotFound { degraded: false });
+    let who = e.issuer(REPORTER);
+    let post = format!("at://{AUTHOR}/app.bsky.feed.post/3kpub");
+    let like = format!("at://{AUTHOR}/app.bsky.feed.like/3klike");
+    let cid = cid_of(&value("app.bsky.feed.post", 1));
+    for subject in [
+        json!({"$type": STRONG_REF, "uri": post, "cid": cid}),
+        json!({"$type": STRONG_REF, "uri": like, "cid": cid}),
+        json!({"$type": "com.atproto.admin.defs#repoRef", "did": AUTHOR}),
+    ] {
+        let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+        handle(&r, &headers, &body(REASON, subject.clone()))
+            .await
+            .unwrap_or_else(|e| panic!("{subject}: {e:?}"));
+    }
+    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT subject_record_path FROM moderation_event WHERE action = 'modEventReport'
+         ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        ["app.bsky.feed.post/3kpub", "app.bsky.feed.like/3klike", ""]
+    );
+    // The private post: its author is no member, so it is refused.
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(&r, &headers, &body(REASON, post_subject(&cid)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.body().error, "SubjectOutOfScope");
+}
+
 ///  (third bullet),: a report's `modTool` is stored on
 /// its event as canonical DAG-CBOR, never in `meta`, and `getEvent` shows
 /// it.

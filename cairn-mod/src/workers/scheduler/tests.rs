@@ -405,15 +405,9 @@ async fn an_exact_fire(pool: PgPool) {
         tags_before,
         "no auto-tagger at the fire or the email"
     );
-    // The E1 check was a background call.
+    // No E1 call: an account is a public subject.
     let calls = r.intake.membership.calls.lock().unwrap().clone();
-    assert!(
-        calls
-            .iter()
-            .any(|(c, d)| *c == crate::model::scope::E1Caller::Background
-                && d.contains(&AUTHOR.to_owned())),
-        "{calls:?}"
-    );
+    assert!(calls.is_empty(), "{calls:?}");
     // A second pass fires nothing.
     let again = scheduler(&r).pass().await.unwrap();
     assert!(again.fired.is_empty() && again.due == 0);
@@ -573,13 +567,14 @@ async fn skips_and_fails(pool: PgPool) {
     assert_eq!(labels(&pool, PUB, OTHER).await, Vec::<String>::new());
 }
 
-/// items 7, 8 and 11(d), D1, D2: a departed member fails
-/// "SubjectOutOfScope" with nothing written; E1 down and unscoped leave the
-/// row pending, deferred and logged once; it fires when E1 answers.
+///  A6 (replacing items 7, 8 and 11(d), D1, D2's scope at
+/// the fire): an account is a public subject, so a departed member's row
+/// fires like a member's, with E1 down and while unscoped too, and E1 is
+/// never asked.
 #[crate::testing::cairn_test]
-async fn scope_at_the_fire(pool: PgPool) {
+async fn no_scope_at_the_fire(pool: PgPool) {
     let e = env(&pool).await;
-    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let r = route(e.state.clone(), &pool, scoped(Mode::KryphocronOnly));
     let gone = sched(&r, OTHER, json!({}), json!({"executeAt": PAST})).await;
     r.intake
         .membership
@@ -589,49 +584,25 @@ async fn scope_at_the_fire(pool: PgPool) {
         .push(OTHER.into());
     let id = sched(&r, AUTHOR, json!({}), json!({"executeAt": PAST})).await;
     *r.intake.membership.fail.lock().unwrap() = true;
-    let s = scheduler(&r);
-    let cap = Capture::default();
-    let g = cap.install();
-    let report = s.pass().await.unwrap();
-    // E1 down: both pending (the departed one cannot be told yet either).
-    assert_eq!(report.deferred.len(), 2, "{report:?}");
-    assert_eq!(
-        deferral(&pool, id).map(|d| d.reason),
-        Some("MembershipUnavailable".to_owned())
+    let report = scheduler(&r).pass().await.unwrap();
+    assert_eq!(report.fired.len(), 2, "{report:?}");
+    assert!(report.deferred.is_empty() && report.failed.is_empty());
+    assert_eq!(row(&pool, id).await.status, "executed");
+    assert_eq!(row(&pool, gone).await.status, "executed");
+    assert_eq!(labels(&pool, PUB, OTHER).await, ["!takedown"]);
+    // Unscoped: it fires too.
+    let un = route(
+        e.state.clone(),
+        &pool,
+        crate::model::scope::ModeView::Unscoped,
     );
-    assert_eq!(deferral(&pool, id).unwrap().since, report.at.unwrap());
-    let first_logs = cap.text().matches("scheduled_action_deferred").count();
-    assert_eq!(first_logs, 2);
-    s.pass().await.unwrap();
-    assert_eq!(
-        cap.text().matches("scheduled_action_deferred").count(),
-        first_logs,
-        "at most once an hour"
-    );
-    drop(g);
-    assert_eq!(row(&pool, id).await.status, "pending");
-    // E1 back: the member fires, the departed member fails.
-    *r.intake.membership.fail.lock().unwrap() = false;
-    let report = s.pass().await.unwrap();
-    assert_eq!(report.fired.len(), 1);
-    assert_eq!(report.failed, [(gone, OUT_OF_SCOPE.to_owned())]);
-    assert_eq!(deferral(&pool, id), None);
-    assert_eq!(labels(&pool, PUB, OTHER).await, Vec::<String>::new());
-    // Unscoped: pending.
-    let un = route(e.state.clone(), &pool, ModeView::Unscoped);
-    let third = sched(
-        &route(e.state.clone(), &pool, scoped(Mode::Full)),
-        "did:plc:third",
-        json!({}),
-        json!({"executeAt": PAST}),
-    )
-    .await;
+    let third = sched(&un, "did:plc:third", json!({}), json!({"executeAt": PAST})).await;
     let report = scheduler(&un).pass().await.unwrap();
     assert_eq!(
-        report.deferred,
-        [(third, "ScopeUnavailable".to_owned())],
-        "{report:?}"
+        report.fired.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [third]
     );
+    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
 }
 
 ///, S5-09: the scheduler waits for the reverser's pass of its
@@ -783,52 +754,6 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
         before,
         "the fire's capture left the moderator's takedown's columns alone"
     );
-}
-
-/// pre-check 5: a batched answer is reused only while at most 10 s
-/// old and only for a DID it holds; an older one is not reused.
-#[crate::testing::cairn_test]
-async fn a_batched_answer_ages_out(pool: PgPool) {
-    let e = env(&pool).await;
-    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
-    let s = scheduler(&r);
-    let fresh = || Answer {
-        at: Instant::now(),
-        statuses: HashMap::from([(AUTHOR.to_owned(), MemberStatus::Member)]),
-    };
-    *r.intake.membership.fail.lock().unwrap() = true;
-    let mut a = Some(fresh());
-    assert_eq!(
-        s.membership(AUTHOR, &[AUTHOR.to_owned()], &mut a).await,
-        Some(MemberStatus::Member),
-        "reused while fresh"
-    );
-    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
-    let mut old = Some(Answer {
-        at: Instant::now()
-            .checked_sub(E1_ANSWER_AGE + Duration::from_secs(1))
-            .unwrap(),
-        ..fresh()
-    });
-    assert_eq!(
-        s.membership(AUTHOR, &[AUTHOR.to_owned()], &mut old).await,
-        None,
-        "an older answer is not used; E1 is down"
-    );
-    assert!(old.is_none());
-    // A fresh answer without the DID asks again, batched with the next rows.
-    *r.intake.membership.fail.lock().unwrap() = false;
-    let mut a = Some(fresh());
-    let ahead = [OTHER.to_owned(), "did:plc:next".to_owned()];
-    assert_eq!(
-        s.membership(OTHER, &ahead, &mut a).await,
-        Some(MemberStatus::Member)
-    );
-    let calls = r.intake.membership.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2);
-    let (class, dids) = &calls[1];
-    assert_eq!(*class, crate::model::scope::E1Caller::Background);
-    assert_eq!(dids.len(), 2, "this row's DID and the next");
 }
 
 /// , A8, N4: the timed hold makes a pass read nothing; the

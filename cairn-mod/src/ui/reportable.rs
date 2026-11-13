@@ -5,7 +5,6 @@
 
 use serde_json::Value;
 
-use crate::config::Mode;
 use crate::model::labeler::publish::{RecordKind, local_record};
 use crate::model::labeler::registry::{Entry, Kind, Side};
 
@@ -42,7 +41,7 @@ impl Reportable {
 
 fn collection_words(nsid: &str) -> &str {
     match nsid {
-        "app.bsky.feed.post" => "posts",
+        "app.bsky.feed.post" => "public posts",
         "app.bsky.actor.profile" => "profiles",
         "app.bsky.feed.generator" => "feeds",
         "app.bsky.graph.list" => "lists",
@@ -60,14 +59,22 @@ fn strings<'a>(record: &'a Value, field: &str) -> Vec<&'a str> {
         .unwrap_or_default()
 }
 
+/// Said for every public record when `subjectCollections` is left out.
+pub const PUBLIC_RECORDS: &str =
+    "public posts and other public records (lists, feeds, starter packs and the rest)";
+/// Said for the private posts a twin takes.
+pub const PRIVATE_POSTS: &str = "private posts (through its private twin)";
+
 /// The summary of `record` (a moderation labeler's public service record,
-/// `None` while it cannot be computed), under `mode`, for a labeler with or
-/// without a private twin.
-pub fn of_record(record: Option<&Value>, mode: Option<Mode>, has_twin: bool) -> Reportable {
+/// `None` while it cannot be computed), for a labeler with or without a
+/// private twin. It describes what the labeler accepts, the same in every
+/// mode: a left-out `subjectCollections` is every record
+/// collection, so every public record, and the private posts with a twin.
+pub fn of_record(record: Option<&Value>, has_twin: bool) -> Reportable {
     let Some(record) = record else {
         return Reportable {
             what: "not known yet".into(),
-            why: "prism has not told cairn this instance's mode yet.".into(),
+            why: "cairn could not compute this labeler's service record.".into(),
             nothing: false,
             no_posts: false,
             unpublished: false,
@@ -76,41 +83,44 @@ pub fn of_record(record: Option<&Value>, mode: Option<Mode>, has_twin: bool) -> 
     let types = strings(record, "subjectTypes");
     let reasons = strings(record, "reasonTypes");
     let mut what: Vec<&str> = Vec::new();
+    let mut posts = false;
     if !reasons.is_empty() {
         if types.contains(&"account") {
             what.push("accounts");
         }
         if types.contains(&"record") {
-            what.extend(
-                strings(record, "subjectCollections")
-                    .into_iter()
-                    .map(collection_words),
-            );
+            match record.get("subjectCollections").and_then(Value::as_array) {
+                None => {
+                    what.push(PUBLIC_RECORDS);
+                    posts = true;
+                    if has_twin {
+                        what.push(PRIVATE_POSTS);
+                    }
+                }
+                Some(_) => {
+                    let listed = strings(record, "subjectCollections");
+                    posts = listed
+                        .iter()
+                        .any(|c| c.ends_with(".post") || c.ends_with("Private"));
+                    what.extend(listed.into_iter().map(collection_words));
+                }
+            }
         }
     }
-    let mode_words =
-        mode.map(|m| format!("This instance is in {} mode (set by prism)", m.as_str()));
     let mut why = Vec::new();
     if reasons.is_empty() {
         why.push("this labeler has no report reasons (add them on its Reasons tab)".to_owned());
+    } else if !has_twin && types.contains(&"record") {
+        why.push("it takes no private posts: it has no private twin".to_owned());
     }
-    if mode == Some(Mode::KryphocronOnly) {
-        why.push(if has_twin {
-            "only private posts and accounts are moderated".to_owned()
-        } else {
-            "only private posts are moderated, and this labeler has no private twin to take them"
-                .to_owned()
-        });
-    }
-    let why = match (mode_words, why.is_empty()) {
-        (Some(m), true) => format!("{m}."),
-        (Some(m), false) => format!("{m}; {}.", why.join("; ")),
-        (None, false) => format!("{}.", capitalized(&why.join("; "))),
-        (None, true) => String::new(),
+    let why = if why.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", capitalized(&why.join("; ")))
     };
     Reportable {
         nothing: what.is_empty(),
-        no_posts: !what.iter().any(|w| w.ends_with("posts")),
+        no_posts: !posts,
         unpublished: false,
         what: if what.is_empty() {
             "nothing".into()
@@ -128,9 +138,9 @@ fn capitalized(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The summary for labeler `entry` under `mode`; `None` for a labels-only
-/// labeler or one without a public identity yet.
-pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
+/// The summary for labeler `entry`; `None` for a labels-only labeler or one
+/// without a public identity yet.
+pub fn of_labeler(entry: &Entry) -> Option<Reportable> {
     let l = entry.labeler.get();
     if l.kind != Kind::Moderation {
         return None;
@@ -153,10 +163,9 @@ pub fn of_labeler(entry: &Entry, mode: Option<Mode>) -> Option<Reportable> {
         public,
         RecordKind::Service,
         (&*definitions, &*reasons),
-        mode,
         "",
     );
-    let mut r = of_record(record.as_ref(), mode, l.identity(Side::Private).is_some());
+    let mut r = of_record(record.as_ref(), l.identity(Side::Private).is_some());
     if l.reporting.community_only {
         r.why = if r.why.is_empty() {
             COMMUNITY_ONLY.to_owned()
@@ -179,27 +188,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    ///  A6: what a labeler accepts, with no mode in it.
     #[test]
-    fn a_kryphocron_only_labeler_without_a_twin_says_why() {
-        let record = json!({"subjectTypes": ["account", "record"], "subjectCollections": [],
-                            "reasonTypes": ["x#spam"]});
-        let r = of_record(Some(&record), Some(Mode::KryphocronOnly), false);
-        assert_eq!(r.what, "accounts");
-        assert!(r.no_posts && !r.nothing);
-        assert!(
-            r.why.contains("kryphocron_only mode (set by prism)"),
-            "{}",
-            r.why
+    fn the_summary_says_what_the_labeler_accepts() {
+        // With a twin: every collection (the list left out).
+        let twin = json!({"subjectTypes": ["account", "record"], "reasonTypes": ["x#spam"]});
+        let r = of_record(Some(&twin), true);
+        assert_eq!(
+            r.what,
+            format!("accounts, {PUBLIC_RECORDS}, {PRIVATE_POSTS}")
         );
-        assert!(r.why.contains("no private twin"), "{}", r.why);
-        let empty = json!({"subjectTypes": [], "subjectCollections": [], "reasonTypes": []});
-        let r = of_record(Some(&empty), Some(Mode::KryphocronOnly), false);
-        assert!(r.nothing && r.what == "nothing", "{r:?}");
-        let community = json!({"subjectTypes": ["account", "record"],
+        assert!(!r.no_posts && !r.nothing);
+        assert_eq!(r.why, "");
+        assert!(!r.what.contains("mode") && !r.why.contains("mode"));
+        // Without one: the public collections listed, and why no private
+        // posts.
+        let no_twin = json!({"subjectTypes": ["account", "record"],
             "subjectCollections": ["app.bsky.feed.post", "app.bsky.graph.list"],
             "reasonTypes": ["x#spam"]});
-        let r = of_record(Some(&community), Some(Mode::Community), false);
-        assert_eq!(r.what, "accounts, posts, lists");
-        assert_eq!(r.why, "This instance is in community mode (set by prism).");
+        let r = of_record(Some(&no_twin), false);
+        assert_eq!(r.what, "accounts, public posts, lists");
+        assert!(!r.no_posts);
+        assert!(r.why.contains("no private twin"), "{}", r.why);
+        // Reporting hidden, or no reasons: nothing.
+        let empty = json!({"subjectTypes": [], "subjectCollections": [], "reasonTypes": []});
+        let r = of_record(Some(&empty), true);
+        assert!(r.nothing && r.no_posts && r.what == "nothing", "{r:?}");
     }
 }

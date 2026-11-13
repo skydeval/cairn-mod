@@ -198,11 +198,12 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     let (_, html) = e.get(&loc, &t).await;
     assert!(html.contains(super::inbox::APPEAL_FILED), "{html}");
 
-    // Another author's post (the account appeal above would block one of
-    // this author's): after the member's reveal its form carries L23's
-    // warning; with the author out of the community the member is refused,
-    // and told the author can still appeal.
-    let post_s = TestSubject::public_post("did:plc:inboxtabother", "2");
+    // Another author's private post (the account appeal above would block
+    // one of this author's): after the member's reveal its form carries
+    // L23's warning; with the author out of the community the member is
+    // refused, and told the author can still appeal. (A public post is
+    // never refused so,  A6.)
+    let post_s = TestSubject::private_post("did:plc:inboxtabother", "2");
     let uri = post_s.uri().unwrap();
     let mut tp = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);
     tp.subject_cid = Some("bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm".into());

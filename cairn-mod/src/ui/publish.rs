@@ -1210,9 +1210,9 @@ async fn screen_with(
             .any(|i| !matches!(i.account, "none" | "twin")),
         identities,
         history,
-        reportable: entry.as_ref().and_then(|e| {
-            super::reportable::of_labeler(e, p.mode()).map(|r| r.unless_published(published))
-        }),
+        reportable: entry
+            .as_ref()
+            .and_then(|e| super::reportable::of_labeler(e).map(|r| r.unless_published(published))),
         add,
     };
     no_store(render(

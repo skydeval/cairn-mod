@@ -17,12 +17,11 @@
 //! and member management (add or remove another member). Triage sees the
 //! list only; the server checks every role again in any case.
 //!
-//! **D2.** The collection picker offers the moderable collections (
-//!) and marks those the current effective mode does not admit
-//! ([`NOT_ADMITTED`]); a listed queue whose collection the mode does not
-//! admit (or that is no moderable collection, since any NSID is accepted)
-//! carries the same mark. Unscoped, nothing is marked: there is no mode to
-//! judge by. A mode change never disables a queue.
+//! **D2**, as  A6 changed it: the collection picker offers the
+//! collections apps report, none marked, since every mode
+//! admits every public subject; a listed queue whose collection is no
+//! moderable collection (any NSID is accepted) carries [`NOT_ADMITTED`].
+//! The mode marks nothing.
 //!
 //! Every form carries the CSRF token; a written change redirects back to
 //! the screen, a refusal answers its status with the error name and
@@ -39,7 +38,6 @@ use super::reports::{active_members, visible_queues};
 use super::status::StatusView;
 use super::{UiState, nav, no_store, page, render, see_other, see_other_at, signed_in};
 use crate::auth::roles::{Grants, Permission};
-use crate::config::Mode;
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::model::subject::{POST_PRIVATE, PUBLIC_MODERABLE, moderable_collection};
@@ -52,7 +50,7 @@ use crate::xrpc::report::views::QueueRow;
 /// Where the screen is served.
 pub const QUEUES_PATH: &str = "/ui/queues";
 /// The D2 mark, word for word.
-pub const NOT_ADMITTED: &str = "not admitted in the current mode; existing reports still route";
+pub const NOT_ADMITTED: &str = "not a collection cairn moderates; no report will match it";
 
 /// A collection in the picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,34 +163,23 @@ pub struct QueuesTemplate<'a> {
     pub team: &'a [String],
 }
 
-/// Whether the effective mode `mode` admits records of `nsid`: a
-/// moderable collection within the mode's collections. `None` (unscoped)
-/// admits everything, as there is nothing to judge by.
-pub fn admitted(mode: Option<Mode>, nsid: &str) -> bool {
-    let Some(mode) = mode else {
-        return true;
-    };
-    match moderable_collection(nsid) {
-        Err(_) => false,
-        Ok(_) => mode != Mode::KryphocronOnly || nsid == POST_PRIVATE,
-    }
+/// Whether records of `nsid` are admitted: any
+/// moderable collection, in every mode.
+pub fn admitted(nsid: &str) -> bool {
+    moderable_collection(nsid).is_ok()
 }
 
-fn mark(mode: Option<Mode>, nsid: &str) -> &'static str {
-    if admitted(mode, nsid) {
-        ""
-    } else {
-        NOT_ADMITTED
-    }
+fn mark(nsid: &str) -> &'static str {
+    if admitted(nsid) { "" } else { NOT_ADMITTED }
 }
 
 /// The picker's collections with their marks.
-pub fn collection_options(mode: Option<Mode>) -> Vec<CollectionOption> {
+pub fn collection_options() -> Vec<CollectionOption> {
     std::iter::once(POST_PRIVATE)
         .chain(PUBLIC_MODERABLE)
         .map(|nsid| CollectionOption {
             nsid,
-            mark: mark(mode, nsid),
+            mark: mark(nsid),
         })
         .collect()
 }
@@ -203,7 +190,6 @@ async fn lines(
     queues: Vec<QueueRow>,
     me: &str,
     role: Grants,
-    mode: Option<Mode>,
 ) -> Result<Vec<QueueLine>, Error> {
     let ids: Vec<String> = queues.iter().map(|q| q.id.to_string()).collect();
     let mut members: Vec<(i32, String)> = Vec::new();
@@ -266,7 +252,7 @@ async fn lines(
                 name: q.name,
                 description: q.description.unwrap_or_default(),
                 subject_types: q.subject_types.join(", "),
-                collection_mark: q.collection.as_deref().map_or("", |c| mark(mode, c)),
+                collection_mark: q.collection.as_deref().map_or("", mark),
                 collection: q.collection.unwrap_or_default(),
                 report_types: q.report_types.join(", "),
                 reporter_tags: q.reporter_tags.join(", "),
@@ -285,11 +271,10 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let mode = st.status.scope.current().mode.effective();
     let r = async {
         let access = QueueAccess::for_caller(&st.pool, &s.did, s.role).await?;
         let rows = visible_queues(&st.pool, s.labeler_id, &access).await?;
-        let lines = lines(&st.pool, s.labeler_id, rows, &s.did, s.role, mode).await?;
+        let lines = lines(&st.pool, s.labeler_id, rows, &s.did, s.role).await?;
         let team: Vec<String> = if s.role.has(Permission::ReportsAdmin) {
             crate::xrpc::team::all_members(&st.pool, s.labeler_id)
                 .await?
@@ -321,7 +306,7 @@ pub async fn queues(State(st): State<UiState>, headers: HeaderMap) -> Response {
             edit: s.role.has(Permission::ReportsManage),
             admin: s.role.has(Permission::ReportsAdmin),
             queues: &lines,
-            collections: &collection_options(mode),
+            collections: &collection_options(),
             team: &team,
         },
     ))

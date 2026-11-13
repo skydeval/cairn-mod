@@ -71,7 +71,11 @@ pub const DEFAULT_DATABASE_URL_ENV: &str = "CAIRN_DATABASE_URL";
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
 
 /// A deployment mode, named after prism's indexing scopes. Ordered
-/// from narrowest to widest.
+/// from narrowest to widest. Since  A6 it says only what prism
+/// indexes, so what prism can serve: it never refuses a public subject. It
+/// still decides whether a private post's author must be a member, and
+/// which prism-side steps (the E5 re-read, the re-index check's E1 step)
+/// are skipped for a subject prism does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mode {
     /// Members' `tools.kryphocron.feed.postPrivate` posts and accounts.
@@ -204,7 +208,8 @@ pub struct DevConfig {
 /// `[service]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServiceConfig {
-    /// Optional mode ceiling.
+    /// Optional mode ceiling: it narrows only what cairn assumes
+    /// prism holds ([`Mode`]), never which public subjects are taken.
     pub mode: Option<Mode>,
     /// cairn's service DID. Required.
     pub did: Did,

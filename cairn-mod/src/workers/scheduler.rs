@@ -17,12 +17,9 @@
 //! the account taken down (then the takedown checks run under the event
 //! locks at once: a row whose account is still taken down fails "Account is
 //! already taken down"; one reversed in between goes on); protected tags as
-//! Ozone's daemon evaluates them (the row's creator, as an admin); scope,
-//! with the effective mode read for this row: in a membership-checking
-//! mode, E1 for the DID, batched with the next 99 rows' DIDs on the
-//! background class, an answer used only while at most 10 s old
-//! ([`E1_ANSWER_AGE`]: "≤ 10 s at capture start", not "as fresh as an
-//! `emitEvent`'s", since the capture's budget follows, N1). Then the fire
+//! Ozone's daemon evaluates them (the row's creator, as an admin). There is
+//! no scope step: the subject is an account, a public
+//! subject, admitted in every mode, member or not. Then the fire
 //! itself is  account takedown, [`crate::intake::Intake::emit`]
 //! with [`EmitOptions::scheduled`]: the PDS target (`503
 //! PdsResolutionUnavailable` leaves it pending), the capture before a
@@ -36,8 +33,7 @@
 //! **Failure and deferral.** A refusal marks the row `failed`
 //! in its own short transaction ([`crate::model::scheduled::mark_failed`]);
 //! an unexpected error stores "Unknown error" and logs
-//! `scheduled_action_failed`. The labels hold, E1 unavailable, unscoped, PDS
-//! resolution unavailable, a database connection loss, a serialization
+//! `scheduled_action_failed`. The labels hold, PDS resolution unavailable, a database connection loss, a serialization
 //! failure, deadlock or held `NOWAIT` row (SQLSTATE `40001`, `40P01`,
 //! `55P03`, carried out of
 //! [`crate::intake::Intake::emit`] as [`XrpcError::retryable`]) and a due
@@ -59,8 +55,7 @@
 //! `email_sent_unrecorded` when the email was delivered.
 //!
 //! **One clock.** `T` and every stamp are database clock reads; the
-//! process clock only paces (the 10 s answer age, the 5 s E1 wait, the 30 s
-//! reverser wait, the hourly log).
+//! process clock only paces (the 30 s reverser wait, the hourly log).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -79,9 +74,7 @@ use crate::intake::AuthorResolver;
 use crate::intake::emit::EmitOptions;
 use crate::model::events::{Event, EventType, is_already_taken_down};
 use crate::model::scheduled::{self, COLUMNS, NOT_DUE, NOT_PENDING, Row, UNKNOWN_ERROR};
-use crate::model::scope::{
-    E1Caller, MEMBERSHIP_BUDGET, MemberStatus, MembershipSource, ModeView, checks_membership,
-};
+use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
@@ -90,11 +83,6 @@ use crate::outbox::rows::TargetResolver;
 use crate::workers::reverser::{next_minute, timed_hold};
 use crate::xrpc::emit_event::EmitRoute;
 
-/// How long a batched E1 answer is used ( request budget,
-/// pre-check 5).
-pub const E1_ANSWER_AGE: Duration = Duration::from_secs(10);
-/// How many DIDs one batched E1 call asks for: this row's and the next 99.
-pub const E1_BATCH: usize = 100;
 /// The longest wait for the timed reverser's pass of the same minute.
 pub const REVERSER_WAIT: Duration = Duration::from_secs(30);
 /// A deferred row is logged at most this often.
@@ -105,8 +93,6 @@ pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 /// The fail message for a taken-down account ().
 pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
-/// The fail message for a departed member.
-pub const OUT_OF_SCOPE: &str = "SubjectOutOfScope: the account is not a member of the community";
 /// The labeler-key refusals A7's retry list gains: a
 /// fire refused with one of these leaves the row `pending`.
 pub const KEY_RETRYABLE: [&str; 3] = [
@@ -300,12 +286,6 @@ enum Fire {
     Stop(String),
 }
 
-/// A batched membership answer.
-struct Answer {
-    at: Instant,
-    statuses: HashMap<String, MemberStatus>,
-}
-
 /// The scheduler.
 pub struct Scheduler<M, I, R, A, D> {
     /// The event path: the intake, both labelers, E5 on the background
@@ -382,16 +362,10 @@ where
             })
             .collect();
         report.gated = report.due - rows.len();
-        let mut answer: Option<Answer> = None;
-        for (i, row) in rows.iter().enumerate() {
+        for row in &rows {
             #[cfg(feature = "stubs")]
             pause_point().await;
-            let ahead: Vec<String> = rows[i..]
-                .iter()
-                .take(E1_BATCH)
-                .map(|r| r.did.clone())
-                .collect();
-            let outcome = self.fire(row, &ahead, &mut answer).await;
+            let outcome = self.fire(row).await;
             let pool = self.pool();
             match outcome {
                 Fire::Fired(event_id) => {
@@ -434,10 +408,9 @@ where
         Ok(report)
     }
 
-    /// Fire `row`. `ahead` is this row's DID and the next ones',
-    /// for a batched E1 call.
-    async fn fire(&self, row: &Row, ahead: &[String], answer: &mut Option<Answer>) -> Fire {
-        match self.try_fire(row, ahead, answer).await {
+    /// Fire `row`.
+    async fn fire(&self, row: &Row) -> Fire {
+        match self.try_fire(row).await {
             Ok(f) => f,
             Err(e) => {
                 if let Some(reason) = e.retryable() {
@@ -464,12 +437,7 @@ where
         )
     }
 
-    async fn try_fire(
-        &self,
-        row: &Row,
-        ahead: &[String],
-        answer: &mut Option<Answer>,
-    ) -> Result<Fire, crate::error::Error> {
+    async fn try_fire(&self, row: &Row) -> Result<Fire, crate::error::Error> {
         let pool = self.pool();
         let Ok(subject) = Subject::account(&row.did) else {
             return Ok(Fire::Failed(UNKNOWN_ERROR.to_owned()));
@@ -529,20 +497,8 @@ where
                 }
             }
         }
-        // 5. Scope, the mode read for this row.
-        let mode = self.route.intake.scope.current().mode;
-        match &mode {
-            ModeView::Unscoped => return Ok(Fire::Deferred("ScopeUnavailable".to_owned())),
-            ModeView::Scoped { effective, .. } if checks_membership(*effective) => {
-                match self.membership(&row.did, ahead, answer).await {
-                    Some(s) if s.is_member() => {}
-                    Some(_) => return Ok(Fire::Failed(OUT_OF_SCOPE.to_owned())),
-                    None => return Ok(Fire::Deferred("MembershipUnavailable".to_owned())),
-                }
-            }
-            ModeView::Scoped { .. } => {}
-        }
-        // 6 and the fire:  account takedown.
+        // 5. No scope step: an account is a public subject (
+        // A6). 6 and the fire:  account takedown.
         let action = row.takedown();
         let mut ev = action.takedown_event(subject, &row.created_by);
         // The row's labeler acts: its case space and its
@@ -729,53 +685,6 @@ where
         .await?;
         tx.rollback().await?;
         Ok(taken.then(|| Fire::Failed(ALREADY_TAKEN_DOWN.to_owned())))
-    }
-
-    /// `did`'s membership: from the batched answer while it is at most
-    /// [`E1_ANSWER_AGE`] old and holds the DID, else a fresh batched
-    /// background call for `ahead` that waits at most 5 s. `None`: E1
-    /// unavailable.
-    async fn membership(
-        &self,
-        did: &str,
-        ahead: &[String],
-        answer: &mut Option<Answer>,
-    ) -> Option<MemberStatus> {
-        if let Some(a) = answer.as_ref()
-            && a.at.elapsed() <= E1_ANSWER_AGE
-            && let Some(s) = a.statuses.get(did)
-        {
-            return Some(*s);
-        }
-        let mut dids = ahead.to_vec();
-        if !dids.iter().any(|d| d == did) {
-            dids.insert(0, did.to_owned());
-        }
-        dids.sort();
-        dids.dedup();
-        let asked = Instant::now();
-        let got = tokio::time::timeout(
-            MEMBERSHIP_BUDGET,
-            self.route
-                .intake
-                .membership
-                .memberships(&dids, E1Caller::Background),
-        )
-        .await;
-        match got {
-            Ok(Ok(m)) => {
-                let s = m.statuses.get(did).copied();
-                *answer = Some(Answer {
-                    at: asked,
-                    statuses: m.statuses,
-                });
-                s
-            }
-            _ => {
-                *answer = None;
-                None
-            }
-        }
     }
 
     /// Run a pass every minute, forever (module docs). `reverser` carries

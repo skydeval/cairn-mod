@@ -537,21 +537,10 @@ async fn reporter_mute(pool: PgPool) {
         until.timestamp_millis(),
         (created + chrono::TimeDelta::hours(24)).timestamp_millis()
     );
-    // A non-member who filed no report: E1 is down, so 503; with E1 up, 400.
-    let err = emit(
-        &r,
-        &m,
-        &body(
-            event("modEventMuteReporter", json!({})),
-            account("did:plc:never"),
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(status_of(&err), (503, "MembershipUnavailable".into()));
-    *r.intake.membership.fail.lock().unwrap() = false;
+    //  A6: a non-member who filed no report is an account, a
+    // public subject: muted all the same, with E1 down.
     let before = count(&pool, "SELECT count(*) FROM moderation_event").await;
-    let err = emit(
+    ok(
         &r,
         &m,
         &body(
@@ -559,12 +548,10 @@ async fn reporter_mute(pool: PgPool) {
             account("did:plc:never"),
         ),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(status_of(&err), (400, "SubjectOutOfScope".into()));
+    .await;
     assert_eq!(
         count(&pool, "SELECT count(*) FROM moderation_event").await,
-        before
+        before + 1
     );
     // The inbox: reportingRestricted and good -> warning.
     let reasons: Vec<(String, Value)> = sqlx::query_as(
@@ -577,7 +564,8 @@ async fn reporter_mute(pool: PgPool) {
     assert_eq!(reasons.len(), 2, "{reasons:?}");
     assert_eq!(reasons[0].1["actionType"], "reportingRestricted");
     assert_eq!(reasons[1].1["standing"], "warning");
-    // onlyMuted lists the reporter's account.
+    // onlyMuted lists the reporter's account (and the non-member muted
+    // above).
     let (_, v) = e
         .get(
             crate::xrpc::moderation::QUERY_STATUSES,
@@ -585,8 +573,13 @@ async fn reporter_mute(pool: PgPool) {
             Some(&m),
         )
         .await;
-    assert_eq!(v["subjectStatuses"][0]["subject"]["did"], reporter);
-    assert!(v["subjectStatuses"][0]["muteReportingUntil"].is_string());
+    let muted = v["subjectStatuses"].as_array().unwrap();
+    let mine = muted
+        .iter()
+        .find(|s| s["subject"]["did"] == reporter)
+        .unwrap_or_else(|| panic!("{v}"));
+    assert!(mine["muteReportingUntil"].is_string());
+    assert!(muted.iter().any(|s| s["subject"]["did"] == "did:plc:never"));
     // The muted reporter's report: flagged, no status change.
     let state_before: (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
         "SELECT review_state, last_reported_at FROM moderation_subject_status
@@ -839,9 +832,10 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
         tags_of(&pool, other).await,
         [crate::model::autotag::report_tag(SPAM)]
     );
-    // A refused request (out of scope) sends nothing.
+    // A non-member's account is a public subject: its
+    // report is taken, and its feed asked for.
     *r.intake.membership.member.lock().unwrap() = false;
-    let err = emit(
+    ok(
         &r,
         &m,
         &body(
@@ -849,8 +843,24 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
             account("did:plc:nonmember"),
         ),
     )
+    .await;
+    assert_eq!(calls(&r).len(), 8);
+    // A refused request (a non-member's private post) sends nothing.
+    let private = format!(
+        "at://did:plc:nonmember/{}/3kp",
+        crate::model::subject::POST_PRIVATE
+    );
+    let cid = crate::intake::tests::cid_of(&json!({"$type": crate::model::subject::POST_PRIVATE}));
+    let err = emit(
+        &r,
+        &m,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            record(&private, &cid),
+        ),
+    )
     .await
     .unwrap_err();
     assert_eq!(status_of(&err).0, 400);
-    assert_eq!(calls(&r).len(), 6, "no feed call for a refused request");
+    assert_eq!(calls(&r).len(), 8, "no feed call for a refused request");
 }

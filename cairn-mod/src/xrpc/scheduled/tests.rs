@@ -170,15 +170,16 @@ async fn request_refusals_write_nothing(pool: PgPool) {
     );
 }
 
-/// items 1 (the scheduling half), 2 and 17(b): in `community`, a member
-/// is scheduled with its row, `scheduleTakedownEvent` (the times as given)
-/// and tag event, nothing else; a non-member fails `SubjectOutOfScope` with
-/// no row, event or status row; a duplicate fails the pending check; an
-/// unknown action key is absent from `eventData`.
+/// items 1 (the scheduling half), 2 and 17(b): in `kryphocron_only`, a
+/// member is scheduled with its row, `scheduleTakedownEvent` (the times as
+/// given) and tag event, nothing else;  A6: a non-member is
+/// scheduled the same way, an account being a public subject, with no E1
+/// call; a duplicate fails the pending check; an unknown action key is
+/// absent from `eventData`.
 #[crate::testing::cairn_test]
-async fn schedule_in_community(pool: PgPool) {
+async fn schedule_in_kryphocron_only(pool: PgPool) {
     let e = env(&pool).await;
-    let r = route(e.state.clone(), &pool, scoped(Mode::Community));
+    let r = route(e.state.clone(), &pool, scoped(Mode::KryphocronOnly));
     r.intake
         .membership
         .outsiders
@@ -195,7 +196,7 @@ async fn schedule_in_community(pool: PgPool) {
     );
     b["modTool"] = tool.clone();
     let out = schedule(&r, &m, &b).await.unwrap();
-    assert_eq!(out.succeeded, [AUTHOR]);
+    assert_eq!(out.succeeded, [AUTHOR, OTHER]);
     let failed: Vec<(String, String, Option<String>)> = out
         .failed
         .iter()
@@ -203,24 +204,16 @@ async fn schedule_in_community(pool: PgPool) {
         .collect();
     assert_eq!(
         failed,
-        [
-            (
-                OTHER.to_owned(),
-                schedule::NOT_A_MEMBER.to_owned(),
-                Some("SubjectOutOfScope".to_owned())
-            ),
-            (
-                AUTHOR.to_owned(),
-                scheduled::ALREADY_PENDING.to_owned(),
-                Some("InvalidRequest".to_owned())
-            ),
-        ]
+        [(
+            AUTHOR.to_owned(),
+            scheduled::ALREADY_PENDING.to_owned(),
+            Some("InvalidRequest".to_owned())
+        )]
     );
-    // One batched E1 call on the request class.
+    // No E1 call.
     let calls = r.intake.membership.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(calls[0].0, crate::model::scope::E1Caller::Request);
-    // The row.
+    assert!(calls.is_empty(), "{calls:?}");
+    // The rows.
     let (q, _) = scheduled::list(
         &pool,
         1,
@@ -232,9 +225,12 @@ async fn schedule_in_community(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(q.len(), 1);
-    let v = scheduled::view(&q[0]);
-    assert_eq!(v["did"], AUTHOR);
+    assert_eq!(q.len(), 2);
+    let v = q
+        .iter()
+        .map(scheduled::view)
+        .find(|v| v["did"] == AUTHOR)
+        .unwrap();
     assert_eq!(v["createdBy"], MODERATOR);
     assert_eq!(v["randomizeExecution"], true);
     assert_eq!(v["executeAfter"], "2030-01-01T00:00:00.123Z");
@@ -243,15 +239,17 @@ async fn schedule_in_community(pool: PgPool) {
         v["eventData"],
         json!({"$type": TAKEDOWN_TYPE, "comment": "why", "policies": ["spam"], "modTool": tool})
     );
-    // The two events, by the caller, nothing else.
+    // Two events per DID, by the caller, nothing else.
     let events: Vec<(String, String, Option<String>, Vec<String>)> = sqlx::query_as(
         "SELECT action, created_by, comment, added_tags FROM moderation_event ORDER BY id",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events[..2], events[2..]);
     assert_eq!(
-        events,
+        events[..2],
         [
             (
                 "scheduleTakedownEvent".to_owned(),
@@ -280,8 +278,8 @@ async fn schedule_in_community(pool: PgPool) {
             &format!("SELECT count(*) FROM moderation_subject_status WHERE did = '{OTHER}'")
         )
         .await,
-        0,
-        "no status row for the non-member"
+        1,
+        "the non-member's status row"
     );
     // The view of the logged event ().
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[1, 2])
@@ -349,7 +347,9 @@ async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
     let out = schedule(&full, &m, &past).await.unwrap();
     assert_eq!(out.succeeded, [AUTHOR]);
 
-    // Unscoped: tracked → MembershipUnavailable, untracked → ScopeUnavailable.
+    // Unscoped: no scope refusal; the tracked account
+    // already pending fails only the pending check, the new one is
+    // scheduled.
     let unscoped = route(e.state.clone(), &pool, ModeView::Unscoped);
     let out = schedule(
         &unscoped,
@@ -362,14 +362,9 @@ async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
     )
     .await
     .unwrap();
+    assert_eq!(out.succeeded, ["did:plc:new"]);
     let codes: Vec<Option<String>> = out.failed.iter().map(|f| f.error_code.clone()).collect();
-    assert_eq!(
-        codes,
-        [
-            Some("MembershipUnavailable".to_owned()),
-            Some("ScopeUnavailable".to_owned())
-        ]
-    );
+    assert_eq!(codes, [Some("InvalidRequest".to_owned())]);
 }
 
 ///: an untracked DID's snapshot is stored, in its own transaction,

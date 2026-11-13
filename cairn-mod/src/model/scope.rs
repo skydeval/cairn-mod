@@ -9,15 +9,22 @@
 //!   `publicScope` is ignored. Clamping logs
 //!   `mode_ceiling_above_prism` once per change into the clamped state and
 //!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also
-//!   re-computes every labeler's records for the effective mode and compares
-//!   them with their last read-back (, T11, replacing the
-//!   mode-only comparison of), so a mode change shows as drift in every
-//!   moderation labeler's `subjectCollections` within 60 s; it logs
-//!   `service_record_drift` once per change into drift.
-//! - [`enforce`]: the path table, with `400 SubjectOutOfScope`, `503
-//!   MembershipUnavailable` (a 5 s E1 budget) and `503 ScopeUnavailable`
-//!   (unscoped: first boot with E1 unreachable). A request reads the mode
-//!   once ([`ScopeHandle::current`]) and passes that value here.
+//!   re-computes every labeler's records and compares them with their last
+//!   read-back, logging `service_record_drift` once per
+//!   change into drift. The records no longer depend on the mode (
+//!   A6), so a mode change is not drift.
+//! - [`enforce`]:  A6. A **public subject** (any account, any
+//!   public record) is admitted on every path in every mode, member or not,
+//!   with no E1 call: policy is mode-independent, and the mode only says what
+//!   prism can serve. A **private post** (`tools.kryphocron.feed.postPrivate`,
+//!   routed to the twin) keeps the path table: `400 SubjectOutOfScope`
+//!   for a non-member, `503 MembershipUnavailable` (a 5 s E1 budget) and
+//!   `503 ScopeUnavailable` (unscoped: first boot with E1 unreachable). A
+//!   request reads the mode once ([`ScopeHandle::current`]) and passes that
+//!   value here.
+//! - [`prism_may_hold`]: whether prism may hold a subject's records, for the
+//!   prism-side steps (the E5 re-read) that are skipped, never refused, for
+//!   a subject prism does not hold.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -301,10 +308,7 @@ impl<S: MembershipSource> ScopeWatcher<S> {
         let Some(registry) = &self.registry else {
             return;
         };
-        // Unscoped: no effective mode, so the moderation labelers' public
-        // records are not computed; the others' still are.
-        let mode = self.tx.borrow().mode.effective();
-        let lines = match crate::model::labeler::publish::drift(&self.pool, registry, mode).await {
+        let lines = match crate::model::labeler::publish::drift(&self.pool, registry).await {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(event = "service_record_drift_check_failed", error = %crate::error::Error::from(e));
@@ -344,7 +348,7 @@ impl<S: MembershipSource> ScopeWatcher<S> {
             } else {
                 tracing::warn!(
                     event = "scope_unavailable",
-                    "prism's scope is unknown; admitting no new subjects until it is read"
+                    "prism's scope is unknown; admitting no new private posts until it is read (public subjects are not affected)"
                 );
             }
         }
@@ -465,12 +469,43 @@ pub fn checks_membership(mode: Mode) -> bool {
     mode != Mode::Full
 }
 
-/// Whether `subject`'s collection is a mode collection of `mode` (accounts
-/// always are).
-pub fn in_mode_collections(mode: Mode, subject: &Subject) -> bool {
-    match subject.record_path() {
-        None => true,
-        Some(r) => mode != Mode::KryphocronOnly || r.tier() == CollectionTier::Private,
+/// Whether `subject` is a public subject: an account, or a
+/// record of a public collection. Only a private post is not.
+pub fn is_public(subject: &Subject) -> bool {
+    subject
+        .record_path()
+        .is_none_or(|r| r.tier() == CollectionTier::Public)
+}
+
+/// Whether prism may hold the records of `subject`, for a
+/// prism-side step that is skipped, not refused, when it does not: `full`
+/// indexes every account; `kryphocron_only` indexes no public record; in
+/// `community`, the author's E1 status (the background class, 5 s). An
+/// unknown answer (unscoped, E1 down, the DID missing from the answer) is
+/// `true`: the step runs as before. A private post is always `true`.
+pub async fn prism_may_hold<S: MembershipSource>(
+    mode: &ModeView,
+    subject: &Subject,
+    source: &S,
+) -> bool {
+    if !is_public(subject) {
+        return true;
+    }
+    match mode.effective() {
+        None | Some(Mode::Full) => true,
+        Some(Mode::KryphocronOnly) => !subject.is_record(),
+        Some(Mode::Community) => {
+            let did = subject.did().to_owned();
+            match tokio::time::timeout(
+                MEMBERSHIP_BUDGET,
+                source.memberships(std::slice::from_ref(&did), E1Caller::Background),
+            )
+            .await
+            {
+                Ok(Ok(m)) => m.statuses.get(&did).is_none_or(|s| s.is_member()),
+                _ => true,
+            }
+        }
     }
 }
 
@@ -488,12 +523,15 @@ fn membership_unavailable() -> XrpcError {
     )
 }
 
-/// Apply for one subject on one path, with the mode the request read.
+/// Apply the scope rule for one subject on one path, with the mode the
+/// request read (module docs): a public subject is always admitted; a
+/// private post follows
 ///
 /// # Errors
 ///
-/// `400 SubjectOutOfScope`, `503 MembershipUnavailable` (E1 failed or took
-/// over 5 s), `503 ScopeUnavailable` (unscoped, a subject-admitting path).
+/// For a private post only: `400 SubjectOutOfScope`, `503
+/// MembershipUnavailable` (E1 failed or took over 5 s), `503
+/// ScopeUnavailable` (unscoped, a subject-admitting path).
 pub async fn enforce<S: MembershipSource>(
     mode: &ModeView,
     path: Path,
@@ -501,6 +539,11 @@ pub async fn enforce<S: MembershipSource>(
     tracked: bool,
     source: &S,
 ) -> Result<(), XrpcError> {
+    //  A6: a public subject on the public labeler, in every
+    // mode, member or not, whether prism indexes it or not.
+    if is_public(subject) {
+        return Ok(());
+    }
     let need = requirement(path, tracked);
     if need == Requirement::ModerableOnly {
         return Ok(());
@@ -515,12 +558,8 @@ pub async fn enforce<S: MembershipSource>(
             _ => membership_unavailable(),
         });
     };
-    if need == Requirement::InScope && !in_mode_collections(effective, subject) {
-        return Err(XrpcError::bad_request(
-            "SubjectOutOfScope",
-            "this collection is not moderated here in the current mode",
-        ));
-    }
+    // A private post is in every mode's collections: only its author's
+    // membership is left to check.
     if !checks_membership(effective) {
         return Ok(());
     }

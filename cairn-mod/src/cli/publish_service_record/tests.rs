@@ -158,9 +158,12 @@ locales = [{ lang = "en", name = "x", description = "y" }]
         err.to_string().contains("collides with the system values"),
         "{err}"
     );
-    // The record shape for each mode.
-    let r = service_record(Mode::KryphocronOnly, &reasons, &labels, "t");
-    assert_eq!(r["subjectCollections"], json!([POST_PRIVATE]));
+    // The record shape: the same in every mode, since it
+    // takes no mode. With a twin (the primary) `subjectCollections` is left
+    // out, which apps read as every record collection: every public record,
+    // and the private posts its twin takes (reported to the public DID).
+    let r = service_record(&reasons, &labels, "t");
+    assert!(r.get("subjectCollections").is_none(), "{r}");
     assert_eq!(r["subjectTypes"], json!(["account", "record"]));
     assert_eq!(r["reasonTypes"].as_array().unwrap().len(), 61);
     assert_eq!(
@@ -170,20 +173,14 @@ locales = [{ lang = "en", name = "x", description = "y" }]
             .unwrap()
             .len()
     );
-    for mode in [Mode::Community, Mode::Full] {
-        let r = service_record(mode, &reasons, &labels, "t");
-        assert_eq!(r["subjectCollections"].as_array().unwrap().len(), 6);
-    }
-    // A labeler with no twin leaves postPrivate out; in kryphocron_only it
-    // then takes reports on accounts only.
-    let r = service_record_for(Mode::KryphocronOnly, false, &reasons, &labels, "t");
-    assert_eq!(r["subjectCollections"], json!([]));
-    assert_eq!(r["subjectTypes"], json!(["account"]));
+    // A labeler with no twin lists the public collections apps report, and
+    // leaves postPrivate out (it refuses private posts).
+    let r = service_record_for(false, &reasons, &labels, "t");
+    assert_eq!(r["subjectCollections"], json!(PUBLIC_MODERABLE));
+    assert!(!r["subjectCollections"].to_string().contains("postPrivate"));
+    assert_eq!(r["subjectTypes"], json!(["account", "record"]));
     assert_eq!(r["reasonTypes"].as_array().unwrap().len(), 61);
-    let r = service_record_for(Mode::Community, false, &reasons, &labels, "t");
-    assert_eq!(r["subjectTypes"], json!(["account", "record"]));
-    let r = service_record(Mode::KryphocronOnly, &reasons, &labels, "t");
-    assert_eq!(r["subjectTypes"], json!(["account", "record"]));
+    assert_eq!(subject_collections_for(true), None);
 }
 
 #[test]
@@ -298,9 +295,15 @@ async fn both_records_are_read_back_then_created_and_the_mode_recorded(pool: PgP
     assert_eq!(service["repo"], SERVICE_DID);
     assert_eq!(service["collection"], SERVICE_COLLECTION);
     assert_eq!(service["rkey"], "self");
+    //  A6: in kryphocron_only too, every collection (the list
+    // left out) and both subject types.
+    assert!(
+        service["record"].get("subjectCollections").is_none(),
+        "{service}"
+    );
     assert_eq!(
-        service["record"]["subjectCollections"],
-        json!([POST_PRIVATE])
+        service["record"]["subjectTypes"],
+        json!(["account", "record"])
     );
     let set = body(&creates[1]);
     assert_eq!(set["collection"], REASON_SET_COLLECTION);
@@ -440,8 +443,9 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     .await
     .unwrap_err();
     assert!(matches!(err, PublishError::Config(_)), "{err}");
-    // No scope at all: exit 69, nothing recorded, and the private record
-    // was not written either (the mode is read before any write).
+    // No scope at all: not a refusal, since the records do
+    // not depend on it; the run goes on to the PDS (which this client cannot
+    // reach), and nothing is recorded.
     let err = publish(
         &loaded(""),
         &pool,
@@ -452,11 +456,11 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, PublishError::NoScope), "{err}");
+    assert!(matches!(err, PublishError::Pds(_)), "{err}");
     assert_eq!(published(&pool).await, None);
     // The private password file is read only when the private record is
-    // written: a public-only run gets past it (to the scope), a run for
-    // both refuses it (exit 78) before any call.
+    // written: a public-only run gets past it (to the PDS), a run for both
+    // refuses it (exit 78) before any call.
     let missing = Path::new("/nonexistent/private.password");
     let err = publish(
         &loaded(""),
@@ -471,7 +475,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, PublishError::NoScope), "{err}");
+    assert!(matches!(err, PublishError::Pds(_)), "{err}");
     let err = publish(
         &loaded(""),
         &pool,
@@ -512,31 +516,22 @@ fn the_private_record_lists_label_values_only() {
     assert_eq!(r["reasonTypes"], json!([]));
     assert_eq!(r["subjectCollections"], json!([]));
     assert_eq!(r["createdAt"], "t");
-    let public = service_record(Mode::Full, &reasons, &labels, "t");
+    let public = service_record(&reasons, &labels, "t");
     assert_eq!(r["policies"], public["policies"], "the same value set");
     let keys: Vec<&String> = r.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 6, "{keys:?}");
 }
 
-/// ,: a moderation labeler with no twin leaves
-/// `postPrivate` out of `subjectCollections` in every mode; with one (the
-/// primary) the list is today's.
+/// , A6: a moderation labeler with no twin lists the
+/// public collections and leaves `postPrivate` out; with one (the primary)
+/// the list is left out, so every collection, the private one included, is
+/// offered for reports to the public DID.
 #[test]
 fn a_labeler_without_a_twin_offers_no_private_collection() {
-    for mode in [Mode::KryphocronOnly, Mode::Community, Mode::Full] {
-        assert_eq!(
-            subject_collections(mode),
-            subject_collections_for(mode, true)
-        );
-        let without = subject_collections_for(mode, false);
-        assert!(!without.contains(&POST_PRIVATE), "{mode:?}");
-        let with: Vec<&str> = subject_collections(mode)
-            .into_iter()
-            .filter(|c| *c != POST_PRIVATE)
-            .collect();
-        assert_eq!(without, with, "{mode:?}");
-    }
-    assert!(subject_collections_for(Mode::KryphocronOnly, false).is_empty());
+    let without = subject_collections_for(false).unwrap();
+    assert!(!without.contains(&crate::model::subject::POST_PRIVATE));
+    assert_eq!(without, PUBLIC_MODERABLE);
+    assert_eq!(subject_collections_for(true), None);
 }
 
 #[crate::testing::cairn_test]
@@ -612,6 +607,33 @@ async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPo
     assert_eq!(out[0].records, [(SERVICE_COLLECTION, "bafy0".to_owned())]);
     assert_eq!(out[0].mode, None);
     assert_eq!(published(&pool).await, None, "published_mode untouched");
+}
+
+///  A6: the public record needs no scope either; it is written
+/// with every collection, and no mode is recorded.
+#[crate::testing::cairn_test]
+async fn the_public_record_needs_no_scope(pool: PgPool) {
+    let stub = StubServer::start().await;
+    empty_pds(&stub, &[SERVICE_DID], 2);
+    let l = loaded_at(&stub);
+    let pw = file("pw", "public-pass", 0o600);
+    let out = publish(
+        &l,
+        &pool,
+        &FakeE1(None),
+        &stub_http(),
+        PasswordFiles {
+            public: &pw,
+            private: Path::new("/nonexistent/private.password"),
+        },
+        &Which::Public,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out[0].mode, None);
+    let service = body(&stub.requests_to(CREATE)[0]);
+    assert!(service["record"].get("subjectCollections").is_none());
+    assert_eq!(published(&pool).await, None);
 }
 
 #[crate::testing::cairn_test]

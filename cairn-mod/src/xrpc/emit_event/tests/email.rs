@@ -214,28 +214,19 @@ async fn refusals_before_the_send_send_nothing(pool: PgPool) {
     assert_eq!(rows(&pool).await, before, "no refused request wrote");
 }
 
-/// items 6 and 21 in `community`: to a tracked account that left,
-/// a strike-adding email is `400 SubjectOutOfScope` and sends nothing, a
-/// plain one and a strike-removing one are sent; an untracked non-member is
-/// refused; with E1 down a strike email to a tracked member is `503` and a
-/// plain one is sent.
+/// items 6 and 21, as  A6 changed them: an email's
+/// subject is an account, a public subject, so in `kryphocron_only` a
+/// strike-adding, a strike-removing and a plain email are each sent to a
+/// tracked account that left, to an untracked non-member and with E1 down,
+/// and E1 is never asked.
 #[crate::testing::cairn_test]
-async fn the_scope_follows_the_strike_count(pool: PgPool) {
+async fn the_scope_does_not_follow_the_strike_count(pool: PgPool) {
     let e = env(&pool).await;
-    let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
+    let (r, mailer) = email_route(e.state.clone(), &pool, Mode::KryphocronOnly);
     let m = e.member(MODERATOR, Role::Moderator).await;
     track(&r, &m, AUTHOR).await;
     set_member(&r, false);
-    let err = emit(
-        &r,
-        &m,
-        &body(email(json!({"strikeCount": 1})), account(AUTHOR)),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(status_of(&err), (400, "SubjectOutOfScope".into()));
-    assert!(mailer.sends().is_empty());
-    for n in [0, -1] {
+    for n in [1, 0, -1] {
         ok(
             &r,
             &m,
@@ -244,26 +235,20 @@ async fn the_scope_follows_the_strike_count(pool: PgPool) {
         .await;
     }
     ok(&r, &m, &body(email(json!({})), account(AUTHOR))).await;
-    assert_eq!(mailer.sends().len(), 3);
+    assert_eq!(mailer.sends().len(), 4);
     // Untracked non-member.
-    let err = emit(&r, &m, &body(email(json!({})), account("did:plc:stranger")))
-        .await
-        .unwrap_err();
-    assert_eq!(status_of(&err), (400, "SubjectOutOfScope".into()));
-    assert_eq!(mailer.sends().len(), 3);
+    ok(&r, &m, &body(email(json!({})), account("did:plc:stranger"))).await;
+    assert_eq!(mailer.sends().len(), 5);
     // E1 down.
-    set_member(&r, true);
     *r.intake.membership.fail.lock().unwrap() = true;
-    let err = emit(
+    ok(
         &r,
         &m,
         &body(email(json!({"strikeCount": 1})), account(AUTHOR)),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(status_of(&err).0, 503);
-    ok(&r, &m, &body(email(json!({})), account(AUTHOR))).await;
-    assert_eq!(mailer.sends().len(), 4);
+    .await;
+    assert_eq!(mailer.sends().len(), 6);
+    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
 }
 
 /// : an email's strike fields recompute `account_strike`; the
@@ -483,13 +468,12 @@ async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
     );
 }
 
-/// : a send longer than 10 s re-asks the scope
-/// for a strike email: the member left during the send, so `400
-/// SubjectOutOfScope`, no event, no strike, `email_sent_unrecorded`. A
-/// plain email to the tracked account is written with no re-check; one to
-/// an untracked member who left is refused with no status row.
+/// , as  A6 changed it: a send longer
+/// than 10 s re-asks the scope for a strike email, but an account is always
+/// admitted, so a member who left during the send still gets the event and
+/// the strike, and no send goes unrecorded.
 #[crate::testing::cairn_test]
-async fn a_long_send_asks_the_scope_again(pool: PgPool) {
+async fn a_long_send_is_recorded_though_the_member_left(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
     let m = e.member(MODERATOR, Role::Moderator).await;
@@ -504,49 +488,21 @@ async fn a_long_send_asks_the_scope_again(pool: PgPool) {
     let background = Index::default();
     let o = opts(&e.state.labelers, &background, &mailer);
     let before = events(&pool, "modEventEmail").await;
-    let err = r
-        .intake
+    r.intake
         .emit(&email_event(AUTHOR, Some(1)), &o)
         .await
-        .unwrap_err();
-    assert_eq!(status_of(&err), (400, "SubjectOutOfScope".into()));
-    assert_eq!(events(&pool, "modEventEmail").await, before);
+        .unwrap();
+    assert_eq!(events(&pool, "modEventEmail").await, before + 1);
     assert_eq!(
         count(
             &pool,
             "SELECT count(*) FROM account_strike WHERE total_strike_count > 0"
         )
         .await,
-        0
+        1
     );
     let text = logs.text();
-    assert!(text.contains("email_sent_unrecorded"), "{text}");
-    assert!(text.contains("SubjectOutOfScope"), "{text}");
-
-    // A plain email to the tracked (departed) account: no re-check.
-    set_member(&r, true);
-    r.intake
-        .emit(&email_event(AUTHOR, Some(0)), &o)
-        .await
-        .unwrap();
-    assert_eq!(events(&pool, "modEventEmail").await, before + 1);
-
-    // An untracked member who leaves during the send.
-    set_member(&r, true);
-    let err = r
-        .intake
-        .emit(&email_event("did:plc:newcomer", None), &o)
-        .await
-        .unwrap_err();
-    assert_eq!(status_of(&err), (400, "SubjectOutOfScope".into()));
-    assert_eq!(
-        count(
-            &pool,
-            "SELECT count(*) FROM moderation_subject_status WHERE did = 'did:plc:newcomer'"
-        )
-        .await,
-        0
-    );
+    assert!(!text.contains("email_sent_unrecorded"), "{text}");
 }
 
 /// : an email to an untracked member account

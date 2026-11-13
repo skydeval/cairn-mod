@@ -226,6 +226,13 @@ where
             if active {
                 continue;
             }
+            //  A6: a public record prism does not index (a
+            // non-member's, or any in kryphocron_only) is never at prism,
+            // so its re-read is skipped, not failed: the episode stops as
+            // `not_held` at once.
+            if self.skipped_not_at_prism(&row).await? {
+                continue;
+            }
             report.attempted += 1;
             match self.e5_reread_one(&row, index).await {
                 Ok(true) => report.booked += 1,
@@ -234,6 +241,40 @@ where
             }
         }
         Ok(report)
+    }
+
+    /// Stop `row`'s episode without an attempt when prism cannot hold the
+    /// record ([`crate::model::scope::prism_may_hold`]): `e5_reread_due`
+    /// clears, `e5_reread_stopped_at` is set and `e5_state_at_stop` is
+    /// `not_held`, logged `e5_reread_skipped`. Returns whether it stopped.
+    async fn skipped_not_at_prism(&self, row: &RereadRow) -> Result<bool, sqlx::Error> {
+        let Ok(subject) = crate::model::subject::Subject::record(&row.uri) else {
+            return Ok(false);
+        };
+        let mode = self.scope.current().mode;
+        if crate::model::scope::prism_may_hold(&mode, &subject, &*self.membership).await {
+            return Ok(false);
+        }
+        let stopped = sqlx::query(
+            "UPDATE subject_record_state
+             SET e5_reread_due = false, e5_reread_stopped_at = clock_timestamp(),
+                 e5_state_at_stop = 'not_held'
+             WHERE uri = $1 AND e5_reread_due",
+        )
+        .bind(&row.uri)
+        .execute(&self.pool)
+        .await?
+        .rows_affected()
+            > 0;
+        if stopped {
+            tracing::info!(
+                event = "e5_reread_skipped",
+                uri = %row.uri,
+                reason = "prism does not index this record",
+                "the E5 re-read is skipped: this public record is not at prism"
+            );
+        }
+        Ok(stopped)
     }
 
     /// One attempt (module docs). Returns whether it was booked.

@@ -758,9 +758,8 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
             .unwrap();
         }
     }
-    let mode = Some(crate::config::Mode::Community);
     let drifting = || async {
-        drift(&pool, &e.state.registry, mode)
+        drift(&pool, &e.state.registry)
             .await
             .unwrap()
             .into_iter()

@@ -3,11 +3,14 @@
 //!
 //! Status is keyed by URI, never by CID. A record's collection must be one of
 //! the **moderable collections**: `tools.kryphocron.feed.postPrivate`
-//!, guarded by `Tier::from_nsid` returning `Private`, and the reportable
-//! `app.bsky.*` collections. Anything else, `tools.kryphocron.feed.postPublic`,
-//! other `tools.kryphocron.*` records and every `app.nearhorizon.*` record
-//! included, is `400 UnknownCollection`. Whether a moderable collection
-//! is accepted on a given path is the mode policy's question.
+//!, guarded by `Tier::from_nsid` returning `Private`, and every
+//! `app.bsky.*` collection ( A6: posts, profiles, lists, feeds,
+//! starter packs, likes, follows and the rest). Anything else,
+//! `tools.kryphocron.feed.postPublic`, other `tools.kryphocron.*` records,
+//! `chat.bsky.*` and every `app.nearhorizon.*` record included, is
+//! `400 UnknownCollection`. A public subject is accepted on every path in
+//! every mode; only a private post's admission depends on the mode
+//! ([`crate::model::scope`]).
 
 use kryphocron_lexicons::Tier;
 use proto_blue::syntax::{AtUri, Did, Nsid};
@@ -17,7 +20,12 @@ use crate::error::XrpcError;
 /// The one moderable kryphocron collection.
 pub const POST_PRIVATE: &str = "tools.kryphocron.feed.postPrivate";
 
-/// The moderable public collections.
+/// The prefix of every moderable public collection.
+pub const PUBLIC_PREFIX: &str = "app.bsky.";
+
+/// The public collections apps offer reports on: the queue picker's
+/// choices, and the list a labeler without a twin declares. Every other
+/// `app.bsky.*` collection is moderable too ([`moderable_collection`]).
 pub const PUBLIC_MODERABLE: [&str; 5] = [
     "app.bsky.feed.post",
     "app.bsky.actor.profile",
@@ -31,7 +39,7 @@ pub const PUBLIC_MODERABLE: [&str; 5] = [
 pub enum CollectionTier {
     /// `tools.kryphocron.feed.postPrivate`.
     Private,
-    /// A moderable `app.bsky.*` collection.
+    /// An `app.bsky.*` collection.
     Public,
 }
 
@@ -75,7 +83,7 @@ pub fn moderable_collection(nsid: &str) -> Result<CollectionTier, SubjectError> 
             _ => Err(SubjectError::UnknownCollection),
         };
     }
-    if PUBLIC_MODERABLE.contains(&nsid) {
+    if nsid.starts_with(PUBLIC_PREFIX) && Nsid::new(nsid).is_ok() {
         Ok(CollectionTier::Public)
     } else {
         Err(SubjectError::UnknownCollection)
@@ -222,7 +230,16 @@ mod tests {
         assert_eq!(s.did(), DID);
         assert_eq!(s.status_path(), format!("{POST_PRIVATE}/3kabc"));
         assert_eq!(s.uri().unwrap(), format!("at://{DID}/{POST_PRIVATE}/3kabc"));
-        for collection in PUBLIC_MODERABLE {
+        //  A6: every `app.bsky.*` collection is moderable.
+        for collection in PUBLIC_MODERABLE.into_iter().chain([
+            "app.bsky.feed.like",
+            "app.bsky.feed.repost",
+            "app.bsky.graph.follow",
+            "app.bsky.graph.block",
+            "app.bsky.graph.listitem",
+            "app.bsky.feed.threadgate",
+            "app.bsky.labeler.service",
+        ]) {
             let s = Subject::record(&format!("at://{DID}/{collection}/self")).unwrap();
             assert_eq!(s.record_path().unwrap().tier(), CollectionTier::Public);
             assert!(!s.is_private_post());
@@ -241,9 +258,9 @@ mod tests {
             "tools.kryphocron.policy.audience",
             "app.nearhorizon.feed.post",
             "app.nearhorizon.actor.profile",
-            "app.bsky.feed.like",
-            "app.bsky.graph.follow",
             "chat.bsky.convo.message",
+            "app.bskyx.feed.post",
+            "com.example.thing",
         ] {
             assert_eq!(
                 moderable_collection(nsid),

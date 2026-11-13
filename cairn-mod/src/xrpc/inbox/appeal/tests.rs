@@ -295,50 +295,24 @@ async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
     assert_eq!(s.appeal.available_actions(), Vec::<&str>::new());
 }
 
-///: on behalf; the scope row of a moderator-filed appeal.
+///: on behalf.  A6: the account is a public subject, so
+/// a moderator-filed appeal has no scope row: it is filed though the author
+/// left the community and E1 is down, with no E1 call.
 #[crate::testing::cairn_test]
 async fn on_behalf(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
     let td = suspend(&pool).await;
-    // E1 says the author left the community: the member is refused.
     *r.intake.membership.member.lock().unwrap() = false;
-    let err = appeal_as(
-        &r,
-        "did:plc:triage",
-        true,
-        &body(repo(), Some(action_ref(td)), None),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(code(&err), (400, "SubjectOutOfScope".into()));
     *r.intake.membership.fail.lock().unwrap() = true;
-    let err = appeal_as(
-        &r,
-        "did:plc:triage",
-        true,
-        &body(repo(), Some(action_ref(td)), None),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(code(&err), (503, "MembershipUnavailable".into()));
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM report")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        0
-    );
-    // The author's own appeal stays possible while E1 is down (a post: an
-    // account appeal pending would block it,  check 3).
+    // The author's own appeal on a post (an account appeal pending would
+    // block it,  check 3).
     let p = take_down(&pool, 9).await;
     let strong = json!({"$type": "com.atproto.repo.strongRef",
                         "uri": post(9).uri().unwrap(), "cid": crate::intake::tests::cid_of(&json!({"a": 1}))});
     appeal_as(&r, AUTHOR, false, &body(strong, Some(action_ref(p)), None))
         .await
         .unwrap();
-    *r.intake.membership.fail.lock().unwrap() = false;
-    *r.intake.membership.member.lock().unwrap() = true;
     appeal_as(
         &r,
         "did:plc:triage",
@@ -347,6 +321,7 @@ async fn on_behalf(pool: PgPool) {
     )
     .await
     .unwrap();
+    assert!(r.intake.membership.calls.lock().unwrap().is_empty());
     let (ev, by, sub): (i64, String, Option<String>) = sqlx::query_as(
         "SELECT id, created_by, appeal_submitted_by FROM moderation_event
          WHERE action = 'modEventReport' AND subject_record_path = ''",

@@ -387,6 +387,96 @@ async fn a_takedown_with_no_target_is_label_only(pool: PgPool) {
     );
 }
 
+///  A6 (safety points (a), (b), (e)): in `kryphocron_only`, with
+/// E1 saying "not a member" and then failing, a non-member's public post
+/// (one prism does not hold), list and account take a moderator's report, a
+/// label and a takedown on the public labeler. Their PDS is no target, so
+/// the takedowns are label-only (`!takedown`, no outbox row) and none
+/// errors; every label is the public identity's, never the twin's; E1 is
+/// never asked.
+#[crate::testing::cairn_test]
+async fn a_non_members_public_subjects_are_moderated_in_kryphocron_only(pool: PgPool) {
+    let e = env(&pool).await;
+    let r = route(e.state.clone(), &pool, Mode::KryphocronOnly, false);
+    *r.intake.membership.member.lock().unwrap() = false;
+    let m = e.member(MODERATOR, Role::Moderator).await;
+    let t = e.member(TRIAGE, Role::Triage).await;
+    let uri = pub_uri();
+    let v = post_with_image(&blob(5));
+    // prism does not hold it: E5 answers not found, the author's PDS serves it.
+    *r.intake.index.answer.lock().unwrap() =
+        Some(crate::model::snapshot::chain::IndexAnswer::NotFound { degraded: false });
+    *r.intake.pds.answer.lock().unwrap() = Some(crate::intake::tests::pds_version(&uri, &v));
+    let post = record(&uri, &cid_of(&v));
+    ok(
+        &r,
+        &t,
+        &body(
+            event("modEventReport", json!({"reportType": SPAM})),
+            post.clone(),
+        ),
+    )
+    .await;
+    ok(
+        &r,
+        &m,
+        &body(
+            event(
+                "modEventLabel",
+                json!({"createLabelVals": ["parody"], "negateLabelVals": []}),
+            ),
+            post.clone(),
+        ),
+    )
+    .await;
+    *r.intake.membership.fail.lock().unwrap() = true;
+    ok(&r, &m, &body(event("modEventTakedown", json!({})), post)).await;
+    let mut labels = active(&pool, &uri).await;
+    labels.sort();
+    assert_eq!(labels, ["!takedown", "parody"]);
+    let list = format!("at://{AUTHOR}/app.bsky.graph.list/3kl");
+    let list_v = json!({"$type": "app.bsky.graph.list", "n": 1});
+    let list_cid = cid_of(&list_v);
+    *r.intake.pds.answer.lock().unwrap() = Some(crate::intake::tests::pds_version(&list, &list_v));
+    ok(
+        &r,
+        &m,
+        &body(
+            event("modEventTakedown", json!({})),
+            record(&list, &list_cid),
+        ),
+    )
+    .await;
+    assert_eq!(active(&pool, &list).await, ["!takedown"]);
+    *r.intake.pds.answer.lock().unwrap() = Some(crate::clients::pds::RecordAnswer::NotFound);
+    let other = "did:plc:nonmember";
+    ok(
+        &r,
+        &m,
+        &body(event("modEventTakedown", json!({})), account(other)),
+    )
+    .await;
+    assert_eq!(active(&pool, other).await, ["!takedown"]);
+    // Label-only: no outbox row at all.
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM enforcement_outbox").await,
+        0
+    );
+    // Every label is the public identity's: none went to the twin.
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT count(*) FROM label WHERE src <> '{PUB}'")
+        )
+        .await,
+        0
+    );
+    assert!(
+        r.intake.membership.calls.lock().unwrap().is_empty(),
+        "no E1 call"
+    );
+}
+
 /// roles,,: every refusal before the event path writes no
 /// row and reads no source. The role check runs first, so a triage label
 /// naming `!takedown` is `401` and a moderator's is `UseTakedownEvent`.

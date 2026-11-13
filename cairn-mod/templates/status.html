@@ -3,7 +3,7 @@
 {% when Some with (m) %}
   <p class="banner ok mode">Mode <strong>{{ m.effective }}</strong>; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}</p>
 {% when None %}
-  <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new subject is admitted until it is.</p>
+  <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new private post is admitted until it is; accounts and public records are taken as always.</p>
 {% endmatch %}
 {% if status.clamped %}
   <p class="banner clamped">The configured mode is wider than prism's scope: cairn runs at prism's scope.</p>

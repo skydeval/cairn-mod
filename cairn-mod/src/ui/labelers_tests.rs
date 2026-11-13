@@ -1246,7 +1246,6 @@ async fn a_dragged_order_saves_whole_or_not_at_all(pool: PgPool) {
         public,
         model_publish::RecordKind::Service,
         (&*entry.definitions.get(), &*entry.reasons.get()),
-        Some(Mode::Community),
         "",
     )
     .unwrap();

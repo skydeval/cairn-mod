@@ -158,20 +158,92 @@ fn event_paths() {
     }
 }
 
-/// Rows 1 and 3, 4 and 5 (in scope): mode collections and membership.
+fn other_public(did: &str) -> Vec<Subject> {
+    [
+        "app.bsky.graph.list",
+        "app.bsky.feed.like",
+        "app.bsky.graph.starterpack",
+    ]
+    .iter()
+    .map(|c| Subject::record(&format!("at://{did}/{c}/3k")).unwrap())
+    .collect()
+}
+
+const ALL_PATHS: [Path; 5] = [
+    Path::CreateReport { appeal: false },
+    Path::CreateReport { appeal: true }, // untracked appeal: as a report
+    Path::ModeratorReport,
+    Path::Punitive,
+    Path::Restorative,
+];
+
+///  A6 (safety point (a)): a public subject, member or not, is
+/// admitted on every path in every mode (unscoped and with E1 down
+/// included), with no E1 call.
+#[tokio::test]
+async fn public_subjects_are_admitted_everywhere_without_e1() {
+    let e1 = FakeE1::new(None); // E1 down: it must not matter
+    for mode in [
+        scoped(Mode::KryphocronOnly),
+        scoped(Mode::Community),
+        scoped(Mode::Full),
+        ModeView::Unscoped,
+    ] {
+        for path in ALL_PATHS {
+            for tracked in [false, true] {
+                for did in [MEMBER, OUTSIDER, INDEXING] {
+                    let mut subjects = vec![public(did), account(did)];
+                    subjects.extend(other_public(did));
+                    for s in subjects {
+                        assert_eq!(
+                            err(&mode, path, &s, tracked, &e1).await,
+                            None,
+                            "{mode:?} {path:?} {s:?} tracked={tracked}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(e1.calls.load(Ordering::SeqCst), 0, "no E1 call");
+}
+
+///  A6: whether prism may hold a subject, for the prism-side
+/// steps that are skipped (never refused) when it does not. Unknown is
+/// "may", so the step runs as before.
+#[tokio::test]
+async fn prism_may_hold_follows_what_prism_indexes() {
+    let e1 = FakeE1::new(Some(Mode::Community));
+    let ko = scoped(Mode::KryphocronOnly);
+    let co = scoped(Mode::Community);
+    let full = scoped(Mode::Full);
+    // kryphocron_only holds no public record; accounts and private posts.
+    assert!(!prism_may_hold(&ko, &public(MEMBER), &*e1).await);
+    assert!(prism_may_hold(&ko, &account(MEMBER), &*e1).await);
+    assert!(prism_may_hold(&ko, &private(OUTSIDER), &*e1).await);
+    // community: the author's membership.
+    assert!(prism_may_hold(&co, &public(MEMBER), &*e1).await);
+    assert!(prism_may_hold(&co, &public(REINDEXING), &*e1).await);
+    assert!(!prism_may_hold(&co, &public(OUTSIDER), &*e1).await);
+    assert!(!prism_may_hold(&co, &public(INDEXING), &*e1).await);
+    // full: everything, no E1 call.
+    let before = e1.calls.load(Ordering::SeqCst);
+    assert!(prism_may_hold(&full, &public(OUTSIDER), &*e1).await);
+    assert_eq!(e1.calls.load(Ordering::SeqCst), before);
+    // Unknown: may.
+    assert!(prism_may_hold(&ModeView::Unscoped, &public(OUTSIDER), &*e1).await);
+    e1.set(None);
+    assert!(prism_may_hold(&co, &public(OUTSIDER), &*e1).await);
+}
+
+/// Rows 1 and 3, 4 and 5 (in scope), for a private post: membership.
 #[tokio::test]
 async fn in_scope_paths() {
     let e1 = FakeE1::new(Some(Mode::Community));
     let ko = scoped(Mode::KryphocronOnly);
     let co = scoped(Mode::Community);
     let full = scoped(Mode::Full);
-    for path in [
-        Path::CreateReport { appeal: false },
-        Path::CreateReport { appeal: true }, // untracked appeal: as a report
-        Path::ModeratorReport,
-        Path::Punitive,
-        Path::Restorative,
-    ] {
+    for path in ALL_PATHS {
         let tracked_too = matches!(
             path,
             Path::CreateReport { appeal: false } | Path::ModeratorReport
@@ -180,35 +252,26 @@ async fn in_scope_paths() {
             if tracked && !tracked_too {
                 continue;
             }
-            // kryphocron_only: members' postPrivate and accounts only.
-            assert_eq!(err(&ko, path, &private(MEMBER), tracked, &e1).await, None);
-            assert_eq!(err(&ko, path, &account(MEMBER), tracked, &e1).await, None);
-            assert_eq!(err(&ko, path, &public(MEMBER), tracked, &e1).await, oos());
-            assert_eq!(
-                err(&ko, path, &private(OUTSIDER), tracked, &e1).await,
-                oos()
-            );
-            assert_eq!(
-                err(&ko, path, &account(OUTSIDER), tracked, &e1).await,
-                oos()
-            );
-            // community: members' records in every moderable collection.
-            assert_eq!(err(&co, path, &public(MEMBER), tracked, &e1).await, None);
-            assert_eq!(err(&co, path, &public(OUTSIDER), tracked, &e1).await, oos());
-            // reindexing is a member, indexing is not.
-            assert_eq!(
-                err(&co, path, &public(REINDEXING), tracked, &e1).await,
-                None
-            );
-            assert_eq!(err(&co, path, &public(INDEXING), tracked, &e1).await, oos());
+            for mode in [&ko, &co] {
+                assert_eq!(err(mode, path, &private(MEMBER), tracked, &e1).await, None);
+                assert_eq!(
+                    err(mode, path, &private(OUTSIDER), tracked, &e1).await,
+                    oos()
+                );
+                // reindexing is a member, indexing is not.
+                assert_eq!(
+                    err(mode, path, &private(REINDEXING), tracked, &e1).await,
+                    None
+                );
+                assert_eq!(
+                    err(mode, path, &private(INDEXING), tracked, &e1).await,
+                    oos()
+                );
+            }
             // full: anyone, no E1 call.
             let before = e1.calls.load(Ordering::SeqCst);
             assert_eq!(
-                err(&full, path, &public(OUTSIDER), tracked, &e1).await,
-                None
-            );
-            assert_eq!(
-                err(&full, path, &account(OUTSIDER), tracked, &e1).await,
+                err(&full, path, &private(OUTSIDER), tracked, &e1).await,
                 None
             );
             assert_eq!(e1.calls.load(Ordering::SeqCst), before);
@@ -216,8 +279,13 @@ async fn in_scope_paths() {
     }
     e1.set(None);
     assert_eq!(
-        err(&co, Path::Punitive, &public(MEMBER), false, &e1).await,
+        err(&co, Path::Punitive, &private(MEMBER), false, &e1).await,
         e1_down()
+    );
+    // E1 down blocks no public subject.
+    assert_eq!(
+        err(&co, Path::Punitive, &public(MEMBER), false, &e1).await,
+        None
     );
 }
 
@@ -236,26 +304,29 @@ async fn tracked_appeals_and_restorative_events_need_no_membership() {
     assert_eq!(e1.calls.load(Ordering::SeqCst), 0);
 }
 
-/// Punitive on a tracked subject: moderable collection (not mode
-/// collection) and membership.
+/// Punitive on a tracked subject: a public one always; a private post needs
+/// membership.
 #[tokio::test]
 async fn punitive_on_a_tracked_subject() {
     let e1 = FakeE1::new(Some(Mode::KryphocronOnly));
     let ko = scoped(Mode::KryphocronOnly);
-    // After a narrowing a member's tracked public post can still be actioned.
     assert_eq!(
         err(&ko, Path::Punitive, &public(MEMBER), true, &e1).await,
         None
     );
     assert_eq!(
         err(&ko, Path::Punitive, &public(OUTSIDER), true, &e1).await,
+        None
+    );
+    assert_eq!(
+        err(&ko, Path::Punitive, &private(OUTSIDER), true, &e1).await,
         oos()
     );
     assert_eq!(
         err(
             &scoped(Mode::Full),
             Path::Punitive,
-            &public(OUTSIDER),
+            &private(OUTSIDER),
             true,
             &e1
         )
@@ -278,7 +349,7 @@ async fn a_slow_e1_is_membership_unavailable_after_5_s() {
         err(
             &scoped(Mode::Community),
             Path::CreateReport { appeal: false },
-            &public(MEMBER),
+            &private(MEMBER),
             false,
             &e1
         )
@@ -288,8 +359,9 @@ async fn a_slow_e1_is_membership_unavailable_after_5_s() {
     assert_eq!(start.elapsed(), MEMBERSHIP_BUDGET);
 }
 
+/// Unscoped admits no new private post (public subjects: above).
 #[tokio::test]
-async fn unscoped_admits_no_new_subject() {
+async fn unscoped_admits_no_new_private_post() {
     let e1 = FakeE1::new(Some(Mode::Full));
     let u = ModeView::Unscoped;
     let unavailable = Some((503, "ScopeUnavailable".to_owned()));
@@ -461,20 +533,21 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     e1.set(Some(Mode::Full));
     let view = h.current().mode;
     assert_eq!(
-        err(&view, Path::Punitive, &public(MEMBER), false, &e1).await,
+        err(&view, Path::Punitive, &private(OUTSIDER), false, &e1).await,
         oos(),
         "the request uses the mode it read"
     );
+    assert_eq!(e1.request_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         effective(&h),
         Some(Mode::KryphocronOnly),
         "a membership answer changes nothing"
     );
-    assert!(
-        e1.request_calls.load(Ordering::SeqCst) == 0,
-        "refused before E1 on the collection"
+    // A public subject asks E1 nothing.
+    assert_eq!(
+        err(&view, Path::Punitive, &public(OUTSIDER), false, &e1).await,
+        None
     );
-    let _ = err(&view, Path::Punitive, &private(MEMBER), false, &e1).await;
     assert_eq!(e1.request_calls.load(Ordering::SeqCst), 1);
     assert_eq!(effective(&h), Some(Mode::KryphocronOnly));
     // The watcher's tick does.
@@ -482,10 +555,9 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     assert_eq!(effective(&h), Some(Mode::Full));
 }
 
-/// , T11: drift is the read-back diff per labeler; a mode
-/// change shows as drift in the moderation labeler's `subjectCollections`
-/// at the next tick, not in its twin's record; unscoped, the twin's drift is
-/// still computed.
+/// , T11, A6: drift is the read-back diff per labeler; a
+/// mode change is not drift (no record depends on the mode); unscoped,
+/// every record's drift is still computed.
 #[crate::testing::cairn_test]
 async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     use crate::model::labeler::publish::{self, ReadBack};
@@ -501,13 +573,7 @@ async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     let l = entry.labeler.get();
     let (d, r) = (entry.definitions.get(), entry.reasons.get());
     for i in &l.identities {
-        for (kind, rec) in publish::local_records(
-            &l,
-            i,
-            (&*d, &*r),
-            Some(Mode::Community),
-            "2026-01-01T00:00:00Z",
-        ) {
+        for (kind, rec) in publish::local_records(&l, i, (&*d, &*r), "2026-01-01T00:00:00Z") {
             let read = ReadBack::Found {
                 cid: "bafyreadback".into(),
                 value: rec.unwrap(),
@@ -520,17 +586,12 @@ async fn drift_is_the_read_back_diff_per_labeler(pool: PgPool) {
     }
     w.tick().await;
     assert!(h.current().drift.is_empty(), "{:?}", h.current().drift);
-    // full declares the same collections as community.
-    e1.set(Some(Mode::Full));
-    w.tick().await;
-    assert!(h.current().drift.is_empty());
-    e1.set(Some(Mode::KryphocronOnly));
-    w.tick().await;
-    let drift = h.current().drift;
-    assert_eq!(drift.len(), 1, "{drift:?}");
-    assert_eq!(drift[0].did, "did:web:mod.example");
-    assert_eq!(drift[0].record, "app.bsky.labeler.service");
-    assert_eq!(drift[0].state, "drift");
+    // A mode change is not drift, in either direction.
+    for mode in [Mode::Full, Mode::KryphocronOnly] {
+        e1.set(Some(mode));
+        w.tick().await;
+        assert!(h.current().drift.is_empty(), "{mode:?}");
+    }
     // The twin's record drifts in every mode, unscoped included.
     let twin = l
         .identity(crate::model::labeler::registry::Side::Private)

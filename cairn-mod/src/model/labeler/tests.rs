@@ -476,16 +476,10 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
     assert_eq!(*primary.definitions.get(), definitions);
     assert_eq!(*primary.reasons.get(), reasons);
     // The records built from the rows are the records built from the files.
-    let mode = crate::config::Mode::Community;
     use crate::cli::publish_service_record::{private_service_record, service_record};
     assert_eq!(
-        service_record(
-            mode,
-            &primary.reasons.get(),
-            &primary.definitions.get(),
-            "t"
-        ),
-        service_record(mode, &reasons, &definitions, "t")
+        service_record(&primary.reasons.get(), &primary.definitions.get(), "t"),
+        service_record(&reasons, &definitions, "t")
     );
     assert_eq!(
         private_service_record(&primary.definitions.get(), "t"),

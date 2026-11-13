@@ -13,10 +13,12 @@
 //!    that collides with a system value, or any other problem of either
 //!    list, before any call.
 //! 2. The effective mode as `serve` computes it, when a moderation
-//!    labeler's public record is written: E1 (10 s), else the persisted
-//!    observed scope with a warning, else exit 69. A ceiling wider than the
-//!    reading clamps with `mode_ceiling_above_prism`. A `[prism] url`
-//!    that does not match prism's DID document is a failed read (the E1
+//!    labeler's public record is written, for the publish's history only:
+//!    the records do not depend on it. E1 (10 s), else the
+//!    persisted observed scope with a warning, else none (logged
+//!    `publish_scope_unknown`; the publish goes on). A ceiling wider than
+//!    the reading clamps with `mode_ceiling_above_prism`. A `[prism]
+//!    url` that does not match prism's DID document is a failed read (the E1
 //!    client's rule,).
 //! 3. Per identity: sign in to its account's PDS (the legacy flow, ported,
 //!    below), **read each record back first** (an unauthenticated
@@ -85,7 +87,7 @@ use crate::model::reasons::ReasonList;
 use crate::model::scope::{
     E1Caller, MembershipSource, OBSERVED_KEY, PUBLISHED_KEY, STARTUP_TIMEOUT, effective_mode,
 };
-use crate::model::subject::{POST_PRIVATE, PUBLIC_MODERABLE};
+use crate::model::subject::PUBLIC_MODERABLE;
 
 /// The default `--password-file`.
 pub const DEFAULT_PASSWORD_FILE: &str = "/etc/cairn/service-account.password";
@@ -179,61 +181,46 @@ impl PublishError {
     }
 }
 
-/// `subjectCollections` for `mode`, for a labeler with a private
-/// twin (the primary).
-pub fn subject_collections(mode: Mode) -> Vec<&'static str> {
-    subject_collections_for(mode, true)
+/// `subjectCollections` of a moderation labeler's public record (
+/// A6), the same in every mode. With a private twin it is `None`: the
+/// list is left out, which apps read as "every record collection", so
+/// every public record and the private posts are
+/// reportable to the public DID. Without a twin it lists the public
+/// collections apps report ([`PUBLIC_MODERABLE`]), so no app offers a
+/// private post it would refuse.
+pub fn subject_collections_for(has_twin: bool) -> Option<Vec<&'static str>> {
+    (!has_twin).then(|| PUBLIC_MODERABLE.to_vec())
 }
 
-/// `subjectCollections` of a moderation labeler's public record for `mode`
-///: a labeler with no private twin leaves
-/// `tools.kryphocron.feed.postPrivate` out, since it refuses private posts.
-pub fn subject_collections_for(mode: Mode, has_twin: bool) -> Vec<&'static str> {
-    let private = has_twin.then_some(POST_PRIVATE);
-    match mode {
-        Mode::KryphocronOnly => private.into_iter().collect(),
-        Mode::Community | Mode::Full => private.into_iter().chain(PUBLIC_MODERABLE).collect(),
-    }
+/// The primary's `app.bsky.labeler.service` record (it has a twin).
+pub fn service_record(reasons: &ReasonList, labels: &LabelValues, created_at: &str) -> Value {
+    service_record_for(true, reasons, labels, created_at)
 }
 
-/// The primary's `app.bsky.labeler.service` record for `mode`.
-pub fn service_record(
-    mode: Mode,
-    reasons: &ReasonList,
-    labels: &LabelValues,
-    created_at: &str,
-) -> Value {
-    service_record_for(mode, true, reasons, labels, created_at)
-}
-
-/// A moderation labeler's public `app.bsky.labeler.service` record for
-/// `mode`, with or without a twin. With no collection to
-/// report (`kryphocron_only` and no twin) it declares accounts only: account
-/// subjects are in scope in every mode, and no record is.
+/// A moderation labeler's public `app.bsky.labeler.service` record (
+///, A6), with or without a twin: accounts and records, and
+/// `subjectCollections` as [`subject_collections_for`]. It does not depend
+/// on the mode.
 pub fn service_record_for(
-    mode: Mode,
     has_twin: bool,
     reasons: &ReasonList,
     labels: &LabelValues,
     created_at: &str,
 ) -> Value {
-    let collections = subject_collections_for(mode, has_twin);
-    let types: &[&str] = if collections.is_empty() {
-        &["account"]
-    } else {
-        &["account", "record"]
-    };
-    json!({
+    let mut record = json!({
         "$type": SERVICE_COLLECTION,
         "policies": {
             "labelValues": labels.identifiers(),
             "labelValueDefinitions": labels.service_record_definitions(),
         },
         "reasonTypes": reasons.tokens(),
-        "subjectTypes": types,
-        "subjectCollections": collections,
+        "subjectTypes": ["account", "record"],
         "createdAt": created_at,
-    })
+    });
+    if let Some(c) = subject_collections_for(has_twin) {
+        record["subjectCollections"] = json!(c);
+    }
+    record
 }
 
 /// Empty a moderation labeler's report lists in its service record: its
@@ -601,8 +588,8 @@ pub struct Target {
     pub labeler: Option<(i64, String)>,
     /// Its `labeler_identity.id`, once imported.
     pub identity_id: Option<i64>,
-    /// Whether it is a moderation labeler's public identity (its records
-    /// depend on the mode).
+    /// Whether it is a moderation labeler's public identity (its service
+    /// record declares what it takes reports on).
     pub public_moderation: bool,
     /// Whether that labeler has a twin.
     pub has_twin: bool,
@@ -633,21 +620,21 @@ impl Target {
         }
     }
 
-    fn record(&self, kind: RecordKind, mode: Option<Mode>, created_at: &str) -> Value {
+    fn record(&self, kind: RecordKind, created_at: &str) -> Value {
         let (reasons, labels) = (&self.lists.0, &self.lists.1);
-        match (kind, mode) {
-            (RecordKind::Service, Some(mode)) if self.public_moderation => {
-                let mut r = service_record_for(mode, self.has_twin, reasons, labels, created_at);
+        match kind {
+            RecordKind::Service if self.public_moderation => {
+                let mut r = service_record_for(self.has_twin, reasons, labels, created_at);
                 if self.hides_reporting {
                     hide_report_lists(&mut r);
                 }
                 r
             }
-            (RecordKind::Service, _) => private_service_record(labels, created_at),
-            (RecordKind::ReasonSet, _) => reasons.reason_set_record(created_at),
+            RecordKind::Service => private_service_record(labels, created_at),
+            RecordKind::ReasonSet => reasons.reason_set_record(created_at),
             // The profile is the UI's to publish; `kinds`
             // never lists it here.
-            (RecordKind::Profile, _) => Value::Null,
+            RecordKind::Profile => Value::Null,
         }
     }
 }
@@ -841,7 +828,7 @@ pub async fn write_identity(
                 pds,
                 &s,
                 (did, kind.collection()),
-                t.record(kind, mode, &created_at),
+                t.record(kind, &created_at),
                 base.as_deref(),
             )
             .await?;
@@ -989,8 +976,21 @@ pub async fn publish<M: MembershipSource>(
         };
         passwords_read.push(read_password(file)?);
     }
+    // The mode is recorded with the publish (history only): the records do
+    // not depend on it, so an unknown scope publishes all
+    // the same.
     let mode = if targets.iter().any(|t| t.public_moderation) {
-        Some(publish_mode(pool, e1, loaded.config.service.mode).await?)
+        match publish_mode(pool, e1, loaded.config.service.mode).await {
+            Ok(m) => Some(m),
+            Err(PublishError::NoScope) => {
+                tracing::warn!(
+                    event = "publish_scope_unknown",
+                    "prism's scope is unknown; publishing anyway (the records do not depend on it)"
+                );
+                None
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         None
     };

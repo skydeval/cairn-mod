@@ -871,7 +871,9 @@ where
             // Step 6a: a scope answer used at step 4 (a punitive email, or an
             // untracked subject) is asked again when it is older than slice
             // 1's request budget. It only refuses, never widens: the subject
-            // keeps step 4's tracked state.
+            // keeps step 4's tracked state. Since  A6 an account
+            // is always admitted, so for an email's account this never
+            // refuses; it is kept for the rule's shape.
             let used_scope = scope::emit_path(&ev) == scope::Path::Punitive || !tracked;
             if !scheduler && used_scope && scoped_at.elapsed() > EMAIL_RECHECK_AFTER {
                 let mode = self.scope.current().mode;

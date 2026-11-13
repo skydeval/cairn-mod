@@ -138,12 +138,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
         (
             public,
             SERVICE_COLLECTION,
-            crate::cli::publish_service_record::service_record(
-                Mode::Community,
-                &reasons,
-                &labels,
-                t,
-            ),
+            crate::cli::publish_service_record::service_record(&reasons, &labels, t),
         ),
         (public, REASON_SET_COLLECTION, reasons.reason_set_record(t)),
         (
@@ -167,9 +162,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
             "{reads:?}"
         );
     }
-    let drift = super::drift(&pool, &registry, Some(Mode::Community))
-        .await
-        .unwrap();
+    let drift = super::drift(&pool, &registry).await.unwrap();
     assert!(drift.is_empty(), "{drift:?}");
     let plans = plan(&pool, &r, &registry, 1, Some(Mode::Community))
         .await
@@ -185,12 +178,17 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
     let rows = rows(&pool, &[l.identities[0].id]).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.read_at.is_some()));
-    // A mode change drifts the public record only.
-    let drift = super::drift(&pool, &registry, Some(Mode::KryphocronOnly))
-        .await
-        .unwrap();
-    assert_eq!(drift.len(), 1);
-    assert_eq!(drift[0].did, public);
+    //  A6: the records do not depend on the mode, so whatever
+    // mode the plan is read in, nothing drifts.
+    for mode in [None, Some(Mode::KryphocronOnly), Some(Mode::Full)] {
+        let plans = plan(&pool, &r, &registry, 1, mode).await.unwrap().unwrap();
+        assert!(
+            plans
+                .iter()
+                .all(|p| p.records.iter().all(|r| r.status == RecordStatus::InSync)),
+            "{mode:?}"
+        );
+    }
     // A definition removed later: both identities' records drift (the twin
     // shares its parent's definitions).
     sqlx::query("UPDATE label_definition SET state = 'removed' WHERE labeler_id = 1 AND position = (SELECT min(position) FROM label_definition WHERE labeler_id = 1)")
@@ -198,9 +196,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
         .await
         .unwrap();
     registry.reload(1).await.unwrap();
-    let drift = super::drift(&pool, &registry, Some(Mode::Community))
-        .await
-        .unwrap();
+    let drift = super::drift(&pool, &registry).await.unwrap();
     let dids: Vec<&str> = drift.iter().map(|d| d.did.as_str()).collect();
     assert_eq!(dids, [public, private], "{drift:?}");
     let plans = plan(&pool, &r, &registry, 1, Some(Mode::Community))
@@ -318,12 +314,12 @@ async fn a_missing_record_and_a_failed_read_are_stored(pool: PgPool) {
     .unwrap();
     assert_eq!(p.records[0].status, RecordStatus::Unreadable);
     assert!(p.blocked().unwrap().contains("Check again"));
-    // Unscoped: the moderation records are not computed.
+    // Unscoped: the records are computed all the same.
     let p = identity_plan(&pool, &r, &entry, &l.identities[0], None, Freshness::Fresh)
         .await
         .unwrap();
-    assert_eq!(p.records[0].status, RecordStatus::NotComputed);
-    assert!(p.blocked().unwrap().contains("scope is unknown"));
+    assert!(p.records.iter().all(|r| r.local.is_some()));
+    assert_eq!(p.records[0].status, RecordStatus::Unreadable);
 }
 
 /// The "community only" setting's "also hide reporting from other apps":
@@ -360,19 +356,12 @@ fn hiding_reporting_publishes_empty_report_lists() {
         reporting: Reporting::default(),
     };
     let service = |l: &Labeler| {
-        local_record(
-            l,
-            &identity,
-            RecordKind::Service,
-            (&labels, &reasons),
-            Some(Mode::Community),
-            "t",
-        )
-        .unwrap()
+        local_record(l, &identity, RecordKind::Service, (&labels, &reasons), "t").unwrap()
     };
     let normal = service(&l);
     assert!(!normal["reasonTypes"].as_array().unwrap().is_empty());
     assert_eq!(normal["subjectTypes"], json!(["account", "record"]));
+    // No twin: the public collections apps report.
     assert!(!normal["subjectCollections"].as_array().unwrap().is_empty());
 
     // Community only alone keeps the lists.
@@ -391,7 +380,6 @@ fn hiding_reporting_publishes_empty_report_lists() {
             &identity,
             RecordKind::ReasonSet,
             (&labels, &reasons),
-            Some(Mode::Community),
             "t",
         )
     };
@@ -435,14 +423,7 @@ fn the_hash_follows_what_would_be_written() {
         reporting: Default::default(),
     };
     let mk = |labels: &LabelValues| {
-        let local = local_record(
-            &l,
-            &identity,
-            RecordKind::Service,
-            (labels, &reasons),
-            None,
-            "",
-        );
+        let local = local_record(&l, &identity, RecordKind::Service, (labels, &reasons), "");
         IdentityPlan {
             identity: identity.clone(),
             records: vec![RecordPlan {

@@ -430,9 +430,9 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     assert!(
         html.contains("Not reportable yet:</strong> not published.")
             && html.contains(
-                "Once published, reportable in apps: nothing. This instance is in community mode"
+                "Once published, reportable in apps: nothing. This labeler has no report reasons"
             )
-            && html.contains("no report reasons"),
+            && !html.contains("mode (set by prism)"),
         "{html}"
     );
     assert!(html.contains("Check again"));
@@ -1201,10 +1201,9 @@ async fn an_unpublish_deletes_both_records_revokes_and_stores_no_secret(pool: Pg
     .await
     .unwrap();
     assert_eq!(states, [("missing".into(), true), ("missing".into(), true)]);
-    let drift =
-        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
-            .await
-            .unwrap();
+    let drift = crate::model::labeler::publish::drift(&pool, e.publisher.registry())
+        .await
+        .unwrap();
     assert!(drift.iter().all(|d| d.did != DID), "{drift:?}");
     let html = unescape(
         &e.get(&format!("{page}?done=unpublished"), Some(&e.cookie))
@@ -1434,7 +1433,7 @@ async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_orig
     let drift = |pool: PgPool| {
         let registry = e.publisher.registry().clone();
         async move {
-            crate::model::labeler::publish::drift(&pool, &registry, Some(Mode::Community))
+            crate::model::labeler::publish::drift(&pool, &registry)
                 .await
                 .unwrap()
         }
@@ -1671,10 +1670,9 @@ async fn an_identity_without_an_account_is_no_account_not_a_failure(pool: PgPool
             .unwrap();
     assert!(states.iter().all(Option::is_none), "{states:?}");
     assert!(!cap.text().contains("service_record_read_failed"));
-    let lines =
-        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
-            .await
-            .unwrap();
+    let lines = crate::model::labeler::publish::drift(&pool, e.publisher.registry())
+        .await
+        .unwrap();
     assert!(
         !lines.iter().any(|d| d.did == CAIRN || d.did == TWIN),
         "{lines:?}"
@@ -1869,10 +1867,9 @@ async fn a_deleted_account_offers_recreate_and_a_taken_down_one_does_not(pool: P
         public.contains("Recreate account") && public.contains("name=\"confirm\""),
         "{public}"
     );
-    let lines =
-        crate::model::labeler::publish::drift(&pool, e.publisher.registry(), Some(Mode::Community))
-            .await
-            .unwrap();
+    let lines = crate::model::labeler::publish::drift(&pool, e.publisher.registry())
+        .await
+        .unwrap();
     assert!(!lines.iter().any(|d| d.did == L2), "{lines:?}");
     // Recreated, with the Locus's new key.
     let new_key = SigningKey::from_bytes([12; 32]).did_key();

@@ -22,40 +22,37 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
     &page[at..end]
 }
 
+/// D2 as  A6 changed it: every moderable collection is
+/// admitted in every mode; only a collection cairn does not moderate is
+/// marked.
 #[test]
-fn the_d2_marks_follow_the_effective_mode() {
-    let pp = "tools.kryphocron.feed.postPrivate";
-    let post = "app.bsky.feed.post";
-    assert!(admitted(Some(Mode::KryphocronOnly), pp));
-    assert!(!admitted(Some(Mode::KryphocronOnly), post));
-    assert!(admitted(Some(Mode::Community), post));
-    assert!(admitted(Some(Mode::Full), post));
-    assert!(
-        !admitted(Some(Mode::Full), "com.example.thing"),
-        "not moderable"
-    );
-    assert!(admitted(None, post), "unscoped: nothing to judge by");
-    let marks: Vec<(&str, &str)> = collection_options(Some(Mode::KryphocronOnly))
-        .iter()
-        .map(|c| (c.nsid, c.mark))
-        .collect();
-    assert_eq!(marks[0], (pp, ""));
-    assert!(marks[1..].iter().all(|(_, m)| *m == NOT_ADMITTED));
-    assert!(
-        collection_options(Some(Mode::Community))
-            .iter()
-            .all(|c| c.mark.is_empty())
-    );
+fn the_d2_marks_follow_the_moderable_collections() {
+    for nsid in [
+        "tools.kryphocron.feed.postPrivate",
+        "app.bsky.feed.post",
+        "app.bsky.graph.list",
+        "app.bsky.feed.like",
+    ] {
+        assert!(admitted(nsid), "{nsid}");
+    }
+    assert!(!admitted("com.example.thing"), "not moderable");
+    assert!(collection_options().iter().all(|c| c.mark.is_empty()));
 }
 
-/// D2 on the screen: in `kryphocron_only` the picker marks every public
-/// collection and a listed queue on one carries the mark; the queue keeps
-/// its enabled state. In `community` nothing is marked.
+/// D2 on the screen: in `kryphocron_only` nothing in the picker is marked,
+/// nor a queue on public posts; a queue on a collection cairn does not
+/// moderate carries the mark; neither is disabled.
 #[crate::testing::cairn_test]
-async fn the_screen_marks_collections_outside_the_mode(pool: PgPool) {
+async fn the_screen_marks_only_unmoderable_collections(pool: PgPool) {
     let q = queue(&pool, "Posts", false).await;
     sqlx::query("UPDATE report_queue SET collection = 'app.bsky.feed.post' WHERE id = $1")
         .bind(q)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let odd = queue(&pool, "Odd", false).await;
+    sqlx::query("UPDATE report_queue SET collection = 'com.example.thing' WHERE id = $1")
+        .bind(odd)
         .execute(&pool)
         .await
         .unwrap();
@@ -63,25 +60,22 @@ async fn the_screen_marks_collections_outside_the_mode(pool: PgPool) {
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
     let (_, html) = narrow.get("/ui/queues", &m).await;
     assert!(
+        html.contains("<dd class=\"collection\">app.bsky.feed.post</dd>"),
+        "{html}"
+    );
+    assert!(
         html.contains(&format!(
-            "<dd class=\"collection\">app.bsky.feed.post <span class=\"not-admitted\">({NOT_ADMITTED})</span></dd>"
+            "<dd class=\"collection\">com.example.thing <span class=\"not-admitted\">({NOT_ADMITTED})</span></dd>"
         )),
         "{html}"
     );
     let create = form(&html, "create-form");
-    assert!(create.contains(&format!(
-        "<option value=\"app.bsky.feed.post\">app.bsky.feed.post ({NOT_ADMITTED})</option>"
-    )));
-    assert!(create.contains(
-        "<option value=\"tools.kryphocron.feed.postPrivate\">tools.kryphocron.feed.postPrivate</option>"
-    ));
+    assert!(create.contains("<option value=\"app.bsky.feed.post\">app.bsky.feed.post</option>"));
+    assert!(!create.contains(NOT_ADMITTED));
     assert!(
         !html.contains("class=\"disabled\""),
         "never disabled by a mode"
     );
-    let wide = env_in(&pool, Mode::Community).await;
-    let (_, html) = wide.get("/ui/queues", &m).await;
-    assert!(!html.contains(NOT_ADMITTED));
 }
 
 #[crate::testing::cairn_test]

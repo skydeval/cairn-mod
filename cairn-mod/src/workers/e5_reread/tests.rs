@@ -1097,3 +1097,61 @@ async fn a_row_from_before_the_migration_keeps_its_marker(pool: PgPool) {
     let s = st(&pool).await;
     assert!(s.deleted && !s.marker, "{s:?}");
 }
+
+///  A6 (safety point (d)): the re-read of a public record prism
+/// does not index is skipped, not failed: no E5 call, the episode stops as
+/// `not_held`. In `kryphocron_only` that is every public record; in
+/// `community` a non-member's; a member's is attempted as before.
+#[crate::testing::cairn_test]
+async fn a_public_record_prism_does_not_hold_is_skipped(pool: PgPool) {
+    let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kpub");
+    let due = |pool: PgPool, uri: String| async move {
+        sqlx::query(
+            "INSERT INTO subject_record_state (uri, did, e5_reread_due, e5_reread_next_at)
+             VALUES ($1, $2, true, clock_timestamp() - interval '1 second')
+             ON CONFLICT (uri) DO UPDATE SET e5_reread_due = true,
+                 e5_reread_stopped_at = NULL, e5_state_at_stop = NULL,
+                 e5_reread_next_at = EXCLUDED.e5_reread_next_at",
+        )
+        .bind(&uri)
+        .bind(AUTHOR)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let state = |pool: PgPool, uri: String| async move {
+        sqlx::query_as::<_, (bool, bool, Option<String>)>(
+            "SELECT e5_reread_due, e5_reread_stopped_at IS NOT NULL, e5_state_at_stop
+             FROM subject_record_state WHERE uri = $1",
+        )
+        .bind(&uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    // kryphocron_only: no public record is at prism.
+    due(pool.clone(), uri.clone()).await;
+    let h = intake(&pool, scoped(Mode::KryphocronOnly));
+    let bg = background(not_found());
+    let r = h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(r.attempted, 0);
+    assert_eq!(*bg.calls.lock().unwrap(), 0, "no E5 call");
+    assert_eq!(
+        state(pool.clone(), uri.clone()).await,
+        (false, true, Some("not_held".to_owned()))
+    );
+    // community, a non-member: skipped the same way.
+    due(pool.clone(), uri.clone()).await;
+    let h = intake(&pool, scoped(Mode::Community));
+    *h.membership.member.lock().unwrap() = false;
+    let r = h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(r.attempted, 0);
+    assert_eq!(*bg.calls.lock().unwrap(), 0);
+    assert!(!state(pool.clone(), uri.clone()).await.0);
+    // community, a member: attempted.
+    due(pool.clone(), uri.clone()).await;
+    *h.membership.member.lock().unwrap() = true;
+    let r = h.e5_reread_pass(&bg).await.unwrap();
+    assert_eq!(r.attempted, 1);
+    assert_eq!(*bg.calls.lock().unwrap(), 1);
+}
