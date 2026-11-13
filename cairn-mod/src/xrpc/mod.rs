@@ -18,6 +18,8 @@
 //!
 //! [`router`] serves:
 //!
+//! - `GET /`: `302` to the labeler's profile, `[service] profile_link`
+//!   (a labels-only origin serves it too; a twin's never does);
 //! - `GET /.well-known/did.json` when the labeler's DID is
 //!   `did:web:<its host>` and cairn hosts its document: the `#atproto_label`
 //!   key and the `#atproto_labeler` endpoint, from the registry;
@@ -333,6 +335,69 @@ async fn ozone_metadata(State(st): State<AppState>) -> Response {
     axum::Json(serde_json::Value::Object(m)).into_response()
 }
 
+/// What `GET /` on a public labeler origin needs: the labeler, read live,
+/// and `[service] profile_link`.
+#[derive(Debug, Clone)]
+struct ProfileLink {
+    registry: Registry,
+    labeler: i64,
+    template: Arc<str>,
+}
+
+/// `s` percent-encoded as one URL path segment: unreserved characters, `:`
+/// and `@` kept, every other byte `%XX`.
+fn path_segment(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b':' | b'@') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0x0F)]));
+        }
+    }
+    out
+}
+
+/// `GET /` (and `HEAD /`) on a public labeler origin: `302` to
+/// `[service] profile_link` with `{actor}` its public identity's handle, else
+/// its DID; `no-store`, so a changed handle or link applies at once. `404`
+/// when the labeler has no public identity.
+async fn profile_redirect(State(p): State<ProfileLink>) -> Response {
+    let row = p
+        .registry
+        .entry(p.labeler)
+        .and_then(|e| e.labeler.get().identity(Side::Public).cloned());
+    let Some(i) = row else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let actor = i
+        .handle
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .unwrap_or(&i.did);
+    let to = p.template.replacen("{actor}", &path_segment(actor), 1);
+    (
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, to)],
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+    )
+        .into_response()
+}
+
+/// A public labeler origin's `/` ([`profile_redirect`]); never a twin's.
+fn profile_route(state: &AppState, labeler: i64) -> Router {
+    Router::new()
+        .route("/", get(profile_redirect))
+        .with_state(ProfileLink {
+            registry: state.registry.clone(),
+            labeler,
+            template: state.config.service.profile_link.as_str().into(),
+        })
+}
+
 fn did_json_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
     Router::new()
         .route("/.well-known/did.json", get(identity_did_json))
@@ -399,6 +464,7 @@ pub fn labels_only_router(state: &AppState, labeler: i64, public: &Identity) -> 
     )
     .merge(did_json_route(&state.registry, labeler, public.id))
     .merge(atproto_did_route(&state.registry, labeler, public.id))
+    .merge(profile_route(state, labeler))
     .route(
         &format!("/xrpc/{}", create_report::CREATE_REPORT),
         any(takes_no_reports),
@@ -537,6 +603,7 @@ pub fn router(state: AppState) -> Router {
                     atproto_did_route(&state.registry, state.origin.labeler_id, id),
                 )
             });
+    let profile = profile_route(&state, state.origin.labeler_id);
     let r = safelink::routes(report::routes(Router::new()))
         .route("/.well-known/ozone-metadata.json", get(ozone_metadata))
         .route(
@@ -705,7 +772,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/xrpc/{nsid}", any(not_implemented))
         .with_state(state)
-        .merge(labels);
+        .merge(labels)
+        .merge(profile);
     match did_json {
         Some(d) => r.merge(d),
         None => r.route(

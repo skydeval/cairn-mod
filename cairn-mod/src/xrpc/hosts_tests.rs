@@ -515,8 +515,8 @@ async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
 }
 
 ///: a labels-only labeler's origin serves `did.json` and its two public
-/// label routes; `createReport` answers `400 InvalidRequest` and writes
-/// nothing; everything else is `404` with no body.
+/// label routes (and `/`, the profile redirect); `createReport` answers `400
+/// InvalidRequest` and writes nothing; everything else is `404` with no body.
 #[crate::testing::cairn_test]
 async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool) {
     let e = env(&pool).await;
@@ -577,7 +577,6 @@ async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool)
         "/xrpc/tools.ozone.team.listMembers",
         "/ui",
         "/metrics",
-        "/",
     ] {
         let (status, body) = get(&e, host, path).await;
         assert_eq!((status, body.as_str()), (404, ""), "{path}");
@@ -1001,4 +1000,69 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
             }
         }
     }
+}
+
+/// `method /` on `host`, redirects not followed.
+async fn root(e: &Env, method: Method, host: &str) -> reqwest::Response {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .request(method, e.url("/"))
+        .header("host", host)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// `GET /` and `HEAD /` on `host` are `302` to the test template with
+/// `actor`, `no-store`.
+async fn redirects_to(e: &Env, host: &str, actor: &str) {
+    for method in [Method::GET, Method::HEAD] {
+        let r = root(e, method.clone(), host).await;
+        assert_eq!(r.status().as_u16(), 302, "{method} {host}");
+        assert_eq!(
+            r.headers()["location"],
+            format!("https://app.example/profile/{actor}").as_str(),
+            "{host}"
+        );
+        assert_eq!(r.headers()["cache-control"], "no-store", "{host}");
+    }
+}
+
+/// `GET /` (and `HEAD /`) on a public labeler origin, the primary's, a
+/// second moderation labeler's and a labels-only one's: `302` to `[service]
+/// profile_link` with the stored handle, else the DID, `no-store`; a twin's
+/// host stays `404`.
+#[crate::testing::cairn_test]
+async fn a_public_origins_root_redirects_to_its_profile(pool: PgPool) {
+    let mut config = config_with("postgres://u@h/d", "/k", "").config;
+    config.prism.did = Did::parse(PRISM).unwrap();
+    config.service.profile_link = "https://app.example/profile/{actor}".into();
+    let e = env_of(&pool, config).await;
+    add_l2(&e).await;
+    add_l3(&e).await;
+    // No stored handle: the DID.
+    redirects_to(&e, "mod.example", PRIMARY_DID).await;
+    redirects_to(&e, "eu.mod.example", L2).await;
+    redirects_to(&e, "pronouns.example", L3).await;
+    // An unknown host is the primary's surface.
+    redirects_to(&e, "other.example", PRIMARY_DID).await;
+    sqlx::query("UPDATE labeler_identity SET handle = 'labels.mod.example' WHERE did = $1")
+        .bind(PRIMARY_DID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    e.state.registry.reload(PRIMARY).await.unwrap();
+    redirects_to(&e, "mod.example", "labels.mod.example").await;
+    for twin in ["labels-private.mod.example", "eu-private.mod.example"] {
+        let r = root(&e, Method::GET, twin).await;
+        assert_eq!(r.status().as_u16(), 404, "{twin}");
+        assert!(r.headers().get("location").is_none());
+    }
+    assert_eq!(
+        path_segment("did:web:a.example%3A8080"),
+        "did:web:a.example%253A8080"
+    );
+    assert_eq!(path_segment("a/b c"), "a%2Fb%20c");
 }

@@ -195,6 +195,9 @@ fn load_service(
         Mode::parse(v).ok_or_else(|| "must be one of kryphocron_only, community, full".to_owned())
     })?;
     let id = load_labeler_identity(&mut s, rules)?;
+    let profile_link = s
+        .strict_opt("profile_link", profile_link)?
+        .unwrap_or_else(|| super::DEFAULT_PROFILE_LINK.to_owned());
     s.finish(out);
     Ok(ServiceConfig {
         mode,
@@ -203,7 +206,22 @@ fn load_service(
         signing_key_path: id.signing_key_path,
         pds_url: id.pds_url,
         repo_key: id.repo_key,
+        profile_link,
     })
+}
+
+/// `[service] profile_link`: an https URL template holding `{actor}` exactly
+/// once, kept as written.
+fn profile_link(v: &str) -> Result<String, String> {
+    if v.matches("{actor}").count() != 1 {
+        return Err("must contain {actor} exactly once".to_owned());
+    }
+    // Sent as the `Location` header as written.
+    if !v.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("must be printable ASCII, with no spaces".to_owned());
+    }
+    NormalizedUrl::https(&v.replace("{actor}", "actor"))?;
+    Ok(v.to_owned())
 }
 
 /// `[private_labeler]`: required, never set aside.

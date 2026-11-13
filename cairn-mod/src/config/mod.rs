@@ -223,7 +223,14 @@ pub struct ServiceConfig {
     /// its PDS reports it; published in a `did:web` `did.json` as
     /// `#atproto`.
     pub repo_key: Option<String>,
+    /// `profile_link`: where `GET /` on a public labeler origin redirects,
+    /// an https URL template holding `{actor}` once (the labeler's handle,
+    /// else its DID). Default [`DEFAULT_PROFILE_LINK`].
+    pub profile_link: String,
 }
+
+/// `[service] profile_link`'s default.
+pub const DEFAULT_PROFILE_LINK: &str = "https://bsky.app/profile/{actor}";
 
 /// `[private_labeler]`: it signs and serves the labels on
 /// `tools.kryphocron.*` records, to prism only. Every key but the optional

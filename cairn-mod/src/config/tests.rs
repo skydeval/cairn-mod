@@ -553,6 +553,39 @@ fn slice_4_keys() {
     }
 }
 
+/// `[service] profile_link`: default the Bluesky profile; an https template
+/// with `{actor}` once loads as written; anything else is exit 78.
+#[test]
+fn service_profile_link() {
+    assert_eq!(
+        ok(MINIMAL).config.service.profile_link,
+        DEFAULT_PROFILE_LINK
+    );
+    let c = ok(&set(
+        "service",
+        r#"profile_link = "https://nearhorizon.app/profile/{actor}""#,
+    ))
+    .config;
+    assert_eq!(
+        c.service.profile_link,
+        "https://nearhorizon.app/profile/{actor}"
+    );
+    for line in [
+        r#"profile_link = "http://nearhorizon.app/profile/{actor}""#,
+        r#"profile_link = "https://nearhorizon.app/profile/""#,
+        r#"profile_link = "https://nearhorizon.app/{actor}/{actor}""#,
+        r#"profile_link = "not a url {actor}""#,
+        "profile_link = 3",
+    ] {
+        let e = err(&set("service", line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == "service.profile_link"),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+}
+
 /// : `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
 /// never set aside; an interval of 0 or below loads (it disables the
 /// computer).
