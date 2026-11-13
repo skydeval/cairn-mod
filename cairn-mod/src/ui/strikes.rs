@@ -13,6 +13,9 @@
 //!   that subtracts its takedown's still-active strikes with that
 //!   takedown's own expiry, and drops a tier: the account reversal, then the
 //!   lower tier's remainder after time served, rounded up to whole hours.
+//!   A manual account reversal subtracts its takedown's strikes the same
+//!   way, with no tier step (the account is restored); the timed reverser
+//!   subtracts none.
 //!
 //! Each account event is its own service-layer emit with every check of its
 //! own, sent only after the previous one committed; a refused one leaves
@@ -474,7 +477,8 @@ pub async fn after_record_takedown<E: Emit>(
     Ok(steps)
 }
 
-/// The strike fields of a record reversal: the subject's latest
+/// The strike fields of a manual record or account reversal (; never
+/// the timed reverser's, whose suspension served its term): the subject's latest
 /// takedown's strikes negated with that takedown's own expiry, when they
 /// are still active at the database clock; else none.
 ///
@@ -607,6 +611,10 @@ pub async fn reversal_preview(
         "This reversal removes the takedown's {} active strikes ({before} active now).",
         -n
     )];
+    if !subject.is_record() {
+        // An account reversal restores the account: no tier reduction.
+        return Ok(out);
+    }
     let Some(lower) = tier_drop(before, i64::from(n), t) else {
         return Ok(out);
     };
@@ -785,13 +793,19 @@ pub(crate) async fn prepare(
                 _ => Follow::Nothing,
             }))
         }
-        EventType::ReverseTakedown if ev.subject.is_record() => {
+        // A record's or an account's manual reversal takes its takedown's
+        // still-active strikes off. Only a record's brings a tier
+        // reduction: an account reversal restores the account itself.
+        EventType::ReverseTakedown => {
             let Some((n, exp)) = reversal_strikes(pool, labeler, &ev.subject).await? else {
                 return Ok(Ok(Follow::Nothing));
             };
             let before = live_active(pool, labeler, ev.subject.did()).await?;
             ev.strike_count = Some(n);
             ev.strike_expires_at = exp;
+            if !ev.subject.is_record() {
+                return Ok(Ok(Follow::Nothing));
+            }
             Ok(Ok(Follow::Reduced {
                 before,
                 removed: i64::from(n),
@@ -818,6 +832,76 @@ pub async fn follow_up<E: Emit>(
         Follow::Reduced { before, removed } => {
             after_record_reversal(&st.pool, e, ev, before, removed, &st.panel.thresholds).await
         }
+    }
+}
+
+/// The Reverse takedown drawer's "also cancel the scheduled takedowns"
+/// checkbox.
+pub const CANCEL_SCHEDULED: &str = "cancel_scheduled";
+/// The comment on the cancel a reversal brings.
+pub const CANCEL_WITH_REVERSAL: &str = "Cancelled with a takedown reversal";
+
+/// How many pending scheduled takedowns labeler `labeler_id` holds on
+/// `did` (the Reverse takedown drawer's count).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn pending_scheduled(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM scheduled_action
+         WHERE labeler_id = $1 AND did = $2 AND status = 'pending' AND action = $3",
+    )
+    .bind(labeler_id)
+    .bind(did)
+    .bind(crate::model::scheduled::ACTION_TAKEDOWN)
+    .fetch_one(pool)
+    .await
+}
+
+/// After a written account reversal whose form ticked [`CANCEL_SCHEDULED`]:
+/// the account's pending scheduled actions cancelled through
+/// `cancelScheduledActions`' own path ([`crate::model::scheduled::cancel`],
+/// its events and tag removal by the member), for a member holding its
+/// permission (`scheduled`). A refusal or failure is added to `steps`.
+pub(crate) async fn cancel_scheduled_with(
+    pool: &PgPool,
+    role: Grants,
+    by: &str,
+    f: &super::actions::Fields,
+    ev: &Event,
+    steps: &mut Steps,
+) {
+    if ev.kind != EventType::ReverseTakedown || ev.subject.is_record() || !f.on(CANCEL_SCHEDULED) {
+        return;
+    }
+    if !role.has(Permission::Scheduled) {
+        steps.say(
+            "Cancelling the scheduled takedowns was refused: only a moderator or admin can cancel a scheduled action.",
+        );
+        steps.failed = true;
+        return;
+    }
+    let did = ev.subject.did().to_owned();
+    let out = crate::model::scheduled::cancel(
+        pool,
+        ev.labeler_id,
+        by,
+        std::slice::from_ref(&did),
+        Some(CANCEL_WITH_REVERSAL),
+    )
+    .await;
+    tracing::info!(event = "ui_reversal_cancel_scheduled", by, did = %did, cancelled = out.succeeded.len());
+    for x in &out.failed {
+        steps.say(format!(
+            "Cancelling the scheduled takedowns failed: {}",
+            x.error
+        ));
+        steps.failed = true;
     }
 }
 

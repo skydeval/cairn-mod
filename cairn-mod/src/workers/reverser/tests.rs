@@ -201,6 +201,37 @@ async fn an_expired_suspension_and_mute_are_both_reversed(pool: PgPool) {
     assert_eq!(r.pass().await.unwrap(), ReverserReport::default());
 }
 
+/// A suspension that ends on its own has served its term: the timed
+/// reversal carries no strike fields, and the takedown's strikes stay
+/// active (only a manual reversal takes them off).
+#[crate::testing::cairn_test]
+async fn a_timed_reversal_keeps_the_takedowns_strikes(pool: PgPool) {
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    let mut ev = Event::new(EventType::Takedown, account(), MOD);
+    ev.duration_in_hours = Some(168);
+    ev.strike_count = Some(3);
+    let w = write_event(&mut tx, &ev).await.unwrap();
+    emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
+    tx.commit().await.unwrap();
+    expire(&pool).await;
+    assert_eq!(reverser(&pool).pass().await.unwrap().reversed, 1);
+    assert!(!status(&pool).await.takendown);
+    let rev: Option<i32> = sqlx::query_scalar(
+        "SELECT strike_count FROM moderation_event WHERE action = 'modEventReverseTakedown'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rev, None, "no strike fields on the timed reversal");
+    assert_eq!(
+        crate::ui::strikes::live_active(&pool, crate::model::labeler::PRIMARY, AUTHOR)
+            .await
+            .unwrap(),
+        3,
+        "the strikes stay"
+    );
+}
+
 /// A later permanent takedown (after the timed one was lifted by hand)
 /// leaves `suspend_until` null: never reversed.
 #[crate::testing::cairn_test]

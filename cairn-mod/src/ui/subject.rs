@@ -304,8 +304,12 @@ pub struct SubjectView {
     pub pending: String,
     /// The account's rows at its PDS targets.
     pub pds_rows: Vec<String>,
-    /// A takedown had no matching PDS target (label only).
-    pub label_only: bool,
+    /// Suspended (a timed account takedown: `suspend_until` is set).
+    pub suspended: bool,
+    /// While the subject is taken down and a takedown had no matching PDS
+    /// target (label only): the label it is taken down with (`!suspend` for
+    /// a timed account suspension, else `!takedown`); empty otherwise.
+    pub label_only: String,
     /// The account's data was purged.
     pub purged: String,
     /// The live state sentence (a record).
@@ -558,6 +562,7 @@ async fn status(
     if let Some((review, takendown, suspend, mute, comment, tags, created)) = row {
         v.review = review;
         v.takendown = takendown;
+        v.suspended = takendown && suspend.is_some();
         if let Some(t) = suspend {
             v.status_details
                 .push(format!("suspended until {}", when(t)));
@@ -673,7 +678,12 @@ async fn pds_state(
         v.pds_rows
             .push(format!("at {url}: cairn wants it {want}; {state}"));
     }
-    v.label_only = sqlx::query_scalar(
+    // The note stays after a reversal; the line shows only while the
+    // subject is still taken down, naming the label it carries.
+    if !v.takendown {
+        return Ok(());
+    }
+    let unmatched: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM outbox_note
                         WHERE kind = 'pds_target_unmatched' AND did = $1
                           AND uri IS NOT DISTINCT FROM $2)",
@@ -682,6 +692,14 @@ async fn pds_state(
     .bind(subject.uri())
     .fetch_one(conn)
     .await?;
+    if unmatched {
+        let val = if !subject.is_record() && v.suspended {
+            crate::model::label_values::SUSPEND
+        } else {
+            crate::model::label_values::TAKEDOWN
+        };
+        val.clone_into(&mut v.label_only);
+    }
     Ok(())
 }
 

@@ -423,9 +423,12 @@ pub struct ActionPanel {
     /// The strike preview partial's URL, asked as the pickers change
     ///.
     pub strike_url: String,
-    /// A record reversal's strikes and tier reduction, said before submit
-    ///.
+    /// A reversal's strikes (and, for a record, its tier reduction), said
+    /// before submit.
     pub reversal_preview: Vec<String>,
+    /// The account's pending scheduled takedowns the reversal offers to
+    /// cancel (shown to a member holding `scheduled`), else 0.
+    pub scheduled_pending: i64,
     /// : the automated strike email partial's URL, asked as
     /// the takedown's pickers change, or empty when the email is not
     /// offered.
@@ -541,10 +544,17 @@ impl ActionPanel {
             q.append_pair("subject", &subject.label_uri());
             format!("{}?{}", super::strikes::PREVIEW_PATH, q.finish())
         };
-        if p.takendown && p.is_record && p.can_takedown {
+        if p.takendown && p.can_takedown {
             p.reversal_preview =
                 super::strikes::reversal_preview(pool, s.labeler_id, subject, &cfg.thresholds)
                     .await?;
+        }
+        // A reversal of an account may cancel its pending scheduled
+        // takedowns too (scheduled actions are of accounts), shown to a
+        // member who may cancel them.
+        if p.takendown && p.can_takedown && !p.is_record && s.role.has(Permission::Scheduled) {
+            p.scheduled_pending =
+                super::strikes::pending_scheduled(pool, s.labeler_id, did).await?;
         }
         // : the automated strike email on the takedown form.
         if p.can_takedown && !p.takendown && super::compose::may_email(s.role) {
@@ -832,6 +842,22 @@ impl Fields {
     }
 }
 
+/// The takedown, label and mute forms' "or hours" input beside the
+/// duration select.
+pub const DURATION_CUSTOM: &str = "duration_custom";
+
+/// The duration a takedown, label or mute form posts, in hours: the "or
+/// hours" input (`custom`) when filled, else the select's choice (`select`;
+/// empty is permanent or no expiry). A form posting `duration` alone reads
+/// as before.
+pub(crate) fn pick_duration<'a>(select: &'a str, custom: &'a str) -> &'a str {
+    if custom.trim().is_empty() {
+        select
+    } else {
+        custom
+    }
+}
+
 /// The panel's event, with the caller's raw blob CIDs; `Err` is a fixed
 /// message for a `400`.
 pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
@@ -851,7 +877,7 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
     match kind {
         EventType::Comment => ev.sticky = f.on("sticky"),
         EventType::Takedown | EventType::Mute | EventType::Label => {
-            let d = f.get("duration").trim();
+            let d = pick_duration(f.get("duration"), f.get(DURATION_CUSTOM)).trim();
             if !d.is_empty() {
                 ev.duration_in_hours = Some(
                     d.parse::<i32>()
@@ -976,15 +1002,24 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             let automated = ev.kind == EventType::Takedown
                 && f.on("auto_email")
                 && !f.get("auto_content").trim().is_empty();
-            match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
+            let steps = match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
+                Ok(mut steps) => {
+                    super::strikes::cancel_scheduled_with(
+                        &st.pool, s.role, &s.did, &f, &ev, &mut steps,
+                    )
+                    .await;
+                    steps
+                }
+                Err(e) => return Error::from(e).into_response(),
+            };
+            if automated {
                 // : the automated strike email follows, as its
                 // own request from the page.
-                Ok(steps) if automated => {
-                    super::automated::after_takedown(&st, &s, &ev, id, &steps, &f, &back).await
-                }
-                Ok(steps) if steps.lines.is_empty() => no_store(see_other(&back)),
-                Ok(steps) => super::strikes::steps_page(id, &steps, &s.csrf, &back),
-                Err(e) => Error::from(e).into_response(),
+                super::automated::after_takedown(&st, &s, &ev, id, &steps, &f, &back).await
+            } else if steps.lines.is_empty() {
+                no_store(see_other(&back))
+            } else {
+                super::strikes::steps_page(id, &steps, &s.csrf, &back)
             }
         }
         Err(e) => {
@@ -1050,8 +1085,10 @@ pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: 
 pub struct SuspensionQuery {
     /// The account's DID.
     pub subject: String,
-    /// The duration typed, in hours.
+    /// The duration picked, in hours.
     pub duration: String,
+    /// The "or hours" input, which wins when filled.
+    pub duration_custom: String,
 }
 
 #[derive(Template)]
@@ -1077,7 +1114,10 @@ pub async fn suspension_warning(
     let Some(subject) = parse_subject(&q.subject).filter(|s| !s.is_record()) else {
         return no_store(page(StatusCode::BAD_REQUEST, "refused", "Not a DID."));
     };
-    let hours = q.duration.trim().parse::<i64>().unwrap_or(0);
+    let hours = pick_duration(&q.duration, &q.duration_custom)
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
     let warns = async {
         let rows = may_write_rows(&st.pool, &st.panel.targets, subject.did()).await?;
         let mut c = st.pool.acquire().await?;

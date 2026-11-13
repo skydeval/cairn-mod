@@ -978,7 +978,9 @@ async fn emit_subject(
     let (kind, mode) = (f.get("action"), f.get("mode"));
     let fields = f.clone().with("subject", &subject);
     let fields = if kind == "modEventTakedown" && mode != "suspension" {
-        fields.with("duration", "")
+        fields
+            .with("duration", "")
+            .with(super::actions::DURATION_CUSTOM, "")
     } else {
         fields
     };

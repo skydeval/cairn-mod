@@ -154,6 +154,7 @@ type PanelRoute = EmitRoute<
 >;
 
 mod labeler_panel;
+mod reversal;
 mod strike_rules;
 
 fn with_targets() -> PanelConfig {

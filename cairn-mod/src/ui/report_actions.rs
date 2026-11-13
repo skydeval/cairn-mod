@@ -470,7 +470,15 @@ pub async fn action(
         svc: svc.as_ref(),
         role: s.role,
     };
-    match super::strikes::follow_up(&st, &emitter, &sent, follow).await {
+    let steps = match super::strikes::follow_up(&st, &emitter, &sent, follow).await {
+        Ok(mut steps) => {
+            super::strikes::cancel_scheduled_with(&st.pool, s.role, &s.did, &f, &sent, &mut steps)
+                .await;
+            Ok(steps)
+        }
+        Err(e) => Err(e),
+    };
+    match steps {
         Ok(steps) if steps.lines.is_empty() => {}
         Ok(steps) => {
             return super::strikes::steps_page(

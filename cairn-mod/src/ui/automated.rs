@@ -613,8 +613,10 @@ pub struct AutomatedQuery {
     pub policy: String,
     /// The severity picked.
     pub severity: String,
-    /// The duration typed.
+    /// The duration picked.
     pub duration: String,
+    /// The "or hours" input, which wins when filled.
+    pub duration_custom: String,
 }
 
 /// The editable automated email, inside the takedown form.
@@ -665,7 +667,7 @@ pub async fn automated(
             &subject,
             q.policy.trim(),
             q.severity.trim(),
-            &q.duration,
+            super::actions::pick_duration(&q.duration, &q.duration_custom),
         )
         .await
     }
