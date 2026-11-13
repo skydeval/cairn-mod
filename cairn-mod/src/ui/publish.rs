@@ -96,6 +96,7 @@ use crate::clients::did::Freshness;
 use crate::error::Error;
 use crate::model::labeler::Registry;
 use crate::model::labeler::locus::TrustLink;
+use crate::model::labeler::managed;
 use crate::model::labeler::publish::{
     self as model, DocHow, IdentityPlan, RecordKind, RecordStatus, audit_logged, identity_plan,
     pds_of, read_back,
@@ -649,6 +650,10 @@ pub struct IdentityView {
     pub account: &'static str,
     /// The account's state in plain words, unless `present`.
     pub account_line: String,
+    /// An account cairn made through the trust link that the link cannot
+    /// write now: what to fix, in plain words (Publish is not offered, as
+    /// the account has no password to sign in with), or empty.
+    pub trust_block: String,
 }
 
 /// The account state of plan `p`, as [`IdentityView::account`], and its
@@ -869,7 +874,95 @@ fn identity_view(p: &IdentityPlan, handle: Option<String>, route: &'static str) 
         scopes: p.scopes().join(" "),
         route,
         profile_sign_in,
+        trust_block: String::new(),
     }
+}
+
+/// How the trust link stands for a publish of an account cairn made
+/// through it ([`managed::trust_link_made`]).
+enum Link {
+    /// It writes the account now.
+    Open,
+    /// The PDS released the account: it signs in again.
+    Released,
+    /// It cannot write it now: what to fix.
+    Blocked(String),
+}
+
+/// What the admin is told when a trust-link-made account cannot be written
+/// through the link because of `why` ([`managed::locked_words`]); `None`
+/// when the account was released.
+fn locked(st: &UiState, p: &Publisher, why: &str) -> Option<String> {
+    let key = p.signer().and_then(TrustLink::pinned_did_key);
+    managed::locked_words(why, &st.service_did, key.as_deref())
+}
+
+/// The trust link for `plan` of a trust-link-made identity, as the Publish
+/// page shows it; `remembered` is what its PDS last answered when that was
+/// not the link (within [`managed::OAUTH_ROUTE_HOURS`]). Probes whether the
+/// PDS has pinned cairn's Locus key ([`managed::link_open`]).
+async fn link_of(
+    st: &UiState,
+    p: &Publisher,
+    plan: &IdentityPlan,
+    remembered: Option<&str>,
+) -> Link {
+    let blocked = |why: &str| locked(st, p, why).map_or(Link::Released, Link::Blocked);
+    let Some(trust) = p.signer() else {
+        return blocked("this cairn has no trust-link signer");
+    };
+    if plan.plc_planned() {
+        return blocked("a PLC change needs the account's own sign-in");
+    }
+    if let Some(c) = plan
+        .records
+        .iter()
+        .filter(|r| r.writes())
+        .map(|r| r.kind.collection())
+        .find(|c| !crate::model::labeler::locus::ALLOWED_COLLECTIONS.contains(c))
+    {
+        return blocked(&format!("the trust link does not write {c}"));
+    }
+    if let Some(why) = remembered {
+        return blocked(why);
+    }
+    let pds = match pds_of(st.flows.resolver(), &plan.identity).await {
+        Ok(u) => u,
+        Err(why) => return blocked(&why),
+    };
+    match managed::link_open(st.flows.http(), trust, pds.as_str().trim_end_matches('/')).await {
+        Ok(_) => Link::Open,
+        Err(e) => blocked(&e.to_string()),
+    }
+}
+
+/// After the trust link was not open for `did` (`why`): what the admin is
+/// told instead of a sign-in, when the account is one cairn made through
+/// the link and the PDS still locks it to cairn; `None` for any other
+/// account (it signs in).
+///
+/// # Errors
+///
+/// A database error.
+async fn locked_now(
+    st: &UiState,
+    p: &Publisher,
+    did: &str,
+    why: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    if !managed::trust_link_made(&st.pool, did).await? {
+        return Ok(None);
+    }
+    let m = locked(st, p, why);
+    if m.is_some() {
+        tracing::warn!(
+            event = "publish_trust_link_locked",
+            did,
+            why,
+            "no sign-in offered"
+        );
+    }
+    Ok(m)
 }
 
 /// The Add / Recreate account offer for labeler `id`'s public identity:
@@ -1039,17 +1132,18 @@ async fn screen_with(
         .await?
         .into_iter()
         .collect();
-        let routes: HashMap<i64, bool> = sqlx::query_as::<_, (i64, bool)>(
-            "SELECT r.identity_id, r.route = 'managed' FROM labeler_write_route r
+        let routes: HashMap<i64, (bool, String)> = sqlx::query_as::<_, (i64, bool, String)>(
+            "SELECT r.identity_id, r.route = 'managed', r.why FROM labeler_write_route r
              JOIN labeler_identity i ON i.id = r.identity_id
              WHERE i.labeler_id = $1 AND (r.route = 'managed'
                    OR r.at > clock_timestamp() - ($2::bigint || ' hours')::interval)",
         )
         .bind(id)
-        .bind(crate::model::labeler::managed::OAUTH_ROUTE_HOURS)
+        .bind(managed::OAUTH_ROUTE_HOURS)
         .fetch_all(&st.pool)
         .await?
         .into_iter()
+        .map(|(i, m, why)| (i, (m, why)))
         .collect();
         Ok::<_, sqlx::Error>((plans, history, can, status, handles, routes))
     };
@@ -1065,18 +1159,36 @@ async fn screen_with(
         .as_ref()
         .map(|e| e.labeler.get().display_name.clone())
         .unwrap_or_default();
-    let identities: Vec<IdentityView> = plans
-        .iter()
-        .map(|plan| {
-            let route = match routes.get(&plan.identity.id) {
-                _ if p.signer().is_none() => "oauth",
-                Some(true) => "managed",
-                Some(false) => "oauth",
-                None => "unknown",
-            };
-            identity_view(plan, handles.get(&plan.identity.id).cloned(), route)
-        })
-        .collect();
+    let mut identities: Vec<IdentityView> = Vec::with_capacity(plans.len());
+    for plan in &plans {
+        let remembered = routes.get(&plan.identity.id);
+        let mut route = match remembered {
+            _ if p.signer().is_none() => "oauth",
+            Some((true, _)) => "managed",
+            Some((false, _)) => "oauth",
+            None => "unknown",
+        };
+        // An account cairn made through the trust link has no password: it
+        // is written through the link, or the page says what to fix.
+        let mut trust_block = String::new();
+        if plan.account == crate::model::labeler::publish::Account::Present {
+            match managed::trust_link_made(&st.pool, &plan.identity.did).await {
+                Ok(true) => {
+                    let why = remembered.filter(|(m, _)| !m).map(|(_, w)| w.as_str());
+                    match link_of(st, p, plan, why).await {
+                        Link::Open => route = "managed",
+                        Link::Released => route = "oauth",
+                        Link::Blocked(m) => trust_block = m,
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => return Error::from(e).into_response(),
+            }
+        }
+        let mut v = identity_view(plan, handles.get(&plan.identity.id).cloned(), route);
+        v.trust_block = trust_block;
+        identities.push(v);
+    }
     // Published: the public identity's account holds its service record.
     let published = plans.iter().any(|plan| {
         plan.identity.side == crate::model::labeler::registry::Side::Public
@@ -1212,11 +1324,38 @@ pub async fn refresh(
     };
     let l = entry.labeler.get();
     for i in &l.identities {
+        if let Err(e) = forget_link(&st, p, i).await {
+            return Error::from(e).into_response();
+        }
         if let Err(e) = read_back(&st.pool, st.flows.http(), st.flows.resolver(), &l, i).await {
             return Error::from(e).into_response();
         }
     }
     no_store(see_other(&format!("/ui/labelers/{id}/publish")))
+}
+
+/// Check again, for the trust link: forget whether identity `i`'s PDS has
+/// pinned cairn's Locus key (the page probes it afresh, so a key pinned
+/// since is seen at once) and, for an account cairn made through the link,
+/// the PDS's remembered refusal of it.
+async fn forget_link(st: &UiState, p: &Publisher, i: &Identity) -> Result<(), sqlx::Error> {
+    let Some(trust) = p.signer() else {
+        return Ok(());
+    };
+    if !managed::trust_link_made(&st.pool, &i.did).await? {
+        if let Some(u) = i.pds_url.as_deref().and_then(|u| Url::parse(u).ok()) {
+            trust.forget(&u);
+        }
+        return Ok(());
+    }
+    if let Ok(u) = pds_of(st.flows.resolver(), i).await {
+        trust.forget(&u);
+    }
+    sqlx::query("DELETE FROM labeler_write_route WHERE identity_id = $1 AND route = 'oauth'")
+        .bind(i.id)
+        .execute(&st.pool)
+        .await?;
+    Ok(())
 }
 
 /// `POST /ui/labelers/{id}/publish/account` (CSRF, `labeler.setup`): Add
@@ -1441,6 +1580,17 @@ pub async fn start(
         }
         ManagedRun::NotOpen(why) => {
             tracing::info!(event = "publish_trust_link_not_open", did = %did, why = %why);
+            match locked_now(&st, p, &did, &why).await {
+                Ok(None) => {}
+                Ok(Some(m)) => {
+                    p.lock().open.remove(&id);
+                    return screen_response(&st, &s, id, StatusCode::CONFLICT, &m).await;
+                }
+                Err(e) => {
+                    p.lock().open.remove(&id);
+                    return Error::from(e).into_response();
+                }
+            }
         }
     }
     let scope = plan.scopes().join(" ");
@@ -1610,6 +1760,17 @@ pub async fn unpublish_start(
         }
         ManagedRun::NotOpen(why) => {
             tracing::info!(event = "unpublish_trust_link_not_open", did = %did, why = %why);
+            match locked_now(&st, p, &did, &why).await {
+                Ok(None) => {}
+                Ok(Some(m)) => {
+                    p.lock().open.remove(&id);
+                    return back(StatusCode::CONFLICT, m).await;
+                }
+                Err(e) => {
+                    p.lock().open.remove(&id);
+                    return Error::from(e).into_response();
+                }
+            }
         }
     }
     let scope = plan.unpublish_scopes().join(" ");
@@ -1698,7 +1859,6 @@ async fn try_managed(
     plan: &IdentityPlan,
     hash: &str,
 ) -> ManagedRun {
-    use crate::model::labeler::managed;
     let Some(trust) = p.signer() else {
         return ManagedRun::NotOpen("this cairn has no trust-link signer".into());
     };

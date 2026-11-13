@@ -533,6 +533,11 @@ pub fn pds_of(pds_url: &str) -> Result<String, SetupError> {
 /// The audit kind of a trusted-path account request (its PDS's later
 /// notification is checked against these).
 pub const ACCOUNT_REQUESTED: &str = "labeler_account_requested";
+/// The audit kind of an account cairn created ([`set_created_account`]).
+pub const ACCOUNT_CREATED: &str = "labeler_account_created";
+/// The audit kind of a trusted-path account abandoned (deleted again,
+/// [`clear_created_account`]).
+pub const ACCOUNT_ABANDONED: &str = "labeler_account_abandoned";
 
 /// Record that cairn is asking the PDS `pds_did` at `pds` for `did`'s
 /// account by the trusted path, before it asks (a `labeler_account_requested`
@@ -658,7 +663,7 @@ pub async fn set_created_account(
         tx,
         labeler_id,
         actor,
-        "labeler_account_created",
+        ACCOUNT_CREATED,
         json!({"side": side.as_str(), "did": did, "handle": handle, "pdsUrl": pds,
                "repoKey": repo_key}),
     )
@@ -693,7 +698,7 @@ pub async fn clear_created_account(
         tx,
         labeler_id,
         actor,
-        "labeler_account_abandoned",
+        ACCOUNT_ABANDONED,
         json!({"side": side.as_str(), "did": did, "why": why}),
     )
     .await

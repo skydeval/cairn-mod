@@ -1918,3 +1918,183 @@ async fn a_deleted_account_offers_recreate_and_a_taken_down_one_does_not(pool: P
     assert!(unescape(&r.text().await.unwrap()).contains("the PDS admin must restore it"));
     assert_eq!(e.public_of(l).repo_key.as_deref(), Some(new_key.as_str()));
 }
+
+// ---------------------------------------------------------------------------
+// An account cairn made through the trust link (it has no password)
+// ---------------------------------------------------------------------------
+
+/// The PDS stub's DID as `describeServer` answers it.
+const PDS_DID: &str = "did:web:127.0.0.1";
+
+/// The Locus key of [`trust_link_env`].
+fn locus_key() -> SigningKey {
+    SigningKey::from_bytes([0x77; 32])
+}
+
+/// [`env_with`] with the trust link (its Locus key loaded), and labeler
+/// `eu`'s account one cairn made through it: requested and created in the
+/// audit chain, `via: trusted` at the PDS stub, which has registered cairn
+/// but not pinned its key. Its document needs no PLC change. Also the plan
+/// hash, read while the screen still offered Publish.
+async fn trust_link_env(pool: &PgPool) -> (Env, String) {
+    use crate::model::labeler::registry::Side;
+    use crate::model::labeler::setup;
+    let trust = trust().with_pinned(
+        CAIRN,
+        Arc::new(locus_key()),
+        Arc::new(crate::clock::SystemClock),
+    );
+    let e = env_with(pool, Kind::LabelsOnly, Some(trust)).await;
+    let mut data = e.plc.state()["data"][DID].clone();
+    data["verificationMethods"]["atproto_label"] = json!(e.key.did_key());
+    data["services"]["atproto_labeler"]["endpoint"] = json!(ORIGIN);
+    e.plc.update(|s| {
+        s["docs"][DID] = plc::doc_from_data(DID, &data);
+        s["data"][DID] = data.clone();
+    });
+    e.pds.update(|s| {
+        s["accountCtl"] = json!({"trusted": [CAIRN]});
+        s["accounts"][DID] = json!({"handle": "eu-labeler.example", "via": "trusted"});
+    });
+    let refresh = format!("/ui/labelers/{}/publish/refresh", e.labeler);
+    let csrf = [("csrf", e.csrf.as_str())];
+    assert_eq!(e.post(&refresh, Some(&e.cookie), &csrf).await.status(), 303);
+    let plan = hidden(&e.screen().await, "plan");
+    let pds = data["services"]["atproto_pds"]["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    setup::record_account_request(
+        pool,
+        ADMIN,
+        e.labeler,
+        Side::Public,
+        DID,
+        "eu-labeler.example",
+        &pds,
+        PDS_DID,
+    )
+    .await
+    .unwrap();
+    audit_logged(
+        pool,
+        e.labeler,
+        ADMIN,
+        setup::ACCOUNT_CREATED,
+        json!({"did": DID, "pdsUrl": pds}),
+    )
+    .await;
+    assert!(
+        crate::model::labeler::managed::trust_link_made(pool, DID)
+            .await
+            .unwrap()
+    );
+    (e, plan)
+}
+
+impl Env {
+    /// Whether an OAuth flow was started at the PDS stub.
+    fn oauth_started(&self) -> bool {
+        self.pds
+            .log()
+            .iter()
+            .any(|l| l["path"] == crate::stubs::oauth::PAR_PATH)
+    }
+
+    /// Press Publish with `plan`.
+    async fn publish_with(&self, plan: &str) -> reqwest::Response {
+        self.post(
+            &format!("/ui/labelers/{}/publish", self.labeler),
+            Some(&self.cookie),
+            &[
+                ("csrf", self.csrf.as_str()),
+                ("identity", DID),
+                ("plan", plan),
+            ],
+        )
+        .await
+    }
+}
+
+/// A trust-link account whose Locus has not pinned cairn's key
+/// (`KeyNotPinned`): Publish is refused with the `set-key` line to run, no
+/// OAuth flow starts, and the page says the same with no Publish button.
+/// Once Locus pins the key, Check again drops the cached "not pinned"
+/// answer and the publish goes through the trust link at once.
+#[crate::testing::cairn_test]
+async fn a_trust_link_account_is_told_to_pin_the_key_and_never_offered_a_sign_in(pool: PgPool) {
+    let (e, plan) = trust_link_env(&pool).await;
+    let loaded = config_with("postgres://u@h/d", "/k", "");
+    let set_key = crate::model::labeler::locus::set_key_line(
+        loaded.config.service.did.as_str(),
+        &locus_key().did_key(),
+    );
+    let r = e.publish_with(&plan).await;
+    assert_eq!(r.status(), 409);
+    let html = unescape(&r.text().await.unwrap());
+    assert!(
+        html.contains("locked to cairn") && html.contains(&set_key),
+        "{html}"
+    );
+    assert!(!e.oauth_started(), "no sign-in");
+    assert!(!e.kinds().await.iter().any(|k| k == "publish_started"));
+    assert!(!e.publisher.is_open(e.labeler), "the labeler is free again");
+    let html = e.screen().await;
+    let public = section(&html, "public");
+    assert!(
+        public.contains(&set_key) && !public.contains("publish-form"),
+        "{public}"
+    );
+
+    // Locus pins the key; Check again sees it at once.
+    e.pds
+        .update(|s| s["accountCtl"]["pinnedKey"] = json!(locus_key().did_key()));
+    let refresh = format!("/ui/labelers/{}/publish/refresh", e.labeler);
+    let csrf = [("csrf", e.csrf.as_str())];
+    assert_eq!(e.post(&refresh, Some(&e.cookie), &csrf).await.status(), 303);
+    let html = e.screen().await;
+    let public = section(&html, "public");
+    assert!(
+        !public.contains("locked to cairn") && public.contains("publish-managed"),
+        "{public}"
+    );
+    let r = e.publish_with(&hidden(public, "plan")).await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    assert!(
+        r.headers()["location"]
+            .to_str()
+            .unwrap()
+            .ends_with("?published=managed")
+    );
+    assert!(e.record("app.bsky.labeler.service").is_object());
+    assert!(!e.oauth_started(), "still no sign-in");
+}
+
+/// A trust-link account the PDS released (`notifyAccountReleased`) can sign
+/// in again: Publish falls back to the OAuth sign-in as before.
+#[crate::testing::cairn_test]
+async fn a_released_trust_link_account_signs_in_again(pool: PgPool) {
+    let (e, plan) = trust_link_env(&pool).await;
+    crate::model::labeler::managed::account_released(
+        &pool,
+        PDS_DID,
+        &json!({"did": DID, "at": "2026-11-12T00:00:00.000Z"}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        !crate::model::labeler::managed::trust_link_made(&pool, DID)
+            .await
+            .unwrap()
+    );
+    e.pds
+        .update(|s| s["accounts"][DID]["released"] = json!(true));
+    let html = e.screen().await;
+    assert!(!section(&html, "public").contains("locked to cairn"));
+    let r = e.publish_with(&plan).await;
+    assert_eq!(r.status(), 303, "{:?}", r.text().await);
+    let to = r.headers()["location"].to_str().unwrap().to_owned();
+    assert!(to.contains(crate::stubs::oauth::AUTHORIZE_PATH), "{to}");
+    assert!(e.oauth_started());
+}

@@ -42,7 +42,11 @@
 //! form (the key was unpinned or replaced) is forgotten and, for the
 //! account calls, sent again with the label key. The record writes have no
 //! such fallback (a Locus answers them `403 KeyNotPinned` until the key is
-//! pinned), so their caller signs in instead (the OAuth path).
+//! pinned), so their caller signs in instead (the OAuth path), except for
+//! an account cairn made through the trust link
+//! ([`super::managed::trust_link_made`]): it has no password, so the caller
+//! says to pin the key instead. [`TrustLink::forget`] drops a cached answer
+//! (the Publish page's Check again), so a key pinned since is seen at once.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

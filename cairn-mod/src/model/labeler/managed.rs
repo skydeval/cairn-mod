@@ -8,6 +8,11 @@
 //!   `400 AccountManaged`, `404`, `501`) writes nothing, and the caller signs
 //!   in as the account instead (path b); [`remember`] keeps the answer per
 //!   identity, so the next publish goes straight to the path that worked.
+//!   Not for an account cairn made through the trust link
+//!   ([`trust_link_made`]): it has no password, so a sign-in can never
+//!   work; while the PDS still locks it to cairn the publish stops with
+//!   what to fix ([`locked_words`]), unless the PDS answers
+//!   `NotManagedByThisCairn` (it released the account).
 //! - **The ledger** (`labeler_write_pending`): every write is recorded
 //!   before it is sent, its CID once known; a write refused with an answer
 //!   is struck out (nothing was written), one whose answer never came stays.
@@ -95,6 +100,105 @@ fn classify(a: Answer) -> Result<Value, WriteError> {
     })
 }
 
+/// Whether the PDS at `pds` takes the record writes from this cairn now: it
+/// can be described, and it has pinned cairn's Locus key
+/// ([`TrustLink::form_for`], its answer cached for a few minutes). Its DID.
+///
+/// # Errors
+///
+/// [`WriteError::Retry`] when the PDS cannot be described;
+/// [`WriteError::Fallback`] (`KeyNotPinned`) when it has not pinned the key.
+pub async fn link_open(
+    http: &HttpClient,
+    trust: &TrustLink,
+    pds: &str,
+) -> Result<String, WriteError> {
+    let aud = pds_did(http, pds)
+        .await
+        .map_err(|e| WriteError::Retry(e.to_string()))?;
+    let url =
+        xrpc(pds, nsid::GET_LABELER_ACCESS).map_err(|e| WriteError::Refused(e.to_string()))?;
+    if trust.form_for(http, &url, &aud).await != Form::Pinned {
+        return Err(WriteError::Fallback(format!(
+            "the PDS has not pinned this cairn's Locus key ({})",
+            error::KEY_NOT_PINNED
+        )));
+    }
+    Ok(aud)
+}
+
+/// Whether `did`'s account is one cairn made through the trust link and the
+/// PDS still locks to it (it has no password; nobody can sign in to it).
+/// From the audit chain, no column of its own: the latest
+/// `labeler_account_created` row for `did` follows a
+/// `labeler_account_requested` row (written only on the trusted path, and
+/// what `notifyAccountCreated` is confirmed against) newer than the creation
+/// before it, and no `labeler_account_released` (`notifyAccountReleased`) or
+/// `labeler_account_abandoned` row came after it.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn trust_link_made(pool: &PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH c AS (SELECT max(id) AS id FROM config_change
+                    WHERE kind = $2 AND body->>'did' = $1),
+              p AS (SELECT coalesce(max(x.id), 0) AS id FROM config_change x, c
+                    WHERE x.kind = $2 AND x.body->>'did' = $1 AND x.id < c.id)
+         SELECT coalesce((SELECT c.id IS NOT NULL FROM c), false)
+            AND EXISTS (SELECT 1 FROM config_change r, c, p
+                        WHERE r.kind = $3 AND r.body->>'did' = $1 AND r.id > p.id AND r.id < c.id)
+            AND NOT EXISTS (SELECT 1 FROM config_change r, c
+                            WHERE r.kind = ANY($4) AND r.body->>'did' = $1 AND r.id > c.id)",
+    )
+    .bind(did)
+    .bind(setup::ACCOUNT_CREATED)
+    .bind(setup::ACCOUNT_REQUESTED)
+    .bind(&[ACCOUNT_RELEASED, setup::ACCOUNT_ABANDONED][..])
+    .fetch_one(pool)
+    .await
+}
+
+/// What the admin is told when a trust-link-made account
+/// ([`trust_link_made`]) cannot be written through the link, from why it is
+/// not open (`why`, a [`WriteError`]'s words or another reason): `None` for
+/// `NotManagedByThisCairn`, which means the PDS released the account (it can
+/// sign in again, so the caller signs in). `cairn_did` and `locus_key` (the
+/// Locus key's `did:key`, when loaded) fill in the `set-key` line.
+pub fn locked_words(why: &str, cairn_did: &str, locus_key: Option<&str>) -> Option<String> {
+    const LOCKED: &str =
+        "This account is locked to cairn and can only be written through the Locus trust link";
+    if why.contains(error::NOT_MANAGED) {
+        return None;
+    }
+    Some(if why.contains(error::KEY_NOT_PINNED) {
+        match locus_key {
+            Some(k) => format!(
+                "{LOCKED}, but Locus hasn't registered cairn's key yet. On the Locus server run: \
+                 {} (see cairn admin locus-key), then press Check again.",
+                super::locus::set_key_line(cairn_did, k)
+            ),
+            None => format!(
+                "{LOCKED}, but Locus hasn't registered cairn's key yet, and this cairn has no Locus \
+                 key loaded. Run cairn admin locus-key on the cairn server and restart cairn; then \
+                 on the Locus server run: {} (with the did:key it prints), then press Check again.",
+                super::locus::set_key_line(cairn_did, "<did:key>")
+            ),
+        }
+    } else if why.contains(error::NOT_REGISTERED) {
+        format!(
+            "{LOCKED}, but its Locus does not have this cairn ({cairn_did}) registered as a \
+             labeler (NotRegisteredLabeler). Ask the Locus admin to register it, then press Check \
+             again."
+        )
+    } else {
+        format!(
+            "{LOCKED}, which is not open for it now ({why}). The account has no password, so \
+             cairn offers no sign-in. Press Check again once the link is back."
+        )
+    })
+}
+
 /// One managed account's writer.
 #[derive(Debug, Clone)]
 pub struct Managed<'a> {
@@ -123,17 +227,7 @@ impl<'a> Managed<'a> {
         pds: &str,
         did: &str,
     ) -> Result<Self, WriteError> {
-        let aud = pds_did(http, pds)
-            .await
-            .map_err(|e| WriteError::Retry(e.to_string()))?;
-        let url =
-            xrpc(pds, nsid::GET_LABELER_ACCESS).map_err(|e| WriteError::Refused(e.to_string()))?;
-        if trust.form_for(http, &url, &aud).await != Form::Pinned {
-            return Err(WriteError::Fallback(format!(
-                "the PDS has not pinned this cairn's Locus key ({})",
-                error::KEY_NOT_PINNED
-            )));
-        }
+        let aud = link_open(http, trust, pds).await?;
         Ok(Self {
             pool,
             http,
