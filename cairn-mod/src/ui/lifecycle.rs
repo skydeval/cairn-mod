@@ -159,19 +159,17 @@ async fn render_page(
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let can = may(&st.pool, &s.did, Perm::InstanceLabelers, id).await?;
         let can_unpublish = may_unpublish(&st.pool, &s.did, id).await?;
-        let plans = if l.is_primary {
-            Vec::new()
-        } else {
-            model_publish::plan(
-                &st.pool,
-                st.flows.resolver(),
-                p.registry(),
-                id,
-                p.mode_now(),
-            )
-            .await?
-            .unwrap_or_default()
-        };
+        // The primary can't be disabled or deleted, but it can be
+        // unpublished like any other labeler.
+        let plans = model_publish::plan(
+            &st.pool,
+            st.flows.resolver(),
+            p.registry(),
+            id,
+            p.mode_now(),
+        )
+        .await?
+        .unwrap_or_default();
         let delete = if l.is_primary {
             None
         } else {

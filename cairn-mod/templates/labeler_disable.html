@@ -11,7 +11,15 @@
 <nav class="tabs" aria-label="Labeler">{% for t in tabs %}<a href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }}</a>{% endfor %}</nav>
 <div id="labeler-panel" hx-target="this">
 {% if !notice.is_empty() %}<p class="banner labeler-notice" data-notice>{{ notice }}</p>{% endif %}
-{% if primary %}<p class="muted primary-fixed">{{ primary_why }}</p>{% else %}
+{% if primary %}<p class="muted primary-fixed">{{ primary_why }}</p>
+<section class="card" id="unpublish"><h2>Unpublish</h2>
+<p class="muted">Removes its labeler profile and report reasons from its account, so apps stop offering it, and puts the account's profile back as it was. Its labels, identity and everything in cairn stay. Publish again from the <a href="/ui/labelers/{{ id }}/publish">Publish</a> tab whenever you like.</p>
+{% for i in identities %}<div class="unpublish" id="unpublish-{{ i.side }}"><p>{{ i.side }} identity <code>{{ i.did }}</code>: {% if i.published.is_empty() %}nothing published.{% else %}published: {% for c in i.published %}<code>{{ c }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+{% if can_unpublish && i.blocked.is_empty() %}<form method="post" action="/ui/labelers/{{ id }}/publish/unpublish" class="unpublish-form inline">{% call csrf_input() %}<input type="hidden" name="identity" value="{{ i.did }}"><input type="hidden" name="plan" value="{{ i.hash }}"><button class="danger">Unpublish</button></form>{% else %}{% if !i.blocked.is_empty() && !i.blocked.starts_with("nothing") %}<p class="blocked muted">{{ i.blocked }}</p>{% endif %}{% endif %}</div>
+{% endfor %}
+<form method="post" action="/ui/labelers/{{ id }}/disable" class="inline" data-quiet hx-post="/ui/labelers/{{ id }}/disable">{% call csrf_input() %}<input type="hidden" name="op" value="refresh"><button class="secondary">Check again</button></form>
+</section>
+{% else %}
 
 {% if confirm == "disable" %}<section class="card confirm" id="confirm-disable"><h2>Disable {{ name }}?</h2>
 <p>{{ name }} stops taking new reports and moderation actions, and it leaves the labeler switcher and the queue. Nobody on the team can act as it while it is disabled.</p>
