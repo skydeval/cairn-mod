@@ -1,6 +1,5 @@
-//! the flag, note and latest-relay-op parts of
-//! relay-verification items 14, 15, 15c, 15h and 15k, end to end at the
-//! consumer and the settle. Each asserts the
+//! The flag, note and latest-relay-op cases, end to end at the consumer and
+//! the settle. Each asserts the
 //! stored flag, the note and the row's class, not only the call's result.
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -85,11 +84,11 @@ async fn bundle(pool: &PgPool, relay: &str) -> i64 {
         .unwrap()
 }
 
-/// : a replayed old genuine commit carrying a made-up delete is
+/// A replayed old genuine commit carrying a made-up delete is
 /// verified older state: under a flagged takedown it neither clears the
 /// mark nor becomes the note's relay delete.
 #[crate::testing::cairn_test]
-async fn item_14_a_replayed_delete_is_older_state_and_leaves_flag_and_note(pool: PgPool) {
+async fn a_replayed_delete_is_older_state_and_leaves_flag_and_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let resolver = verifying_resolver(&pool).await;
@@ -129,11 +128,11 @@ async fn item_14_a_replayed_delete_is_older_state_and_leaves_flag_and_note(pool:
     );
 }
 
-/// : a forged delete (a signature that does not verify) under a
+/// A forged delete (a signature that does not verify) under a
 /// takedown: `pending`, then `bad_signature` once its bundle settles; the
 /// mark and the note never move.
 #[crate::testing::cairn_test]
-async fn item_15_a_forged_delete_leaves_flag_and_note(pool: PgPool) {
+async fn a_forged_delete_leaves_flag_and_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let resolver = verifying_resolver(&pool).await;
@@ -159,11 +158,11 @@ async fn item_15_a_forged_delete_leaves_flag_and_note(pool: PgPool) {
     assert_eq!(note(&pool, &u).await, before, "the note is unchanged");
 }
 
-/// : after a rotation (to a p256 key), a commit signed with the
+/// After a rotation (to a p256 key), a commit signed with the
 /// old k256 key settles `bad_signature` against the fetched document: no
 /// version stored, and a DID gap written.
 #[crate::testing::cairn_test]
-async fn item_6_an_old_key_commit_after_rotation_is_bad_signature(pool: PgPool) {
+async fn an_old_key_commit_after_rotation_is_bad_signature(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let u = uri("a");
@@ -206,7 +205,7 @@ async fn item_6_an_old_key_commit_after_rotation_is_bad_signature(pool: PgPool) 
     assert!(gaps > 0, "a DID gap");
 }
 
-/// r9 N8, end to end on a p256 author: an honest `#identity` from relay A
+/// End to end on a p256 author: an honest `#identity` from relay A
 /// makes A's next frame for the DID wait for a fetch (`pending`); after the
 /// fetch it settles `verified`. Relay B's frame verifies at once.
 #[crate::testing::cairn_test]
@@ -304,7 +303,7 @@ async fn an_honest_identity_frame_defers_only_its_relay_then_verifies(pool: PgPo
     assert_eq!(class("a").await, "verified");
 }
 
-/// #338, standing in for r9 N7 across the takedown path and the worker:
+/// Across the takedown path and the worker:
 /// with one resolver shared by the relay log and the intake (as `serve`
 /// wires it), a takedown's fresh target resolution refreshes the relay
 /// log's cache. A slow worker fetch that started first and answers the
@@ -453,11 +452,11 @@ async fn a_takedown_fetch_refreshes_the_relay_logs_cache_newest_start_wins(pool:
     assert_eq!(class("a").await, "pending", "K1 is not accepted");
 }
 
-/// item 15c: a  delete row (`not_checked`, from the migration)
+/// A pre-verification delete row (`not_checked`, from the migration)
 /// still drives "The relay log reports a delete" after the upgrade, and a
 /// later forged copy of the same op leaves the row `not_checked`.
 #[crate::testing::cairn_test]
-async fn item_15c_a_slice_1_delete_still_drives_the_note(pool: PgPool) {
+async fn a_pre_verification_delete_still_drives_the_note(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let u = uri("a");
@@ -514,12 +513,12 @@ async fn item_15c_a_slice_1_delete_still_drives_the_note(pool: PgPool) {
     assert_eq!(note(&pool, &u).await, expected);
 }
 
-/// item 15h: a frame pending when the mark is set, which settles
+/// A frame pending when the mark is set, which settles
 /// `identity_unavailable` later, is dated by its arrival: its version is
 /// stored and the mark stays. A frame received after the mark that settles
 /// the same way clears it.
 #[crate::testing::cairn_test]
-async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
+async fn a_late_settle_is_dated_by_arrival(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let u = uri("a");
@@ -574,7 +573,7 @@ async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
         .expect("settled");
     assert_eq!(failing(&pool, &u).await, None, "arrived after the mark");
 
-    // #294: cleared by a stored-unverified row alone, the note says
+    // Cleared by a stored-unverified row alone, the note says
     // "(unverified)", dated by the row's arrival.
     let arrived: DateTime<Utc> = sqlx::query_scalar(
         "SELECT coalesce(evidence_at, received_at) FROM hosting_event
@@ -618,11 +617,11 @@ async fn item_15h_a_late_settle_is_dated_by_arrival(pool: PgPool) {
     assert_eq!(marker, None);
 }
 
-/// item 15k: "the latest relay op" is by arrival. A  delete row
+/// "The latest relay op" is by arrival. A pre-verification delete row
 /// whose rev is a non-TID string, and an `identity_unavailable` delete with
 /// a far-future TID, are each outranked by a later-arriving verified op.
 #[crate::testing::cairn_test]
-async fn item_15k_the_latest_relay_op_is_by_arrival(pool: PgPool) {
+async fn the_latest_relay_op_is_by_arrival(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
     let u = uri("a");

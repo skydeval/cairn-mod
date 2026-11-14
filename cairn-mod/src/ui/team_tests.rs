@@ -1,5 +1,4 @@
-//! The Team screen's actions and the labeler switcher over HTTP (
-//!,; skydeval's Team requirement on ).
+//! The Team screen's actions and the labeler switcher over HTTP.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -142,7 +141,7 @@ async fn changes(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// skydeval's Team requirement: from cairn's own Team screen, add a member
+/// From cairn's own Team screen, add a member
 /// (DID) with an instance role and a labeler role, change a role, disable
 /// and re-enable, remove; each a `config_change` row; refusals for a member
 /// without the permission and for a rank violation write nothing.
@@ -289,7 +288,7 @@ async fn the_team_screen_adds_changes_disables_and_removes(pool: PgPool) {
     assert!(page.contains(NEWCOMER));
 }
 
-///: the switcher lists and selects only labelers where the member has
+/// The switcher lists and selects only labelers where the member has
 /// an effective assignment.
 #[crate::testing::cairn_test]
 async fn the_switcher_selects_only_a_labeler_with_a_role(pool: PgPool) {

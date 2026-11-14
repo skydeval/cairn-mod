@@ -2,7 +2,7 @@
 //! calls (E1, E5) and its PDS pushes and reconcile reads.
 //!
 //! As Ozone signs them: `iss = "<service DID>#atproto_labeler"`, signed with
-//! the `#atproto_label` key, `aud` the called
+//! the `#atproto_label` key (the label signing key), `aud` the called
 //! service's DID (prism's bare DID; for a PDS push or read, the outbox row's
 //! `target_did`), `lxm` the called NSID, and a 60 s lifetime. `alg` is
 //! `ES256K`; `jti` is 16 random bytes in hex.
@@ -35,7 +35,7 @@ impl ServiceSigner {
 
     /// A signer for `service_did` with the key in `slot`: every token is
     /// signed with the slot's key at that moment (`cairn serve` fills it
-    /// once the key ring has read the database, ).
+    /// once the key ring has read the database).
     pub fn with_slot(service_did: &str, slot: Live<SigningKey>, clock: Arc<dyn Clock>) -> Self {
         Self {
             iss: format!("{service_did}#atproto_labeler"),

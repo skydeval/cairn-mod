@@ -1,5 +1,4 @@
-//! Labeler identities' discovery (,
-//! L66; ).
+//! Labeler identities' discovery.
 //!
 //! - **Origin by `Host`.** The host map ([`super::hosts`]) picks the
 //!   identity whose surface a request is served.
@@ -10,7 +9,7 @@
 //!   is `did:web:<that origin's host>` ([`did_web_of`]) and its document is
 //!   cairn-hosted; no document names another identity. The served document
 //!   is built from the identity's registry row, its active key read from the
-//!   database, so a `pds_url` or
+//!   database ([`identity_document`]), so a `pds_url` or
 //!   `repo_key` edited after the import is what is served.
 //! - **The document check.** 60 s after the listener binds, then hourly, both
 //!   labeler DIDs are resolved fresh and compared with the configuration and
@@ -18,7 +17,7 @@
 //!   document logs `event = "labeler_did_document_mismatch"` and is shown by
 //!   the status header ([`DocCheck`]) until a check matches. Never an exit.
 //!   Each parsed document's `#atproto_label` also goes to the key ring
-//!  : naming a key the identity
+//!   ([`check_documents_with`]): naming a key the identity
 //!   rotated away from blocks its label writes, and the check then runs
 //!   every minute until a document names its active key again. Every
 //!   further identity of the registry is checked the same way
@@ -147,9 +146,9 @@ pub fn multibase_of(did_key: &str) -> Option<&str> {
 }
 
 /// The document an identity's origin serves at `/.well-known/did.json`
-///: for a cairn-hosted `did:web` of its own origin's
+/// for a cairn-hosted `did:web` of its own origin's
 /// host only, built from its registry row: its origin, its active key (an
-/// identity with no active key,, is served without
+/// identity with no active key is served without
 /// `#atproto_label`, so its account's `#atproto` and `#atproto_pds` still
 /// resolve), and its `repo_key` and `pds_url`.
 pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
@@ -245,7 +244,7 @@ pub struct Others {
 
 /// The document check of every identity beyond the primary pair: a
 /// cairn-hosted `did:web` is served from the registry, so it is not fetched
-/// and never mismatches; any other
+/// (the network fetch is advisory) and never mismatches; any other
 /// is resolved fresh, its `#atproto_label` goes to the key ring, and its
 /// `#atproto_labeler` and `#atproto_label` are compared with its origin and
 /// active key.
@@ -343,7 +342,7 @@ pub async fn check_documents(resolver: &DidResolver, expected: &[Expected], stat
 }
 
 /// [`check_documents`], also telling the key ring each parsed document's
-/// `#atproto_label` (: a document naming a key the identity
+/// `#atproto_label` (a document naming a key the identity
 /// rotated away from blocks its label writes; any other mismatch stays this
 /// banner).
 pub async fn check_documents_with(
@@ -522,7 +521,7 @@ mod tests {
         assert_eq!(handle_proof(&external), None);
     }
 
-    /// ,: an identity's document comes from its row, its
+    /// An identity's document comes from its row, its
     /// active key from the database; only a cairn-hosted `did:web` of its
     /// own host is served.
     #[test]

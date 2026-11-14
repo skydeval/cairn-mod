@@ -1,8 +1,8 @@
-//! The  binary's first start:
+//! This binary's first start:
 //! import labeler 1 from today's configuration, then backfill the shared
 //! tables, all before the listener binds.
 //!
-//! 1. **Indexes.** `cairn serve` first checks every  index is valid
+//! 1. **Indexes.** `cairn serve` first checks every new index is valid
 //!    and ready ([`crate::db::indexes::not_ready`]), exit 78 otherwise.
 //! 2. **Import** ([`import`]), once: one transaction, under the instance
 //!    lock and the chain-tip lock, writes the primary's two identities from
@@ -14,7 +14,7 @@
 //!    default set), the last publish from `service_state.published_mode`
 //!    into `labeler_publish`, and one `config_change` row, `imported`.
 //! 3. **Every start** compares the database's primary pair with the TOML
-//!   , and, once the
+//!    (`did` and `public_url`; exit 78 on a difference), and, once the
 //!    import is done, logs `labeler_config_superseded` for a
 //!    `reasons_file` or `definitions_file` still set.
 //! 4. **Backfill** ([`backfill`]), in batches of 10 000 rows, each its own
@@ -188,8 +188,7 @@ pub fn plan_keys(
 }
 
 /// How an identity's document is published, from its DID and origin: a
-/// `did:web` of its own origin's host is one cairn serves (`design.md`
-///).
+/// `did:web` of its own origin's host is one cairn serves.
 pub fn doc_mode_of(did: &str, origin: &NormalizedUrl) -> DocMode {
     if did == did_web_of(origin) {
         DocMode::CairnWeb

@@ -1,4 +1,4 @@
-//! `tools.ozone.set.*` end to end.
+//! `tools.ozone.set.*` end to end at the XRPC level.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -210,7 +210,7 @@ async fn delete_and_add_race_cleanly(pool: PgPool) {
     }
 }
 
-/// ,: each labeler's origin has its own sets. The same
+/// Each labeler's origin has its own sets. The same
 /// name may be a set on both; values, sizes, queries and deletes on one
 /// never touch the other's.
 #[crate::testing::cairn_test]

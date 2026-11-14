@@ -1,5 +1,4 @@
-//! The stats endpoints (,–,;,,,
-//!,).
+//! The stats endpoints.
 
 use chrono::TimeDelta;
 use serde_json::{Value, json};
@@ -19,7 +18,7 @@ async fn rows(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-///: moderatorDid needs admin (403), refresh needs moderator (401,
+/// moderatorDid needs admin (403), refresh needs moderator (401,
 /// nothing written), and a non-member is refused on all five.
 #[crate::testing::cairn_test]
 async fn roles(pool: PgPool) {
@@ -102,7 +101,7 @@ async fn live_stats(pool: PgPool) {
     assert_eq!(v["stats"]["pendingCount"], 1);
 }
 
-/// : `refreshStats` on labeler 2's origin computes
+/// `refreshStats` on labeler 2's origin computes
 /// labeler 2's rows; each origin's `getLiveStats` serves its own.
 #[crate::testing::cairn_test]
 async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
@@ -144,7 +143,7 @@ async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
     assert_eq!(v["stats"]["pendingCount"], 2);
 }
 
-///: limit-2 pages walk every row once by (computedAt, id) desc; two
+/// Limit-2 pages walk every row once by (computedAt, id) desc; two
 /// rows sharing a computed_at page once each; bad cursors are 400.
 #[crate::testing::cairn_test]
 async fn historical_paging(pool: PgPool) {
@@ -226,7 +225,7 @@ async fn historical_paging(pool: PgPool) {
     assert_eq!(s, 400);
 }
 
-///: refresh errors and the reversed range.
+/// Refresh errors and the reversed range.
 #[crate::testing::cairn_test]
 async fn refresh_rules(pool: PgPool) {
     let e = env(&pool).await;
@@ -278,7 +277,7 @@ async fn refresh_rules(pool: PgPool) {
     assert_eq!(s, 400, "endDate is required");
 }
 
-///: listQueues serves each queue's live row, `{}` for a queue with
+/// listQueues serves each queue's live row, `{}` for a queue with
 /// none.
 #[crate::testing::cairn_test]
 async fn list_queues_serves_live_rows(pool: PgPool) {
@@ -318,7 +317,7 @@ async fn list_queues_serves_live_rows(pool: PgPool) {
     assert_eq!(by(q2), json!({}));
 }
 
-/// through XRPC: dids required, at most 100, DIDs only.
+/// Through XRPC: dids required, at most 100, DIDs only.
 #[crate::testing::cairn_test]
 async fn reporter_stats_params(pool: PgPool) {
     let e = env(&pool).await;

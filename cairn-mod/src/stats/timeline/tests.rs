@@ -73,7 +73,7 @@ fn audit(kind: &str, at: &str) -> serde_json::Value {
            "operation": {"type": kind, "sig": "x", "prev": null}})
 }
 
-///: record and account events on two days, an account frame from
+/// Record and account events on two days, an account frame from
 /// two relays counted once, full NSIDs, PLC days after the event days.
 #[crate::testing::cairn_test]
 async fn events_relay_rows_and_plc_history(pool: PgPool) {

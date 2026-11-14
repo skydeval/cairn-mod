@@ -1,11 +1,11 @@
-//! `POST /xrpc/tools.ozone.inbox.appealActionedSubject` (,;
-//! S6, S7). Any authenticated DID may call it for its own subjects; an
+//! `POST /xrpc/tools.ozone.inbox.appealActionedSubject`. Any authenticated
+//! DID may call it for its own subjects; an
 //! active member may file on an author's behalf.
 //!
 //! The checks and rows are [`crate::model::inbox::inbox_appeal`]; the
 //! transaction is [`crate::intake::Intake::file_inbox_appeal`]. The appeal
 //! is filed in the origin's labeler, except the taken-down screen's account
-//! appeal on the primary's origin. After the
+//! appeal on the primary's origin (`filing_labelers`). After the
 //! commit, the answer is the subject's `subjectView` itself, `isRead`
 //! against the subject DID's `subjects` watermark, its `subject` the
 //! appealed subject with the step-5 CID (step 10). The appeal writes no
@@ -125,7 +125,7 @@ async fn filing_labelers<M, I, R, A, D>(
 ///
 /// # Errors
 ///
-/// Every refusal of, or `500`.
+/// Every refusal of the checks, or `500`.
 pub async fn appeal_as<M, I, R, A, D>(
     st: &AppealRoute<M, I, R, A, D>,
     caller: &str,

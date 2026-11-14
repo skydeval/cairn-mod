@@ -37,7 +37,7 @@ fn header_of(v: &status::StatusView) -> String {
     status::StatusTemplate { status: v }.render().unwrap()
 }
 
-/// ,: the header names each identity unable to sign and
+/// The header names each identity unable to sign and
 /// each lost identity, and says when `key_dir` cannot be read or written;
 /// with none of it, no such line.
 #[test]

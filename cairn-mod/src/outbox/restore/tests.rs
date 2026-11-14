@@ -1,5 +1,5 @@
-//! The restore commands ( restore cases: (frozen
-//! rows), 's unfreeze, N449, N451; `restore-done` order; the window
+//! The restore commands (the restore cases: frozen rows, the unfreeze;
+//! `restore-done` order; the window
 //! read back by the own-takedown rule).
 
 use std::sync::Arc;
@@ -176,7 +176,7 @@ async fn release_labels_then_restore_done(pool: PgPool) {
     assert!(!release_labels(&pool).await.unwrap());
 }
 
-/// while labels are held a releasable pending negation is not
+/// While labels are held a releasable pending negation is not
 /// released (no label written); after `release-labels` it is.
 #[crate::testing::cairn_test]
 async fn the_negation_release_waits_for_the_label_hold(pool: PgPool) {
@@ -228,7 +228,7 @@ async fn the_negation_release_waits_for_the_label_hold(pool: PgPool) {
     assert_eq!(labels().await, 2);
 }
 
-/// N449: unfreezing a frozen record row also unfreezes the frozen blob rows
+/// Unfreezing a frozen record row also unfreezes the frozen blob rows
 /// of its target that its latest reversal named (clearing `dead`), not a
 /// blob of another target or one it did not name; `status` lists each blob
 /// under its record row; an unknown row is refused.

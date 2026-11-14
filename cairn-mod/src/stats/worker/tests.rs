@@ -1,5 +1,4 @@
-//! The stats computer's cycle and yesterday's gated finalization (
-//!,,;,).
+//! The stats computer's cycle and yesterday's gated finalization.
 
 use chrono::TimeDelta;
 use sqlx::PgPool;

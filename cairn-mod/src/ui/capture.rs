@@ -1,5 +1,4 @@
-//! Capturing a private post cairn does not hold yet ( "Which
-//! snapshot a reveal reads", "Context"; L27, L32, L52, L58).
+//! Capturing a private post cairn does not hold yet.
 //!
 //! cairn decodes every private post it captured where it shows it
 //! ([`crate::decode`]); there is no per-view step. A post a listing names
@@ -51,7 +50,7 @@ use crate::model::subject::Subject;
 /// The capture form's target.
 pub const CAPTURE_PATH: &str = "/ui/capture";
 
-/// Why a post may be captured on its own ( (a), (b)).
+/// Why a post may be captured on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Basis {
     /// An event on R's own subject key.

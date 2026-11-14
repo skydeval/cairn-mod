@@ -1,8 +1,6 @@
-//! the chain's commit-level rule, `last_data` and the `prevData`
-//! check, and the `#sync` reset rule, against genuine and tampered signed
-//! frames for k256 and p256 authors (relay-verification,,;
-//!, "A DID gap is persisted
-//! at once", "Gaps"; items 2, 2b, 15d, 16, 17, 18).
+//! The chain's commit-level rule, `last_data` and the `prevData` check, and
+//! the `#sync` reset rule, against genuine and tampered signed frames for
+//! k256 and p256 authors.
 //!
 //! Every invariant is read back from the tables: `relay_chain` (`last_rev`,
 //! `missing_revs`, `last_data`, the day counter), `relay_gap` and the
@@ -239,7 +237,7 @@ async fn clear_gaps(pool: &PgPool) {
         .unwrap();
 }
 
-/// : each commit-level keyless failure (`commit_missing`,
+/// Each commit-level keyless failure (`commit_missing`,
 /// `commit_invalid`, `frame_mismatch`, a signature not 64 bytes, a 64-byte
 /// one out of range for every curve) leaves `last_rev`, `missing_revs` and
 /// `last_data` untouched, counts its op and writes a DID gap; so does a
@@ -308,9 +306,12 @@ async fn keyless_commit_failures_leave_the_chain_untouched_and_gap(pool: PgPool)
             );
             assert!(a.gapped(&pool).await, "{name}: a DID gap");
         }
-        assert!(cap.text().contains("relay_invalid_rev"), "#279 kept");
+        assert!(
+            cap.text().contains("relay_invalid_rev"),
+            "the invalid-rev log kept"
+        );
 
-        // T4: a keyless failure of a commit touching no tracked URI.
+        // A keyless failure of a commit touching no tracked URI.
         clear_gaps(&pool).await;
         let mut f = a
             .create(&rev_at(-240), "zz-untracked", "u")
@@ -329,7 +330,7 @@ async fn keyless_commit_failures_leave_the_chain_untouched_and_gap(pool: PgPool)
         );
         assert!(a.gapped(&pool).await);
 
-        // A bad 64-byte signature: pending, so the chain steps as in 
+        // A bad 64-byte signature: pending, so the chain steps as unverified
         // and `last_data` is cleared; no gap until its bundle settles.
         clear_gaps(&pool).await;
         let r1 = rev_at(-200);
@@ -366,7 +367,7 @@ async fn keyless_commit_failures_leave_the_chain_untouched_and_gap(pool: PgPool)
     }
 }
 
-/// item 2b: a mixed frame (the commit verifies, one op verified, one
+/// A mixed frame (the commit verifies, one op verified, one
 /// `mst_mismatch`) steps once on the signed rev, sets `last_data`, counts
 /// both ops and writes one DID gap row; its genuine `prevData` passes.
 #[crate::testing::cairn_test]
@@ -423,7 +424,7 @@ async fn a_mixed_frame_steps_once_on_the_signed_rev(pool: PgPool) {
     assert!(!cap.text().contains("relay_prevdata_mismatch"));
 }
 
-/// item 15d: a verified far-future `#sync` writes its row and a gap and
+/// A verified far-future `#sync` writes its row and a gap and
 /// does not reset the chain.
 #[crate::testing::cairn_test]
 async fn a_verified_far_future_sync_writes_its_row_and_a_gap_but_no_reset(pool: PgPool) {
@@ -454,7 +455,7 @@ async fn a_verified_far_future_sync_writes_its_row_and_a_gap_but_no_reset(pool: 
     assert!(cap.text().contains("relay_future_rev"));
 }
 
-/// : a `prevData` other than `last_data` on a verified commit
+/// A `prevData` other than `last_data` on a verified commit
 /// (`since` = `last_rev`) is a DID gap and the step still moves; a matching
 /// or absent `prevData` writes none; a pending frame nulls `last_data`,
 /// and its bundle settling verified sets it again while `last_rev` is still
@@ -544,7 +545,7 @@ async fn the_prevdata_check_and_last_data(pool: PgPool) {
     }
 }
 
-/// : a `#sync` verified above `last_rev` resets the chain
+/// A `#sync` verified above `last_rev` resets the chain
 /// (`last_rev`, missing revs, `last_data`); one verified at or below it does
 /// not; a forged one (a bad 64-byte signature: `unchecked` against the
 /// current document; a short one: `bad_signature`) does not; an
@@ -633,7 +634,7 @@ async fn a_sync_resets_the_chain_only_when_verified_and_above_last_rev(pool: PgP
     }
 }
 
-/// : a tracked DID's commit touching no tracked URI makes no
+/// A tracked DID's commit touching no tracked URI makes no
 /// fetch (even when its signature fails against the current document),
 /// writes no row and parks nothing; when verified it moves `last_data`,
 /// when `unchecked` it clears it, and a replay at or below `last_rev`
@@ -704,7 +705,7 @@ async fn a_commit_with_no_tracked_op_moves_last_data_without_a_fetch_or_a_row(po
     }
 }
 
-///: the op cap's forced-gap step moves the chain as in  and
+/// The op cap's forced-gap step moves the chain as for an unverified commit and
 /// clears `last_data` (nothing was verified).
 #[crate::testing::cairn_test]
 async fn the_op_caps_forced_step_clears_last_data(pool: PgPool) {

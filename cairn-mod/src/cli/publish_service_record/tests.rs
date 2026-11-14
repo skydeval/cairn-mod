@@ -236,7 +236,7 @@ async fn the_mode_is_read_as_serve_reads_it(pool: PgPool) {
     );
 }
 
-/// Before  first start: the TOML lists; each record read back
+/// Before the first multi-labeler start: the TOML lists; each record read back
 /// first and, since none is published, created at `self`; the published
 /// mode recorded.
 #[crate::testing::cairn_test]
@@ -295,7 +295,7 @@ async fn both_records_are_read_back_then_created_and_the_mode_recorded(pool: PgP
     assert_eq!(service["repo"], SERVICE_DID);
     assert_eq!(service["collection"], SERVICE_COLLECTION);
     assert_eq!(service["rkey"], "self");
-    //  A6: in kryphocron_only too, every collection (the list
+    // In kryphocron_only too, every collection (the list
     // left out) and both subject types.
     assert!(
         service["record"].get("subjectCollections").is_none(),
@@ -522,7 +522,7 @@ fn the_private_record_lists_label_values_only() {
     assert_eq!(keys.len(), 6, "{keys:?}");
 }
 
-/// , A6: a moderation labeler with no twin lists the
+/// A moderation labeler with no twin lists the
 /// public collections and leaves `postPrivate` out; with one (the primary)
 /// the list is left out, so every collection, the private one included, is
 /// offered for reports to the public DID.
@@ -609,7 +609,7 @@ async fn the_private_labeler_alone_records_no_mode_and_needs_no_scope(pool: PgPo
     assert_eq!(published(&pool).await, None, "published_mode untouched");
 }
 
-///  A6: the public record needs no scope either; it is written
+/// The public record needs no scope either; it is written
 /// with every collection, and no mode is recorded.
 #[crate::testing::cairn_test]
 async fn the_public_record_needs_no_scope(pool: PgPool) {
@@ -671,7 +671,7 @@ async fn a_private_session_for_another_did_writes_nothing_at_all(pool: PgPool) {
     assert_eq!(published(&pool).await, None);
 }
 
-/// , once imported: `--labeler <did>` names any identity; it
+/// Once imported: `--labeler <did>` names any identity; it
 /// reads its labeler's lists from the database, writes to its `pds_url`,
 /// and records the publish like the UI (`labeler_publish` via `cli`, a
 /// fresh read-back, and the `config_change` rows).

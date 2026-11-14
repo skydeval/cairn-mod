@@ -1,4 +1,4 @@
-//! The account timeline (; `ozone/api/moderation/getAccountTimeline.ts`,
+//! The account timeline (`ozone/api/moderation/getAccountTimeline.ts`,
 //! ).
 //!
 //! Three sources, as Ozone's:
@@ -12,9 +12,9 @@
 //!    counted once per distinct `(kind, status, active, handle,
 //!    event_time)`, on the UTC day of the earliest copy's `received_at`.
 //!    Grouped by UTC day, path and type with `count(*)`; days descending,
-//!    then (gap recorded on ) account entries before record ones, then
+//!    then (a gap) account entries before record ones, then
 //!    path and type. A failure is the call's error.
-//! 2. **Account history:** none.
+//! 2. **Account history:** none (cairn has no PDS client for it).
 //! 3. **PLC history:** for a `did:plc`, the audit log (one bounded read);
 //!    `create`, `plc_operation` and `plc_tombstone` each count on the UTC day
 //!    of `createdAt`; other types are skipped. Any failure is logged as
@@ -139,8 +139,8 @@ pub fn plc_event_type(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// `did`'s timeline, its event history labeler `labeler_id`'s (
-///; the relay and PLC history is shared); `resolver` reads the PLC
+/// `did`'s timeline, its event history labeler `labeler_id`'s (the
+/// relay and PLC history is shared); `resolver` reads the PLC
 /// audit log.
 ///
 /// # Errors

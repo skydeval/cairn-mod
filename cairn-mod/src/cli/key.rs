@@ -91,7 +91,7 @@ fn refused(e: &KeyError) -> ExitCode {
 }
 
 /// The bare file name of `arg`: a name, or a path whose directory is
-/// `key_dir`.
+/// `key_dir` (cairn loads a generated key only from `key_dir`).
 fn file_name(dir: &KeyDir, arg: &str) -> Result<String, KeyError> {
     if !arg.contains('/') {
         return Ok(arg.to_owned());
@@ -208,8 +208,8 @@ fn toml_keys(loaded: &Loaded) -> TomlKeys {
 /// An identity's loaded active key, or why it did not load.
 pub type ActiveKey = Result<std::sync::Arc<crate::auth::key::SigningKey>, String>;
 
-/// Identity `did`'s active key, loaded as the key ring loads it (
-///), for an operator command that signs as it (`cairn admin labeler
+/// Identity `did`'s active key, loaded as the key ring loads it, for an
+/// operator command that signs as it (`cairn admin labeler
 /// probe`): `None` for a DID no identity has, `Some(Err(why))` when its
 /// active key does not load.
 ///

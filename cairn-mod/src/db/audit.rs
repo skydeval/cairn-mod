@@ -9,11 +9,11 @@
 //! the map, so absent and empty hash differently. Times are integer
 //! microseconds since the epoch (Postgres's own precision).
 //!
-//!  adds two link types: `config_change` (labeler, identity,
+//! Two more link types: `config_change` (labeler, identity,
 //! key, definition, role and publish changes) and `label_action`
 //! (labels-only label writes).
 //!
-//! **One chain per labeler**. Each labeler has its
+//! **One chain per labeler.** Each labeler has its
 //! own chain, with its own genesis, so a labeler's log never shares links
 //! with another's and deleting one labeler (and its chain) leaves every
 //! other chain verifying. A row's chain is:
@@ -33,7 +33,7 @@
 //! before it reads its chain's tip and the next `chain_seq`. That lock is
 //! one lock for every chain: it serializes each labeler's appends (what a
 //! chain needs) and also the other invariants the lock order builds on
-//!, so it stays as it was. [`verify`] recomputes every chain and
+//! so it stays as it was. [`verify`] recomputes every chain and
 //! reports every broken link per labeler; nothing is repaired.
 //!
 //! Databases written before the split hold one global chain; the re-link
@@ -103,36 +103,36 @@ pub struct NewEvent {
     pub appeal_label: Option<String>,
     /// The member who filed an inbox appeal on the author's behalf.
     pub appeal_submitted_by: Option<String>,
-    /// Where a takedown was enforced ( S11): `None` is `network`
+    /// Where a takedown was enforced: `None` is `network`
     /// (an outbox row was written), `appview` a label-only takedown.
     pub target_services: Option<String>,
-    /// : a takedown's or reversal's severity level.
+    /// A takedown's or reversal's severity level.
     pub severity_level: Option<String>,
-    /// : the strike count (0 included).
+    /// The strike count (0 included).
     pub strike_count: Option<i32>,
-    /// : when the strikes expire.
+    /// When the strikes expire.
     pub strike_expires_at: Option<DateTime<Utc>>,
-    /// : a takedown's joined policies string `J`.
+    /// A takedown's joined policies string `J`.
     pub policies: Option<String>,
-    /// : a priority score event's `score`.
+    /// A priority score event's `score`.
     pub priority_score: Option<i32>,
-    /// : `Some(true)` for a muted reporter's report, else null.
+    /// `Some(true)` for a muted reporter's report, else null.
     pub reporter_muted: Option<bool>,
-    /// : a `scheduleTakedownEvent`'s `executeAt`.
+    /// A `scheduleTakedownEvent`'s `executeAt`.
     pub execute_at: Option<DateTime<Utc>>,
-    /// : its `executeAfter`.
+    /// Its `executeAfter`.
     pub execute_after: Option<DateTime<Utc>>,
-    /// : its `executeUntil`.
+    /// Its `executeUntil`.
     pub execute_until: Option<DateTime<Utc>>,
-    /// : an email's subject line (`""` kept).
+    /// An email's subject line (`""` kept).
     pub email_subject_line: Option<String>,
-    /// : an email's content, only when non-empty.
+    /// An email's content, only when non-empty.
     pub email_content: Option<String>,
-    /// : whether the email was delivered.
+    /// Whether the email was delivered.
     pub email_is_delivered: Option<bool>,
-    /// : the event's labeler; `None` is the primary (1).
-    /// Hashed only when it is not 1, so every row written before 
-    /// hashes as it did.
+    /// The event's labeler; `None` is the primary (1).
+    /// Hashed only when it is not 1, so every row written before the column
+    /// existed hashes as it did.
     pub labeler_id: Option<i64>,
 }
 
@@ -249,10 +249,10 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
     );
     m.insert("created_by".into(), s(&e.created_by));
     m.insert("created_at".into(), micros(created_at));
-    // : the stored bytes as a byte string, only when set, so
+    // The stored bytes as a byte string, only when set, so
     // every row written before it hashes as it did.
     put_opt(&mut m, "modTool", e.mod_tool.clone().map(LexValue::Bytes));
-    // : each only when set, as `modTool`.
+    // Each only when set, as `modTool`.
     put_opt(
         &mut m,
         "appeal_action_type",
@@ -274,7 +274,7 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "target_services",
         e.target_services.as_deref().map(s),
     );
-    // : each only when set, as .
+    // Each only when set, as the appeal columns.
     put_opt(&mut m, "severity_level", e.severity_level.as_deref().map(s));
     put_opt(
         &mut m,
@@ -293,11 +293,11 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "reporter_muted",
         e.reporter_muted.map(LexValue::Bool),
     );
-    // : each only when set, as .
+    // Each only when set, as the strike columns.
     put_opt(&mut m, "execute_at", e.execute_at.map(micros));
     put_opt(&mut m, "execute_after", e.execute_after.map(micros));
     put_opt(&mut m, "execute_until", e.execute_until.map(micros));
-    // : each only when set.
+    // Each only when set.
     put_opt(
         &mut m,
         "email_subject_line",
@@ -309,7 +309,7 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
         "email_is_delivered",
         e.email_is_delivered.map(LexValue::Bool),
     );
-    // : the labeler, only when it is not the primary.
+    // The labeler, only when it is not the primary.
     put_opt(
         &mut m,
         "labeler_id",
@@ -448,7 +448,7 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     let chain = e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
     let (chain_seq, prev) = tip(conn, chain).await?;
     let hash = link_hash(&prev, &event_content(e, created_at));
-    // : `modTool`'s JSON decoding, bound as `jsonb` so the
+    // `modTool`'s JSON decoding, bound as `jsonb` so the
     // database derives the two unchained filter columns with Ozone's `->>`.
     let mod_tool_json = e
         .mod_tool
@@ -524,7 +524,7 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
 }
 
 /// The `service_state` key of the derived `modTool` columns' back-fill
-///: `null` before it starts, `{"after": <id>}` while it
+/// `null` before it starts, `{"after": <id>}` while it
 /// runs, `{"done": true}` once every older row is filled.
 pub const MOD_TOOL_BACKFILL_KEY: &str = "mod_tool_backfill";
 
@@ -532,7 +532,7 @@ pub const MOD_TOOL_BACKFILL_KEY: &str = "mod_tool_backfill";
 pub const MOD_TOOL_BACKFILL_BATCH: i64 = 500;
 
 /// Back-fill `mod_tool_name` and `mod_tool_batch_id` on the rows written
-/// before : bounded primary-key batches, each decoding the
+/// before those columns existed: bounded primary-key batches, each decoding the
 /// stored `mod_tool` bytes and updating both columns with the same
 /// expressions the insert uses, its progress kept under
 /// [`MOD_TOOL_BACKFILL_KEY`], so an interrupted run resumes and a finished
@@ -733,9 +733,9 @@ pub enum ChainTable {
     Event,
     /// `private_view`.
     PrivateView,
-    /// `config_change` ().
+    /// `config_change`.
     ConfigChange,
-    /// `label_action` ().
+    /// `label_action`.
     LabelAction,
 }
 
@@ -1125,7 +1125,7 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
             content,
         });
     }
-    //  two link tables, each its own page above `after`;
+    // The two newer link tables, each its own page above `after`;
     // the first PAGE of the merge lies within every table's first PAGE.
     links.extend(config_change_links(&mut *conn, after).await?);
     links.extend(label_action_links(&mut *conn, after).await?);
@@ -1284,11 +1284,11 @@ mod tests {
         w.event_id
     }
 
-    ///   (S3-03): rows with the new columns verify, an
+    /// Rows with the appeal and target columns verify, an
     /// edit of a stored `appeal_action_id` or `target_services` is reported,
     /// and `modEventView` carries the fields only when set.
     #[crate::testing::cairn_test]
-    async fn slice_3_columns_chain_and_view(pool: PgPool) {
+    async fn appeal_and_target_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{AppealColumns, Event, EventType, TARGET_APPVIEW};
         use crate::model::subject::Subject;
         let account = Subject::account("did:plc:author").unwrap();
@@ -1369,12 +1369,12 @@ mod tests {
         }
     }
 
-    ///  : email rows verify beside older
+    /// Email rows verify beside older
     /// rows; an in-place edit of `email_content` or `email_is_delivered` is
     /// reported; the view serves `subjectLine` (`""` kept), `content` only
     /// when stored, `isDelivered`, policies from `J` and the strike fields.
     #[crate::testing::cairn_test]
-    async fn slice_6_columns_chain_and_view(pool: PgPool) {
+    async fn email_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
         let account = Subject::account("did:plc:author").unwrap();
@@ -1466,11 +1466,11 @@ mod tests {
         }
     }
 
-    /// Slices 5's and 6's six chained columns, as : in the content
+    /// The schedule and email columns, as the appeal columns: in the content
     /// only when set, so a row written before either migration hashes as it
     /// did (the pinned hashes below have every one of them null).
     #[test]
-    fn slice_5_and_6_columns_are_in_the_content_only_when_set() {
+    fn schedule_and_email_columns_are_in_the_content_only_when_set() {
         let (e, t) = full_event();
         let base = link_hash(&GENESIS, &event_content(&e, t));
         type Set = fn(&mut NewEvent);
@@ -1506,11 +1506,11 @@ mod tests {
     }
 
     /// The merged insert, verify and content agree on every chained column:
-    /// a  `scheduleTakedownEvent` row and a  email row, written
+    /// a `scheduleTakedownEvent` row and an email row, written
     /// through `append_event` beside an older-shaped row, verify clean; an
-    /// edit of either slice's column is reported on that row alone.
+    /// edit of either row's column is reported on that row alone.
     #[crate::testing::cairn_test]
-    async fn slice_5_and_6_rows_chain_together(pool: PgPool) {
+    async fn schedule_and_email_rows_chain_together(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
         let account = Subject::account("did:plc:author").unwrap();
@@ -1558,11 +1558,11 @@ mod tests {
         }
     }
 
-    ///  five columns: each is in the content only when set, so a
+    /// The five appeal and target columns: each is in the content only when set, so a
     /// row without them hashes as before (the pinned hashes below), and each
     /// value changes the hash.
     #[test]
-    fn slice_3_columns_are_in_the_content_only_when_set() {
+    fn appeal_and_target_columns_are_in_the_content_only_when_set() {
         let (e, t) = full_event();
         let base = link_hash(&GENESIS, &event_content(&e, t));
         type Set = fn(&mut NewEvent);
@@ -1621,10 +1621,10 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    /// A row without `mod_tool` hashes exactly as before . The
+    /// A row without `mod_tool` hashes exactly as before the column. The
     /// expected values were computed by this code before `mod_tool` existed.
     #[test]
-    fn pre_2b_hashes_are_unchanged() {
+    fn pre_mod_tool_hashes_are_unchanged() {
         let (e, t) = full_event();
         let full = link_hash(&GENESIS, &event_content(&e, t));
         let bare = NewEvent {
@@ -1645,9 +1645,9 @@ mod tests {
         );
     }
 
-    /// : the event's labeler is in the hashed content only
+    /// The event's labeler is in the hashed content only
     /// when it is not the primary, so a primary event hashes exactly as
-    /// before  (the values above), and any other labeler's does not.
+    /// before the column (the values above), and any other labeler's does not.
     #[test]
     fn the_primary_labeler_leaves_the_hash_unchanged() {
         let (mut e, t) = full_event();
@@ -1662,7 +1662,7 @@ mod tests {
         assert_ne!(link_hash(&GENESIS, &event_content(&e, t)), before);
     }
 
-    /// : moving an event into another labeler's
+    /// Moving an event into another labeler's
     /// case space by hand, either way, breaks `audit verify` on that row.
     #[crate::testing::cairn_test]
     async fn a_hand_edited_labeler_breaks_the_chain(pool: PgPool) {
@@ -1741,12 +1741,12 @@ mod tests {
         out
     }
 
-    /// : `config_change` and `label_action` rows
+    /// `config_change` and `label_action` rows
     /// join the one chain beside events and reveals: the tip reads them, the
     /// verify scan walks them in `chain_seq` order, and an edit of either is
     /// reported on that row alone.
     #[crate::testing::cairn_test]
-    async fn slice_9_link_tables_join_the_one_chain(pool: PgPool) {
+    async fn link_tables_join_the_one_chain(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
         let account = Subject::account("did:plc:author").unwrap();
@@ -1988,7 +1988,7 @@ mod tests {
         .unwrap()
     }
 
-    /// A2: each labeler's chain starts at its own genesis and links only
+    /// Each labeler's chain starts at its own genesis and links only
     /// its own rows (an instance-wide change and a reveal on the primary's);
     /// verify reports per labeler; and removing every row of labeler 2 leaves
     /// the primary's chain verifying, untouched.
@@ -2044,7 +2044,7 @@ mod tests {
         assert!(report.broken.iter().all(|b| b.labeler_id == 1));
     }
 
-    /// Rewrite every row as the one global chain the binary before A2
+    /// Rewrite every row as the one global chain the binary before the split
     /// wrote.
     async fn globalize(pool: &PgPool) {
         let mut conn = pool.acquire().await.unwrap();
@@ -2107,7 +2107,7 @@ mod tests {
         out
     }
 
-    /// A2's re-link: a database written as one
+    /// The re-link: a database written as one
     /// global chain, rows of two labelers interleaved, is refused while one
     /// link is broken (nothing changes, the key stays pending), and once
     /// intact is re-linked: every row's content is as it was, every chain

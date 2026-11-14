@@ -1,5 +1,5 @@
 //! Strikes: the configured suspension thresholds
-//! (`[strikes] suspension`, P12), read by standing and by cairn's UI, and the
+//! (`[strikes] suspension`), read by standing and by cairn's UI, and the
 //! per-DID `account_strike` recompute.
 
 use std::collections::BTreeMap;
@@ -150,7 +150,7 @@ pub struct AccountStrike {
 }
 
 /// `did`'s `account_strike` row in labeler `labeler_id`'s case space (one
-/// standing per labeler, ,), if any.
+/// standing per labeler), if any.
 ///
 /// # Errors
 ///
@@ -170,7 +170,7 @@ pub async fn account_strike(
     .await
 }
 
-/// The recompute in labeler
+/// The recompute () in labeler
 /// `labeler_id`'s case space: over every event of that labeler on `did`
 /// (record and account subjects pooled) with a non-zero `strike_count`, the
 /// total, the active sum (no expiry, or one later than `now`, the caller's

@@ -1,5 +1,4 @@
-//! The scheduled-actions step (, S5-16; restore.md step 7b,
-//! scripted). It runs after the event replay and before `restore-done`,
+//! The scheduled-actions step (restore.md step 7b, scripted). It runs after the event replay and before `restore-done`,
 //! while the scheduler is held, so nothing fires in between.
 //!
 //! Like the state passes it works by final state, per account: the team's
@@ -19,7 +18,7 @@
 //! cancelling a row that fired or failed after the backup writes a cancel
 //! event and removes the `scheduled-takedown` tag: the manual step's known
 //! effects. The records carry no email fields: a schedule's email would be
-//! sent when it fires, and the replay never arranges an email ().
+//! sent when it fires, and the replay never arranges an email.
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;

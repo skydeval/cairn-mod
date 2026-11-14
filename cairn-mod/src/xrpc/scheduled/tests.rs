@@ -1,5 +1,5 @@
 //! `scheduleAction`, `listScheduledActions` and `cancelScheduledActions`
-//! end to end ( items 2, 15, 17(b), 17(d), 17(e); S5-04–S5-06).
+//! end to end.
 
 use std::sync::Arc;
 
@@ -96,7 +96,7 @@ async fn nothing_written(pool: &PgPool) {
     }
 }
 
-/// : the request-level refusals write nothing; the role comes
+/// The request-level refusals write nothing; the role comes
 /// before the shape.
 #[crate::testing::cairn_test]
 async fn request_refusals_write_nothing(pool: PgPool) {
@@ -170,9 +170,9 @@ async fn request_refusals_write_nothing(pool: PgPool) {
     );
 }
 
-/// items 1 (the scheduling half), 2 and 17(b): in `kryphocron_only`, a
+/// In `kryphocron_only`, a
 /// member is scheduled with its row, `scheduleTakedownEvent` (the times as
-/// given) and tag event, nothing else;  A6: a non-member is
+/// given) and tag event, nothing else; a non-member is
 /// scheduled the same way, an account being a public subject, with no E1
 /// call; a duplicate fails the pending check; an unknown action key is
 /// absent from `eventData`.
@@ -296,9 +296,8 @@ async fn schedule_in_kryphocron_only(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// step 4, Ozone's per-DID window check; unscoped answers (
-///); a past time, a taken-down account and the labels hold do not
-/// block.
+/// Ozone's per-DID window check; unscoped answers; a past time, a
+/// taken-down account and the labels hold do not block.
 #[crate::testing::cairn_test]
 async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
     let e = env(&pool).await;
@@ -367,7 +366,7 @@ async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
     assert_eq!(codes, [Some("InvalidRequest".to_owned())]);
 }
 
-///: an untracked DID's snapshot is stored, in its own transaction,
+/// An untracked DID's snapshot is stored, in its own transaction,
 /// before its event transaction; the DID is tracked after.
 #[crate::testing::cairn_test]
 async fn an_untracked_account_is_snapshotted_first(pool: PgPool) {
@@ -407,7 +406,7 @@ async fn an_untracked_account_is_snapshotted_first(pool: PgPool) {
     );
 }
 
-/// items 17(d) and 17(e),: the list's role and shape, the cancel's
+/// The list's role and shape, the cancel's
 /// role, a cancel past a protected `scheduled-takedown` tag and both restore
 /// holds, and one DID's failure leaving the others committed.
 #[crate::testing::cairn_test]
@@ -530,7 +529,7 @@ async fn list_and_cancel(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// : `scheduleAction` on labeler 2's origin writes a
+/// `scheduleAction` on labeler 2's origin writes a
 /// row, its events and its status in labeler 2's case space; each origin
 /// lists only its own rows; a cancel on the primary's origin finds nothing
 /// of labeler 2's to cancel.
@@ -631,7 +630,7 @@ async fn absent_from_the_private_origin(pool: PgPool) {
     assert_eq!(s, 200);
 }
 
-///, Q8: through `emitEvent` a triage member logs either type; it
+/// Through `emitEvent` a triage member logs either type; it
 /// schedules and cancels nothing.
 #[crate::testing::cairn_test]
 async fn emit_event_logs_the_two_types_only(pool: PgPool) {
@@ -680,7 +679,7 @@ async fn emit_event_logs_the_two_types_only(pool: PgPool) {
     );
 }
 
-/// : altering a stored `execute_at` on a `scheduleTakedownEvent`
+/// Altering a stored `execute_at` on a `scheduleTakedownEvent`
 /// row is detected; `emitEvent`'s two event types are logged only.
 #[crate::testing::cairn_test]
 async fn audit_and_the_logged_event_types(pool: PgPool) {

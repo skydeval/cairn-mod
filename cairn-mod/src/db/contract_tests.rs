@@ -4,7 +4,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::db::OrderedTx;
-use crate::db::indexes::{SLICE9_INDEXES, build};
+use crate::db::indexes::{LABELER_INDEXES, build};
 use crate::model::events::{Event, EventType, write_event};
 use crate::model::labeler::registry::Kind;
 use crate::model::labeler::setup::{self, SetupError};
@@ -43,7 +43,7 @@ async fn acknowledge(pool: &PgPool, labeler_id: i64) {
     tx.commit().await.unwrap();
 }
 
-/// step 4: refused before the backfill and before the indexes, with
+/// Refused before the backfill and before the indexes, with
 /// nothing changed; then it drops every old uniqueness, swaps the primary
 /// key, drops `parent_uris`, validates the foreign keys and sets its marker;
 /// a second run changes nothing; `cairn serve`'s index check still passes.
@@ -56,7 +56,7 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
     backfilled(&pool).await;
     match contract(&pool).await {
         Err(ContractError::IndexesNotReady(missing)) => {
-            assert_eq!(missing.len(), SLICE9_INDEXES.len());
+            assert_eq!(missing.len(), LABELER_INDEXES.len());
         }
         other => panic!("{other:?}"),
     }

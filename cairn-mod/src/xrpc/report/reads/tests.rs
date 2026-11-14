@@ -289,7 +289,7 @@ async fn paging_loses_and_repeats_nothing(pool: PgPool) {
     }
 }
 
-///,: a strict queue hides its `queryReports {queueId}` and its
+/// A strict queue hides its `queryReports {queueId}` and its
 /// reports' `getReport` from a caller who is neither an admin nor an active
 /// member; nothing else.
 #[crate::testing::cairn_test]

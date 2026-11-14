@@ -188,7 +188,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    ///  A6: what a labeler accepts, with no mode in it.
+    /// What a labeler accepts, with no mode in it.
     #[test]
     fn the_summary_says_what_the_labeler_accepts() {
         // With a twin: every collection (the list left out).

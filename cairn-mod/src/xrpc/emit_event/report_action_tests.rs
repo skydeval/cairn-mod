@@ -1,5 +1,4 @@
-//! `reportAction` on `emitEvent` end to end (,,
-//! by construction, R3, R7).
+//! `reportAction` on `emitEvent` end to end.
 
 use axum::http::HeaderValue;
 use chrono::{DateTime, Utc};
@@ -98,7 +97,7 @@ async fn chain_tip(pool: &PgPool) -> (i64, i64) {
         .unwrap()
 }
 
-///: an acknowledge with `{ids: [r1]}` closes r1 `linked` with the
+/// An acknowledge with `{ids: [r1]}` closes r1 `linked` with the
 /// event's id, appends it and sets the note; report times are never earlier
 /// than the event's; `{all}` skips assigned, escalated and permanently
 /// claimed reports; an account event never reaches the account's records.
@@ -202,7 +201,7 @@ async fn an_acknowledge_closes_linked_reports(pool: PgPool) {
     assert_eq!((kind.as_str(), meta), ("escalationActivity", None));
 }
 
-///: `{ids: [a closed report]}` is `400` and writes no event, status,
+/// `{ids: [a closed report]}` is `400` and writes no event, status,
 /// label, outbox, audit or report row; the takedown's capture read never
 /// runs (the lock-free check).
 #[crate::testing::cairn_test]

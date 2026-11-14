@@ -1,5 +1,5 @@
 //! The service-layer calls the UI makes that need cairn's source clients
-//!. The
+//! (UI handlers call the same service layer as XRPC). The
 //! intake and the `emitEvent` route are generic over their clients;
 //! [`UiService`] erases them so [`super::UiState`] stays one type, and a
 //! test can stand in its own.
@@ -48,7 +48,7 @@ pub trait UiService: Send + Sync + 'static {
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 
-    /// : [`Self::emit`] for a `modEventEmail`, with the
+    /// [`Self::emit`] for a `modEventEmail`, with the
     /// send's outcome when it sent (the composer's `busy` is read from it;
     /// not a wire field). A service without a send path cannot email.
     fn emit_email(
@@ -59,7 +59,7 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { Err(XrpcError::internal()) })
     }
 
-    /// : `did`'s handle from an identity resolution (the DID
+    /// `did`'s handle from an identity resolution (the DID
     /// document's `alsoKnownAs`), for an account cairn stores no identity
     /// for, as `getRepos` falls back to one. The resolver's in-memory cache
     /// only: no row is written. A service without a resolver knows none.
@@ -68,9 +68,9 @@ pub trait UiService: Send + Sync + 'static {
     }
 
     /// A moderator's manual re-read of the record `uri` by `did`
-    /// ([`Intake::manual_reread`]): a new E5 re-read episode where
-    /// "When the re-read stops" starts one, then a completed read like any
-    /// other. A service without source clients cannot read.
+    /// ([`Intake::manual_reread`]): a new E5 re-read episode (as a stopped
+    /// re-read starts one), then a completed read like any other. A service
+    /// without source clients cannot read.
     fn manual_reread<'a>(
         &'a self,
         _uri: &'a str,
@@ -128,7 +128,7 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { Err(XrpcError::internal()) })
     }
 
-    /// : an admitted `scheduleAction` by the signed-in member
+    /// An admitted `scheduleAction` by the signed-in member
     /// `member` (moderator+, checked by the caller), exactly as the XRPC
     /// method runs it ([`crate::xrpc::scheduled::run_schedule`]). A service
     /// without source clients cannot schedule.
@@ -140,7 +140,7 @@ pub trait UiService: Send + Sync + 'static {
         Box::pin(async { Err(XrpcError::internal()) })
     }
 
-    /// : every labeler identity whose key is
+    /// Every labeler identity whose key is
     /// loaded, for a labels-only labeler's manual writes. A service without
     /// them cannot write labels.
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {

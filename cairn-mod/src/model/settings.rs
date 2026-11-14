@@ -1,10 +1,10 @@
 //! Settings: Ozone's `tools.ozone.setting.*`
 //! options, stored and served as Ozone has them.
 //!
-//! - [`list`]: `listOptions`;
-//! - [`upsert`]: `upsertOption` with its gates and the validators
-//!   of the five keys;
-//! - [`remove`]: `removeOptions`;
+//! - [`list`] for `listOptions`;
+//! - [`upsert`] for `upsertOption` with its gates and the validators
+//!   of the five keys ([`validate`]);
+//! - [`remove`] for `removeOptions`;
 //! - the readers the server uses, each reading the instance row owned by the
 //!   service DID with no lock at the start of its request or batch:
 //!   [`protected_tags`], [`policy_list`], [`priority_pair`].
@@ -154,8 +154,8 @@ pub struct ListQuery {
     pub keys: Vec<String>,
 }
 
-/// `listOptions` for `caller` in labeler `labeler_id`'s settings (
-///: instance scope is the labeler's, personal scope is per member per
+/// `listOptions` for `caller` in labeler `labeler_id`'s settings
+/// (instance scope is the labeler's, personal scope is per member per
 /// labeler) on an instance whose service DID is `service_did`: the page and
 /// its cursor (the last row's id whenever the page is non-empty).
 ///
@@ -253,7 +253,7 @@ pub async fn instance_value(
 }
 
 /// The roles whose instance rows a caller of token tier `role` may change
-/// ( step 3; : the caller's tier is its Ozone token on
+/// (the caller's tier is its Ozone token on
 /// the labeler).
 pub fn manageable_roles(role: Role) -> &'static [&'static str] {
     match role {
@@ -356,7 +356,7 @@ pub async fn upsert(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    // Insert, else update the labeler's row (: the uniqueness
+    // Insert, else update the labeler's row (the uniqueness
     // key gains `labeler_id`, so no key is named as a conflict target).
     let inserted = sqlx::query(
         "INSERT INTO setting (key, did, value, description, manager_role, scope, created_by,
@@ -485,7 +485,7 @@ pub async fn remove(
 }
 
 // ---------------------------------------------------------------------------
-// The validators
+// The validators (`ozone/setting/validators.ts`)
 // ---------------------------------------------------------------------------
 
 fn bad(msg: impl Into<String>) -> XrpcError {

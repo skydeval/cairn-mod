@@ -1,7 +1,6 @@
-//! The parity slices' steps as pure plans: strikes and the
-//! `suspensionStart` marker (), scheduled actions (), the
-//! statistics refresh (), link safety (), and the standing
-//! report (earlier migrations).
+//! The later restore steps as pure plans: strikes and the
+//! `suspensionStart` marker, scheduled actions, the statistics refresh,
+//! link safety, and the standing report (the inbox and email).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -66,7 +65,7 @@ fn strike(did: &str, count: i32, exp: Option<DateTime<Utc>>) -> StrikeRecord {
 }
 
 // ---------------------------------------------------------------------------
-// 
+// Strikes and suspensionStart
 // ---------------------------------------------------------------------------
 
 /// Strikes ride only on the takedowns and reversals passes' events, one
@@ -306,7 +305,7 @@ fn a_reissued_suspension_keeps_its_original_start() {
 }
 
 // ---------------------------------------------------------------------------
-// 
+// Scheduled actions
 // ---------------------------------------------------------------------------
 
 fn sched(subject: &str, pending: bool, at_: Option<DateTime<Utc>>) -> ScheduleRecord {
@@ -423,7 +422,7 @@ fn a_schedule_record_takes_no_email_fields() {
 }
 
 // ---------------------------------------------------------------------------
-// 
+// Statistics refresh
 // ---------------------------------------------------------------------------
 
 /// From the backup's date to yesterday, in ranges of at most 100 days, only
@@ -471,8 +470,8 @@ fn the_stats_refresh_runs_in_ranges_of_at_most_100_days() {
     assert!(p.report.join("\n").contains("has not caught up"));
 }
 
-/// Every plan reports the inbox's losses and the email rules (slices 3 and
-/// 6), dry run included.
+/// Every plan reports the inbox's losses and the email rules, dry run
+/// included.
 #[test]
 fn every_plan_reports_the_inbox_losses_and_the_email_rules() {
     let p = plan(&[], t0()).unwrap();
@@ -485,7 +484,7 @@ fn every_plan_reports_the_inbox_losses_and_the_email_rules() {
 }
 
 // ---------------------------------------------------------------------------
-// 
+// Link safety
 // ---------------------------------------------------------------------------
 
 /// Horizon's link service's normalization, on the WHATWG parser.
@@ -763,7 +762,7 @@ fn feeds_ties_and_decisions() {
     let p = link_safety::plan(&li, &LinkFacts::default());
     assert!(!items(&p).iter().any(|(k, _)| k == "url added.example/x"));
     // cairn holds no rule for the key, and the feed lists it no longer
-    // (#337: never "cairn already holds it").
+    // (never "cairn already holds it").
     let line = |p: &link_safety::LinkPlan| {
         p.report
             .iter()

@@ -6,19 +6,19 @@
 //! `#identity`, `#sync`, `#info`); `op = -1` is an error frame. A commit's
 //! `blocks` is a CAR file; it is kept as bytes and only searched for the
 //! block an op names (the hash-checked [`super::car_index::CarIndex`];
-//!  [`find_block`] stays for its own uses), which the consumer
+//! the unhashed [`find_block`] stays for its own uses), which the consumer
 //! CID-checks and stores as published. Record content is never decoded
 //! here.
 //!
 //! For relay verification a `#commit` also keeps
 //! its `commit` CID, `prevData`, each op's `prev` and `tooBig`, and a
-//! `#sync` its `blocks`. These were not read by , so one that is
+//! `#sync` its `blocks`. These were not read before verification, so one that is
 //! absent or malformed is `None` (or false, or empty) rather than making
 //! the frame undecodable.
 //!
 //! A frame that cannot be decoded is [`FrameError::Undecodable`], carrying
-//! the DID when the body still names one (the gap rules of tell the
-//! two apart).
+//! the DID when the body still names one (the gap rules tell the two
+//! apart).
 //!
 //! The encoders ([`encode_frame`], [`car`]) build frames for the relay
 //! stubs; `#commit` and `#sync` frames with signed commits and real MSTs
@@ -105,8 +105,8 @@ pub struct Commit {
     pub ops: Vec<Op>,
     /// The CAR of blocks, as sent (never decoded beyond its framing).
     pub blocks: Vec<u8>,
-    /// The frame's `commit` CID (the signed commit; relay-verification
-    ///); `None` when absent or not a CID.
+    /// The frame's `commit` CID (the signed commit); `None` when absent or
+    /// not a CID.
     pub commit: Option<Cid>,
     /// `prevData`: the previous commit's `data` (Sync 1.1); `None` when
     /// absent or not a CID.
@@ -296,8 +296,8 @@ fn op_of(v: &LexValue) -> Option<Op> {
 }
 
 /// An optional CID field: `None` when absent, null or not a CID (the
-/// verifier treats a missing commit CID as `commit_missing`;  never
-/// needed these, so a bad one does not make the frame undecodable).
+/// verifier treats a missing commit CID as `commit_missing`; decoding before
+/// verification never needed these, so a bad one does not make the frame undecodable).
 fn cid_field(m: &BTreeMap<String, LexValue>, k: &str) -> Option<Cid> {
     get(m, k).and_then(LexValue::as_cid).cloned()
 }
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(decode(&f).unwrap(), Frame::Other { seq: Some(9) });
     }
 
-    /// each new field present, absent and malformed.
+    /// Each verification field present, absent and malformed.
     #[test]
     fn the_verification_fields_are_kept_absent_or_malformed_as_none() {
         let (c1, _) = block("commit");

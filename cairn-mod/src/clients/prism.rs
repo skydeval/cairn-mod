@@ -29,7 +29,7 @@
 //! take a token at once when one is free and otherwise wait up to 2 s;
 //! [`CallClass::Background`] calls take one only while at least
 //! [`BACKGROUND_RESERVE`] remain, and otherwise wait ([`CallClass::BackgroundNow`],
-//!  scheduler, does not wait: no token at once is no call); the scope watcher and
+//! the scheduler's, does not wait: no token at once is no call); the scope watcher and
 //! the probe ([`CallClass::Exempt`]) take tokens like interactive calls. A
 //! `429` from prism is a failed read of that call and pauses the bucket for
 //! its `Retry-After` (at most 60 s), or 5 s without one.
@@ -80,7 +80,7 @@ pub enum CallClass {
     /// The scope watcher and the E5 probe: like interactive, never held back
     /// by the reserve.
     Exempt,
-    ///  scheduler: the background reserve
+    /// The scheduler: the background reserve
     /// rule, but never waiting. With no token at once the call is not sent
     /// ([`BucketBusy`]): a failed E5 read on neither failure clock, which
     /// rests on the PDS read.
@@ -220,7 +220,7 @@ pub enum PrismReadError {
     #[error("prism answered 429")]
     RateLimited,
     /// This client may not call the method (the private labeler's client
-    /// calls `getRestoreStates` only,). Nothing was sent.
+    /// calls `getRestoreStates` only). Nothing was sent.
     #[error("this prism client may not call {0}")]
     NotAllowed(String),
 }
@@ -673,7 +673,7 @@ mod tests {
         assert!(bucket.acquire(CallClass::Interactive).await.is_ok());
     }
 
-    ///  (, (c)): a burst of the scheduler's calls
+    /// A burst of the scheduler's calls
     /// never takes the reserve report intake needs, and never waits.
     #[tokio::test(start_paused = true)]
     async fn the_schedulers_class_keeps_the_reserve_and_never_waits() {

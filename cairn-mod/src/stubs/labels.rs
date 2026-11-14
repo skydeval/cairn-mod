@@ -1,12 +1,11 @@
-//! The label-consumer stub: what prism does with cairn's labels (design
-//! E2), so verification can watch enforcement without prism.
+//! The label-consumer stub: what prism does with cairn's labels, so a
+//! tester can watch enforcement without prism.
 //!
 //! It subscribes to `cairn` (cairn's `subscribeLabels` WebSocket URL) from
 //! cursor 0 and keeps, per subject, `{"hidden", "removed", "restore"}` in
 //! its state's `subjects`:
 //!
-//! - `!takedown`: hidden, and removed when `removeOnTakedown` (prism's
-//!    onwards); `!suspend` and `!hide`: hidden only;
+//! - `!takedown`: hidden, and removed when `removeOnTakedown`; `!suspend` and `!hide`: hidden only;
 //! - a negation: no longer hidden; a removed subject is restored by reading
 //!   the author's PDS (`pds`, the PDS stub or a real one) per prism's retry
 //!   table: the record or an active account → `restored`; a takedown answer
@@ -38,8 +37,7 @@
 //!   URI and any private-DID account label are dropped and counted in
 //!   `dropped`.
 //!
-//! **Signatures and replay generations (,, items 7
-//! and 11).**
+//! **Signatures and replay generations.**
 //!
 //! - `labelKeys` (`{"<labeler DID>": "z…"}`, the `#atproto_label`
 //!   multikey its document names): every label from a listed DID is
@@ -545,7 +543,7 @@ async fn consume(c: Ctl, private: bool) {
                             cursor = cursor.max(seq);
                         }
                         // prism's answer to `FutureCursor` (cairn restored
-                        // from a backup,, E2): replay this labeler
+                        // from a backup): replay this labeler
                         // from 0 as a new generation.
                         if future_cursor(&body) {
                             cursor = 0;

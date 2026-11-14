@@ -1,8 +1,7 @@
-//!  contract step, `cairn migrate --contract` ( design
-//! step 4).
+//! The contract step, `cairn migrate --contract`.
 //!
 //! A separate operator command, never part of `cairn migrate`'s set, meant
-//! to run while the  `cairn serve` serves. It **refuses**, changing
+//! to run while the new `cairn serve` serves. It **refuses**, changing
 //! nothing, unless the first start's backfill has finished
 //! (`service_state.labelers_backfilled`) and every index of the index step is
 //! valid and ready ([`super::indexes::not_ready`]). Then:
@@ -42,15 +41,15 @@ const ATTEMPTS: u32 = 5;
 /// Why the contract step refused or stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum ContractError {
-    /// The first start's backfill has not finished: start the 
+    /// The first start's backfill has not finished: start the new
     /// `cairn serve` once first. Nothing was changed.
     #[error(
-        "the  backfill has not finished (service_state.{BACKFILLED_KEY} is not set): start the new cairn serve once, then run cairn migrate --contract"
+        "the backfill has not finished (service_state.{BACKFILLED_KEY} is not set): start the new cairn serve once, then run cairn migrate --contract"
     )]
     NotBackfilled,
     /// Indexes of the index step are not valid and ready: run `cairn
     /// migrate` first. Nothing was changed.
-    #[error(" indexes are not valid and ready: {}; run cairn migrate first", .0.join(", "))]
+    #[error("indexes are not valid and ready: {}; run cairn migrate first", .0.join(", "))]
     IndexesNotReady(Vec<&'static str>),
     /// A statement failed; what ran before it stays, and the next run
     /// resumes.
@@ -239,7 +238,7 @@ pub async fn contract(pool: &PgPool) -> Result<Contracted, ContractError> {
         .map_err(step_err("parent_uris"))?;
         out.parent_uris_dropped = true;
     }
-    // `member.role`: read only by the role import (), so dropped
+    // `member.role`: read only by the role import, so dropped
     // once that import has run (its marker set); before that it stays.
     let role_column: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns

@@ -1,5 +1,4 @@
-//! Link-safety rule writes (–, replace,;
-//! U2–U5; Q1–Q3, Q6), ported from .
+//! Link-safety rule writes, ported from .
 //!
 //! Every write runs in one [`SafelinkTx`]: the safelink lock first, then one
 //! clock read, then a read of the rule at `(url, pattern)`, then the
@@ -28,7 +27,7 @@
 //! `pattern`/`action`/`reason` values and cairn's own checks (URL length,
 //! U+0000). So a triage write with a bad value is `401`. A URL over 2,000
 //! bytes on `updateRule` or `removeRule` is `400 InvalidRequest`, where
-//! Ozone answers `400 RuleNotFound` (noteN5).
+//! Ozone answers `400 RuleNotFound`.
 //!
 //! **Logs.** After commit, one `safelink_rule_changed` line per
 //! event, in id order ([`log_events`]), with the event id, type, pattern,
@@ -295,7 +294,7 @@ pub(crate) struct NewEvent<'a> {
     pub(crate) comment: Option<&'a str>,
 }
 
-/// Insert one event (inside the safelink lock, U2).
+/// Insert one event (inside the safelink lock).
 pub(crate) async fn insert_event(
     conn: &mut PgConnection,
     e: &NewEvent<'_>,

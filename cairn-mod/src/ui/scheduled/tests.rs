@@ -1,5 +1,4 @@
-//! The Scheduled actions screen and the account screen's pending schedule
-//!.
+//! The Scheduled actions screen and the account screen's pending schedule.
 
 use sqlx::PgPool;
 
@@ -107,7 +106,7 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
 }
 
 /// The deferred line appears only for a due pending row the scheduler
-/// deferred (S5-11).
+/// deferred.
 #[crate::testing::cairn_test]
 async fn the_deferred_line(pool: PgPool) {
     let e = env(&pool, false).await;
@@ -142,7 +141,7 @@ async fn the_deferred_line(pool: PgPool) {
     );
 }
 
-/// S5-11: the distance from now is the database clock's, with the host's
+/// The distance from now is the database clock's, with the host's
 /// clock 5 minutes off either way.
 #[crate::testing::cairn_test]
 async fn distance_reads_the_database_clock_on_a_skewed_host(pool: PgPool) {
@@ -186,7 +185,7 @@ async fn skewed_child() {
     crate::testing::skew::ok();
 }
 
-///: the account screen shows a pending schedule with Cancel for
+/// The account screen shows a pending schedule with Cancel for
 /// moderators only; after the cancel it is gone and the tag removed.
 #[crate::testing::cairn_test]
 async fn the_account_screens_pending_schedule(pool: PgPool) {

@@ -121,7 +121,7 @@ async fn the_typed_readers(pool: PgPool) {
     );
 }
 
-/// : each moderation labeler has its own instance settings,
+/// Each moderation labeler has its own instance settings,
 /// and an upsert of one labeler's key leaves the other's row as it was.
 #[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_settings(pool: PgPool) {

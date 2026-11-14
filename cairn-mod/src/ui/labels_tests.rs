@@ -108,7 +108,7 @@ async fn serve(pool: &PgPool, labelers: Labelers) -> String {
 
 async fn sign_in(pool: &PgPool, did: &str, role: Role) -> (String, String) {
     add_member(pool, did, role).await.unwrap();
-    // The same role on every labeler so far (: the labels
+    // The same role on every labeler so far (the labels
     // page acts with the member's grants on its labeler).
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)

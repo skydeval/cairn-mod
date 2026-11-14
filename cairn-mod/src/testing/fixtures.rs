@@ -76,7 +76,7 @@ pub struct EventFixture {
 }
 
 impl EventFixture {
-    /// Set the event's labeler (; default 1, the primary).
+    /// Set the event's labeler (default 1, the primary).
     pub fn labeler(mut self, id: i64) -> Self {
         self.labeler_id = id;
         self
@@ -347,7 +347,7 @@ pub struct OutboxFixture {
     /// A blob row's `parents` pairs.
     parents: Vec<String>,
     /// An account or record row's holders; `None`: the primary's when
-    /// applied (as the  backfill leaves a row).
+    /// applied (as the holders backfill leaves a row).
     holders: Option<Vec<i64>>,
     target_did: String,
     target_url: String,
@@ -355,7 +355,7 @@ pub struct OutboxFixture {
     generation: i64,
     pushed_generation: i64,
     pushed_applied: bool,
-    /// Written as the pre- binary writes it ([`Self::legacy`]).
+    /// Written as the pre-holders binary writes it ([`Self::legacy`]).
     legacy: bool,
 }
 
@@ -379,9 +379,9 @@ impl OutboxFixture {
         }
     }
 
-    /// Write the row as the pre- binary does: `parent_uris` (the
+    /// Write the row as the pre-holders binary does: `parent_uris` (the
     /// URIs of the blob pairs) and no `holders` or `parents`, for the tests
-    /// of the  backfill (and of databases before its expand step).
+    /// of the holders backfill (and of databases before its expand step).
     pub fn legacy(mut self) -> Self {
         self.legacy = true;
         self

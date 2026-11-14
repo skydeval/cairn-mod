@@ -1,5 +1,5 @@
-//! The startup rewrite and merge (: `did:web` rename, and
-//! merge, URL-only rename; the freeze and reconcile-failed
+//! The startup rewrite and merge (`did:web` rename, merge, URL-only
+//! rename; the freeze and reconcile-failed
 //! rules; idempotence).
 
 use sqlx::PgPool;
@@ -78,7 +78,7 @@ async fn set(pool: &PgPool, id: i64, sql: &str) {
     .unwrap();
 }
 
-/// rows stored under `a` move to `b`; a takedown's row at `b` for
+/// Rows stored under `a` move to `b`; a takedown's row at `b` for
 /// the same record merges with them; a second start rewrites nothing.
 #[crate::testing::cairn_test]
 async fn a_did_web_rename_moves_rows_and_merges_collisions(pool: PgPool) {
@@ -191,8 +191,8 @@ async fn a_merge_revives_dead_rows_and_repoints_pending_negations(pool: PgPool) 
     );
 }
 
-/// : a merge unions `holders` and `parents`
-/// and derives `applied` from the union, keeping  ref.
+/// A merge unions `holders` and `parents` and derives `applied` from the
+/// union, keeping the latest takedown's ref.
 #[crate::testing::cairn_test]
 async fn a_merge_unions_holders_and_parents(pool: PgPool) {
     let a = OutboxFixture::record(&post("r"), "bafyr")
@@ -263,7 +263,7 @@ async fn an_all_confirmed_merge_pushes_nothing(pool: PgPool) {
     assert_eq!((rows[0].generation, rows[0].pushed_generation), (2, 2));
 }
 
-/// a `did:plc` target whose URL changed: rows under the old URL with
+/// A `did:plc` target whose URL changed: rows under the old URL with
 /// the same DID are rewritten to the new URL.
 #[crate::testing::cairn_test]
 async fn a_url_only_rename_is_rewritten(pool: PgPool) {

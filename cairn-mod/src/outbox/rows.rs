@@ -1,6 +1,4 @@
-//! Outbox rows, the covered set and the blob CID rules (
-//! "Target", "Rows", "How events change rows", "Outbox row lock order";
-//!, "Which CIDs are accepted"; L39, L45, L67).
+//! Outbox rows, the covered set and the blob CID rules.
 //!
 //! Rows are written **by target match, in every mode**. The pieces,
 //! in the order an event path uses them:
@@ -64,19 +62,17 @@
 //! it leaves empty. While another labeler holds a row its ref and
 //! `record_cid` are those of the push the PDS holds. An applied row with no
 //! holder recorded (written before the backfill) counts as the primary's.
-//! `parent_uris` is no longer read or written (the contract step drops it,
-//!).
+//! `parent_uris` is no longer read or written (the contract step drops it).
 //!
 //! **Label-only takedowns** ([`TargetMatch::Unmatched`]) write no row,
 //! whatever rows exist from earlier; they log `pds_target_unmatched` and
 //! leave an [`OutboxNote`] for the Outbox screen's count. A reversal never
 //! resolves: it updates the subject's existing rows at every target.
 //!
-//! Terminal-9 nits N844/N846 (a `!takedown` outside `full` editing an
-//! account row's `negation_released_unconfirmed_uris`) no longer apply:
-//! those columns were removed with the restore-state check (migration
-//! 0007), and no takedown path here writes a row of a subject whose PDS
-//! matched no target.
+//! A `!takedown` outside `full` no longer edits an account row's
+//! `negation_released_unconfirmed_uris`: those columns were removed with the
+//! restore-state check (migration 0007), and no takedown path here
+//! writes a row of a subject whose PDS matched no target.
 //!
 //! CIDs here are canonical CIDv1 base32 strings. A refusal never carries a
 //! submitted CID: every message is fixed text. The covered-set walk
@@ -129,8 +125,8 @@ pub enum TargetMatch {
 }
 
 impl TargetMatch {
-    /// Whether a takedown with this match writes outbox rows.  stores
-    /// it on the event.
+    /// Whether a takedown with this match writes outbox rows. It is stored
+    /// on the event (`target_services`).
     pub fn writes_rows(&self) -> bool {
         matches!(self, Self::Matched(_))
     }
@@ -274,8 +270,8 @@ const NOT_A_BLOB_CID: &str = "subjectBlobCids holds an entry that is not a blob 
 const NOT_IN_RECORD: &str = "a media CID is not named by this record; take down the post instead";
 const NOT_READ: &str = "this record has not been read yet; refresh it and retry";
 
-/// The caller's `subjectBlobCids`, checked before any read ( "Which
-/// CIDs are accepted"): empty is accepted on every event; a non-empty list
+/// The caller's `subjectBlobCids`, checked before any read: empty is
+/// accepted on every event; a non-empty list
 /// only on a record subject's label, takedown, mute or unmute, each entry a
 /// raw sha2-256 CIDv1 in any multibase. Returns the canonical CIDs,
 /// deduplicated, in canonical order.
@@ -418,7 +414,7 @@ pub struct Changed {
     pub id: i64,
     /// Its new generation.
     pub generation: i64,
-    /// A blob row; else an account or
+    /// A blob row (which holds no negation); else an account or
     /// record row.
     pub blob: bool,
 }
@@ -439,7 +435,7 @@ pub struct RowsWritten {
 /// One takedown's rows.
 #[derive(Debug, Clone, Copy)]
 pub struct Takedown<'a> {
-    /// The labeler whose takedown it is.
+    /// The labeler whose takedown it is (it becomes a holder).
     pub labeler_id: i64,
     /// The subject DID (the record's author).
     pub did: &'a str,
@@ -828,7 +824,7 @@ pub async fn write_takedown_rows(
     out.changed
         .extend(upsert_subject_row(tx, target, t, &reference, now).await?);
     if let Some(uri) = t.uri {
-        // : each labeler's post takedown covers the post's
+        // Each labeler's post takedown covers the post's
         // blobs on its own, whether or not its record row push ran.
         let pair = [parent_pair(t.labeler_id, uri)];
         for cid in &t.covered.cids {
@@ -851,8 +847,8 @@ pub async fn write_takedown_rows(
     Ok(out)
 }
 
-/// Write labeler `labeler_id`'s reversal's rows (, any mode; 
-///), in its event transaction after the event is written: the labeler
+/// Write labeler `labeler_id`'s reversal's rows (any mode), in its event
+/// transaction after the event is written: the labeler
 /// leaves the holders of the subject's account rows (`uri` `None`) or
 /// record rows at every target, and a row it leaves with no holder goes to
 /// `applied = false`; one another labeler still holds changes no desired
@@ -1053,7 +1049,7 @@ pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize,
         .into_iter()
         .flat_map(|(t, c, ps)| ps.into_iter().map(move |p| (t.clone(), c.clone(), p)))
         .collect();
-    // : the blob joins for **every** holder of the record row.
+    // The blob joins for **every** holder of the record row.
     let mut todo: Vec<(&str, &str, &str, &str, Vec<String>)> = Vec::new();
     for (target_did, target_url, reference, holders) in &records {
         let pairs: Vec<String> = effective_holders(true, holders)

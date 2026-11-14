@@ -1,5 +1,5 @@
-//! the consumer stays alive after every hostile case
-//!.
+//! The consumer stays alive after every hostile case (no panic, consumer
+//! alive).
 //!
 //! One consumer reads every hostile frame the suite builds, through
 //! [`Consumer::handle`] as it reads them off the socket. After each case
@@ -104,8 +104,8 @@ struct Case {
     bytes: Vec<u8>,
 }
 
-/// Every built hostile case ( items 2, 6, 9-13, 15d's `#sync`, and the
-/// decoder's refusals), each followed by its probe.
+/// Every built hostile case (the refused classes, the far-future `#sync`,
+/// and the decoder's refusals), each followed by its probe.
 fn hostile_cases(feed: &mut Feed) -> Vec<(Case, Probe)> {
     let mut out: Vec<(Case, Probe)> = Vec::new();
     let (other, _) = post("not the commit");
@@ -373,7 +373,7 @@ async fn the_consumer_is_alive_after_every_hostile_case(pool: PgPool) {
         assert_alive(&pool, &mut c, p, &h.name).await;
     }
 
-    // Fuzzed: random bytes and byte-level
+    // Fuzzed (at the consumer): random bytes and byte-level
     // mutations of a genuine frame, a probe after each batch.
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     for (batch, p) in fuzz_probes.iter().enumerate() {

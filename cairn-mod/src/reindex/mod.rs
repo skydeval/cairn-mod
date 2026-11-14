@@ -1,6 +1,5 @@
-//! The prism re-index check and re-index notes ( "The re-index
-//! check", "Re-index notes"; `prism_reindex_check`, `prism_reindex_note`;
-//! E6; L54, L66).
+//! The prism re-index check and re-index notes (`prism_reindex_check`,
+//! `prism_reindex_note`).
 //!
 //! **Rows.** Every `!takedown` negation cairn writes, on a DID or a URI of
 //! any kind, by any release path, opens one check row for its subject
@@ -20,12 +19,11 @@
 //! it was written (`resolved_by = 'e5'`, [`hide_by_e5`]), or by hand
 //! ([`resolve_note`]: a moderator's DID, or `operator`). Each logs
 //! `reindex_note_resolved`, outside the audit chain. A note is never written
-//! for a DID that is being purged or was purged (N842/N845/N849).
+//! for a DID that is being purged or was purged.
 //!
-//! **One clock ( S13).** Every time written is the database clock,
+//! **One clock.** Every time written is the database clock,
 //! except the `prism_*` times, which are prism's clock as served; the
-//! settle-margin test reads `pushed_confirmed_at`, the process clock
-//!.
+//! settle-margin test reads `pushed_confirmed_at`, the process clock.
 
 pub mod probe;
 pub mod worker;
@@ -44,7 +42,7 @@ use crate::model::subject::Subject;
 /// Each subject is asked at most this often.
 pub const ASK_EVERY: TimeDelta = TimeDelta::minutes(1);
 /// Asking prism stops this long after the negation (prism sweeps a finished
-/// state 7 days after it finishes, E6).
+/// state 7 days after it finishes).
 pub const ASK_FOR: TimeDelta = TimeDelta::days(7);
 /// A terminal answer older than the negation less this is a past cycle's.
 pub const STALE_MARGIN: TimeDelta = TimeDelta::seconds(30);
@@ -83,7 +81,7 @@ pub const REMEDY: &str = "once no takedown of cairn's stands at that PDS (the Ou
      make prism re-fetch) and reverse it again; if prism's latest answer, shown beside the \
      note, has since become `restoring`, wait for it first";
 
-/// How a check ended.
+/// How a check ended (`prism_reindex_check.outcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// prism restored the subject, or E5 serves it again.
@@ -117,7 +115,7 @@ impl Outcome {
     }
 }
 
-/// Who ended a check.
+/// Who ended a check (`ended_by`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedBy {
     /// A conclusion from prism (the PDS step after prism's `restored`
@@ -137,7 +135,7 @@ impl EndedBy {
     }
 }
 
-/// A note's cause.
+/// A note's cause (`prism_reindex_note.cause`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteCause {
     /// prism gave up while the PDS kept answering with a takedown.
@@ -180,8 +178,8 @@ fn did_of(subject: &str) -> &str {
         .map_or(subject, |r| r.split('/').next().unwrap_or(r))
 }
 
-/// Whether identity `did` is confirmed at prism (:
-/// `labeler_identity.prism_confirmed_at` is set).
+/// Whether identity `did` is confirmed at prism
+/// (`labeler_identity.prism_confirmed_at` is set).
 ///
 /// # Errors
 ///
@@ -197,8 +195,8 @@ pub async fn confirmed_at_prism(conn: &mut PgConnection, did: &str) -> Result<bo
 }
 
 /// Whether an active (or pending) `!takedown` on the label subject `uri`
-/// stands from any identity of the instance but `except` (:
-/// the predicates about what cairn as a whole holds read every identity).
+/// stands from any identity of the instance but `except` (the
+/// predicates about what cairn as a whole holds read every identity).
 ///
 /// # Errors
 ///
@@ -250,13 +248,13 @@ pub async fn prism_removing_stands(
 }
 
 /// The identities (`labeler_identity.id`) to ask prism as for a check on
-/// the label subject `uri`: every identity that
+/// the label subject `uri` (`ask_as`): every identity that
 /// wrote a `!takedown` on it during the **overlap** that ends now, the run
 /// of time during which at least one `!takedown` of the instance stood on
 /// it (each label from its row to its negation's). Every identity's
 /// takedowns count toward the run, so the set is never smaller than the
-/// identities prism may count (asking as one more is correct either way,
-/// E9). An identity with no `labeler_identity` row is left out; an
+/// identities prism may count (asking as one more is correct either way).
+/// An identity with no `labeler_identity` row is left out; an
 /// empty set makes the pass ask as the subject's routed identity.
 ///
 /// # Errors
@@ -332,7 +330,7 @@ fn overlap_srcs(rows: &[(String, String, bool, DateTime<Utc>)]) -> Vec<String> {
 /// re-opened for the new negation, with its `ask_as`
 /// ([`overlap_identities`]). Returns how many rows were opened.
 ///
-/// : **only the negation that ends the overlap opens a
+/// **Only the negation that ends the overlap opens a
 /// check**: a negation from an identity confirmed at prism while a
 /// prism-removing takedown of another identity still stands on the subject
 /// opens none (prism keeps the subject removed for it). A negation from an
@@ -640,21 +638,21 @@ pub const SUSPENSION_WARNING: &str = "prism may still be restoring this account 
      posts); a timed suspension now can leave it missing at prism after the suspension ends; \
      take it down without a duration instead, and reverse it by hand at the intended end";
 
-/// The margin below prism's deadline: one hour for margin above
+/// The margin below prism's deadline: one hour for the margin above
 /// prism's wait, one for prism's hourly retry and the timed-reverser tick.
 pub const SUSPENSION_MARGIN: TimeDelta = TimeDelta::hours(2);
 
 /// Whether a timed suspension of `did` for `duration_hours`, submitted now,
-/// warns (; advisory: nothing is written, and the event
+/// warns (advisory: nothing is written, and the event
 /// transaction does not evaluate it again). It holds when the takedown
 /// would write an account row at a matching target
-/// (`account_row_at_target`, any mode, L67) and the DID, or one of its
+/// (`account_row_at_target`, any mode) and the DID, or one of its
 /// records, has an open check (a released `!takedown` negation; a pending
 /// negation has no row) whose negation was written less than
 /// `restore_grace` ago, whatever prism last answered, and the suspension's
 /// end (now + its duration) is later than that negation's time plus
 /// `restore_grace` less [`SUSPENSION_MARGIN`]. Stored rows only: no E5 or
-/// prism call. Callable with no request ( workspace warning).
+/// prism call. Callable with no request (the workspace warning).
 ///
 /// # Errors
 ///

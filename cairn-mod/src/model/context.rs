@@ -1,4 +1,4 @@
-//! Context edges (,): the five relations one
+//! Context edges: the five relations one
 //! hop from an anchor, read only from record values cairn holds or has just
 //! read, never from a request.
 //!

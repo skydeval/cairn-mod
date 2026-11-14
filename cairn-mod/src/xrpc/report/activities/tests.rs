@@ -1,5 +1,4 @@
-//! `createActivity`, `listActivities`, `queryActivities` (,
-//!, R13, L5).
+//! `createActivity`, `listActivities`, `queryActivities`.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -48,7 +47,7 @@ async fn status_row(pool: &PgPool, did: &str) -> Option<String> {
     .unwrap()
 }
 
-///: note, escalate, close, close again, reopen, reopen again, each
+/// Note, escalate, close, close again, reopen, reopen again, each
 /// row and `previousStatus` checked; the subject's status row is unchanged
 /// and no author is notified.
 #[crate::testing::cairn_test]
@@ -157,7 +156,7 @@ async fn the_activity_sequence(pool: PgPool) {
         )
         .await,
         0,
-        "L5: no author notification"
+        "no author notification"
     );
 }
 
@@ -251,7 +250,7 @@ async fn set_purging(pool: &PgPool, did: &str) {
     .unwrap();
 }
 
-/// R13: escalation, assignment and reopen activities clear `purging_at`
+/// Escalation, assignment and reopen activities clear `purging_at`
 /// first; a refused transition rolls the clear back; a note leaves it.
 #[crate::testing::cairn_test]
 async fn the_purge_step(pool: PgPool) {
@@ -308,7 +307,7 @@ async fn the_purge_step(pool: PgPool) {
     assert!(purged.is_some());
 }
 
-///, step 6: closing an appeal report (either token) records
+/// Closing an appeal report (either token) records
 /// `appealOutcome: "denied"`; `meta: {}` is stored `{}`; a note without
 /// `meta` stores null.
 #[crate::testing::cairn_test]
@@ -489,7 +488,7 @@ async fn listing_and_querying(pool: PgPool) {
     assert_eq!(activity_ids(&v), vec![all[4]]);
 }
 
-/// S13 on a skewed host: the status columns and the activity share one
+/// The one-clock rule on a skewed host: the status columns and the activity share one
 /// database clock read.
 #[crate::testing::cairn_test]
 async fn activity_times_on_a_skewed_host(pool: PgPool) {

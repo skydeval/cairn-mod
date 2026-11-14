@@ -414,7 +414,7 @@ fn media_urls_name_their_cid_in_any_url_shape() {
     assert_eq!(cid_in_url("https://cdn.example/img/x.jpg"), None);
 }
 
-//, with the real clients against stubs.
+// The public fallback order, with the real clients against stubs.
 
 struct Sources {
     prism: StubServer,

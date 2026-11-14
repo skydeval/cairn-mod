@@ -36,8 +36,8 @@ use crate::model::subject::Subject;
 /// The `service_state` key holding both labelers' DIDs.
 pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 
-/// The collection prefix whose records the private labeler labels (;
-/// exactly prism's source binding,).
+/// The collection prefix whose records the private labeler labels (exactly
+/// prism's source binding).
 pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
 /// The labeler of a subject: a record whose collection
@@ -155,8 +155,7 @@ pub enum RouteError {
     Unavailable,
 }
 
-/// The refusal text of a private subject on a labeler with no twin
-///.
+/// The refusal text of a private subject on a labeler with no twin.
 pub const NO_TWIN: &str = "this labeler does not moderate private posts; report to another labeler";
 
 impl RouteError {
@@ -264,7 +263,7 @@ impl Labelers {
     }
 
     /// Replace every further labeler, for every clone of these labelers
-    ///.
+    /// (the key ring's reload).
     pub fn refresh_others(&self, others: &[OtherKeys]) {
         let map = others
             .iter()
@@ -282,8 +281,8 @@ impl Labelers {
         self.others.set(Arc::new(map));
     }
 
-    /// The identity labeler `labeler_id` acts as on the label subject `uri`
-    ///: its private twin for a `tools.kryphocron.*` URI,
+    /// The identity labeler `labeler_id` acts as on the label subject `uri`:
+    /// its private twin for a `tools.kryphocron.*` URI,
     /// its public identity for any other URI and every DID.
     ///
     /// # Errors
@@ -491,7 +490,7 @@ mod tests {
         assert_eq!(v, serde_json::json!({ "public": a, "private": b }));
     }
 
-    ///: by subject, never by value; blobs never; an account
+    /// Routing: by subject, never by value; blobs never; an account
     /// is public whatever posts its action concerns.
     #[test]
     fn routing_by_subject() {
@@ -528,7 +527,7 @@ mod tests {
         assert_eq!(l.did_for_uri(did), "did:web:a");
     }
 
-    /// : (labeler, subject) → identity. The primary routes
+    /// (labeler, subject) → identity. The primary routes
     /// exactly as before; a labeler with a twin routes private posts to it;
     /// one with no twin is refused them `400 SubjectOutOfScope`; a labeler
     /// whose keys are not loaded is `503 LabelerKeyUnavailable`.
@@ -574,7 +573,7 @@ mod tests {
         assert_eq!(l.by_did("did:web:d").unwrap().labeler_id, 2);
     }
 
-    /// : a labeler created while serving routes without a
+    /// A labeler created while serving routes without a
     /// restart: every clone sees [`Labelers::refresh_others`].
     #[test]
     fn refreshed_labelers_route_in_every_clone() {

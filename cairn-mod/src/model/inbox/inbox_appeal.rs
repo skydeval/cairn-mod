@@ -1,13 +1,13 @@
-//! Inbox appeals, `tools.ozone.inbox.appealActionedSubject` (;
-//! `ozone/api/inbox/appealActionedSubject.ts`, `ozone/inbox/appeal.ts`;
-//! S6, S7, D5, D6, L24, L28): the checks, the queue and the rows. The
+//! Inbox appeals, `tools.ozone.inbox.appealActionedSubject`
+//! (`ozone/api/inbox/appealActionedSubject.ts`, `ozone/inbox/appeal.ts`):
+//! the checks, the queue and the rows. The
 //! handler is [`crate::xrpc::inbox::appeal`].
 //!
 //! **Input** ([`AppealInput::parse`]): `subject` (`repoRef` or
 //! `strongRef`); `action`, a closed union of `#actionRef {id}`, `#labelRef
 //! {val}` and `#takedownRef {}` (any other `$type` is `400 InvalidRequest`);
 //! `reason` (at most 2000 graphemes and 20,000 bytes); `labelRef.val` at
-//! most 128 bytes; U+0000 refused in either; `modTool` as 2b stores it. All
+//! most 128 bytes; U+0000 refused in either; `modTool` as the report layer stores it. All
 //! before any transaction, writing nothing.
 //!
 //! **Checks**, in order, each refusing with no row ([`check`]): (1) the
@@ -26,12 +26,12 @@
 //!
 //! **Under the chain-tip lock** ([`under_lock`]): a `takedownRef`'s
 //! takedown is re-checked in force; Ozone's ticket history
-//! ([`super::appeal::Eligibility::exhausted`]) and  pending flags
+//! ([`super::appeal::Eligibility::exhausted`]) and the pending flags
 //! decide `403 AlreadyAppealed`. Then the caller writes the
 //! `modEventReport` with the appeal columns, and [`insert_ticket`] the
 //! report row at once: queue and status from step 7, `action_event_ids`
 //! the resolved event, `created_at`/`updated_at` the event's, `queued_at` a
-//! clock read, and 2b's routing note.
+//! clock read, and the router's routing note.
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -338,8 +338,7 @@ pub async fn resolve(
 /// What the checks decided: the appeal to file.
 #[derive(Debug, Clone)]
 pub struct AppealPlan {
-    /// The labeler whose case space the appeal is filed in (
-    ///).
+    /// The labeler whose case space the appeal is filed in.
     pub labeler_id: i64,
     /// The appealed subject.
     pub subject: Subject,
@@ -404,7 +403,7 @@ pub async fn check(
     now: DateTime<Utc>,
 ) -> Result<AppealPlan, XrpcError> {
     let db = |e: sqlx::Error| crate::error::Error::from(e).to_xrpc();
-    // 1. L24: the token the inbox files is a configured reason.
+    // 1. The token the inbox files is a configured reason.
     if !reasons.accepts(INBOX_APPEAL_REASON) {
         return Err(not_appealable());
     }
@@ -452,7 +451,7 @@ pub async fn check(
     if !member && subject.did() != caller {
         return Err(not_appealable());
     }
-    // 6. S7: a status row and a public action.
+    // 6. A status row and a public action.
     let actioned: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
                         WHERE did = $1 AND record_path = $2 AND labeler_id = $3)
@@ -504,7 +503,7 @@ pub async fn check(
 /// Step 9's eligibility on `conn` (lock-free in step 7a, under the
 /// chain-tip lock in step 9): Ozone's ticket history for the resolved
 /// action's time, or with no action the newest appealable event after the
-/// last close still in its window; then  pending flags.
+/// last close still in its window; then the pending flags.
 ///
 /// # Errors
 ///
@@ -590,7 +589,7 @@ pub async fn select_queue(
             });
         }
     }
-    // 2b's matcher: the subject DID's account tags as both the reporter's
+    // The router's matcher: the subject DID's account tags as both the reporter's
     // and the account's, also on behalf (Ozone passes the subject DID).
     let tags = load_account_tags(&mut *conn, labeler_id, &queues, &[did]).await?;
     let none = Vec::new();
@@ -678,7 +677,7 @@ pub async fn insert_ticket(
     };
     let account = Subject::account(plan.subject.did())
         .map_err(|e| sqlx::Error::Protocol(format!("appeal subject: {e}")))?;
-    // : the event's reporter flag, or 2b's subject mute.
+    // The event's reporter flag, or the report layer's subject mute.
     let reporter_muted: Option<bool> =
         sqlx::query_scalar("SELECT reporter_muted FROM moderation_event WHERE id = $1")
             .bind(event_id)
@@ -686,7 +685,7 @@ pub async fn insert_ticket(
             .await?;
     let is_muted = reporter_muted == Some(true)
         || crate::model::events::muted_now(tx.conn(), plan.labeler_id, &account).await?;
-    // : the report priority, from the settings read now.
+    // The report priority, from the settings read now.
     let pair =
         crate::model::settings::priority_pair(tx.conn(), plan.labeler_id, service_did).await?;
     let level = pair.resolve(INBOX_APPEAL_REASON);

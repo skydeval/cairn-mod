@@ -1,5 +1,5 @@
-//!  index step: the indexes the
-//! expand migration needs but cannot build itself.
+//! The index step: the indexes the expand migration needs but cannot build
+//! itself.
 //!
 //! `CONCURRENTLY` cannot run inside a transaction, and sqlx sends even a
 //! `-- no-transaction` file as one simple query (an implicit transaction),
@@ -9,7 +9,7 @@
 //! - it holds a session-level advisory lock of its own
 //!   ([`super::locks::INDEX_STEP_CLASS`]) for the whole run, so two `cairn
 //!   migrate` runs never build at once;
-//! - for each index of [`SLICE9_INDEXES`], in order, it reads `pg_index`: a
+//! - for each index of [`LABELER_INDEXES`], in order, it reads `pg_index`: a
 //!   valid and ready index is left; an invalid one (left by a failed or
 //!   cancelled earlier build) is dropped with `DROP INDEX CONCURRENTLY`, and
 //!   then, like a missing one, built with `CREATE … INDEX CONCURRENTLY`, each
@@ -33,7 +33,7 @@ use super::locks;
 
 /// One index the step builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SliceIndex {
+pub struct LabelerIndex {
     /// The index name.
     pub name: &'static str,
     /// The table.
@@ -46,14 +46,14 @@ pub struct SliceIndex {
 /// gains `labeler_id` in front; `label_signed_by_key_idx` is the
 /// re-sign's read path, built here since `label` is the largest
 /// table.
-pub const SLICE9_INDEXES: &[SliceIndex] = &[
-    SliceIndex {
+pub const LABELER_INDEXES: &[LabelerIndex] = &[
+    LabelerIndex {
         name: "moderation_subject_status_labeler_subject_idx",
         table: "moderation_subject_status",
         create: "CREATE UNIQUE INDEX CONCURRENTLY moderation_subject_status_labeler_subject_idx
                  ON moderation_subject_status (labeler_id, did, record_path)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "moderation_event_labeler_external_id_idx",
         table: "moderation_event",
         create: "CREATE UNIQUE INDEX CONCURRENTLY moderation_event_labeler_external_id_idx
@@ -61,55 +61,55 @@ pub const SLICE9_INDEXES: &[SliceIndex] = &[
                                       subject_record_path)
                  WHERE external_id IS NOT NULL",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "report_queue_labeler_live_name_idx",
         table: "report_queue",
         create: "CREATE UNIQUE INDEX CONCURRENTLY report_queue_labeler_live_name_idx
                  ON report_queue (labeler_id, name) WHERE deleted_at IS NULL",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "setting_labeler_did_scope_key_idx",
         table: "setting",
         create: "CREATE UNIQUE INDEX CONCURRENTLY setting_labeler_did_scope_key_idx
                  ON setting (labeler_id, did, scope, key)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "set_detail_labeler_name_idx",
         table: "set_detail",
         create: "CREATE UNIQUE INDEX CONCURRENTLY set_detail_labeler_name_idx
                  ON set_detail (labeler_id, name)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "account_strike_labeler_did_idx",
         table: "account_strike",
         create: "CREATE UNIQUE INDEX CONCURRENTLY account_strike_labeler_did_idx
                  ON account_strike (labeler_id, did)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "scheduled_action_labeler_unique_pending_subject",
         table: "scheduled_action",
         create: "CREATE UNIQUE INDEX CONCURRENTLY scheduled_action_labeler_unique_pending_subject
                  ON scheduled_action (labeler_id, did, action) WHERE status = 'pending'",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "communication_template_labeler_unique_name",
         table: "communication_template",
         create: "CREATE UNIQUE INDEX CONCURRENTLY communication_template_labeler_unique_name
                  ON communication_template (labeler_id, name, disabled)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "report_stat_labeler_date_group_idx",
         table: "report_stat",
         create: "CREATE UNIQUE INDEX CONCURRENTLY report_stat_labeler_date_group_idx
                  ON report_stat (labeler_id, date, group_key)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "safelink_rule_labeler_url_pattern_idx",
         table: "safelink_rule",
         create: "CREATE UNIQUE INDEX CONCURRENTLY safelink_rule_labeler_url_pattern_idx
                  ON safelink_rule (labeler_id, url, pattern)",
     },
-    SliceIndex {
+    LabelerIndex {
         name: "label_signed_by_key_idx",
         table: "label",
         create: "CREATE INDEX CONCURRENTLY label_signed_by_key_idx
@@ -139,13 +139,13 @@ pub struct ContractDrop {
     pub old: &'static str,
     /// What it is.
     pub kind: OldUniqueness,
-    /// The new index (one of [`SLICE9_INDEXES`]).
+    /// The new index (one of [`LABELER_INDEXES`]).
     pub replaced_by: &'static str,
 }
 
-/// Every old uniqueness that the  indexes replace ( step 4,
-/// " lists each"). Tables whose uniqueness is a surrogate key or a
-/// key to a per-labeler parent row (`report.event_id`,
+/// Every old uniqueness that the per-labeler indexes replace. Tables whose
+/// uniqueness is a surrogate key or a key to a per-labeler parent row
+/// (`report.event_id`,
 /// `report_snapshot.event_id`, `set_value (set_id, value)`,
 /// `inbox_notification.source_key`, which names a global event or activity
 /// id) keep theirs.
@@ -253,7 +253,7 @@ pub const NOT_VALID_FOREIGN_KEYS: &[(&str, &str)] = &[
 
 /// A failed index step: the index it stopped at, and why.
 #[derive(Debug, thiserror::Error)]
-#[error(" index {index}: {source}")]
+#[error("index step at {index}: {source}")]
 pub struct IndexError {
     /// The index (or `advisory lock` for the step's lock).
     pub index: &'static str,
@@ -285,7 +285,7 @@ async fn state(conn: &mut PgConnection, name: &str) -> Result<Option<(bool, bool
     .await
 }
 
-async fn build_one(conn: &mut PgConnection, idx: &SliceIndex) -> Result<Built, sqlx::Error> {
+async fn build_one(conn: &mut PgConnection, idx: &LabelerIndex) -> Result<Built, sqlx::Error> {
     let built = match state(conn, idx.name).await? {
         Some((true, true)) => return Ok(Built::Left),
         Some(_) => {
@@ -301,7 +301,7 @@ async fn build_one(conn: &mut PgConnection, idx: &SliceIndex) -> Result<Built, s
     Ok(built)
 }
 
-/// Run the index step: build every index of [`SLICE9_INDEXES`] that is
+/// Run the index step: build every index of [`LABELER_INDEXES`] that is
 /// missing or invalid, under the step's session advisory lock. Returns what
 /// it did to each.
 ///
@@ -321,9 +321,9 @@ pub async fn build(pool: &PgPool) -> Result<Vec<(&'static str, Built)>, IndexErr
         .execute(&mut *conn)
         .await
         .map_err(lock_err)?;
-    let mut out = Vec::with_capacity(SLICE9_INDEXES.len());
+    let mut out = Vec::with_capacity(LABELER_INDEXES.len());
     let mut failed = None;
-    for idx in SLICE9_INDEXES {
+    for idx in LABELER_INDEXES {
         match build_one(&mut conn, idx).await {
             Ok(b) => {
                 if b != Built::Left {
@@ -359,7 +359,7 @@ pub async fn build(pool: &PgPool) -> Result<Vec<(&'static str, Built)>, IndexErr
     }
 }
 
-/// The indexes of [`SLICE9_INDEXES`] that are not both valid and ready
+/// The indexes of [`LABELER_INDEXES`] that are not both valid and ready
 /// (missing ones included), in list order. Empty means `cairn serve` may
 /// start.
 ///
@@ -369,7 +369,7 @@ pub async fn build(pool: &PgPool) -> Result<Vec<(&'static str, Built)>, IndexErr
 pub async fn not_ready(pool: &PgPool) -> Result<Vec<&'static str>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     let mut out = Vec::new();
-    for idx in SLICE9_INDEXES {
+    for idx in LABELER_INDEXES {
         if state(&mut conn, idx.name).await? != Some((true, true)) {
             out.push(idx.name);
         }

@@ -1,6 +1,5 @@
-//! Intake against in-process fakes ( intake cases: matched,
-//! `not_found`, `gone`, `unavailable`, L57, L58; refusals; the
-//! budget).
+//! Intake against in-process fakes (the intake cases: matched,
+//! `not_found`, `gone`, `unavailable`; the refusals; the budget).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,7 +64,7 @@ pub(crate) fn e5_version(v: &Value) -> IndexAnswer {
 
 /// What E5's parser makes of a `getRecordVersions` answer for `uri` whose one
 /// version is an `app.bsky.feed.post` value (its CID correct for that value):
-/// the wire answer  found stored.
+/// a wire answer seen stored.
 pub(crate) fn e5_wrong_type(uri: &str) -> IndexAnswer {
     let v = value("app.bsky.feed.post", 1);
     let at = (Utc::now() - TimeDelta::hours(1)).to_rfc3339();
@@ -292,7 +291,7 @@ pub(crate) struct E1 {
     pub(crate) member: Mutex<bool>,
     pub(crate) fail: Mutex<bool>,
     pub(crate) delay: Mutex<Duration>,
-    /// DIDs that are never members ( mixed batches).
+    /// DIDs that are never members (the scheduler's mixed batches).
     pub(crate) outsiders: Mutex<Vec<String>>,
     /// Each call's class and DIDs, in order.
     pub(crate) calls: Mutex<Vec<(E1Caller, Vec<String>)>>,
@@ -646,7 +645,7 @@ async fn intake_reads_the_pds_at_once_when_e5_fails_l58(pool: PgPool) {
     assert!(uri_clock.is_some(), "and the URI clock");
 }
 
-/// #296: an E5 version whose value's `$type` is not the URI's collection is
+/// An E5 version whose value's `$type` is not the URI's collection is
 /// a failed read, discarded whole: nothing stored, no live state.
 #[crate::testing::cairn_test]
 async fn an_e5_version_of_another_collection_is_a_failed_read_at_intake(pool: PgPool) {
@@ -661,11 +660,7 @@ async fn an_e5_version_of_another_collection_is_a_failed_read_at_intake(pool: Pg
         .await
         .unwrap();
     assert_eq!(filed.snapshot, Some(SnapshotStatus::Unavailable));
-    assert_eq!(
-        *h.pds.get_calls.lock().unwrap(),
-        1,
-        "L58: the PDS was tried"
-    );
+    assert_eq!(*h.pds.get_calls.lock().unwrap(), 1, "the PDS was tried");
     assert_eq!(versions(&pool).await, 0, "nothing stored");
     assert_eq!(live_cid(&pool, &uri).await, None, "no live state");
 }
@@ -793,7 +788,7 @@ async fn scope_refusals_write_no_rows_and_read_nothing(pool: PgPool) {
     no_rows(&pool).await;
 }
 
-///  A6 (safety point (a), intake): a non-member's public post,
+/// Intake: a non-member's public post,
 /// a non-member's list and a non-member's account are filed in
 /// `kryphocron_only`, unscoped and with E1 down, with no E1 call; the
 /// snapshot comes from the author's PDS (prism holds none of them).
@@ -903,7 +898,7 @@ async fn a_stalling_did_resolution_still_stores_e5s_version(pool: PgPool) {
     assert_eq!(docs, 0, "no document was resolved");
 }
 
-/// #305 (,): the refresh is not a capture
+/// The refresh is not a capture
 /// read. In an outage under 30 minutes a failed E5 read makes no PDS call;
 /// past 30 minutes the refresh reads the PDS as the flagged fallback.
 #[crate::testing::cairn_test]

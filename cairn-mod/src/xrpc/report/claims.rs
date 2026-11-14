@@ -1,10 +1,10 @@
 //! Report claims: `tools.ozone.report.assignModerator`, `unassignModerator`
-//! and `getAssignments` (,, R11, R13; ported from
+//! and `getAssignments` (ported from
 //! , 394-666` and
 //! `ozone/api/report/{assignModerator,unassignModerator}.ts`), each triage+.
 //!
 //! **`assignModerator`**: `did` defaults to the caller; another DID needs an
-//! admin (`403 Forbidden`). Then member check (`400 InvalidAssignment`,
+//! admin (`403 Forbidden`). Then the member check (`400 InvalidAssignment`,
 //! "not an active team member"), the report (`400 InvalidAssignment`) and a
 //! given `queueId` (a live, enabled queue, `400 InvalidAssignment`). In one
 //! report-layer transaction: for a permanent claim the purge step
@@ -20,7 +20,7 @@
 //!   active temporary claim, whoever's, becomes this DID's permanent one;
 //!   else a new one. `assigned_to`/`assigned_at` are set and an
 //!   `assignmentActivity` (`meta {assignedTo}`) moves the report to
-//!   `assigned`; when refuses that move the claim is kept, no activity
+//!   `assigned`; when the state machine refuses that move the claim is kept, no activity
 //!   is written and the call succeeds (a stated divergence).
 //!
 //! **`unassignModerator`**: any member, any claim. A missing report is `400
@@ -106,7 +106,7 @@ pub async fn is_active_member(
     .await
 }
 
-/// check for a claim's or a membership's `did` on labeler
+/// The member check for a claim's or a membership's `did` on labeler
 /// `labeler_id`.
 ///
 /// # Errors
@@ -170,7 +170,7 @@ pub struct Claim {
 }
 
 /// Report `id`'s subject DID; with `labeler_id`, only a report of that
-/// labeler.
+/// labeler (another labeler's is `None`, as a missing one).
 async fn report_did(
     pool: &PgPool,
     labeler_id: Option<i64>,
@@ -318,7 +318,7 @@ pub async fn claim_as(
             .await
             .map_err(db)?
             .ok_or_else(|| invalid_assignment("Invalid report"))?;
-        // R11: a refused move keeps the claim and writes no activity.
+        // A refused move keeps the claim and writes no activity.
         if let Ok(Some(t)) = transition(
             state.status(),
             ReportAction::Activity(ActivityType::Assignment),
@@ -489,7 +489,7 @@ pub async fn unclaim_as(
 
 /// The `assignModerator` checks before the transaction, for the caller
 /// `caller` with `role` in labeler `labeler_id` (its report and its queue
-/// only, ): the claim to make.
+/// only): the claim to make.
 ///
 /// # Errors
 ///

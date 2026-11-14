@@ -1,6 +1,6 @@
-//! `cairn admin restore-replay`: the restore runbook's step 6, scripted
-//!, with the parity
-//! slices' restore steps.
+//! `cairn admin restore-replay`: the restore runbook's step 6, scripted,
+//! with the restore steps of strikes, scheduled actions, link safety and
+//! statistics.
 //!
 //! **Tiers.** The replay is a moderator's work, so it acts as one: every
 //! re-issued takedown, reversal, comment and label, every scheduled-action
@@ -14,8 +14,8 @@
 //! epoch and time (`restore_at`, which bounds the history a re-run reads for
 //! the replay's own earlier events), and the queue router's position; the
 //! one in-process write is the optional statistics refresh, which writes
-//! only `report_stat` ( M6). The operator-tier commands of the other steps (`restored`,
-//! `release-labels`, `unfreeze`, `restore-done`) stay as they are.
+//! only `report_stat`. The operator-tier commands of the other steps
+//! (`restored`, `release-labels`, `unfreeze`, `restore-done`) stay as they are.
 //!
 //! **Input.** The team's records ([`TeamRecords`]: each subject acted on
 //! after the backup, with its final state; the strikes lost with their
@@ -34,7 +34,7 @@
 //! rebuilds the plan from the state cairn then holds, so what was done is
 //! not done twice.
 //!
-//! **Never email ().** The replay sends no email and never replays a
+//! **Never email.** The replay sends no email and never replays a
 //! lost `modEventEmail`: it has no email action at all, a schedule it
 //! re-creates carries no email fields, and strikes a lost email carried are
 //! not re-issued. Message templates are not in the audit chain; re-creating
@@ -113,11 +113,11 @@ pub const REPLAY_FAILED: u8 = 1;
 pub struct TeamRecords {
     /// One entry per subject.
     pub subjects: Vec<TeamRecord>,
-    /// The strike events made after the backup ().
+    /// The strike events made after the backup.
     #[serde(default)]
     pub strikes: Vec<StrikeRecord>,
     /// Each account whose schedule changed after the backup, with its state
-    /// at the restore ().
+    /// at the restore.
     #[serde(default)]
     pub scheduled: Vec<ScheduleRecord>,
 }
@@ -302,11 +302,11 @@ pub enum Stage {
     Ends,
     /// Other labels.
     Labels,
-    /// Scheduled actions ().
+    /// Scheduled actions.
     Scheduled,
-    /// Link safety step 5 ().
+    /// Link safety step 5.
     LinkSafety,
-    /// The optional statistics refresh ().
+    /// The optional statistics refresh.
     Stats,
 }
 
@@ -381,7 +381,7 @@ pub struct Step {
     pub why: &'static str,
     /// The strike fields it carries (the strikes step).
     pub strike: Option<Strike>,
-    /// The `suspensionStart` marker it carries ( N1).
+    /// The `suspensionStart` marker it carries.
     pub suspension_start: Option<DateTime<Utc>>,
 }
 
@@ -413,7 +413,7 @@ pub struct Plan {
     pub report: Vec<String>,
 }
 
-/// The statistics refresh's facts ().
+/// The statistics refresh's facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatsFacts {
     /// The backup's date.
@@ -609,7 +609,7 @@ fn ends(cx: &Ctx<'_>, plan: &mut Plan) {
                     "its end differs from the current one",
                 ));
                 // A running suspension re-issued here keeps its original
-                // start ( N1): the records' start, else cairn's.
+                // start: the records' start, else cairn's.
                 let start = cx.starts[i].or(f.current.suspension_start);
                 out.push(marked(
                     step(
@@ -732,7 +732,7 @@ fn stats_step(cx: &Ctx<'_>, plan: &mut Plan) {
 }
 
 /// What the restore loses and the replay cannot bring back, and what stays
-/// manual (earlier migrations), printed with every plan.
+/// manual (the inbox and email), printed with every plan.
 fn standing_report(plan: &mut Plan) {
     for line in [
         "inbox: inbox appeals (their events and tickets), notifications, seen markers and \
@@ -1247,8 +1247,8 @@ impl CairnApi {
             .any(|e| e.pointer("/event/comment").and_then(Value::as_str) == Some(REPLAY_COMMENT)))
     }
 
-    /// The start `S` of `did`'s continuous suspension, as  time
-    /// served reads it: its latest account takedown with a duration's
+    /// The start `S` of `did`'s continuous suspension, as time served reads
+    /// it: its latest account takedown with a duration's
     /// `modTool.meta.suspensionStart`, else that takedown's time.
     ///
     /// # Errors

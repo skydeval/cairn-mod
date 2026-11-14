@@ -1,5 +1,5 @@
 //! The TLS media source: the [`super::media`] stub served over TLS,
-//! for case and the backpressure repeat "with
+//! for the "tiny chunks" case and the backpressure repeat "with
 //! a stub that offers HTTP/2 by ALPN".
 //!
 //! - **Certificate.** Each run makes a fresh test CA and a leaf for
@@ -43,7 +43,7 @@ use tokio_rustls::server::TlsStream;
 
 use super::Ctl;
 
-/// The default plaintext bytes per TLS record.
+/// The default plaintext bytes per TLS record ("tiny chunks").
 pub const RECORD_BYTES: usize = 16;
 
 /// How long a TLS handshake may take.

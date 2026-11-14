@@ -1,5 +1,5 @@
-//! `emitEvent` end to end through its handler ( role cases,,
-//! the stock UI's acknowledge + resolveAppeal pair): the
+//! `emitEvent` end to end through its handler (the role cases, the
+//! stock UI's acknowledge + resolveAppeal pair, the permanent takedown): the
 //! JWT, the body, the role and value checks, then the event path with its
 //! labels, outbox rows, captures and reversals.
 
@@ -151,7 +151,7 @@ fn post_with_image(cid: &str) -> Value {
     })
 }
 
-/// Decisions log , the acceptance case: a takedown with
+/// A takedown with
 /// `durationInHours` 0 (the stock UI's Permanent) is a permanent
 /// `!takedown` with a `CAIRN-TAKEDOWN` ref, no `suspend_until`, no
 /// `expires_at`, the 0 kept on the stored event, and nothing for the timed
@@ -285,7 +285,7 @@ async fn a_record_takedown_and_its_reversal(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    // : the primary holds the record row and its blob pair.
+    // The primary holds the record row and its blob pair.
     assert_eq!(
         outbox,
         [
@@ -387,7 +387,7 @@ async fn a_takedown_with_no_target_is_label_only(pool: PgPool) {
     );
 }
 
-///  A6 (safety points (a), (b), (e)): in `kryphocron_only`, with
+/// In `kryphocron_only`, with
 /// E1 saying "not a member" and then failing, a non-member's public post
 /// (one prism does not hold), list and account take a moderator's report, a
 /// label and a takedown on the public labeler. Their PDS is no target, so
@@ -477,7 +477,7 @@ async fn a_non_members_public_subjects_are_moderated_in_kryphocron_only(pool: Pg
     );
 }
 
-/// roles,,: every refusal before the event path writes no
+/// Every refusal before the event path writes no
 /// row and reads no source. The role check runs first, so a triage label
 /// naming `!takedown` is `401` and a moderator's is `UseTakedownEvent`.
 #[crate::testing::cairn_test]
@@ -659,7 +659,7 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
     );
 }
 
-///: an admin's `!hide` on a feed generator is accepted; triage may
+/// An admin's `!hide` on a feed generator is accepted; triage may
 /// acknowledge, comment, tag and escalate.
 #[crate::testing::cairn_test]
 async fn the_roles_that_may_act_do(pool: PgPool) {
@@ -707,7 +707,7 @@ async fn the_roles_that_may_act_do(pool: PgPool) {
     );
 }
 
-/// ,: an event's `modTool` is stored as canonical
+/// An event's `modTool` is stored as canonical
 /// DAG-CBOR in `mod_tool` (never in `meta`), chained, and shown by the
 /// answer and by `getEvent`; a moderator's report keeps it too.
 #[crate::testing::cairn_test]
@@ -748,7 +748,7 @@ async fn an_events_mod_tool_is_stored_and_shown(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-///: in the stock UI, acknowledging an appealed subject with "Resolve
+/// In the stock UI, acknowledging an appealed subject with "Resolve
 /// this subject's appeal" checked sends `modEventAcknowledge` then
 /// `modEventResolveAppeal`; both succeed, the subject is closed and its
 /// appeal answered, and the appealed filter no longer lists it.
@@ -897,7 +897,7 @@ async fn the_account_cascade(pool: PgPool) {
 
 /// The label hold refuses before any read; a takedown of a taken-down
 /// subject and a reversal of one that is not are refused before any read
-/// (the  refusal is distinguishable); `externalId` repeats are
+/// (that refusal is distinguishable); `externalId` repeats are
 /// refused per subject.
 #[crate::testing::cairn_test]
 async fn holds_prechecks_and_external_ids(pool: PgPool) {
@@ -957,7 +957,7 @@ async fn holds_prechecks_and_external_ids(pool: PgPool) {
     ok(&r, &m, &with_id("did:plc:other")).await;
 }
 
-///: a moderator's report on an untracked non-member's private post in
+/// A moderator's report on an untracked non-member's private post in
 /// `community` is `400 SubjectOutOfScope` with no rows written.
 #[crate::testing::cairn_test]
 async fn a_moderator_report_on_a_non_member_is_out_of_scope(pool: PgPool) {

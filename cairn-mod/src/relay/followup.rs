@@ -1,10 +1,9 @@
-//! Follow-up reads and gap serving (,
-//! "Bounds against a hostile relay", "Gaps").
+//! Follow-up reads and gap serving.
 //!
 //! - **Follow-up read** ([`followup_once`]): a queued URI is read at the
 //!   **author's PDS directly** (the `#atproto_pds` of its DID document),
-//!   never E5, so neither the E5 clocks nor L58 apply. The read runs
-//!   order ("Reading the author's PDS"): `getRepoStatus`, then
+//!   never E5, so the E5 clocks do not apply. The read runs the order for
+//!   reading the author's PDS: `getRepoStatus`, then
 //!   `getLatestCommit`, once per DID per pass (a gap's re-reads of one DID
 //!   share them, [`AccountChecks`]), then `getRecord` only for an active
 //!   repo. A version is stored `author_pds` and sets the live state (a
@@ -81,7 +80,7 @@ fn failed_read(host: Option<Url>, why: &str) -> Read<RecordAnswer> {
 pub type AccountChecks = HashMap<String, AccountRead>;
 
 /// One follow-up read of `uri`, selected with `due` and `attempts`. The
-/// read runs order: the account check (taken from `accounts` when
+/// read runs in order: the account check (taken from `accounts` when
 /// this pass already made it for the DID at that host), then `getRecord`
 /// only for an active repo.
 ///
@@ -132,7 +131,7 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
 
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
-    //: a follow-up read writes nothing for a DID being purged or
+    // A follow-up read writes nothing for a DID being purged or
     // purged (its queue entry goes with the purge).
     if let Some(s) = &subject
         && crate::purge::marked(tx.conn(), s.did()).await?
@@ -289,7 +288,7 @@ pub async fn serve_gaps_once(pool: &PgPool) -> Result<usize, TxError> {
             .await?;
     let n = gaps.len();
     for (did, kind, version) in gaps {
-        //: a gap of a DID being purged or purged is deleted unserved.
+        // A gap of a DID being purged or purged is deleted unserved.
         if crate::purge::marked(pool, &did).await? {
             sqlx::query("DELETE FROM relay_gap WHERE did = $1 AND version = $2")
                 .bind(&did)

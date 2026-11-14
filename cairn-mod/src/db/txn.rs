@@ -1,6 +1,5 @@
-//! The transaction pipeline: a transaction that takes its locks only in the
-//! design's order,
-//! and reads the one clock after them.
+//! The transaction pipeline: a transaction that takes its locks only in one
+//! fixed order, and reads the one clock after them.
 //!
 //! The order, each step taken only where a transaction needs it:
 //!
@@ -15,7 +14,7 @@
 //!
 //! `label_negation_pending`, `prism_reindex_check` and `prism_reindex_note`
 //! are written with the outbox rows, after the chain-tip lock, which is where
-//! every writer names already writes them (note9, N837): use
+//! every writer already writes them: use
 //! [`OrderedTx::after_chain_tip`] for them.
 //!
 //! An event transaction that carries a `reportAction`
@@ -27,7 +26,7 @@
 //! no chain-tip lock. Their order is:
 //!
 //! 1. the router's `service_state` cursor row ([`OrderedTx::lock_router_cursor`]);
-//! 2. the DID's purge step, which
+//! 2. the DID's purge step ([`OrderedTx::clear_purging`]), which
 //!    takes the `tracked_account` row when a purge is running;
 //! 3. the queue-config advisory lock ([`OrderedTx::lock_queue_config`]);
 //! 4. queue rows, ascending id ([`OrderedTx::lock_queue_rows`]);
@@ -48,10 +47,10 @@
 //! transaction, after the chain-tip lock), so once it is read no further lock
 //! step is allowed, with one exception: an event transaction may lock its
 //! report rows after the event's read. Postgres `now()` and the application
-//! clock are never used for a stored or compared time ( keeps
-//! `pushed_confirmed_at` and PDS read send times on the process clock).
+//! clock are never used for a stored or compared time (`pushed_confirmed_at`
+//! and PDS read send times stay on the process clock).
 //!
-//! **The report clock**. [`OrderedTx::report_now`] is
+//! **The report clock.** [`OrderedTx::report_now`] is
 //! the time a transaction stamps on report rows and activities. In a
 //! report-layer transaction it is the transaction's one read
 //! ([`OrderedTx::db_now`]). In an event transaction it is a second read,
@@ -396,7 +395,7 @@ impl OrderedTx {
 
     /// Step 2 for a writer that is not an event transaction and takes no
     /// per-URI lock (the relay consumer's account, identity and chain rows,
-    /// the worker's `relay_gap` writes;):
+    /// the worker's `relay_gap` writes; the deleted-account purge):
     /// lock the DID's existing `tracked_account` row and return whether the
     /// writer may write: false when the row is absent, or when `purging_at`
     /// or `purged_at` is set. Never creates the row.
@@ -428,8 +427,8 @@ impl OrderedTx {
         Ok(free == Some(true))
     }
 
-    /// Step 2 for an account takedown's capture transaction ( "The
-    /// deleted-account purge"): it writes on behalf of an event, so it
+    /// Step 2 for an account takedown's capture transaction (the
+    /// deleted-account purge): it writes on behalf of an event, so it
     /// clears `purging_at` and `purged_at` with one conditional update of the
     /// DID's row (`WHERE purging_at IS NOT NULL OR purged_at IS NOT NULL`),
     /// stopping a running purge and tracking a purged DID again. Takes no row
@@ -506,8 +505,8 @@ impl OrderedTx {
         self.chain_tip
     }
 
-    /// : lock `did`'s pending `scheduled_action` rows of
-    /// labeler `labeler_id`, after the
+    /// Lock `did`'s pending `scheduled_action` rows of
+    /// labeler `labeler_id` (`FOR UPDATE`), after the
     /// chain-tip lock and before any outbox row and the clock read; returns
     /// their ids. Scheduling and cancelling take this step; inserts and
     /// updates of those rows then use [`Self::conn`].
@@ -532,7 +531,7 @@ impl OrderedTx {
         .await?)
     }
 
-    /// : lock one `scheduled_action` row by id (`FOR
+    /// Lock one `scheduled_action` row by id (`FOR
     /// UPDATE`) and return its status, `None` when absent. A fire takes it
     /// after the chain-tip lock; the failure mark takes it alone.
     ///
@@ -550,7 +549,7 @@ impl OrderedTx {
     }
 
     /// Report layer, step 1: lock the router's cursor row
-    /// and return
+    /// (`service_state` key `report_router_cursor`) and return
     /// the last materialized event id (`{"event_id": <id>}`).
     ///
     /// # Errors
@@ -591,7 +590,7 @@ impl OrderedTx {
     }
 
     /// Report layer, step 3: the queue-config advisory lock
-    ///.
+    /// (`createQueue`, `updateQueue`).
     ///
     /// # Errors
     ///

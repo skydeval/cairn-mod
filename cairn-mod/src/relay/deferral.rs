@@ -1,5 +1,4 @@
-//! The deferral worker (, "Fetches" and
-//! "Deferral"; relay-verification,,).
+//! The deferral worker.
 //!
 //! - **Park bounds** ([`park_bound`], checked by the consumer's park path in
 //!   its per-URI transaction): per relay at most [`RELAY_MAX_BUNDLES`]
@@ -28,7 +27,7 @@
 //! - **A fetch** ([`DidResolver::worker_fetch`]) runs in its own task, in
 //!   its charged relay's lane (at most [`LANE_FETCHES`] at once per relay),
 //!   so a slow document host holds only its own relay's lane, and the pass
-//!   (and the  relay passes, which run in their own task) never wait
+//!   (and the relay worker's passes, which run in their own task) never wait
 //!   on it. Its answer settles **every** bundle of the DID, from every relay,
 //!   parked before the fetch started on the database clock (`created_at <`
 //!   the fetch's `clock_timestamp()`); a bundle parked later waits for the
@@ -133,9 +132,8 @@ pub async fn already_parked(conn: &mut PgConnection, b: &Bundle<'_>) -> Result<b
 
 type Room = (i64, i64, i64, i64, i64, i64, i64, bool);
 
-/// The first park bound bundle `b` would pass on its relay, if any
-///, in the caller's transaction (the consumer's
-/// per-URI transaction; one consumer parks per relay).
+/// The first park bound bundle `b` would pass on its relay, if any,
+/// in the caller's transaction (the consumer's per-URI transaction; one consumer parks per relay).
 ///
 /// # Errors
 ///
@@ -578,8 +576,8 @@ impl Verifier {
 }
 
 /// Run the deferral pass every `every` for the life of the process, in its
-/// own task: the  relay passes ([`super::start_worker`]) never wait
-/// on a document fetch (r9 N1), and the fetches run in their own tasks.
+/// own task: the relay worker's passes ([`super::start_worker`]) never wait
+/// on a document fetch, and the fetches run in their own tasks.
 pub fn start_every(verifier: Verifier, every: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {

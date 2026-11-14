@@ -78,7 +78,7 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
     assert_eq!(e.get(LIST_ASSIGNMENTS, "", Some(&t)).await.0, 401);
 }
 
-/// item 10a: skydeval's example roles through the API; an "admin"
+/// skydeval's example roles through the API; an "admin"
 /// cannot edit roles or tick what it lacks; a role editor's token caps it;
 /// nobody assigns to themselves; every change is a `config_change` row and
 /// the chain verifies; refusals write nothing.

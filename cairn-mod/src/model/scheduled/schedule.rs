@@ -6,7 +6,7 @@
 //!    account, and an account is a public subject, admitted in every mode,
 //!    member or not, with no E1 call;
 //! 2. **untracked snapshots**: a DID with no status row is an untracked
-//!    account, snapshotted through  sources at most 8 at a time,
+//!    account, snapshotted through the snapshot sources at most 8 at a time,
 //!    all within the request's one budget (a stated reading: one budget for
 //!    the request, not per DID), each stored in its own transaction under
 //!    the profile URI's lock and committed before the DID's event
@@ -48,7 +48,7 @@ pub struct Request {
 }
 
 /// Run `req` for `caller` in labeler `labeler_id`'s case space (module
-/// docs; ). `deadline` is the request's.
+/// docs). `deadline` is the request's.
 ///
 /// # Errors
 ///

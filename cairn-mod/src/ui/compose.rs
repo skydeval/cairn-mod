@@ -1,13 +1,12 @@
-//! The email composer
-//! and the account screen's Communication section.
+//! The email composer and the account screen's Communication section.
 //!
 //! **Where.** On an account's screen: "Email user" ([`Mode::Account`]:
 //! subject line, content and internal comment only, as the stock
 //! repository page's composer) and the action panel's Email form
-//! ([`Mode::Panel`]: the same plus  policy and severity pickers,
+//! ([`Mode::Panel`]: the same plus the policy and severity pickers,
 //! the strike count from that subject's recommendation, as the stock action
-//! panel). Moderator+ only; triage sees neither (the wire allows triage,
-//! Q5). Every post is under `/ui/email/` ([`super::LONG_READ_ROUTES`]).
+//! panel). Moderator+ only; triage sees neither (the wire allows triage).
+//! Every post is under `/ui/email/` ([`super::LONG_READ_ROUTES`]).
 //!
 //! **Flow.** Each step is its own request and answers a fragment that
 //! replaces the composer's box:
@@ -26,9 +25,9 @@
 //!    have passed (`hx-trigger="load delay:10s"`); Undo swaps the box back
 //!    to the composer first, which removes that form, and htmx issues no
 //!    request for an element no longer on the page. So nothing reaches the
-//!    send before the countdown ends. Gap: the design's
-//!    htmx-triggered request, as decided there; the composer and the
-//!    countdown need the vendored htmx, never inline script.
+//!    send before the countdown ends. The send is an htmx-triggered
+//!    request; the composer and the countdown need the vendored htmx, never
+//!    inline script.
 //! 4. [`SEND_PATH`]: the markdown rendered on the server (CommonMark, raw
 //!    HTML dropped, [`super::email::render_markdown`]) and sent as one
 //!    `modEventEmail` through the service layer; the result box says
@@ -37,7 +36,7 @@
 //!    with no strike fields, `policies` or `reportAction` (so the strikes
 //!    count once) and goes through the countdown again. A Send again
 //!    records a second email event, so the account is told twice that a
-//!    message was sent ([`RESEND_NOTE`]; noteN3).
+//!    message was sent ([`RESEND_NOTE`]).
 //!
 //! **Receive check** ([`can_receive`]): the account's stored DID document's
 //! `#atproto_pds` endpoint host ends with an `[ui] email_pds_domains` entry
@@ -109,8 +108,7 @@ pub const RESEND_NOTE: &str = "Send again records a second email event (with no 
 /// The guard's confirmation (the stock composer's `###…###` check).
 pub const GUARD: &str = "The content still holds a ###…### placeholder. Tick the box to send it \
      as it is.";
-/// The account screen's sentence when the latest email was not delivered
-///.
+/// The account screen's sentence when the latest email was not delivered.
 pub const LAST_NOT_DELIVERED: &str = "The last email was not delivered. The account was told in \
      its inbox that a message was sent, but not what it said.";
 
@@ -363,8 +361,7 @@ pub async fn panel_for(st: &UiState, s: &Session, subject: &Subject) -> Result<S
     composer(st, s, Mode::Panel, &draft, &Picker::default(), false, "").await
 }
 
-/// Moderator+: cairn's composer, as the stock UI's `canSendEmail`;
-/// `email`.
+/// Moderator+: cairn's composer, as the stock UI's `canSendEmail`; `email`.
 pub fn may_email(role: Grants) -> bool {
     role.has(Permission::Email)
 }
@@ -433,7 +430,7 @@ async fn choices(
 }
 
 /// The instance policy names of labeler `labeler_id` (the takedown
-/// picker's, ).
+/// picker's).
 async fn policy_names(
     c: &mut sqlx::PgConnection,
     labeler_id: i64,
@@ -655,7 +652,7 @@ pub async fn stage(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -
     }
 }
 
-/// The panel's strike fields from the policy and severity picked (
+/// The panel's strike fields from the policy and severity picked (the
 /// recommendation, as the takedown's): the strike count, its expiry
 /// from the database clock and `modTool.meta.strikeExpiryDays`.
 async fn panel_strikes(

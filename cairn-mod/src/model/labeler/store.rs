@@ -82,7 +82,7 @@ pub async fn insert_definitions(
     Ok(seen.len())
 }
 
-/// `labeler_id`'s **active** definitions, in their order (: what a label
+/// `labeler_id`'s **active** definitions, in their order (what a label
 /// event may create and what the service record lists).
 ///
 /// # Errors

@@ -1,6 +1,4 @@
-//! Fetching and relaying blobs (, "The CID check",
-//! "Streaming", "A whole response", "A range response (video)",
-//! "Type allowlist", "Backpressure"; L46, L47).
+//! Fetching and relaying blobs.
 //!
 //! **Sources, in order:** the author's PDS (`com.atproto.sync.getBlob` at
 //! the `#atproto_pds` of the DID document: fresh, else cached, else the one
@@ -106,7 +104,7 @@ pub enum Failure {
     /// The source answered that the blob is not found or taken down.
     Gone,
     /// Refused while cairn's own takedown may hold the blob down at the
-    /// author's PDS: never `gone`.
+    /// author's PDS (the own-takedown rule on the blob row): never `gone`.
     OwnTakedown,
     /// The CID is not a verifiable blob CID.
     Unverifiable,
@@ -307,7 +305,7 @@ pub(crate) struct Inner {
     pub(crate) limits: Arc<Limits>,
     pub(crate) bounds: Bounds,
     pub(crate) memory: Arc<Memory>,
-    /// rule on the blob row ("taken down by cairn"); none in a test
+    /// The own-takedown rule on the blob row ("taken down by cairn"); none in a test
     /// that needs no outbox.
     pub(crate) own: Option<Arc<OwnTakedownRule>>,
 }
@@ -405,8 +403,7 @@ impl Fetcher {
         }
     }
 
-    /// Judge the author's PDS refusals under `rule` ( "taken down by
-    /// cairn"). Call before the fetcher is shared.
+    /// Judge the author's PDS refusals under `rule`. Call before the fetcher is shared.
     pub fn with_own_takedown(mut self, rule: OwnTakedownRule) -> Self {
         if let Some(i) = Arc::get_mut(&mut self.inner) {
             i.own = Some(Arc::new(rule));
@@ -1006,8 +1003,8 @@ impl Inner {
     }
 
     /// Whether cairn's own takedown may hold the blob down at the author's
-    /// PDS, judged over the request from its PDS send time ( rule on
-    /// the blob row, the account row and the restore window).
+    /// PDS, judged over the request from its PDS send time (the own-takedown
+    /// rule on the blob row, the account row and the restore window).
     pub(crate) async fn own_takedown(
         &self,
         req: &MediaRequest,
@@ -1454,8 +1451,7 @@ impl Inner {
     }
 }
 
-/// An image fetch under its grant, run in its own task ( "The image
-/// check" step 2, "Finishing the check").
+/// An image fetch under its grant, run in its own task.
 struct ImageFetch {
     resp: reqwest::Response,
     head: Vec<u8>,

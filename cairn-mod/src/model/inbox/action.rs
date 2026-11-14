@@ -1,10 +1,8 @@
-//! The public action vocabulary (, step 2;
-//! ).
+//! The public action vocabulary ().
 
 /// The public events (Ozone's `PUBLIC_EVENT_ACTIONS`), as stored short
-/// names. cairn writes the takedown, label and reversal now; email (slice
-/// 6) and reporter mute () are mapped so later slices add no inbox
-/// code.
+/// names. cairn writes the takedown, label and reversal; email and
+/// reporter mute are mapped too.
 pub const PUBLIC_EVENTS: [&str; 6] = [
     "modEventTakedown",
     "modEventLabel",

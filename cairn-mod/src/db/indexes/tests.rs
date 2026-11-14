@@ -10,13 +10,13 @@ async fn indexdef(pool: &PgPool, name: &str) -> Option<String> {
         .unwrap()
 }
 
-/// step 1: the step builds every index, each valid and ready; a second
+/// The step builds every index, each valid and ready; a second
 /// run leaves them all; serve's check then passes.
 #[crate::testing::cairn_test]
 async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
     assert_eq!(
         not_ready(&pool).await.unwrap(),
-        SLICE9_INDEXES.iter().map(|i| i.name).collect::<Vec<_>>(),
+        LABELER_INDEXES.iter().map(|i| i.name).collect::<Vec<_>>(),
         "the sqlx set alone builds none of them"
     );
     let first = build(&pool).await.unwrap();
@@ -24,7 +24,7 @@ async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
     assert!(not_ready(&pool).await.unwrap().is_empty());
     let second = build(&pool).await.unwrap();
     assert!(second.iter().all(|(_, b)| *b == Built::Left), "{second:?}");
-    for idx in SLICE9_INDEXES {
+    for idx in LABELER_INDEXES {
         let def = indexdef(&pool, idx.name).await.expect(idx.name);
         assert!(def.contains(&format!(" ON public.{} ", idx.table)), "{def}");
         let unique = idx.name != "label_signed_by_key_idx";
@@ -45,7 +45,7 @@ async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
     assert_eq!(held, 0);
 }
 
-/// : an index left INVALID by a failed concurrent build is named
+/// An index left INVALID by a failed concurrent build is named
 /// by serve's check, then dropped and rebuilt by a re-run of the step, with
 /// its real definition.
 #[crate::testing::cairn_test]
@@ -144,13 +144,13 @@ async fn a_failed_step_names_the_index_and_the_next_run_resumes(pool: PgPool) {
     assert!(not_ready(&pool).await.unwrap().is_empty());
 }
 
-/// step 4: every old uniqueness the contract step drops exists under
+/// Every old uniqueness the contract step drops exists under
 /// the listed name and kind, and each new unique index replaces exactly one.
 #[crate::testing::cairn_test]
 async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
     for d in CONTRACT_DROPS {
         assert!(
-            SLICE9_INDEXES
+            LABELER_INDEXES
                 .iter()
                 .any(|i| i.name == d.replaced_by && i.table == d.table),
             "{d:?}"
@@ -182,7 +182,7 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
             }
         }
     }
-    let unique_new: Vec<&str> = SLICE9_INDEXES
+    let unique_new: Vec<&str> = LABELER_INDEXES
         .iter()
         .map(|i| i.name)
         .filter(|n| *n != "label_signed_by_key_idx")
@@ -203,7 +203,7 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
     }
 }
 
-/// step 1: a row written the old binary's way (no `labeler_id`)
+/// A row written the old binary's way (no `labeler_id`)
 /// belongs to labeler 1 and satisfies both the old and the new uniqueness.
 #[crate::testing::cairn_test]
 async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {

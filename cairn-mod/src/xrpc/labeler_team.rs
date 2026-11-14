@@ -1,5 +1,5 @@
-//! Two reads of the team on one moderation labeler's public origin
-//!, served by every moderation labeler's public
+//! Two reads of the team on one moderation labeler's public origin,
+//! served by every moderation labeler's public
 //! origin (the primary's is the main origin), the surface its `emitEvent`
 //! is on; never by a twin's or a labels-only labeler's. Each answers for
 //! that origin's labeler, [`super::AppState::origin`].

@@ -1,4 +1,4 @@
-//! "Claimed by" and ticket status on the  screens: the Queue
+//! "Claimed by" and ticket status on the Queue and subject screens: the Queue
 //! screen lists the permanent assignees of a subject's non-closed tickets,
 //! a former member's marked; the subject screen's report list shows each
 //! report's ticket status, queue and claim, linking to its detail.

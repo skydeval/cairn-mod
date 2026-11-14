@@ -1,5 +1,4 @@
-//! The restore holds and the runbook's commands ( "Labels and
-//! prism's cursor", steps 3–8; L64, L66, L67).
+//! The restore holds and the runbook's commands.
 //!
 //! - [`restored`]: before `cairn serve` starts on a restored database. Sets
 //!   `labels_held_after_restore` and `timed_reversals_held_after_restore`, a
@@ -196,8 +195,8 @@ pub async fn release_labels(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(was)
 }
 
-/// Where the runbook stands, for the scripted replay of step 6 (decisions
-/// log ): it runs only between `release-labels` and `restore-done`.
+/// Where the runbook stands, for the scripted replay of step 6: it
+/// runs only between `release-labels` and `restore-done`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayGate {
     /// `restored` has run and `restore-done` has not (the timed hold).
@@ -329,12 +328,12 @@ pub async fn unfreeze(pool: &PgPool, id: i64) -> Result<Unfreeze, sqlx::Error> {
 type FrozenRow = (i64, String, String, Option<String>, Option<String>);
 
 /// `cairn admin status`'s text: the holds (the timed hold covers timed
-/// reversals and, from , scheduled takedowns), the restore epoch and
+/// reversals and scheduled takedowns), the restore epoch and
 /// window start, frozen rows (each blob row under the record row whose
 /// latest reversal named it, and alone), the `subscribeLabels` connections
 /// recorded since the restore (each with its labeler), and per configured
 /// `previous` entry the tracked DIDs whose stored document still names its
-/// URL. One `key: value` per line for scripts.
+/// URL (a floor only). One `key: value` per line for scripts.
 ///
 /// # Errors
 ///

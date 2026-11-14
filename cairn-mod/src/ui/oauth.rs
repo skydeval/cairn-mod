@@ -7,7 +7,7 @@
 //!   `client_id`) and the **JWKS** at `/ui/oauth/jwks.json`, both under
 //!   `[service] public_url`; the redirect URI is `/ui/oauth/callback`.
 //! - **The client key** is `[ui] oauth_key_path`: a P-256 scalar as 64 hex
-//!   characters, with the file rules (mode `0600`, owned by the
+//!   characters, with the key-file rules (mode `0600`, owned by the
 //!   effective UID). Its `kid` is its RFC 7638 JWK thumbprint.
 //! - **Discovery:** handle or DID → DID document → `#atproto_pds` → its
 //!   `oauth-protected-resource` metadata → the authorization server's
@@ -69,8 +69,8 @@ pub const JWKS_PATH: &str = "/ui/oauth/jwks.json";
 pub const CALLBACK_PATH: &str = "/ui/oauth/callback";
 /// The redirect path of a publish session.
 pub const PUBLISH_CALLBACK_PATH: &str = "/ui/oauth/publish-callback";
-/// Every scope the client metadata declares ( step 1; the
-/// profile and its images since A4).
+/// Every scope the client metadata declares (with the
+/// profile and its images).
 pub const DECLARED_SCOPE: &str = "atproto repo:app.bsky.labeler.service \
      repo:tools.cairn.report.reasonSet repo:app.bsky.actor.profile blob:image/* identity:*";
 /// How long a started sign-in may take.
@@ -115,7 +115,7 @@ impl EcKey {
         }
     }
 
-    /// Load the client key file.
+    /// Load the client key file (the key-file rules).
     ///
     /// # Errors
     ///
@@ -308,8 +308,8 @@ pub enum OAuthError {
     /// (`invalid_scope` at PAR, or a token answer without them).
     #[error("the authorization server does not grant the scopes this needs")]
     ScopeRefused,
-    /// The callback's `state` belongs to a flow of another kind (
-    ///): refused, and that flow dropped.
+    /// The callback's `state` belongs to a flow of another kind:
+    /// refused, and that flow dropped.
     #[error("this sign-in was started for something else")]
     WrongFlow,
 }
@@ -490,8 +490,7 @@ impl Flows {
         }
     }
 
-    /// These flows with the publish sessions of `publisher` (
-    ///).
+    /// These flows with the publish sessions of `publisher`.
     #[must_use]
     pub fn with_publisher(mut self, publisher: Arc<crate::ui::publish::Publisher>) -> Self {
         self.publisher = Some(publisher);
@@ -520,13 +519,13 @@ impl Flows {
         &self.http
     }
 
-    /// The DID resolver ( PLC directory): the account timeline's
+    /// The DID resolver (the PLC directory): the account timeline's
     /// PLC audit-log read uses it.
     pub fn resolver(&self) -> &DidResolver {
         &self.resolver
     }
 
-    /// A handle or DID typed into a form, as an account (issue ).
+    /// A handle or DID typed into a form, as an account.
     ///
     /// # Errors
     ///

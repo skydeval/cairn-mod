@@ -5,7 +5,7 @@
 //!   pds}`): a PDS that has registered this cairn created a labeler account
 //!   for it;
 //! - `tools.cairn.labeler.notifyRecordWritten` (`{did, op: "put" | "delete" |
-//!   "blob", collection?, rkey?, cid?, at}`,  A4): a write to an
+//!   "blob", collection?, rkey?, cid?, at}`): a write to an
 //!   account it manages for this cairn;
 //! - `tools.cairn.labeler.notifyAccountReleased` (`{did, at}`): it released
 //!   one (no longer locked to cairn).

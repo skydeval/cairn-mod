@@ -1,5 +1,4 @@
-//! What the relay consumer writes (, "Where the
-//! chain is written", "Commit verification").
+//! What the relay consumer writes.
 //!
 //! - **A commit touching tracked URIs:** first the op cap (below), then the
 //!   frame is checked once ([`verify`]): the keyless commit-level steps, the
@@ -20,8 +19,8 @@
 //!   the frame's commit-level result: a keyless
 //!   failure only counts its ops ([`chain::count_only`]; its refused ops
 //!   wrote the DID gap); a verified commit steps on the signed rev with the
-//!   `prevData` check and sets `last_data`; a pending one steps as in slice
-//!   1 and clears `last_data` when it moves `last_rev` ([`chain::step`]).
+//!   `prevData` check and sets `last_data`; a pending one steps without it
+//!   and clears `last_data` when it moves `last_rev` ([`chain::step`]).
 //! - **Bounds:** a block over 2 MiB is refused (`relay_block_too_large`); at
 //!   most 20 unraised versions per URI and relay are kept
 //!   (`relay_version_cap`); past 10,000 ops a day per relay and DID the ops
@@ -58,12 +57,12 @@ use super::verify::{self, CheckedCommit, FrameKind, KeyCheck, Lookup};
 use crate::clients::did::DidResolver;
 use crate::db::{OrderedTx, RowLock, TxError};
 
-/// The largest record block stored.
+/// The largest record block stored (the single-record limit).
 pub const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 /// The most unraised versions kept per URI and relay.
 pub const MAX_UNRAISED_VERSIONS: i64 = 20;
 
-/// A frame's commit-level result.
+/// A frame's commit-level result (what decides its chain step).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitLevel {
     /// The keyless steps passed and the signature verified against a
@@ -292,7 +291,7 @@ pub async fn apply_commit(
     };
     if by_uri.is_empty() {
         if did_class == Class::Tracked {
-            //: the commit-level steps only, against a current document
+            // The commit-level steps only, against a current document
             // only, never deferred (nothing would be stored).
             let mut index = CarIndex::new(&c.blocks);
             let (checked, key) = check_frame(&mut index, resolver, relay, c);
@@ -309,8 +308,7 @@ pub async fn apply_commit(
                 class = class.as_str()
             );
             if let CommitLevel::Failed(class) = level {
-                //: the chain untouched, a DID
-                // gap.
+                // The chain untouched, a DID gap.
                 tracing::warn!(
                     event = "relay_verification_failed",
                     relay,
@@ -379,7 +377,7 @@ pub async fn apply_commit(
     for (i, (uri, ops)) in by_uri.into_iter().enumerate() {
         let mut tx = OrderedTx::begin(pool).await?;
         tx.lock_uri(&uri).await?;
-        //: nothing is written for a DID being purged or purged, the
+        // Nothing is written for a DID being purged or purged, the
         // chain included (it stops advancing).
         if crate::purge::marked(tx.conn(), did).await? {
             tx.rollback().await?;
@@ -437,7 +435,7 @@ pub async fn apply_commit(
         }
         if i == last {
             if let CommitLevel::Failed(_) = level {
-                //: counted, the chain untouched (each refused op wrote
+                // Counted, the chain untouched (each refused op wrote
                 // its DID gap).
                 chain::count_only(tx.conn(), relay, did, counted, now).await?;
                 log_invalid_rev(relay, did, &c.rev);
@@ -455,8 +453,8 @@ pub async fn apply_commit(
                 out.chain = true;
             }
         }
-        // A relay version stored under a takedown joins its blobs (,
-        // L45, L56); this transaction takes no chain-tip lock.
+        // A relay version stored under a takedown joins its blobs; this
+        // transaction takes no chain-tip lock.
         if stored_any {
             crate::outbox::rows::join_uri(&mut tx, &uri, did).await?;
         }
@@ -491,8 +489,8 @@ pub struct SyncApplied {
     pub reset: bool,
 }
 
-/// Apply a `#sync` of a tracked DID from `relay` (relay-verification,
-///): the commit-level steps on its one block ([`FrameKind::Sync`]),
+/// Apply a `#sync` of a tracked DID from `relay`: the commit-level steps on
+/// its one block ([`FrameKind::Sync`]),
 /// the signature against a current document for `relay` only, never
 /// fetched and never deferred; then [`chain::sync_reset`] writes the `sync`
 /// row with its class and a DID gap, and resets the chain only when it
@@ -617,7 +615,7 @@ pub struct AccountRow<'a> {
 /// Write an `#account` / `#identity` row for a tracked DID, and start or
 /// re-run the purge's confirmation check ([`crate::purge::note_frame`]).
 /// Returns whether it was written: false when the DID has no
-/// `tracked_account` row, or is being purged or was purged (: account
+/// `tracked_account` row, or is being purged or was purged (account
 /// and identity frames then write nothing). The row is taken `FOR UPDATE`,
 /// since the frame may write it.
 ///

@@ -1,5 +1,5 @@
-//! The media routes and gates: gate cases on the private
-//! path and public-path cases, with a recording [`Serve`] standing
+//! The media routes and gates: the gate cases on the private
+//! path and the public-path cases, with a recording [`Serve`] standing
 //! in for the fetch, so "the source sees no request" is "the gate never
 //! reached it".
 
@@ -409,8 +409,8 @@ async fn http_1_0(e: &super::private_tests::Env, path: &str, cookie: &str) -> St
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// #341: with `[dev] media_allow_http10`, HTTP/1.0 is answered (the body
-/// ends with the connection), for positive control; the gate is
+/// With `[dev] media_allow_http10`, HTTP/1.0 is answered (the body
+/// ends with the connection), as a positive control; the gate is
 /// otherwise unchanged. Off (the default), it is `505` as in any build.
 #[cfg(feature = "stubs")]
 #[crate::testing::cairn_test]
@@ -462,7 +462,7 @@ fn the_http10_switch_detection_sees_a_stubs_build() {
     assert!(Media::HTTP10_SWITCH_BUILT);
 }
 
-/// #314 and : a default or release build has neither media test switch.
+/// A default or release build has neither media test switch.
 /// `Media::HTTP10_SWITCH_BUILT` is an inherent constant that only a `stubs`
 /// build defines (as `HttpClient::STUB_ORIGINS_BUILT`);
 /// if it were ever built without the feature, this sees `true` and fails.

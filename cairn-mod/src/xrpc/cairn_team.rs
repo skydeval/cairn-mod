@@ -3,7 +3,7 @@
 //! Served on the primary's public origin only (roles are instance-wide); a
 //! labeler is named by its public DID. Any member (an effective assignment
 //! somewhere) may read; each change needs its permission and goes through
-//! [`crate::model::team`]: hierarchy, a `config_change` row, no
+//! [`crate::model::team`]: the hierarchy, a `config_change` row, no
 //! row on a refusal. Errors: `400 InvalidRequest` (an unknown permission,
 //! role or labeler), `400 RoleRankRefused`, `400 PermissionNotHeld`, `400
 //! TokenNotHeld`, `400 LastOwner`, `401 AuthenticationRequired` without the

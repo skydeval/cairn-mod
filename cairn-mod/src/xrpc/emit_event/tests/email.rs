@@ -1,5 +1,4 @@
-//!  `modEventEmail` through `emitEvent` (,,;
-//! items 2, 3, 5–8, 15, 17–21): the checks before the send, the send,
+//! `modEventEmail` through `emitEvent`: the checks before the send, the send,
 //! the scope re-check after a long send, the event transaction and the
 //! unrecorded-send log. The send path is the scripted [`FakeMailer`].
 
@@ -67,7 +66,7 @@ fn set_member(r: &Route, member: bool) {
     *r.intake.membership.member.lock().unwrap() = member;
 }
 
-/// 's server half and: a delivered email is sent once with
+/// The server half: a delivered email is sent once with
 /// the subject DID, subject line and content; the event stores and serves
 /// them with `isDelivered: true`; the account is told `communicationSent`;
 /// the status row is created `none`; no label or outbox row. Triage may
@@ -155,7 +154,7 @@ async fn a_delivered_email_is_sent_then_recorded(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// C5: a send that is not confirmed is recorded `isDelivered: false`; the
+/// A send that is not confirmed is recorded `isDelivered: false`; the
 /// account is still told `communicationSent`.
 #[crate::testing::cairn_test]
 async fn an_undelivered_email_is_recorded_not_delivered(pool: PgPool) {
@@ -172,7 +171,7 @@ async fn an_undelivered_email_is_recorded_not_delivered(pool: PgPool) {
     assert_eq!(communication_sent(&pool, AUTHOR).await, 1);
 }
 
-/// items 5 and 18: refusals that can be decided before the send send
+/// Refusals that can be decided before the send send
 /// nothing and write nothing: a repeated `externalId`, a `reportAction` id
 /// on another DID, an over-long `modTool`, a U+0000 in `comment`, content
 /// over 256 KiB.
@@ -214,7 +213,7 @@ async fn refusals_before_the_send_send_nothing(pool: PgPool) {
     assert_eq!(rows(&pool).await, before, "no refused request wrote");
 }
 
-/// items 6 and 21, as  A6 changed them: an email's
+/// An email's
 /// subject is an account, a public subject, so in `kryphocron_only` a
 /// strike-adding, a strike-removing and a plain email are each sent to a
 /// tracked account that left, to an untracked non-member and with E1 down,
@@ -251,7 +250,7 @@ async fn the_scope_does_not_follow_the_strike_count(pool: PgPool) {
     assert!(r.intake.membership.calls.lock().unwrap().is_empty());
 }
 
-/// : an email's strike fields recompute `account_strike`; the
+/// An email's strike fields recompute `account_strike`; the
 /// view serves its policies.
 #[crate::testing::cairn_test]
 async fn an_email_carries_strikes(pool: PgPool) {
@@ -279,7 +278,7 @@ async fn an_email_carries_strikes(pool: PgPool) {
     assert_eq!((active, total), (2, 2));
 }
 
-/// : `{ids: [r]}` with `r` a record report of the account
+/// `{ids: [r]}` with `r` a record report of the account
 /// appends the email's id and changes nothing else (no status, time, note,
 /// activity or notification); `{types}`, `{all}` and `{ids, all}` touch
 /// nothing and succeed.
@@ -351,7 +350,7 @@ async fn report_action_only_links_report_ids(pool: PgPool) {
     );
 }
 
-/// : no lock is held across the send: while a send is
+/// No lock is held across the send: while a send is
 /// held, a comment and a takedown on the same account commit, and the
 /// email commits after them.
 #[crate::testing::cairn_test]
@@ -388,7 +387,7 @@ async fn no_lock_is_held_across_the_send(pool: PgPool) {
     assert!(id > c["id"].as_i64().unwrap() && id > t["id"].as_i64().unwrap());
 }
 
-///: a client that disconnects during the
+/// The whole request's bound: a client that disconnects during the
 /// send does not cancel it; the event is still written.
 #[crate::testing::cairn_test]
 async fn a_disconnect_during_the_send_still_records_it(pool: PgPool) {
@@ -439,7 +438,7 @@ fn email_event(did: &str, strikes: Option<i32>) -> crate::model::events::Event {
     ev
 }
 
-/// : two concurrent emails with one new
+/// Two concurrent emails with one new
 /// `externalId` both pass the pre-check and both send; one event is
 /// written and the other logs `email_sent_unrecorded` with no text.
 #[crate::testing::cairn_test]
@@ -468,7 +467,7 @@ async fn a_lost_race_logs_the_unrecorded_send(pool: PgPool) {
     );
 }
 
-/// , as  A6 changed it: a send longer
+/// A send longer
 /// than 10 s re-asks the scope for a strike email, but an account is always
 /// admitted, so a member who left during the send still gets the event and
 /// the strike, and no send goes unrecorded.
@@ -505,7 +504,7 @@ async fn a_long_send_is_recorded_though_the_member_left(pool: PgPool) {
     assert!(!text.contains("email_sent_unrecorded"), "{text}");
 }
 
-/// : an email to an untracked member account
+/// An email to an untracked member account
 /// writes, in its own transaction, the service's tag event with a `lang:`
 /// tag from the author feed, read beside the send.
 #[crate::testing::cairn_test]

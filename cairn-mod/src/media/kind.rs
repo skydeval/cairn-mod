@@ -69,7 +69,7 @@ impl MediaType {
         }
     }
 
-    /// An image (the image path, L47).
+    /// An image (the image path).
     pub fn is_image(self) -> bool {
         !matches!(self, Self::Mp4 | Self::Webm)
     }

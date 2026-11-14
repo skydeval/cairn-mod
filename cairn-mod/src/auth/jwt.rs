@@ -1,4 +1,4 @@
-//! Service-auth JWTs: parsing.
+//! Service-auth JWTs: parsing (the JWT checks).
 //!
 //! A token is `base64url(header).base64url(payload).base64url(sig)`; the
 //! signature covers the first two segments' ASCII bytes with the `.`

@@ -1,13 +1,13 @@
-//! The Configure screen's  tabs: policies,
+//! The Configure screen's settings tabs: policies,
 //! protected tags, severity levels, priority levels, sets and the strike
-//! thresholds, beside  link-safety tab.
+//! thresholds, beside the link-safety tab.
 //!
 //! Every write goes through the same service layer as the XRPC methods
 //! ([`crate::model::settings::upsert`], [`crate::model::sets`]), with CSRF
-//!. The settings tabs edit for an admin only: another member sees
+//! The settings tabs edit for an admin only: another member sees
 //! the values and no edit controls, and a forged POST is `401` (the screen
 //! checks the role before the service layer, which would let a moderator
-//! create a key that is absent, Q3). The Sets tab edits for moderator+, as
+//! create a key that is absent). The Sets tab edits for moderator+, as
 //! the server's endpoints do. The thresholds are the configured `[strikes]
 //! suspension`, read-only.
 //!

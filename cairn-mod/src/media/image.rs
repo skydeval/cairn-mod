@@ -1,5 +1,4 @@
-//! The image check's copy and send (
-//! steps 2–4, "What the copy is", "Memory bound").
+//! The image check's copy and send.
 //!
 //! - **Fetch.** The source's body is read to its end into a copy owned by
 //!   this one response: each received chunk is copied into cairn-owned

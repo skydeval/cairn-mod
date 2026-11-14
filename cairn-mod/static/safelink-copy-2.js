@@ -1,6 +1,6 @@
 // cairn's Link safety screens: a Copy button copies the text of the element
 // its data-copy-from attribute names (an element id). The value itself is
-// only ever element text, never an attribute a browser follows ( U11).
+// only ever element text, never an attribute a browser follows.
 document.addEventListener("click", function (e) {
   var b = e.target.closest("button[data-copy-from]");
   if (!b) {

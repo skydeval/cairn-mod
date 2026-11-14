@@ -1,4 +1,4 @@
-//! Sections and their "seen" watermarks.
+//! Sections and their "seen" watermarks (`inbox_seen`).
 //!
 //! The read side only: [`watermarks`] reads a DID's three rows. Writing
 //! them is `updateSeen`'s alone.

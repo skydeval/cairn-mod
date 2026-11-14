@@ -219,7 +219,7 @@ mod tests {
         (HostKind::LabelsOnly, "pronouns.cairn.example"),
     ];
 
-    ///: the shipped templates carry, commented, exactly the blocks the
+    /// The shipped templates carry, commented, exactly the blocks the
     /// Overview shows, one per kind of further host.
     #[test]
     fn the_templates_carry_the_blocks_commented() {

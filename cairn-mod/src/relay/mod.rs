@@ -2,7 +2,7 @@
 //! tracked subjects.
 //!
 //! - [`frame`]: frame decoding (header and op list, plus the fields relay
-//!   verification reads) and  CAR block lookup;
+//!   verification reads) and an unhashed CAR block lookup;
 //! - [`car_index`]: the per-frame hash-checked CAR block index;
 //! - [`tracked`]: the in-memory tracked URIs and DIDs, with pre-adds;
 //! - [`apply`]: the writes (`hosting_event`, relay versions, follow-up
@@ -26,7 +26,7 @@
 //! [`start_worker`] the passes that read the stored rows (missing-rev
 //! deadlines, gap serving, follow-up reads) every [`WORKER_EVERY`];
 //! [`start_verifier`] runs the deferral passes in a task of their own, so a
-//! slow document fetch never delays those (r9 N1). With
+//! slow document fetch never delays those. With
 //! `urls = []` the log is off: a warning (`relay_log_disabled`), the
 //! `cairn_relay_log_enabled` gauge at 0, and the status flag the UI banner
 //! reads.

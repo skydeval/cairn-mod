@@ -9,20 +9,20 @@
 //! 1. exactly one of `reportId` and `eventId` (`400 InvalidRequest`);
 //! 2. the activity type (`400 InvalidActivityType`; `unassignmentActivity`
 //!    is never accepted);
-//! 3. no U+0000 in `internalNote` or `publicNote`, and a bounded `meta`
-//!   , before any transaction;
+//! 3. no U+0000 in `internalNote` or `publicNote`, and a bounded `meta`,
+//!    before any transaction;
 //! 4. one report-layer transaction: for an escalation, assignment or reopen
-//!    (the activities that can make a ticket a purge hold, R13), the
+//!    (the activities that can make a ticket a purge hold), the
 //!    lock-free `report.did` read (`400 ReportNotFound`, before any write)
 //!    and the DID's purge step; then the report row's lock (`400
-//!    ReportNotFound`), transition (`400 AlreadyInTargetState`,
+//!    ReportNotFound`), the state transition (`400 AlreadyInTargetState`,
 //!    `400 InvalidStateTransition`, rolling the purge step back), the status
 //!    columns and the activity, all stamped with one report-clock read.
 //!
 //! The answer is `{activity}`. `listActivities` and `queryActivities` take
 //! no strict-access check, as in Ozone.
 //!
-//! **`queryActivities` cursor** (gap recorded on ): `<microseconds>::<id>`,
+//! **`queryActivities` cursor**: `<microseconds>::<id>`,
 //! as every other cairn keyset cursor, where the lexicon describes
 //! milliseconds; clients treat it as opaque, and a millisecond cursor could
 //! skip rows that share a millisecond.
@@ -157,7 +157,7 @@ pub fn holds_purge(a: ActivityType) -> bool {
 }
 
 /// Step 4 by `created_by`, on a report of labeler `labeler_id` (another
-/// labeler's report is `400 ReportNotFound`, ): the stored
+/// labeler's report is `400 ReportNotFound`): the stored
 /// activity.
 ///
 /// # Errors
@@ -230,7 +230,7 @@ async fn write(
     .await
     .map_err(db)?;
     // A closeActivity or reopenActivity wrote its reporter notification
-    // with it, in this transaction.
+    // with it, in this transaction (`insert_activity`).
     Ok(row)
 }
 

@@ -1,5 +1,5 @@
-//! Signed repos for the relay stubs:
-//! test builds and the `stubs` feature only, never a release build.
+//! Signed repos for the relay stubs: test builds and the `stubs` feature
+//! only, never a release build.
 //!
 //! A [`Repo`] is one author's repo state: a DID, an [`AuthorKey`] (k256 or
 //! p256) and the records it holds. [`Repo::commit`] applies a commit's ops
@@ -535,7 +535,7 @@ impl CommitFrame {
     }
 
     /// With a corrupt copy of the block under `cid` placed before the good
-    /// one.
+    /// one (the good one is still used).
     pub fn corrupt_copy_first(mut self, cid: &Cid) -> Self {
         if let Some(i) = self.blocks.iter().position(|(c, _)| c == cid)
             && let Some((c, b)) = self.blocks.get(i).cloned()
@@ -954,13 +954,13 @@ pub fn tid_at(t: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 /// A valid TID a year ahead (author-signed, it verifies; it never raises
-/// the mark,).
+/// the mark).
 pub fn far_future_rev() -> String {
     tid_at(chrono::Utc::now() + chrono::TimeDelta::days(365))
 }
 
 /// `d` plus the suffix of a current TID: the top bit set, so not a TID
-///, though it sorts above every genuine rev.
+/// (`commit_invalid`), though it sorts above every genuine rev.
 pub fn top_bit_rev() -> String {
     let now = tid_at(chrono::Utc::now());
     format!("d{}", now.get(1..).unwrap_or_default())
@@ -1212,7 +1212,7 @@ pub fn is_genuine(bytes: &[u8], multibase: &str) -> bool {
 }
 
 /// Panic unless [`is_genuine`] (the check every stub frame meant to be
-/// genuine passes, relay-verification ).
+/// genuine passes).
 ///
 /// # Panics
 ///

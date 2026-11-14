@@ -1,7 +1,7 @@
 //! E5: `tools.cairn.appview.getRecordVersions`
 //! (the [`IndexSource`]) and `tools.cairn.appview.listPrivatePosts`.
 //!
-//! **Versions.** `?uri=…` only; 16 MiB.
+//! **Versions.** `?uri=…` only (cairn never sends `cid`); 16 MiB.
 //! Only these answers are parsed:
 //!
 //! - a `200` valid against the committed lexicon and about the URI asked:
@@ -22,7 +22,7 @@
 //! says it failed). Its items are display data: [`ListedPost`] has no path
 //! into the snapshot store, so a `verified: false` value is never stored,
 //! CID-checked or read for an edge. The listing never moves the E5
-//! failure clocks.
+//! failure clocks (it is not a version query).
 //!
 //! The call class is the caller's: [`E5Client::with_class`] gives a view of
 //! the same client for interactive, background or exempt (the probe) calls.
@@ -59,7 +59,7 @@ pub const LIST_LIMITS: Limits = Limits {
 /// The listing's largest page.
 pub const MAX_LIMIT: u8 = 25;
 
-/// The gated fields a listing value must not carry (: clear fields
+/// The gated fields a listing value must not carry (clear fields
 /// only). Dropped if present, so nothing gated reaches a listing page.
 const GATED: [&str; 4] = ["text", "facets", "embed", "encodedContent"];
 

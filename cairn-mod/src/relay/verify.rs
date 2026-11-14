@@ -1,6 +1,4 @@
-//! Relay commit verification: the pure, panic-free core (
-//! "Commit verification"; relay-verification.md–,–,,
-//!,).
+//! Relay commit verification: the pure, panic-free core.
 //!
 //! Three checks, each on a frame's own CAR through the hash-checked
 //! [`CarIndex`]:
@@ -15,8 +13,8 @@
 //!   Multikey (k256 or p256), low-S, over the DAG-CBOR of the commit map with
 //!   only `sig` removed (unknown fields kept as signed);
 //! - [`Lookup::find`]: cairn's own MST lookup of a repo path from the
-//!   commit's `data`, with the structure, key, layer and range checks of
-//!   on every visited node, at most [`MAX_LOOKUP_NODES`] nodes.
+//!   commit's `data`, with the structure, key, layer and range checks on
+//!   every visited node, at most [`MAX_LOOKUP_NODES`] nodes.
 //!
 //! [`classify`] combines the three into the op's [`Class`].
 //!
@@ -66,8 +64,7 @@ const DAG_CBOR: u64 = 0x71;
 const SHA2_256: u64 = 0x12;
 
 /// secp256k1's group order `n`, big-endian: the larger of the two supported
-/// curves' orders, so a scalar at or above it is out of range for both
-/// (r9 N6).
+/// curves' orders, so a scalar at or above it is out of range for both.
 const K256_ORDER: [u8; 32] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
     0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
@@ -76,8 +73,7 @@ const K256_ORDER: [u8; 32] = [
 /// The base32-sortable alphabet of TIDs.
 const TID_ALPHABET: &[u8; 32] = b"234567abcdefghijklmnopqrstuvwxyz";
 
-/// A verification class, as recorded on
-/// a hosting row.
+/// A verification class, as recorded on a hosting row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Class {
     /// All five steps hold.
@@ -201,15 +197,15 @@ impl Class {
     }
 
     /// Whether a record op of this class writes a DID gap on its relay's
-    /// chain (the table's last column; `mst_invalid` is the author's and
+    /// chain (`mst_invalid` is the author's and
     /// gaps nothing). `unchecked` depends on the frame and answers
     /// false here.
     pub const fn gaps(self) -> bool {
         self.refused() && !matches!(self, Self::MstInvalid)
     }
 
-    /// Whether the class is decided without any key ( "Keyless checks
-    /// run first"): settled at once, never parked.
+    /// Whether the class is decided without any key (keyless checks run
+    /// first): settled at once, never parked.
     pub const fn keyless(self) -> bool {
         matches!(
             self,
@@ -346,8 +342,7 @@ pub enum FrameKind<'f> {
         rev: &'f str,
     },
     /// A backfill read (`sync.getRecord`): the CAR's first root is the
-    /// commit, its `did` must be `did`, and any valid signed rev is taken
-    ///.
+    /// commit, its `did` must be `did`, and any valid signed rev is taken.
     Proof {
         /// The URI's DID.
         did: &'f str,
@@ -358,7 +353,7 @@ fn commit_field<'m>(m: &'m BTreeMap<String, LexValue>, k: &str) -> Option<&'m Le
     m.get(k)
 }
 
-/// The keyless commit-level steps ( steps 1–2, the signature's length
+/// The keyless commit-level steps (including the signature's length
 /// and range): the [`CheckedCommit`], or the class that settles the frame
 /// at once (`commit_missing`, `commit_invalid`, `frame_mismatch`,
 /// `bad_signature`).
@@ -580,8 +575,7 @@ fn optional_block_cid(v: Option<&LexValue>) -> Result<Option<Cid>, LookupFail> {
     }
 }
 
-/// Decode a node block and run the path-independent checks ( steps
-/// 2–3).
+/// Decode a node block and run the path-independent checks.
 fn decode_node(block: &[u8]) -> Result<Node, LookupFail> {
     let value = lex_cbor::decode(block).map_err(|_| LookupFail::Invalid)?;
     let LexValue::Map(map) = value else {
@@ -846,8 +840,8 @@ pub fn op_key(collection: &str, rkey: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 /// Run the frame decoder and every check of this module on `bytes`, as the
-/// consumer would for a tracked DID, against `multibase` (relay-verification
-/// ). Returns the classes reached, for the harness to look at;
+/// consumer would for a tracked DID, against `multibase`. Returns the
+/// classes reached, for the harness to look at;
 /// the point is that it returns at all.
 #[doc(hidden)]
 pub fn fuzz_one(bytes: &[u8], multibase: Option<&str>) -> Vec<Class> {

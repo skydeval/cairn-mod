@@ -1,5 +1,4 @@
-//! The labeler-aware action panel and the subject screen's labels (
-//!,; items 1a and 10, as tests).
+//! The labeler-aware action panel and the subject screen's labels.
 
 use crate::auth::key::SigningKey;
 use crate::model::labeler::registry::Kind;
@@ -123,11 +122,10 @@ async fn env_labelers(pool: &PgPool) -> (Env, i64, i64) {
     )
 }
 
-/// Select labeler `id` on `did`'s sessions (the switcher's write, issue
-/// 9-3b).
+/// Select labeler `id` on `did`'s sessions (the switcher's write).
 async fn select(pool: &PgPool, did: &str, id: i64) {
-    // The switcher offers only labelers the member holds a role on (
-    //): the same role as on the primary.
+    // The switcher offers only labelers the member holds a role on:
+    // the same role as on the primary.
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
          SELECT member_did, $2, role_id, false, 'operator', clock_timestamp()
@@ -186,7 +184,7 @@ async fn signed_by(pool: &PgPool, src: &str, key: &SigningKey) -> usize {
     rows.len()
 }
 
-///: the panel acts for the selected labeler: shown at its top, its
+/// The panel acts for the selected labeler: shown at its top, its
 /// definitions offered as checkboxes; a takedown and a label as labeler 2
 /// are signed and recorded as labeler 2, never the primary; a value only
 /// the primary defines is refused for it; the negation list is its own.
@@ -283,7 +281,7 @@ async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
     let page = e.screen(&cookie, AUTHOR).await;
     assert!(!form(&page, "action-label").contains("name=\"negate\""));
     assert!(form(&page, "action-label").contains("primary-only"));
-    //: the labels grouped by labeler and identity, to every member,
+    // The labels grouped by labeler and identity, to every member,
     // and the line naming labeler 2's case.
     assert!(
         page.contains("eu · public · did:web:eu.mod.example"),
@@ -298,7 +296,7 @@ async fn the_panel_acts_as_the_selected_labeler(pool: PgPool) {
     );
 }
 
-///: a private post on a labeler with no twin shows "this labeler does
+/// A private post on a labeler with no twin shows "this labeler does
 /// not moderate private posts" and no label or takedown control; the
 /// server refuses the hidden control too, writing nothing. A triage member
 /// sees no label control on labeler 2 and is refused it.

@@ -5,16 +5,16 @@
 //! another:
 //!
 //! - [`INSTANCE_CLASS`]: the session lock `cairn serve` holds for its whole
-//!   life (one instance, L42);
+//!   life (one instance);
 //! - [`URI_CLASS`]: the transaction-scoped per-URI snapshot lock;
 //! - [`CHAIN_TIP_CLASS`]: the transaction-scoped chain-tip lock of the audit
 //!   chain;
 //! - [`QUEUE_CONFIG_CLASS`]: the transaction-scoped queue-config lock that
 //!   `createQueue` and `updateQueue` take;
 //! - [`SAFELINK_CLASS`]: the transaction-scoped safelink lock every safelink
-//!   write takes first;
-//! - [`INDEX_STEP_CLASS`]: the session lock `cairn migrate`'s  index
-//!   step holds for its whole run.
+//!   write takes first ([`super::safelink`]);
+//! - [`INDEX_STEP_CLASS`]: the session lock `cairn migrate`'s index step
+//!   holds for its whole run ([`super::indexes`]).
 
 /// The instance lock's class.
 pub const INSTANCE_CLASS: i32 = 0x6361_0001;
@@ -26,7 +26,7 @@ pub const CHAIN_TIP_CLASS: i32 = 0x6361_0003;
 pub const QUEUE_CONFIG_CLASS: i32 = 0x6361_0004;
 /// The safelink lock's class: decimal `1667301381`.
 pub const SAFELINK_CLASS: i32 = 0x6361_0005;
-/// The  index step's class.
+/// The index step's class.
 pub const INDEX_STEP_CLASS: i32 = 0x6361_0006;
 
 /// The instance lock's key within its class.

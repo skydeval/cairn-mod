@@ -1,6 +1,4 @@
-//! the relay-proof backfill against a PDS stub serving real
-//! signed CARs (relay-verification; "The relay-proof
-//! backfill").
+//! The relay-proof backfill against a PDS stub serving real signed CARs.
 //!
 //! One stub is both the PLC directory (the author's document, naming the
 //! stub as `#atproto_pds` and the repo's key as `#atproto`) and the PDS
@@ -168,8 +166,8 @@ fn genuine(repo: &Repo, n: i64) -> (SignedCommit, Block) {
     (c, a)
 }
 
-/// A  relay version of `rkey` at `cid` (`not_checked`), its 
-/// hosting row, and the URI's live state: current at `current`.
+/// A pre-verification relay version of `rkey` at `cid` (`not_checked`), its
+/// pre-verification hosting row, and the URI's live state: current at `current`.
 async fn seed(pool: &PgPool, rkey: &str, block: &Block, current: &Cid) {
     let (cid, bytes) = block;
     sqlx::query(
@@ -353,7 +351,7 @@ async fn a_current_version_is_raised_with_a_proof_row_and_nothing_else_changes(p
     // Nothing else changed.
     assert_eq!(untouchable(&pool).await, before);
 
-    // order: the account check, then sync.getRecord; never
+    // The PDS-read order: the account check, then sync.getRecord; never
     // repo.getRecord.
     let paths: Vec<String> = env
         .stub
@@ -623,7 +621,7 @@ async fn an_answer_under_cairns_own_takedown_changes_nothing(pool: PgPool) {
             .unwrap()
         }
     };
-    // #67: a row for another host does not hold the rule for this read.
+    // A row for another host does not hold the rule for this read.
     let elsewhere = insert("account", None, "https://elsewhere.example".to_owned()).await;
     for (kind, row_uri) in [("record", Some(uri("a"))), ("account", None)] {
         let id = insert(kind, row_uri, env.host()).await;

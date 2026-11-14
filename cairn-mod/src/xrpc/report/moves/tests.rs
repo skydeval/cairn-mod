@@ -1,5 +1,4 @@
-//! `deleteQueue`, `reassignQueue`, `routeReports` (–,
-//!).
+//! `deleteQueue`, `reassignQueue`, `routeReports`.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

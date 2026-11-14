@@ -7,8 +7,8 @@
 //!   "… action type", "… reason type", ). As a
 //!   query filter an empty string is no filter ([`filter`]), as Ozone tests
 //!   filters by truthiness.
-//! - [`check_url`], [`check_source`], [`check_text`]: cairn's own bounds
-//!  : a URL of at most [`MAX_URL_BYTES`] bytes, a source of at most
+//! - [`check_url`], [`check_source`], [`check_text`]: cairn's own bounds:
+//!   a URL of at most [`MAX_URL_BYTES`] bytes, a source of at most
 //!   [`MAX_SOURCE_BYTES`] bytes, no U+0000 in any string.
 //! - [`limit`], [`SortDirection::parse`], [`cursor`]: the query inputs;
 //!   cursors are strict (a decimal `i64`; empty means none).
@@ -21,7 +21,7 @@
 //!
 //! **No message quotes the input.** Every refusal names the field and
 //! the rule, never the value. Lexicon validation is hand-written per input,
-//! as `xrpc::team` does (gap, recorded on ).
+//! as `xrpc::team` does.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
@@ -140,7 +140,7 @@ pub fn filter<T>(
     }
 }
 
-/// No U+0000 in `value`.
+/// No U+0000 in `value` (Postgres text cannot hold it).
 ///
 /// # Errors
 ///
@@ -208,7 +208,7 @@ impl SortDirection {
     ///
     /// # Errors
     ///
-    /// Any other value: `400 InvalidRequest`.
+    /// Any other value: `400 InvalidRequest` (a stated divergence).
     pub fn parse(value: Option<&str>) -> Result<Self, XrpcError> {
         match value {
             None | Some("desc") => Ok(Self::Desc),
@@ -229,7 +229,7 @@ impl SortDirection {
 }
 
 /// A cursor: absent or `""` is none; else a decimal `i64` (a stated
-/// divergence from Ozone's lenient `parseInt`,).
+/// divergence from Ozone's lenient `parseInt`).
 ///
 /// # Errors
 ///
@@ -401,7 +401,7 @@ impl From<&EventRow> for EventView {
 mod tests;
 
 /// The service functions in the primary's case space, as
-/// the suites written before  call them.
+/// the older test suites call them.
 #[cfg(test)]
 pub(crate) mod primary {
     use sqlx::PgPool;

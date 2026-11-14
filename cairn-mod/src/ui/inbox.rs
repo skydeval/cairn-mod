@@ -1,9 +1,9 @@
-//! The account screen's inbox preview tab (, preamble; L5,
-//!) and the appeal on the author's behalf.
+//! The account screen's inbox preview tab and the appeal on the author's
+//! behalf.
 //!
 //! `GET /ui/inbox?did=<did>`, every role: a tab beside the account's
 //! subject screen (`/ui/subject?subject=<did>`; the subject screen of an
-//! account subject is  account screen). It reads the account's
+//! account subject is the account screen). It reads the account's
 //! inbox through the same service layer as the `tools.ozone.inbox.*` reads,
 //! with the `did` preview semantics: nothing here moves a watermark or
 //! writes a row.
@@ -57,7 +57,7 @@ use crate::xrpc::moderation::Params;
 pub const INBOX_PATH: &str = "/ui/inbox";
 /// The appeal form's target.
 pub const APPEAL_PATH: &str = "/ui/inbox/appeal";
-/// What the appeal form says, word for word.
+/// What the appeal form says (as the stock form), word for word.
 pub const FILED_AS_AUTHOR: &str =
     "The appeal is filed in the author's name and goes to the moderation queue.";
 /// The note under a step-8 refusal, word for word.
@@ -331,7 +331,7 @@ pub async fn form_for(
     let mut conn = pool.acquire().await?;
     type Row = (i64, String, Vec<String>, Option<String>, DateTime<Utc>);
     // The primary's events: the UI files its appeals through the primary's
-    // route until the labeler-aware action panel ( ).
+    // route until the labeler-aware action panel.
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT id, action, create_label_vals, subject_cid, created_at FROM moderation_event
          WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
@@ -381,8 +381,8 @@ fn params(pairs: &[(&str, &str)]) -> Params {
 }
 
 /// Labeler `labeler_id` as the inbox reads it: the primary's from the UI's
-/// state, another's from its registry rows (: the screens read
-/// the selected labeler's case space).
+/// state, another's from its registry rows (the screens read the
+/// selected labeler's case space).
 async fn inbox_labeler(st: &UiState, labeler_id: i64) -> Result<InboxLabeler, sqlx::Error> {
     if labeler_id == crate::model::labeler::PRIMARY {
         return Ok(InboxLabeler {

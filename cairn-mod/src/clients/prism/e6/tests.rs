@@ -1,4 +1,4 @@
-//! #287: E6 parsing against the committed lexicon, batching and the 414
+//! E6 parsing against the committed lexicon, batching and the 414
 //! halving, the failed reads, both labelers' tokens and buckets, and the
 //! private client's one method.
 
@@ -195,7 +195,7 @@ async fn an_empty_set_makes_no_call() {
     assert!(stub.requests_to(&format!("/xrpc/{NSID}")).is_empty());
 }
 
-///: a `414` halves the batch, 100 → 50 → 25, and asks again.
+/// A `414` halves the batch, 100 → 50 → 25, and asks again.
 #[tokio::test]
 async fn a_414_halves_the_batch() {
     let (stub, prism) = stub_prism().await;
@@ -282,7 +282,7 @@ async fn a_body_over_one_mib_fails() {
     assert!(matches!(e, E6Failed::Read(PrismReadError::Fetch(_))), "{e}");
 }
 
-///: the private labeler's calls carry its own `iss` and key, `aud`
+/// The private labeler's calls carry its own `iss` and key, `aud`
 /// prism's bare DID, and draw on their own bucket; its client calls no
 /// other method.
 #[tokio::test]

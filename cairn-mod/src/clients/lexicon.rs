@@ -1,5 +1,5 @@
-//! A small lexicon validator for the answers cairn parses from prism (design
-//!: "only a 200 parsed against the E1 lexicon";: the committed
+//! A small lexicon validator for the answers cairn parses from prism (only a
+//! 200 parsed against the E1 lexicon is used; the committed
 //! `tools.cairn.appview.*` files are the contract).
 //!
 //! It loads the committed lexicon documents (compiled in from

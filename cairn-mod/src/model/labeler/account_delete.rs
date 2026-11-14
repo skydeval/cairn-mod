@@ -1,5 +1,5 @@
-//! Deleting a deleted labeler's accounts at their PDS (
-//! A3): the Locus trust link's `app.nearhorizon.locus.deleteLabelerAccount`,
+//! Deleting a deleted labeler's accounts at their PDS: the Locus trust link's
+//! `app.nearhorizon.locus.deleteLabelerAccount`,
 //! delivered through a small outbox so a PDS that is down does not lose it.
 //!
 //! [`super::lifecycle::delete`] writes one `labeler_account_deletion` row

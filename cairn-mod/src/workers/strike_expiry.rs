@@ -1,9 +1,9 @@
-//! The strike-expiry worker (,, Q5; ported from
+//! The strike-expiry worker (ported from
 //! ), in every mode.
 //!
 //! Hourly, at the hour (a process timer; only `T` and `N` are database
 //! clock reads), unless the restore's timed hold is set
-//! ([`super::reverser::timed_hold`], L64):
+//! ([`super::reverser::timed_hold`]):
 //!
 //! 1. one short transaction takes the chain-tip lock, reads the cursor
 //!    `service_state.strike_expiry_cursor` and `T`, and selects the

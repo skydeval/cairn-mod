@@ -2,7 +2,7 @@
 //! `cancelScheduledActions`; the logic
 //! is [`crate::model::scheduled`].
 //!
-//! - `scheduleAction` (moderator+): its role first, then its shape (N5: a
+//! - `scheduleAction` (moderator+): its role first, then its shape (a
 //!   triage caller with a bad body is `401`, where Ozone validates the
 //!   lexicon first and answers `400`): at most 100 `subjects`, each a DID;
 //!   `createdBy` a DID, then ignored (the caller is the creator); `action`

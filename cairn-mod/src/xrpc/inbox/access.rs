@@ -1,6 +1,6 @@
 //! Who reads whose inbox.
 //!
-//! Every inbox endpoint takes  service JWT; any authenticated
+//! Every inbox endpoint takes the service JWT; any authenticated
 //! DID may call it, member or not ([`crate::auth::roles::NON_MEMBER_METHODS`]).
 //! A read endpoint's `did` parameter names whose inbox to read: the caller's
 //! own for anyone; another account's only for an active member (triage and

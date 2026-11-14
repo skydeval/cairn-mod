@@ -1,12 +1,10 @@
-//! what verification outcomes write at the consumer (and when
-//! a parked bundle settles), against genuine and tampered signed frames
-//! (relay-verification items 1, 2, 2b, 3a–3c, 14, 14b, 14c, 15b, 15f,
-//! 15g, 15l;).
+//! What verification outcomes write at the consumer (and when a parked
+//! bundle settles), against genuine and tampered signed frames.
 //!
-//! The takedown flag and the relay-evidence predicate are 's: the
-//! replay items assert `signed_state` and the signed-rev mark only. The
-//! chain's commit-level rule is 's and has its own tests
-//! (`tests_iv`). The park bounds (`deferred_cap`) are 's.
+//! The takedown flag and the relay-evidence predicate are tested elsewhere:
+//! the replay cases assert `signed_state` and the signed-rev mark only. The
+//! chain's commit-level rule has its own tests (`tests_iv`). The park bounds
+//! (`deferred_cap`) are tested in `tests_v`.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use proto_blue::lex_data::Cid;
@@ -205,7 +203,7 @@ fn key() -> String {
     author(DID).key().multibase()
 }
 
-/// : a genuine update is stored verified, its proof row
+/// A genuine update is stored verified, its proof row
 /// re-verifies on its own, and the URI's signed-rev mark is raised.
 async fn a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_the_mark(
     pool: PgPool,
@@ -248,7 +246,11 @@ async fn a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_t
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((prov.as_str(), live), ("source_asserted", None), "");
+    assert_eq!(
+        (prov.as_str(), live),
+        ("source_asserted", None),
+        "a source-asserted version with no live read"
+    );
 
     // The row: verified newer state with its content, dated by arrival.
     assert_eq!(
@@ -303,10 +305,10 @@ async fn a_genuine_update_is_verified_with_a_proof_that_re_verifies_and_raises_t
     assert_eq!(index.block(&v2), None, "never the record block");
 }
 
-/// : each refused class (each built by one tamper) stores
+/// Each refused class (each built by one tamper) stores
 /// nothing, writes its class on the row, queues the follow-up read, and
 /// writes a DID gap except `mst_invalid` (the author's). A bad 64-byte
-/// signature is `pending` at the consumer (the chain steps, as in )
+/// signature is `pending` at the consumer (the chain steps, as for an unverified commit)
 /// and `bad_signature` with a gap when its bundle settles.
 async fn each_refused_class_stores_nothing_writes_its_class_and_its_gap(pool: PgPool) {
     let (other, _) = post("not the commit");
@@ -441,7 +443,7 @@ async fn each_refused_class_stores_nothing_writes_its_class_and_its_gap(pool: Pg
     );
 }
 
-/// item 2b: a mixed frame (the commit verifies, one op verified, one
+/// A mixed frame (the commit verifies, one op verified, one
 /// `mst_mismatch`): the chain steps once on the signed rev, one version is
 /// stored, one DID gap.
 async fn a_mixed_frame_steps_once_stores_one_version_and_gaps_once(pool: PgPool) {
@@ -479,7 +481,7 @@ async fn a_mixed_frame_steps_once_stores_one_version_and_gaps_once(pool: PgPool)
     );
 }
 
-/// item 3a: a forged first copy (refused), then the genuine copy from
+/// A forged first copy (refused), then the genuine copy from
 /// relay B: the row is raised, its relay and seq replaced, the block stored,
 /// and no second follow-up queued (a raised copy is still a copy).
 async fn a_forged_first_copy_is_raised_by_the_genuine_one(pool: PgPool) {
@@ -515,7 +517,7 @@ async fn a_forged_first_copy_is_raised_by_the_genuine_one(pool: PgPool) {
     );
 }
 
-/// item 3b: genuine and verified first, then a forged copy (a bad
+/// Genuine and verified first, then a forged copy (a bad
 /// 64-byte signature) settles `bad_signature`: the row stays verified, and
 /// the settle writes its gap.
 async fn a_forged_copy_settling_bad_signature_leaves_a_verified_row(pool: PgPool) {
@@ -546,7 +548,7 @@ async fn a_forged_copy_settling_bad_signature_leaves_a_verified_row(pool: PgPool
     assert!(gapped(&pool).await, "the weaker outcome still gaps");
 }
 
-/// item 3c (and 15e's first case): a forged first copy, then relay B's
+/// A forged first copy, then relay B's
 /// genuine copy deferred; the forged bundle settles `bad_signature` while
 /// B's is parked (the row stays `pending`), then B's settles
 /// `identity_unavailable`: the row becomes stored-unverified evidence with
@@ -626,7 +628,7 @@ async fn a_forged_first_copy_then_a_genuine_identity_unavailable_one(pool: PgPoo
     );
 }
 
-/// : a replay of an old genuine commit with a made-up delete of
+/// A replay of an old genuine commit with a made-up delete of
 /// a record created later and a made-up update of an untouched record:
 /// each verifies as state at R, and is older state (R is at or below the
 /// URI's mark); the mark is unchanged.
@@ -693,7 +695,7 @@ async fn a_replayed_commit_with_made_up_ops_is_verified_older_state(pool: PgPool
     }
 }
 
-/// item 14b and r9 N4: with no mark, R before the URI's floor is older
+/// With no mark, R before the URI's floor is older
 /// state: the floor is the earliest held version (captured from the PDS
 /// only) minus 5 minutes, or, with none held, the URI's first moderation
 /// event minus 5 minutes. A genuine commit after the floor is newer.
@@ -726,7 +728,7 @@ async fn with_no_mark_a_commit_before_the_floor_is_older_state(pool: PgPool) {
         Some("verified")
     );
 
-    // N4: no version held, so the floor is the report's time.
+    // No version held, so the floor is the report's time.
     let (vq, _) = post("q");
     let old = rev_at(-3590);
     verified(
@@ -756,7 +758,7 @@ async fn with_no_mark_a_commit_before_the_floor_is_older_state(pool: PgPool) {
     assert_eq!(mark(&pool, &uri("q")).await, Some(recent));
 }
 
-/// item 14c: an author-signed far-future rev verifies but never raises
+/// An author-signed far-future rev verifies but never raises
 /// the mark (older state); a later genuine op is still newer state.
 async fn a_far_future_rev_never_raises_the_mark(pool: PgPool) {
     track(&pool, "f").await;
@@ -792,7 +794,7 @@ async fn a_far_future_rev_never_raises_the_mark(pool: PgPool) {
     assert_eq!(mark(&pool, &uri("f")).await, Some(now));
 }
 
-/// item 15b: a verified newer-state update with its block stripped, and
+/// A verified newer-state update with its block stripped, and
 /// one from a relay at its 20-version cap, are verified without content
 /// (`content_held = false`, nothing stored); a later copy that carries the
 /// block stores it and sets `content_held`.
@@ -848,7 +850,7 @@ async fn verified_without_content_until_a_copy_carries_the_block(pool: PgPool) {
     );
 }
 
-/// item 15f: commit-level keyless failures count against the op cap
+/// Commit-level keyless failures count against the op cap
 /// like any frame; past 10,000 tracked ops a day they are counted, not
 /// verified and not written, and a gap is written.
 async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
@@ -887,7 +889,7 @@ async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
     assert!(gapped(&pool).await);
 }
 
-/// item 15g: a verified op without content gets its proof row, and a
+/// A verified op without content gets its proof row, and a
 /// later PDS store of the same (uri, cid) is `commit_proof = verified`
 /// (from the hosting row when the proof was too large to keep); a delete
 /// after a re-creation gets its own absence proof row.
@@ -1027,7 +1029,7 @@ async fn pds_store(pool: &PgPool, did: &str, uri: &str, cid: &Cid, block: &[u8])
     .unwrap();
 }
 
-/// item 15l (and 15e's second case): a copy of a verified, content-less
+/// A copy of a verified, content-less
 /// row with the same commit CID and the block is stored verified at once,
 /// not parked, even with no current document; a copy of a verified,
 /// content-held row is not parked either.
@@ -1064,7 +1066,7 @@ async fn a_copy_with_the_block_of_a_proved_commit_is_stored_not_parked(pool: PgP
     );
 }
 
-///: a tracked DID's commit touching no tracked URI gets the
+/// A tracked DID's commit touching no tracked URI gets the
 /// commit-level steps only, against a current document only, never
 /// deferred: no row, no bundle.
 async fn a_commit_with_no_tracked_op_is_checked_but_never_deferred(pool: PgPool) {
@@ -1083,7 +1085,7 @@ async fn a_commit_with_no_tracked_op_is_checked_but_never_deferred(pool: PgPool)
     );
     let short = verified(&pool, R1, &set, &s.clone().sig_len(63).frame(1)).await;
     assert_eq!(short.commit, Some(CommitLevel::Failed(Class::BadSignature)));
-    // a keyless failure takes no chain step, and gaps.
+    // A keyless failure takes no chain step, and gaps.
     assert!(idle.chain && current.chain && !short.chain && short.gap);
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 0);
     assert_eq!(

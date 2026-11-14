@@ -1,21 +1,20 @@
-//! The automated strike email on the takedown form (;
-//! C10), as the stock UI's
+//! The automated strike email on the takedown form, as the stock UI's
 //! (`useTakedownEmail.tsx`, ).
 //!
 //! **When.** `[ui] strike_email_template_id` names an existing template and
 //! the account (the subject's, or a record's author) passes the composer's
 //! receive check ([`super::compose::can_receive`]); otherwise the form says
 //! the account cannot be emailed ([`CANT_EMAIL`]) or shows nothing. Only on
-//! the Subject screen's takedown form (gap : the report detail's shared
-//! form offers none).
+//! the Subject screen's takedown form (the report detail's shared form
+//! offers none).
 //!
 //! **What.** Once a policy is picked, the form asks [`AUTOMATED_PATH`] for an
-//! editable subject and content, built here from  policy list,
+//! editable subject and content, built here from the policy list,
 //! severity levels and strike recommendation. Like the stock UI, the
-//! configured template's own text is not used. cairn's differences
-//!: "the community guidelines" for the stock UI's Bluesky wording,
+//! configured template's own text is not used. cairn's differences:
+//! "the community guidelines" for the stock UI's Bluesky wording,
 //! the service's name ([`super::actions::PanelConfig::service_name`],
-//! `[ui] oauth_client_name`; gap : the labeler record has no display
+//! `[ui] oauth_client_name`; the labeler record has no display
 //! name) for the stock team name, "you can appeal in the app" for its
 //! appeal address, the ban threshold `B` (the lowest `[strikes] suspension`
 //! tier with `Infinity` hours) for its hard-coded 16, **no record quote**,
@@ -25,7 +24,7 @@
 //! record reaches the email.
 //!
 //! **After submit.** The panel's handler sends the takedown (and any
-//! threshold account takedown, ); then the page shows the email
+//! threshold account takedown); then the page shows the email
 //! in its 10 s countdown ([`super::compose`], posting under `/ui/email/`),
 //! as its own `modEventEmail` on the account with the takedown form's
 //! comment and no strike fields. A refused follow-up stops the chain: the

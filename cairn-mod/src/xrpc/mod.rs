@@ -12,8 +12,7 @@
 //!   also carries the UI, `/metrics` and the OAuth client;
 //! - a twin, any labeler's: [`twin_router`], its DID document, two label
 //!   routes and its profile's two ([`labeler_profile`]), prism's service JWT
-//!   required on each, `404` for everything else (`design.md` "Private
-//!   labeler access");
+//!   required on each, `404` for everything else;
 //! - a labels-only labeler: [`labels_only_router`].
 //!
 //! [`router`] serves:
@@ -37,13 +36,13 @@
 //!   [`compat`]), `tools.ozone.moderation.getSubjects` ([`get_subjects`]),
 //!   and the inbox `tools.ozone.inbox.*` ([`inbox`]);
 //! - the report layer, `tools.ozone.report.*` and `tools.ozone.queue.*`
-//!   (, [`report`]);
-//! - link safety, `tools.ozone.safelink.*` (, [`safelink`]);
+//!   ([`report`]);
+//! - link safety, `tools.ozone.safelink.*` ([`safelink`]);
 //! - `tools.ozone.moderation.listScheduledActions` and
-//!   `cancelScheduledActions` (, [`scheduled`]);
+//!   `cancelScheduledActions` ([`scheduled`]);
 //! - `tools.cairn.team.getRevealHolders` (prism only: who may use Reveal in
 //!   Horizon on this labeler) and `tools.cairn.team.getMyPermissions` (the
-//!   caller's own permissions here), [`labeler_team`],  A5;
+//!   caller's own permissions here), [`labeler_team`];
 //! - `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten` and
 //!   `notifyAccountReleased`, the primary's only: a trusted PDS's notices of
 //!   a labeler account it created, a write to one it manages for cairn, and
@@ -58,8 +57,8 @@
 //! [`create_report::routes`] and [`emit_event::routes`], merged onto this one
 //! by `cairn serve`, since they carry the intake's upstream clients.
 //!
-//! **Auth.** A `tools.ozone.*` call carries a PDS-proxied service JWT
-//!: [`caller`] verifies it for the method's NSID and looks the issuer
+//! **Auth.** A `tools.ozone.*` call carries a PDS-proxied service JWT:
+//! [`caller`] verifies it for the method's NSID and looks the issuer
 //! up in `member`. Every refusal is `401 AuthenticationRequired` and
 //! writes nothing.
 
@@ -115,8 +114,8 @@ use crate::model::labels::{LabelerKind, Labelers};
 pub struct Origin {
     /// `labeler.id`.
     pub labeler_id: i64,
-    /// Its public identity's DID: the `aud` its inbound service JWTs carry
-    ///, and the `src` its compat views show.
+    /// Its public identity's DID: the `aud` its inbound service JWTs carry,
+    /// and the `src` its compat views show.
     pub did: String,
     /// Its public origin (`https://host[:port]`).
     pub url: String,
@@ -126,7 +125,7 @@ pub struct Origin {
 
 impl Origin {
     /// The primary's, from `[service]` and `[private_labeler]` (which the
-    /// database's primary pair equals, checked at every start,).
+    /// database's primary pair equals, checked at every start).
     pub fn primary(config: &Config) -> Self {
         Self {
             labeler_id: PRIMARY,
@@ -170,7 +169,7 @@ pub struct AppState {
     /// The labeler registry: every identity's row, live.
     pub registry: Registry,
     /// The inbound service-JWT verifier: `aud` is this origin's labeler
-    ///.
+    /// (the primary's: the service identity).
     pub auth: Arc<ServiceAuth>,
     /// The primary twin's label endpoints' verifier (prism only).
     pub private_auth: Arc<ServiceAuth>,
@@ -179,7 +178,7 @@ pub struct AppState {
     /// The labeler DID-document check's last verdicts.
     pub doc_check: Arc<discovery::DocCheck>,
     /// The accepted report reasons: the inbox offers appeals only
-    /// while `tools.ozone.report.defs#reasonAppeal` is one ( L24).
+    /// while `tools.ozone.report.defs#reasonAppeal` is one.
     /// The primary's, live.
     pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
 }
@@ -190,15 +189,14 @@ pub struct Caller {
     /// The issuer DID.
     pub did: String,
     /// Its effective grants on the labeler; `None` for a non-member (only
-    /// the methods allows).
+    /// the methods that allow one).
     pub role: Option<Grants>,
     /// The verified token's community claim
     /// ([`crate::auth::service::COMMUNITY_CLAIM`]), when it carried one.
     pub community_client: Option<String>,
 }
 
-/// Verify the request's service JWT for `nsid` and admit the issuer
-///.
+/// Verify the request's service JWT for `nsid` and admit the issuer.
 ///
 /// # Errors
 ///
@@ -408,8 +406,7 @@ fn did_json_route(registry: &Registry, labeler: i64, identity: i64) -> Router {
         .with_state(IdentityRef::new(registry, labeler, identity))
 }
 
-/// A twin's origin (`design.md`, for every
-/// twin, ): `/.well-known/did.json` and its two label routes,
+/// A twin's origin, for every twin: `/.well-known/did.json` and its two label routes,
 /// `auth` (prism's service JWT, `aud` the twin) required on both; every
 /// other path is `404` with an empty body.
 pub fn twin_router(
@@ -442,8 +439,8 @@ pub fn twin_router(
     .fallback(|| async { StatusCode::NOT_FOUND })
 }
 
-/// `com.atproto.moderation.createReport` on a labels-only labeler's origin
-///: `400`, nothing read or written.
+/// `com.atproto.moderation.createReport` on a labels-only labeler's origin:
+/// `400`, nothing read or written.
 async fn takes_no_reports() -> Response {
     XrpcError::invalid_request("this labeler does not take reports").into_response()
 }
@@ -736,7 +733,7 @@ pub fn router(state: AppState) -> Router {
             get(get_subjects::get_subjects),
         )
         .merge(inbox::routes(Router::new()))
-        // ; `scheduleAction` is merged by `cairn serve`.
+        // Scheduled actions; `scheduleAction` is merged by `cairn serve`.
         .route(
             &format!("/xrpc/{}", scheduled::LIST_SCHEDULED_ACTIONS),
             post(scheduled::list_scheduled_actions),
@@ -745,7 +742,7 @@ pub fn router(state: AppState) -> Router {
             &format!("/xrpc/{}", scheduled::CANCEL_SCHEDULED_ACTIONS),
             post(scheduled::cancel_scheduled_actions),
         )
-        // : message templates.
+        // Message templates.
         .route(
             &format!("/xrpc/{}", communication::LIST_TEMPLATES),
             get(communication::list_templates),

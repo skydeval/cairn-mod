@@ -1,6 +1,5 @@
-//! The action panel's strike rules (, ; #165,
-//! #166): the strike preview before submit; a record takedown that crosses
-//! a threshold and its account takedown; the already-taken-down
+//! The action panel's strike rules: the strike preview before submit; a
+//! record takedown that crosses a threshold and its account takedown; the already-taken-down
 //! classification and the escalation pair with its `suspensionStart`
 //! marker; `needsTakedown`; a refused re-takedown and its retry; and a
 //! record reversal that drops a tier, with time served measured from the
@@ -226,7 +225,7 @@ async fn marker_of(pool: &PgPool, id: i64) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// 's crossing cases: 5 → 6 says so before submit, then writes
+/// The crossing cases: 5 → 6 says so before submit, then writes
 /// the record takedown and a 72-hour account takedown with its policy,
 /// severity and comment and no strikes (`!suspend`, the target's outbox
 /// row); a takedown that crosses nothing writes one event; 72 hours to
@@ -529,7 +528,7 @@ async fn a_refused_retakedown_is_offered_again(pool: PgPool) {
     assert_eq!(acct[1].1.start.as_deref(), Some(start.as_str()));
 }
 
-/// 's chain ("3:24,6:72,9:168"): a 168-hour suspension started
+/// The chain ("3:24,6:72,9:168"): a 168-hour suspension started
 /// at t0 = 21 hours ago drops to 72 (51 hours re-applied) and then to 24 (3
 /// hours), both measured from t0 through the marker, unchanged by an
 /// account comment and an account report with its auto-tag between them.
@@ -603,7 +602,7 @@ async fn workspace(e: &Env, cookie: &str, form: &[(&str, &str)]) -> (u16, String
     (r.status().as_u16(), unescape(&r.text().await.unwrap()))
 }
 
-///  with : a workspace takedown of two of an
+/// A workspace takedown of two of an
 /// author's records at 5 strikes ("3:24,6:72,9:Infinity", "minor" = 1
 /// strike) writes the record takedowns in order (6, then 7 active), then
 /// one 72-hour account takedown for the crossing, with the record's
@@ -748,7 +747,7 @@ async fn reversal_strikes(pool: &PgPool, did: &str) -> (Option<i32>, Option<Date
     .unwrap()
 }
 
-/// 's reduction cases ("3:24,6:72"): 6 → 3 strikes on a
+/// The reduction cases ("3:24,6:72"): 6 → 3 strikes on a
 /// 72-hour suspension started 10.5 hours ago (the marker of an earlier
 /// replacement) re-applies 14 hours; more than 24 served reverses only; an
 /// ended suspension and a permanent takedown write no account event;

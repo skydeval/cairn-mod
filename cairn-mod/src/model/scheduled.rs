@@ -3,12 +3,12 @@
 //!
 //! - [`TakedownAction`] and [`Scheduling`]: `scheduleAction`'s `action` and
 //!   `scheduling`, validated as an `emitEvent` takedown's fields would be
-//!  , so a fire never fails on them; every incoming time is
+//!   so a fire never fails on them; every incoming time is
 //!   truncated to whole milliseconds.
 //! - [`TakedownAction::event_data`]: the stored `event_data`, built by the
-//!   server in key set and no other (unknown keys dropped, a
+//!   server in a fixed key set and no other (unknown keys dropped, a
 //!   `durationInHours` of 0 dropped: 0 is permanent).
-//! - [`schedule`]: the per-DID transactions of (the request-level
+//! - [`schedule`]: the per-DID transactions (the request-level
 //!   checks and scope are the caller's, [`schedule::schedule`]).
 //! - [`list`]: `listScheduledActions` and [`view`]
 //!   (`scheduledActionView`).
@@ -46,7 +46,7 @@ pub const ACTION_TAKEDOWN: &str = "takedown";
 pub const SCHEDULED_TAG: &str = "scheduled-takedown";
 /// At most this many subjects per call (the lexicons).
 pub const MAX_SUBJECTS: usize = 100;
-/// The built `event_data`'s bound as JSON, in bytes.
+/// The built `event_data`'s bound as JSON, in bytes (a stated bound).
 pub const MAX_EVENT_DATA_BYTES: usize = 64 * 1024;
 /// The four statuses.
 pub const STATUSES: [&str; 4] = ["pending", "executed", "cancelled", "failed"];
@@ -63,14 +63,14 @@ pub const BAD_WINDOW: &str = "executeAfter must be before executeUntil";
 /// The cancel refusal when nothing is pending.
 pub const NOTHING_PENDING: &str = "No pending scheduled actions found for subject";
 /// What a database error lists (a stated divergence: never the database's
-/// text,).
+/// text).
 pub const UNKNOWN_ERROR: &str = "Unknown error";
 
 fn invalid(msg: &'static str) -> XrpcError {
     XrpcError::invalid_request(msg)
 }
 
-/// `scheduleAction`'s `action`, as sent: only the keys keeps are read;
+/// `scheduleAction`'s `action`, as sent: only the stored keys are read;
 /// anything else is dropped.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,7 +145,7 @@ pub fn parse_time(t: &str, msg: &'static str) -> Result<DateTime<Utc>, XrpcError
 }
 
 impl TakedownAction {
-    /// Validate `raw` (with the request's `modTool`) as step 2 does.
+    /// Validate `raw` (with the request's `modTool`) as scheduling does.
     ///
     /// # Errors
     ///
@@ -287,9 +287,9 @@ impl TakedownAction {
         }
     }
 
-    /// The fired `modEventTakedown` on `did` by `created_by` ( step
-    /// 5): the prefixed comment, the stored fields, the stored `modTool`
-    /// bytes, no `targetServices` (set from the target match).
+    /// The fired `modEventTakedown` on `did` by `created_by`: the prefixed
+    /// comment, the stored fields, the stored `modTool` bytes, no
+    /// `targetServices` (set from the target match).
     pub fn takedown_event(&self, subject: Subject, created_by: &str) -> Event {
         let mut ev = Event::new(EventType::Takedown, subject, created_by);
         let body = self
@@ -464,7 +464,7 @@ impl From<sqlx::Error> for DidRefusal {
     }
 }
 
-/// per-DID transaction for `did` (scope and any snapshot already
+/// The per-DID transaction for `did` (scope and any snapshot already
 /// done by the caller): the event path's locks (`tracked_account`, the
 /// chain-tip lock), the DID's pending rows, the clock; the duplicate and
 /// window refusals; the row; the `scheduleTakedownEvent` with the times as
@@ -900,9 +900,9 @@ pub const NOT_PENDING: &str = "ScheduledActionNotPending";
 /// pending.
 pub const NOT_DUE: &str = "ScheduledActionNotDue";
 
-/// The fire's row step inside the takedown's event transaction (
-/// steps 1–3): the event path's locks for `did`, then the row `FOR
-/// UPDATE`, then the clock; the row must still be `pending` and due at
+/// The fire's row step inside the takedown's event transaction: the event
+/// path's locks for `did`, then the row `FOR UPDATE`, then the clock; the
+/// row must still be `pending` and due at
 /// that read. Never sent to a caller.
 ///
 /// # Errors
@@ -931,8 +931,8 @@ pub async fn claim_for_fire(tx: &mut OrderedTx, id: i64, did: &str) -> Result<()
     Ok(())
 }
 
-/// Mark the row executed by `event_id` at the transaction's clock (
-/// step 6), in the takedown's transaction.
+/// Mark the row executed by `event_id` at the transaction's clock, in the
+/// takedown's transaction.
 ///
 /// # Errors
 ///

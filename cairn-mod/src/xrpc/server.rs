@@ -1,4 +1,4 @@
-//! `tools.ozone.server.getConfig`, triage+. ( empty
+//! `tools.ozone.server.getConfig`, triage+. (The old empty
 //! `tools.ozone.setting.listOptions` is replaced by [`super::setting`].)
 //!
 //! **getConfig** mirrors Ozone's answer (`api/server/getConfig.ts`):
@@ -6,7 +6,7 @@
 //! (the stock UI builds an unauthenticated appview agent from it) and
 //! `pds.url` (the stock UI shows takedown actions only when it is set).
 //! cairn takes down in every mode (labels, and PDS pushes to a configured
-//! `[[enforcement.pds]]` target in every mode, L67), so `pds.url` is the
+//! `[[enforcement.pds]]` target in every mode), so `pds.url` is the
 //! first `[[enforcement.pds]]` target, else cairn's own public URL; it does
 //! not depend on the mode. `chat`, `blobDivert` and `verifierDid` are left out: cairn
 //! has no chat, blob divert or verifier.
@@ -29,7 +29,7 @@ pub fn role_token(role: Role) -> &'static str {
 }
 
 /// The getConfig body for a caller whose token on the primary is `role`
-///, on the primary's
+/// (`viewer.role` is the member's token), on the primary's
 /// origin.
 pub fn config_body(config: &Config, role: Role) -> serde_json::Value {
     config_body_on(config, config.service.public_url.as_str(), role)

@@ -1,6 +1,6 @@
 //! Deployment modes and scope.
 //!
-//! - [`MembershipSource`]: E1, `getMemberships` (the client is ).
+//! - [`MembershipSource`]: E1, `getMemberships`.
 //! - [`ScopeWatcher`]: reads prism's `publicScope` at startup (10 s), every
 //!   60 s, and every 10 s after a failed read; persists the observed scope in
 //!   `service_state`; publishes the effective mode (the observed scope, or
@@ -11,9 +11,9 @@
 //!   sets `cairn_mode_clamped{ceiling, observed}`. Each tick also
 //!   re-computes every labeler's records and compares them with their last
 //!   read-back, logging `service_record_drift` once per
-//!   change into drift. The records no longer depend on the mode (
-//!   A6), so a mode change is not drift.
-//! - [`enforce`]:  A6. A **public subject** (any account, any
+//!   change into drift. The records no longer depend on the mode, so a
+//!   mode change is not drift.
+//! - [`enforce`]: a **public subject** (any account, any
 //!   public record) is admitted on every path in every mode, member or not,
 //!   with no E1 call: policy is mode-independent, and the mode only says what
 //!   prism can serve. A **private post** (`tools.kryphocron.feed.postPrivate`,
@@ -69,7 +69,7 @@ pub enum MemberStatus {
 }
 
 impl MemberStatus {
-    /// Whether counts this as a member: `member` or `reindexing`.
+    /// Whether scope counts this as a member: `member` or `reindexing`.
     pub fn is_member(self) -> bool {
         matches!(self, Self::Member | Self::Reindexing)
     }
@@ -84,7 +84,7 @@ pub struct Memberships {
     pub statuses: HashMap<String, MemberStatus>,
 }
 
-/// Who is calling E1.
+/// Who is calling E1 (for the prism bucket's classes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum E1Caller {
     /// The scope watcher (exempt from the background reserve).
@@ -115,7 +115,7 @@ pub trait MembershipSource: Send + Sync {
 /// The mode a request reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModeView {
-    /// No observed scope yet.
+    /// No observed scope yet (first boot with E1 unreachable).
     Unscoped,
     /// A known scope.
     Scoped {
@@ -429,12 +429,12 @@ pub enum Path {
 pub fn emit_path(ev: &Event) -> Path {
     match ev.kind {
         EventType::Report => Path::ModeratorReport,
-        // : a reporter mute is punitive (its second, log-based
+        // A reporter mute is punitive (its second, log-based
         // basis is the caller's, `intake::emit`); a priority score is
         // bookkeeping and a reporter unmute restorative.
         EventType::Takedown | EventType::Mute | EventType::MuteReporter => Path::Punitive,
         EventType::Label if !ev.create_label_vals.is_empty() => Path::Punitive,
-        // : an email that adds strikes is punitive; a
+        // An email that adds strikes is punitive; a
         // zero, absent or negative count is bookkeeping.
         EventType::Email if ev.strike_count.is_some_and(|n| n > 0) => Path::Punitive,
         _ => Path::Restorative,
@@ -453,7 +453,7 @@ pub enum Requirement {
     ModerableOnly,
 }
 
-/// The table: what `path` needs on a tracked or untracked subject.
+/// The path table: what `path` needs on a tracked or untracked subject.
 pub fn requirement(path: Path, tracked: bool) -> Requirement {
     match (path, tracked) {
         (Path::CreateReport { appeal: true }, true) => Requirement::ModerableOnly,
@@ -525,7 +525,7 @@ fn membership_unavailable() -> XrpcError {
 
 /// Apply the scope rule for one subject on one path, with the mode the
 /// request read (module docs): a public subject is always admitted; a
-/// private post follows
+/// private post follows the path table.
 ///
 /// # Errors
 ///
@@ -539,7 +539,7 @@ pub async fn enforce<S: MembershipSource>(
     tracked: bool,
     source: &S,
 ) -> Result<(), XrpcError> {
-    //  A6: a public subject on the public labeler, in every
+    // A public subject on the public labeler, in every
     // mode, member or not, whether prism indexes it or not.
     if is_public(subject) {
         return Ok(());

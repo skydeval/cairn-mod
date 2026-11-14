@@ -1,17 +1,16 @@
-//! The subject screen (, Subject,
-//! clear fields, hosting log; L17, L52, L66, L67).
+//! The subject screen.
 //!
 //! `GET /ui/subject?subject=<did or at-uri>`, every role. The screen is a
 //! set of panels ([`SubjectView`], rendered by `subject_panel.html`) that a
 //! report page can embed unchanged:
 //!
 //! - the status row, the current labels (each marked public or private by
-//!   its labeler, L66), the pending-negation or release note, and
+//!   its labeler), the pending-negation or release note, and
 //!   the account's rows at its PDS targets or the label-only note;
 //! - for a record: the history of **what cairn captured**, newest
 //!   first, with CID, source, provenance, `observed_at`, the fallback mark
 //!   and the `e5_reread_due` note; for a private post each version
-//!   shows its clear fields, marked encoder-asserted (; the Post card
+//!   shows its clear fields, marked encoder-asserted (the Post card
 //!   above shows it decoded), the gated
 //!   fields never reaching the page; the live state (current, changed,
 //!   deleted); the reports with their snapshot status in words and
@@ -23,8 +22,7 @@
 //! - cairn's hosting log for the URI and its DID, "per the relay log",
 //!   worded by each row's class, and the purge line;
 //! - the event history and, where there is one, the `private_view` history
-//!   of reveals recorded before cairn decoded private posts on capture
-//!  .
+//!   of reveals recorded before cairn decoded private posts on capture.
 //!
 //! Below the panels, outside the refreshed part, the action panels
 //! ([`super::actions`]).
@@ -37,8 +35,7 @@
 //! compat read endpoints never fetch.
 //!
 //! Every time shown is as stored (database clock, or a frame's own time
-//! where the log says so); "now" is one database clock read per request
-//! ( S13).
+//! where the log says so); "now" is one database clock read per request.
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -70,8 +67,7 @@ pub const EVENT_LIMIT: i64 = 100;
 /// The E5 re-read's limit note when it stopped on `e5_state_at_stop`
 /// `not_held`, word for word.
 pub const REREAD_NOT_HELD: &str = "prism's index does not hold the record";
-/// The note while the author's DID does not resolve ( "An account whose
-/// membership ended"), word for word.
+/// The note while the author's DID does not resolve, word for word.
 pub const DID_UNRESOLVED: &str =
     "the author's DID no longer resolves; the live state shown is the last one cairn learned";
 /// The limit note when it stopped on a CID (or no parsed answer), word for
@@ -151,8 +147,8 @@ pub struct VersionLine {
     /// When cairn observed it.
     pub observed_at: String,
     /// Flagged `e5_fallback`: from the author's PDS and not (yet) in prism's
-    /// index (L33, L57, L60, and any `author_pds` version of a `postPrivate`
-    /// E5 has not served).
+    /// index (including any `author_pds` version of a `postPrivate` E5 has
+    /// not served).
     pub fallback: bool,
     /// The relay it came from, for a relay capture.
     pub relay: String,
@@ -164,8 +160,8 @@ pub struct VersionLine {
     pub fields: Vec<FieldLine>,
     /// The stored block does not decode.
     pub unreadable: bool,
-    /// A public (`app.bsky.*`) version's media, through cairn's public path
-    ///; a private post's show on its Post card.
+    /// A public (`app.bsky.*`) version's media, through cairn's public path;
+    /// a private post's show on its Post card.
     pub media: Vec<crate::media::private::MediaItem>,
 }
 
@@ -210,7 +206,7 @@ pub struct ReportLine {
     pub cid: String,
     /// The snapshot status (`matched`, …), or empty (an account report).
     pub status: String,
-    /// words for a non-`matched` status.
+    /// The words for a non-`matched` status.
     pub words: String,
     /// The record has changed since the reported version.
     pub changed: bool,
@@ -318,8 +314,7 @@ pub struct SubjectView {
     /// The `e5_reread_due` note is shown.
     pub reread_due: bool,
     /// The last read could not reach the author's PDS because the DID did
-    /// not resolve ([`DID_UNRESOLVED`], "An account whose membership
-    /// ended").
+    /// not resolve ([`DID_UNRESOLVED`]).
     pub did_unresolved: bool,
     /// The E5 re-read's limit note once it has stopped
     /// ([`REREAD_NOT_HELD`] or [`REREAD_DISAGREES`]), or empty.
@@ -481,7 +476,7 @@ impl SubjectView {
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
-        // : the other labelers with a case on the subject
+        // The other labelers with a case on the subject
         // where the viewer holds a role, each opening the subject there
         // through the switcher.
         let others: Vec<(i64, String)> = sqlx::query_as(
@@ -595,7 +590,7 @@ async fn labels(
         Option<String>,
         Option<String>,
     );
-    // : every labeler's labels, grouped by labeler and
+    // Every labeler's labels, grouped by labeler and
     // identity (the primary first, the public identity before its twin).
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT latest.src, latest.cid, latest.val, latest.exp, l.display_name, i.side
@@ -1007,8 +1002,7 @@ async fn capture_lines(
 }
 
 /// The relay log's updates and deletes of `uri` after a report at `after`
-/// that are relay evidence (, "Which relay rows are
-/// evidence"), worded by class.
+/// that are relay evidence, worded by class.
 async fn relay_after(
     conn: &mut PgConnection,
     uri: &str,
@@ -1272,13 +1266,13 @@ pub struct SubjectTemplate<'a> {
     /// empty when the subject has no appealable action.
     pub appeal: &'a str,
     /// An account's reporter stats and timeline panels
-    ///, rendered, or
+    /// ([`super::analytics::account_panels`]), rendered, or
     /// empty for a record.
     pub account_stats: &'a str,
-    /// : an account's Communication section with "Email user"
+    /// An account's Communication section with "Email user"
     /// ([`super::compose::section_for`]), rendered, or empty.
     pub communication: &'a str,
-    /// : the action panel's Email form on an account, moderator+
+    /// The action panel's Email form on an account, moderator+
     /// ([`super::compose::panel_for`]), rendered, or empty.
     pub email_panel: &'a str,
     /// The Post card ([`super::preview`]), rendered.
@@ -1307,7 +1301,7 @@ pub(crate) fn refresh_url(subject: &str) -> String {
 }
 
 /// The subject screen's panels for `subject`, in labeler `labeler_id`'s case
-/// space.
+/// space (the session's selection).
 pub(crate) async fn view_for(
     st: &UiState,
     s: &super::session::Session,
@@ -1353,7 +1347,7 @@ pub async fn subject(
         Err(r) => return r,
     };
     let Some(subject) = parse_subject(&q.subject) else {
-        // A handle (issue ): resolved both ways to its account's DID,
+        // A handle: resolved both ways to its account's DID,
         // then the account's screen; never guessed.
         let typed = q.subject.trim().trim_start_matches('@');
         if !typed.is_empty()
@@ -1420,7 +1414,7 @@ pub async fn subject(
         q.append_pair("subject", &view.subject);
         format!("/ui/subject?{}", q.finish())
     };
-    // : the pending schedule and Add to workspace,
+    // The pending schedule and Add to workspace,
     // above the action panels.
     let actions =
         match super::scheduled::subject_section(&st.pool, &s, &subject, &subject_link).await {

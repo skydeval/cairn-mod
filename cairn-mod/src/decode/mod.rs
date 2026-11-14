@@ -8,11 +8,11 @@
 //! decoded content is never stored, logged or traced, and a purge of
 //! the stored block leaves nothing decoded behind.
 //!
-//! - [`Registry`]: decoders keyed exactly by `encodedContentCodec`; 
+//! - [`Registry`]: decoders keyed exactly by `encodedContentCodec`; it
 //!   registers `laquna/0.2` with a 1,000,000-byte decoded-length bound. Each
 //!   entry has a [`KeySource`] slot, unused by laquna. [`registry`] is the
 //!   process's one registry.
-//! - [`decode`]: steps 1–7 for one stored version, returning the
+//! - [`decode`]: the decode steps for one stored version, returning the
 //!   gated fields for rendering, the context references and the held blob
 //!   refs ([`Decoded`]). Nothing it returns or fails with prints content:
 //!   [`Decoded`]'s `Debug` is redacted and [`DecodeError`] carries only
@@ -48,10 +48,10 @@ pub const DECODE_DEADLINE: Duration = Duration::from_secs(5);
 /// The content-form marker byte.
 pub const CONTENT_FORM_MARKER: u8 = 0xFF;
 
-/// The process's decoder registry ([`Registry::`]), built once.
+/// The process's decoder registry ([`Registry::standard`]), built once.
 pub fn registry() -> &'static Registry {
     static R: OnceLock<Registry> = OnceLock::new();
-    R.get_or_init(Registry::)
+    R.get_or_init(Registry::standard)
 }
 
 /// Key material for an encrypting codec (none for laquna). cairn's own
@@ -87,9 +87,9 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    ///  registry: `laquna/0.2` with
+    /// The registry: `laquna/0.2` with
     /// `with_max_decoded_len(1_000_000)`.
-    pub fn () -> Self {
+    pub fn standard() -> Self {
         let mut r = Self::default();
         r.register(
             Arc::new(Laquna::default().with_max_decoded_len(MAX_ENCODED_LEN)),
@@ -229,8 +229,7 @@ fn payload_field(
     }
 }
 
-/// Decode a stored version of `uri` whose DAG-CBOR block is `value_cbor`
-///.
+/// Decode a stored version of `uri` whose DAG-CBOR block is `value_cbor`.
 ///
 /// # Errors
 ///

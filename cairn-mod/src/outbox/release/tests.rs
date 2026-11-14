@@ -1,5 +1,5 @@
-//! The reversal order and the negation release (;
-//! 's author-account hold).
+//! The reversal order and the negation release (the reversal order;
+//! the author-account hold).
 
 use sqlx::PgPool;
 
@@ -42,7 +42,7 @@ fn matched() -> TargetMatch {
     })
 }
 
-/// A takedown on 's event path: event, labels, rows, pending deleted.
+/// A takedown on the event path: event, labels, rows, pending deleted.
 async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, duration: Option<i32>) {
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(u) = subject.uri() {
@@ -83,7 +83,7 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
     tx.commit().await.unwrap();
 }
 
-/// A reversal on 's event path.
+/// A reversal on the event path.
 async fn reverse(pool: &PgPool, subject: &Subject) -> (i64, Reversal) {
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(u) = subject.uri() {
@@ -325,7 +325,7 @@ async fn every_entry_must_be_releasable(pool: PgPool) {
     assert!(active(&pool, PUB, AUTHOR).await.is_empty());
 }
 
-/// a record reversal while its author's account is suspended at a
+/// A record reversal while its author's account is suspended at a
 /// target (a `!suspend`, no `!takedown` on the DID) is held behind the
 /// account row, whatever its own row did; the hold stays while the account
 /// row is `dead` with desired `applied = true`, and ends when the account
@@ -385,7 +385,7 @@ async fn a_record_reversal_waits_for_the_authors_account_restriction(pool: PgPoo
     assert!(matches!(r, Reversal::Negated(_)), "{r:?}");
 }
 
-/// with a PDS-target record: while the record's own push is
+/// The same with a PDS-target record: while the record's own push is
 /// unconfirmed the panel waits for the PDS; once it confirms and only the
 /// author's suspension holds, the panel names the account restriction.
 #[crate::testing::cairn_test]

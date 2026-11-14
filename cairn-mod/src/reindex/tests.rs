@@ -1,6 +1,5 @@
-//! The re-index check against the E6 stub (#288, prism's lexicon) and the
-//! intake's fakes for E1, E5 and the author's PDS ( "Restore
-//! state", "`refused`", "New cycle", "Fallback steps", "Notes").
+//! The re-index check against the E6 stub (prism's lexicon) and the
+//! intake's fakes for E1, E5 and the author's PDS.
 
 use std::sync::Arc;
 
@@ -212,8 +211,8 @@ async fn pass(h: &FakeIntake, p: Option<&Prism>) -> super::worker::ReindexReport
 
 /// More open rows than one pass steps: the pass rotates, so a row past the
 /// first [`PASS_LIMIT`](crate::workers::snapshot::PASS_LIMIT) is stepped on
-/// the next pass (verification #63: 130 open rows from one mass reversal left
-/// every later row unstepped, its fallback never run).
+/// the next pass (130 open rows from one mass reversal once left every
+/// later row unstepped, its fallback never run).
 #[crate::testing::cairn_test]
 async fn the_pass_rotates_through_more_open_rows_than_it_steps(pool: PgPool) {
     let h = h(&pool);
@@ -512,7 +511,7 @@ async fn restored_not_found_runs_the_pds_step(pool: PgPool) {
 }
 
 /// While cairn's record row may still be applied the PDS step waits; once
-/// the row is confirmed lifted it runs ('s revived reversal).
+/// the row is confirmed lifted it runs (a revived reversal).
 #[crate::testing::cairn_test]
 async fn the_pds_step_waits_for_cairns_own_row(pool: PgPool) {
     let p = prism().await;
@@ -874,7 +873,7 @@ async fn a_fresh_answer_holds_the_fallback_back(pool: PgPool) {
     assert_eq!(*h.index.calls.lock().unwrap(), 1, "no longer fresh");
 }
 
-/// `refused` (–): no further ask for the URI; with no takedown of
+/// `refused`: no further ask for the URI; with no takedown of
 /// cairn's on the DID and no DID check the post ends `held_elsewhere`; with
 /// the DID's check open it waits; after the DID's check ends `note` the
 /// post ends `held_by_account` with no second note; after it ends
@@ -1093,7 +1092,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     );
 }
 
-/// Decisions log : a later account takedown with `durationInHours` 0 wrote
+/// A later account takedown with `durationInHours` 0 wrote
 /// `!takedown` (it is permanent), so it hides the account's note as one with
 /// no duration does; a positive duration (`!suspend`) does not.
 #[crate::testing::cairn_test]
@@ -1124,8 +1123,7 @@ async fn a_zero_duration_account_takedown_hides_the_accounts_note(pool: PgPool) 
     }
 }
 
-/// #34, the advisory warning ( "Timed suspension during prism's
-/// restore"): an open check within the grace warns whatever prism answered
+/// The advisory warning: an open check within the grace warns whatever prism answered
 /// (`restoring`, a stale `active`, or no answer at all, the `501` case),
 /// for the DID's own check or a record's; the end time decides (a 24 h
 /// suspension right after the release and a 20 h one 10 h after it warn, a

@@ -554,7 +554,7 @@ async fn a_capture_transaction_stops_a_running_purge(pool: PgPool) {
 
 const SNAPS: &str = "SELECT count(*) FROM subject_snapshot WHERE did = $1";
 
-/// #333: a reactivation while the purge runs. The `#account`
+/// A reactivation while the purge runs. The `#account`
 /// `active = true` frame owes a check and writes nothing else; the check,
 /// run beside the held purge, finds the repo active and clears
 /// `purging_at`, so the rest of the purge writes nothing.
@@ -617,7 +617,7 @@ async fn a_reactivation_during_the_purge_stops_it(pool: PgPool) {
     );
 }
 
-/// #333: with the stubs still confirming, the frame's check during the
+/// With the stubs still confirming, the frame's check during the
 /// purge changes nothing, and the purge completes.
 #[crate::testing::cairn_test]
 async fn a_confirming_check_during_the_purge_lets_it_finish(pool: PgPool) {
@@ -759,7 +759,7 @@ async fn relay_counts(pool: &PgPool, did: &str) -> (i64, i64) {
     .unwrap()
 }
 
-/// relay-verification.md : the purge removes the DID's
+/// The purge removes the DID's
 /// proof rows and parked bundles, on a record URI and on one only the relay
 /// tables name, and leaves another DID's untouched.
 #[crate::testing::cairn_test]
@@ -787,7 +787,7 @@ async fn the_purge_removes_proof_rows_and_bundles(pool: PgPool) {
     );
 }
 
-/// relay-verification.md item 15e, the purge part: a settle that
+/// The purge part of a settle race: a settle that
 /// races a purge settles nothing. Once the DID is marked, the settle writes
 /// no class, no proof and no gap, and the purge then deletes the bundle.
 #[crate::testing::cairn_test]

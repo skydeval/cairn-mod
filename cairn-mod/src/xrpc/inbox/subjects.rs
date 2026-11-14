@@ -1,7 +1,7 @@
-//! The author inbox (,; `ozone/inbox/subjects.ts`,
+//! The author inbox (`ozone/inbox/subjects.ts`,
 //! `views.ts`, `subject-batch.ts`, `history.ts`):
 //! `tools.ozone.inbox.listActionedSubjects` and `getActionedSubject`.
-//! It supersedes  partial form.
+//! It supersedes an earlier partial form.
 //!
 //! - **Whose subjects:** status rows `(did, record_path)` with `did` the
 //!   viewer that have at least one public event on exactly that subject
@@ -13,11 +13,11 @@
 //!   reversals included, the status row's `updated_at`, and the appeal
 //!   ticket's `updated_at`, appeal time and resolution time), `isRead`
 //!   (`updatedAt` at or before the `subjects` watermark, at ms), the
-//!   `enforcement`, `appeal`, `availableActions` (S6,
-//!   [`crate::model::inbox::appeal`]), and in the list `latestAction` and
+//!   `enforcement`, `appeal`, `availableActions`
+//!   ([`crate::model::inbox::appeal`]), and in the list `latestAction` and
 //!   `actionCount`.
 //! - **Actions** ([`actions`]): each public event as an `actionView`; a
-//!   takedown's `scope` from its own `target_services` (S11: `app` when set
+//!   takedown's `scope` from its own `target_services` (`app` when set
 //!   and lacking `pds`, else `network`); a label's `scope: app` and its
 //!   values without `!takedown`/`!suspend`; `expiresAt` only for a positive
 //!   `durationInHours`. Reversals are not listed: a reverseTakedown
@@ -27,7 +27,7 @@
 //!   over the whole history.
 //! - **Enforcement:** `takendown` / `suspended` / `removed` / `labeled` /
 //!   `none` by precedence; active labels are the latest row per `(uri, cid,
-//!   val)` in the subject's labeler (L66, [`crate::model::labels::active_rows`]),
+//!   val)` in the subject's labeler ([`crate::model::labels::active_rows`]),
 //!   not negated and unexpired, minus `!takedown`/`!suspend`. A private
 //!   post's values go to its author and a member's preview only, which is
 //!   who reads this endpoint. `scope` is `app` for `labeled`, else the
@@ -73,8 +73,7 @@ pub const LIST_EVENTS: i64 = 50;
 /// Label values never shown as labels (they are the takedown itself).
 const ENFORCEMENT_VALUES: [&str; 2] = ["!takedown", "!suspend"];
 
-/// What a subject view is read against: one labeler's case space (
-///).
+/// What a subject view is read against: one labeler's case space.
 #[derive(Debug, Clone)]
 pub struct Ctx<'a> {
     /// The labeler (`src` is its public DID).
@@ -470,7 +469,7 @@ pub async fn load_subject(
     events: &[PublicEvent],
 ) -> Result<Option<Subject>, sqlx::Error> {
     let mut acts = actions(events, status.record_path.is_empty());
-    // : a takedown's policies, resolved against the
+    // A takedown's policies, resolved against the
     // instance list; strings that resolve to nothing are not served.
     if acts.iter().any(|a| a.policies_joined.is_some()) {
         let mut conn = pool.acquire().await?;
@@ -781,7 +780,7 @@ pub async fn detail(
 }
 
 /// The `reportsSummary` of the subject's non-appeal reports in labeler
-/// `labeler_id`: distinct reason types and the
+/// `labeler_id` (): distinct reason types and the
 /// first and last report days, truncated to midnight UTC; `None` when never
 /// reported. No ids, counts or reporters.
 ///

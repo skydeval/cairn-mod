@@ -1,17 +1,16 @@
-//! Account standing (; ; T3,
-//! T4).
+//! Account standing ().
 //!
 //! From the account status row `(did, '')` of one labeler's case space
-//! against a given "now" (the
-//! database clock, S13):
+//! (one standing per labeler) against a given "now" (the
+//! database clock):
 //!
 //! - `atRisk` when the account is `takendown` or `suspend_until > now`
-//!   (: or its active strikes reach the third threshold);
-//! - else `warning` when `mute_until > now` (: or reporting is muted,
+//!   (or its active strikes reach the third threshold);
+//! - else `warning` when `mute_until > now` (or reporting is muted,
 //!   or strikes reach the second threshold);
 //! - else `good`.
 //!
-//! : the strike count is the stored `active_strike_count`
+//! The strike count is the stored `active_strike_count`
 //! against the configured thresholds' second (warning) and third (at-risk)
 //! counts. A suspension past
 //! `suspend_until` keeps `takendown` until the timed reverser runs, so it
@@ -51,7 +50,7 @@ pub struct AccountState {
     pub suspend_until: Option<DateTime<Utc>>,
     /// The mute's end.
     pub mute_until: Option<DateTime<Utc>>,
-    /// A reporter mute's end ().
+    /// A reporter mute's end.
     pub mute_reporting_until: Option<DateTime<Utc>>,
     /// The row's `updated_at`.
     pub updated_at: DateTime<Utc>,
@@ -111,7 +110,7 @@ pub fn updated_at(row: Option<&AccountState>, strikes: StrikeTerms) -> DateTime<
 }
 
 /// `did`'s account status row in labeler `labeler_id`'s case space (one
-/// standing per labeler, ), on `conn` (a pool connection for
+/// standing per labeler), on `conn` (a pool connection for
 /// an endpoint, or an event transaction's, under its chain-tip lock).
 ///
 /// # Errors
@@ -134,7 +133,7 @@ pub async fn account_state(
 }
 
 /// `did`'s strike terms in labeler `labeler_id`: its stored count there and
-/// the instance thresholds (P12, [`crate::model::strikes::load_thresholds`]).
+/// the instance thresholds ([`crate::model::strikes::load_thresholds`]).
 ///
 /// # Errors
 ///
@@ -191,7 +190,7 @@ mod tests {
         super::derive(row, StrikeTerms::default(), now)
     }
 
-    ///  : `"3:24,6:72,9:Infinity"` (warning 6, at-risk 9),
+    /// `"3:24,6:72,9:Infinity"` (warning 6, at-risk 9),
     /// a reporter mute reads warning, and `updatedAt` takes the last strike.
     #[test]
     fn strikes_and_reporter_mute() {
@@ -205,7 +204,7 @@ mod tests {
         assert_eq!(super::derive(None, terms(5), now), Standing::Good);
         assert_eq!(super::derive(None, terms(6), now), Standing::Warning);
         assert_eq!(super::derive(None, terms(9), now), Standing::AtRisk);
-        // A negative total
+        // A negative total (Ozone's unclamped sum)
         // reaches no threshold, as 0 does.
         assert_eq!(super::derive(None, terms(-1), now), Standing::Good);
         assert!(!terms(-1).reaches(Some(1)));

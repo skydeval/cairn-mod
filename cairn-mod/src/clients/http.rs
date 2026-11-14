@@ -1,5 +1,4 @@
-//! The SSRF-hardened HTTP client every outbound call goes through (design
-//!,).
+//! The SSRF-hardened HTTP client every outbound call goes through.
 //!
 //! Rules, each enforced here rather than by callers:
 //!
@@ -18,7 +17,7 @@
 //! - **rustls.** TLS is rustls with the bundled web PKI roots; no system
 //!   TLS library is linked.
 //!
-//! Errors never carry the URL (: a URL can name a CID known only from
+//! Errors never carry the URL (a URL can name a CID known only from
 //! decode output).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -145,7 +144,7 @@ pub enum FetchError {
 }
 
 impl FetchError {
-    /// Whether the request may have reached the server (: a timeout or a
+    /// Whether the request may have reached the server (a timeout or a
     /// connection error after sending).
     pub fn may_have_been_sent(&self) -> bool {
         matches!(self, Self::Timeout | Self::AfterSend | Self::Body)
@@ -738,7 +737,7 @@ mod tests {
         assert!(!err.may_have_been_sent());
     }
 
-    /// Decisions log : a default or release build cannot relax the SSRF
+    /// A default or release build cannot relax the SSRF
     /// rules. `HttpClient::STUB_ORIGINS_BUILT` is an inherent constant of
     /// the stub-origins module, which the `stubs` feature alone compiles.
     /// An inherent constant takes precedence over a trait's, so if that

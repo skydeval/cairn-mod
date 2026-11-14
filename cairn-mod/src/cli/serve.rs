@@ -5,19 +5,19 @@
 //!
 //! 1. [`crate::process::harden`]: no core dumps, crash handlers on alternate
 //!    stacks;
-//! 2. the config and the two labelers' TOML
-//!    signing key files, read under rules (exit 78 if both hold the
-//!    same key,; a file that does not load is judged once the
-//!    database has been read, );
+//! 2. the config (exit 78 on a config error) and the two labelers' TOML
+//!    signing key files, read under the key-file rules (exit 78 if both hold
+//!    the same key; a file that does not load is judged once the
+//!    database has been read);
 //! 3. the instance lock, waited for without exiting;
 //! 4. the database pool, then the labeler DIDs recorded at the first start
-//!   , then  indexes, the import
-//!    of labeler 1 and its backfill,
+//!    (exit 78 if they changed), then the multi-labeler indexes, the import
+//!    of labeler 1 and its backfill ([`labeler_start`]),
 //!    then the key ring ([`KeyRing::start`]): a primary identity whose
 //!    active key does not load is exit 78, unless a newer key exists in
 //!    `key_dir`, when it starts unable to sign;
 //! 5. the scope watcher's startup read (E1 within 10 s, else the persisted
-//!    scope, else unscoped,) and the E5 instance clock from
+//!    scope, else unscoped) and the E5 instance clock from
 //!    `service_state`;
 //! 6. the listener: nothing is bound before the lock is held and the mode
 //!    is known.
@@ -87,8 +87,8 @@ pub struct Upstreams<M, I> {
     pub e5: Arc<I>,
     /// E5 versions on the background reserve (the snapshot worker).
     pub e5_background: Arc<I>,
-    /// E5 versions on the background reserve, never waiting (
-    /// scheduler,).
+    /// E5 versions on the background reserve, never waiting (the
+    /// scheduler).
     pub e5_scheduler: Arc<I>,
     /// The prism base client, for the UI header's endpoint-mismatch flag.
     pub prism: Option<Arc<PrismClient>>,
@@ -214,7 +214,7 @@ pub fn prism_upstreams(loaded: &Loaded, key: Arc<SigningKey>) -> Upstreams<E1Cli
     prism_upstreams_with(loaded, Live::from_arc(key))
 }
 
-/// [`prism_upstreams`], signing with the key in `slot` (: the
+/// [`prism_upstreams`], signing with the key in `slot` (the
 /// primary's active key, filled once the key ring has read the database).
 pub fn prism_upstreams_with(
     loaded: &Loaded,
@@ -415,18 +415,18 @@ pub fn labelers_from(
     ))
 }
 
-///  part of the start, under the
+/// The multi-labeler part of the start, under the
 /// instance lock and after the labeler-DID check, before anything is served:
 ///
-/// 1. every  index valid and ready, else exit 78 naming them (re-run
+/// 1. every multi-labeler index valid and ready, else exit 78 naming them (re-run
 ///    `cairn migrate`);
 /// 2. on the first start, the import of labeler 1, reading `[reports]
 ///    reasons_file` and `[labels] definitions_file` as today's start does
 ///    (a file that does not load is exit 78), with each identity's uuid
 ///    from a `key_dir` sidecar naming its DID, and its TOML key, or no key
 ///    row when that key did not load and the sidecar's uuid has a key file
-///    (; a TOML key that did not load with no such fallback is exit
-///    78, as today);
+///    (a TOML key that did not load with no such fallback is exit 78, as
+///    today);
 /// 3. the database's primary pair against the TOML (exit 78 on a
 ///    difference), and `labeler_config_superseded` for a list file still
 ///    set after the import;
@@ -664,8 +664,8 @@ where
     I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
 {
     let keys: StartKeys = keys.into();
-    // The UI's OAuth client key: the same file rules as the signing key
-    //; a refused file is a configuration error.
+    // The UI's OAuth client key: the same file rules as the signing key;
+    // a refused file is a configuration error.
     let oauth_key = match EcKey::load(&loaded.config.ui.oauth_key_path) {
         Ok(k) => k,
         Err(e) => {
@@ -722,19 +722,19 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
-    //  A2: no row is appended before the audit chain is one
+    // No row is appended before the audit chain is one
     // chain per labeler (a single read once done).
     if let Err(code) = super::relink_chains(&pool, "cairn serve").await {
         return code;
     }
-    // : the derived `modTool` columns of rows written before
-    // it, before any request is accepted (a single read once done).
+    // The derived `modTool` columns of rows written before
+    // the column existed, before any request is accepted (a single read once done).
     if let Err(e) = crate::db::audit::backfill_mod_tool(&pool).await {
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
 
-    // : the indexes, the import of labeler 1
+    // The multi-labeler indexes, the import of labeler 1
     // and the backfill, then the registry the definitions and reasons are
     // read from.
     let registry = match labeler_start(&pool, loaded, &keys.toml).await {
@@ -780,7 +780,7 @@ where
     let labelers = ring.primary_labelers(public_did, private_did);
     // Every outbound service JWT is signed with the primary's active key
     // (a fresh in-memory key while it has none: its calls then fail at
-    // their receivers,).
+    // their receivers).
     keys.outbound.set(labelers.public.key.clone());
     let key = labelers.public.key.clone();
     let outbound = keys.outbound.clone();
@@ -833,7 +833,7 @@ where
     // One resolver (one DID-document cache) for the relay log and the
     // intake: the consumers read its cache only (never fetching), the
     // worker fetches through it, and the intake's fetches (a takedown's
-    // `Freshness::Fresh` target resolution,) refresh the same
+    // `Freshness::Fresh` target resolution) refresh the same
     // entries, newest-fetch-start-wins. A takedown's
     // fetch settles nothing: only the worker's fetches set `last_fresh_at`
     // and carry a database-clock start.
@@ -953,8 +953,8 @@ where
             loaded.config.prism.did.as_str(),
             loaded.config.prism.url.clone(),
         );
-        // Every further identity whose key loaded asks as itself (
-        //); one with no loaded key is not asked as.
+        // Every further identity whose key loaded asks as itself;
+        // one with no loaded key is not asked as.
         let others: Vec<(String, E6Client)> = labelers
             .identities()
             .into_iter()
@@ -1101,14 +1101,14 @@ where
     let background_e5 = upstreams.e5_background;
     // Every event path kicks the pusher after a commit that changed rows.
     let pusher_handle = crate::outbox::pusher::PusherHandle::new();
-    // : a strike-email template id naming no template is
+    // A strike-email template id naming no template is
     // logged at startup (and after every template write).
     crate::communication::templates::check_strike_template(
         &pool,
         loaded.config.ui.strike_email_template_id,
     )
     .await;
-    // : one send path and one set of send slots for every
+    // One send path and one set of send slots for every
     // email, the token signed as the public labeler.
     let mailer: Arc<dyn crate::communication::send::Mailer> = {
         let http = upstream_http(loaded);
@@ -1136,7 +1136,7 @@ where
     // The UI's reads and action panels go through the same intake and
     // emitEvent path.
     ui_state.service = Some(Arc::new(emit_route.clone()) as Arc<dyn ui::service::UiService>);
-    // : `scheduleAction` (it reads untracked accounts through the
+    // `scheduleAction` (it reads untracked accounts through the
     // intake) and the scheduler, its own worker over the same event path.
     let schedule = xrpc::scheduled::routes(emit_route.clone());
     let scheduler = crate::workers::scheduler::Scheduler::new(emit_route.clone())
@@ -1206,7 +1206,7 @@ where
             })
         });
     }
-    // : each identity's confirmation at prism, its own E6
+    // Each identity's confirmation at prism, its own E6
     // probe at start and then hourly: the primary pair, and every further
     // identity whose key loaded at the start.
     let prism_probe_task = restore.as_ref().map(|r| {
@@ -1331,7 +1331,7 @@ where
         pusher.handle.completed(),
     ));
     // The timed reverser: every minute unless the restore's timed
-    // hold is set, publishing each finished minute for  scheduler.
+    // hold is set, publishing each finished minute for the scheduler.
     let (reverser_marks, reverser_seen) = tokio::sync::watch::channel(None);
     let reverser_task = tokio::spawn(
         crate::workers::reverser::Reverser {
@@ -1342,7 +1342,7 @@ where
         }
         .run_marked(reverser_marks),
     );
-    // : the scheduler, every minute in every mode, held with
+    // The scheduler, every minute in every mode, held with
     // the timed reverser; it waits at most 30 s for the reverser's minute.
     let scheduler_task = tokio::spawn(scheduler.run(Some(reverser_seen)));
     // The queue router, in every mode and while unscoped:
@@ -1354,7 +1354,7 @@ where
         }
         .run(),
     );
-    // : the configured strike thresholds, kept where
+    // The configured strike thresholds, kept where
     // every event writer reads standing, then the hourly strike-expiry
     // worker (held with the timed reverser during a restore).
     if let Err(e) =
@@ -1364,7 +1364,7 @@ where
     }
     let strike_task =
         tokio::spawn(crate::workers::strike_expiry::StrikeExpiry { pool: pool.clone() }.run());
-    //  A3: a deleted labeler's accounts, deleted at their PDS
+    // A deleted labeler's accounts, deleted at their PDS
     // through the Locus trust link, signed as the primary public labeler.
     let account_delete_task = tokio::spawn(
         crate::model::labeler::account_delete::Outbox {
@@ -1826,8 +1826,8 @@ mod tests {
         resp.bytes().await.unwrap().to_vec()
     }
 
-    ///  step 2, : the first start refuses (exit 78,
-    /// nothing bound, nothing imported) while a  index is missing or
+    /// The first start refuses (exit 78,
+    /// nothing bound, nothing imported) while a multi-labeler index is missing or
     /// invalid.
     #[crate::testing::cairn_test]
     async fn the_first_start_refuses_while_an_index_is_not_valid(pool: sqlx::PgPool) {
@@ -1880,7 +1880,7 @@ mod tests {
         stop(stop_tx, task).await;
     }
 
-    ///  step 3, : the served DID documents are
+    /// The served DID documents are
     /// byte-identical before and after the import, and the documents built
     /// from the imported rows are the same documents; a second start imports
     /// nothing more.
@@ -1946,7 +1946,7 @@ mod tests {
         assert!(db::audit::verify(&pool).await.unwrap().is_clean());
     }
 
-    /// ,: a labeler written while `cairn serve` runs is
+    /// A labeler written while `cairn serve` runs is
     /// served on its hosts without a restart (the registry's notification),
     /// a moderation labeler with its own intake routes, a labels-only one
     /// with `createReport` refused; `/metrics` and the UI stay the
@@ -2022,8 +2022,8 @@ mod tests {
         let m: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(m["did"], "did:web:eu.mod.example");
         assert_eq!(m["publicKey"], k2.did_key());
-        // L2's intake routes exist on its origin (a missing token is the
-        // 401 of, not a 404 or 501).
+        // The `eu` labeler's intake routes exist on its origin (a missing
+        // token is the 401 of service auth, not a 404 or 501).
         for path in [
             "/xrpc/com.atproto.moderation.createReport",
             "/xrpc/tools.ozone.moderation.emitEvent",
@@ -2052,7 +2052,7 @@ mod tests {
         stop(stop_tx, task).await;
     }
 
-    /// : once imported, the primary pair's origin is checked
+    /// Once imported, the primary pair's origin is checked
     /// against the TOML at every start (exit 78 on a difference).
     #[crate::testing::cairn_test]
     async fn a_changed_origin_after_the_import_exits_78(pool: sqlx::PgPool) {
@@ -2091,9 +2091,8 @@ mod tests {
         (uuid, can, states)
     }
 
-    ///   ("Primary imported with `key_dir` unset"),:
-    /// the primary imported while `key_dir` is unset gets its sidecars at
-    /// the first start after `key_dir` is set.
+    /// Primary imported with `key_dir` unset: it gets its sidecars at the
+    /// first start after `key_dir` is set.
     #[crate::testing::cairn_test]
     async fn a_primary_imported_without_key_dir_gets_its_sidecars_once_it_is_set(
         pool: sqlx::PgPool,
@@ -2120,7 +2119,7 @@ mod tests {
         }
     }
 
-    /// , items 1 and 11: a pre-migration database restored
+    /// A pre-migration database restored
     /// after the primary's rotation, with the TOML key removed: the import
     /// reuses the sidecar's uuid and writes no key row, serve starts (twice)
     /// with the primary unable to sign, never exiting, and `cairn admin key
@@ -2206,7 +2205,7 @@ mod tests {
         stop(stop_tx, task).await;
     }
 
-    /// , : a further identity whose key file is
+    /// A further identity whose key file is
     /// swapped while serving is unable to sign, and serve keeps serving.
     #[crate::testing::cairn_test]
     async fn a_swapped_key_file_never_stops_serve(pool: sqlx::PgPool) {

@@ -103,7 +103,7 @@ impl Subscriber for Pin {
 mod tests {
     use super::*;
 
-    /// The  race, made deterministic: with this thread's capture the
+    /// That race, made deterministic: with this thread's capture the
     /// only other dispatcher, a thread with no subscriber hits a callsite
     /// first; the capture still gets the line.
     #[test]

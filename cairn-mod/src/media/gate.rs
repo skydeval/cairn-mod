@@ -1,5 +1,4 @@
-//! The two media routes and their gates ( "The gate for private
-//! media", "Public media", "Headers", "Concurrency"; L38).
+//! The two media routes and their gates.
 //!
 //! - `GET /ui/media/private/<did>/<cid>`: a decoded private post's media.
 //!   Served only to a member of the moderation team, for a CID that a stored
@@ -10,8 +9,8 @@
 //!   its value ([`public_refs`]). A `postPrivate` ref never qualifies.
 //!
 //! Order, on both: an HTTP/1.0 request is `505` with no body (a media body is
-//! never close-delimited; a `stubs` build can switch this off for
-//! positive control, `[dev] media_allow_http10`); `HEAD` and every
+//! never close-delimited; a `stubs` build can switch this off for a
+//! positive control test, `[dev] media_allow_http10`); `HEAD` and every
 //! other method are `405` (an explicit `HEAD` handler, since axum's `get`
 //! would answer it); then a
 //! signed-in session of an active member, else `401`, before any lookup;

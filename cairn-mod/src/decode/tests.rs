@@ -59,7 +59,7 @@ fn content_payload(content: Value) -> Vec<u8> {
 }
 
 async fn open(rkey: &str, block: &[u8]) -> Result<Decoded, DecodeError> {
-    decode(&Registry::(), &uri(rkey), block).await
+    decode(&Registry::standard(), &uri(rkey), block).await
 }
 
 #[tokio::test]

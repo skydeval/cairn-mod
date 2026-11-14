@@ -1,4 +1,4 @@
-//! `closeReports`.
+//! `closeReports`, and its count invariant.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

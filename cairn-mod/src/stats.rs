@@ -14,8 +14,8 @@
 //! - [`reporter`]: the figures `getReporterStats` serves.
 //! - [`timeline`]: the days `getAccountTimeline` serves.
 //!
-//! M1: nothing here reads a snapshot, a record value, a comment, a note,
-//! `mod_tool`, an email's text or a `private_view` row, or decodes. M2: no
+//! Nothing here reads a snapshot, a record value, a comment, a note,
+//! `mod_tool`, an email's text or a `private_view` row, or decodes. No
 //! value served is free text.
 
 pub mod compute;

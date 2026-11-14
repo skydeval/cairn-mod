@@ -1,4 +1,4 @@
-//! Reading `report_stat`:
+//! Reading `report_stat` ():
 //! a group's row for today, a group's rows by `(computed_at, id)` keyset,
 //! and today's queue rows. "Today" is the UTC date of `clock_timestamp()`
 //! read in the query. `finalized` is never read.
@@ -79,7 +79,7 @@ pub async fn today(pool: &PgPool) -> Result<NaiveDate, sqlx::Error> {
 }
 
 /// Labeler `labeler_id`'s row of `group` for today (`getLiveStats`;
-/// : every read below is one labeler's).
+/// every read below is one labeler's).
 ///
 /// # Errors
 ///

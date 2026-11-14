@@ -1,9 +1,8 @@
-//!  event fields through `emitEvent` (,,
-//!; ).
+//! The strike fields through `emitEvent`.
 
 use super::*;
 
-/// : a takedown's strike fields and `policies` are stored and
+/// A takedown's strike fields and `policies` are stored and
 /// served (`["a,b"]` serves `["a","b"]`); `[""]` stores `""` and serves
 /// none; a reversal's `policies` are not stored but its strikes are; strike
 /// fields on a comment are ignored; a tag's zero duration is stored as null.
@@ -163,7 +162,7 @@ async fn strike_fields_and_policies_are_stored_as_ozone_stores_them(pool: PgPool
     }
 }
 
-///: each bound refused with `400 InvalidRequest` before any
+/// Each bound refused with `400 InvalidRequest` before any
 /// transaction, writing no row.
 #[crate::testing::cairn_test]
 async fn strike_field_bounds_refuse_with_no_rows(pool: PgPool) {

@@ -1,5 +1,4 @@
-//! The inbox's `record` field (; S1, S2, S3
-//! #56, D2), shared by `getActionedSubject` and `getReport`.
+//! The inbox's `record` field, shared by `getActionedSubject` and `getReport`.
 //!
 //! - **Private tier** (`Tier::from_nsid` says private; in 0.1
 //!   `postPrivate`): never served, for any viewer, redacted or not.

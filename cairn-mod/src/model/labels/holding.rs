@@ -1,5 +1,4 @@
-//! A labels-only labeler's labels and why they are held (,
-//! C5,,, `label_holding`).
+//! A labels-only labeler's labels and why they are held (`label_holding`).
 //!
 //! A labels-only labeler's label is written by a **source**: the team by
 //! hand (`manual`); user requests and rules (`request:<id>`, `rule:<id>`)
@@ -20,14 +19,14 @@
 //!   is written again at once if any source remains.
 //!
 //! **One transaction per write**: the holding row (`FOR UPDATE`), then the
-//! chain-tip lock, then the `label` row and its `label_action` audit link
-//!, so holding writers and moderation events cannot deadlock and
+//! chain-tip lock, then the `label` row and its `label_action` audit link,
+//! so holding writers and moderation events cannot deadlock and
 //! label ids become visible in id order.
 //!
-//! **Subjects** are a DID (any account, member or not, in every mode,
-//! D8) or an `app.bsky.*` record URI; anything else, `tools.kryphocron.*` and
-//! `app.nearhorizon.*` included, is `400 SubjectOutOfScope`. Values are
-//! the labeler's active definitions, never a `!` value.
+//! **Subjects** are a DID (any account, member or not, in every mode) or an
+//! `app.bsky.*` record URI; anything else, `tools.kryphocron.*` and
+//! `app.nearhorizon.*` included, is `400 SubjectOutOfScope`. Values are the
+//! labeler's active definitions, never a `!` value.
 //!
 //! **Not moderation**: no event, status row, tracking, reveal basis or
 //! notification is written, and only a labels-only labeler's labels are

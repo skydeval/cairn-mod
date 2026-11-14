@@ -1,5 +1,4 @@
-//! The four queries, the snapshot, the modes and the guarded write
-//! (,,;,(b),,,).
+//! The four queries, the snapshot, the modes and the guarded write.
 
 use std::time::Duration;
 
@@ -172,7 +171,7 @@ async fn an_unassigned_close_has_no_handling_sample(pool: PgPool) {
     assert_eq!(a.resolution_sample_count, Some(1));
 }
 
-///: open at D's end and closed on D+1 is pending; closed on D and
+/// Open at D's end and closed on D+1 is pending; closed on D and
 /// reopened on D+1, or closed again on D+1, is not.
 #[crate::testing::cairn_test]
 async fn a_past_days_pending_is_rebuilt_from_later_transitions(pool: PgPool) {
@@ -317,8 +316,8 @@ async fn skewed_child() {
     skew::ok();
 }
 
-/// M7: a non-forced computation of a day that is not its snapshot's day
-/// writes nothing ((b)).
+/// A non-forced computation of a day that is not its snapshot's day
+/// writes nothing.
 #[crate::testing::cairn_test]
 async fn today_mode_writes_nothing_for_another_day(pool: PgPool) {
     let yesterday = db_today(&pool).await - TimeDelta::days(1);
@@ -382,7 +381,7 @@ async fn the_newer_computation_wins_per_group(pool: PgPool) {
     assert_eq!(after.iter().map(|r| r.3).collect::<Vec<_>>(), ids);
 }
 
-/// : each labeler's computation counts only its own reports
+/// Each labeler's computation counts only its own reports
 /// and writes its own rows; the same group key is a row per labeler, and a
 /// newer write of one labeler's row leaves the other's.
 #[crate::testing::cairn_test]

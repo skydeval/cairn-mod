@@ -1,5 +1,4 @@
-//! Configure → Labelers and the wizard over HTTP (–;
-//! items 1, 3 and 10, as tests).
+//! Configure → Labelers and the wizard over HTTP.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -151,7 +150,7 @@ impl Env {
     }
 }
 
-///  (the wizard to active): a cairn-hosted `did:web` moderation
+/// The wizard to active: a cairn-hosted `did:web` moderation
 /// labeler with a twin, step by step, each saved; then it is listed, its
 /// pages show both identities, and audit verify passes.
 #[crate::testing::cairn_test]
@@ -393,16 +392,13 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
 
 #[test]
 fn the_twin_host_puts_private_before_the_first_dot() {
-    assert_eq!(
-        twin_host("mod.example.com"),
-        "mod-private.example.com"
-    );
+    assert_eq!(twin_host("mod.example.com"), "mod-private.example.com");
     assert_eq!(twin_host("eu.example:8443"), "eu-private.example:8443");
     assert_eq!(twin_host("localhost:3000"), "localhost-private:3000");
     assert_eq!(twin_host("solo"), "solo-private");
 }
 
-///: a member without the permissions is told at step 1, and every
+/// A member without the permissions is told at step 1, and every
 /// step is refused with nothing saved; a second moderation labeler is
 /// refused before the contract step, and the wizard says so.
 #[crate::testing::cairn_test]
@@ -493,7 +489,7 @@ async fn each_step_is_refused_without_its_permission_and_saves_nothing(pool: PgP
     }
 }
 
-///: the Definitions editor saves, validates live and warns on removal.
+/// The Definitions editor saves, validates live and warns on removal.
 #[crate::testing::cairn_test]
 async fn the_definitions_editor_saves_and_validates_live(pool: PgPool) {
     let e = env(&pool).await;
@@ -864,7 +860,7 @@ async fn a_trusted_pds_creates_the_account_without_an_invite(pool: PgPool) {
     assert_no_secrets(&ctl, &stored_text(&e).await, &cap.text());
 }
 
-///  A4: a trusted-path account that cannot be activated cannot
+/// A trusted-path account that cannot be activated cannot
 /// be finished by a sign-in (the PDS refuses every one), so cairn deletes it
 /// again at once and keeps nothing; the step can be run again.
 #[crate::testing::cairn_test]
@@ -894,7 +890,7 @@ async fn a_trusted_account_that_is_not_activated_is_deleted_again(pool: PgPool) 
     assert_eq!(ctl.state()["accounts"][L2]["active"], true);
 }
 
-///  A4, safety invariant (e): the profile is edited only with
+/// The profile is edited only with
 /// `labeler.definitions` and the CSRF token; a member without it changes
 /// nothing (text or image), and the image is checked from its bytes.
 #[crate::testing::cairn_test]
@@ -1037,7 +1033,7 @@ async fn an_unregistered_pds_falls_back_and_trusted_refusals_are_shown(pool: PgP
     assert!(page.contains("standard sign-up"), "{page}");
 }
 
-/// A3 (d): a member without `instance.labelers` cannot delete a
+/// A member without `instance.labelers` cannot delete a
 /// labeler (nothing changes); an owner sees the plain-words confirmation,
 /// naming the Locus account cairn created, and the delete removes the
 /// labeler and queues that account's deletion at the PDS.

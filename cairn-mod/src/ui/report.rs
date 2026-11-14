@@ -5,7 +5,7 @@
 //! member by strict access is "not found", as `getReport` answers. The
 //! screen shows:
 //!
-//! - **header badges**: reason, status, priority (empty until ),
+//! - **header badges**: reason, status, priority,
 //!   muted, automated, queue; the reporter and the reporter's comment;
 //! - **the subject panel**: the subject screen's panels
 //!   ([`super::subject::SubjectPanelTemplate`], refreshed as there) and its
@@ -24,7 +24,7 @@
 //!   `GET`); any failure of it shows nothing;
 //! - **the activity timeline** (`listActivities`, newest first) with an
 //!   internal-note and a public-note form (`noteActivity`), and Escalate
-//!   and Re-open (closed only), each with
+//!   (open or assigned) and Re-open (closed only), each with
 //!   an optional internal note (`createActivity`);
 //! - **the action form and No-action** for `open`, `assigned` and
 //!   `escalated` reports ([`super::report_actions`]), with the notice a
@@ -88,8 +88,7 @@ use crate::xrpc::report::views::{ActivityRow, ReportRow, report_by_id};
 /// The note warning on internal notes and routing comments on a
 /// private post's report, word for word.
 pub const NOTE_WARNING: &str = "Stored and visible to all team members, triage included.";
-/// The public-note and note-to-the-reporter warning, word for
-/// word.
+/// The public-note and note-to-the-reporter warning, word for word.
 pub const PUBLIC_NOTE_WARNING: &str = "Stored and visible to all team members, triage included. \
      The reporter may be shown this note; do not quote private content.";
 /// The claim mark for a DID that is no longer an active member.
@@ -165,7 +164,7 @@ pub struct ReportDetail {
     pub status: String,
     /// The reason token.
     pub reason: String,
-    /// The priority (empty until ).
+    /// The priority.
     pub priority: String,
     /// Muted at creation.
     pub muted: bool,
@@ -238,7 +237,7 @@ pub struct ReportDetail {
     pub sees: String,
 }
 
-/// The "What the reporter sees" line, from and
+/// The "What the reporter sees" line, from the reporter-status
 /// derivations: the reporter's `pending`/`resolved` and, resolved,
 /// the `resolution` outcome and public action; for an appeal report, what
 /// the author sees when it is the subject's current ticket, else that it is

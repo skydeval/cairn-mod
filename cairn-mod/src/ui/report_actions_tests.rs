@@ -65,7 +65,7 @@ async fn last_activity(pool: &PgPool, id: i64) -> (String, Option<Value>) {
 }
 
 /// An appealed subject: its status row, `review_state` `escalated` and
-/// `appealed`, with an appeal report
+/// `appealed` (the fold of an appeal), with an appeal report
 /// ticket.
 async fn appealed(pool: &PgPool, s: &TestSubject, reason: &str) -> i64 {
     sqlx::query(
@@ -130,11 +130,11 @@ fn the_default_types_and_no_action_scope_follow_the_stock_ui() {
     assert_eq!(no_action_scope(SPAM, &q(&[SPAM])), "types");
     assert_eq!(no_action_scope(SPAM, &q(&["other"])), "this");
     // An appeal report in a queue that excludes its reason: the default
-    // types always carry the report's own type, so "types" (r9 N2).
+    // types always carry the report's own type, so "types".
     assert_eq!(no_action_scope(APPEAL, &q(&["other"])), "types");
 }
 
-/// The form:  panels posting to the report's route, the scope and
+/// The form: the subject screen's panels posting to the report's route, the scope and
 /// note on report-status events, "apply to the account" on a record
 /// report, the stock default scopes; only for open, assigned and escalated.
 #[crate::testing::cairn_test]
@@ -202,7 +202,7 @@ async fn the_form_carries_the_report_fields(pool: PgPool) {
     assert!(form(&html, "no-action-form").contains("<option value=\"this\" selected>"));
 }
 
-///: granting an account's appeal by label negation from the report
+/// Granting an account's appeal by label negation from the report
 /// screen leaves `review_state` closed, `appealed` false and the ticket
 /// closed, with no failed step; the permanent takedown.
 #[crate::testing::cairn_test]
@@ -298,7 +298,7 @@ async fn granting_an_appeal_by_label_negation(pool: PgPool) {
     assert_eq!((suspend, takendown), (None, true), "permanent");
 }
 
-///: No-action on an appeal report answers the appeal (resolveAppeal
+/// No-action on an appeal report answers the appeal (resolveAppeal
 /// and acknowledge) and closes the ticket as denied; "all" closes every
 /// eligible report on the subject through closeReports, and says so when
 /// none was, or when this one was skipped.
@@ -329,7 +329,7 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(by, [MODERATOR, MODERATOR], "the moderator's events (r9 N3)");
+    assert_eq!(by, [MODERATOR, MODERATOR], "the moderator's events");
 
     // "all" over three open reports on another subject: closeReports.
     let other = TestSubject::account("did:plc:otherauthor");
@@ -379,7 +379,7 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     assert!(html.contains("This report was not closed"), "{html}");
 }
 
-///: escalating an appeal report from the form leaves the appeal
+/// Escalating an appeal report from the form leaves the appeal
 /// pending (no resolveAppeal, no acknowledge) and the ticket escalated; a
 /// comment closes the ticket as linked and leaves the appeal pending too.
 #[crate::testing::cairn_test]
@@ -425,7 +425,7 @@ async fn escalate_and_comment_leave_the_appeal_pending(pool: PgPool) {
     );
 }
 
-///: on a record appeal report, a takedown applied to the account is
+/// On a record appeal report, a takedown applied to the account is
 /// the account's (no reportAction, the automated note), then the record's
 /// appeal is resolved and acknowledged and the ticket closed (steps 3–4).
 #[crate::testing::cairn_test]
@@ -461,7 +461,7 @@ async fn an_account_path_takedown_answers_the_record_appeal(pool: PgPool) {
         [
             ("modEventTakedown".to_owned(), String::new()),
             ("modEventResolveAppeal".to_owned(), path.clone()),
-            // : the record's `lang:` auto-tag, by the service.
+            // The record's `lang:` auto-tag, by the service.
             ("modEventTag".to_owned(), path.clone()),
             ("modEventAcknowledge".to_owned(), path.clone()),
         ]
@@ -557,7 +557,7 @@ async fn notices_and_a_failed_step(pool: PgPool) {
     );
 }
 
-/// (13.16): on a private post's report, shown decoded, the
+/// On a private post's report, shown decoded, the
 /// note-to-the-reporter inputs carry the reporter warning; on a public
 /// post's they do not.
 #[crate::testing::cairn_test]

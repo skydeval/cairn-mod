@@ -1,5 +1,5 @@
-//! Configure → Labelers, a labeler's pages and the new-labeler wizard
-//!, over [`crate::model::labeler::setup`].
+//! Configure → Labelers, a labeler's pages and the new-labeler wizard, over
+//! [`crate::model::labeler::setup`].
 //!
 //! - **The list** (`GET /ui/configure/labelers`, the first Configure tab):
 //!   every labeler, to every member: name, type, state, public DID and
@@ -13,8 +13,7 @@
 //!   warning while prism has not confirmed the identity), Definitions (the
 //!   editor, with live validation), Reasons (moderation), Private twin
 //!   (moderation), Keys, Publish ([`super::publish`]), Team, and Requests
-//!   and rules (labels-only; not available yet, issues 9-11 and 9-12 come
-//!   after this release).
+//!   and rules (labels-only; not available yet).
 //! - **The wizard** (`/ui/labelers/new`, `/ui/labelers/{id}/setup/{step}`),
 //!   in the spirit of Ozone's `ConfigurationFlow`: one step per screen,
 //!   each saved as a draft and resumable at its first step not done

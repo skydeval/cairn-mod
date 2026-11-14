@@ -12,16 +12,16 @@
 //!   definitions_file` and `[reports] reasons_file` are read once, as the
 //!   primary's import source, and ignored afterwards
 //!   (`labeler_config_superseded`, [`store`]).
-//! - **The first start** of the  binary imports labeler 1 from
+//! - **The first start** of this binary imports labeler 1 from
 //!   `[service]` and `[private_labeler]`, then backfills the shared tables
-//!  .
+//!   ([`import`]).
 //! - **Keys**: the key directory, its sidecars, generation and the
 //!   operator's remedies ([`keys`]), and the key ring every label write
 //!   signs through, with each identity's unable-to-sign verdict
 //!   ([`keyring`]).
 //! - **Publishing**: the records each identity publishes, their
 //!   read-back, drift and the publish plan ([`publish`]); each identity's
-//!   profile; the Locus trust link ([`locus`]) and the
+//!   profile ([`profile`]); the Locus trust link ([`locus`]) and the
 //!   writes it makes for a managed account ([`managed`]).
 
 pub mod account;
@@ -59,8 +59,7 @@ pub const PUBLISH_CHANNEL: &str = "cairn_labeler_publish";
 /// The primary labeler's id.
 pub const PRIMARY: i64 = 1;
 
-/// The `service_state` key set once the first start's backfill has finished
-///.
+/// The `service_state` key set once the first start's backfill has finished.
 pub const BACKFILLED_KEY: &str = "labelers_backfilled";
 
 /// The log event of a TOML setting the database has replaced.

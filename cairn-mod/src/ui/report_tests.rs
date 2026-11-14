@@ -3,7 +3,7 @@
 //! unclaim, the former-member mark), the viewer claim (never made by the
 //! `GET`; a failure shows nothing), the viewers line, reassign, previous and
 //! next, strict access as `getReport`, CSRF refusals, and reveal from the
-//! report screen by the record or account basis with warnings.
+//! report screen by the record or account basis with its warnings.
 
 use chrono::{Duration, SubsecRound, Utc};
 use serde_json::json;
@@ -77,7 +77,7 @@ async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
         assert!(html.contains(want), "{want}: {html}");
     }
     assert!(!html.contains("badge automated"));
-    // A queued report: neither Escalate nor Re-open.
+    // A queued report: neither Escalate nor Re-open (as the stock UI).
     assert!(form(&html, "escalate-form").is_empty());
     assert!(form(&html, "reopen-form").is_empty());
     assert!(!form(&html, "reassign-form").is_empty());
@@ -278,7 +278,7 @@ async fn claims_from_the_detail(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(by, MODERATOR);
-    // D3: once the assignee is no longer an active member, the claim is
+    // Once the assignee is no longer an active member, the claim is
     // marked, and still offered for unclaiming.
     sqlx::query("UPDATE member SET disabled = true WHERE did = $1")
         .bind(MODERATOR)
@@ -451,7 +451,7 @@ async fn reassign_and_previous_next(pool: PgPool) {
     assert_eq!(r.status(), 303);
 }
 
-///, (13.16): the report screen shows a private post decoded,
+/// The report screen shows a private post decoded,
 /// also for a report in a strict queue, with no reveal and no audit row;
 /// its note inputs carry the note warnings for every member; an account's
 /// report lists its held private posts decoded.

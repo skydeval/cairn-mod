@@ -1,7 +1,7 @@
 //! Publishing from the UI: an admin
 //! on a labeler publishes its records and its DID-document changes by
 //! **signing in as the labeler account** with atproto OAuth for this one
-//! publish (skydeval's S4). cairn writes, then revokes the tokens at once;
+//! publish. cairn writes, then revokes the tokens at once;
 //! no labeler secret is ever stored.
 //!
 //! **The screen** (`GET /ui/labelers/{id}/publish`): per identity, the plan
@@ -12,7 +12,7 @@
 //! (`config_change` rows, no secrets). Readable by every member.
 //!
 //! **A publish session**, one per labeler at a time, in memory only
-//! ([`Publisher`], L42):
+//! ([`Publisher`]):
 //!
 //! 1. **Start** (`POST /ui/labelers/{id}/publish`, CSRF): the plan is
 //!    re-computed and must hash to the one the member confirmed; cairn
@@ -68,7 +68,7 @@
 //! lapse at the server.
 //!
 //! **Permission.** `labeler.publish` on the labeler. Until the
-//! permission model lands () it is today's gate for it: an active
+//! permission model lands it is today's gate for it: an active
 //! admin ([`may_publish`]).
 
 use std::collections::HashMap;
@@ -115,8 +115,7 @@ pub const PARK_TTL: Duration = Duration::from_secs(120);
 /// How long a session lasts from its callback.
 pub const SESSION_TTL: Duration = Duration::from_secs(900);
 
-/// What the admin is told when the server refuses the scopes ( step
-/// 1).
+/// What the admin is told when the server refuses the scopes.
 pub const SCOPES_REFUSED: &str = "The labeler account's authorization server does not grant the \
      scopes publishing needs. Publish the records with cairn publish-service-record, and make a \
      PLC change with the PDS's own tools.";
@@ -131,8 +130,7 @@ pub const CHANGED_AT_PDS: &str = "The record changed at the PDS since you review
 pub const DISABLED_NO_PUBLISH: &str =
     "This labeler is disabled. Re-enable it first (its Disable      or delete tab), then publish.";
 
-/// Whether `did` holds `labeler.publish` effective on labeler `labeler_id`
-///.
+/// Whether `did` holds `labeler.publish` effective on labeler `labeler_id`.
 ///
 /// # Errors
 ///
@@ -232,19 +230,19 @@ impl PublishSession {
 #[derive(Default)]
 struct Inner {
     sessions: HashMap<String, PublishSession>,
-    /// Labeler id → the pid of its open session.
+    /// Labeler id → the pid of its open session (one at a time).
     open: HashMap<i64, String>,
 }
 
-/// The publish sessions (memory only, L42).
+/// The publish sessions (memory only).
 pub struct Publisher {
     pool: PgPool,
     registry: Registry,
     scope: ScopeHandle,
-    /// `[labelers] key_dir` (the setup screens' key generation, 
-    ///), when set.
+    /// `[labelers] key_dir` (the setup screens' key generation), when
+    /// set.
     key_dir: Option<std::path::PathBuf>,
-    /// The routing labelers, when
+    /// The routing labelers (the action panel's labeler), when
     /// attached.
     labelers: Option<crate::model::labels::Labelers>,
     /// The Locus trust link's signer (the account step's trusted-PDS probe,
@@ -314,7 +312,7 @@ impl Publisher {
         self
     }
 
-    /// This store with the routing labelers.
+    /// This store with the routing labelers (the action panel).
     #[must_use]
     pub fn with_labelers(mut self, labelers: crate::model::labels::Labelers) -> Self {
         self.labelers = Some(labelers);

@@ -1,6 +1,4 @@
-//! The Outbox screen and re-index note resolution ( Outbox,
-//! "Re-index notes", "After a restore",, "Pusher"; N452,
-//! N632).
+//! The Outbox screen and re-index note resolution.
 //!
 //! `GET /ui/outbox`, every role: the enforcement rows by state, from stored
 //! rows only:
@@ -13,16 +11,15 @@
 //! - **`restore_frozen`**, with its `cairn admin unfreeze <row>` hint: each
 //!   frozen blob row under every record row of its target whose URI's
 //!   latest reversal named its CID, and also alone when that record row is
-//!   not frozen, when two or more record rows name it, or when none does
-//!  ;
+//!   not frozen, when two or more record rows name it, or when none does;
 //! - the `pds_target_unmatched` takedowns and the `takedown_blob_joined`
-//!   joins, each as a count with the latest few;
+//!   joins, each as a count with the latest few (not as an alert);
 //! - the open re-index notes with **Resolve** (moderator+, a reason
 //!   required), and the subjects whose prism restore keeps failing on
 //!   prism's side.
 //!
-//! `POST /ui/reindex-note/resolve` (CSRF): moderator+ (
-//! `ResolveReindexNote`), a non-empty reason; [`reindex::resolve_note`]
+//! `POST /ui/reindex-note/resolve` (CSRF): moderator+
+//! (`ResolveReindexNote`), a non-empty reason; [`reindex::resolve_note`]
 //! writes `resolved_by` (the member's DID), `resolved_at` and the reason and
 //! logs `reindex_note_resolved`. Answers back to the Outbox screen, or to
 //! the subject screen it was posted from.

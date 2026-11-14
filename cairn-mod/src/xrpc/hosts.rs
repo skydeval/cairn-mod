@@ -1,5 +1,4 @@
-//! The host map: which identity's surface a request is served (
-//!, T7; generalizes `design.md`).
+//! The host map: which identity's surface a request is served.
 //!
 //! The request's host (`Host`, else the URI's authority), compared
 //! case-insensitively and with an explicit `:443` dropped, selects:

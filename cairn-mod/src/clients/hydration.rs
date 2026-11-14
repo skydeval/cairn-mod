@@ -1,7 +1,7 @@
 //! The hydration chain: what shows an account's profile
 //! or an `app.bsky.*` subject on screen. Hydration is chosen by the
 //! subject's kind, never the mode, and is never the record of evidence (that
-//! is the snapshot,).
+//! is the snapshot).
 //!
 //! Order, in every mode, each step tried only when the one before did not
 //! answer (any non-success: a `501`, not found, a blocked or taken-down
@@ -11,7 +11,7 @@
 //! 2. `[hydration] fallback_appview_url`;
 //! 3. the author's PDS (`com.atproto.repo.getRecord`; for an account, its
 //!    `app.bsky.actor.profile/self`), at the `#atproto_pds` of its DID
-//!    document (cached resolution), after account check: an account
+//!    document (cached resolution), after the account check: an account
 //!    that is not active there is no answer, never a record its PDS passed
 //!    through from elsewhere;
 //! 4. for an account only, cairn's own account snapshot: the stored current
@@ -27,7 +27,7 @@
 //! cairn's public media path or shows "media not shown here". A raw
 //! record (steps 3 and 4) carries blob refs, not URLs.
 //!
-//! Private posts are never hydrated here (: the snapshot's clear fields
+//! Private posts are never hydrated here (the snapshot's clear fields
 //! only).
 
 use serde_json::Value;
@@ -203,8 +203,7 @@ impl<R: RecordSource> Hydrator<R> {
         None
     }
 
-    /// The author's PDS step: the account check ( "Reading the author's
-    /// PDS" steps 1–2) and, only for an active repo, `getRecord`. A
+    /// The author's PDS step: the account check and, only for an active repo, `getRecord`. A
     /// taken-down, deactivated or gone account, or a failed check, is no
     /// answer: the chain moves on. Unauthenticated.
     async fn author_pds(&self, record: &RecordRef<'_>) -> Option<Hydrated> {

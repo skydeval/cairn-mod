@@ -1206,7 +1206,7 @@ pub struct AccountStatsTemplate<'a> {
 }
 
 /// The account screen's panels for `did` in labeler `labeler_id` (the
-/// selected one, ), rendered: counts only, no subject, comment
+/// selected one), rendered: counts only, no subject, comment
 /// or record link.
 ///
 /// # Errors

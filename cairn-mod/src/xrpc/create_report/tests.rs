@@ -81,7 +81,7 @@ async fn a_report_is_answered_as_ozone_answers_it(pool: PgPool) {
     assert_eq!(status, "matched");
 }
 
-/// ,, item 1a: a moderation labeler with no private
+/// A moderation labeler with no private
 /// twin refuses a report on a `postPrivate` with `400 SubjectOutOfScope`,
 /// before any read, and writes nothing.
 #[crate::testing::cairn_test]
@@ -117,7 +117,7 @@ async fn a_labeler_without_a_twin_refuses_a_private_post_report(pool: PgPool) {
         .unwrap();
 }
 
-///  A6 (safety point (a)): in `kryphocron_only`, with E1 saying
+/// In `kryphocron_only`, with E1 saying
 /// "not a member", `createReport` on the public labeler takes a
 /// non-member's public post (prism does not hold it), a like and an
 /// account, with no E1 call. A private post still needs its author's
@@ -164,7 +164,7 @@ async fn a_non_members_public_subjects_are_reportable_in_kryphocron_only(pool: P
     assert_eq!(err.body().error, "SubjectOutOfScope");
 }
 
-///  (third bullet),: a report's `modTool` is stored on
+/// A report's `modTool` is stored on
 /// its event as canonical DAG-CBOR, never in `meta`, and `getEvent` shows
 /// it.
 #[crate::testing::cairn_test]
@@ -223,7 +223,7 @@ async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
     assert_eq!(bytes, None);
 }
 
-/// , : a report the reporter's PDS proxies to L2
+/// A report the reporter's PDS proxies to L2
 /// (its token's `aud` L2) lands in L2's case space only: its event, status
 /// row, snapshot row and, after the router, its report; the primary's case
 /// space holds nothing. A token for the primary is refused on L2's origin.

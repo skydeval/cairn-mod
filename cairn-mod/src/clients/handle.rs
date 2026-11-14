@@ -301,8 +301,8 @@ impl HandleResolver {
     }
 }
 
-/// An account named by a handle or a DID, wherever cairn takes one (issue
-/// #364): the DID is what is stored and audited; the handle, when one was
+/// An account named by a handle or a DID, wherever cairn takes one: the
+/// DID is what is stored and audited; the handle, when one was
 /// given and verified, is shown beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
@@ -473,8 +473,7 @@ mod tests {
     #[tokio::test]
     async fn an_html_homepage_with_a_txt_record_resolves_through_dns() {
         let txt = format!("did={DID}");
-        let (stub, handles, dids) =
-            setup(&[("_atproto.mod.example.test", &[txt.as_str()])]).await;
+        let (stub, handles, dids) = setup(&[("_atproto.mod.example.test", &[txt.as_str()])]).await;
         let html = "<!doctype html><html><body>did:plc:notthis</body></html>";
         stub.script(
             "GET",
@@ -486,10 +485,7 @@ mod tests {
         stub.script(
             "GET",
             &format!("/{DID}"),
-            [Reply::json(
-                200,
-                &doc(DID, &["at://mod.example.test"]),
-            )],
+            [Reply::json(200, &doc(DID, &["at://mod.example.test"]))],
         );
         let r = handles
             .resolve("mod.example.test", &dids, Freshness::Fresh)

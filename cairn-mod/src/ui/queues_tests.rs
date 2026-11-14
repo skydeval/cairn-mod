@@ -1,5 +1,5 @@
 //! The Queues screen: role-gated controls (triage sees the list
-//! only), the D2 marks following the effective mode, and every form posting
+//! only), the collection marks following the effective mode, and every form posting
 //! through the queue service functions with CSRF.
 
 use sqlx::PgPool;
@@ -22,7 +22,7 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
     &page[at..end]
 }
 
-/// D2 as  A6 changed it: every moderable collection is
+/// The collection marks: every moderable collection is
 /// admitted in every mode; only a collection cairn does not moderate is
 /// marked.
 #[test]
@@ -39,7 +39,7 @@ fn the_d2_marks_follow_the_moderable_collections() {
     assert!(collection_options().iter().all(|c| c.mark.is_empty()));
 }
 
-/// D2 on the screen: in `kryphocron_only` nothing in the picker is marked,
+/// The collection marks on the screen: in `kryphocron_only` nothing in the picker is marked,
 /// nor a queue on public posts; a queue on a collection cairn does not
 /// moderate carries the mark; neither is disabled.
 #[crate::testing::cairn_test]

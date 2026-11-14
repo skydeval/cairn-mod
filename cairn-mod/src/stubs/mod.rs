@@ -1,4 +1,4 @@
-//! Integration stubs for verification (: "stubs that behave as prism's
+//! Integration stubs (as the design puts it: "stubs that behave as prism's
 //! spec says"), run beside `cairn serve` with `cairn stubs` (a build with
 //! the `stubs` feature; never a release build).
 //!
@@ -12,7 +12,7 @@
 //!   entry also its `range`, `status`, `sent` bytes and `done`/`closed`,
 //!   [`blob`]).
 //!
-//! The control routes take a state body of any size (#308: blobs over the
+//! The control routes take a state body of any size (blobs over the
 //! 2 MiB default); a large blob is better given as a file path in
 //! `blobFiles` ([`blob`]).
 //!
@@ -32,7 +32,7 @@
 //! 7100, pds 7101, plc 7102, relays 7103 and 7104, media 7105, label
 //! consumer 7106, test labeler 7107, and the TLS media source 7108.
 //!
-//! # 
+//! # OAuth, PLC and listings
 //!
 //! - The PDS stub is an atproto **OAuth** server ([`oauth`]: PAR, PKCE
 //!   S256, DPoP with nonces, `private_key_jwt`, revocation, both metadata
@@ -74,8 +74,8 @@
 //! and keeps the strict rules). Each is logged at startup as
 //! `media_test_switch`. Never run either against real data.
 //!
-//! ** tiny chunks, and the backpressure repeat with HTTP/2 offered
-//!.** The TLS media source writes its test CA to `--tls-ca-out`
+//! **Tiny chunks, and the backpressure repeat with HTTP/2 offered.** The TLS
+//! media source writes its test CA to `--tls-ca-out`
 //! (default `cairn-stub-ca.pem` in the temp directory) at every start, so
 //! start the stubs first and restart `serve` after any stubs restart.
 //!
@@ -93,7 +93,7 @@
 //!    (as designed), logs a refusal and closes, so without it the request
 //!    fails (curl 55 or 56) and the log gets `h2` refusal entries that look
 //!    like a client taking HTTP/2.
-//! 4. Run the case as states it (a 2 MiB image, then a 300 MiB
+//! 4. Run the case (a 2 MiB image, then a 300 MiB
 //!    video; or the backpressure reader). Then `curl --http1.1 --cacert …
 //!    https://127.0.0.1:7108/_stub/log`: each fetch's entry has `"tls":
 //!    true` and `"alpn": "http/1.1"` (the stub offered `h2` first; an entry
@@ -102,8 +102,7 @@
 //! 5. Without `media_root_ca` (or in a default build) the same source fails
 //!    its TLS handshake: the media client trusts the web PKI roots only.
 //!
-//! ** proxy positive control: nginx with `proxy_http_version 1.0`
-//!.**
+//! **The proxy positive control: nginx with `proxy_http_version 1.0`.**
 //!
 //! 1. Set `[dev] media_allow_http10 = true` and restart `serve`; check for
 //!    `media_test_switch` (`media_allow_http10`).

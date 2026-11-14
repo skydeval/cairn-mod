@@ -1,5 +1,5 @@
-//! `emitEvent` while the subject's labeler is unable to sign (,
-//! T14): a clean `503` naming why (`LabelerKeyMismatch`,
+//! `emitEvent` while the subject's labeler is unable to sign: a
+//! clean `503` naming why (`LabelerKeyMismatch`,
 //! `LabelerKeyUnavailable`), never a `500`, and nothing written; the other
 //! labeler keeps writing.
 

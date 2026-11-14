@@ -1,6 +1,5 @@
-//! the verifier's unit vectors, for k256 and p256 keys, and the
-//! fuzz harness (relay-verification items 9, 10, 11, 12, 12b, 12c, 15d,
-//! 21).
+//! The verifier's unit vectors, for k256 and p256 keys, and the fuzz
+//! harness.
 
 use std::collections::BTreeMap;
 
@@ -303,7 +302,7 @@ fn revs_are_tids_with_the_top_bit_clear_and_time_is_unmasked() {
 // Commit-level checks
 // ---------------------------------------------------------------------------
 
-///  (verifier level): a genuine create in a multi-layer tree is
+/// At the verifier level, a genuine create in a multi-layer tree is
 /// verified for each key type; the lookup visits more than one node.
 #[test]
 fn a_genuine_commit_and_lookup_verify_for_each_key_type() {
@@ -357,7 +356,7 @@ fn a_genuine_commit_and_lookup_verify_for_each_key_type() {
     }
 }
 
-///  and r9 N6: a high-S signature fails against the key; a
+/// A high-S signature fails against the key; a
 /// 63-byte one, and 64-byte ones with `r` or `s` zero or past k256's order,
 /// are `bad_signature` keylessly, the frame still processed.
 #[test]
@@ -447,7 +446,7 @@ fn high_s_and_impossible_signatures_are_bad_signature() {
     assert!(!sig_never_verifies(&in_range));
 }
 
-/// : a commit with an unknown extra field, signed over it,
+/// A commit with an unknown extra field, signed over it,
 /// verifies; removing it after signing does not.
 #[test]
 fn an_unknown_extra_field_signed_over_verifies() {
@@ -499,7 +498,7 @@ fn an_unknown_extra_field_signed_over_verifies() {
     }
 }
 
-/// item 15d: a non-TID signed rev and a top-bit rev (`d` + a current
+/// A non-TID signed rev and a top-bit rev (`d` + a current
 /// TID's suffix) are `commit_invalid`.
 #[test]
 fn non_tid_and_top_bit_revs_are_commit_invalid() {
@@ -612,7 +611,7 @@ fn commit_missing_frame_mismatch_and_commit_invalid() {
     );
 
     // commit_invalid: version, a missing or bad field, data of the wrong
-    // form (r9 N5), a non-map, a non-canonical encoding.
+    // form, a non-map, a non-canonical encoding.
     let invalid = |mutate: &dyn Fn(&mut BTreeMap<String, LexValue>)| {
         let mut m = map.clone();
         mutate(&mut m);
@@ -865,7 +864,7 @@ fn mismatches_are_mst_mismatch() {
     );
 }
 
-/// : a delete with a valid absence lookup is verified; without a
+/// A delete with a valid absence lookup is verified; without a
 /// node the lookup needs it is `mst_incomplete`, keylessly.
 #[test]
 fn an_absence_lookup_verifies_and_a_missing_node_is_mst_incomplete() {
@@ -936,7 +935,7 @@ fn an_absence_lookup_verifies_and_a_missing_node_is_mst_incomplete() {
     }
 }
 
-/// item 12b: a genuine tree whose lookup path crosses an empty
+/// A genuine tree whose lookup path crosses an empty
 /// intermediate node verifies.
 #[test]
 fn a_path_through_an_empty_intermediate_node_verifies() {
@@ -1138,12 +1137,12 @@ fn hostile_trees() -> Vec<Hostile> {
         let root = put(&node_value(None, vec![LexValue::Map(e)]), b);
         (root, l1[1].clone())
     });
-    one("a t of the wrong CID form (r9 N5)", &|b| {
+    one("a t of the wrong CID form", &|b| {
         let raw = Cid::for_raw(b"leaf");
         let root = put(&node(None, &[(l1[0].clone(), v.clone(), Some(raw))]), b);
         (root, l1[1].clone())
     });
-    one("a v of the wrong CID form (r9 N5)", &|b| {
+    one("a v of the wrong CID form", &|b| {
         let root = put(&node(None, &[(l0[0].clone(), Cid::for_raw(b"r"), None)]), b);
         (root, l0[0].clone())
     });
@@ -1239,7 +1238,7 @@ fn hostile_trees() -> Vec<Hostile> {
     out
 }
 
-/// items 12 and 12c: each hostile node signed by the author is
+/// Each hostile node signed by the author is
 /// `mst_invalid` (no gap), with no panic; under a commit whose signature
 /// does not verify it is `pending` at the consumer and `bad_signature`
 /// once fetched, never `mst_invalid`.
@@ -1497,7 +1496,7 @@ fn random_value(rng: &mut Rng, depth: u32, cids: &[Cid]) -> LexValue {
     }
 }
 
-/// : the frame decoder plus the verifier on random bytes, on
+/// The frame decoder plus the verifier on random bytes, on
 /// byte-level mutations of a genuine frame, and on random, correctly hashed
 /// node blocks under an author-signed commit: every input returns.
 /// (A panic would abort the test binary, failing QA.)

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use super::{DidResolver, ResolveError};
 use crate::clients::http::Limits;
 
-/// The limits of the audit-log read.
+/// The limits of the audit-log read: 5 s, 1 MiB.
 pub const AUDIT_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(5),
     max_bytes: 1024 * 1024,

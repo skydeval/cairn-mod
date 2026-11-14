@@ -3,14 +3,14 @@
 //!
 //! **Only here.** Every label row is inserted by [`insert`], which is private
 //! to this module and refuses unless the transaction holds the chain-tip
-//! lock, so label ids become visible in id order ( commit-order
+//! lock, so label ids become visible in id order (the commit-order
 //! invariant). The entry points are [`emit_for_event`] (an event's labels,
 //! after [`crate::model::events::write_event`]) and [`negate_active`] (for
-//! the negation release,).
+//! the negation release).
 //!
 //! **Active.** A value on a subject is active at a `(src, uri, cid, val)`
 //! when the latest row for that key is not a negation and its `exp`, if any,
-//! is later than now on the database clock ( S13, there). Inside
+//! is later than now on the database clock. Inside
 //! an event transaction "now" is the event's `created_at`; a read outside one
 //! uses `clock_timestamp()`.
 //!
@@ -30,9 +30,9 @@ use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
 use crate::model::labeler::keyring::{Blocked, KeyRing};
 
-/// One labeler's signer: its DID (`src`) and `#atproto_label` key (L66,
-///). The write entry points take both labelers and route each label
-/// to its subject's ([`super::identity::kind_for_uri`]).
+/// One labeler's signer: its DID (`src`) and `#atproto_label` key. The write
+/// entry points take both labelers and route each label to its subject's
+/// ([`super::identity::kind_for_uri`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Labeler<'a> {
     /// The labeler's DID, every one of its labels' `src`.
@@ -160,7 +160,7 @@ async fn insert(
 /// Write one labels-only label: `val` on `uri` with no
 /// `cid` and no `exp` (a labels-only label never carries one), stamped
 /// `now`, negating when `neg`, signed and sequenced by `labeler`. No event
-/// wrote it. The transaction must hold the chain-tip lock (: the insert
+/// wrote it. The transaction must hold the chain-tip lock (the insert
 /// comes after it, so the commit-order invariant holds).
 ///
 /// # Errors
@@ -192,7 +192,7 @@ pub(super) async fn write_plain(
 /// The active `(cid, val)` pairs on `uri` among `vals` (all values when
 /// `vals` is empty), judged at `now` (or the database clock when `None`).
 /// `cid` is `None` for a label without one. `src` is `uri`'s labeler's DID
-/// (: [`Labelers::did_for_uri`] or
+/// ([`Labelers::did_for_uri`] or
 /// [`super::identity::labeler_did`]); the other labeler holds no row on it.
 ///
 /// # Errors
@@ -246,9 +246,9 @@ pub struct CurrentLabel {
     pub active: bool,
 }
 
-/// `uri`'s current label state on the labeler `src` ( "Who reads
-/// private labels"): the latest row per `(cid, val)`, active or not, with
-/// `exp`, by value then CID. `src` is `uri`'s labeler's DID.
+/// `uri`'s current label state on the labeler `src`: the latest row per
+/// `(cid, val)`, active or not, with `exp`, by value then CID. `src` is
+/// `uri`'s labeler's DID.
 ///
 /// # Errors
 ///
@@ -300,9 +300,9 @@ pub async fn is_active(
     Ok(!active_rows(conn, src, uri, &[val], None).await?.is_empty())
 }
 
-/// Negate every active row of each of `vals` on `uri`, each at its own CID
-///, stamped `cts`, on labeler `labeler_id`'s identity for `uri`
-/// (: the rows it negates are that identity's, since every row
+/// Negate every active row of each of `vals` on `uri`, each at its own CID,
+/// stamped `cts`, on labeler `labeler_id`'s identity for `uri`
+/// (the rows it negates are that identity's, since every row
 /// has the acting labeler's identity for its subject as `src`). Returns the
 /// negation rows written (none when nothing was active). The transaction
 /// must hold the chain-tip lock.
@@ -369,11 +369,11 @@ async fn negate_on(
 ///
 /// Other types write no labels. The caller checks the values first
 /// ([`crate::model::label_values::LabelValues::check_event`]); the deferred
-/// negations of are the caller's choice of not
+/// negations of a reversal are the caller's choice of not
 /// calling this for a reversal.
 ///
 /// Every label is signed and sequenced by the event's labeler's identity for
-/// the subject: its private twin for a
+/// the subject (the routing function): its private twin for a
 /// `tools.kryphocron.*` record, its public identity for any other record and
 /// every account. A blob is never a label subject: a label event naming
 /// blobs labels the record, so it routes with the record.
@@ -553,7 +553,7 @@ pub(super) fn from_row(r: LabelRow) -> StoredLabel {
 }
 
 /// `com.atproto.label.queryLabels` of **one labeler**, `src`
-///: the latest row per `(src, uri, cid, val)`
+/// (the request origin's): the latest row per `(src, uri, cid, val)`
 /// of that labeler whose URI matches a pattern, negations and expired labels
 /// included (a consumer needs them to drop what it holds), in `seq` order. A
 /// `sources` list only narrows: naming the other labeler returns nothing. A

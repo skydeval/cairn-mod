@@ -1,5 +1,5 @@
 //! The report-activity producer
-//! over 2b's three closing and reopening paths.
+//! over the report layer's three closing and reopening paths.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -60,7 +60,7 @@ async fn notes(pool: &PgPool) -> Vec<(String, String, Value, String, bool)> {
     .unwrap()
 }
 
-///: one notification per close and reopen of a non-appeal report,
+/// One notification per close and reopen of a non-appeal report,
 /// to the reporter, at the activity's time, with no note text.
 #[crate::testing::cairn_test]
 async fn create_activity_close_and_reopen(pool: PgPool) {
@@ -112,7 +112,7 @@ async fn an_appeal_close_and_reopen(pool: PgPool) {
     assert!(got[0].2.get("actionType").is_none());
 }
 
-///: `closeReports` over three reports writes three.
+/// `closeReports` over three reports writes three.
 #[crate::testing::cairn_test]
 async fn close_reports_writes_one_each(pool: PgPool) {
     for n in 0..3 {
@@ -140,7 +140,7 @@ async fn close_reports_writes_one_each(pool: PgPool) {
     assert!(got.iter().all(|g| g.1 == "reportResolved" && g.4));
 }
 
-/// and: each batch of `closeReports` carries its own
+/// Each batch of `closeReports` carries its own
 /// notifications; a batch whose notification fails rolls back its closes
 /// and activities, leaving the earlier batch's committed.
 #[crate::testing::cairn_test]

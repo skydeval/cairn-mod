@@ -1,5 +1,4 @@
-//! What a verification outcome writes (;
-//! relay-verification,,,).
+//! What a verification outcome writes.
 //!
 //! Every copy of a record op (a frame's own, or a parked bundle's settle) is
 //! written by [`write_copy`], in the caller's transaction, which holds the
@@ -26,7 +25,7 @@
 //!   and the 2 MiB limit, the version's `commit_proof` raised to `verified`;
 //!   `content_held` records whether the `(uri, cid)` is held.
 //! - **Stored-unverified** (`identity_unavailable`, `no_key`,
-//!   `unsupported_key`): the block is stored as in , `commit_proof =
+//!   `unsupported_key`): the block is stored as before verification, `commit_proof =
 //!   unverified` with the class as its reason (only where none was set).
 //! - **Refused:** nothing is stored; `relay_verification_failed` is logged,
 //!   and a DID gap is written where the class gaps ([`Class::gaps`]).
@@ -192,7 +191,7 @@ pub enum RowWrite {
     Keep,
 }
 
-/// rule for an outcome `new` against the row's class `existing`
+/// The rule for an outcome `new` against the row's class `existing`
 /// (with whether another bundle of the row is parked), if there is a row.
 pub fn decide(existing: Option<(Class, bool)>, new: Class) -> RowWrite {
     let Some((old, parked)) = existing else {
@@ -251,7 +250,7 @@ async fn load_row(conn: &mut PgConnection, copy: &OpCopy<'_>) -> Result<Option<R
     .await?;
     Ok(
         row.map(|(v, content_held, commit_cid, signed_rev, parked)| Row {
-            // A row written before verification (or by a  writer after
+            // A row written before verification (or by an older writer after
             // the migration) ranks as `not_checked`.
             class: v
                 .as_deref()
@@ -373,7 +372,7 @@ pub(crate) enum ProofMark<'a> {
     Unverified(Class),
 }
 
-/// Raise `(uri, cid)`'s `commit_proof`.
+/// Raise `(uri, cid)`'s `commit_proof` (raise-only).
 pub(crate) async fn mark_commit_proof(
     conn: &mut PgConnection,
     uri: &str,
@@ -450,7 +449,7 @@ async fn store_relay_block(
         RecordBlock::Absent => return Ok((BlockResult::Absent, held)),
         RecordBlock::Corrupt => {
             // Sections under the CID, none hashing to it: a forged or
-            // corrupt block, dropped and logged as  did.
+            // corrupt block, dropped and logged.
             tracing::warn!(
                 event = "snapshot_cid_unverified",
                 uri = copy.uri,
@@ -604,7 +603,7 @@ pub(crate) struct ProofRow<'a> {
 }
 
 /// Write `row` if absent: presence per `(uri, cid)`, absence per `(uri,
-/// rev)`. Returns false, writing nothing, for
+/// rev)` (the first proof wins). Returns false, writing nothing, for
 /// a proof over 64 KiB, which is not kept (the caller logs
 /// `relay_proof_too_large`).
 pub(crate) async fn insert_proof(
@@ -787,7 +786,7 @@ async fn write_pending(
         return Ok(out);
     }
     // Past a park bound the op is `deferred_cap`: refused, logged, a DID
-    // gap, written by rules (a row another parked bundle keeps
+    // gap, written by the hosting-row rules (a row another parked bundle keeps
     // pending stays pending).
     if let Some(bound) = deferral::park_bound(conn, &bundle).await? {
         count_class(copy.relay, Class::DeferredCap);
@@ -1027,8 +1026,7 @@ pub struct Settled {
     /// What the copy wrote.
     pub written: CopyWritten,
     /// The settle verified while the delivering relay's `last_rev` still
-    /// equalled the bundle's rev, so it set that chain's `last_data`
-    ///.
+    /// equalled the bundle's rev, so it set that chain's `last_data`.
     pub chain_data: bool,
 }
 
@@ -1092,7 +1090,7 @@ pub async fn settle_bundle(
     // The consumer's lock order: the URI, the relay's chain row, the gap.
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(&uri).await?;
-    //: a DID being purged or purged settles nothing (its purge
+    // A DID being purged or purged settles nothing (its purge
     // transaction deletes the bundle).
     if crate::purge::marked(tx.conn(), &did).await? {
         tx.rollback().await?;

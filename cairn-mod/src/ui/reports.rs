@@ -8,8 +8,8 @@
 //! the member) and "show muted" (`isMuted` = true: as `queryReports`, the
 //! muted reports instead of the others); sort by created or updated, newest
 //! first. 50 per page, `queryReports`' keyset cursor; the filter form, tabs
-//! and paging links swap the results section with htmx, as the 
-//! screens do.
+//! and paging links swap the results section with htmx, as the Queue
+//! screen does.
 //!
 //! Each row: the report id (linking to its detail, with the list's filters
 //! so the detail can step to the previous and next report), the subject

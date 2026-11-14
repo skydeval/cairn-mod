@@ -1,11 +1,10 @@
-//! The reveal-time fetch's reads and writes ( "Which snapshot a
-//! reveal reads", L27, L52, L58).
+//! The reveal-time fetch's reads and writes.
 //!
 //! - [`Intake::reveal_read`] reads R's versions from the private-post
 //!   sources exactly as the snapshot worker does
 //!   ([`Intake::ordinary_read`]): the version E5 holds, the author's PDS
 //!   only when E5 has no record or as the flagged fallback once it is open,
-//!   through "Reading the author's PDS" (the account check first, L67). It
+//!   through "Reading the author's PDS" (the account check first). It
 //!   is not a capture read. It runs with no lock held and records its
 //!   E5 answer on the instance clock.
 //! - [`Intake::apply_reveal_fetch`] stores that read under R's lock, in the

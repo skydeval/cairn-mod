@@ -1,5 +1,4 @@
-//! The PDS stub's PLC calls under an OAuth session with `identity:*`
-//!:
+//! The PDS stub's PLC calls under an OAuth session with `identity:*`:
 //! `com.atproto.identity.requestPlcOperationSignature`,
 //! `signPlcOperation` and `submitPlcOperation`, with the PLC stub (its
 //! [`crate::stubs::Ctl`]) as the directory and the relay stubs as where the
@@ -24,8 +23,8 @@
 //!   - `ok` (default): forwarded to the PLC stub at once, `200`;
 //!   - `refuse`: `400 InvalidRequest` (an XRPC error body), never forwarded;
 //!   - `gateway`: `504` with a non-XRPC body (`submit.status` changes it),
-//!     and forwarded `submit.forwardAfterMs` later when that is set (30000,
-//!     300000 and 900000 for ), else never;
+//!     and forwarded `submit.forwardAfterMs` later when that is set (e.g. 30000,
+//!     300000 or 900000), else never;
 //!   - `drop`: forwarded (after `forwardAfterMs`, default at once), and the
 //!     answer is held `submit.dropHoldMs` (default 120000) before a `504`:
 //!     a client sees no answer.

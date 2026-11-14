@@ -93,7 +93,7 @@ impl fmt::Debug for SigningKey {
     }
 }
 
-/// The file mode and owner rule of, on the values read from the file.
+/// The file mode and owner rule above, on the values read from the file.
 fn check_mode_and_owner(path: &Path, mode: u32, owner: u32, euid: u32) -> Result<(), KeyFileError> {
     if mode & 0o777 != 0o600 {
         return Err(KeyFileError::Mode {
@@ -111,7 +111,7 @@ fn check_mode_and_owner(path: &Path, mode: u32, owner: u32, euid: u32) -> Result
     Ok(())
 }
 
-/// The effective UID.
+/// The effective UID (secret files must be owned by it).
 #[allow(unsafe_code)]
 pub(crate) fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -148,7 +148,7 @@ impl SigningKey {
     }
 
     /// Whether `other` holds the same key bytes (the two labelers' keys must
-    /// differ,). Compared in constant time.
+    /// differ). Compared in constant time.
     pub fn same_key(&self, other: &Self) -> bool {
         self.0
             .iter()
@@ -204,10 +204,10 @@ impl SigningKey {
     }
 }
 
-/// Read a 32-byte secret from a key file under the rules: mode exactly
+/// Read a 32-byte secret from a key file under the module's rules: mode exactly
 /// `0600`, owned by the effective UID, 64 hex characters with optional
 /// surrounding whitespace. Intermediate buffers are zeroed. (The label key
-/// and the UI's OAuth client key,, share these rules.)
+/// and the UI's OAuth client key share these rules.)
 ///
 /// # Errors
 ///
@@ -370,7 +370,7 @@ mod tests {
         ));
     }
 
-    /// : a fresh key is a valid scalar from the OS
+    /// Generation: a fresh key is a valid scalar from the OS
     /// random source, written once (never over an existing file) with mode
     /// exactly 0600, and reads back through the loader as the same key.
     #[test]

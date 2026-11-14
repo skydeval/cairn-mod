@@ -1,5 +1,4 @@
-//! Blob facts (, "Failure memory";
-//! `subject_blob`).
+//! Blob facts (`subject_blob`).
 //!
 //! A row per `(did, cid)`, written only for a CID from a **stored record
 //! value**: a `postPrivate`'s clear fields (`embedBlobs`, and blob refs in

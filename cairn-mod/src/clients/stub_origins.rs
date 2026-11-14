@@ -3,7 +3,7 @@
 //! release build has none of it.
 //!
 //! `cairn serve` reaches only https and wss URLs at public addresses
-//!. The verification stubs (`cairn stubs`) serve plain
+//! ([`super::http`]). The test stubs (`cairn stubs`) serve plain
 //! http and ws on loopback. With `[dev] stub_origins` set, serve's clients
 //! also admit a URL whose origin (scheme, address and port) is exactly one
 //! of the configured origins, and nothing more:
@@ -17,7 +17,7 @@
 //! - an origin is an IP literal, so no DNS answer is trusted for it;
 //! - redirects stay refused for every URL.
 //!
-//! An origin may also be `https://` (#314: the TLS media source stub,
+//! An origin may also be `https://` (the TLS media source stub,
 //! [`crate::stubs::tls`]): https to that loopback address and port is then
 //! admitted. TLS is still verified, so only a client that trusts the stub's
 //! test CA completes the handshake: the media client with `[dev]
@@ -31,8 +31,8 @@
 //!   the web PKI roots. No other client does. A file that cannot be read or
 //!   holds no usable certificate fails the load.
 //! - `media_allow_http10 = true`: `/ui/media/` answers HTTP/1.0
-//!   instead of `505` ([`crate::media::Media`]), for positive
-//!   control. Anything below HTTP/1.0 is still `505`.
+//!   instead of `505` ([`crate::media::Media`]), for a positive
+//!   control test. Anything below HTTP/1.0 is still `505`.
 //!
 //! In a build without the feature, a `[dev]` section is set aside (logged
 //! as `config_set_aside`) and the strict rules apply to everything: the
@@ -520,7 +520,7 @@ did = "did:web:pds.example"
         }
     }
 
-    // #314: the TLS media source and `[dev] media_root_ca`.
+    // The TLS media source and `[dev] media_root_ca`.
 
     const TLS_KEY: &str = "did:plc:tlsstub/bafytlsblob";
 

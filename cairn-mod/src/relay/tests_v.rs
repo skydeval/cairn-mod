@@ -1,7 +1,5 @@
-//! the deferral worker and the park bounds, against the 
-//! identity stubs and genuine signed frames (relay-verification,,
-//!; items 4, 5, 7, 8, 15e, 15h, 15i, 15k (pool parts), 19, 19b, and
-//! r9 N1).
+//! The deferral worker and the park bounds, against the identity stubs and
+//! genuine signed frames.
 //!
 //! **Time.** The process clock (the resolver's: cache age, the per-DID
 //! 60-s limit, the per-relay budgets) is a [`ManualClock`] the tests move.
@@ -236,10 +234,10 @@ fn settled_of(f: &deferral::Fetch) -> &[Settled] {
 }
 
 // ---------------------------------------------------------------------------
-// : key rotation
+// Key rotation
 // ---------------------------------------------------------------------------
 
-/// Item 4: the cache holds key 1 (current), the commit is signed with key
+/// The cache holds key 1 (current), the commit is signed with key
 /// 2: `pending`, then `verified` after the worker's fetch, which settles the
 /// DID's bundles from both relays at once; a second failing frame within
 /// 60 s makes no second fetch.
@@ -293,17 +291,17 @@ async fn rotation(pool: PgPool, curve: Curve, did: &str) {
 }
 
 #[crate::testing::cairn_test]
-async fn item_4_rotation_k256(pool: PgPool) {
+async fn key_rotation_k256(pool: PgPool) {
     rotation(pool, Curve::K256, "did:plc:rotationk256").await;
 }
 
 #[crate::testing::cairn_test]
-async fn item_4_rotation_p256(pool: PgPool) {
+async fn key_rotation_p256(pool: PgPool) {
     rotation(pool, Curve::P256, "did:plc:rotationp256").await;
 }
 
 // ---------------------------------------------------------------------------
-// : a stale key is never verified
+// A stale key is never verified
 // ---------------------------------------------------------------------------
 
 async fn stale_key(pool: PgPool, curve: Curve, did: &str) {
@@ -340,24 +338,24 @@ async fn stale_key(pool: PgPool, curve: Curve, did: &str) {
 }
 
 #[crate::testing::cairn_test]
-async fn item_5_stale_key_k256(pool: PgPool) {
+async fn stale_key_k256(pool: PgPool) {
     stale_key(pool, Curve::K256, "did:plc:stalekeyk256").await;
 }
 
 #[crate::testing::cairn_test]
-async fn item_5_stale_key_p256(pool: PgPool) {
+async fn stale_key_p256(pool: PgPool) {
     stale_key(pool, Curve::P256, "did:plc:stalekeyp256").await;
 }
 
 // ---------------------------------------------------------------------------
-//  (and 15f's 429 part): resolution down
+// Resolution down
 // ---------------------------------------------------------------------------
 
-/// Item 7: the directory is down: `pending`, retried at 1, 5, 15, 60 and
+/// The directory is down: `pending`, retried at 1, 5, 15, 60 and
 /// 240 minutes, then `identity_unavailable`, stored unverified, no gap. A
 /// `429` from the directory first is not an attempt.
 #[crate::testing::cairn_test]
-async fn item_7_resolution_down_retries_then_stores_unverified(pool: PgPool) {
+async fn resolution_down_retries_then_stores_unverified(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:plc:resolutiondown";
     track_did(&pool, did, &["a"]).await;
@@ -459,16 +457,16 @@ async fn a_document_without_a_key_settles_no_key(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-//  and 15e: a slow document host; a bundle parked after a fetch
+// A slow document host; a bundle parked after a fetch
 // ---------------------------------------------------------------------------
 
-/// Item 8: while the worker waits on a slow `did:web` host, the consumer's
+/// While the worker waits on a slow `did:web` host, the consumer's
 /// next frame is applied at once. 15e: that frame (signed with a key
 /// rotated in after the fetch started) is parked after the fetch, so the
 /// fetch does not settle it (it would be `bad_signature`); the next fetch
 /// verifies it.
 #[crate::testing::cairn_test]
-async fn item_8_a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
+async fn a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
     let env = Env::start().await;
     let did = "did:web:slow.example";
     track_did(&pool, did, &["a", "b"]).await;
@@ -520,7 +518,7 @@ async fn item_8_a_slow_host_does_not_stall_the_consumer(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// 15e: row states, replay, purge race; 15h: dated by the frame
+// Row states, replay, purge race; dated by the frame
 // ---------------------------------------------------------------------------
 
 /// 15e: a copy refused (`deferred_cap`, its relay full) while another
@@ -641,15 +639,15 @@ async fn a_late_settle_is_dated_by_its_bundle(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// : park bounds per URI and per relay; 15e replay
+// Park bounds per URI and per relay; replay
 // ---------------------------------------------------------------------------
 
-/// Item 19: the 21st pending bundle for a URI from one relay is
+/// The 21st pending bundle for a URI from one relay is
 /// `deferred_cap` with a DID gap, while a replayed frame parks nothing and
 /// uses no bound (15e); relay A at its 2,000-bundle or 64 MiB bound does not
 /// stop relay B's op being parked and verified.
 #[crate::testing::cairn_test]
-async fn item_19_park_bounds_per_uri_and_per_relay(pool: PgPool) {
+async fn park_bounds_per_uri_and_per_relay(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "u").await;
     track(&pool, "v").await;
@@ -737,15 +735,15 @@ async fn item_19_park_bounds_per_uri_and_per_relay(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// item 19b: budgets per relay; #identity spam
+// Budgets per relay; #identity spam
 // ---------------------------------------------------------------------------
 
-/// Item 19b: relay A spending its fetch budget does not defer relay B's
+/// Relay A spending its fetch budget does not defer relay B's
 /// settles; a DID whose oldest bundle's relay has no budget is charged to
 /// the relay of its next one; relay A spamming `#identity` defers only its
 /// own frames.
 #[crate::testing::cairn_test]
-async fn item_19b_budgets_are_per_relay(pool: PgPool) {
+async fn budgets_are_per_relay(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
     track(&pool, "b").await;
@@ -812,7 +810,7 @@ async fn item_19b_budgets_are_per_relay(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// 15i: a did:web author whose host answers 429
+// A did:web author whose host answers 429
 // ---------------------------------------------------------------------------
 
 /// 15i: a `did:web` author whose host answers `429`, with large parked
@@ -821,7 +819,7 @@ async fn item_19b_budgets_are_per_relay(pool: PgPool) {
 /// host's `429` is an attempt; its bundles settle `identity_unavailable` at
 /// the 24-hour deadline.
 #[crate::testing::cairn_test]
-async fn item_15i_a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
+async fn a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
     let env = Env::start().await;
     let web = "did:web:busy.example";
     track_did(&pool, web, &["a", "b"]).await;
@@ -893,7 +891,7 @@ async fn item_15i_a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// 15k (the pool parts): the failing-DID pool
+// The failing-DID pool
 // ---------------------------------------------------------------------------
 
 /// 15k: sixteen `did:web` DIDs park the relay full before their first fetch
@@ -903,7 +901,7 @@ async fn item_15i_a_did_web_429_author_fills_only_its_own_share(pool: PgPool) {
 /// oldest first (nothing stored, a gap per DID, never
 /// `identity_unavailable`), and a resolving DID's op parks and verifies.
 #[crate::testing::cairn_test]
-async fn item_15k_failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool) {
+async fn failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool) {
     let env = Env::start().await;
     track(&pool, "a").await;
     track(&pool, "b").await;
@@ -1007,7 +1005,7 @@ async fn item_15k_failing_dids_hold_the_room_only_until_their_fetch(pool: PgPool
 /// 15k: a plc.directory `429` for many `did:plc` DIDs makes none of them
 /// failing and evicts nothing.
 #[crate::testing::cairn_test]
-async fn item_15k_a_directory_429_evicts_nothing(pool: PgPool) {
+async fn a_directory_429_evicts_nothing(pool: PgPool) {
     let env = Env::start().await;
     let per_did = i32::try_from(DID_MAX_BUNDLES).unwrap();
     for i in 0..8 {
@@ -1097,11 +1095,11 @@ async fn the_failing_pool_is_enforced_when_a_bundle_parks(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// r9 N1: settling never delays the  relay passes
+// Settling never delays the main relay passes
 // ---------------------------------------------------------------------------
 
-/// N1: while the deferral worker waits on a 5 s `did:web` fetch, the
-///  worker still expires a missing rev into a DID gap and makes a
+/// While the deferral worker waits on a 5 s `did:web` fetch, the
+/// main relay worker still expires a missing rev into a DID gap and makes a
 /// due follow-up read.
 #[crate::testing::cairn_test]
 async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup(pool: PgPool) {
@@ -1165,7 +1163,7 @@ async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup
         }
         assert!(
             started.elapsed() < Duration::from_secs(3),
-            "the  passes were delayed: expired {expired}, read {read}"
+            "the earlier passes were delayed: expired {expired}, read {read}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1194,7 +1192,7 @@ async fn n1_a_slow_fetch_does_not_delay_the_missing_rev_deadline_or_the_followup
 }
 
 /// The bounds, the retry schedule and the deadline are the design's
-///, and the `429` rule tells the directory from a `did:web` host.
+/// and the `429` rule tells the directory from a `did:web` host.
 #[test]
 fn the_bound_constants_match_the_design() {
     assert_eq!(RELAY_MAX_BUNDLES, 2_000);

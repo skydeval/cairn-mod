@@ -1,22 +1,22 @@
-//! The S13 conformance suite (, S13, T5; ,
-//! #62): across  event path, 2b's report layer and 
-//! producers, every stored or compared time is one read of the database
+//! The one-clock conformance suite: across the event path, the report
+//! layer and the inbox producers, every stored or compared time is one read of the database
 //! server's `clock_timestamp()` taken after the transaction's locks.
 //!
 //! The per-writer clock tests live beside their writers (the chain tip,
 //! `db::pipeline_tests`; the fold, `model::events::tests`; the report clock
-//! and every 2b writer, `db::report_lock_tests` and the 2b endpoint tests;
+//! and every report-layer writer, `db::report_lock_tests` and the report
+//! endpoint tests;
 //! the router, `model::reports::router::tests`; the reverser,
 //! `workers::reverser::tests`; standing and seen markers,
-//! `xrpc::inbox::tests`;  link-safety writers,
+//! `xrpc::inbox::tests`; the link-safety writers,
 //! `db::safelink::tests`, `model::safelink::{write, sync}::tests`). This
 //! module holds what spans them:
 //!
-//! - (a) and (b), with a transaction holding the chain-tip lock;
+//! - the two cases (a) and (b), with a transaction holding the chain-tip lock;
 //! - the event / report-close ordering and the duration ends on a host
 //!   whose clock is 5 minutes ahead, then behind, the database's;
 //! - a source lint: no process-clock stamping in the event, report-layer,
-//!   inbox and link-safety modules (the  process-clock pair, PDS send times and
+//!   inbox and link-safety modules (the process-clock pair, PDS send times and
 //!   `pushed_confirmed_at`, live outside them; a metric gauge is allowed).
 
 use std::path::Path;
@@ -102,7 +102,7 @@ async fn hold_chain_tip(pool: &PgPool) -> tokio::sync::oneshot::Sender<()> {
     release_tx
 }
 
-/// (a): a takedown that denies ticket A through `reportAction`,
+/// Case (a): a takedown that denies ticket A through `reportAction`,
 /// held behind the chain-tip lock, is stamped no later than A's close, so
 /// it does not re-open the appeal it answered.
 #[crate::testing::cairn_test]
@@ -132,7 +132,7 @@ async fn a_denying_takedown_held_behind_the_chain_tip(pool: PgPool) {
     );
 }
 
-/// (b): with the ticket open, a takedown (answering the appeal) is
+/// Case (b): with the ticket open, a takedown (answering the appeal) is
 /// held behind the chain-tip lock while a member closes the ticket through
 /// `createActivity`; the takedown is stamped after that close, so it stays
 /// appealable.
@@ -262,7 +262,7 @@ async fn skewed_child() {
 /// The modules whose stored and compared times must come from the database
 /// clock, relative to `src/`.
 const CLOCKED: [&str; 21] = [
-    //  scheduled actions and scheduler, on the same clock.
+    // The scheduled actions and scheduler, on the same clock.
     "model/scheduled.rs",
     "model/scheduled",
     "workers/scheduler.rs",
@@ -279,7 +279,7 @@ const CLOCKED: [&str; 21] = [
     "workers/reverser.rs",
     "db/txn.rs",
     "db/audit.rs",
-    //  writers (link safety), on the same clock.
+    // The link-safety writers, on the same clock.
     "model/safelink.rs",
     "model/safelink",
     "db/safelink.rs",
@@ -304,7 +304,7 @@ fn sources(path: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// S13 lint: no `Utc::now()`, `SystemTime::now()` or `Local::now()` in the
+/// One-clock lint: no `Utc::now()`, `SystemTime::now()` or `Local::now()` in the
 /// clocked modules' non-test code (the SQL `now()` lint is
 /// `db::pipeline_tests::no_query_or_migration_uses_now`, over every file).
 #[test]

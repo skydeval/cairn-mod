@@ -1,7 +1,7 @@
 //! The PDS stub as an atproto OAuth authorization server and resource
-//! server ( prerequisite P2; publish session and
-//! request form; `design.md` sign-in): enough of atproto
-//! OAuth for cairn's own client ([`crate::ui::oauth`]) to run end to end.
+//! server (the publish session, the request form and the UI sign-in):
+//! enough of atproto OAuth for cairn's own client ([`crate::ui::oauth`]) to
+//! run end to end.
 //!
 //! The stub is its own authorization server, as a PDS without an entryway
 //! is. Routes (the issuer is `oauth.issuer`, or `http://<Host>` when null):
@@ -56,7 +56,7 @@
 //!   `jwks_uri`), as a real server does.
 //!
 //! The flows and tokens live under `oauthGrants` (`par`, `codes`, `access`,
-//! `refresh`, `nonce`), so a `PATCH` of `oauth` keeps them. verification reads
+//! `refresh`, `nonce`), so a `PATCH` of `oauth` keeps them. A tester reads
 //! the token values there to grep cairn's database, logs and files for
 //! them, and `access[<token>].revoked` to see that each was revoked.
 //!

@@ -1,4 +1,4 @@
-//! Link safety after a restore (, steps 0–7; S8-13's
+//! Link safety after a restore (steps 0–7 of
 //! `docs/operator/link-safety-restore.md`), scripted.
 //!
 //! - **Steps 0 and 1** read a database's safelink log: `cairn admin

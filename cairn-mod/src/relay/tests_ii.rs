@@ -1,4 +1,4 @@
-//! remaining relay cases: per-relay chains, gaps, bounds, block
+//! The remaining relay cases: per-relay chains, gaps, bounds, block
 //! stripping, forged revs and follow-up reads.
 
 use std::sync::Arc;
@@ -68,7 +68,7 @@ fn mk(seq: i64, rev: &str, since: Option<&str>, ops: Vec<Op>, blocks: &[(Cid, Ve
 }
 
 /// Apply `c` with a current document for the author (genuine frames
-/// verify at once, so their blocks are stored as  stored them).
+/// verify at once, so their blocks are stored as unverified ones were).
 async fn apply(pool: &PgPool, relay: &str, set: &TrackedSet, c: &Commit) -> CommitApplied {
     let resolver = verifying_resolver(pool).await;
     apply_commit(pool, relay, c, set, &resolver).await.unwrap()
@@ -391,7 +391,7 @@ pub(super) async fn pds() -> Pds {
                                              "serviceEndpoint": stub.url()}]}),
         )],
     );
-    // Steps 1–2 of: active by default.
+    // Steps 1–2 of reading the author's PDS: active by default.
     stub.script(
         "GET",
         "/xrpc/com.atproto.sync.getRepoStatus",
@@ -707,7 +707,7 @@ async fn an_edit_then_delete_stays_deleted_against_a_lagging_e5(pool: PgPool) {
     assert!(deleted.is_some() && current.is_none(), "still deleted");
 }
 
-/// #67: the follow-up judges the shared rule for the host it read: an
+/// The follow-up judges the shared rule for the host it read: an
 /// account row of cairn's at that host makes a version `source_asserted`
 /// with no live state; a row at another host holds nothing, so a
 /// `RecordNotFound` there is the author's deletion.
@@ -778,7 +778,7 @@ async fn the_followup_uses_the_shared_rule_for_the_host_it_read(pool: PgPool) {
 async fn a_pds_not_found_under_cairns_own_row_is_a_failed_read_and_retried(pool: PgPool) {
     track_priv(&pool, "p").await;
     let p = pds().await;
-    // #67: the row is for the host the read is sent to (the stub PDS).
+    // The row is for the host the read is sent to (the stub PDS).
     let host = crate::config::normalize_url(&p.stub.url()).unwrap();
     sqlx::query(
         "INSERT INTO enforcement_outbox (kind, target_did, target_url, did, uri, ref, applied, created_at, updated_at)
@@ -942,8 +942,8 @@ async fn gaps_are_persisted_served_and_merged_by_version(pool: PgPool) {
     assert_eq!(followup::serve_gaps_once(&pool).await.unwrap(), 1);
     assert_eq!(gap_version(&pool).await, None);
 
-    // #sync resets the delivering relay's chain and writes a gap. 
-    //: only a verified #sync resets, so it is the
+    // #sync resets the delivering relay's chain and writes a gap.
+    // Only a verified #sync resets, so it is the
     // author's signed #sync, read with a current document.
     let e = |r: &str, s: Option<&str>| mk(1, r, s, vec![op(Action::Delete, "a", None)], &[]);
     apply(&pool, R1, &set, &e(&rev(1), None)).await;
@@ -1065,7 +1065,7 @@ async fn forged_revs_never_move_a_chain_or_switch_off_gap_detection(pool: PgPool
     assert!(!apply(&pool, R2, &set, &e(&rev(7), None)).await.gap);
 }
 
-/// #281: the follow-up path runs order. With the account taken down
+/// The follow-up path runs the PDS-read order. With the account taken down
 /// or deactivated (at step 1, or at step 2 while step 1 says active), no
 /// getRecord is sent (so the appview pass-through version is never stored),
 /// the read fails and is retried, no deleted_at is set, and with no cairn
@@ -1153,7 +1153,7 @@ async fn an_inactive_account_on_the_followup_path_sends_no_get_record(pool: PgPo
     }
 }
 
-/// #281: a repo the host no longer has is that PDS's RecordNotFound on the
+/// A repo the host no longer has is that PDS's RecordNotFound on the
 /// follow-up path (outside the own-takedown rule): marked deleted, with no
 /// getRecord.
 #[crate::testing::cairn_test]
@@ -1176,7 +1176,7 @@ async fn a_gone_repo_on_the_followup_path_marks_the_record_deleted(pool: PgPool)
     );
 }
 
-/// #281: a gap re-reading 5 URIs of one DID makes one getRepoStatus and one
+/// A gap re-reading 5 URIs of one DID makes one getRepoStatus and one
 /// getLatestCommit, and five getRecord, in that order.
 #[crate::testing::cairn_test]
 async fn a_gaps_rereads_of_one_did_share_the_account_check(pool: PgPool) {
@@ -1252,7 +1252,7 @@ impl OwnTakedownCheck for RecordingOwn {
     }
 }
 
-/// #281: the own-takedown rule on the follow-up path is judged with step
+/// The own-takedown rule on the follow-up path is judged with step
 /// 1's send time; a check the pass already made for the DID is reused.
 #[crate::testing::cairn_test]
 async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
@@ -1315,7 +1315,7 @@ async fn the_followup_judges_the_rule_with_step_ones_send_time(pool: PgPool) {
     );
 }
 
-/// #279: a rev with the TID's top bit set (first character `c`–`z`) sorts
+/// A rev with the TID's top bit set (first character `c`–`z`) sorts
 /// above every genuine rev as a string. It is not a TID, so it never moves
 /// `last_rev` (a gap, `relay_invalid_rev`), and a later genuine rev still
 /// moves the chain; nor can a `#sync` carrying one reset the chain.
@@ -1336,8 +1336,8 @@ async fn a_top_bit_rev_from_a_hostile_relay_never_pins_last_rev(pool: PgPool) {
     assert!(f.gap);
     assert_eq!(last_rev(&pool, R1, DID).await, Some(r1.clone()));
     assert!(cap.text().contains("relay_invalid_rev"));
-    // a commit signed over a rev that is not a TID is `commit_invalid`
-    //: refused, its row carries the class, and a DID gap.
+    // A commit signed over a rev that is not a TID is `commit_invalid`:
+    // refused, its row carries the class, and a DID gap.
     assert_eq!(f.commit, Some(CommitLevel::Failed(Class::CommitInvalid)));
     let class: String = sqlx::query_scalar("SELECT verification FROM hosting_event WHERE rev = $1")
         .bind(&hostile)
@@ -1408,9 +1408,9 @@ pub(super) async fn apply_sync_from(
     .unwrap()
 }
 
-/// the record block is taken through
+/// The record block is taken through
 /// the hash-checked index. A corrupt copy under the op's CID placed before
-/// the good one no longer wins ( took the first section and dropped
+/// the good one no longer wins (the unhashed lookup took the first section and dropped
 /// the version); a CAR carrying only a corrupt copy is still dropped and
 /// logged.
 #[crate::testing::cairn_test]

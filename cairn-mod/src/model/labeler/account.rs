@@ -1,5 +1,5 @@
 //! Creating a labeler's account at a PDS for a cairn-hosted `did:web`
-//!, so the owner does not have to.
+//! (wizard step 3), so the owner does not have to.
 //!
 //! The steps ([`create`]):
 //!

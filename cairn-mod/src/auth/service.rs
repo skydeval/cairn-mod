@@ -1,4 +1,4 @@
-//! Inbound service-auth verification (; port of legacy
+//! Inbound service-auth verification (a port of legacy
 //! `auth/{mod,did,cache}.rs`, with the `aud` fragment form added).
 //!
 //! A request arriving through a PDS proxy carries `Authorization: Bearer
@@ -13,15 +13,14 @@
 //!    is not more than [`SKEW`] ahead;
 //! 4. `lxm` equals the method's NSID (a missing `lxm` fails step 1);
 //! 5. `aud` is cairn's service DID or `<service DID>#atproto_labeler`. Which
-//!    form was sent is logged (`event = "service_jwt_aud_form"`): verification
-//!    confirms which one PDSes send;
+//!    form was sent is logged (`event = "service_jwt_aud_form"`), to
+//!    confirm which one PDSes send;
 //! 6. `(iss, jti)` has not been seen before: it is remembered until `exp`
 //!    plus [`SKEW`], the whole time the token could be accepted.
 //!
-//! **Replay cache in memory.** leaves `jti_seen` open; with one instance
-//! an in-memory cache is enough. A restart forgets it, which reopens a
-//! token for at most its remaining lifetime (PDS tokens live about a
-//! minute).
+//! **Replay cache in memory.** With one instance an in-memory cache is
+//! enough. A restart forgets it, which reopens a token for at most its
+//! remaining lifetime (PDS tokens live about a minute).
 //!
 //! Every failure answers the caller the same `401 AuthenticationRequired`;
 //! the cause is only logged.
@@ -935,7 +934,7 @@ pub(crate) mod tests {
     }
 
     /// The service verifier refuses a token addressed to the private labeler
-    ///.
+    /// (`tools.ozone.*`, `createReport`).
     #[tokio::test]
     async fn the_service_verifier_refuses_the_private_aud() {
         let (_stub, auth, alice, _) = setup().await;

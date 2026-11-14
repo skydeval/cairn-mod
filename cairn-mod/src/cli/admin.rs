@@ -31,8 +31,8 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: MemberCommand,
     },
-    /// A subject's current labels and their labeler, from the database
-    ///: the latest row per (cid, val), active or not, with exp.
+    /// A subject's current labels and their labeler, from the database:
+    /// the latest row per (cid, val), active or not, with exp.
     Labels {
         /// An account DID or a record AT-URI.
         subject: String,
@@ -41,8 +41,7 @@ pub enum AdminCommand {
     /// author's PDS (`com.atproto.sync.getRecord`, after the account check):
     /// each `not_checked` relay version that is still its URI's current
     /// version is raised to `verified` with a proof row when the signed repo
-    /// holds it. Proves presence only; changes nothing else (relay
-    /// verification).
+    /// holds it. Proves presence only; changes nothing else.
     RelayProofBackfill,
     /// Retry a `dead` or `reconcile_failed` outbox row: clears both
     /// flags and their counters; a `reconcile_failed` row is reconciled
@@ -61,7 +60,7 @@ pub enum AdminCommand {
         force: bool,
     },
     /// After restoring the database from a backup, before `cairn serve`
-    /// starts: hold every label write and the timed
+    /// starts (restore runbook step 3): hold every label write and the timed
     /// reverser, set a new restore epoch and the 7-day restore window, make
     /// every applied outbox row reconcile-due and freeze unconfirmed
     /// reversals. Refuses while a timed hold is already set unless
@@ -72,19 +71,19 @@ pub enum AdminCommand {
         again: bool,
     },
     /// Release the label hold for both labelers once prism shows its replay
-    ///. The timed reverser stays held.
+    /// (restore runbook step 5). The timed reverser stays held.
     ReleaseLabels,
-    /// Release the timed reverser (and  scheduled takedowns) at the
-    /// end of the runbook. Refuses (exit 65) while labels are
+    /// Release the timed reverser (and the scheduled takedowns) at the
+    /// end of the restore runbook (step 8). Refuses (exit 65) while labels are
     /// held; a no-op when no timed hold is set.
     RestoreDone,
-    /// Unfreeze a `restore_frozen` outbox row so its push runs ( step
-    /// 7); a record row also unfreezes the frozen blob rows listed under it.
+    /// Unfreeze a `restore_frozen` outbox row so its push runs (restore
+    /// runbook step 7); a record row also unfreezes the frozen blob rows listed under it.
     Unfreeze {
         /// The outbox row id.
         row: i64,
     },
-    /// Runbook step 6, scripted: replay what was
+    /// Restore runbook step 6, scripted: replay what was
     /// done after the backup, by each subject's final state, as a moderator
     /// over admin XRPC. Runs only between `release-labels` and
     /// `restore-done`; `--dry-run` prints the plan.
@@ -107,7 +106,7 @@ pub enum AdminCommand {
         moderator_pds: Option<url::Url>,
         /// Link services' recovery (JSON): the extracts, each link
         /// service's copy, the feeds' answers, decisions, the ledger and
-        /// the restore log (; link-safety-restore.md).
+        /// the restore log (link-safety-restore.md).
         #[arg(long)]
         link_safety: Option<std::path::PathBuf>,
         /// Recompute statistics from this date (the backup's, YYYY-MM-DD)
@@ -140,7 +139,7 @@ pub enum AdminCommand {
         #[command(subcommand)]
         command: LabelerCommand,
     },
-    /// Labeler keys and the key directory (): list, adopt, dismiss,
+    /// Labeler keys and the key directory: list, adopt, dismiss,
     /// forget.
     Key {
         /// The key command to run.
@@ -165,7 +164,7 @@ pub enum LabelerCommand {
         /// The identity's DID.
         did: String,
     },
-    /// Delete a labeler for good ( A3; operator tier, as the
+    /// Delete a labeler for good (operator tier, as the
     /// UI's Delete): every row of it, its key files and sidecars; its DIDs
     /// and hosts are freed and its DID documents stop being served (the
     /// running server drops it at once). Its accounts are queued for
@@ -212,8 +211,8 @@ pub const NOTE_NOT_RESOLVED: u8 = 65;
 /// `cairn admin retry` refused the row.
 pub const RETRY_REFUSED: u8 = 65;
 
-/// `cairn admin member …`: the operator-tier team commands (
-///). They ignore the hierarchy, keep working under any role
+/// `cairn admin member …`: the operator-tier team commands.
+/// They ignore the hierarchy, keep working under any role
 /// configuration, and write a `config_change` row each; only the last
 /// enabled owner is protected (`LastOwner`).
 #[derive(Debug, Subcommand)]
@@ -546,8 +545,8 @@ async fn labeler_delete(loaded: &crate::config::Loaded, input: &str, yes: bool) 
     }
 }
 
-/// `cairn admin labeler probe <did>` (operator tier; ,
-/// ): the identity's E6 probe, signed with its active key (the
+/// `cairn admin labeler probe <did>` (operator tier):
+/// the identity's E6 probe, signed with its active key (the
 /// TOML's for the primary pair's imported keys, else its `key_dir` file).
 async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
     use std::sync::Arc;
@@ -557,8 +556,8 @@ async fn labeler_probe(loaded: &crate::config::Loaded, did: &str) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    // The identity's active key, loaded as the key ring loads it (
-    //): the TOML key for the primary pair's imported keys, a key_dir
+    // The identity's active key, loaded as the key ring loads it:
+    // the TOML key for the primary pair's imported keys, a key_dir
     // file otherwise.
     let key = match super::key::active_key(&pool, loaded, did).await {
         Ok(Some(Ok(k))) => k,
@@ -1338,7 +1337,7 @@ mod tests {
         .unwrap()
     }
 
-    ///: before the import only `owner --instance` on a roster DID.
+    /// Before the import only `owner --instance` on a roster DID.
     #[crate::testing::cairn_test]
     async fn member_add_before_the_import_names_only_an_owner(pool: sqlx::PgPool) {
         use crate::auth::roles::Role;
@@ -1371,7 +1370,7 @@ mod tests {
         assert_eq!(count(&pool, "SELECT count(*) FROM config_change").await, 1);
     }
 
-    /// operator commands, and the last-owner rule.
+    /// The operator-tier member commands, and the last-owner rule.
     #[crate::testing::cairn_test]
     async fn member_commands_and_the_last_owner(pool: sqlx::PgPool) {
         use crate::auth::roles::{Grants, Role};

@@ -1,5 +1,4 @@
-//! The PDS stub's email routes (: the test PDS of items 2–5,
-//! 15–17, 19, 22–25): `com.atproto.server.describeServer` and
+//! The PDS stub's email routes: `com.atproto.server.describeServer` and
 //! `com.atproto.admin.sendEmail`.
 //!
 //! State, under the PDS stub's `email` key:

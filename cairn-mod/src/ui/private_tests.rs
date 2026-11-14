@@ -1,7 +1,7 @@
 //! Private posts decoded on capture: a captured private post shows decoded
 //! on its screens with no reveal step and no audit row; Capture
 //! (`POST /ui/capture`) of a post cairn does not hold, its basis and its
-//! refusals; and markers (no decoded value in any table, column or
+//! refusals; and the markers (no decoded value in any table, column or
 //! log line; each fetched version stored byte for byte as published).
 
 use std::sync::Arc;
@@ -621,7 +621,7 @@ async fn the_panel_offers_gated_blob_cids(pool: PgPool) {
     assert!(!screen.contains("Do not paste revealed content"));
 }
 
-/// : a member whose only role is on a labels-only labeler is
+/// A member whose only role is on a labels-only labeler is
 /// not on the moderation team: its capture is refused and nothing is read.
 #[crate::testing::cairn_test]
 async fn a_labels_only_member_captures_nothing(pool: PgPool) {

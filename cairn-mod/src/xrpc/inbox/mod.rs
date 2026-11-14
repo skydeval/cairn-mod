@@ -1,7 +1,7 @@
-//! The moderation inbox, `tools.ozone.inbox.*` (,,
-//!), and `tools.ozone.moderation.getSubjects`.
+//! The moderation inbox, `tools.ozone.inbox.*`, and
+//! `tools.ozone.moderation.getSubjects`.
 //!
-//! It supersedes  partial author inbox. The parts:
+//! It supersedes an earlier partial author inbox. The parts:
 //!
 //! - [`access`]: the caller and the `did` preview;
 //! - [`cursor`]: the opaque `<microseconds>::<id>` keyset cursors;
@@ -11,8 +11,8 @@
 //!
 //! **Reads only read.** No read path checks the mode, calls E1, E5,
 //! prism, a PDS or an appview, or writes a row. Read-time "now" is one
-//! database clock read per request ([`crate::xrpc::compat::db_now`], S13).
-//! Unknown query parameters are ignored, as 2b does.
+//! database clock read per request ([`crate::xrpc::compat::db_now`]).
+//! Unknown query parameters are ignored, as the report layer's reads do.
 
 pub mod access;
 pub mod appeal;
@@ -73,7 +73,7 @@ pub struct InboxLabeler {
     /// Its twin's DID, when it has one.
     pub private: Option<String>,
     /// Whether `tools.ozone.report.defs#reasonAppeal` is one of its reasons
-    /// ( L24, per labeler).
+    /// (per labeler).
     pub reason_listed: bool,
 }
 

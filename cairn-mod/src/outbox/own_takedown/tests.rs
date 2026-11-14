@@ -1,6 +1,5 @@
-//! #22: a test per clause of the own-takedown rule, its timing
-//!, its host match, the restore window
-//!, the account-row rule, the rule at prism, and what
+//! A test per clause of the own-takedown rule, its timing, its host match,
+//! the restore window, the account-row rule, the rule at prism, and what
 //! the source chain does with it.
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -157,21 +156,21 @@ async fn a_row_for_another_host_or_another_record_does_not_hold(pool: PgPool) {
     assert!(!j.holds(), "another record's row");
 }
 
-/// a reversal confirmed after the read was sent (the PDS answered
+/// A reversal confirmed after the read was sent (the PDS answered
 /// under the takedown, then the reversal landed) keeps the rule for that
 /// answer, though nothing may be applied any more.
 #[crate::testing::cairn_test]
-async fn lb126_a_confirmation_during_the_read_holds_the_rule(pool: PgPool) {
+async fn a_confirmation_during_the_read_holds_the_rule(pool: PgPool) {
     let sent = Utc::now() - TimeDelta::seconds(10);
     settled_reversal(&pool, sent + TimeDelta::seconds(5)).await;
     let j = judge_record(&pool, &own_takedown_rule(), PDS, sent).await;
     assert!(j.subject_row, "{j:?}");
 }
 
-/// the rule holds for `reversal_settle_secs` after a confirmation,
+/// The rule holds for `reversal_settle_secs` after a confirmation,
 /// on cairn's process clock, and not after.
 #[crate::testing::cairn_test]
-async fn lb128_the_settle_margin_bounds_the_timing_test(pool: PgPool) {
+async fn the_settle_margin_bounds_the_timing_test(pool: PgPool) {
     let sent = Utc::now();
     let id = settled_reversal(&pool, sent - TimeDelta::seconds(100)).await;
     let rule = own_takedown_rule();
@@ -203,12 +202,12 @@ async fn lb128_the_settle_margin_bounds_the_timing_test(pool: PgPool) {
     );
 }
 
-/// a row is for the host the read was sent to by its
+/// A row is for the host the read was sent to by its
 /// stored URL (configured or not), by its stored `target_did` when that is
 /// an identity of the target configured at that URL, or by any earlier
 /// identity of a renamed target; the host is compared normalized.
 #[crate::testing::cairn_test]
-async fn lb129_rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool) {
+async fn rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool) {
     let sent = Utc::now();
     // An unconfigured target still matches by its stored URL.
     let a = TestSubject::public_post(DID, "a");
@@ -312,7 +311,7 @@ async fn an_account_row_holds_for_every_record_and_asserts_versions(pool: PgPool
     assert!(a.account_row, "a listing is covered by the account row");
 }
 
-///: the media predicate on the blob row of `(did, cid)` and the
+/// The media predicate on the blob row of `(did, cid)` and the
 /// account row; a record's read never sees a blob row.
 #[crate::testing::cairn_test]
 async fn the_blob_predicate_reads_the_blob_row(pool: PgPool) {
@@ -368,7 +367,7 @@ async fn restored(pool: &PgPool, at: DateTime<Utc>, targets: serde_json::Value) 
     }
 }
 
-///,: for 7 days after a restore every read
+/// For 7 days after a restore every read
 /// sent to a host in the restore target set is under the rule, row or not;
 /// a version is then first-party only when the request showed the repo
 /// active, and an account row still wins.
@@ -458,7 +457,7 @@ async fn served_now(pool: &PgPool, u: &str) {
     .unwrap();
 }
 
-/// L54,: an active `!takedown` on the URI
+/// The same rule at prism: an active `!takedown` on the URI
 /// (on its labeler) or on its DID; `!suspend` never.
 #[crate::testing::cairn_test]
 async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(pool: PgPool) {
@@ -475,7 +474,7 @@ async fn an_active_takedown_on_the_uri_or_the_did_is_under_the_rule_at_prism(poo
     assert!(at_prism(&pool, &other).await, "on the DID");
 }
 
-///  rule 1: the rule asks what cairn as a whole may have caused
+/// The rule asks what cairn as a whole may have caused
 /// at prism, so a `!takedown` from any identity of the instance counts: the
 /// primary's twin on a private post, and another labeler's twin.
 #[crate::testing::cairn_test]
@@ -646,7 +645,7 @@ async fn live(pool: &PgPool, u: &str) -> (Option<String>, Option<DateTime<Utc>>,
     .unwrap_or((None, None, None))
 }
 
-///: a `RecordNotFound` while cairn's record takedown may be applied is
+/// A `RecordNotFound` while cairn's record takedown may be applied is
 /// a failed read: no `deleted_at`, nothing completed, nothing re-evaluated.
 /// Outside the rule the same answer is a deletion.
 #[crate::testing::cairn_test]
@@ -687,7 +686,7 @@ async fn a_not_found_under_the_rule_is_a_failed_read_not_a_deletion(pool: PgPool
     );
 }
 
-///: under an account row a PDS version is stored `source_asserted`
+/// Under an account row a PDS version is stored `source_asserted`
 /// with no live state; under a record row it is an ordinary `author_pds`
 /// version with live state.
 #[crate::testing::cairn_test]
@@ -742,7 +741,7 @@ async fn a_version_under_an_account_row_is_asserted_without_live_state(pool: PgP
     assert!(live(&pool, &u).await.0.is_some(), "live state set");
 }
 
-/// L54: an E5 `RecordNotFound` for a private post under cairn's takedown at
+/// An E5 `RecordNotFound` for a private post under cairn's takedown at
 /// prism leaves `e5_last_state` unchanged; outside it, `not_held`. An E5
 /// version stamps `e5_served_at`.
 #[crate::testing::cairn_test]
@@ -863,7 +862,7 @@ async fn paused(pool: &PgPool, u: &str, since: DateTime<Utc>) -> TimeDelta {
         .unwrap()
 }
 
-/// an account takedown counts like a record takedown, a grace that
+/// An account takedown counts like a record takedown, a grace that
 /// expires counts up to the negation plus 25 h, and the label is active (no
 /// re-read attempted) until its negation's row.
 #[crate::testing::cairn_test]

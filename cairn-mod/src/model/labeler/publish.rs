@@ -2,12 +2,12 @@
 //! cairn would write, their read-back from each identity's repo, drift, and
 //! the publish plan an admin confirms.
 //!
-//! - **The record cairn writes** for an identity:
+//! - **The record cairn writes** for an identity ([`local_records`]):
 //!   a moderation labeler's public identity gets today's
 //!   `app.bsky.labeler.service` from its labeler's definitions and reasons,
 //!   accounts and records, `subjectCollections` left out with a twin
-//!   (every collection) and the public collections apps report without one
-//!  , and its `tools.cairn.report.reasonSet`; a twin gets
+//!   (every collection) and the public collections apps report without one,
+//!   and its `tools.cairn.report.reasonSet`; a twin gets
 //!   today's private record from its parent's definitions; a labels-only
 //!   labeler gets `policies` with empty `reasonTypes`, `subjectTypes` and
 //!   `subjectCollections`. No record depends on the mode.
@@ -27,14 +27,14 @@
 //!   would write now and the last read-back, ignoring `createdAt`, with
 //!   `labelValueDefinitions` compared as a set keyed by `identifier` and
 //!   `reasonTypes` as a set of tokens ([`normalized`]). A missing record, a
-//!   failed read and a diff are three states. It replaces `design.md`
-//!   mode-only comparison; since A6 a mode change is not drift.
-//! - **The plan**: per identity, each record's local
+//!   failed read and a diff are three states. It replaces a mode-only
+//!   comparison; a mode change is not drift.
+//! - **The plan** ([`plan`]): per identity, each record's local
 //!   value, last read-back and diff, and the DID-document change needed and
 //!   how it is made ([`DocHow`]); its content hash ([`IdentityPlan::hash`])
 //!   covers what would be written, so a publish writes what was confirmed.
 //!
-//! Each publish step is a `config_change` row whose body
+//! Each publish step is a `config_change` row ([`audit`]) whose body
 //! holds no secret.
 
 use std::collections::BTreeMap;
@@ -77,7 +77,7 @@ pub enum RecordKind {
     /// identity).
     ReasonSet,
     /// `app.bsky.actor.profile` (a public identity whose profile is set in
-    /// cairn, A4): only the fields cairn owns ([`super::profile`]).
+    /// cairn): only the fields cairn owns ([`super::profile`]).
     Profile,
 }
 
@@ -111,7 +111,7 @@ impl RecordKind {
 }
 
 /// Whether identity `i` of `l` publishes a profile when one is set: a
-/// public identity that publishes records. Never a twin ( A4: its
+/// public identity that publishes records. Never a twin (its
 /// profile is served only to prism).
 pub fn publishes_profile(l: &Labeler, i: &Identity) -> bool {
     i.side == Side::Public && !kinds_of(l, i).is_empty()
@@ -147,7 +147,7 @@ pub fn profile_status(local: &Value, read: Option<&ReadBack>) -> RecordStatus {
 /// `pds_url` (cairn's served document then names no `#atproto_pds`). Its
 /// records are not read back (there is nowhere to read them), so it is
 /// neither drift nor a failed read: the Publish screen says it has no
-/// account. A twin is so by design ( A1: its profile and
+/// account. A twin is so by design (its profile and
 /// definitions are served to prism privately).
 pub fn no_account(i: &Identity) -> bool {
     i.doc_mode == DocMode::CairnWeb && i.pds_url.is_none()
@@ -172,7 +172,7 @@ pub enum Account {
 /// labeler's twin with no account (no `pds_url`) publishes none: nothing
 /// reads a twin's record (prism verifies its labels with the document's
 /// `#atproto_label` key, and the record's report lists are empty), so it
-/// has no repo to write to. The primary's twin keeps `design.md`
+/// has no repo to write to. The primary's twin keeps its
 /// record.
 pub fn kinds_of(l: &Labeler, i: &Identity) -> Vec<RecordKind> {
     if !l.is_primary && i.side == Side::Private && i.pds_url.is_none() {
@@ -347,7 +347,7 @@ pub enum RecordStatus {
     Unreadable,
     /// Never read back yet.
     NotRead,
-    /// The local record cannot be computed. Since  A6 no record
+    /// The local record cannot be computed. No record
     /// waits for the mode, so the plan's records never are; kept for
     /// [`status_of`] without a local record.
     NotComputed,
@@ -780,7 +780,7 @@ pub async fn read_back(
     Ok(out)
 }
 
-/// Read back every identity of every labeler.
+/// Read back every identity of every labeler (the hourly pass).
 pub async fn read_back_all(
     pool: &PgPool,
     http: &HttpClient,

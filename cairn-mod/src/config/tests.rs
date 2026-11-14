@@ -450,7 +450,7 @@ fn exit_78_cases() {
     }
 }
 
-/// ,: a missing `signing_key_path` loads (`cairn serve`
+/// A missing `signing_key_path` loads (`cairn serve`
 /// checks it once the database has been read); two missing paths are not
 /// "the same file".
 #[test]
@@ -498,10 +498,10 @@ fn inbox_appeal_window_is_1_to_120_months_else_exit_78() {
     assert_eq!(set_aside_keys(&l), ["inbox.other"]);
 }
 
-/// : `[strikes] suspension`, `[tags] report_tags_disabled` and
+/// `[strikes] suspension`, `[tags] report_tags_disabled` and
 /// `[inbox] policy_default_url`, each exit 78 when malformed.
 #[test]
-fn slice_4_keys() {
+fn strikes_tags_and_inbox_policy_keys() {
     let c = ok(MINIMAL).config;
     assert_eq!(c.strikes.suspension.warning(), None);
     assert!(!c.tags.report_tags_disabled);
@@ -615,11 +615,11 @@ fn service_horizon_url() {
     }
 }
 
-/// : `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
+/// `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
 /// never set aside; an interval of 0 or below loads (it disables the
 /// computer).
 #[test]
-fn slice_7_stats_keys() {
+fn stats_keys_fail_the_load_when_bad() {
     let l = ok(MINIMAL);
     assert_eq!(l.config.stats, StatsConfig::default());
     assert_eq!(
@@ -692,11 +692,11 @@ fn slice_7_stats_keys() {
     assert_eq!(set_aside_keys(&l), ["stats.other"]);
 }
 
-/// : `[ui] email_pds_domains` defaults to `[]`; a list
+/// `[ui] email_pds_domains` defaults to `[]`; a list
 /// of domains loads lower-cased; `strike_email_template_id` is a decimal
 /// string; a bad value of either is set aside, never exit 78.
 #[test]
-fn slice_6_ui_keys() {
+fn ui_email_keys_are_set_aside_when_bad() {
     let c = ok(MINIMAL).config;
     assert!(c.ui.email_pds_domains.is_empty());
     assert_eq!(c.ui.strike_email_template_id, None);

@@ -1,8 +1,5 @@
-//! Takedown re-reads at the relay consumer ( "takedown
-//! re-reads", "Which relay rows are evidence", "The flag's floor";
-//! "the relay stub then comes back and replays B's commit", "the
-//! relay stub delivering the commit without its block", "deleted under a
-//! takedown"): every relay copy written runs the failing-mark hook.
+//! Takedown re-reads at the relay consumer: every relay copy written runs
+//! the failing-mark hook.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
@@ -81,7 +78,7 @@ async fn note(pool: &PgPool, uri: &str) -> Option<Note> {
     .unwrap()
 }
 
-/// /the relay delivers the edit without its block (content not
+/// The relay delivers the edit without its block (content not
 /// held, no capture: the mark stays), then with it (a verified capture past
 /// the floor: the mark clears, and the failed capture is `captured_late`).
 #[crate::testing::cairn_test]
@@ -131,7 +128,7 @@ async fn a_relay_capture_clears_the_mark_and_content_not_held_does_not(pool: PgP
         state(&pool, &u).await,
         (None, Some("captured_late".into()), false)
     );
-    // #294: cleared by the relay row alone, the note says so, by its class.
+    // Cleared by the relay row alone, the note says so, by its class.
     let n = note(&pool, &u).await;
     assert_eq!(
         n,
@@ -211,7 +208,7 @@ async fn a_capture_signed_before_the_mark_or_still_pending_leaves_it(pool: PgPoo
     );
 }
 
-/// relay-verification: every outcome is counted in
+/// Every outcome is counted in
 /// `cairn_relay_verification_total{relay, class}`, by its relay and class.
 #[crate::testing::cairn_test]
 async fn each_outcome_is_counted_by_relay_and_class(pool: PgPool) {

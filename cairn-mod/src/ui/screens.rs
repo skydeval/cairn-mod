@@ -4,7 +4,7 @@
 //!
 //! - **Queue** (`GET /ui/queue`, every role): subjects whose review state is
 //!   `open` or `escalated`, last reported first; muted subjects hidden (mute
-//!   end judged at one database clock read per request,  S13).
+//!   end judged at one database clock read per request).
 //!   Filters: `collection`, `reason` (a report reason token: the subject
 //!   has a `modEventReport` with it, joined from the report events since
 //!   the status row carries no reason), `tag` (`&&` = and, as
@@ -153,13 +153,13 @@ pub struct QueueForm {
     pub tag: String,
     /// Tags to exclude, comma-separated.
     pub exclude: String,
-    /// The minimum priority score ().
+    /// The minimum priority score.
     pub min_priority: String,
-    /// The minimum active strikes ().
+    /// The minimum active strikes.
     pub min_strikes: String,
-    /// `priority`: sort by priority score, highest first ().
+    /// `priority`: sort by priority score, highest first.
     pub sort: String,
-    /// `on`: muted subjects and muted reporters only ().
+    /// `on`: muted subjects and muted reporters only.
     pub muted: String,
     /// The page cursor.
     pub cursor: String,
@@ -178,22 +178,21 @@ pub struct QueueLine {
     pub last_reported: String,
     /// Tags, comma-separated.
     pub tags: String,
-    /// The permanent assignees of its non-closed report tickets
-    ///, a former member's marked, comma-separated.
+    /// The permanent assignees of its non-closed report tickets,
+    /// a former member's marked, comma-separated.
     pub claimed_by: String,
-    /// The priority score ().
+    /// The priority score.
     pub priority: i32,
-    /// Muted, or its reporting muted ().
+    /// Muted, or its reporting muted.
     pub muted: bool,
-    /// The DID's active strikes, when it has any recorded ().
+    /// The DID's active strikes, when it has any recorded.
     pub strikes: String,
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
 /// `queued`, `assigned`, `escalated`) of each subject in `subjects`
 /// (`(did, record_path)`), in one read: each assignee with whether it is
-/// still an active member, by DID; labeler `labeler_id`'s tickets only
-///.
+/// still an active member, by DID; labeler `labeler_id`'s tickets only.
 ///
 /// # Errors
 ///
@@ -250,7 +249,7 @@ pub struct QueueRowsTemplate<'a> {
     pub rows: &'a [QueueLine],
     /// The next page's link.
     pub next: Option<String>,
-    /// The CSRF token ( Add to workspace).
+    /// The CSRF token (Add to workspace).
     pub csrf: &'a str,
     /// This page of the queue, with its filters (where Add to workspace
     /// comes back to).
@@ -307,7 +306,7 @@ pub async fn queue(
             p.push((k.to_owned(), v.trim().to_owned()));
         }
     }
-    // : the same `queryStatuses` parameters as XRPC.
+    // The same `queryStatuses` parameters as XRPC.
     for t in f
         .exclude
         .split(',')
@@ -440,17 +439,17 @@ pub struct EventsForm {
     pub tag: String,
     /// Comment text (`a||b` = either).
     pub comment: String,
-    /// : a batch id.
+    /// A batch id.
     pub batch: String,
-    /// : a `modTool` name.
+    /// A `modTool` name.
     pub tool: String,
-    /// : "Email not delivered" (a screen filter only).
+    /// "Email not delivered" (a screen filter only).
     pub undelivered: String,
     /// The page cursor.
     pub cursor: String,
 }
 
-/// : the batch page of an event whose `modTool.meta.batchId`
+/// The batch page of an event whose `modTool.meta.batchId`
 /// is a non-empty string (as the stock UI's `ReportBatchLink`), else empty.
 pub fn batch_link(mod_tool: Option<&[u8]>) -> String {
     mod_tool
@@ -486,7 +485,7 @@ pub struct EventLine {
     pub detail: String,
     /// The comment, or empty.
     pub comment: String,
-    /// : its batch page, or empty.
+    /// Its batch page, or empty.
     pub batch: String,
     /// An email event's block, else `None`.
     pub email: Option<EmailLine>,
@@ -594,7 +593,7 @@ pub struct EventsRowsTemplate<'a> {
     pub rows: &'a [EventLine],
     /// The next page's link.
     pub next: Option<String>,
-    /// The CSRF token ( Add to workspace).
+    /// The CSRF token (Add to workspace).
     pub csrf: &'a str,
 }
 
@@ -620,7 +619,7 @@ pub struct EventsTemplate<'a> {
     pub rows: &'a [EventLine],
     /// The next page's link.
     pub next: Option<String>,
-    /// : the batch page's id, or empty on the Events screen.
+    /// The batch page's id, or empty on the Events screen.
     pub batch_page: &'a str,
 }
 

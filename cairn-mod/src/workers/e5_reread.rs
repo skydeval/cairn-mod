@@ -1,5 +1,4 @@
-//! The E5 re-read (, "Live state after a
-//! fallback", "When the re-read stops"; L33, L54, ).
+//! The E5 re-read.
 //!
 //! - **Due.** A `subject_record_state` row with `e5_reread_due` whose
 //!   `e5_reread_next_at` has come, **or** with a negation of cairn's
@@ -21,11 +20,11 @@
 //!   after step 4 agrees with E5's. `e5_reread_due` clears on a parsed,
 //!   non-degraded answer with the marker clear; on a `RecordNotFound` it
 //!   stays set (with the marker) while the URI holds a fallback version,
-//!   even when the stored state is a deletion (: prism's
+//!   even when the stored state is a deletion (prism's
 //!   later stale create must not bring the post back; the PDS settles it),
 //!   and otherwise clears, with the marker cleared when the stored state is
-//!   a deletion that E5 has served the URI since (`e5_served_since_deletion`,
-//!   : the two agree) and kept otherwise. A
+//!   a deletion that E5 has served the URI since (`e5_served_since_deletion`:
+//!   the two agree) and kept otherwise. A
 //!   `RecordNotFound` while the URI is under cairn's takedown at prism
 //!   settles nothing. The PDS check's applied deletion sets
 //!   `e5_served_since_deletion` to whether the attempt's own E5 answer served
@@ -46,7 +45,7 @@
 //! - [`Intake::manual_reread`] is a moderator's manual re-read: a new
 //!   episode, then an ordinary read.
 //!
-//! **One clock ( S13).** Every due comparison and every time written
+//! **One clock.** Every due comparison and every time written
 //! is the database's `clock_timestamp()`; the PDS check's `state_at` is the
 //! database time just before its send.
 
@@ -226,7 +225,7 @@ where
             if active {
                 continue;
             }
-            //  A6: a public record prism does not index (a
+            // A public record prism does not index (a
             // non-member's, or any in kryphocron_only) is never at prism,
             // so its re-read is skipped, not failed: the episode stops as
             // `not_held` at once.
@@ -313,7 +312,7 @@ where
         // 4. One transaction under the URI's lock.
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
-        //: nothing is written for a DID being purged or purged.
+        // Nothing is written for a DID being purged or purged.
         if crate::purge::marked(tx.conn(), did).await? {
             tx.rollback().await?;
             return Ok(false);
@@ -539,10 +538,9 @@ where
         Ok(())
     }
 
-    /// A moderator's manual re-read of `uri` ( "When the re-read
-    /// stops"): for a private post whose live state came from its PDS, or
-    /// with an episode running or stopped, a new episode; then an ordinary
-    /// read like any other.
+    /// A moderator's manual re-read of `uri`: for a private post whose live
+    /// state came from its PDS, or with an episode running or stopped, a new
+    /// episode; then an ordinary read like any other.
     ///
     /// # Errors
     ///

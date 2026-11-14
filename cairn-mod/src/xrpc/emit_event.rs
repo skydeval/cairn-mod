@@ -1,15 +1,14 @@
-//! `tools.ozone.moderation.emitEvent` (,,,,;
-//! L36).
+//! `tools.ozone.moderation.emitEvent`.
 //!
 //! In this order, each refusal writing no row:
 //!
 //! 1. the service JWT for this method and a team member;
-//! 2. the body's shape: `event` (one of the eleven  `$type`s, else
+//! 2. the body's shape: `event` (one of the eleven core `$type`s, else
 //!    `400 UnsupportedEvent`), `subject` (a `repoRef` or `strongRef` of a
 //!    moderable collection), `subjectBlobCids`, `externalId`, `modTool`; a
 //!    `durationInHours` that is negative or too large is `400
 //!    InvalidRequest`. `createdBy` is the verified caller, never the body's;
-//!    `targetServices` is ignored ( sets it from the target match);
+//!    `targetServices` is ignored (cairn sets it from the target match);
 //! 3. **the role**: triage+ for report, acknowledge, escalate,
 //!    comment, tag and resolveAppeal; moderator+ for label, takedown,
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
@@ -18,16 +17,16 @@
 //!    checks: a triage session's label naming `!takedown` is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
 //!    UseTakedownEvent`, a created value must be configured or a system
-//!    value, label values carry no space, comma, semicolon or quote (,
-//!   ); a report's `reportType` must be listed (`400
+//!    value, label values carry no space, comma, semicolon or quote; a
+//!    report's `reportType` must be listed (`400
 //!    InvalidReasonType`); a non-empty `subjectBlobCids` only on a record's
 //!    label, takedown, mute or unmute; no U+0000 in any string; a
 //!    well-formed `modTool`; a well-formed `reportAction`
-//!   , parsed with
+//!    (ids, types or all; no U+0000 in its note), parsed with
 //!    the body;
 //! 5. [`Intake::emit`]: the label hold, scope, the pre-check, the reads and
 //!    the event transaction. It runs in a task the handler awaits, so a
-//!    client that disconnects does not cut it short ().
+//!    client that disconnects does not cut it short.
 //!
 //! After a commit whose outbox rows changed, the pusher is kicked. The
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
@@ -76,8 +75,8 @@ use crate::outbox::rows::{TargetResolver, caller_blob_cids};
 /// The method's NSID.
 pub const EMIT_EVENT: &str = "tools.ozone.moderation.emitEvent";
 
-/// The body bound: , plus room for an email's 256 KiB `content`
-/// escaped in JSON.
+/// The body bound: the default, plus room for an email's 256 KiB `content`
+/// escaped in JSON (the decoded value is bounded on its own).
 const EMIT_JSON_LIMIT: usize =
     DEFAULT_JSON_LIMIT + 2 * crate::model::events::MAX_EMAIL_CONTENT_BYTES;
 
@@ -91,15 +90,14 @@ pub struct EmitRoute<M, I, R, A, D> {
     /// E5 on the background reserve, for an account capture past its first
     /// [`MAX_IN_FLIGHT`] calls.
     pub background: Arc<I>,
-    /// The accepted report reasons: the primary's, live (
-    ///).
+    /// The accepted report reasons: the primary's, live.
     pub reasons: Live<ReasonList>,
     /// The label values a label event may create: the primary's
     /// active definitions, live.
     pub label_values: Live<LabelValues>,
     /// Kicked after a commit whose outbox rows changed.
     pub pusher: Option<PusherHandle>,
-    /// : the send path for `modEventEmail`, shared with the
+    /// The send path for `modEventEmail`, shared with the
     /// UI. `None` refuses an email with `content` (`500`, nothing written).
     pub mailer: Option<Arc<dyn Mailer>>,
 }
@@ -150,7 +148,7 @@ struct Input {
     report_action: Option<Value>,
 }
 
-/// The fields of the  event types; anything else is ignored.
+/// The fields of the core event types; anything else is ignored.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EventInput {
@@ -190,7 +188,7 @@ struct EventInput {
     execute_after: Option<String>,
     #[serde(default)]
     execute_until: Option<String>,
-    // : `modEventEmail`.
+    // `modEventEmail`.
     #[serde(default)]
     subject_line: Option<String>,
     #[serde(default)]
@@ -199,7 +197,7 @@ struct EventInput {
     is_delivered: Option<bool>,
 }
 
-/// : an optional datetime field at whole milliseconds; one
+/// An optional datetime field at whole milliseconds; one
 /// that is not a datetime is `400 InvalidRequest`.
 fn parse_time(
     v: Option<&str>,
@@ -213,7 +211,7 @@ fn parse_time(
     .transpose()
 }
 
-/// : the strike fields of a takedown or reversal. A count
+/// The strike fields of a takedown or reversal. A count
 /// outside `i32` is refused here and one outside ±1,000,000 by
 /// [`Event::validate`]; a `strikeExpiresAt` that is not a datetime is `400
 /// InvalidRequest`.
@@ -276,8 +274,8 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
                 })
                 .transpose()?;
         }
-        // : a tag's and a reporter mute's duration may be negative
-        //; a tag's 0 is no duration.
+        // A tag's and a reporter mute's duration may be negative
+        // (it lapses at once); a tag's 0 is no duration.
         EventType::Tag | EventType::MuteReporter => {
             ev.duration_in_hours = e
                 .duration_in_hours
@@ -308,7 +306,7 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
             ev.add_tags = required(e.add, "a tag event needs add")?;
             ev.remove_tags = required(e.remove, "a tag event needs remove")?;
         }
-        // : logged only; it schedules nothing.
+        // Logged only; it schedules nothing.
         EventType::ScheduleTakedown => {
             ev.schedule = crate::model::events::ScheduleTimes {
                 execute_at: parse_time(e.execute_at.as_deref(), "executeAt must be a datetime")?,
@@ -322,9 +320,9 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
                 )?,
             };
         }
-        // : `subjectLine` required (checked with the
+        // `subjectLine` required (checked with the
         // bounds by `Event::validate`); `isDelivered` is the caller's only
-        // when nothing is sent (step 6).
+        // when nothing is sent.
         EventType::Email => {
             ev.email_subject_line = e.subject_line;
             ev.email_content = e.content;
@@ -335,8 +333,7 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
     Ok((ev, input.subject_blob_cids, input.mod_tool))
 }
 
-/// Step 3: one permission per event type (,
-/// [`roles::CALL_SITES`]).
+/// Step 3: one permission per event type ([`roles::CALL_SITES`]).
 fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
     use roles::Permission as P;
     match ev.kind {
@@ -350,11 +347,11 @@ fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
             ev.negate_label_vals.iter().map(String::as_str),
         ),
         EventType::Mute | EventType::Unmute => roles::require(role, P::Mutes),
-        // : reporter mute and unmute need moderator+ (a stated
-        // tightening of Ozone, as  mute); a priority score triage+.
+        // Reporter mute and unmute need moderator+ (a stated
+        // tightening of Ozone, as the account mute); a priority score triage+.
         EventType::MuteReporter | EventType::UnmuteReporter => roles::require(role, P::Mutes),
         EventType::PriorityScore => roles::require(role, P::CasesTriage),
-        // : triage+, strike fields included, as in Ozone.
+        // Triage+, strike fields included, as in Ozone.
         EventType::Email => roles::require(role, P::EmailSend),
         EventType::Report
         | EventType::Acknowledge
@@ -362,7 +359,7 @@ fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
         | EventType::Comment
         | EventType::Tag
         | EventType::ResolveAppeal
-        // : logged only, triage+ as in Ozone.
+        // Logged only, triage+ as in Ozone.
         | EventType::ScheduleTakedown
         | EventType::CancelScheduledTakedown => roles::require(role, P::CasesTriage),
     }
@@ -379,7 +376,7 @@ fn check_values(
     if ev.kind == EventType::Label {
         labels.check_event(&ev.create_label_vals, &ev.negate_label_vals)?;
     }
-    // .
+    // A reporter mute's subject is a repo ().
     if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter)
         && ev.subject.is_record()
     {
@@ -430,7 +427,7 @@ pub async fn admit_event<M, I, R, A, D>(
         &st.reasons.get(),
         &st.label_values.get(),
     )?;
-    // : the `reportAction` shape check, with the value checks.
+    // The `reportAction` shape check, with the value checks.
     ev.report_action = raw_action
         .as_ref()
         .filter(|v| !v.is_null())
@@ -455,7 +452,7 @@ pub fn admit_parsed<M, I, R, A, D>(
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
     authorize(role, ev)?;
-    // : a UI event acts for its selected labeler, so its
+    // A UI event acts for its selected labeler, so its
     // values are that labeler's active definitions and reasons.
     let (reasons, values) = match st.app.registry.entry(ev.labeler_id) {
         Some(e) if ev.labeler_id != crate::model::labeler::PRIMARY => {
@@ -464,7 +461,7 @@ pub fn admit_parsed<M, I, R, A, D>(
         _ => (st.reasons.get(), st.label_values.get()),
     };
     check_values(ev, raw_cids, None, &reasons, &values)?;
-    // : the `reportAction` shape check (the report detail's
+    // The `reportAction` shape check (the report detail's
     // action form), as `admit_event` runs it.
     if let Some(ra) = &ev.report_action {
         ra.check()?;
@@ -548,7 +545,7 @@ where
 {
     let deadline = RequestBudget::start().deadline();
     let (mut ev, role) = admit_event(&st, headers, body).await?;
-    // : the event belongs to the origin's labeler's case
+    // The event belongs to the origin's labeler's case
     // space and is signed by its identity for the subject.
     ev.labeler_id = st.app.origin.labeler_id;
     // The rest survives a client disconnect: axum drops this future, not

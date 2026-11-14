@@ -1,5 +1,5 @@
-//! The writes of a publish or an unpublish, by either path ( design
-//! step 4, A4): signed in as the account (OAuth, [`Repo::OAuth`])
+//! The writes of a publish or an unpublish, by either path: signed in as
+//! the account (OAuth, [`Repo::OAuth`])
 //! or through the Locus trust link for a managed account
 //! ([`Repo::Managed`]). Both run the same steps:
 //!

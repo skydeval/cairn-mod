@@ -1,4 +1,4 @@
-//! : a labels-only labeler's
+//! A labels-only labeler's
 //! manual apply, remove and restore with sources, its own key and stream,
 //! and that none of it is moderation.
 
@@ -211,7 +211,7 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
     assert!(shown[0].in_force);
 }
 
-/// C5: a labels-only label is not moderation. No event, status row,
+/// A labels-only label is not moderation. No event, status row,
 /// tracking, reveal basis or notification is written.
 #[crate::testing::cairn_test]
 async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
@@ -249,7 +249,7 @@ async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
     assert_eq!(count(&pool, "label").await, 4);
 }
 
-///: subjects outside accounts and `app.bsky.*` records, `!`
+/// Subjects outside accounts and `app.bsky.*` records, `!`
 /// values, values that are not its definitions, and a moderation labeler
 /// are refused, writing nothing.
 #[crate::testing::cairn_test]

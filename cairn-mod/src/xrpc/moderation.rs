@@ -12,7 +12,7 @@
 //! **Redaction.** Record values pass through [`compat::compat_value`];
 //! `blobs`, `blobCids` and `subjectBlobs` are always `[]`.
 //!
-//! **Filters (gap choice, recorded on ).** `queryStatuses` supports what
+//! **Filters.** `queryStatuses` supports what
 //! the stock UI sends: `subject` (+ `includeAllUserRecords`),
 //! `subjectType`, `collections`, `reviewState`, `takendown` (true only),
 //! `appealed` (true = pending, false = never appealed, Ozone's mapping),
@@ -22,18 +22,18 @@
 //! `sortField` (`lastReportedAt`, `lastReviewedAt`, `priorityScore`; the
 //! count sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
 //! `cursor`. The stats minimums, hosting and age-assurance filters are
-//! accepted and ignored ( keeps none of those facts). `queryEvents`
+//! accepted and ignored (cairn keeps none of those facts). `queryEvents`
 //! supports `subject` (+ `includeAllUserRecords`), `subjectType`,
 //! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
 //! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
 //! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
-//! `cursor`,  `withStrike` and `policies` and its
+//! `cursor`, `withStrike` and `policies`, and on
 //! `queryStatuses` `minPriorityScore`, `minStrikeCount`, `sortField:
-//! priorityScore` and the reporter half of `onlyMuted`, and 
+//! priorityScore` and the reporter half of `onlyMuted`, and
 //! `modTool` and `batchId`; `ageAssuranceState` is ignored.
 //!
 //! **Read-time "now"** (mute hiding) is one read of the database clock per
-//! request ( S13).
+//! request.
 
 use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
@@ -67,8 +67,7 @@ pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
 /// `app.bsky.actor.getProfile` (the stub).
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 
-/// The event types cairn writes (; ; ; 
-///).
+/// The event types cairn writes.
 pub const EVENT_TYPES: [&str; 17] = [
     "modEventReport",
     "modEventAcknowledge",
@@ -438,8 +437,8 @@ pub struct QueueFilter {
     pub reasons: Vec<String>,
 }
 
-/// The `queryStatuses` answer for `p` in labeler `labeler_id`'s case space
-///, judged at `now` (the request's one database clock read).
+/// The `queryStatuses` answer for `p` in labeler `labeler_id`'s case space,
+/// judged at `now` (the request's one database clock read).
 ///
 /// # Errors
 ///
@@ -591,14 +590,14 @@ pub async fn query_status_rows(
             .push(")");
     }
     if p.bool("onlyMuted")?.unwrap_or(false) {
-        // : a subject mute or a reporter mute.
+        // A subject mute or a reporter mute.
         qb.push(" AND (s.mute_until > ")
             .push_bind(now)
             .push(" OR s.mute_reporting_until > ")
             .push_bind(now)
             .push(")");
     }
-    // .
+    // Priority score and strike count minimums.
     if let Some(n) = p.int("minPriorityScore")? {
         if !(0..=100).contains(&n) {
             return Err(XrpcError::invalid_request("minPriorityScore must be 0 to 100").into());
@@ -616,7 +615,7 @@ pub async fn query_status_rows(
         qb.push(" AND s.comment ILIKE ")
             .push_bind(format!("%{}%", like_escape(c)));
     }
-    // : each item split on `&&`, parts trimmed and empty
+    // Each item split on `&&`, parts trimmed and empty
     // ones dropped, an item with no parts dropped; OR across items, AND
     // within one.
     let groups: Vec<Vec<String>> = p
@@ -644,7 +643,7 @@ pub async fn query_status_rows(
     }
     let asc = p.one("sortDirection") == Some("asc");
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
-    // : `priorityScore` sorts on `(priority_score, id)`, a
+    // `priorityScore` sorts on `(priority_score, id)`, a
     // keyset cursor `<score>::<id>`.
     if p.one("sortField") == Some("priorityScore") {
         if let Some(c) = p.one("cursor") {
@@ -785,7 +784,7 @@ pub struct EventRow {
     pub appeal_label: Option<String>,
     /// The member who filed an inbox appeal on the author's behalf.
     pub appeal_submitted_by: Option<String>,
-    /// A takedown's `target_services` ( S11).
+    /// A takedown's `target_services`.
     pub target_services: Option<String>,
     /// A takedown's or reversal's severity level.
     pub severity_level: Option<String>,
@@ -865,7 +864,7 @@ pub fn event_object(r: &EventRow) -> Value {
         "modEventReport" => {
             ev["reportType"] = r.report_type.clone().unwrap_or_default().into();
             ev["isReporterMuted"] = (r.reporter_muted == Some(true)).into();
-            // : an inbox appeal's columns, each when set.
+            // An inbox appeal's columns, each when set.
             if let Some(v) = &r.appeal_submitted_by {
                 ev["appealSubmittedBy"] = v.clone().into();
             }
@@ -886,8 +885,8 @@ pub fn event_object(r: &EventRow) -> Value {
             if meta_true("acknowledgeAccountSubjects") {
                 ev["acknowledgeAccountSubjects"] = true.into();
             }
-            // : the stored `J`, split; a row written before
-            //  keeps its `meta.policies` array, served as written.
+            // The stored `J`, split; an older row keeps its `meta.policies` array,
+            // served as written.
             let policies = split_policies(r.policies.as_deref());
             if !policies.is_empty() {
                 ev["policies"] = json!(policies);
@@ -895,13 +894,13 @@ pub fn event_object(r: &EventRow) -> Value {
                 ev["policies"] = p.clone();
             }
             strike_fields(&mut ev, r);
-            // : where the takedown was enforced, when set.
+            // Where the takedown was enforced, when set.
             if let Some(t) = &r.target_services {
                 ev["targetServices"] = json!([t]);
             }
         }
         "modEventReverseTakedown" => strike_fields(&mut ev, r),
-        // : `subjectLine`
+        // , 265-269`: `subjectLine`
         // (`""` included), `content` when stored, `isDelivered`, the
         // policies from `J` and the strike fields.
         "modEventEmail" => {
@@ -1016,8 +1015,7 @@ pub(crate) async fn event_rows_by_ids(
         .collect())
 }
 
-/// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space
-///.
+/// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space.
 ///
 /// # Errors
 ///
@@ -1055,7 +1053,7 @@ pub async fn query_event_rows(
 /// parameter reaches them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UiEventFilters {
-    /// : `modEventEmail` events with
+    /// "Email not delivered": `modEventEmail` events with
     /// content stored and `email_is_delivered = false` (the partial index).
     pub email_not_delivered: bool,
 }
@@ -1173,8 +1171,8 @@ pub async fn query_event_rows_with(
             .push_bind(reasons)
             .push(")");
     }
-    // : `withStrike` present, whatever its value (Ozone's
-    // `false` behaves as `true`, Q6), keeps strike events; `policies` keeps
+    // `withStrike` present, whatever its value (Ozone's
+    // `false` behaves as `true`), keeps strike events; `policies` keeps
     // events whose stored `J` contains one of them, case-insensitively.
     if p.one("withStrike").is_some() {
         qb.push(" AND e.strike_count IS NOT NULL");
@@ -1189,7 +1187,7 @@ pub async fn query_event_rows_with(
             .push_bind(patterns)
             .push(")");
     }
-    // : `modTool` names and `batchId`, on the columns derived
+    // `modTool` names and `batchId`, on the columns derived
     // from the stored `modTool` (`->>`, as Ozone's); an empty `batchId`
     // applies no filter (`Params::one` drops it).
     let tools = p.all("modTool");

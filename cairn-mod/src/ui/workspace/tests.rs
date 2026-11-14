@@ -19,7 +19,7 @@ async fn list(pool: &PgPool, member: &str) -> Vec<String> {
         .collect()
 }
 
-/// Decisions log : every type's full chunk, the slowest (takedowns, each
+/// Every type's full chunk, the slowest (takedowns, each
 /// with a capture and a PDS resolution) included, stays under the 200 s
 /// proxy timeout with the margin.
 #[test]
@@ -41,7 +41,7 @@ fn every_full_chunk_fits_the_budget() {
     assert_eq!(chunk_bound_secs("modEventTakedown", "permanent"), 68);
 }
 
-/// Decisions log  with the strike follow-ups: a takedown or reversal
+/// With the strike follow-ups: a takedown or reversal
 /// chunk is cut so its worst case, each DID's events in order plus its
 /// account follow-up (two calls), fits the budget; without follow-ups the
 /// chunk is the full 25 as before.
@@ -75,7 +75,7 @@ fn an_enforcing_chunk_with_follow_ups_fits_the_budget() {
     assert_eq!(grouped_bound_secs(&[8]), 8 * 17, "one author: in order");
 }
 
-/// S5-14: only a non-empty string `batchId` links to its batch page.
+/// Only a non-empty string `batchId` links to its batch page.
 #[test]
 fn batch_links_only_for_a_non_empty_string() {
     use crate::ui::screens::batch_link;
@@ -96,7 +96,7 @@ fn batch_links_only_for_a_non_empty_string() {
     assert_eq!(batch_link(None), "");
 }
 
-/// S5-12: lists are per member; adding twice keeps one row; Clear
+/// Lists are per member; adding twice keeps one row; Clear
 /// regenerates the batch id; a batch id is `<epoch ms>-<uuid v4>`; a
 /// removed member's session can do nothing.
 #[crate::testing::cairn_test]
@@ -194,7 +194,7 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
     assert_eq!(list(&pool, TRIAGE).await, [B], "unchanged");
 }
 
-/// S5-13: a label batch writes one event per subject with the same
+/// A label batch writes one event per subject with the same
 /// `batchId` and `batchSize` and the workspace `modTool`, each on its
 /// subject's labeler; a refused subject is listed and the rest proceed;
 /// `queryEvents batchId` returns exactly the batch.
@@ -268,7 +268,7 @@ async fn a_label_batch(pool: PgPool) {
     assert!(page.contains("href=\"/ui/events/batch/batch-1\""));
 }
 
-/// S5-13: more than one chunk is posted chunk by chunk, the next carried in
+/// More than one chunk is posted chunk by chunk, the next carried in
 /// the answer; Scheduled is refused with a record selected and for triage;
 /// a scheduled chunk is one `scheduleAction` with the workspace `modTool`,
 /// its `executeAt` from the database clock.

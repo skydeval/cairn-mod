@@ -1,5 +1,5 @@
-//! Identity stubs for relay verification tests (relay-verification,
-//!): a PLC directory and a `did:web` host, both [`StubServer`]s, and a
+//! Identity stubs for relay verification tests: a PLC directory and a `did:web`
+//! host, both [`StubServer`]s, and a
 //! resolver reading from them.
 //!
 //! **A current document without the consumer fetching.** The consumer only

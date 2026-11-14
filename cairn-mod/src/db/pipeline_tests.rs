@@ -356,7 +356,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_the_commit_it_waited
     assert!(audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// One clock ( S13): no migration or query uses Postgres `now()` or
+/// One clock: no migration or query uses Postgres `now()` or
 /// another transaction-start clock. Comment lines are skipped; Rust clock
 /// calls (`Utc::now()`, `Instant::now()`) are not SQL and are not matched.
 #[test]

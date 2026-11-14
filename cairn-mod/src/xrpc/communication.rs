@@ -1,7 +1,7 @@
 //! `tools.ozone.communication.*`:
 //! `listTemplates`, `createTemplate`, `updateTemplate`, `deleteTemplate`,
 //! each moderator+ (`401 AuthenticationRequired` with Ozone's message),
-//! replacing  `501`. The logic is
+//! replacing the old `501`. The logic is
 //! [`crate::communication::templates`].
 
 use axum::body::Bytes;
@@ -43,7 +43,7 @@ async fn moderator(
     Ok(c.did)
 }
 
-/// After a template write: missing strike-template log.
+/// After a template write: the missing strike-template log.
 async fn after_write(st: &AppState) {
     templates::check_strike_template(&st.pool, st.config.ui.strike_email_template_id).await;
 }

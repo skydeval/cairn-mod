@@ -1,5 +1,4 @@
-//! Failure memory and the running-response registry ( "Failure
-//! memory", "Concurrency"; L46).
+//! Failure memory and the running-response registry.
 //!
 //! In memory only, keyed by `(did, cid)` and source: it holds no bytes, is
 //! never written out or logged, and holds a decode-only CID only in memory,

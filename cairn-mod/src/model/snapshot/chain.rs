@@ -1,5 +1,5 @@
-//! The source chain (, "Deletions and E5",
-//! "E5 fallback", "Parsed answers that are not final", "Request budget").
+//! The source chain: sources in order, deletions, the E5 fallback, parsed
+//! answers that are not final, and the request budget.
 //!
 //! [`read_sources`] runs the reads, with no lock held; [`apply_read`] then
 //! stores what they returned, under the URI's lock, in the caller's
@@ -129,13 +129,13 @@ impl IndexAnswer {
     }
 }
 
-/// E5, `tools.cairn.appview.getRecordVersions` (the client is ).
+/// E5, `tools.cairn.appview.getRecordVersions`.
 pub trait IndexSource: Send + Sync {
     /// Read the version prism holds now for `uri`.
     fn get_record_versions(&self, uri: &str) -> impl Future<Output = IndexAnswer> + Send;
 }
 
-/// An appview's answer for one record (: a parsed 200 listing no
+/// An appview's answer for one record (a parsed 200 listing no
 /// record is "does not have").
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppviewAnswer {
@@ -153,14 +153,14 @@ pub enum AppviewAnswer {
 }
 
 /// A public appview (`app.bsky.feed.getPosts`,
-/// `app.bsky.graph.getStarterPack`; the client is ).
+/// `app.bsky.graph.getStarterPack`).
 pub trait AppviewSource: Send + Sync {
     /// Read `uri` from the appview at `host`.
     fn get_record(&self, host: &Url, uri: &str) -> impl Future<Output = AppviewAnswer> + Send;
 
     /// The `langs` of each post in `did`'s author feed at `host`
-    /// (`app.bsky.feed.getAuthorFeed`, its default first page; 
-    ///), or `None` when the appview did not answer it.
+    /// (`app.bsky.feed.getAuthorFeed`, its default first page), or `None` when
+    /// the appview did not answer it.
     fn author_feed_langs(
         &self,
         host: &Url,
@@ -255,8 +255,8 @@ pub enum PdsReason {
     /// The flagged fallback: E5's read failed and the fallback is open, or
     /// `e5 = "absent"`.
     Fallback,
-    /// A capture read's PDS read on an E5 answer without a version (L58,
-    /// L57/L60): flagged like the fallback.
+    /// A capture read's PDS read on an E5 answer without a version: flagged
+    /// like the fallback.
     Capture,
 }
 
@@ -294,15 +294,14 @@ pub struct ReadOutcome {
     pub pds_host: Option<Url>,
     /// The account state steps 1–2 found at the author's PDS (active,
     /// `takendown`, `deactivated`, gone, or a failed read), when they ran
-    /// or were given: the caller's to read ( "The reader hands each
-    /// path the account state it found").
+    /// or were given: the caller's to read.
     pub account: Option<AccountRead>,
     /// The database time taken at or before the send of this read's E5
     /// request ([`e5_send_stamp`]), set by the caller; `None` when not taken.
     /// An E5 answer serving the URI counts toward
     /// `e5_served_since_deletion` against a deletion another reading stored
-    /// only when this is after that deletion's `state_at` ( "Live state
-    /// after a fallback"; one clock, the database's). `None` never counts:
+    /// only when this is after that deletion's `state_at` (one clock, the
+    /// database's). `None` never counts:
     /// the safe direction.
     pub e5_sent_at: Option<DateTime<Utc>>,
 }
@@ -432,8 +431,7 @@ pub async fn read_sources<I: IndexSource, R: RecordSource, A: AppviewSource>(
 }
 
 /// Read the subject's sources in order (no lock held), resolving the
-/// author's PDS with `resolve` concurrently with the first E5 read (
-/// "Request budget").
+/// author's PDS with `resolve` concurrently with the first E5 read.
 pub async fn read_sources_resolving<I, R, A, F>(
     input: &ChainInput<'_>,
     index: &I,
@@ -656,8 +654,8 @@ pub struct Applied {
     /// source gave a parsed answer that the rule did not turn into a failed
     /// read.
     pub completed: bool,
-    /// The own-takedown rule held for a PDS answer of this pass (
-    /// "cairn's own takedown is not a deletion").
+    /// The own-takedown rule held for a PDS answer of this pass (cairn's own
+    /// takedown is not a deletion).
     pub pds_own_takedown: bool,
     /// A PDS version was taken as under an account row of cairn's:
     /// `source_asserted`, no live state.
@@ -704,8 +702,7 @@ fn nv<'a>(
     }
 }
 
-/// What starts (or moves) an E5 re-read episode (, "When
-/// the re-read stops").
+/// What starts (or moves) an E5 re-read episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Episode {
     /// A flagged PDS reading (the fallback): starts an episode when none is
@@ -835,7 +832,7 @@ async fn held_disagreement(
 /// re-evaluation. `intake` marks intake's write (it relabels a
 /// `reveal_fetch` row).
 ///
-/// **cairn's own takedown.** Each PDS answer is judged by the
+/// **cairn's own takedown (`own`).** Each PDS answer is judged by the
 /// own-takedown rule for the host it was sent to, from its send time, under
 /// the caller's lock: while the rule holds, an answer other than a version
 /// is a failed read (no `deleted_at`, no `e5_reread_due`, no
@@ -958,10 +955,9 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                             set_state_flags(conn, input, false, Some("not_held")).await?;
                             // "Not held" agrees with a PDS-sourced deletion:
                             // the marker clears, on any path, unless a
-                            // fallback version is held (:
-                            // only the PDS settles it then), and only once
-                            // E5 has served the URI since the deletion was
-                            // read (: before that, prism
+                            // fallback version is held (only the PDS settles
+                            // it then), and only once E5 has served the URI
+                            // since the deletion was read (before that, prism
                             // may not have drained the create).
                             if !super::fallback_version_held(conn, input.uri).await? {
                                 sqlx::query(
@@ -1086,8 +1082,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
                     }
                     // A taken-down or deactivated account: the record was not
                     // deleted (no `deleted_at`), and the takedown is another
-                    // party's or a lost one of cairn's ( "What an
-                    // inactive account means for the record").
+                    // party's or a lost one of cairn's.
                     RecordAnswer::Failed(ReadFailure::AccountInactive(state)) => {
                         tracing::warn!(
                             event = "pds_account_inactive",
@@ -1150,7 +1145,7 @@ pub async fn apply_read<O: OwnTakedownCheck>(
     Ok(applied)
 }
 
-///: a read that tried the
+/// An account whose membership ended: a read that tried the
 /// author's PDS with no host (the DID did not resolve) stamps
 /// `pds_unresolved_at` for the subject screen's note, kept from the first
 /// such read; a read that reached a PDS host clears it. A read that did not
@@ -1175,8 +1170,8 @@ async fn note_did_resolution(
     Ok(())
 }
 
-/// `e5_served_at`: E5 answered with a version or a `live` field for the URI
-///, on the database clock.
+/// `e5_served_at`: E5 answered with a version or a `live` field for the URI,
+/// on the database clock.
 async fn stamp_e5_served(
     conn: &mut PgConnection,
     input: &ChainInput<'_>,

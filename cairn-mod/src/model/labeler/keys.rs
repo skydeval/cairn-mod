@@ -1,5 +1,4 @@
-//! The key directory, its sidecars, and the key rows (,
-//!; amends `design.md`, T8).
+//! The key directory, its sidecars, and the key rows.
 //!
 //! - **The file rules are unchanged** ([`crate::auth::key`]): a key file is
 //!   a 64-hex secp256k1 scalar, mode exactly `0600`, owned by the effective
@@ -230,7 +229,7 @@ impl KeyDir {
     }
 
     /// Where the generated key `file` is, when it can be read and `file` is
-    /// a key file name.
+    /// a key file name (never any other file).
     pub fn key_path(&self, file: &str) -> Option<PathBuf> {
         KeyFileName::parse(file)?;
         self.readable()
@@ -384,7 +383,7 @@ impl KeyDir {
     }
 
     /// Delete identity `uuid`'s key files, then its sidecar (a deleted
-    /// draft,,).
+    /// draft).
     ///
     /// # Errors
     ///
@@ -577,7 +576,7 @@ pub fn newer_files(uuid: &str, rows: &[KeyRow], files: &[KeyFileName]) -> Vec<St
 
 /// `existing` (the sidecar on disk, if any) brought up to date with the
 /// identity's rows: every generated row's entry replaced by the row, every
-/// entry no row names kept.
+/// entry no row names kept (a key this database does not know).
 pub fn merged_sidecar(
     existing: Option<Sidecar>,
     identity: &IdentityRow,
@@ -608,7 +607,7 @@ pub fn merged_sidecar(
     }
 }
 
-/// Write the sidecar of every identity that has none (: at every start
+/// Write the sidecar of every identity that has none (at every start
 /// and before any generation). Returns how many were written; nothing when
 /// the directory is not writable.
 ///
@@ -632,7 +631,7 @@ pub async fn write_missing_sidecars(pool: &PgPool, dir: &KeyDir) -> Result<usize
 }
 
 /// Rewrite identity `identity_id`'s sidecar from its row and key rows,
-/// keeping the entries of keys this database does not know (: after
+/// keeping the entries of keys this database does not know (after
 /// each key state change, and whenever a draft's DID or host is edited).
 ///
 /// # Errors
@@ -736,8 +735,8 @@ async fn now(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
         .await
 }
 
-/// Reserve the next number of `identity` with a committed `generating` row
-///: above every row's `n` and every `key_dir` file's of
+/// Reserve the next number of `identity` with a committed `generating` row:
+/// above every row's `n` and every `key_dir` file's of
 /// its uuid, so a newer key from before a restore is never overwritten.
 async fn reserve(
     pool: &PgPool,
@@ -797,8 +796,8 @@ async fn reserve(
     })
 }
 
-/// Generate a key for identity `identity_id` into `dir` (
-/// "Generation"; module docs), ending in `state`. `actor` is the audit
+/// Generate a key for identity `identity_id` into `dir` (module
+/// docs), ending in `state`. `actor` is the audit
 /// row's actor.
 ///
 /// # Errors
@@ -959,7 +958,7 @@ pub struct AdoptPlan {
     pub reuse: Option<KeyRow>,
     /// The file is already the active key: nothing to do.
     pub already_active: bool,
-    /// Why the operator must confirm (: the sidecar does not record the
+    /// Why the operator must confirm (the sidecar does not record the
     /// file's last state as `active`), if they must.
     pub warning: Option<String>,
 }
@@ -1081,7 +1080,7 @@ pub struct Adopted {
 /// writes or updates its row as `active`, retires any other active key of
 /// the identity, discards its pending key and clears any stale rotation
 /// hold, and writes a `config_change` row; then the sidecar. (The in-place
-/// re-sign that Adopt starts, step 4, is the rotation's.)
+/// re-sign that Adopt starts is the rotation's.)
 ///
 /// # Errors
 ///

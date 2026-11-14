@@ -1,5 +1,5 @@
 //! The grant ledger: grant, host share, session share and
-//! video-head-release bullets at the ledger level.
+//! video-head-release at the ledger level.
 
 use std::collections::HashSet;
 use std::time::Duration;

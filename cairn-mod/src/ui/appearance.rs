@@ -1,7 +1,6 @@
 //! The Appearance screen: a member's own look of the UI, light, dark
 //! or the device's choice, a colour scheme and a font. Ported from Aurora
-//! Locus's appearance page (MIT OR Apache-2.0, as cairn
-//! #112).
+//! Locus's appearance page (MIT OR Apache-2.0, as cairn).
 //!
 //! - **Kept per device**, in the [`COOKIE`] cookie (`HttpOnly; Secure;
 //!   SameSite=Lax; Path=/ui`, a year), as `<mode>.<scheme>.<font>`; no

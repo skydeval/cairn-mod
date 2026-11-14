@@ -132,7 +132,7 @@ async fn create(
     e.post(CREATE_QUEUE, &b, Some(who)).await
 }
 
-/// Roles, the shape checks, R12, the answer, and `listQueues`' filters and
+/// Roles, the shape checks, the policy check, the answer, and `listQueues`' filters and
 /// strict-access listing with `stats: {}`.
 #[crate::testing::cairn_test]
 async fn create_list_and_roles(pool: PgPool) {
@@ -393,7 +393,7 @@ async fn updating(pool: PgPool) {
     assert_eq!(s, 200);
 }
 
-///  (S4-12): with a policy list configured, its keys are
+/// With a policy list configured, its keys are
 /// accepted on create and update and an unknown key is refused naming it.
 #[crate::testing::cairn_test]
 async fn recommended_policies_are_policy_list_keys(pool: PgPool) {

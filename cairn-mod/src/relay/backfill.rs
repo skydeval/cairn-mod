@@ -1,6 +1,4 @@
-//! The relay-proof backfill (relay-verification; "The
-//! relay-proof backfill",):
-//! `cairn admin relay-proof-backfill`.
+//! The relay-proof backfill: `cairn admin relay-proof-backfill`.
 //!
 //! A relay cannot re-send an old frame, so a relay version stored before
 //! verification existed (`commit_proof = 'unverified'`, reason
@@ -9,11 +7,11 @@
 //!
 //! 1. the author's DID document is **fetched** (once per DID per run), and
 //!    its `#atproto_pds` names the PDS;
-//! 2. steps 1–2 of (`getRepoStatus`, then
+//! 2. the first two steps of reading the author's PDS (`getRepoStatus`, then
 //!    `getLatestCommit`) run at that PDS; any answer but an active repo ends
 //!    the read and proves nothing, and `sync.getRecord` is not sent;
 //! 3. `com.atproto.sync.getRecord` is read in place of step 3;
-//! 4. its CAR runs steps 1–4 and– ([`verify`]) with the CAR's
+//! 4. its CAR runs the commit and MST checks ([`verify`]) with the CAR's
 //!    first root as the commit, any valid signed rev, and the commit's `did`
 //!    the URI's ([`FrameKind::Proof`]), against the fetched document's
 //!    `#atproto` key, and the leaf must be the version's CID;
@@ -169,7 +167,8 @@ async fn read_and_check(
     let doc = doc.ok_or(Outcome::IdentityUnavailable)?;
     let host = doc.pds_endpoint().ok_or(Outcome::NoPds)?;
 
-    // steps 1–2; `sync.getRecord` only for an active repo.
+    // `getRepoStatus`, then `getLatestCommit`; `sync.getRecord` only for an
+    // active repo.
     let account = pds.account_state(&host, did).await;
     match account.outcome {
         AccountStep::State(AccountState::Active) => {}
@@ -187,7 +186,7 @@ async fn read_and_check(
         .outcome
         .map_err(|_| Outcome::ReadFailed)?;
 
-    // steps 1–4 with the CAR's root as the commit, against the
+    // The commit checks with the CAR's root as the commit, against the
     // fetched document.
     let mut index = CarIndex::new(&car);
     let commit =
@@ -234,7 +233,7 @@ async fn write<O: OwnTakedownCheck>(
 ) -> Result<Outcome, TxError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_uri(uri).await?;
-    //: nothing is written for a DID being purged or purged.
+    // Nothing is written for a DID being purged or purged.
     if crate::purge::marked(tx.conn(), did).await? {
         tx.rollback().await?;
         return Ok(Outcome::NoLongerEligible);

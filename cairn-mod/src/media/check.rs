@@ -4,7 +4,7 @@
 //! `subject_blob` row with declared facts only
 //! ([`super::facts::note_version`]); each pass checks up to [`BATCH`] such
 //! rows that were never fetched and never failed, and every
-//! `own_takedown` row with no proof once rule no longer holds for it
+//! `own_takedown` row with no proof once the own-takedown rule no longer holds for it
 //! (a confirmed reversal, or the restore window's end).
 //!
 //! The check is a **hash pass**: a whole request (no `Range`), every byte

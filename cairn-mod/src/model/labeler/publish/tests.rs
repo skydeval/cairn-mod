@@ -122,7 +122,7 @@ async fn set_pds(pool: &PgPool, did: &str, url: &str) {
         .unwrap();
 }
 
-/// : after the migration, a read-back of what the old command
+/// After the migration, a read-back of what the old command
 /// published from the same lists shows no drift; a definition edited later
 /// does, in that labeler's records only.
 #[crate::testing::cairn_test]
@@ -178,7 +178,7 @@ async fn after_the_migration_a_read_back_shows_no_drift(pool: PgPool) {
     let rows = rows(&pool, &[l.identities[0].id]).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.read_at.is_some()));
-    //  A6: the records do not depend on the mode, so whatever
+    // The records do not depend on the mode, so whatever
     // mode the plan is read in, nothing drifts.
     for mode in [None, Some(Mode::KryphocronOnly), Some(Mode::Full)] {
         let plans = plan(&pool, &r, &registry, 1, mode).await.unwrap().unwrap();

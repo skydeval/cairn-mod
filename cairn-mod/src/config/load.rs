@@ -265,8 +265,8 @@ fn load_labeler_identity(
             "must be an https origin (scheme, host, optional port), with no path",
         ));
     }
-    // Optional here: `cairn serve` checks it once the database has been read
-    //. A value that is not a string still fails.
+    // Optional here: `cairn serve` checks it once the database has been read.
+    // A value that is not a string still fails.
     let signing_key_path = s.strict_opt("signing_key_path", |v| {
         if v.is_empty() {
             Err("empty".to_owned())
@@ -297,8 +297,8 @@ fn load_labeler_identity(
     })
 }
 
-/// The two labelers may not share a DID, a host or a key file path
-///. Hosts are compared without the port: the labelers are told
+/// The two labelers may not share a DID, a host or a key file path.
+/// Hosts are compared without the port: the labelers are told
 /// apart by `Host`, and "the two hosts differ". The key bytes are compared
 /// when the keys are loaded (`cairn serve`).
 fn check_labelers(
@@ -717,7 +717,7 @@ fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigEr
             }
         })
         .unwrap_or_else(|| "cairn".to_owned());
-    // : lenient, each bad value set aside.
+    // `[ui]` email keys: lenient, each bad value set aside.
     let email_pds_domains = s
         .opt_list("email_pds_domains", out, |v| match v.as_str() {
             Some(d) if !d.trim().is_empty() => Ok(d.trim().to_ascii_lowercase()),

@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(idx.block(&absent), None);
     }
 
-    /// : a corrupt duplicate and a section with an unparseable
+    /// A corrupt duplicate and a section with an unparseable
     /// CID placed before the good one: the good one is used.
     #[test]
     fn a_corrupt_duplicate_and_an_unparseable_section_before_the_good_one_lose() {
@@ -251,15 +251,15 @@ mod tests {
         let mut idx = CarIndex::new(&bytes);
         assert_eq!(idx.block(&c), Some(&good[..]));
         assert_eq!(idx.hash_count(), 2, "the corrupt copy, then the good one");
-        // The  lookup takes the first match, unhashed.
+        // `find_block` takes the first match, unhashed.
         assert_eq!(
             crate::relay::frame::find_block(&bytes, &c),
             None,
-            " lookup gave up at the unparseable section"
+            "the plain lookup gave up at the unparseable section"
         );
     }
 
-    /// item 15j: a frame repeating one op on a corrupt node thousands
+    /// A frame repeating one op on a corrupt node thousands
     /// of times hashes each section once; the whole CAR is never hashed.
     #[test]
     fn repeated_lookups_hash_each_section_once_and_never_the_whole_car() {

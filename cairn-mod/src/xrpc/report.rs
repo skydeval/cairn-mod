@@ -2,27 +2,22 @@
 //! and `tools.ozone.queue.*`.
 //!
 //! - [`views`]: `reportView`, `reportActivityView`, `queueView` and the two
-//!   `assignmentView`s, built from stored rows through the compat builders
-//!  .
-//! - [`reads`]: `queryReports`, `getReport`, `getLatestReport` (,
-//!  ).
-//! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`
-//!  .
+//!   `assignmentView`s, built from stored rows through the compat builders.
+//! - [`reads`]: `queryReports`, `getReport`, `getLatestReport`.
+//! - [`activities`]: `createActivity`, `listActivities`, `queryActivities`.
 //! - [`close`]: `closeReports`, in batches.
 //! - [`claims`]: `report.assignModerator`, `unassignModerator`,
 //!   `getAssignments`.
 //! - [`membership`]: `queue.assignModerator`, `unassignModerator`,
 //!   `getAssignments`.
 //! - [`queues`]: `listQueues`, `createQueue`, `updateQueue`.
-//! - [`moves`]: `deleteQueue`, `reassignQueue`, `routeReports`
-//!  .
+//! - [`moves`]: `deleteQueue`, `reassignQueue`, `routeReports`.
 //!
 //! [`routes`] adds them to the public origin's router. Every handler is a
 //! report-layer call: no E1 call, no mode check, no admission.
 //!
 //! - [`stats`]: `getLiveStats`, `getHistoricalStats`, `refreshStats`,
-//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`
-//!   ().
+//!   `moderation.getReporterStats` and `moderation.getAccountTimeline`.
 
 pub mod activities;
 pub mod claims;

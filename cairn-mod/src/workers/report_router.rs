@@ -14,7 +14,7 @@
 //!
 //! **No events passed over.** A `moderation_event` id is drawn by its
 //! `INSERT` inside the event transaction, after the chain-tip lock, which
-//! is held until commit,
+//! is held until commit ([`crate::db::audit::append_event`]),
 //! so ids commit in order and the cursor never passes an id that commits
 //! later.
 //!

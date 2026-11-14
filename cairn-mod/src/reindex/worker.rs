@@ -4,16 +4,16 @@
 //! **Asking prism ([`Restore`]).** Open rows not yet concluded, at most once
 //! a minute per subject, never before the `nextAttemptAt` of their last
 //! answer, never after 7 days, never after `refused` or a conclusion that
-//! leaves only the PDS step. Each labeler asks about its own subjects (L66:
-//! the private labeler for `tools.kryphocron.*` URIs, the public one for the
+//! leaves only the PDS step. Each labeler asks about its own subjects
+//! (the private labeler for `tools.kryphocron.*` URIs, the public one for the
 //! rest), in batches the client halves on a `414`. A failed read changes no
 //! row; a labeler's consecutive failed rounds back off 1, 2, 4 … 60 minutes
 //! (reset by a `200`, in memory), and the first failure after a success logs
 //! `restore_states_unavailable`.
 //!
 //! **An answer** is applied in one transaction (chain-tip lock, then the
-//! row): the 30 s `changedAt` guard, the cycle mark, the answer table of
-//!, `prism_restore_failing` once after an hour of `restoring` /
+//! row): the 30 s `changedAt` guard, the cycle mark, the answer table,
+//! `prism_restore_failing` once after an hour of `restoring` /
 //! `failed`.
 //!
 //! **The fallback steps** run only for a `postPrivate` or a DID with E5
@@ -32,7 +32,7 @@
 //! 7 days the note is written unverified.
 //!
 //! **The PDS step** (also after prism's `restored` with a not-back answer):
-//! read order at the author's PDS; a version is a
+//! the usual read order at the author's PDS; a version is a
 //! `prism_not_reindexed` note, `RecordNotFound` for every probe or a
 //! deactivated or gone repo ends the check, a `takendown` repo with no row
 //! of cairn's that may be applied is a failed attempt.
@@ -76,7 +76,7 @@ const STEPS: [TimeDelta; 10] = [
     TimeDelta::days(1),
 ];
 
-/// The SQL test of on an outbox row `o`.
+/// The SQL test of "may still be applied" on an outbox row `o`.
 const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
       OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
 
@@ -367,8 +367,8 @@ where
         .bind(ASK_EVERY)
         .fetch_all(&self.pool)
         .await?;
-        // : each check asks as every identity in its `ask_as`,
-        // each through its own client and bucket.
+        // Each check asks as every identity in its `ask_as`, each through
+        // its own client and bucket.
         let wanted: Vec<i64> = rows.iter().flat_map(|r| r.ask_as.iter().copied()).collect();
         let identities: std::collections::HashMap<i64, Asker> = if wanted.is_empty() {
             std::collections::HashMap::new()
@@ -451,7 +451,7 @@ where
         Ok(())
     }
 
-    /// Apply one usable answer to `asked`, in one
+    /// Apply one usable answer to `asked` (the answer table), in one
     /// transaction. Returns whether the row ended.
     async fn apply_answer(&self, asked: &Row, s: &SubjectState) -> Result<bool, TxError> {
         let mut tx = OrderedTx::begin(&self.pool).await?;
@@ -613,7 +613,7 @@ where
             .takedown_labels_active(&mut c, &profile_uri(&row.subject_did), &row.subject_did)
             .await?
             .1;
-        // : the waits gain "while a prism-removing takedown of
+        // The waits gain "while a prism-removing takedown of
         // the instance stands on the subject", so another labeler's takedown
         // is never read as "prism did not re-index".
         let removing = super::prism_removing_stands(&mut c, row.subject(), None).await?;
@@ -815,7 +815,7 @@ where
         Ok(out)
     }
 
-    /// The PDS step: read order for the probe URIs.
+    /// The PDS step: the usual read order for the probe URIs.
     async fn pds_step(&self, row: &Row) -> Step {
         let did = row.subject_did.as_str();
         let probes = match self.probes(row).await {

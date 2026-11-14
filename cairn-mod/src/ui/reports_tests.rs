@@ -496,7 +496,7 @@ async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     assert_eq!(all, made, "no row twice, none lost");
 }
 
-/// : the reports screens show the session's selected labeler's
+/// The reports screens show the session's selected labeler's
 /// case space only: its reports in the list, its report's detail, another
 /// labeler's report answered as a missing one.
 #[crate::testing::cairn_test]
@@ -546,7 +546,7 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     assert_eq!(status, 400);
 }
 
-/// R5,: a row shows a record's clear fields only; a private post's
+/// A row shows a record's clear fields only; a private post's
 /// gated fields never reach any response, and it is marked private.
 #[crate::testing::cairn_test]
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
@@ -587,7 +587,7 @@ async fn no_gated_field_reaches_the_list(pool: PgPool) {
     }
 }
 
-///: a strict queue is left out of a triage member's selector and
+/// A strict queue is left out of a triage member's selector and
 /// choosing it is `QueueNotFound`; a member of it and an admin see it.
 #[crate::testing::cairn_test]
 async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
@@ -638,7 +638,7 @@ async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
     assert!(html.contains("Strict queue"));
 }
 
-/// D3: a permanent assignee who is no longer an active member is marked.
+/// A permanent assignee who is no longer an active member is marked.
 #[crate::testing::cairn_test]
 async fn a_former_members_claim_is_marked(pool: PgPool) {
     let e = env(&pool, false).await;

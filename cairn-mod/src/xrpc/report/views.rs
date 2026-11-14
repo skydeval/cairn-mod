@@ -1,5 +1,4 @@
-//! The report layer's views (, R5;;;
-//!), built as ,
+//! The report layer's views, built as ,
 //! ,  and
 //!  build them.
 //!
@@ -14,7 +13,7 @@
 //! the `getRepo` builder's DID resolution for a DID cairn keeps no DID
 //! document for, as `getRepo` does.
 //!
-//! **`profile`** (gap 1, recorded on ) is built from stored data only: it
+//! **`profile`** is built from stored data only: it
 //! is present exactly when cairn keeps a DID document for the DID (what
 //! account intake writes, its "account snapshot"), and is
 //! `app.bsky.actor.defs#profileViewDetailed` `{did, handle, displayName?,
@@ -23,7 +22,7 @@
 //! is no URL for them.
 //!
 //! **Times.** `resolutionTimeSec` and `priorityTargetMet` come from the
-//! stored `created_at` and `closed_at` alone (gap 2), as Ozone computes them
+//! stored `created_at` and `closed_at` alone, as Ozone computes them
 //! ().
 
 use chrono::{DateTime, Utc};
@@ -65,11 +64,11 @@ pub struct ReportRow {
     pub status: String,
     /// The reason type.
     pub report_type: String,
-    /// Priority level (null until ).
+    /// Priority level (null on older rows).
     pub priority_level: Option<String>,
-    /// Priority score (null until ).
+    /// Priority score (null on older rows).
     pub priority_score: Option<i32>,
-    /// Priority target in minutes (null until ).
+    /// Priority target in minutes (null on older rows).
     pub priority_target_minutes: Option<i32>,
     /// The subject DID.
     pub did: String,
@@ -281,7 +280,7 @@ pub async fn report_by_id(
     .await
 }
 
-/// `app.bsky.actor.defs#profileViewDetailed` from stored data only (gap 1):
+/// `app.bsky.actor.defs#profileViewDetailed` from stored data only:
 /// `None` when cairn keeps no DID document for `did`.
 ///
 /// # Errors

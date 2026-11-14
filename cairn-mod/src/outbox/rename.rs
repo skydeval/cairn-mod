@@ -1,5 +1,4 @@
-//! Renamed targets: the startup rewrite and merge ( "Renamed
-//! targets", `previous`; –).
+//! Renamed targets: the startup rewrite and merge (a target's `previous` entries).
 //!
 //! `cairn serve` runs [`rewrite`] once at startup, after it holds the
 //! instance lock and before it serves or the pusher runs, in one
@@ -37,9 +36,8 @@
 //!   are still pushed there.
 //!
 //! The rewrite is idempotent: on a later start no row differs from its
-//! target's current pair. Terminal-9 nits N841/N847 (the stamps a merge
-//! keeps) no longer apply: those columns were removed with the
-//! restore-state check (migration 0007).
+//! target's current pair. The stamps a merge once kept are gone: those
+//! columns were removed with the restore-state check (migration 0007).
 
 use std::collections::BTreeMap;
 
@@ -123,7 +121,7 @@ struct Merged {
 
 /// Fold `rows` (one key, all of one target) into the kept row's values.
 fn merge(rows: &[Row], kept: &Row) -> Merged {
-    // : the union of the holders and of the blob pairs, and
+    // The union of the holders and of the blob pairs, and
     // the desired state derived from it (an applied row that records no
     // holder counts as the primary's).
     let mut holders: Vec<i64> = rows

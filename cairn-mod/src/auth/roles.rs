@@ -1,7 +1,7 @@
 //! Team roles and permissions.
 //!
 //! **Roles are rows**: instance-wide, each with a rank (0 is
-//! the highest), a set of [`Permission`]s from the fixed list of and
+//! the highest), a set of [`Permission`]s from the fixed list and
 //! an Ozone token. A member holds at most one role per labeler and at most
 //! one instance role. Their **effective permissions on labeler L**
 //! ([`Grants`]) are the union of the instance role's permissions and the
@@ -15,13 +15,13 @@
 //! ([`not_held`]), and writes no rows.
 //!
 //! **Every gate is one permission at its call site**, never a role name
-//!. Each built-in role holds every permission split
-//! from a check its role passed before , so nothing changes for
-//! existing members (, item 10b; tested against the database's
-//! built-in rows). [`Role`] is the three pre- roles, which are now
+//! ([`CALL_SITES`]). Each built-in role holds every permission split from a
+//! check its role passed before roles became rows, so nothing changes for
+//! existing members (tested against the database's built-in rows). [`Role`]
+//! is the three original roles, which are now
 //! the built-in roles below `owner`, and also the Ozone token tiers
 //! (`roleTriage` < `roleModerator` < `roleAdmin`): the one place a token
-//! decides anything is the stored-token checks of  (`managerRole`,
+//! decides anything is the stored-token checks (`managerRole`,
 //! protected tags), where the caller's tier is [`Grants::token`].
 //!
 //! **No reveal permission in cairn**: reveal, the
@@ -48,8 +48,8 @@ use crate::model::subject::Subject;
 /// The feed-generator collection.
 pub const FEED_GENERATOR: &str = "app.bsky.feed.generator";
 
-/// The primary labeler's id, the labeler every surface acts
-/// on until the per-origin surfaces of issues 9-3b and 9-4.
+/// The primary labeler's id, the labeler a surface acts on unless it is
+/// per-origin.
 pub const PRIMARY: i64 = 1;
 
 /// The methods a caller who is not a member may call: `createReport`
@@ -69,9 +69,9 @@ pub const NON_MEMBER_METHODS: [&str; 12] = [
     "tools.ozone.inbox.appealActionedSubject",
 ];
 
-/// The pre- roles, now the built-in roles below `owner` (
-///), ordered from least to most capable; also the Ozone token tiers
-///.
+/// The three original roles, now the built-in roles below `owner`, ordered
+/// from least to most capable; also the Ozone token tiers (`roleTriage` <
+/// `roleModerator` < `roleAdmin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
     /// Triage (`roleTriage`).
@@ -119,7 +119,7 @@ impl Role {
     }
 
     /// A `tools.ozone.team.defs` token as its tier (the verifier role is not
-    /// implemented,).
+    /// implemented).
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             TOKEN_ADMIN => Some(Self::Admin),
@@ -158,8 +158,8 @@ impl Scope {
 
 macro_rules! permissions {
     ($($(#[$doc:meta])* $v:ident = $id:literal, $scope:ident, $desc:literal;)+) => {
-        /// The fixed permission list (, with the two splits of
-        /// : `reports.admin` and `email.send`).
+        /// The fixed permission list (with two splits: `reports.admin` and
+        /// `email.send`).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Permission {
             $($(#[$doc])* $v,)+
@@ -210,11 +210,11 @@ permissions! {
         "the queue, events, subjects, snapshots (gated fields redacted), reports and the labeler's pages, read-only; always held";
     /// Acknowledge, escalate, comment, tag, resolve appeal.
     CasesTriage = "cases.triage", Labeler,
-        "acknowledge, escalate, comment, tag, resolve appeal, priority scores, and  triage report actions";
-    ///  queue, routing and assignment management.
+        "acknowledge, escalate, comment, tag, resolve appeal, priority scores, and the triage report actions";
+    /// Queue, routing and assignment management.
     ReportsManage = "reports.manage", Labeler,
         "create, edit and delete report queues, route reports, and join or leave queues yourself";
-    ///  admin-only gates.
+    /// The reports admin-only gates.
     ReportsAdmin = "reports.admin", Labeler,
         "strict-access queues (see every one, set the flag, add their members) and queue membership and report claims for another member";
     /// Label events with configured values.
@@ -244,16 +244,16 @@ permissions! {
     /// Scheduled actions and batches.
     Scheduled = "scheduled", Labeler,
         "schedule and cancel scheduled actions";
-    ///  admin tabs.
+    /// The settings admin tabs.
     Settings = "settings", Labeler,
         "the settings tabs: policies, protected tags, severity and priority levels";
-    /// The "an admin passes" cases of  data-driven checks.
+    /// The "an admin passes" cases of the settings' data-driven checks.
     SettingsAdmin = "settings.admin", Labeler,
         "pass every protected-tag rule, and set report priorities";
-    ///  sets.
+    /// Sets.
     Sets = "sets", Labeler,
         "sets and their values";
-    ///  link-rule writes.
+    /// Link-rule writes.
     Safelink = "safelink", Labeler,
         "link-rule writes";
     /// Stats and the account timeline.
@@ -377,8 +377,8 @@ pub const INSTANCE_SCOPE: Perms = Perms::of(&[
 pub const OWNER_PERMS: Perms = Perms::all();
 
 /// The built-in `admin`: everything but `instance.labelers` and
-/// `instance.roles`, and `horizon.reveal`, which only
-/// `owner` holds by default.
+/// `instance.roles`, and `horizon.reveal`, which only `owner` holds by
+/// default.
 pub const ADMIN_PERMS: Perms = Perms::all().minus_const(Perms::of(&[
     Permission::InstanceLabelers,
     Permission::InstanceRoles,
@@ -429,8 +429,7 @@ pub const fn built_in_perms(role: Role) -> Perms {
 
 /// What a caller holds on one labeler: its effective permissions there
 /// (instance-scope ones from the instance role only) and its Ozone token on
-/// it, the stronger of its instance role's and its role on the labeler's
-///.
+/// it, the stronger of its instance role's and its role on the labeler's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grants {
     /// The effective permissions.
@@ -560,14 +559,14 @@ pub fn authorize_label_event<'a>(
     }
 }
 
-/// One permission check of the code, with the least pre- role that
+/// One permission check of the code, with the least original role that
 /// passed it. The token-tier
 /// checks are [`TOKEN_CHECKS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallSite {
     /// Where it is.
     pub site: &'static str,
-    /// The least role that passed it before .
+    /// The least role that passed it before roles became rows.
     pub before: Role,
     /// The permission it checks now.
     pub permission: Permission,
@@ -581,9 +580,9 @@ const fn site(site: &'static str, before: Role, permission: Permission) -> CallS
     }
 }
 
-/// Every permission check of the XRPC and UI surfaces (,
-/// item 10b). Each built-in role passes a site exactly when its role passed
-/// it before (`the_built_in_roles_reproduce_every_call_site`).
+/// Every permission check of the XRPC and UI surfaces. Each built-in role
+/// passes a site exactly when its role passed it before
+/// (`the_built_in_roles_reproduce_every_call_site`).
 pub const CALL_SITES: &[CallSite] = {
     use Permission as P;
     use Role::{Admin as A, Moderator as M, Triage as T};
@@ -779,8 +778,7 @@ pub const CALL_SITES: &[CallSite] = {
     ]
 };
 
-/// The stored-token checks ( "Checks against stored role
-/// tokens"): the caller's tier is [`Grants::token`], and "an admin passes"
+/// The stored-token checks: the caller's tier is [`Grants::token`], and "an admin passes"
 /// is `settings.admin`.
 pub const TOKEN_CHECKS: &[&str] = &[
     "model/settings.rs manageable_roles: a setting's managerRole (upsertOption, removeOptions)",
@@ -928,7 +926,7 @@ pub async fn admit(
     admit_on(pool, iss, nsid, PRIMARY).await
 }
 
-/// [`admit`] on labeler `labeler_id`: the
+/// [`admit`] on labeler `labeler_id` (the origin's): the
 /// caller's effective grants there.
 ///
 /// # Errors

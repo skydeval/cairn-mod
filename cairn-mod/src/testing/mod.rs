@@ -16,8 +16,7 @@
 //!   and a `did:web` host with a resolver over them, which makes an author's
 //!   document current without the consumer fetching.
 //! - **Skewed host clock.** [`skew::run_skewed`] runs a child test with the
-//!   process's wall clock offset from the database server's (
-//!   ).
+//!   process's wall clock offset from the database server's.
 //! - **Logs.** [`log_capture::Capture`] captures what a test logs.
 
 pub mod db;

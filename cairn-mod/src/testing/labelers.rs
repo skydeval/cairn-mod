@@ -1,4 +1,4 @@
-//! Test labelers (): the primary imported from a test configuration,
+//! Test labelers: the primary imported from a test configuration,
 //! and further labelers written as registry rows, as the setup screens will
 //! write them.
 
@@ -117,8 +117,8 @@ pub async fn insert_labeler(
 }
 
 /// Give every member the role it holds on the primary on every other
-/// moderation labeler too, where it holds none (roles are per labeler,
-/// ): the fixtures' team, which moderates every labeler.
+/// moderation labeler too, where it holds none (roles are per
+/// labeler): the fixtures' team, which moderates every labeler.
 pub async fn same_roles_everywhere(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
@@ -133,7 +133,7 @@ pub async fn same_roles_everywhere(pool: &PgPool) {
     .unwrap();
 }
 
-/// The second test moderation labeler's public DID ().
+/// The second test moderation labeler's public DID.
 pub const L2_DID: &str = "did:web:eu.mod.example";
 /// Its twin's DID.
 pub const L2_TWIN_DID: &str = "did:web:eu-private.mod.example";

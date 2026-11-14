@@ -1,4 +1,4 @@
-//! The auto-taggers.
+//! The auto-taggers (`ozone/tag-service/`).
 //!
 //! [`run`] is the tag-service step in the event transaction of
 //! `createReport` and of every `emitEvent` type, after the triggering fold
@@ -113,7 +113,7 @@ pub fn code3_to_code2(lang: &str) -> String {
 /// code mapped through [`code3_to_code2`]. `whatlang` gives nothing for
 /// text with no script it knows (digits, emoji), where `lande` always
 /// ranks something; the record is then tagged `lang:und` (a stated
-/// divergence, Q7).
+/// divergence).
 pub fn detect(text: &str) -> Option<String> {
     whatlang::detect_lang(text).map(|l| code3_to_code2(l.code()))
 }

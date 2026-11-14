@@ -5,7 +5,7 @@
 //! `instance.roles`. A control the viewer may not use (a role at or above
 //! their rank, the owner role, a permission their instance role lacks) is
 //! shown disabled with the reason. Every change goes through
-//! [`crate::model::team`]: hierarchy, a `config_change` row,
+//! [`crate::model::team`]: the role hierarchy, a `config_change` row,
 //! nothing written on a refusal.
 
 use askama::Template;

@@ -2,7 +2,7 @@
 //! [`SendPath::send_email`], for `emitEvent`'s `modEventEmail` and the
 //! scheduler's email.
 //!
-//! 1. **Resolve the PDS** once, by  order (a fresh resolution
+//! 1. **Resolve the PDS** once, in the usual order (a fresh resolution
 //!    within 5 s, else the cached document however old, else the one stored
 //!    with the account's snapshot), unless the request already resolved the
 //!    DID ([`EmailRequest::resolved`]); its `#atproto_pds` endpoint, https
@@ -23,7 +23,7 @@
 //! waits together are bounded by [`EmailRequest::wait`] ([`INTERACTIVE_WAIT`]
 //! for `emitEvent`, [`SCHEDULER_WAIT`] for the scheduler); a send still
 //! queued then is `busy` and never attempted. A send keeps its slots through
-//! its backoff. Gap (recorded on ): a `Mutex<HashMap>` of per-host
+//! its backoff. Gap: a `Mutex<HashMap>` of per-host
 //! semaphores beside one global semaphore; a host's entry is dropped when no
 //! send holds or waits for it.
 //!
@@ -31,10 +31,10 @@
 //! transaction and takes no lock. The database is touched only by step 1's
 //! stored-document fallback, a single query whose connection returns to the
 //! pool before any slot wait or send, so a send never holds a pooled
-//! connection while it waits or talks to a PDS ( noteN2).
+//! connection while it waits or talks to a PDS.
 //!
 //! **Time.** Every bound here is elapsed time on tokio's monotonic clock;
-//! nothing is stamped or compared with a stored time (S13 does not apply).
+//! nothing is stamped or compared with a stored time (the database-clock rule does not apply).
 //!
 //! **Logging.** Each non-delivery logs `event = "email_not_delivered"`
 //! at warn with the recipient DID, the PDS host when known, and the reason

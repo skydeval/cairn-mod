@@ -21,7 +21,7 @@
 //! limit with [`route_body_limit`]), 100 KiB for the other five.
 //!
 //! No error answer is logged with its message (`RuleSourceConflict`'s names
-//! sources, U5); a database error is logged by SQLSTATE only. No safelink
+//! sources); a database error is logged by SQLSTATE only. No safelink
 //! path calls anything outbound, reads a subject or checks the mode.
 //!
 //! [`write`]: crate::model::safelink::write

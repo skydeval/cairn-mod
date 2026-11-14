@@ -17,7 +17,7 @@
 //! and member management (add or remove another member). Triage sees the
 //! list only; the server checks every role again in any case.
 //!
-//! **D2**, as  A6 changed it: the collection picker offers the
+//! **Collection marks:** the collection picker offers the
 //! collections apps report, none marked, since every mode
 //! admits every public subject; a listed queue whose collection is no
 //! moderable collection (any NSID is accepted) carries [`NOT_ADMITTED`].
@@ -49,7 +49,7 @@ use crate::xrpc::report::views::QueueRow;
 
 /// Where the screen is served.
 pub const QUEUES_PATH: &str = "/ui/queues";
-/// The D2 mark, word for word.
+/// The collection mark, word for word.
 pub const NOT_ADMITTED: &str = "not a collection cairn moderates; no report will match it";
 
 /// A collection in the picker.

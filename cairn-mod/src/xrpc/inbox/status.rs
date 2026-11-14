@@ -3,8 +3,8 @@
 //! `{src, standing, updatedAt, expiresAt?}`: `updatedAt` the later of the
 //! account status row's `updated_at` and the last strike,
 //! or the Unix epoch with neither; `expiresAt` the
-//! running suspension's end. Standing is judged on one database clock read
-//!. The `did` preview applies ([`super::access`]).
+//! running suspension's end. Standing is judged on one database clock read.
+//! The `did` preview applies ([`super::access`]).
 
 use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
@@ -19,7 +19,7 @@ use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
 /// The answer for `did` at `now` in labeler `labeler_id` (one standing per
-/// labeler, ), with `src` its public DID.
+/// labeler), with `src` its public DID.
 ///
 /// # Errors
 ///

@@ -1,5 +1,4 @@
-//! XRPC input bodies: a size limit per route and value-free errors
-//!.
+//! XRPC input bodies: a size limit per route and value-free errors.
 //!
 //! **No validation error echoes the offending value.** A rule URL, a comment
 //! or any other caller string in a malformed request must reach neither the

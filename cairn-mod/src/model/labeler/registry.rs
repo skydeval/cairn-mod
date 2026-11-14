@@ -1,5 +1,4 @@
-//! The labeler registry: the database's labelers in an in-process cache
-//!.
+//! The labeler registry: the database's labelers in an in-process cache.
 //!
 //! [`Registry::load`] reads every labeler; [`Registry::reload`] re-reads one
 //! after its change notification ([`super::CONFIG_CHANNEL`]), which the
@@ -89,7 +88,7 @@ impl DocMode {
 pub struct Identity {
     /// `labeler_identity.id`.
     pub id: i64,
-    /// Its uuid.
+    /// Its uuid (key file and sidecar names).
     pub uuid: String,
     /// Which identity of its labeler.
     pub side: Side,
@@ -173,10 +172,10 @@ pub struct Entry {
     pub labeler: Live<Labeler>,
     /// Its active definitions.
     pub definitions: Live<LabelValues>,
-    /// Its active reasons.
+    /// Its active reasons (empty for a labels-only labeler).
     pub reasons: Live<ReasonList>,
     /// Its identities' profiles, by identity id, without the image bytes
-    ///.
+    /// ([`super::profile`]).
     pub profiles: Live<Profiles>,
 }
 
@@ -185,7 +184,7 @@ pub struct Entry {
 pub struct Registry {
     pool: PgPool,
     entries: Arc<RwLock<BTreeMap<i64, Entry>>>,
-    /// Run after each notification's reload.
+    /// Run after each notification's reload (the key ring's).
     hooks: Arc<RwLock<Vec<ReloadHook>>>,
     /// Identities being given an account now, by identity id.
     provisional: Arc<RwLock<BTreeMap<i64, Provisional>>>,
@@ -497,7 +496,7 @@ impl Registry {
     }
 
     /// Run `hook` after each notification's reload (the key ring joins a
-    /// new key this way, without a restart,).
+    /// new key this way, without a restart).
     pub fn on_reload(&self, hook: ReloadHook) {
         self.hooks
             .write()

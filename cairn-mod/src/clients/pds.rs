@@ -39,8 +39,7 @@
 //!
 //! `com.atproto.repo.listRecords` (8 MiB), `getRepoStatus` and
 //! `getLatestCommit` are read the same way. Every read records its **send
-//! time** from the process clock before the request leaves ( "The rule
-//! covers the whole read"); a retried read is a new read
+//! time** from the process clock before the request leaves; a retried read is a new read
 //! with its own.
 //!
 //! **Admin calls.** `com.atproto.admin.updateSubjectStatus` with a
@@ -108,7 +107,7 @@ pub const SYNC_RECORD_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(30),
     max_bytes: 4 * 1024 * 1024,
 };
-/// The admin calls' limits (: a 30 s push timeout, inside the 60 s
+/// The admin calls' limits (a 30 s push timeout, inside the 60 s
 /// lease).
 pub const ADMIN_LIMITS: Limits = Limits {
     timeout: Duration::from_secs(30),
@@ -155,8 +154,7 @@ pub enum ReadFailure {
     #[error("account status {0:?}")]
     AccountStatus(Option<String>),
     /// Steps 1–2 showed the account taken down or deactivated at that PDS,
-    /// so `getRecord` was not sent ( "What an inactive account means
-    /// for the record").
+    /// so `getRecord` was not sent.
     #[error("the account is {} at its PDS", .0.as_str())]
     AccountInactive(AccountState),
 }
@@ -438,8 +436,8 @@ pub trait RecordSource: Send + Sync {
         cid: Option<&str>,
     ) -> impl Future<Output = Read<RecordAnswer>> + Send;
 
-    /// The account check at `host` for `did` ( "Reading the author's
-    /// PDS" steps 1–2; [`PdsClient::account_state`]). Never sends
+    /// The account check at `host` for `did`
+    /// ([`PdsClient::account_state`]). Never sends
     /// `getRecord`.
     fn account_state(&self, host: &Url, did: &str) -> impl Future<Output = AccountRead> + Send;
 }

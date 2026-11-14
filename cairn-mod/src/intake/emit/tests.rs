@@ -1,4 +1,4 @@
-//! The emit path as a background caller uses it ( scheduler): no
+//! The emit path as a background caller uses it (the scheduler): no
 //! role check, an explicit cascade flag, the background E5 class, and a
 //! distinguishable "already taken down".
 
@@ -37,7 +37,7 @@ fn labelers() -> Labelers {
     )
 }
 
-///  S11 (S3-04): a takedown's `target_services` is decided from the
+/// A takedown's `target_services` is decided from the
 /// target match before the insert, in every mode: `appview` with no
 /// target or no match, null when a target matched and rows were written.
 /// Any caller value is ignored, and the chained content holds it at insert.
@@ -187,7 +187,7 @@ async fn a_background_account_takedown(pool: PgPool) {
     assert_eq!(after, events);
 }
 
-/// , item 1a: an event of a moderation labeler with no
+/// An event of a moderation labeler with no
 /// private twin on a `postPrivate` is `400 SubjectOutOfScope` before any read
 /// or lock, every event type, and writes nothing; a public post routes to
 /// its public identity.
@@ -307,7 +307,7 @@ async fn hold_chain_tip(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postg
     gate
 }
 
-/// #346: an account takedown's event transaction never waits on a captured
+/// An account takedown's event transaction never waits on a captured
 /// URI's `subject_record_state` row while it holds the chain tip. Another
 /// transaction takes post 1's row (as a record takedown or report of it
 /// does under its URI lock) once the takedown's capture is stored and its
@@ -374,7 +374,7 @@ async fn an_account_takedown_never_waits_on_a_held_row(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// #346: while another transaction keeps holding a captured URI's row, every
+/// While another transaction keeps holding a captured URI's row, every
 /// run of the account takedown's event transaction is refused at once, and
 /// the moderator gets `503 SubjectBusy` with nothing written (never a
 /// `500`). Once the row is free the takedown commits.
@@ -414,7 +414,7 @@ async fn an_account_takedown_on_a_row_held_throughout_is_busy(pool: PgPool) {
     assert_eq!(takedown_events(&pool).await, 1);
 }
 
-/// #346: a record takedown that is a deadlock's victim (SQLSTATE `40P01`)
+/// A record takedown that is a deadlock's victim (SQLSTATE `40P01`)
 /// runs again and commits; the moderator never sees the deadlock. The
 /// deadlock is forced: another transaction holds the chain-tip lock the
 /// takedown waits on while it holds post 1's row, then asks for that row.

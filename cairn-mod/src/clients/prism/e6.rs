@@ -1,11 +1,10 @@
-//! E6, `tools.cairn.appview.getRestoreStates` (,,
-//!): where prism stands with each subject
+//! E6, `tools.cairn.appview.getRestoreStates`: where prism stands with each subject
 //! cairn's own `!takedown` took down there.
 //!
 //! - `subjects` repeated, at most [`MAX_SUBJECTS`] per call: DIDs, or
 //!   at-URIs as cairn labelled them. A larger set is split; duplicates are
 //!   asked once; an empty set makes no call.
-//! - The poll is background work. The
+//! - The poll is background work ([`CallClass::Background`]). The
 //!   public labeler's calls share its prism bucket with E1 and E5; the
 //!   private labeler's (for `tools.kryphocron.*` records) go through its own
 //!   client and bucket ([`PrismClient::private_labeler`]).

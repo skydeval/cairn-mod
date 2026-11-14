@@ -247,7 +247,7 @@ async fn priority_levels_and_sets(pool: PgPool) {
     );
 }
 
-/// ,: the Configure tabs read and write the session's
+/// The Configure tabs read and write the session's
 /// selected labeler's settings and sets; the primary's are untouched and
 /// not shown.
 #[crate::testing::cairn_test]
@@ -268,7 +268,7 @@ async fn tabs_follow_the_selected_labeler(pool: PgPool) {
         let pool = pool.clone();
         async move {
             // The switcher offers only labelers the member holds a role on
-            //: the same role as on the primary.
+            // the same role as on the primary.
             crate::testing::labelers::same_roles_everywhere(&pool).await;
             sqlx::query("UPDATE ui_session SET labeler_id = $1 WHERE did = $2")
                 .bind(l)

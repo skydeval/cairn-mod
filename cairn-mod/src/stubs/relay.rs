@@ -27,7 +27,7 @@
 //! added later reach open connections. With `outdatedCursor`, a client
 //! that sends a cursor first gets `#info OutdatedCursor`.
 //!
-//! **Signed mode**: each DID's
+//! **Signed mode** (`"signed": true`): each DID's
 //! frames are built, in `seq` order, from a real repo
 //! ([`crate::relay::signed_repo`]): every `#commit` is a v3 commit signed
 //! over a real MST, the frame's `commit` CID and the CAR's first root, with
@@ -44,14 +44,13 @@
 //!
 //! - `badSig`: a signature byte flipped (`bad_signature` against the key);
 //! - `sigLen: n`: the signature cut or padded to `n` bytes, e.g. 63
-//!   (`bad_signature` keylessly, r9 N6);
+//!   (`bad_signature` keylessly);
 //! - `zeroS`: a 64-byte signature whose `s` is zero (`bad_signature`
-//!   keylessly, r9 N6);
-//! - `rawData`: re-signed with `data` a raw-codec CID (`commit_invalid`,
-//!   r9 N5);
+//!   keylessly);
+//! - `rawData`: re-signed with `data` a raw-codec CID (`commit_invalid`);
 //! - `rawNodeT`: re-signed over the tree with the root node's last entry's
 //!   `t` (an empty root's `l`) a raw-codec CID, the node re-hashed
-//!   (`mst_invalid` once the signature verifies, r9 N5);
+//!   (`mst_invalid` once the signature verifies);
 //! - `omitNodes`: no MST nodes (`mst_incomplete`);
 //! - `forgeCommit`: the frame's `commit` field names another CID
 //!   (`commit_missing`);
@@ -331,7 +330,7 @@ fn signed_commit(c: &Value, seq: i64, repo: &mut impl FnMut(&str) -> Repo) -> Op
 
 /// `signed` re-signed over its tree with the root node's last entry's `t`
 /// (an empty root's `l`) a raw-codec CID and the root re-hashed: a bad CID
-/// form inside a hash-checked node (r9 N5). The root is on every lookup's
+/// form inside a hash-checked node. The root is on every lookup's
 /// path, and the form is checked when a node is decoded.
 fn raw_node_t(signed: SignedCommit) -> Option<SignedCommit> {
     let raw = LexValue::Cid(Cid::for_raw(b"t"));

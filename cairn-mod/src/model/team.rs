@@ -1,6 +1,5 @@
-//! Roles, assignments and their hierarchy (,,
-//!,): the service layer every surface calls (the Ozone team API,
-//! the UI, `cairn admin member`, `cairn migrate --owner`).
+//! Roles, assignments and their hierarchy: the service layer every surface
+//! calls (the Ozone team API, the UI, `cairn admin member`, `cairn migrate --owner`).
 //!
 //! - **Assignments.** At most one role per labeler (`member_role`, with the
 //!   labeler's `disabled` flag; a row with no role carries only the flag)
@@ -499,8 +498,7 @@ pub struct LabelerChange {
     pub create: bool,
 }
 
-/// Change `target`'s assignment on labeler `labeler` ( "Assigning on
-/// L", "Acting on another member on L"), in `tx`.
+/// Change `target`'s assignment on labeler `labeler`, in `tx`.
 ///
 /// # Errors
 ///
@@ -725,8 +723,7 @@ pub async fn set_instance_role(
     .await
 }
 
-/// Set `target`'s roster-wide `member.disabled` ( "roster-wide
-/// disable"), in `tx`.
+/// Set `target`'s roster-wide `member.disabled`, in `tx`.
 ///
 /// # Errors
 ///
@@ -1018,7 +1015,7 @@ async fn editable(conn: &mut PgConnection, id: i64, my_rank: i32) -> Result<Role
 
 /// Rename a role, change its permissions or its Ozone token, in
 /// `tx`. A role whose token changes stops being the wire default of its old
-/// token, which then has none.
+/// token, which then has none (a wire default carries its token).
 ///
 /// # Errors
 ///
@@ -1105,7 +1102,7 @@ pub async fn update_role(
 }
 
 /// Reorder the roles below the actor's instance role: `ids` is every one
-/// of them, in their new order, in `tx`.
+/// of them, in their new order (`reorderRoles`), in `tx`.
 ///
 /// # Errors
 ///

@@ -17,10 +17,10 @@ name = "cairn"
 path = "src/main.rs"
 
 [features]
-# `cairn probe …`: the verification first-run probes.
+# `cairn probe …`: the first-run probes.
 # Never in a release build.
 probe = []
-# `cairn stubs …`: the verification integration stubs. Never in a release
+# `cairn stubs …`: the integration stubs. Never in a release
 # build.
 stubs = []
 
@@ -87,12 +87,12 @@ tower-service = "=0.3.3"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 # Grapheme counts for lexicon `maxGraphemes` bounds (the inbox appeal's
-# `reason`, ). Already built by a dependency.
+# `reason`). Already built by a dependency.
 unicode-segmentation = "=1.13.3"
 url = "=2.5.8"
 webpki-roots = "=1.0.11"
-# The language tagger's detector for record text without `langs` (
-#): pure Rust, ISO 639-3 codes, mapped through Ozone's table.
+# The language tagger's detector for record text without `langs`: pure
+# Rust, ISO 639-3 codes, mapped through Ozone's table.
 whatlang = "=0.18.0"
 zeroize = { version = "=1.9.1", features = ["derive"] }
 
@@ -103,7 +103,7 @@ cairn-test-macros = { path = "test-macros" }
 multibase = "=0.9.3"
 tokio = { version = "=1.53.1", features = ["test-util"] }
 
-#: a panic aborts, raising SIGABRT, which the
+# No process memory on disk: a panic aborts, raising SIGABRT, which the
 # crash handlers turn into `_exit(134)` with no core dump.
 [profile.dev]
 panic = "abort"

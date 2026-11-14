@@ -1,4 +1,4 @@
-//! The test labeler: a
+//! The test labeler (prism ingest and source binding): a
 //! labeler that emits whatever signed labels its state scripts, misrouted
 //! ones included, so the label-consumer stub ([`super::labels`]) can show
 //! that prism's source binding drops them. cairn never emits such a label;

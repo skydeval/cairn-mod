@@ -1,5 +1,4 @@
-//! Disabling, re-enabling and deleting labelers (,,
-//! A3).
+//! Disabling, re-enabling and deleting labelers.
 
 use sqlx::PgPool;
 
@@ -27,7 +26,7 @@ fn refused_with<T: std::fmt::Debug>(r: Result<T, SetupError>) -> String {
     }
 }
 
-///-style (d): the primary can be neither disabled nor deleted; nothing
+/// The primary can be neither disabled nor deleted; nothing
 /// is written.
 #[crate::testing::cairn_test]
 async fn the_primary_cannot_be_disabled_or_deleted(pool: PgPool) {
@@ -441,7 +440,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
     .unwrap();
 }
 
-/// A3, safety-critical (a): deleting labeler X (a moderation labeler
+/// Safety-critical: deleting labeler X (a moderation labeler
 /// with a twin, rows in every table the delete orders, an account cairn
 /// created through the Locus trust link) leaves no row naming it in any
 /// table, frees its DIDs, queues only its Locus account, and leaves labeler

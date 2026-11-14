@@ -1,8 +1,7 @@
-//! Takedown re-reads against the intake's fakes ( "edited before the
-//! takedown", "edits after the takedown", "own takedown is not
-//! a deletion", "reversal not yet applied"; "takedown
-//! re-reads"). The relay paths are in `crate::relay::tests_vi`; the covered
-//! set's joins are 's.
+//! Takedown re-reads against the intake's fakes (edited before the
+//! takedown, edits after the takedown, own takedown is not a deletion,
+//! reversal not yet applied). The relay paths are in
+//! `crate::relay::tests_vi`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,15 +120,15 @@ async fn exec(pool: &PgPool, sql: &str) {
     sqlx::query(sql).execute(pool).await.unwrap();
 }
 
-/// with every source failing at the takedown, and for a private
-/// post: a record row of cairn's at the author's PDS, the takedown's own
-/// read failed. The URI is flagged, the could-not-re-read note names the
-/// time (and, with no relay, that the re-reads may never succeed: the PDS
-/// is the only source of a taken-down private post and holds cairn's
-/// takedown). Each re-read is due on the 1/5/15/... slots; the PDS's
-/// `RecordNotFound` is a failed read under cairn's own takedown: the mark
-/// keeps its first time, no `deleted_at`, no E5 re-read, and prism is never
-/// read.
+/// Edited before the takedown, with every source failing at the takedown, and
+/// own takedown not a deletion for a private post: a record row of cairn's at
+/// the author's PDS, the takedown's own read failed. The URI is flagged, the
+/// could-not-re-read note names the time (and, with no relay, that the
+/// re-reads may never succeed: the PDS is the only source of a taken-down
+/// private post and holds cairn's takedown). Each re-read is due on the
+/// 1/5/15/... slots; the PDS's `RecordNotFound` is a failed read under
+/// cairn's own takedown: the mark keeps its first time, no `deleted_at`, no
+/// E5 re-read, and prism is never read.
 #[crate::testing::cairn_test]
 async fn a_failed_capture_flags_the_uri_and_the_pds_under_cairns_takedown_never_clears_it(
     pool: PgPool,
@@ -239,7 +238,7 @@ async fn a_label_only_takedown_is_re_read_from_the_pds_until_its_label_ends(pool
     assert_eq!(calls(&h).1, 1, "no read after the label ended");
 }
 
-/// for a public post: with a record cache in `public_sources` after
+/// Edits after the takedown, for a public post: with a record cache in `public_sources` after
 /// `"prism"`, the re-read skips prism and stores the cache's edit; a
 /// failing re-read sets the mark and the next one with a version clears it.
 /// After the reversal the re-reads stop.
@@ -301,12 +300,12 @@ async fn a_record_cache_serves_edits_after_the_takedown_until_the_reversal(pool:
     assert_eq!(note(&h, &uri, false).await, None, "no note unflagged");
 }
 
-/// `public_sources = ["pds"]`, a takedown whose own read failed, held
-/// at the author's PDS by a record row (or, the repeat, an account row of
-/// the author): each re-read's `RecordNotFound` is a failed read, so the
-/// mark and note stay, `deleted_at` stays null and the report row stays
-/// `unavailable` (never `gone`). The note says the re-reads may never
-/// succeed (no relay).
+/// Own takedown is not a deletion: `public_sources = ["pds"]`, a takedown
+/// whose own read failed, held at the author's PDS by a record row (or, the
+/// repeat, an account row of the author): each re-read's `RecordNotFound` is
+/// a failed read, so the mark and note stay, `deleted_at` stays null and the
+/// report row stays `unavailable` (never `gone`). The note says the re-reads
+/// may never succeed (no relay).
 async fn own_takedown_is_not_a_deletion(pool: PgPool, account_row: bool) {
     let h = with_sources(&pool, Mode::Full, vec![PublicSource::Pds]);
     let uri = pub_uri();
@@ -362,7 +361,7 @@ async fn own_takedown_is_not_a_deletion_under_an_account_row(pool: PgPool) {
     own_takedown_is_not_a_deletion(pool, true).await;
 }
 
-/// and L67: re-reads are governed by the row when one was written,
+/// Reversal not yet applied: re-reads are governed by the row when one was written,
 /// else by the label. A reversal not yet confirmed at the PDS
 /// (`applied = false`, unpushed) ends them, though cairn's label still
 /// stands; a URI an account takedown captured runs while the account row

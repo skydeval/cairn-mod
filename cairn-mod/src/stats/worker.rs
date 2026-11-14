@@ -1,11 +1,11 @@
-//! The stats computer (,,,;
-//! `ozone/daemon/stats-computer.ts`, ).
+//! The stats computer (`ozone/daemon/stats-computer.ts`,
+//! ).
 //!
 //! `cairn serve` runs it in every mode and while unscoped: a cycle at
 //! startup, then `[stats] computer_interval_minutes` after each cycle
-//! **ends**; below 1 it never runs. No advisory lock (one instance, L42;
-//! M7 makes a concurrent `refreshStats` harmless). It is not held by the
-//! restore holds (`labels_held_after_restore`,
+//! **ends**; below 1 it never runs. No advisory lock (one instance;
+//! the guarded write makes a concurrent `refreshStats` harmless). It is not held
+//! by the restore holds (`labels_held_after_restore`,
 //! `timed_reversals_held_after_restore`): it reads and writes only
 //! `report_stat`.
 //!
@@ -94,7 +94,7 @@ pub struct StatsComputer {
 }
 
 /// Whether the router has materialized every report event created before
-/// `before`.
+/// `before` (a partial index answers it).
 ///
 /// # Errors
 ///
@@ -141,7 +141,7 @@ async fn aggregate_final(
     .await
 }
 
-/// Every moderation labeler, by id (: each has its own stats;
+/// Every moderation labeler, by id (each has its own stats;
 /// a labels-only labeler has no reports).
 ///
 /// # Errors
@@ -168,8 +168,8 @@ impl StatsComputer {
         }
     }
 
-    /// Yesterday's step at `t0` (module docs) for every moderation labeler
-    ///, each on its own; the primary's outcome is returned
+    /// Yesterday's step at `t0` (module docs) for every moderation labeler,
+    /// each on its own; the primary's outcome is returned
     /// (the first labeler's error stops the step). The pending gauge is 1
     /// while the router gate warns for any.
     ///

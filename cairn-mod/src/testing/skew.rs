@@ -1,5 +1,5 @@
 //! Running a test with the application host's clock skewed against the
-//! database server's.
+//! database server's (the one-clock rule).
 //!
 //! [`run_skewed`] starts a fresh copy of the test binary running one
 //! `#[ignore]`d child test, with `libfaketime` preloaded so that the child's

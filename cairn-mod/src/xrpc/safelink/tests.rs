@@ -40,7 +40,7 @@ async fn raw(e: &Env, nsid: &str, body: Vec<u8>, who: &Issuer, aud: &str) -> (u1
     (status, resp.json().await.unwrap_or(Value::Null))
 }
 
-/// : each moderation labeler's origin has its own
+/// Each moderation labeler's origin has its own
 /// rules and audit log: the same URL is a rule in each, an update or removal
 /// on one leaves the other's, and each `queryEvents` lists its own events.
 #[crate::testing::cairn_test]
@@ -77,7 +77,7 @@ async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
     assert_eq!(types(&v), ["removeRule", "addRule"]);
 }
 
-/// verification  over HTTP.
+/// Who can read and write, over HTTP.
 #[crate::testing::cairn_test]
 async fn who_can_read_and_write(pool: PgPool) {
     let e = env(&pool).await;

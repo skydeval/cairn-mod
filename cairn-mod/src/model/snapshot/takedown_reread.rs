@@ -1,7 +1,5 @@
 //! Takedown re-reads: the flag, its failing mark, and the panel notes
-//! (, "Which relay rows are evidence", "The
-//! flag's floor", "The latest relay op"; L45, L49, L54, L56, L67;
-//! `subject_record_state.takedown_reread_*`).
+//! (`subject_record_state.takedown_reread_*`).
 //!
 //! - **The flag** ([`flag`]): set by every takedown that writes outbox rows
 //!   and every takedown whose capture failed ([`should_flag`]), whatever the
@@ -34,12 +32,11 @@
 //!   seen via the relay log, when the mark was last cleared by a relay row
 //!   alone (the relay-clear marker, `takedown_reread_relay_cleared`, set by
 //!   [`relay_seen`] and cleared by [`note_read`], [`flag`] and the flag's
-//!   clearing; relay-verification).
+//!   clearing).
 //!
-//! Every time written or compared here is the database clock (
-//! S13), except a verified row's signed rev time, which is the author's
-//! clock and is compared only against the flag's time less
-//! [`FUTURE_SLACK`].
+//! Every time written or compared here is the database clock, except a
+//! verified row's signed rev time, which is the author's clock and is compared
+//! only against the flag's time less [`FUTURE_SLACK`].
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use sqlx::PgConnection;
@@ -172,12 +169,12 @@ pub async fn clear_account(conn: &mut PgConnection, did: &str) -> Result<u64, sq
     .rows_affected())
 }
 
-/// Whether takedown re-reads of `uri` (by `did`) still run (, L67, as
-/// amended for ): governed by the row when one was written, else by the
-/// label, in any mode. They run while a record row of the URI is applied,
-/// or an account row of the DID is applied, or, where no record row was
-/// written, cairn's `!takedown` on the URI is active, or, where no account
-/// row was written, cairn's `!takedown` on the DID is active.
+/// Whether takedown re-reads of `uri` (by `did`) still run: governed by the
+/// row when one was written, else by the label, in any mode. They run while a
+/// record row of the URI is applied, or an account row of the DID is applied,
+/// or, where no record row was written, cairn's `!takedown` on the URI is
+/// active, or, where no account row was written, cairn's `!takedown` on the
+/// DID is active.
 ///
 /// # Errors
 ///
@@ -262,7 +259,7 @@ pub struct RelayRow {
     pub op: String,
     /// The frame's rev (unsigned unless verified).
     pub rev: String,
-    /// The row's class (`None`: none yet, a  row).
+    /// The row's class (`None`: none yet, an older row).
     pub verification: Option<String>,
     /// For a verified create or update: its content is held.
     pub content_held: Option<bool>,
@@ -302,10 +299,9 @@ impl RelayRow {
         })
     }
 
-    /// Whether the row is dated after a failing mark set at `flag` (
-    /// "The flag's floor"): its `evidence_at` at or after the flag, and, for
-    /// a verified row, its signed rev's time at or after the flag less
-    /// [`FUTURE_SLACK`].
+    /// Whether the row is dated after a failing mark set at `flag`: its
+    /// `evidence_at` at or after the flag, and, for a verified row, its signed
+    /// rev's time at or after the flag less [`FUTURE_SLACK`].
     pub fn passes_floor(&self, flag: DateTime<Utc>) -> bool {
         if self.evidence_at < flag {
             return false;
@@ -349,8 +345,7 @@ async fn relay_rows(conn: &mut PgConnection, uri: &str) -> Result<Vec<IdRow>, sq
 }
 
 /// One relay update or delete of a URI that is relay evidence, as the
-/// `not_found` status lists it (, "Which relay rows are
-/// evidence").
+/// `not_found` status lists it.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct ListedRelayOp {
     /// The row, as the predicate reads it.
@@ -613,8 +608,8 @@ fn relay_time(row: &RelayRow) -> DateTime<Utc> {
 }
 
 /// Whether a takedown of `uri` (by `did`) may be held at a PDS: a record
-/// row of the URI or an account row of the DID that may still be applied
-///, at any target.
+/// row of the URI or an account row of the DID that may still be applied,
+/// at any target.
 async fn pushed(conn: &mut PgConnection, uri: &str, did: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -912,7 +907,7 @@ mod tests {
         );
     }
 
-    /// under "Which relay rows are evidence": the
+    /// Status: the
     /// `not_found` list holds only relay-evidence updates and deletes after
     /// the report, through the one predicate.
     #[crate::testing::cairn_test]

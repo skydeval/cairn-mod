@@ -1,5 +1,4 @@
-//! Several moderation labelers on one subject (,;
-//! items 1a and 4): the primary (labeler 1) and labeler 2, each with a
+//! Several moderation labelers on one subject: the primary (labeler 1) and labeler 2, each with a
 //! public identity and a private twin, on the event path's order (the event,
 //! its rows, its labels, the pending entries), with the PDS's confirmations
 //! written by hand where the pusher would.
@@ -79,7 +78,7 @@ fn matched() -> TargetMatch {
 
 /// Labelers 2 and 3 and every identity's row (as the import and the wizard
 /// write them), and the contract step's swap of the status uniqueness
-///, which a second moderation labeler's status row needs.
+/// which a second moderation labeler's status row needs.
 async fn setup(pool: &PgPool) {
     for (id, slug) in [(2_i64, "eu"), (3, "notwin")] {
         sqlx::query(
@@ -268,7 +267,7 @@ async fn release_pass(pool: &PgPool) -> Vec<(i64, Released)> {
     release::release_pass(pool, &labelers()).await.unwrap()
 }
 
-///: the routing function per labeler, refused before any write: a
+/// The routing function per labeler, refused before any write: a
 /// private post needs the labeler's twin; the primary routes as before.
 #[crate::testing::cairn_test]
 async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
@@ -308,7 +307,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
         ["!takedown"]
     );
     assert!(active(&pool, P_PUB, &post().label_uri()).await.is_empty());
-    // Each labeler's own status row (its case space, C1).
+    // Each labeler's own status row (its case space).
     let statuses: Vec<(i64, String, bool)> = sqlx::query_as(
         "SELECT labeler_id, record_path, takendown FROM moderation_subject_status
          ORDER BY labeler_id, record_path",
@@ -342,7 +341,7 @@ async fn each_labeler_signs_with_its_own_identity(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-/// item 1a: a labeler's compat views list only its own labels (its
+/// A labeler's compat views list only its own labels (its
 /// public identity's and its twin's), presented with its public DID.
 #[crate::testing::cairn_test]
 async fn compat_views_list_only_the_labelers_own_labels(pool: PgPool) {
@@ -397,7 +396,7 @@ async fn compat_views_list_only_the_labelers_own_labels(pool: PgPool) {
     );
 }
 
-/// : two labelers on one subject at a target: the outbox pushes
+/// Two labelers on one subject at a target: the outbox pushes
 /// once and lifts only when both have reversed; the first reversal's
 /// negation is written at once (the other's prism-removing takedown keeps
 /// prism's copy removed) and opens no check; the last one opens one check
@@ -471,7 +470,7 @@ async fn two_labelers_push_once_and_lift_after_both_reverse(pool: PgPool) {
     );
 }
 
-///: the primary
+/// A pending negation and another labeler's takedown: the primary
 /// reverses (its negation pending), then labeler 2 takes the subject down
 /// before the PDS confirms. With labeler 2 confirmed at prism the
 /// primary's entry waits for the PDS to confirm labeler 2's push, then
@@ -542,7 +541,7 @@ async fn a_pending_negation_behind_an_unconfirmed_labeler_waits_as_other_holder(
     assert_eq!(checks(&pool).await.len(), 1);
 }
 
-///  with prism: a label-only takedown by labeler 2 of a
+/// With prism: a label-only takedown by labeler 2 of a
 /// `postPrivate`, then a takedown and reversal by the primary: the
 /// primary's negation opens no check and writes no note; when labeler 2
 /// reverses too, one check opens asking as both twins.
@@ -585,7 +584,7 @@ async fn an_unconfirmed_identitys_negation_opens_a_check(pool: PgPool) {
     assert_eq!(checks(&pool).await.len(), 1);
 }
 
-///  "Blobs": both labelers take down a post with an image at a
+/// Blobs: both labelers take down a post with an image at a
 /// target; the primary reverses: the blob row keeps labeler 2's pair and
 /// stays applied, and no blob lift is pushed.
 #[crate::testing::cairn_test]
@@ -619,7 +618,7 @@ async fn a_blob_row_keeps_the_other_labelers_pair(pool: PgPool) {
     assert!(!row(&pool, "blob").await.0);
 }
 
-///  "Suspension behind": the primary's permanent account takedown
+/// Suspension behind: the primary's permanent account takedown
 /// and labeler 2's timed suspension hold one account row; the primary
 /// reverses: its `!takedown` negation waits as `other_holder` until labeler
 /// 2's suspension ends (the timed reverser, in labeler 2's case space) and
@@ -737,7 +736,7 @@ impl Prism {
     }
 }
 
-///  "Unconfirmed identity": labeler 2 before prism lists it holds
+/// Unconfirmed identity: labeler 2 before prism lists it holds
 /// the row; the primary's reversal waits as `other_holder`. The probe
 /// refuses labeler 2 until prism lists it; once it succeeds, the waiting
 /// negation is released on the next pass, with no action by labeler 2, and
@@ -806,7 +805,7 @@ async fn an_unconfirmed_identity_holds_the_row_until_its_probe_succeeds(pool: Pg
     assert!(!confirmed);
 }
 
-///,: a check asks prism as every identity in its `ask_as`, each
+/// A check asks prism as every identity in its `ask_as`, each
 /// with its own client, and uses an answer other than `none` from any.
 #[crate::testing::cairn_test]
 async fn a_check_asks_as_every_identity_of_its_overlap(pool: PgPool) {
@@ -875,8 +874,8 @@ async fn a_check_asks_as_every_identity_of_its_overlap(pool: PgPool) {
     );
 }
 
-/// The no-change rule: with the primary alone a takedown and
-/// its reversal write exactly what they did before : the row held by
+/// The no-change rule: with the primary alone a takedown and its reversal
+/// write exactly what they did before several labelers: the row held by
 /// the primary, the pair `1 <uri>` on its blob, one push each way, the
 /// negation deferred behind the push, and one check asking as the routed
 /// identity.

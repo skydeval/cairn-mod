@@ -1,5 +1,4 @@
-//! The scheduler ( items 3, 4, 5, 6, 7, 8, 10, 12, 17(a); S5-07
-//! to S5-09), over the intake fakes.
+//! The scheduler, over the intake fakes.
 
 use chrono::TimeDelta;
 use serde_json::{Value, json};
@@ -167,7 +166,7 @@ async fn emailing(pool: &PgPool) -> (Route, Arc<FakeMailer>, i64) {
     (r, mailer, id)
 }
 
-///  's other comment: a send that is not delivered
+/// A send that is not delivered
 /// is recorded "Communication attached to scheduled action.Email delivery
 /// failed" with `isDelivered` false; the takedown stands; nothing is sent
 /// twice; the chain verifies.
@@ -191,7 +190,7 @@ async fn a_scheduled_email_not_delivered(pool: PgPool) {
     assert_eq!(mailer.sends().len(), 1);
 }
 
-///  / : when the email's transaction
+/// When the email's transaction
 /// fails after a delivered send, the takedown stands, no email event is
 /// written, and `scheduled_action_email_lost` and `email_sent_unrecorded`
 /// are logged without the text.
@@ -239,7 +238,7 @@ async fn takedowns(pool: &PgPool) -> i64 {
     .await
 }
 
-/// items 3, 1's fire half, 17(a) and : one `modEventTakedown` by
+/// One `modEventTakedown` by
 /// the scheduling moderator with the prefixed comment and the stored
 /// fields; the row executed with its event; a permanent `!takedown` on the
 /// public labeler, no `suspend_until`; the author notified; the tag still
@@ -334,7 +333,10 @@ async fn an_exact_fire(pool: PgPool) {
     .await
     .unwrap();
     assert!(taken && until.is_none());
-    assert!(tags.contains(&scheduled::SCHEDULED_TAG.to_owned()), "Q2");
+    assert!(
+        tags.contains(&scheduled::SCHEDULED_TAG.to_owned()),
+        "the scheduled tag"
+    );
     assert!(
         count(
             &pool,
@@ -351,7 +353,7 @@ async fn an_exact_fire(pool: PgPool) {
         )
         .await,
         0,
-        "Q3: no cascade"
+        "no cascade"
     );
     assert_eq!(
         count(
@@ -414,7 +416,7 @@ async fn an_exact_fire(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-/// , D4: a duration fires `!suspend` until the fire plus 1 h.
+/// A duration fires `!suspend` until the fire plus 1 h.
 #[crate::testing::cairn_test]
 async fn a_scheduled_suspension(pool: PgPool) {
     let e = env(&pool).await;
@@ -441,7 +443,7 @@ async fn a_scheduled_suspension(pool: PgPool) {
     assert_eq!(until, Some(created + TimeDelta::hours(1)));
 }
 
-/// : one scheduler (on the primary's route, as `cairn
+/// One scheduler (on the primary's route, as `cairn
 /// serve` runs it) fires each row in its own labeler: labeler 2's row writes
 /// labeler 2's takedown, signed by its public identity, beside the primary's
 /// row on the same account.
@@ -484,7 +486,7 @@ async fn each_row_fires_in_its_own_labeler(pool: PgPool) {
     );
 }
 
-/// items 5 and 6: a cancel that committed first leaves no takedown;
+/// A cancel that committed first leaves no takedown;
 /// an already taken-down account fails "Account is already taken down"; a
 /// protected tag whose `roles` lack `roleAdmin` fails its row.
 #[crate::testing::cairn_test]
@@ -567,8 +569,7 @@ async fn skips_and_fails(pool: PgPool) {
     assert_eq!(labels(&pool, PUB, OTHER).await, Vec::<String>::new());
 }
 
-///  A6 (replacing items 7, 8 and 11(d), D1, D2's scope at
-/// the fire): an account is a public subject, so a departed member's row
+/// An account is a public subject, so a departed member's row
 /// fires like a member's, with E1 down and while unscoped too, and E1 is
 /// never asked.
 #[crate::testing::cairn_test]
@@ -605,7 +606,7 @@ async fn no_scope_at_the_fire(pool: PgPool) {
     assert!(r.intake.membership.calls.lock().unwrap().is_empty());
 }
 
-///, S5-09: the scheduler waits for the reverser's pass of its
+/// The scheduler waits for the reverser's pass of its
 /// minute, and stops waiting at 30 s; an earlier minute's mark does not
 /// count.
 #[tokio::test(start_paused = true)]
@@ -630,7 +631,7 @@ async fn the_wait_for_the_reversers_minute() {
     drop(send.await.unwrap());
 }
 
-/// S5-07: two concurrent fires of one row write one takedown; the other
+/// Two concurrent fires of one row write one takedown; the other
 /// finds the row settled.
 #[crate::testing::cairn_test]
 async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
@@ -689,7 +690,7 @@ async fn capture_fields(pool: &PgPool, uri: &str) -> CaptureFields {
     .unwrap_or_default()
 }
 
-/// #330,  #192 (a): a moderator's account takedown commits
+/// A moderator's account takedown commits
 /// while a scheduled fire is capturing. The fire fails "Account is already
 /// taken down", and its capture, whose takedown never commits, leaves the
 /// moderator's takedown's capture columns as they were.
@@ -756,7 +757,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
     );
 }
 
-/// , A8, N4: the timed hold makes a pass read nothing; the
+/// The timed hold makes a pass read nothing; the
 /// labels hold stops the pass at its first row; after the holds, the row
 /// fires.
 #[crate::testing::cairn_test]
@@ -808,7 +809,7 @@ async fn the_restore_holds(pool: PgPool) {
     assert_eq!(report.fired.len(), 2);
 }
 
-/// ,: a window row is not due before `executeAfter`; the
+/// A window row is not due before `executeAfter`; the
 /// gate holds it back inside the window and lets it through at `until`.
 #[crate::testing::cairn_test]
 async fn windows_and_the_gate(pool: PgPool) {
@@ -849,7 +850,7 @@ async fn windows_and_the_gate(pool: PgPool) {
     assert_eq!(report.fired.len(), 1);
 }
 
-/// N3: a due test that fails at the after-lock clock read (a backward
+/// A due test that fails at the after-lock clock read (a backward
 /// clock step) leaves the row pending with no event.
 #[crate::testing::cairn_test]
 async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
@@ -884,7 +885,7 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
     assert_eq!(takedowns(&pool).await, 0);
 }
 
-/// #324,: a deadlock inside the fire's event transaction (SQLSTATE
+/// A deadlock inside the fire's event transaction (SQLSTATE
 /// `40P01`) leaves the row pending and deferred with the reason, writes no
 /// takedown, and the next pass fires it. The deadlock is forced: another
 /// transaction holds the row the fire locks after the chain-tip lock, then

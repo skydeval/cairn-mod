@@ -177,7 +177,7 @@ const ALL_PATHS: [Path; 5] = [
     Path::Restorative,
 ];
 
-///  A6 (safety point (a)): a public subject, member or not, is
+/// A public subject, member or not, is
 /// admitted on every path in every mode (unscoped and with E1 down
 /// included), with no E1 call.
 #[tokio::test]
@@ -208,7 +208,7 @@ async fn public_subjects_are_admitted_everywhere_without_e1() {
     assert_eq!(e1.calls.load(Ordering::SeqCst), 0, "no E1 call");
 }
 
-///  A6: whether prism may hold a subject, for the prism-side
+/// Whether prism may hold a subject, for the prism-side
 /// steps that are skipped (never refused) when it does not. Unknown is
 /// "may", so the step runs as before.
 #[tokio::test]
@@ -555,7 +555,7 @@ async fn only_the_watcher_changes_the_mode(pool: PgPool) {
     assert_eq!(effective(&h), Some(Mode::Full));
 }
 
-/// , T11, A6: drift is the read-back diff per labeler; a
+/// Drift is the read-back diff per labeler; a
 /// mode change is not drift (no record depends on the mode); unscoped,
 /// every record's drift is still computed.
 #[crate::testing::cairn_test]

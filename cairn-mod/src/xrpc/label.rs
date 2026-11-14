@@ -49,7 +49,7 @@ pub struct LabelStream {
 }
 
 /// The state `queryLabels` needs: the database and the labeler it answers
-/// for.
+/// for (its origin's).
 #[derive(Debug, Clone)]
 pub struct LabelQuery {
     /// The database.

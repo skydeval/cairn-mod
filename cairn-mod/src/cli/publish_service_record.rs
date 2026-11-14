@@ -7,8 +7,8 @@
 //! Order:
 //!
 //! 1. Load each target identity's lists: its labeler's definitions and
-//!    reasons from the database once `cairn serve` has imported labeler 1
-//!   ; before that first start, the primary pair's TOML
+//!    reasons from the database once `cairn serve` has imported labeler 1;
+//!    before that first start, the primary pair's TOML
 //!    files. Refuse (exit 78) a malformed reason token, a label identifier
 //!    that collides with a system value, or any other problem of either
 //!    list, before any call.
@@ -19,12 +19,12 @@
 //!    `publish_scope_unknown`; the publish goes on). A ceiling wider than
 //!    the reading clamps with `mode_ceiling_above_prism`. A `[prism]
 //!    url` that does not match prism's DID document is a failed read (the E1
-//!    client's rule,).
+//!    client's rule).
 //! 3. Per identity: sign in to its account's PDS (the legacy flow, ported,
 //!    below), **read each record back first** (an unauthenticated
 //!    `getRecord`), then write it with `putRecord` and `swapRecord` = the CID
-//!    read, or `createRecord` at rkey `self` when there was none (
-//!   , closing survey); a changed record
+//!    read, or `createRecord` at rkey `self` when there was none; a
+//!    changed record
 //!    (`InvalidSwap`, or one created meanwhile) stops with exit 1. Then end
 //!    the session.
 //! 4. Record the publish like the UI (once imported): each record's new CID
@@ -32,7 +32,7 @@
 //!    and `config_change` rows `publish_started`, `publish_record_written`
 //!    (the CID before and after) and `publish_finished` or `publish_stopped`.
 //!    The primary's public record also still sets `service_state`
-//!    `published_mode` (its import source before  first start).
+//!    `published_mode` (its import source before the first multi-labeler start).
 //!
 //! It never changes a DID document.
 //!
@@ -41,12 +41,12 @@
 //! written first. `--labeler <did>` names any identity in the database;
 //! it signs in with `--password-file`.
 //!
-//! **Authentication (gap choice).** The legacy command logged in with
+//! **Authentication.** The legacy command logged in with
 //! `com.atproto.server.createSession` (an app password, via a separate
 //! login command that stored the session in a file) and wrote with
 //! `com.atproto.repo.putRecord`. Ported as one step: the app password is
 //! read from a file (`--password-file`, mode 0600 and owned by the
-//! effective UID, as the key files,), the session is created with the
+//! effective UID, as the key files), the session is created with the
 //! identity's DID as the identifier, used for the reads and writes and
 //! deleted; nothing about it is kept. The PDS is the identity's `pds_url`
 //! (the TOML's `[service]` / `[private_labeler] pds_url` before the import)
@@ -91,11 +91,10 @@ use crate::model::subject::PUBLIC_MODERABLE;
 
 /// The default `--password-file`.
 pub const DEFAULT_PASSWORD_FILE: &str = "/etc/cairn/service-account.password";
-/// The default `--private-password-file` (the private labeler's account,
-/// L66).
+/// The default `--private-password-file` (the private labeler's account).
 pub const DEFAULT_PRIVATE_PASSWORD_FILE: &str = "/etc/cairn/private-labeler-account.password";
 
-/// Which identities' records to write.
+/// Which identities' records to write (`--labeler`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Which {
     /// The primary's public identity.
@@ -181,10 +180,10 @@ impl PublishError {
     }
 }
 
-/// `subjectCollections` of a moderation labeler's public record (
-/// A6), the same in every mode. With a private twin it is `None`: the
+/// `subjectCollections` of a moderation labeler's public record, the same
+/// in every mode. With a private twin it is `None`: the
 /// list is left out, which apps read as "every record collection", so
-/// every public record and the private posts are
+/// every public record and the private posts (routed to the twin) are
 /// reportable to the public DID. Without a twin it lists the public
 /// collections apps report ([`PUBLIC_MODERABLE`]), so no app offers a
 /// private post it would refuse.
@@ -197,8 +196,8 @@ pub fn service_record(reasons: &ReasonList, labels: &LabelValues, created_at: &s
     service_record_for(true, reasons, labels, created_at)
 }
 
-/// A moderation labeler's public `app.bsky.labeler.service` record (
-///, A6), with or without a twin: accounts and records, and
+/// A moderation labeler's public `app.bsky.labeler.service` record, with
+/// or without a twin: accounts and records, and
 /// `subjectCollections` as [`subject_collections_for`]. It does not depend
 /// on the mode.
 pub fn service_record_for(
@@ -236,8 +235,7 @@ pub fn hide_report_lists(record: &mut Value) {
 /// The private labeler's `app.bsky.labeler.service` record: the one
 /// label value set, and empty subject and reason lists (present, so no
 /// client offers it as a report target). It does not depend on the mode.
-/// A twin's and a labels-only labeler's record have this shape (
-///,).
+/// A twin's and a labels-only labeler's record have this shape.
 pub fn private_service_record(labels: &LabelValues, created_at: &str) -> Value {
     json!({
         "$type": SERVICE_COLLECTION,
@@ -253,7 +251,7 @@ pub fn private_service_record(labels: &LabelValues, created_at: &str) -> Value {
 }
 
 /// Load and check the reason and label lists from the TOML files (step 1),
-/// as before  first start has imported them.
+/// as before the first multi-labeler start has imported them.
 ///
 /// # Errors
 ///
@@ -268,8 +266,8 @@ pub fn load_lists(loaded: &Loaded) -> Result<(ReasonList, LabelValues), PublishE
 }
 
 /// The primary's lists to publish (step 1): its definitions and reasons
-/// from the database once `cairn serve` has imported them (,
-/// T1; a list file still set then logs `labeler_config_superseded` and is
+/// from the database once `cairn serve` has imported them (a list
+/// file still set then logs `labeler_config_superseded` and is
 /// not read), else the TOML files as [`load_lists`] reads them.
 ///
 /// # Errors
@@ -358,7 +356,7 @@ pub async fn publish_mode<M: MembershipSource>(
 }
 
 /// Read the app password file: mode 0600 and owned by the effective UID
-///, surrounding whitespace trimmed.
+/// (as the key files), surrounding whitespace trimmed.
 ///
 /// # Errors
 ///

@@ -1,5 +1,5 @@
-//! `tools.ozone.safelink.syncSource` (,; Q4, Q8;
-//! U2–U5), ported from .
+//! `tools.ozone.safelink.syncSource`, ported from
+//! .
 //!
 //! Before any transaction, in Ozone's order: every rule's `pattern`,
 //! `action` and `reason` must be known (the handler maps them before the

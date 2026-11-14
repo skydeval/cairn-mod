@@ -146,7 +146,7 @@ fn every_event_type_targets_its_status() {
             }
         }
     }
-    // The case calls out: an escalation never reopens a closed report.
+    // An escalation never reopens a closed report.
     assert_eq!(
         transition(Closed, ReportAction::Event(EventType::Escalate)),
         Err(TransitionError::InvalidStateTransition {

@@ -250,7 +250,7 @@ pub struct CompactTemplate<'a> {
 pub struct Viewing {
     /// The viewer is on the moderation team: private posts are decoded.
     pub decode: bool,
-    /// Now (one database clock read per request,  S13).
+    /// Now (one database clock read per request).
     pub now: DateTime<Utc>,
 }
 

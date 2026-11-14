@@ -180,7 +180,7 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     // one of this author's): its screen carries the form; with the author
     // out of the community the member is refused, and told the author can
     // still appeal. (A public post is
-    // never refused so,  A6.)
+    // never refused so.)
     let post_s = TestSubject::private_post("did:plc:inboxtabother", "2");
     let uri = post_s.uri().unwrap();
     let mut tp = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);

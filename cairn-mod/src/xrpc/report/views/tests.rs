@@ -1,5 +1,5 @@
-//!  over every report-layer view, `profile` from stored data
-//! only, labels as the service's own, and the view fields of
+//! Redaction over every report-layer view, `profile` from stored data
+//! only, labels as the service's own, and the view fields.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

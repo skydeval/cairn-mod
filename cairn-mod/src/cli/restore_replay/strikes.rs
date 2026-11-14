@@ -1,4 +1,4 @@
-//! The strikes step.
+//! The strikes step (restore.md step 7a, scripted).
 //!
 //! A restore loses the strike events made after the backup, and the state
 //! passes re-issue by final state, so they cannot carry strikes. This step
@@ -7,7 +7,7 @@
 //! new post-backup action (the takedowns and reversals passes), one
 //! `strikeExpiresAt` per event, never to an ends-pass re-takedown of a
 //! takedown already in the backup. What no such event can carry is reported
-//! as lost ( Q10).
+//! as lost.
 //!
 //! **No double count.** Each DID's strike history in the restored database
 //! (`queryEvents {subject, includeAllUserRecords, withStrike}`) is read
@@ -15,7 +15,7 @@
 //! dropped (it was in the backup), and so is a group that an event the replay
 //! already sent carries (a re-run).
 //!
-//! **Email ().** Strikes carried by a lost `modEventEmail` are never
+//! **Email.** Strikes carried by a lost `modEventEmail` are never
 //! re-issued: an email is not used to carry strikes in the replay.
 
 use std::collections::BTreeMap;
@@ -305,7 +305,7 @@ pub fn attach(
             report.push(format!(
                 "strikes: {did}: {} not re-attached: the replay re-issues no new takedown or \
                  reversal to carry it. It is lost from the account's strike totals and \
-                 standing; record it ( Q10)",
+                 standing; record it",
                 g.describe()
             ));
         }

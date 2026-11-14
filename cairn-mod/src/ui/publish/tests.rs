@@ -391,7 +391,7 @@ fn files_text() -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out
 }
 
-/// , the whole flow as a browser drives it: the plan's diff, the
+/// The whole flow as a browser drives it: the plan's diff, the
 /// sign-in, the Continue page reached without the `Strict` cookie and the
 /// POST that carries it, the writes (create, as nothing is published), the
 /// PLC flow with the emailed code, the `#identity` frame, both tokens
@@ -611,7 +611,7 @@ async fn a_publish_through_oauth_writes_changes_the_document_revokes_and_stores_
     }
 }
 
-///: a Continue POST with no cookie, or with another
+/// A Continue POST with no cookie, or with another
 /// member's session, is refused and nothing is exchanged (the code stays
 /// unused at the server and no token exists); the publish is stopped.
 #[crate::testing::cairn_test]
@@ -701,7 +701,7 @@ async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothin
 }
 
 /// A `publish` state presented to the member sign-in route is refused
-///, and that publish is ended: its callback then
+/// (the flow kinds), and that publish is ended: its callback then
 /// finds nothing, and no token was issued.
 #[crate::testing::cairn_test]
 async fn a_publish_state_on_the_sign_in_route_is_refused(pool: PgPool) {
@@ -731,7 +731,7 @@ async fn a_publish_state_on_the_sign_in_route_is_refused(pool: PgPool) {
     assert!(e.grants()["access"].as_object().unwrap().is_empty());
 }
 
-/// : a concurrent change at the PDS (a record appears between
+/// A concurrent change at the PDS (a record appears between
 /// the read-back and the write) stops the publish before any write, and
 /// the tokens are revoked.
 #[crate::testing::cairn_test]
@@ -850,7 +850,7 @@ async fn refused_scopes_stop_the_publish_and_send_the_admin_to_the_cli(pool: PgP
     assert!(!asked.contains("transition:generic"));
 }
 
-///: a signed operation that changes `alsoKnownAs` is refused, not
+/// A signed operation that changes `alsoKnownAs` is refused, not
 /// submitted, and the tokens are revoked.
 #[crate::testing::cairn_test]
 async fn a_signed_operation_changing_also_known_as_is_not_submitted(pool: PgPool) {
@@ -1285,7 +1285,7 @@ async fn an_unpublish_deletes_both_records_revokes_and_stores_no_secret(pool: Pg
     assert_eq!(state, "active");
 }
 
-///  A4, path (a) and safety invariant (d): an account the PDS
+/// An account the PDS
 /// manages for this cairn (its key pinned there) is published without a
 /// sign-in. The profile is read, changed and written back: cairn's name and
 /// avatar replace the account's, and every field cairn does not own stays.

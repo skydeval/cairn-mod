@@ -47,7 +47,7 @@ async fn queue(pool: &PgPool, enabled: bool) -> i32 {
     .unwrap()
 }
 
-///: two members claim one report at the same moment: one claim row,
+/// Two members claim one report at the same moment: one claim row,
 /// the other `AlreadyAssigned`; the holder extends its own.
 #[crate::testing::cairn_test]
 async fn simultaneous_temporary_claims(pool: PgPool) {
@@ -172,7 +172,7 @@ async fn permanent_claims(pool: PgPool) {
     assert!(activities(&pool, esc).await.is_empty());
 }
 
-///,: another DID needs an admin (`403`, no row); a non-member's
+/// Another DID needs an admin (`403`, no row); a non-member's
 /// claim, a missing report and a disabled queue are `400
 /// InvalidAssignment`; an admin may claim for a member.
 #[crate::testing::cairn_test]
@@ -320,7 +320,7 @@ async fn unclaiming(pool: PgPool) {
     assert_eq!(s, 200, "an expired claim does not block");
 }
 
-/// R13: a permanent claim clears `purging_at`; a temporary one does not.
+/// A permanent claim clears `purging_at`; a temporary one does not.
 #[crate::testing::cairn_test]
 async fn a_permanent_claim_stops_a_purge(pool: PgPool) {
     let e = env(&pool).await;

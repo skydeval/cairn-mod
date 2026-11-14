@@ -1,5 +1,4 @@
-//! The label sequencer and the `subscribeLabels` stream (,,
-//!).
+//! The label sequencer and the `subscribeLabels` stream.
 //!
 //! **One sequence per labeler.** Each labeler (`src`)
 //! has its own gap-free `seq`; every head, page, cursor and frame here is

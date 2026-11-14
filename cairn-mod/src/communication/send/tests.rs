@@ -367,7 +367,7 @@ async fn a_non_delivery_logs_the_reason_and_never_the_text() {
     );
 }
 
-///  noteN2: with a one-connection pool, an event commits
+/// With a one-connection pool, an event commits
 /// while a send is in flight, so the send holds no pooled connection. The
 /// DID's document comes from the stored fallback, the one database read.
 #[crate::testing::cairn_test]

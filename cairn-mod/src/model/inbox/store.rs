@@ -20,7 +20,7 @@ use crate::xrpc::inbox::seen::Section;
 /// A notification to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewNotification<'a> {
-    /// The labeler whose case space caused it (: each
+    /// The labeler whose case space caused it (each
     /// notification carries its labeler).
     pub labeler_id: i64,
     /// The recipient.

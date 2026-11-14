@@ -1,5 +1,4 @@
-//! Process hardening for `cairn serve` ( "No process memory on
-//! disk").
+//! Process hardening for `cairn serve`: no process memory on disk.
 //!
 //! Decode output and media bytes live in cairn's heap, so the process must
 //! never be written out as a core dump. [`harden`] runs once at startup,
@@ -69,7 +68,7 @@ pub enum HardenError {
     AltStack(std::io::Error),
 }
 
-/// Apply every startup protection of, then
+/// Apply every startup protection against process memory on disk, then
 /// log the core-pattern warning if it applies.
 ///
 /// # Errors

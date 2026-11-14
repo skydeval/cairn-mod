@@ -215,7 +215,7 @@ impl LabelValues {
         well_formed_identifier(v) && self.values.iter().any(|d| d.identifier == v)
     }
 
-    /// Check a `modEventLabel`'s values.
+    /// Check a `modEventLabel`'s values (after the role check).
     ///
     /// # Errors
     ///

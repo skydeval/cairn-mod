@@ -1,5 +1,4 @@
-//! The queue router's batch (, R1, R8, R9, R12;;
-//!): one batch turns up to [`BATCH_SIZE`] new `modEventReport`
+//! The queue router's batch: one batch turns up to [`BATCH_SIZE`] new `modEventReport`
 //! events into `report` rows, each routed to a queue or to `-1`.
 //!
 //! Ported from  (`insertReportsFromEvents`)
@@ -10,7 +9,7 @@
 //!
 //! 1. lock the `report_router_cursor` row;
 //! 2. read the next report events above the cursor, by ascending id, each
-//!    with its `isMuted` (R9, below);
+//!    with its `isMuted` (below);
 //! 3. load the enabled, live queues and, only when a queue has tag criteria
 //!    and non-empty subject and report types, the account status-row tags
 //!    of the batch's reporters and subjects;
@@ -28,15 +27,15 @@
 //! subject (DID, collection), its reason, `modTool.meta`, and account status
 //! tags; it reads no snapshot table.
 //!
-//! **Times** (R8;  S13). `created_at` is the event's. `queued_at` and
+//! **Times**. `created_at` is the event's. `queued_at` and
 //! `updated_at` are the transaction's one database clock read
 //! ([`OrderedTx::report_now`]) after the cursor lock, which overrides the
-//! design's "the router's own clock" (, T5).
+//! design's "the router's own clock".
 //!
 //! **`isMuted`**: true when the latest `modEventMute` or
 //! `modEventUnmute` on the subject's account `(did, '')` below the report
 //! event's id is a mute whose `created_at + durationInHours` is later than
-//! the report event's `created_at` (a zero-hour mute is not, as 
+//! the report event's `created_at` (a zero-hour mute is not, as the
 //! fold reads it).
 //!
 //! **A row that cannot be built** (a stored subject that no longer parses)
@@ -44,7 +43,7 @@
 //! [`SKIPPED_METRIC`], and the cursor still advances past it. Any other
 //! error fails the batch, which the caller rolls back.
 //!
-//! **Router notes** (gaps recorded on ): the text is
+//! **Router notes**: the text is
 //! `getQueueRoutingNote`'s (); the note is a
 //! `noteActivity` by the service DID, automated, with no previous status and
 //! null `meta`, stamped with the batch's report time.
@@ -64,7 +63,7 @@ use crate::model::settings::PriorityPair;
 use crate::model::subject::Subject;
 use crate::xrpc::report::views::{QUEUE_COLUMNS, QueueRow};
 
-/// The most events one batch reads.
+/// The most events one batch reads (`queue-router.ts`'s batch).
 pub const BATCH_SIZE: i64 = 100;
 /// The reason of a report event that stored none (Ozone's default).
 pub const REASON_OTHER: &str = "com.atproto.moderation.defs#reasonOther";
@@ -268,8 +267,7 @@ pub(crate) struct ReportEvent {
 pub(crate) struct NewReport {
     /// The report event.
     pub event_id: i64,
-    /// The event's labeler: the report lands in its case space (
-    ///).
+    /// The event's labeler: the report lands in its case space.
     pub labeler_id: i64,
     /// The destination.
     pub assignment: Assignment,
@@ -353,7 +351,7 @@ pub(crate) fn build_row(
     })
 }
 
-/// Labeler `labeler_id`'s enabled, live queues (: routing rules
+/// Labeler `labeler_id`'s enabled, live queues (routing rules
 /// are per labeler).
 ///
 /// # Errors
@@ -504,8 +502,8 @@ async fn read_events(
     sqlx::query_as(
         "SELECT e.id, e.labeler_id, e.created_by, e.subject_type, e.subject_did,
                 e.subject_record_path, e.subject_uri, e.report_type, e.mod_tool, e.created_at,
-                -- : a muted reporter's report, from the
-                -- event's own flag, or 2b's subject-mute derivation.
+                -- A muted reporter's report, from the
+                -- event's own flag, or the subject-mute derivation.
                 coalesce(e.reporter_muted, false) OR coalesce((
                     SELECT m.action = 'modEventMute'
                            AND m.created_at
@@ -564,7 +562,7 @@ pub async fn materialize_batch(
             .flat_map(|e| [e.created_by.as_str(), e.subject_did.as_str()])
             .collect();
         let tags = load_account_tags(tx.conn(), l, &queues, &dids).await?;
-        // : the priority settings.
+        // The priority settings.
         let priorities = crate::model::settings::priority_pair(tx.conn(), l, service_did).await?;
         by_labeler.insert(l, (queues, tags, priorities));
     }

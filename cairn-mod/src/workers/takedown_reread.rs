@@ -1,5 +1,4 @@
-//! The takedown re-read pass (; L45, L49,
-//! L54, L56, L67).
+//! The takedown re-read pass.
 //!
 //! - **Due.** A flagged URI (`takedown_reread_next_at` not `-infinity`)
 //!   whose `takedown_reread_next_at` has come.
@@ -20,7 +19,7 @@
 //!   minutes after the takedown, then daily ([`takedown_reread::step_after`]),
 //!   never in the past.
 //!
-//! **One clock ( S13).** Every due comparison and every time written
+//! **One clock.** Every due comparison and every time written
 //! is the database's `clock_timestamp()`; the next slot is the selected
 //! (database) time plus its step.
 
@@ -185,14 +184,13 @@ where
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
-        //: nothing is written for a DID being purged or purged.
+        // Nothing is written for a DID being purged or purged.
         if crate::purge::marked(tx.conn(), did).await? {
             tx.rollback().await?;
             return Ok(false);
         }
         chain::apply_read(tx.conn(), &input, &outcome, false, &*self.own).await?;
-        // What the re-read stored joins the takedown's covered blobs (
-        // ).
+        // What the re-read stored joins the takedown's covered blobs.
         crate::outbox::rows::join_uri(&mut tx, uri, did).await?;
         let next = row.next_at + takedown_reread::step_after(row.attempts + 1);
         let booked = sqlx::query(

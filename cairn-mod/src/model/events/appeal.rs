@@ -5,7 +5,7 @@
 //!
 //! 1. the reporter is the subject's DID (the account, or the record's
 //!    author), else `403 Forbidden` ([`check_reporter`]);
-//! 2. the reason is listed;
+//! 2. the reason is listed (the caller's list check);
 //! 3. no appeal is pending: neither the subject's row nor, for a record, its
 //!    author's **account** row has `appealed = true`, else `403
 //!    AlreadyAppealed` ([`check_not_pending`]). It runs inside the report's
@@ -75,7 +75,7 @@ const PENDING: &str = "SELECT EXISTS (
      WHERE did = $1 AND appealed IS TRUE AND (record_path = '' OR record_path = $2)
        AND labeler_id = $3)";
 
-/// Check 3's predicate in labeler `labeler_id`'s case space ( C1):
+/// Check 3's predicate in labeler `labeler_id`'s case space:
 /// an appeal is pending on `subject`'s row or, for a record, on its
 /// author's account row. Read it on the event transaction's connection
 /// after the chain-tip lock ([`check_not_pending`]).

@@ -1,6 +1,6 @@
-//! The pusher and reconcile against a scripted PDS (: dead after 10,
+//! The pusher and reconcile against a scripted PDS (dead after 10,
 //! `429` defers, T1/R1/T2 ordering, lease and late apply, reconcile stops,
-//! no stall;).
+//! no stall; retrying a failed row).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;

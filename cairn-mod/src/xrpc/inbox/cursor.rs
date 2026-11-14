@@ -31,8 +31,8 @@ pub fn decode(c: &str) -> Result<(DateTime<Utc>, i64), XrpcError> {
     Ok((t, id))
 }
 
-/// The cursor after a row of labeler `labeler` in a merged list (
-///: one cursor over the newest-first stream, ties broken by labeler
+/// The cursor after a row of labeler `labeler` in a merged list
+/// (one cursor over the newest-first stream, ties broken by labeler
 /// id then row id): [`encode`]'s for the primary's rows, so a deployment
 /// with only the primary serves the same cursors as before, else
 /// `<microseconds>::<id>::<labeler>`.

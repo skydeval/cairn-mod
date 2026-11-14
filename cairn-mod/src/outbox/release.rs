@@ -1,5 +1,4 @@
-//! The reversal order and the negation release ( "Reversal
-//! order, every mode"; L54 (3), L66, L67).
+//! The reversal order and the negation release, in every mode.
 //!
 //! **Deferring.** When a reversal changes the desired state of its
 //! subject's account or record row (that row was `applied = true`, so there
@@ -28,7 +27,7 @@
 //!   holding: the suspension still stands.
 //!
 //! Each release is one transaction: the subject's per-URI lock (a record),
-//! the chain-tip lock, one database clock read ( S13: the negations'
+//! the chain-tip lock, one database clock read (the negations'
 //! `cts`), a re-check that no later takedown of the subject was written
 //! (then the entries are deleted and nothing is negated), the negations of
 //! every active row of the subject's labeler, and the deletion of all
@@ -39,7 +38,7 @@
 //! once or by a release, opens its subject's re-index check in the same
 //! transaction ([`crate::reindex::open_for_negations`]).
 //!
-//! Blob rows hold no negation (prism serves no blobs, L40).
+//! Blob rows hold no negation (prism serves no blobs).
 //!
 //! **Several labelers.** Entries belong to the reversing
 //! labeler (`labeler_id`), whose identity for the subject writes the
@@ -102,21 +101,21 @@ fn values(subject: &Subject) -> &'static [&'static str] {
     }
 }
 
-/// The SQL test of on an outbox row `o`.
+/// The SQL test of "may still be applied" on an outbox row `o`.
 const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
       OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
 
 /// Whether `did` carries an active `!takedown` from any identity of the
-/// instance.
+/// instance (a pending negation still counts).
 async fn did_taken_down(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
     crate::reindex::takedown_active(conn, did, None).await
 }
 
-/// A reversal's labels, in its event transaction after its event and rows
-///: defer behind the rows the reversal bumped (the account and record
+/// A reversal's labels, in its event transaction after its event and rows:
+/// defer behind the rows the reversal bumped (the account and record
 /// rows among them; blob rows hold nothing), behind the rows another
 /// labeler still holds while no prism-removing takedown of the instance
-/// stands on the subject and, for a record,
+/// stands on the subject (`other_holder`) and, for a record,
 /// behind its author's account rows that may still be applied while the DID
 /// carries no active `!takedown`; or, with no entry, negate now. Entries
 /// carry the event's labeler.
@@ -157,7 +156,7 @@ pub async fn defer_or_negate(
             .await?;
             entries += 1;
         }
-        // : rows another labeler still holds. prism keeps the
+        // Rows another labeler still holds. prism keeps the
         // subject removed while a prism-removing takedown stands; otherwise
         // the negation waits for the row's lift.
         if !rows.held.is_empty()
@@ -219,9 +218,8 @@ pub async fn defer_or_negate(
     Ok(Reversal::Negated(labels))
 }
 
-/// A record reverseTakedown's own `subjectBlobCids` ( "Record
-/// reverseTakedown"): its blob rows' CIDs, read in the event transaction
-/// under the URI's lock before the event is written. Leaves any other event
+/// A record reverseTakedown's own `subjectBlobCids`: its blob rows' CIDs, read in
+/// the event transaction under the URI's lock before the event is written. Leaves any other event
 /// as it is. Shared by emitEvent and the timed reverser.
 ///
 /// # Errors
@@ -247,9 +245,9 @@ pub struct Reversed {
 }
 
 /// A reverseTakedown's steps after its event, in its event transaction
-/// (any mode, L67): the reversal rows, the deferred or immediate
+/// (any mode): the reversal rows, the deferred or immediate
 /// negations ([`defer_or_negate`]) and the takedown re-read flags cleared
-/// (: a record's own, or for an account every flag its takedown set
+/// (a record's own, or for an account every flag its takedown set
 /// whose URI has no standing record takedown). Shared by emitEvent and the
 /// timed reverser.
 ///
@@ -286,8 +284,7 @@ pub async fn after_reversal(
 /// event transaction after the chain-tip lock and after its rows:
 /// the labeler's own pending entries on the subject are deleted, since the
 /// labels they would negate are in force again. Another labeler's `own`
-/// entry on a row this takedown applied again ( "A pending
-/// negation and another labeler's takedown") waits for the PDS to confirm
+/// entry on a row this takedown applied again waits for the PDS to confirm
 /// this takedown's push at the row's new generation when the takedown is
 /// prism-removing (a `!takedown` from an identity confirmed at prism),
 /// and turns into `other_holder` otherwise. Returns how many entries were
@@ -466,7 +463,7 @@ pub async fn release(
     }
     let unconfirmed = list.iter().any(Entry::unconfirmed);
     // A later takedown of the subject by the same labeler: its labels are in
-    // force again.
+    // force again (another labeler's takedown is its own).
     let later: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM moderation_event
                         WHERE id > $1 AND action = 'modEventTakedown'

@@ -1,8 +1,8 @@
-//! Outbox rows, the covered set and the blob CID rules (
+//! Outbox rows, the covered set and the blob CID rules (the
 //! takedown-CID cases: whole post, earlier version, shared blob, two
 //! spellings, stored later, no deadlock; the caller-list refusals).
 //!
-//! The takedown and reversal here run the event path  will run: the
+//! The takedown and reversal here run the event path's steps: the
 //! per-URI lock, the covered set and the caller check under it, the event
 //! write (chain-tip lock), then the rows.
 
@@ -125,7 +125,7 @@ struct Done {
     list: Vec<String>,
 }
 
-/// A takedown of `uri` (or the account) on 's event path.
+/// A takedown of `uri` (or the account) on the event path.
 async fn takedown(
     pool: &PgPool,
     target: &TargetMatch,
@@ -174,7 +174,7 @@ async fn takedown(
     })
 }
 
-/// A reversal of `uri` (or the account) on 's event path.
+/// A reversal of `uri` (or the account) on the event path.
 async fn reverse(pool: &PgPool, uri: Option<&str>) -> Done {
     let subject = match uri {
         Some(u) => Subject::record(u).unwrap(),
@@ -391,7 +391,7 @@ async fn the_target_is_matched_by_normalized_url_or_a_previous_one(pool: PgPool)
 }
 
 // ---------------------------------------------------------------------------
-// The caller's list
+// The caller's list: which CIDs are accepted
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -981,7 +981,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     );
 }
 
-/// : a join adds the newly named blob for **every** holder of
+/// With several labelers, a join adds the newly named blob for **every** holder of
 /// the record row, so each labeler's takedown covers it on its own; a later
 /// version naming the same blob joins nothing more.
 #[crate::testing::cairn_test]
@@ -1004,7 +1004,7 @@ async fn a_join_adds_every_holder(pool: PgPool) {
     assert_eq!(again, 0);
 }
 
-/// post B is taken down naming Y; its next version names Y and X,
+/// No deadlock: post B is taken down naming Y; its next version names Y and X,
 /// which post A also names. B's join (on an event path, after the chain-tip
 /// lock, and on a snapshot path, without it) runs concurrently with a
 /// takedown of A, and again with A's reversal, 100 times each: every

@@ -5,7 +5,7 @@
 //!   cookie (`HttpOnly; Secure; SameSite=Strict; Path=/ui`). It lasts 12 h
 //!   from sign-in, absolute (`expires_at`, database clock), never extended.
 //! - Every request re-checks that the DID may still sign in (an effective
-//!   assignment on some labeler, ): a removed or disabled
+//!   assignment on some labeler): a removed or disabled
 //!   member's session is refused (and deleted). Its grants are those on the
 //!   session's labeler; a member with none there is refused the page.
 //! - **CSRF:** the token is derived from the session token
@@ -89,7 +89,7 @@ pub struct Session {
     pub role: Grants,
     /// The CSRF token to render into forms.
     pub csrf: String,
-    /// The selected labeler: the
+    /// The selected labeler (`ui_session.labeler_id`): the
     /// moderation screens read and write its case space.
     pub labeler_id: i64,
     token: String,
@@ -146,7 +146,7 @@ pub enum Standing {
 }
 
 /// The session the request carries: unexpired, of a member who may still
-/// sign in (: a session whose member has lost every
+/// sign in (a session whose member has lost every
 /// effective assignment ends at its next request), with its grants on the
 /// session's labeler.
 ///

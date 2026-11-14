@@ -262,7 +262,7 @@ struct Inner {
     lost: Live<LostHosts>,
     reloading: tokio::sync::Mutex<()>,
     /// The routing labelers [`KeyRing::primary_labelers`] made, refreshed
-    /// after each reload (: a new labeler routes without a
+    /// after each reload (a new labeler routes without a
     /// restart).
     live: LiveLabelers,
 }
@@ -282,7 +282,7 @@ impl std::fmt::Debug for LiveLabelers {
 #[derive(Debug, Clone)]
 pub struct KeyRing(Arc<Inner>);
 
-/// A primary identity that cannot start.
+/// A primary identity that cannot start (exit 78).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimaryRefusal {
     /// `public` or `private`.
@@ -598,7 +598,7 @@ impl KeyRing {
     }
 
     /// Whether any identity is blocked by a rotated-away document (its
-    /// document is then checked every minute,).
+    /// document is then checked every minute).
     pub fn any_rotated_away(&self) -> bool {
         !self
             .0
@@ -659,7 +659,7 @@ impl KeyRing {
     /// identity's loaded active key, or, when it
     /// has none, a fresh key held in memory only (its label writes are
     /// refused by the ring; the primary's outbound tokens fail at their
-    /// receivers until it is fixed,).
+    /// receivers until it is fixed).
     pub fn primary_labelers(&self, public_did: &str, private_did: &str) -> Labelers {
         let key = |did: &str| {
             self.active_key(did)

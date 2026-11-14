@@ -1,10 +1,8 @@
-//! The Link safety tab of the Configure screen (; U6, U7,
-//! U11), over the same service layer as `tools.ozone.safelink.*`
-//! ([`crate::model::safelink`]).
+//! The Link safety tab of the Configure screen, over the same service layer
+//! as `tools.ozone.safelink.*` ([`crate::model::safelink`]).
 //!
-//!  Configure screen is not built yet, so the tab is mounted at
-//! [`SAFELINK_PATH`] under a minimal Configure shell (one tab), which 
-//! absorbs. `GET /ui/configure` opens the first tab, Labelers.
+//! The tab is mounted at [`SAFELINK_PATH`] under the Configure screen.
+//! `GET /ui/configure` opens the first tab, Labelers.
 //!
 //! - **Rules** (`GET` [`SAFELINK_PATH`], every role): 25 per page, newest
 //!   first, with URL or domain, pattern, action (coloured as the stock UI),
@@ -66,12 +64,12 @@ pub const ADD_PATH: &str = "/ui/configure/safelink/add";
 pub const PAGE: i64 = 25;
 
 /// The copy script's path.
-pub const COPY_SCRIPT_PATH: &str = "/ui/static/safelink-copy-1.js";
+pub const COPY_SCRIPT_PATH: &str = "/ui/static/safelink-copy-2.js";
 /// Its subresource-integrity hash (the templates carry the same string).
 pub const COPY_SCRIPT_INTEGRITY: &str =
-    "sha384-YyVoP2+Pcgs4tFCj5z/VGNUHFyLnoaC23ACCUsiXvediLFts6KiQWXG2wY1RWGP5";
+    "sha384-g65I5YOEST4/Av7t0Il9ZKDEzhhDpilXyXDxhHo2SCI56iH+UGVfzqS/5OFvZqdt";
 /// The copy script, byte for byte.
-pub static COPY_SCRIPT: &[u8] = include_bytes!("../../static/safelink-copy-1.js");
+pub static COPY_SCRIPT: &[u8] = include_bytes!("../../static/safelink-copy-2.js");
 
 /// The fixed sharing note on every rule form, word for word.
 pub const SHARING_NOTE: &str = "A rule's URL and comment are shown to every team member, and are \
@@ -87,7 +85,7 @@ pub const RESYNC_NOTE: &str = "This rule belongs to another source: its next syn
      To keep the source from overriding it, edit it instead, which replaces it with an \
      ozone/default rule.";
 
-/// `GET /ui/static/safelink-copy-1.js`.
+/// `GET /ui/static/safelink-copy-2.js`.
 pub async fn copy_script() -> Response {
     (
         [
@@ -472,8 +470,7 @@ fn bad(msg: &str) -> Response {
     no_store(page(StatusCode::BAD_REQUEST, "refused", msg))
 }
 
-/// The page of the tab for one view, of the selected labeler `labeler_id`
-///.
+/// The page of the tab for one view, of the selected labeler `labeler_id`.
 #[allow(clippy::too_many_arguments)]
 async fn tab(
     st: &UiState,

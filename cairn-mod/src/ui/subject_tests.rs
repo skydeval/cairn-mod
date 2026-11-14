@@ -187,7 +187,7 @@ async fn status_row(pool: &PgPool, s: &TestSubject, takendown: bool) {
     .unwrap();
 }
 
-///,: the history of what cairn captured carries no gated field, in
+/// The history of what cairn captured carries no gated field, in
 /// either stored form; the clear fields are shown, marked encoder-asserted,
 /// with the fallback and reported marks. The screen's Post card shows the
 /// newest version decoded.
@@ -275,7 +275,7 @@ async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
     }
 }
 
-///: each non-matched status in its words, the relay log's
+/// Each non-matched status in its words, the relay log's
 /// evidence after a `not_found` report, the changed mark and the live state.
 #[crate::testing::cairn_test]
 async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
@@ -389,8 +389,8 @@ async fn each_report_status_is_stated_in_its_words(pool: PgPool) {
     ));
 }
 
-/// L66: each label marked by its labeler;: prism's latest answer, the
-/// failing line, a note; L55: the purge line;: account events.
+/// Each label marked by its labeler; prism's latest answer, the failing
+/// line, a note; the purge line; account events.
 #[crate::testing::cairn_test]
 async fn labels_restore_state_notes_purge_and_account_events(pool: PgPool) {
     let e = env(&pool).await;
@@ -486,7 +486,7 @@ fn reindex_failing() -> &'static str {
     crate::reindex::PRISM_RESTORE_FAILING
 }
 
-///: the capture lines show only while a takedown of the record (or its
+/// The capture lines show only while a takedown of the record (or its
 /// account) stands.
 #[crate::testing::cairn_test]
 async fn the_capture_lines_show_only_while_a_takedown_stands(pool: PgPool) {
@@ -531,7 +531,7 @@ async fn the_capture_lines_show_only_while_a_takedown_stands(pool: PgPool) {
     assert!(body.contains("Not captured before takedown"));
 }
 
-///: the refresh reads the sources at most once per 5 minutes per
+/// The refresh reads the sources at most once per 5 minutes per
 /// subject; the screen itself never reads them. A bad subject is `400`.
 #[crate::testing::cairn_test]
 async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
@@ -559,7 +559,7 @@ async fn the_refresh_reads_at_most_once_per_five_minutes(pool: PgPool) {
     assert_eq!(s, 400);
 }
 
-///: once the E5 re-read has stopped the
+/// Once the E5 re-read has stopped the
 /// screen says which limit was reached (`not_held`: prism's index does not
 /// hold the record; a CID, or no parsed answer: the index still disagrees);
 /// a new episode (the stop cleared) removes the note.
@@ -623,7 +623,7 @@ async fn the_screen_says_which_reread_limit_was_reached(pool: PgPool) {
     assert!(!body.contains("The E5 re-read stopped"), "a new episode");
 }
 
-///: while the last read
+/// An account whose membership ended: while the last read
 /// could not reach the author's PDS because the DID did not resolve, the
 /// screen says so beside the live state; a read that reached a PDS clears
 /// the mark and the note.
@@ -667,7 +667,7 @@ async fn the_screen_says_when_the_authors_did_no_longer_resolves(pool: PgPool) {
     assert!(!body.contains(subject::DID_UNRESOLVED), "cleared");
 }
 
-///  (9-6): the subject screen shows the session's selected
+/// The subject screen shows the session's selected
 /// labeler's status and events only; the primary's by default.
 #[crate::testing::cairn_test]
 async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool) {

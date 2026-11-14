@@ -1,10 +1,10 @@
-//! The reporter inbox (,; `ozone/inbox/reports.ts`;
-//! S1, S8): `tools.ozone.inbox.listReports` and
+//! The reporter inbox (`ozone/inbox/reports.ts`):
+//! `tools.ozone.inbox.listReports` and
 //! `getReport`.
 //!
 //! - **Whose reports:** `report` rows whose source event's `created_by` and
 //!   whose `reporter_did` are the viewer, and that are not appeal reports
-//!   (S8, both tokens). A moderator's own `emitEvent` report counts.
+//!   (both tokens). A moderator's own `emitEvent` report counts.
 //! - **`reportView`:** `src`, `id`, `isRead` (`updated_at` at or before the
 //!   `reports` watermark, at ms), `reasonType`, `reason` (the viewer's own
 //!   comment from the report event, when non-empty), `subject` (the report
@@ -153,8 +153,8 @@ fn base(src: &str, r: &Row) -> Value {
     v
 }
 
-/// The `listReports` answer for `did` over the labelers of `scope`
-///: one stream by the sort field, ties broken by labeler
+/// The `listReports` answer for `did` over the labelers of `scope`:
+/// one stream by the sort field, ties broken by labeler
 /// id then report id, each report naming its labeler's public DID as `src`.
 ///
 /// # Errors
@@ -266,7 +266,7 @@ pub fn not_found() -> XrpcError {
 
 /// The `getReport` answer for `did` in labeler `labeler_id` (`src` its
 /// public DID): another labeler's report is `400 NotFound`, as another
-/// reporter's is.
+/// reporter's is (per-item calls answer for the origin).
 ///
 /// # Errors
 ///

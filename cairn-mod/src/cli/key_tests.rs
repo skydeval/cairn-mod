@@ -1,5 +1,4 @@
-//! `cairn admin key …` against a real database and key directory
-//!.
+//! `cairn admin key …` against a real database and key directory.
 
 use sqlx::PgPool;
 

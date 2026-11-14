@@ -1,5 +1,5 @@
-//! Appeal state (; , 330-506`,
-//! `ozone/inbox/appeal-outcome.ts`; S6, S8, L24, L28; T1).
+//! Appeal state (, 330-506`,
+//! `ozone/inbox/appeal-outcome.ts`).
 //!
 //! - **The ticket** ([`ticket`]): the subject's newest non-closed appeal
 //!   report by id, else the closed one with the latest `closed_at` (null
@@ -13,7 +13,7 @@
 //!   clamped to the month's last day (`chrono`'s `checked_add_months`), on
 //!   the database clock's values.
 //! - **The closing activity** of a closed ticket: its highest-id
-//!   `closeActivity` (ids follow the report-row lock in every 2b path).
+//!   `closeActivity` (ids follow the report-row lock in every report-layer path).
 //!   [`outcome_of`] reads one activity: `denied` by `meta.appealOutcome`;
 //!   else from a linked `meta.actionEventId` in the ticket's
 //!   `action_event_ids`, above the ticket's event id, on the same subject:
@@ -24,7 +24,7 @@
 //!   appeals not exhausted for the latest appealable event, the
 //!   `tools.ozone.report.defs#reasonAppeal` token in the configured reason
 //!   list, and neither pending flag set (the subject's status row, and for a
-//!   record its author's account row,  check 3).
+//!   record its author's account row).
 //!
 //! Every read here is a plain read on the caller's connection: a pool
 //! connection on the read path, the event transaction's under its
@@ -117,8 +117,7 @@ const TICKET_COLUMNS: &str =
     "id, event_id, status, created_at, updated_at, closed_at, action_event_ids";
 
 /// The subject's newest open ticket and its latest closed one in labeler
-/// `labeler_id`'s case space (appeals are reports and follow them, 
-///).
+/// `labeler_id`'s case space (appeals are reports and follow them).
 ///
 /// # Errors
 ///
@@ -308,7 +307,7 @@ pub async fn outcome_of(
     }))
 }
 
-/// Whether an appeal is pending by  flags on the subject: its own
+/// Whether an appeal is pending by the flags on the subject: its own
 /// status row, or for a record its author's account row.
 ///
 /// # Errors

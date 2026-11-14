@@ -53,7 +53,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(views, ["member_effective"], " view (0023)");
+    assert_eq!(views, ["member_effective"], "the roles view (0023)");
     let mut want = vec![
         "account_strike",
         "communication_template",
@@ -96,11 +96,11 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "subject_snapshot",
         "tracked_account",
         "ui_session",
-        // .
+        // 0018.
         "scheduled_action",
         "ui_workspace",
         "ui_workspace_item",
-        // .
+        // 0021 on.
         "config_change",
         "label_action",
         "label_definition",
@@ -115,7 +115,6 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "labeler_identity",
         "labeler_key",
         "labeler_publish",
-        //  A4.
         "labeler_profile",
         "labeler_profile_original",
         "labeler_twin_profile_served",
@@ -125,7 +124,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "ozone_wire_default",
         "report_reason",
         "role",
-        //  A5.
+        // Horizon reveal (0028).
         "reveal_holders",
         // Per-member card layouts (0029).
         "ui_layout",
@@ -148,7 +147,7 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
     assert_eq!(cursors, vec![serde_json::json!({"event_id": 0})]);
 }
 
-///  schema (S3-02): the notification log's unique `source_key`, its
+/// The inbox schema: the notification log's unique `source_key`, its
 /// CHECKs, the seen and preference tables, the event columns and the
 /// partial indexes.
 #[crate::testing::cairn_test]
@@ -272,12 +271,12 @@ async fn the_inbox_schema(pool: PgPool) {
     assert!(appeal_def.contains("com.atproto.moderation.defs#reasonAppeal"));
 }
 
-///  schema (S4-01): the unique `(did, scope, key)` setting, the
+/// Migration 0015's schema: the unique `(did, scope, key)` setting, the
 /// unique set name and `(set_id, value)`, the CHECKs on scope and
 /// `manager_role`, the three new event types, the new columns null by
 /// default and the strike-expiry cursor row.
 #[crate::testing::cairn_test]
-async fn the_slice_4_schema(pool: PgPool) {
+async fn the_settings_sets_and_strikes_schema(pool: PgPool) {
     let setting = |scope: &'static str, role: Option<&'static str>| {
         let pool = pool.clone();
         async move {
@@ -425,13 +424,13 @@ async fn the_slice_4_schema(pool: PgPool) {
     assert_eq!(indexes.len(), 8, "{indexes:?}");
 }
 
-/// The  migration over a database at  schema holding rows:
+/// Migration 0015 over a database at the schema before it holding rows:
 /// each row keeps its hash and has the new columns null, so its chain
-/// content is as written (P8; `audit::tests` pins the hashes).
+/// content is as written (`audit::tests` pins the hashes).
 #[crate::testing::cairn_test(migrations = false)]
-async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
-    // The  migration, applied over the ones before it (later slices'
-    // migrations follow it).
+async fn the_0015_migration_applies_over_earlier_rows(pool: PgPool) {
+    // Migration 0015, applied over the ones before it (later migrations
+    // follow it).
     let last = 15;
     assert!(MIGRATOR.iter().any(|m| m.version == last));
     for m in MIGRATOR.iter().filter(|m| m.version < last) {
@@ -474,17 +473,17 @@ async fn the_slice_4_migration_applies_over_earlier_rows(pool: PgPool) {
     assert_eq!((score, until), (0, None));
 }
 
-///  (, (c), S5-10): over a database at the schema
+/// Migration 0018: over a database at the schema
 /// before it, rows keep their hashes; the back-fill derives `mod_tool_name`
 /// and `mod_tool_batch_id` from the stored bytes (a string, an integer's
 /// JSON text, a JSON null as none), is idempotent and resumes after an
 /// interruption, and `queryEvents batchId` then finds the older rows;
 /// editing a derived column does not break the chain.
 #[crate::testing::cairn_test(migrations = false)]
-async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
-    let  = 18;
-    assert!(MIGRATOR.iter().any(|m| m.version == ));
-    for m in MIGRATOR.iter().filter(|m| m.version < ) {
+async fn the_0018_migration_and_back_fill(pool: PgPool) {
+    let mig = 18;
+    assert!(MIGRATOR.iter().any(|m| m.version == mig));
+    for m in MIGRATOR.iter().filter(|m| m.version < mig) {
         sqlx::raw_sql(&migration_sql(m.version))
             .execute(&pool)
             .await
@@ -517,7 +516,7 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
         .fetch_all(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(&migration_sql())
+    sqlx::raw_sql(&migration_sql(mig))
         .execute(&pool)
         .await
         .unwrap();
@@ -557,9 +556,9 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(after, before);
-    // The migrations after , so `queryEvents` reads the current
-    // schema ( adds event columns it selects).
-    for m in MIGRATOR.iter().filter(|m| m.version > ) {
+    // The migrations after 0018, so `queryEvents` reads the current
+    // schema (0019 adds event columns it selects).
+    for m in MIGRATOR.iter().filter(|m| m.version > mig) {
         sqlx::raw_sql(&migration_sql(m.version))
             .execute(&pool)
             .await
@@ -606,14 +605,14 @@ async fn the_slice_5_migration_and_back_fill(pool: PgPool) {
     assert_eq!(super::audit::verify(&pool).await.unwrap(), unedited);
 }
 
-///  migration over a database holding earlier rows: each
-/// row keeps its hash and has its email columns null (P8; the chain content
+/// Migration 0019 over a database holding earlier rows: each
+/// row keeps its hash and has its email columns null (the chain content
 /// is pinned in `audit::tests`), and the action CHECK takes the new type.
 #[crate::testing::cairn_test(migrations = false)]
-async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
-    let  = 19;
-    assert!(MIGRATOR.iter().any(|m| m.version == ));
-    for m in MIGRATOR.iter().filter(|m| m.version < ) {
+async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
+    let mig = 19;
+    assert!(MIGRATOR.iter().any(|m| m.version == mig));
+    for m in MIGRATOR.iter().filter(|m| m.version < mig) {
         sqlx::raw_sql(&migration_sql(m.version))
             .execute(&pool)
             .await
@@ -624,7 +623,7 @@ async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(&migration_sql())
+    sqlx::raw_sql(&migration_sql(mig))
         .execute(&pool)
         .await
         .unwrap();
@@ -637,7 +636,7 @@ async fn the_slice_6_migration_applies_over_earlier_rows(pool: PgPool) {
     .unwrap();
     assert_eq!((after, line, delivered), (before, None, None));
     // The action CHECK accepts every type cairn writes after the last
-    // migration: modEventEmail, and  two, which 0018 added and
+    // migration: modEventEmail, and the two scheduling types, which 0018 added and
     // 0019 re-creates the constraint over.
     for t in crate::model::events::EventType::ALL {
         sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
@@ -664,7 +663,7 @@ fn migration_sql(version: i64) -> String {
         .to_string()
 }
 
-/// A report event row, as  writes one, at chain position `seq`.
+/// A report event row, as the first schema writes one, at chain position `seq`.
 async fn insert_report_event(pool: &PgPool, seq: i64) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO moderation_event
@@ -684,10 +683,10 @@ async fn insert_report_event(pool: &PgPool, seq: i64) -> i64 {
 }
 
 /// The report-layer migration on a database at 0003 that holds
-///  rows: the rows are kept unchanged with a null `mod_tool`, the
+/// earlier rows: the rows are kept unchanged with a null `mod_tool`, the
 /// cursor row is created, and a cursor row already present is not replaced.
 #[crate::testing::cairn_test(migrations = false)]
-async fn the_report_layer_migration_applies_over_slice_one_rows(pool: PgPool) {
+async fn the_report_layer_migration_applies_over_earlier_rows(pool: PgPool) {
     for v in [1, 2, 3] {
         sqlx::raw_sql(&migration_sql(v))
             .execute(&pool)
@@ -1135,10 +1134,7 @@ async fn safelink_event_checks_and_sequence(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        fks, 0,
-        "no foreign key: a former member's DID stays"
-    );
+    assert_eq!(fks, 0, "no foreign key: a former member's DID stays");
 
     let idx: Vec<String> = sqlx::query_scalar(
         "SELECT indexname::text FROM pg_indexes
@@ -1345,7 +1341,7 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     insert("modEventComment", "app.bsky.feed.post/1", 1)
         .await
         .unwrap();
-    // Another record of the same author: no collision.
+    // Another record of the same author: no collision (narrows Ozone).
     insert("modEventComment", "app.bsky.feed.post/2", 2)
         .await
         .unwrap();
@@ -1365,7 +1361,7 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     );
 }
 
-/// The v85 label migration: it refuses a non-empty
+/// The label seq migration (0003): it refuses a non-empty
 /// `label` table, and adds `seq` with UNIQUE `(src, seq)`.
 #[crate::testing::cairn_test(migrations = false)]
 async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool) {
@@ -1440,14 +1436,14 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
     assert_eq!(violation(e).0, "23502");
 }
 
-/// the relay-verification migration
-/// over a database at 0005 holding  relay rows. Every pre-existing
+/// The relay-verification migration
+/// over a database at 0005 holding earlier relay rows. Every pre-existing
 /// relay version reads unverified / not_checked, every record and sync
-/// hosting row not_checked with evidence_at = received_at (a 
+/// hosting row not_checked with evidence_at = received_at (an earlier
 /// delete row stays evidence), account rows stay unclassed, and the
 /// constraints refuse out-of-domain values.
 #[crate::testing::cairn_test(migrations = false)]
-async fn the_relay_verification_migration_applies_over_slice_one_relay_rows(pool: PgPool) {
+async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: PgPool) {
     for v in 1..=5 {
         sqlx::raw_sql(&migration_sql(v))
             .execute(&pool)
@@ -1659,7 +1655,7 @@ async fn the_relay_verification_migration_applies_over_slice_one_relay_rows(pool
         .await
         .expect_err("found needs a CID");
     assert_eq!(violation(e).0, CHECK_VIOLATION);
-    // Deleting the hosting row (the L55 purge) takes its bundles with it.
+    // Deleting the hosting row (the purge) takes its bundles with it.
     sqlx::query("DELETE FROM hosting_event WHERE id = $1")
         .bind(hosting_id)
         .execute(&pool)
@@ -1701,7 +1697,7 @@ async fn column_exists(pool: &PgPool, table: &str, column: &str) -> bool {
     .unwrap()
 }
 
-/// #289: the restore-state migration over a database at
+/// The restore-state migration over a database at
 /// 0006 holding an outbox row and a re-index note: the removed stamps and
 /// note columns are gone, the outbox row is kept, the check gains prism's
 /// answer, its end and outcome, one row per subject of any kind, and the
@@ -1872,11 +1868,11 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
     .expect("an abandoned note with prism's answer");
 }
 
-///  schema (S7-02): `report_stat` is unique per (date, group_key),
+/// Migration 0017's schema: `report_stat` is unique per (date, group_key),
 /// no column defaults to a time, `finalized` defaults to false, and the
 /// stats indexes exist.
 #[crate::testing::cairn_test]
-async fn the_slice_7_schema(pool: PgPool) {
+async fn the_report_stat_schema(pool: PgPool) {
     let insert = "INSERT INTO report_stat (date, group_key, computed_at)
                   VALUES ('2026-01-01', 'null|null|null', clock_timestamp())";
     sqlx::query(insert).execute(&pool).await.unwrap();

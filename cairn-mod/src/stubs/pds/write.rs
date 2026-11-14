@@ -1,5 +1,5 @@
-//! The PDS stub's record writes under an OAuth session (
-//! step 4): `com.atproto.repo.putRecord`, `createRecord` and
+//! The PDS stub's record writes under an OAuth session:
+//! `com.atproto.repo.putRecord`, `createRecord` and
 //! `deleteRecord` (an unpublish), each checked
 //! by [`crate::stubs::oauth::resource`] (a DPoP-bound token whose `sub` is
 //! the `repo` and whose scope covers `repo:<collection>`).

@@ -1,5 +1,4 @@
-//! The words the subject screen uses for relay verification (relay
-//! verification,;,).
+//! The words the subject screen uses for relay verification.
 //!
 //! Times beside verified claims are the signed rev's TID time, labelled as
 //! the author's clock; frame times stay labelled as the relay's (frame time)
@@ -140,7 +139,7 @@ pub fn hosting_record(r: &HostingRecord<'_>) -> String {
         }
         return format!("{s}{via}");
     }
-    //  wording for every other class, with its class beside it.
+    // The original wording for every other class, with its class beside it.
     let base = if delete {
         format!("relay reports a delete at {}", r.time)
     } else if r.held && !refused {

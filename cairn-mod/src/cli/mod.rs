@@ -47,10 +47,10 @@ pub enum Command {
     },
     /// Apply the database migrations.
     Migrate {
-        /// Run  contract step instead: drop the old
+        /// Run the multi-labeler upgrade's contract step instead: drop the old
         /// single-labeler uniqueness and validate the new foreign keys,
         /// while the new `cairn serve` serves. Refused until its first start
-        /// has backfilled and every  index is ready.
+        /// has backfilled and every multi-labeler index is ready.
         #[arg(long, conflicts_with = "owner")]
         contract: bool,
         /// The owner, named at install time: the DID (or
@@ -82,14 +82,14 @@ pub enum Command {
         #[arg(long, default_value = "both", value_parser = publish_service_record::Which::parse)]
         labeler: publish_service_record::Which,
     },
-    /// verification probes (built with the `probe` feature only).
+    /// First-run probes (built with the `probe` feature only).
     #[cfg(feature = "probe")]
     Probe {
         /// The probe to run.
         #[command(subcommand)]
         command: Box<probe::ProbeCommand>,
     },
-    /// verification stubs (built with the `stubs` feature only).
+    /// Test stubs (built with the `stubs` feature only).
     #[cfg(feature = "stubs")]
     Stubs {
         /// The first port's address; the stubs take consecutive ports.
@@ -232,8 +232,7 @@ async fn contract_loaded(loaded: &config::Loaded) -> ExitCode {
     }
 }
 
-/// The message of `cairn migrate` on an empty database without `--owner`
-///.
+/// The message of `cairn migrate` on an empty database without `--owner`.
 pub const NO_OWNER_MESSAGE: &str = "cairn migrate: this database has no members yet; name its owner with --owner <did> (the DID of the account installing cairn)";
 
 /// Whether the database is empty: no cairn migration applied
@@ -284,8 +283,8 @@ async fn owner_allowed_on_upgrade(pool: &sqlx::PgPool, did: &str) -> Result<bool
         .await
 }
 
-/// A DID, or a handle resolved over DNS TXT then HTTPS and checked both ways
-/// (issue ), as an account: the CLI's DID inputs.
+/// A DID, or a handle resolved over DNS TXT then HTTPS and checked both ways,
+/// as an account: the CLI's DID inputs.
 ///
 /// # Errors
 ///
@@ -405,7 +404,7 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
         return ExitCode::from(exit::DATABASE);
     }
     tracing::info!(event = "migrations_applied");
-    // : the indexes the sqlx set cannot build, on
+    // The multi-labeler indexes the sqlx set cannot build, on
     // every run, resuming after a failed one.
     if let Err(e) = db::indexes::build(&pool).await {
         tracing::error!(event = "labelers_index_failed", index = e.index, error = %crate::error::Error::from(e.source));
@@ -415,12 +414,12 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
         );
         return ExitCode::from(exit::DATABASE);
     }
-    //  A2: the one global audit chain re-linked into one chain
+    // The one global audit chain re-linked into one chain
     // per labeler, once, after checking it.
     if let Err(code) = relink_chains(&pool, "cairn migrate").await {
         return code;
     }
-    // : the derived `modTool` columns of earlier rows.
+    // The derived `modTool` columns of earlier rows.
     match db::audit::backfill_mod_tool(&pool).await {
         Ok(n) => tracing::info!(event = "mod_tool_backfill_done", rows = n),
         Err(e) => {
@@ -429,7 +428,7 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
             return ExitCode::from(exit::DATABASE);
         }
     }
-    // : materialize every report event not yet a ticket, with
+    // Materialize every report event not yet a ticket, with
     // the router's own batches, so `serve` starts with no backlog.
     match crate::workers::report_router::drain(&pool, loaded.config.service.did.as_str()).await {
         Ok(d) => {
@@ -447,7 +446,7 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
             return ExitCode::from(exit::DATABASE);
         }
     }
-    // : the owner, in one transaction with its audit row.
+    // The owner, in one transaction with its audit row.
     // If it fails the roster is as it was, so a fresh install is still
     // empty and still needs --owner.
     if let Some(account) = &owner_account {
@@ -526,8 +525,8 @@ mod tests {
     /// relaxation. `HttpClient::PROBE_PRISM_URL_BUILT` is an inherent
     /// constant of the probe module, which the `probe` feature alone
     /// compiles; an inherent constant wins over a trait's, so if that module
-    /// were ever built without the feature this sees `true` and fails (the
-    /// #69 pattern). The command line has no `probe` subcommand either.
+    /// were ever built without the feature this sees `true` and fails.
+    /// The command line has no `probe` subcommand either.
     #[cfg(not(feature = "probe"))]
     #[test]
     #[allow(clippy::assertions_on_constants)]
@@ -599,7 +598,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         .unwrap()
     }
 
-    /// item 1b: on an empty database `--owner` is required, and a bad
+    /// On an empty database `--owner` is required, and a bad
     /// one refused, before anything is applied.
     #[crate::testing::cairn_test(migrations = false)]
     async fn migrate_on_an_empty_database_needs_an_owner(pool: sqlx::PgPool) {
@@ -650,7 +649,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         assert_eq!(n, 1);
     }
 
-    ///: before the import, `--owner` names
+    /// Owners after an upgrade: before the import, `--owner` names
     /// only a DID already on the roster; the import keeps that owner.
     #[crate::testing::cairn_test]
     async fn migrate_owner_on_an_upgrade_names_only_a_roster_did(pool: sqlx::PgPool) {
@@ -704,7 +703,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         assert_eq!(applied, db::MIGRATOR.iter().count() as i64);
     }
 
-    /// ,: `cairn migrate` materializes the report events
+    /// `cairn migrate` materializes the report events
     /// it finds, with their original times, leaves the cursor at the highest
     /// report event id, and is idempotent.
     #[crate::testing::cairn_test(migrations = false)]

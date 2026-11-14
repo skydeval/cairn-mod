@@ -1,5 +1,4 @@
-//! The PDS stub (,,; "Reading the author's
-//! PDS").
+//! The PDS stub (reading the author's PDS).
 //!
 //! State:
 //!
@@ -29,7 +28,7 @@
 //! `getRepoStatus` answers it (`{active: false, status}`, or `RepoNotFound`
 //! for gone); `getLatestCommit` answers `200 {cid, rev}` for an active repo
 //! and `RepoTakendown`, `RepoDeactivated` or `RepoNotFound` otherwise, as
-//! expected-answers table says.
+//! the design's expected-answers table says.
 //!
 //! **Record reads of an inactive account** (`getRecord`, `listRecords`) pass
 //! through to the PDS's appview by default, as the reference PDS does: the
@@ -63,7 +62,7 @@
 //! Every route is in the request log (`GET /_stub/log`), so a test can read
 //! the order of the reads and that no `getRecord` was sent.
 //!
-//! **.**
+//! **OAuth, PLC and listings.**
 //!
 //! - `com.atproto.sync.listRepos` (unauthenticated, paged): every DID in
 //!   `repos`, in DID order, `{did, head, rev, active, status?}`; `limit`
@@ -80,7 +79,7 @@
 //! - Account creation for the wizard's step 3 ([`mod@account`]): the
 //!   standard `createAccount`, a trusted PDS's labeler-account calls, the
 //!   repo key, activation and sign-in; a managed account's record writes
-//!   through the trust link.
+//!   through the trust link ([`mod@locus`]).
 
 use std::time::Duration;
 

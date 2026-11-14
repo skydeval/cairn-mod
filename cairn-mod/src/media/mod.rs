@@ -114,8 +114,8 @@ pub struct Media {
     /// What serves a gated request.
     pub serve: Arc<dyn Serve>,
     /// `[dev] media_allow_http10` (a `stubs` build only): answer
-    /// HTTP/1.0 on `/ui/media/` instead of `505`, for positive
-    /// control. Off by default.
+    /// HTTP/1.0 on `/ui/media/` instead of `505`, for a positive control
+    /// test. Off by default.
     #[cfg(feature = "stubs")]
     pub allow_http10: bool,
 }
@@ -124,8 +124,7 @@ pub struct Media {
 impl Media {
     /// Set only in a build with the `stubs` feature; a build without it has
     /// no such constant, and so no HTTP/1.0 switch. A test of the default
-    /// build checks that (as `HttpClient::STUB_ORIGINS_BUILT`, decisions
-    /// log ).
+    /// build checks that (as `HttpClient::STUB_ORIGINS_BUILT`).
     pub const HTTP10_SWITCH_BUILT: bool = true;
 }
 

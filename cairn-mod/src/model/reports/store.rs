@@ -1,5 +1,5 @@
-//! The report rows' writes shared by every report-layer path (
-//!,): a status change on a locked report and the activity row.
+//! The report rows' writes shared by every report-layer path: a status
+//! change on a locked report and the activity row.
 //!
 //! Callers lock the report row first (`OrderedTx::lock_report_rows`) and
 //! stamp every time with the transaction's report clock
@@ -153,7 +153,7 @@ pub struct NewActivity<'a> {
 
 /// Insert `a` and return the stored row. A `closeActivity` or
 /// `reopenActivity` also writes its reporter notification, in the same
-/// transaction (, S5: every closing and reopening path of the
+/// transaction (every closing and reopening path of the
 /// report layer comes through here).
 ///
 /// # Errors

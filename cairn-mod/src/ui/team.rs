@@ -1,5 +1,4 @@
-//! The Team screen and the labeler switcher (,;
-//! ), over [`crate::model::team`].
+//! The Team screen and the labeler switcher, over [`crate::model::team`].
 //!
 //! - **The switcher** (`GET /ui/labeler`, `POST /ui/labeler`): the labelers
 //!   where the member has an effective assignment (an instance role counts
@@ -19,9 +18,9 @@
 //!   instance role, disable and re-enable roster-wide, remove from the team
 //!   (every role).
 //!
-//! Every action goes through the service layer: hierarchy, a
+//! Every action goes through the service layer: the role hierarchy, a
 //! `config_change` row per change, nothing written on a refusal. A handle
-//! is resolved both ways (issue ); the DID is stored, the handle shown
+//! is resolved both ways; the DID is stored, the handle shown
 //! beside it.
 
 use askama::Template;

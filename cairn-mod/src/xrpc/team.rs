@@ -20,7 +20,7 @@
 //!   last DID as the cursor;
 //! - `listOnlineMembers`: members with an effective assignment on the
 //!   labeler other than a moderation labeler's public DID (its "service
-//!   owner", ) whose latest event or latest non-automated report
+//!   owner") whose latest event or latest non-automated report
 //!   activity is within the last 5 minutes (Ozone's
 //!   default window), latest first, `lastActive` the later of the two;
 //! - `addMember` assigns the token's wire default role on the labeler,
@@ -30,8 +30,8 @@
 //!   changes the role on the labeler only (never an instance role), and its
 //!   `disabled` sets the labeler's flag only; `400 MemberNotFound`, and a
 //!   service owner is never updated. `lastUpdatedBy` is the caller's DID. A
-//!   token with no wire default, and the verifier token (not implemented,
-//!  ), are `400 InvalidRequest`.
+//!   token with no wire default, and the verifier token (not implemented),
+//!   are `400 InvalidRequest`.
 //!
 //! Every time is the database clock.
 

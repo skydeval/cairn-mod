@@ -1,5 +1,4 @@
-//! The Context section and the Private posts listing ( "Context
-//!", "Reaching an account's posts"; L32, L35, L40, L53, L54, L67).
+//! The Context section and the Private posts listing.
 //!
 //! Every post here is shown as a client shows it, a private one decoded
 //! ([`super::preview::compact`]); a private post cairn has not captured yet
@@ -17,12 +16,12 @@
 //! of the DID cairn holds, and `GET /ui/private-posts?did=D` pages, prism
 //! first (E5 `author = D`); when that listing fails the page says so and
 //! lists from the author's PDS at once, and once it ends it offers
-//! "Continue with the author's PDS" (`source=pds`): the account check of
-//! "Reading the author's PDS" first, then `listRecords` 5 per page, nothing
+//! "Continue with the author's PDS" (`source=pds`): the account check
+//! first, then `listRecords` 5 per page, nothing
 //! listed for an inactive account.
 //!
-//! Every listing page re-checks the session (an active member, any role,
-//! L29) and the basis before any upstream call: no basis of A is `403
+//! Every listing page re-checks the session (an active member, any role)
+//! and the basis before any upstream call: no basis of A is `403
 //! NotRevealable`, no account basis is `403 NoAccountBasis`. An entry not a
 //! private post of the expected shape is dropped. Listings write no rows and
 //! log no record values.

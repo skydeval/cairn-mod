@@ -9,10 +9,8 @@
 //! - [`event_target`]: the report status a moderation event targets.
 //! - [`closed_at_change`]: the `closed_at` rule.
 //! - [`activity_metadata`], [`manual_activity_meta`], [`linked_activity_meta`]:
-//!   the lifecycle-key filter and the meta builders ( step 6,
-//!   "Effect").
-//! - [`check_caller_meta`] and [`check_no_nul`]: the input bounds of and
-//!  
+//!   the lifecycle-key filter and the meta builders.
+//! - [`check_caller_meta`] and [`check_no_nul`]: the input bounds.
 //! - [`router`]: the queue router's batch, the one part with
 //!   I/O.
 //!
@@ -33,8 +31,7 @@ use crate::model::events::{APPEAL_REASONS, EventType};
 /// The lexicon prefix of the report activity `$type`s.
 pub const ACTIVITY_TYPE_PREFIX: &str = "tools.ozone.report.defs#";
 
-/// The bound on a caller's activity `meta`, in bytes of its JSON form
-///.
+/// The bound on a caller's activity `meta`, in bytes of its JSON form.
 pub const MAX_META_BYTES: usize = 4096;
 
 /// A report ticket's status.
@@ -78,7 +75,7 @@ impl ReportStatus {
         Self::ALL.into_iter().find(|v| v.as_str() == s)
     }
 
-    /// The statuses this one may move to.
+    /// The statuses this one may move to (`VALID_TRANSITIONS`).
     pub fn allowed_targets(self) -> &'static [Self] {
         match self {
             Self::Open => &[Self::Closed, Self::Escalated, Self::Queued, Self::Assigned],
@@ -147,7 +144,7 @@ impl ActivityType {
 
     /// The type of a `createActivity` `activity.$type`: the prefix is
     /// removed when present, and the rest must be one of the six caller
-    /// types.
+    /// types ().
     ///
     /// # Errors
     ///
@@ -177,8 +174,8 @@ impl ActivityType {
     }
 }
 
-/// The status a moderation event targets when it carries `reportAction`
-///, with the activity it writes; `None` for every type that
+/// The status a moderation event targets when it carries `reportAction`,
+/// with the activity it writes; `None` for every type that
 /// changes no report.
 pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
     match event {
@@ -198,7 +195,7 @@ pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
         | EventType::UnmuteReporter
         | EventType::ScheduleTakedown
         | EventType::CancelScheduledTakedown
-        // : an email only links report ids, never changes a
+        // An email only links report ids, never changes a
         // status ([`action`]'s email branch).
         | EventType::Email => None,
     }
@@ -372,8 +369,8 @@ pub fn activity_metadata(meta: Option<&Map<String, Value>>) -> Option<Map<String
     })
 }
 
-/// The `meta` of an activity written by `createActivity` or `closeReports`
-///: the caller's `meta` with lifecycle keys removed,
+/// The `meta` of an activity written by `createActivity` or `closeReports`:
+/// the caller's `meta` with lifecycle keys removed,
 /// plus, for a `closeActivity`, `resolution: "noAction"` and, on an appeal
 /// report, `appealOutcome: "denied"`. Null only when the caller sent no
 /// `meta` and the activity is not a close.
@@ -436,8 +433,8 @@ pub fn linked_activity_meta(
     Some(Value::Object(meta))
 }
 
-/// Check a caller's activity `meta` (`createActivity`, `closeReports`;
-///,): an object whose JSON form is at most [`MAX_META_BYTES`]
+/// Check a caller's activity `meta` (`createActivity`, `closeReports`):
+/// an object whose JSON form is at most [`MAX_META_BYTES`]
 /// and holds no U+0000 in any key or string.
 ///
 /// # Errors

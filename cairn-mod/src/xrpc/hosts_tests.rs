@@ -1,5 +1,4 @@
-//!   as tests: the host map serving every identity's
-//! surface.
+//! The host map serving every identity's surface.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -146,7 +145,7 @@ fn doc_of(did: &str, origin: &str, key: &SigningKey) -> Value {
     })
 }
 
-///, , 9-1's note: the primary pair's served documents (and
+/// The primary pair's served documents (and
 /// `ozone-metadata.json`) are byte-identical to what the TOML-built
 /// documents were, `pds_url` and `repo_key` included; after the import
 /// they come from the database, so an edited `pds_url` is what is served.
@@ -246,7 +245,7 @@ async fn the_primary_pairs_documents_are_byte_identical_and_from_the_database(po
     );
 }
 
-///,, : a second moderation labeler's public origin
+/// A second moderation labeler's public origin
 /// serves its own `did.json` and `ozone-metadata.json`, names no other
 /// identity, and has no UI.
 #[crate::testing::cairn_test]
@@ -282,7 +281,7 @@ async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
     );
 }
 
-///,, : inbound service JWTs are per labeler: on each
+/// Inbound service JWTs are per labeler: on each
 /// moderation origin `aud` must be that labeler's DID (bare or
 /// `#atproto_labeler`); a token for L2 is refused on the primary's origin,
 /// and one for the primary on L2's.
@@ -352,9 +351,9 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
     assert_eq!(status, 401);
 }
 
-/// `design.md` for every twin (
-///): L2's twin host serves its `did.json` and its two label routes
-/// only, those only to prism's service JWT addressed to that twin, with
+/// Private labeler access for every twin: L2's twin host serves its
+/// `did.json` and its two label routes only, those only to prism's service
+/// JWT addressed to that twin, with
 /// the one 401 for every refusal; every other path is `404` with no body.
 #[crate::testing::cairn_test]
 async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
@@ -453,7 +452,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     assert_eq!(srcs, [L2]);
 }
 
-///, T6, item 1a (the views' part): a moderation labeler's compat
+/// A moderation labeler's compat
 /// views list its own labels only (its public identity's and its twin's),
 /// each with `src` = its public DID; the primary's list only the
 /// primary's.
@@ -514,7 +513,7 @@ async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
     }
 }
 
-///: a labels-only labeler's origin serves `did.json` and its two public
+/// A labels-only labeler's origin serves `did.json` and its two public
 /// label routes (and `/`, the profile redirect); `createReport` answers `400
 /// InvalidRequest` and writes nothing; everything else is `404` with no body.
 #[crate::testing::cairn_test]
@@ -583,7 +582,7 @@ async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool)
     }
 }
 
-///, : a lost identity's host answers `404` with no body on
+/// A lost identity's host answers `404` with no body on
 /// every path and never serves the primary's surface; a host a known
 /// identity holds wins over a lost one.
 #[crate::testing::cairn_test]
@@ -624,7 +623,7 @@ async fn a_lost_host_answers_404_on_every_path(pool: PgPool) {
     assert_eq!(status, 200);
 }
 
-///: while `key_dir` cannot be read, an unknown host answers `404`
+/// While `key_dir` cannot be read, an unknown host answers `404`
 /// instead of the primary's surface, except loopback (health probes);
 /// known hosts are served.
 #[crate::testing::cairn_test]
@@ -875,7 +874,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     assert!(!body.contains("LabelerRetired"), "{status} {body}");
 }
 
-///  A4, safety invariant (a): a twin's profile is served on the
+/// A twin's profile is served on the
 /// twin's own host only, to prism's service JWT addressed to that twin
 /// (the label routes' auth), with its labeler's definitions as `policies`,
 /// a stable `indexedAt` and an `ETag`; no public origin serves it, and it is

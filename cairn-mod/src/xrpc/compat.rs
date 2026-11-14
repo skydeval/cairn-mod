@@ -176,8 +176,7 @@ pub struct StatusRow {
     pub mute_reporting_until: Option<DateTime<Utc>>,
     /// The subject priority score.
     pub priority_score: i32,
-    /// The DID's `account_strike` active count, when it has a row (
-    ///).
+    /// The DID's `account_strike` active count, when it has a row.
     pub active_strike_count: Option<i64>,
     /// Its total count.
     pub total_strike_count: Option<i64>,
@@ -237,7 +236,7 @@ pub fn status_view(r: &StatusRow) -> Value {
     opt("lastReportedAt", r.last_reported_at.map(|t| time(t).into()));
     opt("lastAppealedAt", r.last_appealed_at.map(|t| time(t).into()));
     opt("appealed", r.appealed.map(Value::Bool));
-    // .
+    // Priority, reporter mute and strikes.
     v["priorityScore"] = r.priority_score.into();
     if let Some(t) = r.mute_reporting_until {
         v["muteReportingUntil"] = time(t).into();
@@ -256,7 +255,7 @@ pub fn status_view(r: &StatusRow) -> Value {
 }
 
 /// Labeler `labeler_id`'s status row of `(did, record_path)`, if any
-///.
+/// (each labeler's own case space).
 ///
 /// # Errors
 ///
@@ -301,8 +300,7 @@ pub async fn stored_identity(
         .await
 }
 
-/// The `labels` of a moderation view (, L66;
-/// , T6): the current labels on the subject `uri` of the
+/// The `labels` of a moderation view: the current labels on the subject `uri` of the
 /// origin's moderation labeler, from its public identity and its twin (the
 /// latest row per `(src, cid, val)` that is not negated and not expired, on
 /// the database clock), each presented with `src` = its public DID (the

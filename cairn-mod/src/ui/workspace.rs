@@ -1,5 +1,4 @@
-//! The workspace (batch panel) (,,; decisions
-//! log  T5; L23; L66).
+//! The workspace (batch panel).
 //!
 //! **The list.** Per team member on the server (`ui_workspace_item`, the
 //! stock UI keeps it in the browser): subjects (DIDs and at-URIs) the member
@@ -13,8 +12,7 @@
 //! **The action form** offers the stock UI's event types. A submit posts
 //! the selected subjects one chunk at a time ([`chunk_size`]: 25 for a
 //! takedown or reversal, 50 otherwise): each chunk is its
-//! own request (T5 moves the email batch to per-chunk posts; #91 moves every
-//! type), sized so its worst-case server time ([`chunk_bound_secs`]) stays
+//! own request, sized so its worst-case server time ([`chunk_bound_secs`]) stays
 //! under the 200 s proxy timeout with [`BUDGET_MARGIN_SECS`] to spare,
 //! under [`SUBMIT_PATH`], one of [`super::LONG_READ_ROUTES`]), and the
 //! answer carries the next chunk as an htmx form that posts itself on load,
@@ -31,8 +29,8 @@
 //! by default): `executeAt` is one database clock read for the request plus
 //! the chosen hours, or `executeAfter` that and `executeUntil` 8 hours
 //! later; a scheduled takedown from this form is permanent. A policy is
-//! required when the instance lists policies. Strike fields follow 
-//!; for Scheduled they come from the severity level's own
+//! required when the instance lists policies. Strike fields follow the
+//! action panel's; for Scheduled they come from the severity level's own
 //! `strikeCount` and `expiryInDays` (one action per chunk), with
 //! `strikeExpiresAt` measured from the execution time. A takedown or
 //! reversal sent as events also runs the action panel's strike-threshold
@@ -46,7 +44,7 @@
 //! account subjects only: the form's Email button posts to [`EMAIL_PATH`],
 //! under `/ui/email/` (one of [`super::LONG_READ_ROUTES`]), one chunk of at
 //! most [`EMAIL_CHUNK`] per post, its emails sent at once (the send path's
-//! slots queue them, ), the next chunk carried as above. Each is
+//! slots queue them), the next chunk carried as above. Each is
 //! its own service-layer `modEventEmail` with only `subjectLine`, `content`
 //! and `comment` (no strike fields, `policies` or `reportAction`), under
 //! [`EMAIL_WARNING`]. Per recipient, every `{{handle}}` is replaced,
@@ -59,7 +57,7 @@
 //! delivered, not attempted (`busy`, with **Send again**: that account alone,
 //! posted the same way) or refused. A chunk's handle lookups run at once
 //! beside nothing else, so they add at most one resolution's bound (about 5
-//! s) to whole-request bound (about 146 s): about 151 s, under the
+//! s) to the whole-request bound (about 146 s): about 151 s, under the
 //! 200 s proxy timeout.
 
 use askama::Template;
@@ -139,8 +137,8 @@ pub fn call_bound_secs(action: &str, mode: &str) -> u64 {
     }
 }
 
-/// How many subjects one chunk of `action` (`mode` for a takedown) holds
-///: small for the enforcing types, whose calls each
+/// How many subjects one chunk of `action` (`mode` for a takedown) holds:
+/// small for the enforcing types, whose calls each
 /// carry a capture and a PDS resolution, the stock UI's 50 for the rest, and
 /// 50 for a scheduled takedown (one `scheduleAction` per chunk).
 pub fn chunk_size(action: &str, mode: &str) -> usize {
@@ -387,7 +385,7 @@ pub struct WorkspaceTemplate<'a> {
     pub enforce: bool,
     /// Every listed subject is an account (Scheduled is offered).
     pub all_accounts: bool,
-    /// The member may send email.
+    /// The member may send email (moderator+).
     pub email: bool,
     /// [`EMAIL_WARNING`].
     pub email_warning: &'a str,
@@ -421,7 +419,7 @@ const PATHS: Paths = Paths {
     email: EMAIL_PATH,
 };
 
-/// Labeler `labeler_id`'s instance setting `key` (: instance
+/// Labeler `labeler_id`'s instance setting `key` (instance
 /// scope is the labeler), as names or keys.
 async fn instance_names(
     pool: &PgPool,
@@ -569,7 +567,7 @@ pub async fn add_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
     let typed = f.get("subject").trim();
     let subject = match parse_subject(typed) {
         Some(s) => Some(s),
-        // A handle (issue ): its account, resolved both ways.
+        // A handle: its account, resolved both ways.
         None if !typed.is_empty() && !typed.starts_with("at://") => {
             match st.flows.account(typed).await {
                 Ok(a) => parse_subject(&a.did),
@@ -698,7 +696,7 @@ fn refusal_text(e: &XrpcError) -> String {
 }
 
 /// The workspace `modTool` for `batch` of `size`, with `extra` meta merged
-/// ( `strikeExpiryDays`).
+/// (`strikeExpiryDays`).
 fn tool(batch: &str, size: usize, extra: Option<&[u8]>) -> Option<Vec<u8>> {
     let mut meta = json!({"batchId": batch, "batchSize": size});
     if let Some(m) = extra
@@ -714,8 +712,8 @@ fn tool(batch: &str, size: usize, extra: Option<&[u8]>) -> Option<Vec<u8>> {
         .map(mod_tool::ModTool::into_bytes)
 }
 
-/// The Scheduled action's strike fields from the severity level (
-///, one action per chunk), with the expiry from `start`.
+/// The Scheduled action's strike fields from the severity level (one
+/// action per chunk), with the expiry from `start`.
 async fn scheduled_strikes(
     st: &UiState,
     f: &Fields,
@@ -723,7 +721,7 @@ async fn scheduled_strikes(
     start: DateTime<Utc>,
 ) -> Result<Result<(), &'static str>, Error> {
     // The primary's lists: the workspace schedules through the primary's
-    // route until the labeler-aware action panel ( ).
+    // route until the labeler-aware action panel.
     let labeler = crate::model::labeler::PRIMARY;
     let mut c = st.pool.acquire().await?;
     let list = crate::model::settings::policy_list(&mut c, labeler, &st.service_did).await?;
@@ -873,7 +871,7 @@ async fn run_chunk(
 }
 
 /// Whether the form's action is a takedown or a reversal sent as events
-/// (not Scheduled): the types whose chunks run by DID with  strike
+/// (not Scheduled): the types whose chunks run by DID with the strike
 /// follow-ups ([`run_enforcing`]).
 fn enforcing(f: &Fields) -> bool {
     match f.get("action") {
@@ -1070,7 +1068,7 @@ async fn run_enforcing(
 }
 
 /// Whether `content` holds a `{{handle}}`, matched case-insensitively (a
-/// cairn choice, to match the case-insensitive replacement, ).
+/// cairn choice, to match the case-insensitive replacement).
 pub fn needs_handle(content: &str) -> bool {
     content.to_ascii_lowercase().contains("{{handle}}")
 }

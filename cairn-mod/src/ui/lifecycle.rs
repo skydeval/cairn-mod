@@ -8,7 +8,7 @@
 //!   does.
 //! - **Re-enable** a disabled labeler; publishing again stays a separate
 //!   step on the Publish tab.
-//! - **Delete** for good: every row of it
+//! - **Delete** for good ([`lifecycle::delete`]): every row of it
 //!   is removed, its DIDs freed and its documents no longer served. A draft
 //!   is deleted as it is; any other labeler is disabled and unpublished
 //!   first. The confirmation says so in plain words, and which of its

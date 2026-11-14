@@ -1,4 +1,4 @@
-//! appeal cases against the intake's fakes, and the account cascade.
+//! The appeal cases against the intake's fakes, and the account cascade.
 
 use std::time::Duration;
 

@@ -55,7 +55,7 @@ async fn status_of(e: &Env, nsid: &str, q: &str, who: &crate::auth::service::tes
     e.get(nsid, q, Some(who)).await.0
 }
 
-/// The preview matrix (S3-05): a non-member's preview of another DID is
+/// The preview matrix: a non-member's preview of another DID is
 /// `403 Forbidden` ("Unauthorized"), their own DID is fine, a triage
 /// member may preview, and a disabled member is a non-member.
 #[crate::testing::cairn_test]
@@ -148,7 +148,7 @@ pub(crate) fn account() -> Subject {
     Subject::account(AUTHOR).unwrap()
 }
 
-/// `getAccountStatus` (S3-06): each standing from the account row, the
+/// `getAccountStatus`: each standing from the account row, the
 /// epoch with no row, `expiresAt` during a running suspension only.
 #[crate::testing::cairn_test]
 async fn account_status(pool: PgPool) {
@@ -276,7 +276,7 @@ async fn seen_rows(pool: &PgPool, did: &str) -> Vec<(String, chrono::DateTime<ch
         .unwrap()
 }
 
-/// (S3-11): watermarks per section, never moved back, a future
+/// Watermarks per section, never moved back, a future
 /// `seenAt` clamped, an echoed `createdAt` marks its notification read, and
 /// the counts equal the `unreadOnly` lists.
 #[crate::testing::cairn_test]
@@ -413,7 +413,7 @@ async fn seen_markers_and_unread_counts(pool: PgPool) {
     assert_eq!((s, v["message"].as_str()), (400, Some("Invalid section")));
 }
 
-///,: a preview moves no watermark and changes no preference;
+/// A preview moves no watermark and changes no preference;
 /// `updateSeen` and `put` act on the caller only; defaults, a partial put
 /// and an empty put.
 #[crate::testing::cairn_test]
@@ -501,7 +501,7 @@ async fn previews_and_preferences(pool: PgPool) {
     );
 }
 
-///: "mark all read" then a new takedown leaves it unread, and an
+/// "Mark all read" then a new takedown leaves it unread, and an
 /// echoed `createdAt` marks it read, with the host clock 5 minutes ahead,
 /// then behind.
 #[crate::testing::cairn_test]
@@ -586,7 +586,7 @@ fn by_uri(v: &Value) -> std::collections::HashMap<String, Value> {
         .collect()
 }
 
-/// (S3-12): a takedown, a label and a 48-hour suspension list with
+/// A takedown, a label and a 48-hour suspension list with
 /// their action types and enforcement; a negation lists as `labelRemoved`
 /// and stamps `reversedAt`; `actionView.expiresAt` equals the
 /// enforcement's; a reported-only subject is not listed.
@@ -674,7 +674,7 @@ async fn the_author_inbox(pool: PgPool) {
     );
 }
 
-///: a permanent label re-applied at the same CID with a duration
+/// A permanent label re-applied at the same CID with a duration
 /// lapses when that ends; a later permanent one shows again (the latest
 /// row per `(uri, cid, val)`).
 #[crate::testing::cairn_test]
@@ -806,7 +806,7 @@ pub(crate) fn subject_q(uri: &str) -> String {
     )
 }
 
-///, (S3-13): `record` is the stored current version of a public
+/// `record` is the stored current version of a public
 /// record, omitted once it is edited or deleted, and never served for a
 /// private post (text or encoded), to the author or a member's preview.
 #[crate::testing::cairn_test]
@@ -888,7 +888,7 @@ async fn the_record_field(pool: PgPool) {
     }
 }
 
-/// summary (S3-13): reason types and days only; omitted when never
+/// The reports summary: reason types and days only; omitted when never
 /// reported; appeals excluded. And a 60-event history pages newest first,
 /// with reversals paired across pages.
 #[crate::testing::cairn_test]
@@ -1039,7 +1039,7 @@ pub(crate) async fn activity(
         .unwrap();
 }
 
-/// (S3-14): pending, then resolved by a linked takedown with its
+/// Pending, then resolved by a linked takedown with its
 /// action and scope, reopened, closed with no action; a moderator's own
 /// report is in the moderator's list; another's id is `NotFound`.
 #[crate::testing::cairn_test]
@@ -1117,7 +1117,7 @@ async fn reporter_outcomes(pool: PgPool) {
     assert_eq!(v["reports"][0]["id"], id);
 }
 
-/// and: no note, no other reporter, no
+/// No note, no other reporter, no
 /// moderator comment and no label value of a private post reaches the
 /// reporter; a legacy-token appeal is not listed; the closing race picks the
 /// highest-id close.
@@ -1193,7 +1193,7 @@ async fn reporter_privacy(pool: PgPool) {
     assert_eq!(g["resolution"]["actionTaken"], "labelRemoved");
 }
 
-///: a permanent claim moves the report's `updatedAt`, so it reads
+/// A permanent claim moves the report's `updatedAt`, so it reads
 /// unread, with no notification.
 #[crate::testing::cairn_test]
 async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
@@ -1229,7 +1229,7 @@ async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
     assert_eq!(v["unreadCounts"]["total"], 0, "no notification");
 }
 
-///, (S3-15): `getSubjects` answers in request order with 2b's
+/// `getSubjects` answers in request order with the report layer's
 /// redacted `subjectView`, a subject cairn holds nothing for included; the
 /// 100 cap and malformed subjects are `400`; a non-member is `401`.
 #[crate::testing::cairn_test]

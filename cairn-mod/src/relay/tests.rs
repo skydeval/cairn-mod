@@ -119,11 +119,11 @@ pub(super) use both_curves;
 
 /// A genuine `#commit` of `ops` at `rev` from `did`'s repo, carrying
 /// `blocks` as its record blocks (as given: forged, duplicated or none),
-/// with `since` as given (unsigned;  chain reads it) and the
+/// with `since` as given (unsigned; the chain reads it) and the
 /// builder's `prevData`. Every frame whose rev is a valid TID is checked
-/// through the verifier: its signature and every op verify
-///. A frame signed over a non-TID rev is
-/// `commit_invalid` by definition and is checked to be that.
+/// through the verifier: its signature and every op verify. A frame signed
+/// over a non-TID rev is `commit_invalid` by definition and is checked to
+/// be that.
 pub(super) fn signed_frame(
     seq: i64,
     did: &str,
@@ -251,7 +251,7 @@ pub(super) async fn last_rev(pool: &PgPool, relay: &str, did: &str) -> Option<St
 async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chain(pool: PgPool) {
     track(&pool, "a").await;
     let set = tracked_set(&pool).await;
-    // a current document, so the tracked op verifies and its block is
+    // A current document, so the tracked op verifies and its block is
     // stored at once (with none it would be parked, `pending`).
     let mut c1 = verifying_consumer(&pool, R1, &set).await;
     let (cid, block) = post("a");
@@ -388,9 +388,9 @@ async fn the_same_commit_from_both_relays_writes_one_row_and_each_chain_is_its_o
         Some("3kaaaaaaaab24")
     );
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
-    // no current document (the idle resolver), so each op is pending:
+    // No current document (the idle resolver), so each op is pending:
     // one bundle per (row, relay, commit), and the replay parks nothing new
-    //; nothing is stored until a bundle settles.
+    // nothing is stored until a bundle settles.
     assert_eq!(
         count(
             &pool,
@@ -486,7 +486,7 @@ async fn an_update_with_its_block_is_stored_as_relay_evidence_and_never_live(poo
     assert_eq!(count(&pool, "SELECT count(*) FROM hosting_event").await, 2);
     let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("snapshot_cid_unverified"), "{log}");
-    // the signed tree holds the claimed CID, so the op is verified,
+    // The signed tree holds the claimed CID, so the op is verified,
     // without content.
     let held: Option<bool> = sqlx::query_scalar(
         "SELECT content_held FROM hosting_event WHERE cid = $1 AND verification = 'verified'",
@@ -576,7 +576,7 @@ async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
     );
 }
 
-/// the consumer holds the resolver and
+/// The consumer holds the resolver and
 /// never fetches through it; `#identity` of a tracked DID from relay A makes
 /// no document current for A until a later-started fetch, relay B and an
 /// untracked DID unaffected.

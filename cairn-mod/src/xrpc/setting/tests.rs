@@ -27,7 +27,7 @@ async fn rows(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// : an admin's instance options round-trip with the service DID
+/// An admin's instance options round-trip with the service DID
 /// as `did`, `createdBy` and `lastUpdatedBy`, and the log names the admin;
 /// a personal option is the caller's own; `prefix` is literal; pages by id.
 #[crate::testing::cairn_test]
@@ -140,7 +140,7 @@ async fn options_round_trip_and_list(pool: PgPool) {
     assert_eq!((s, v["message"].as_str()), (400, Some("invalid cursor")));
 }
 
-/// ,: on labeler 2's origin the setting calls read and
+/// On labeler 2's origin the setting calls read and
 /// write labeler 2's options (instance and personal); the primary's origin
 /// never sees them, and labeler 2 never sees the primary's.
 #[crate::testing::cairn_test]
@@ -211,7 +211,7 @@ async fn each_labelers_origin_has_its_own_options(pool: PgPool) {
     assert_eq!(keys(&v), ["tools.ozone.primary.only"]);
 }
 
-/// : the gates, each refusal writing nothing; a moderator's remove
+/// The gates, each refusal writing nothing; a moderator's remove
 /// of an admin row leaves it; an upsert omitting `managerRole` clears it.
 #[crate::testing::cairn_test]
 async fn the_setting_gates(pool: PgPool) {
@@ -349,7 +349,7 @@ async fn the_setting_gates(pool: PgPool) {
     assert_eq!(e.post(UPSERT_OPTION, &admin_row, Some(&o)).await.0, 401);
 }
 
-/// : each validator rule refused with Ozone's message and no row
+/// Each validator rule refused with Ozone's message and no row
 /// written; `null` is `400`, not `500`; a moderator may create an absent
 /// admin-managed key.
 #[crate::testing::cairn_test]

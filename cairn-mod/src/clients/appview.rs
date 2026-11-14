@@ -47,7 +47,7 @@ pub const GET_LIST: &str = "app.bsky.graph.getList";
 pub const GET_FEED_GENERATOR: &str = "app.bsky.feed.getFeedGenerator";
 /// `app.bsky.actor.getProfile`.
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
-/// `app.bsky.feed.getAuthorFeed`.
+/// `app.bsky.feed.getAuthorFeed` (the account `lang:` tag).
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
 
 /// A public appview client. Cheap to clone.
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(stub.requests().len(), 1, "no call for a list");
     }
 
-    ///: one unauthenticated `getAuthorFeed` call with `actor` alone
+    /// One unauthenticated `getAuthorFeed` call with `actor` alone
     /// (Ozone's default first page); each item's post `langs`, a repost's
     /// included; a `501` or a body without `feed` is no answer.
     #[tokio::test]

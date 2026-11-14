@@ -1,7 +1,6 @@
-//! The E5 re-read against the intake's fakes ( "Stale E5 after
-//! fallback", "Two-step drain", "Not yet indexed" (both), "Lasting
-//! disagreement";; "The same rule
-//! at prism", the PDS check under cairn's own takedown).
+//! The E5 re-read against the intake's fakes: stale E5 after a fallback,
+//! the two-step drain, not yet indexed, lasting disagreement, the pause from
+//! label rows, and the PDS check under cairn's own takedown.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -416,7 +415,7 @@ async fn not_yet_indexed_after_an_e5_no_record_read(pool: PgPool) {
     assert!(s.next_in.unwrap() <= 300.0, "{s:?}");
 }
 
-///, : an "E5 has no record" read stores v1
+/// An "E5 has no record" read stores v1
 /// from the PDS; the PDS then records the deletion; E5 answers
 /// `RecordNotFound`; prism drains the create late. The post stays deleted:
 /// v1 is flagged although no fallback stored it, so the `RecordNotFound`
@@ -589,7 +588,7 @@ async fn lasting_disagreement(pool: PgPool) {
     assert!(s.due && !s.stopped && s.at_stop.is_none(), "{s:?}");
 }
 
-/// an account taken down for 41 days, then reversed: no re-read while
+/// An account taken down for 41 days, then reversed: no re-read while
 /// the label is active; the first comes once the negation is 5 minutes old,
 /// whatever the backoff; the limit has not fallen (the takedown is paused
 /// time). A grace that expired with prism never restoring: the pause ends at
@@ -692,7 +691,7 @@ async fn no_reread_while_e5_is_down(pool: PgPool) {
     assert!(st(&pool).await.due);
 }
 
-///: the PDS check is a failed read under
+/// The same rule at prism: the PDS check is a failed read under
 /// cairn's own takedown (a record row for that PDS): the PDS cannot speak
 /// for the record, so the re-read takes E5's live state and clears the
 /// marker, with no "still disagrees" stop.
@@ -765,12 +764,12 @@ async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<
     tx.commit().await.unwrap();
 }
 
-///:
-/// E5 and the PDS both answer `RecordNotFound`, so no version is stored and
-/// no flag can hold the deletion. A later `RecordNotFound` keeps the marker
-/// (no PDS call); prism's late create is held; the re-read settles it from
-/// the PDS; only once E5 has served the URI does its `RecordNotFound` clear
-/// the marker. The live state is never current.
+/// "Never captured, then a stale create": E5 and the PDS both answer
+/// `RecordNotFound`, so no version is stored and no flag can hold the
+/// deletion. A later `RecordNotFound` keeps the marker (no PDS call); prism's
+/// late create is held; the re-read settles it from the PDS; only once E5 has
+/// served the URI does its `RecordNotFound` clear the marker. The live state
+/// is never current.
 #[crate::testing::cairn_test]
 async fn never_captured_then_a_stale_create(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
@@ -848,7 +847,7 @@ async fn never_captured_then_a_stale_create(pool: PgPool) {
     );
     assert_eq!(served(&pool).await.1.as_deref(), Some("pds"));
 
-    // (r100 ): the author re-creates
+    // "Re-created at the same URI": the author re-creates
     // the post (v2) and deletes it before prism drains v2's create. The relay
     // stores v2; the follow-up's PDS-only reading records the deletion again
     // and resets the column, so prism's `RecordNotFound` keeps the marker
@@ -904,10 +903,10 @@ async fn never_captured_then_a_stale_create(pool: PgPool) {
     );
 }
 
-/// send-time rule (r101 ; two-sided per r102): an E5 answer whose request
-/// was sent before another path's PDS reading of the deletion committed does
-/// not count for that reading; the same answer sent after its `state_at`
-/// does. Both times are the database clock.
+/// The send-time rule (two-sided): an E5 answer whose request was sent before
+/// another path's PDS reading of the deletion committed does not count for
+/// that reading; the same answer sent after its `state_at` does. Both times
+/// are the database clock.
 #[crate::testing::cairn_test]
 async fn the_send_time_rule(pool: PgPool) {
     let h = intake(&pool, scoped(Mode::Community));
@@ -1098,7 +1097,7 @@ async fn a_row_from_before_the_migration_keeps_its_marker(pool: PgPool) {
     assert!(s.deleted && !s.marker, "{s:?}");
 }
 
-///  A6 (safety point (d)): the re-read of a public record prism
+/// The re-read of a public record prism
 /// does not index is skipped, not failed: no E5 call, the episode stops as
 /// `not_held`. In `kryphocron_only` that is every public record; in
 /// `community` a non-member's; a member's is attempted as before.

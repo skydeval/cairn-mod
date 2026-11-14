@@ -1,5 +1,5 @@
-//! The composer, the Communication section and the templates screen
-//!: every step through the real
+//! The composer, the Communication section and the templates screen:
+//! every step through the real
 //! router and `emitEvent` route, the send path the scripted [`FakeMailer`].
 
 use std::sync::Arc;
@@ -173,7 +173,7 @@ async fn emails(pool: &PgPool) -> i64 {
 }
 
 /// The routes every email form posts to are under `/ui/email/`, a long-read
-/// prefix of the shipped proxy templates (#68, T3).
+/// prefix of the shipped proxy templates.
 #[test]
 fn every_email_post_is_a_long_read_route() {
     for p in [
@@ -202,7 +202,7 @@ fn the_receive_check_is_a_host_suffix_test() {
     assert!(!can_receive(Some(&u("https://pds.pds-host.example")), &[]));
 }
 
-///: the account screen shows a moderator the composer under the fixed
+/// The account screen shows a moderator the composer under the fixed
 /// warning; triage gets neither composer nor panel form; no record text is
 /// pre-filled.
 #[crate::testing::cairn_test]
@@ -227,7 +227,7 @@ async fn the_composer_is_for_moderators(pool: PgPool) {
     assert_eq!(s, 403);
 }
 
-/// receive check: an account whose PDS is not listed gets the
+/// The receive check: an account whose PDS is not listed gets the
 /// sentence and Send anyway in place of the composer; Send anyway opens it.
 #[crate::testing::cairn_test]
 async fn an_unlisted_pds_offers_send_anyway(pool: PgPool) {
@@ -248,7 +248,7 @@ async fn an_unlisted_pds_offers_send_anyway(pool: PgPool) {
     assert!(frag.contains("name=\"subject_line\""));
 }
 
-/// : staging sends nothing and writes nothing (the countdown
+/// Staging sends nothing and writes nothing (the countdown
 /// box carries the send form, triggered after 10 s); Undo puts the
 /// composer back, again sending nothing; the countdown's own post sends
 /// once, rendered from markdown.
@@ -299,7 +299,7 @@ async fn undo_sends_nothing_and_the_countdown_sends_once(pool: PgPool) {
     assert_eq!(e.mailer.sends().len(), 1);
 }
 
-///: the `###…###` guard must be confirmed before the countdown.
+/// The `###…###` guard must be confirmed before the countdown.
 #[crate::testing::cairn_test]
 async fn the_placeholder_guard_must_be_confirmed(pool: PgPool) {
     let e = env(&pool, &["pds.example"]).await;
@@ -319,7 +319,7 @@ async fn the_placeholder_guard_must_be_confirmed(pool: PgPool) {
     assert!(frag.contains("load delay:10s"), "{frag}");
 }
 
-/// : a `busy` outcome says Not attempted and offers Send again,
+/// A `busy` outcome says Not attempted and offers Send again,
 /// which carries the same text and no strike fields (the panel's policy and
 /// severity are dropped), so the strikes count once.
 #[crate::testing::cairn_test]
@@ -367,7 +367,7 @@ async fn send_again_after_busy_carries_no_strikes(pool: PgPool) {
     assert_eq!(e.mailer.sends().len(), 2);
 }
 
-/// and : an email event's content is shown as escaped
+/// An email event's content is shown as escaped
 /// source text, never markup; a not-delivered latest email gets the
 /// account screen's sentence; an email logged without content says so;
 /// the Events screen's "Email not delivered" filter keeps only those.
@@ -423,7 +423,7 @@ async fn email_events_show_as_text_with_their_badges(pool: PgPool) {
     assert!(!only.contains(&cell(logged)));
 }
 
-///: triage gets no templates screen; a moderator creates a template
+/// Triage gets no templates screen; a moderator creates a template
 /// (the note and placeholders shown), sees a duplicate refused on the form,
 /// edits it keeping its language, and deletes it once confirmed.
 #[crate::testing::cairn_test]
@@ -566,7 +566,7 @@ async fn configure_policies(pool: &PgPool) {
     }
 }
 
-/// : with the strike-email template configured and the
+/// With the strike-email template configured and the
 /// account's PDS listed, the takedown form carries the automated email
 /// slot; the composed email names the handle and the linked policy, carries
 /// no "Bluesky" string and no `{{recordContent}}` value; after the takedown
@@ -773,7 +773,7 @@ fn a_handle_placeholder_is_found_case_insensitively() {
     assert!(!needs_handle("Hi handle"));
 }
 
-/// : the workspace's email posts one chunk of 25 at a
+/// The workspace's email posts one chunk of 25 at a
 /// time under `/ui/email/`, the next carried in the answer; every account
 /// gets its own `{{handle}}` (any case), from the stored identity or, for an
 /// account cairn stores none for, an identity resolution; an account with
@@ -869,7 +869,7 @@ async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
     assert_eq!(emails(&pool).await, 26, "a refused account writes nothing");
 }
 
-///: empty content refuses the whole submit, triage cannot email, and a
+/// Empty content refuses the whole submit, triage cannot email, and a
 /// `busy` account says not attempted with Send again, which posts that
 /// account alone; the screen offers the Email button to moderators only.
 #[crate::testing::cairn_test]
@@ -919,7 +919,7 @@ async fn the_workspace_email_refusals_and_send_again(pool: PgPool) {
     assert!(!page.contains(EMAIL_PATH));
 }
 
-/// N5: the per-recipient handle lookup writes no row, whether it
+/// The per-recipient handle lookup writes no row, whether it
 /// reads the stored identity or resolves the DID.
 #[crate::testing::cairn_test]
 async fn the_handle_lookup_writes_no_rows(pool: PgPool) {

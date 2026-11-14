@@ -1,19 +1,15 @@
-//! cairn's own takedown is not a deletion ( "cairn's own
-//! takedown is not a deletion", "The rule covers the whole read", "The same
-//! rule at prism"; restore window;; L54,
-//! L60, L67).
+//! cairn's own takedown is not a deletion.
 //!
 //! One predicate, used by every path that reads the author's PDS and by the
 //! media handler. It is the same in every mode: a PDS can hold cairn's
 //! takedown only where an outbox row was written.
 //!
 //! **Rows for the host the read was sent to.** A row is for that host when
-//! its stored `target_url` or `target_did` equals the host's normalized URL
-//!, or equals any identity (`url`, `did`, `previous`
+//! its stored `target_url` or `target_did` equals the host's normalized URL,
+//! or equals any identity (`url`, `did`, `previous`
 //! entries) of a configured `[[enforcement.pds]]` target one of whose
 //! identities is that URL. A row whose target is no longer configured still
-//! matches by its stored URL, so a renamed target keeps its rows (
-//! ).
+//! matches by its stored URL, so a renamed target keeps its rows.
 //!
 //! **May still be applied.** `applied`, or `pushed_applied` (what the PDS
 //! last confirmed holding), or a push not yet confirmed
@@ -25,8 +21,8 @@
 //! `pushed_confirmed_at` is at or after the read's send time less
 //! `[enforcement] reversal_settle_secs`, or the send time is in the 7-day
 //! restore window and the host is in the restore target set. The send time
-//! and `pushed_confirmed_at` are both cairn's process clock (
-//! #62); they are compared only with each other.
+//! and `pushed_confirmed_at` are both cairn's process clock; they are compared
+//! only with each other.
 //!
 //! **The restore window.** For 7 days after `cairn admin
 //! restored` (`service_state.restore_at`), every read sent to a host in the
@@ -42,14 +38,14 @@
 //! account row it is `source_asserted`, sets no live state, and still joins
 //! a covered set (the account-row rule wins over the window).
 //!
-//! **The same rule at prism (L54, [`OwnTakedownRule::under_prism_takedown`]).**
+//! **The same rule at prism ([`OwnTakedownRule::under_prism_takedown`]).**
 //! A URI is under cairn's takedown at prism while cairn has an active
 //! `!takedown` on the URI or on its DID from any identity of the instance
-//! (: with the primary pair alone, the URI's own labeler and the
+//! (with the primary pair alone, the URI's own labeler and the
 //! public labeler), and after that label's negation until E5 next serves a
 //! version of the URI (`subject_record_state.e5_served_at` later than the
 //! negation's row) or `[prism] restore_grace_hours` pass, whichever comes
-//! first. Judged on the database clock ( S13): the label rows'
+//! first. Judged on the database clock: the label rows'
 //! times and `e5_served_at` are database times.
 
 use std::future::Future;
@@ -80,14 +76,14 @@ pub enum Covered<'a> {
         /// Its author.
         did: &'a str,
     },
-    /// A blob: its blob row, and the account row.
+    /// A blob (the media handler): its blob row, and the account row.
     Blob {
         /// The author.
         did: &'a str,
         /// The blob CID, canonical CIDv1 base32.
         cid: &'a str,
     },
-    /// The account alone: its account row.
+    /// The account alone (a listing): its account row.
     Account {
         /// The DID.
         did: &'a str,
@@ -130,8 +126,8 @@ impl Judgment {
 
     /// Whether a version from this read is first-party (`author_pds`, sets
     /// the live state): not under an account row, and, in the window, only
-    /// when the same request's account check showed the repo active
-    ///. Otherwise it is `source_asserted` with no live state.
+    /// when the same request's account check showed the repo active.
+    /// Otherwise it is `source_asserted` with no live state.
     pub fn version_first_party(self, account_active: bool) -> bool {
         !self.account_row && (!self.window || account_active)
     }
@@ -151,8 +147,7 @@ pub trait OwnTakedownCheck: Send + Sync {
         sent_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<Judgment, sqlx::Error>> + Send;
 
-    /// Whether `uri` (by `did`) is under cairn's takedown at prism now
-    ///.
+    /// Whether `uri` (by `did`) is under cairn's takedown at prism now.
     fn under_prism_takedown(
         &self,
         conn: &mut PgConnection,
@@ -191,7 +186,7 @@ pub struct OwnTakedownRule {
 impl OwnTakedownRule {
     /// The rule over `targets`, with the settle margin, the primary pair's
     /// DIDs and prism's restore grace. (The label rules read every identity
-    /// of the instance, , so the twin's DID is not needed.)
+    /// of the instance, so the twin's DID is not needed.)
     pub fn new(
         targets: Vec<PdsTarget>,
         reversal_settle_secs: u32,
@@ -220,7 +215,7 @@ impl OwnTakedownRule {
         )
     }
 
-    /// The public labeler's DID.
+    /// The public labeler's DID (a DID's labels are its).
     pub fn public_labeler(&self) -> &str {
         &self.public_labeler
     }
@@ -248,7 +243,7 @@ impl OwnTakedownRule {
     }
 
     /// cairn's `!takedown` label rows on `uri` and on `did`, from **every**
-    /// identity of the instance (: these rules ask what cairn as
+    /// identity of the instance (these rules ask what cairn as
     /// a whole may have caused at prism; the `label` table holds only
     /// cairn's own identities' rows, and with the primary pair alone the
     /// rows are exactly the routed labeler's), oldest first per label, with
@@ -312,8 +307,8 @@ impl OwnTakedownRule {
         Ok((open(&on_uri), open(&on_did)))
     }
 
-    /// The E5 re-read episode's **paused time** since `since` ( "E5
-    /// re-read", ): the length of the union of the intervals during
+    /// The E5 re-read episode's **paused time** since `since`: the length of
+    /// the union of the intervals during
     /// which an active `!takedown` on the URI or its DID existed, from its
     /// label row to its negation's row (still open while not negated), each
     /// extended to the negation plus `restore_grace_hours`, or to

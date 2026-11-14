@@ -1,5 +1,4 @@
-//! Per-relay chains and gaps (, "A DID gap
-//! is persisted at once", "Where the chain is written", "Gaps").
+//! Per-relay chains and gaps.
 //!
 //! Each relay keeps its own `relay_chain` row per DID: a commit counts only
 //! on the chain of the relay that delivered it, so one relay can never move
@@ -21,8 +20,7 @@
 //! A commit at or below `last_rev` (a replay) never makes a gap, and fills
 //! the missing rev it matches, on its own relay's chain only.
 //!
-//! **Which frames step (relay-verification,; "Which
-//! frames take a chain step",  T4).** A frame with a
+//! **Which frames step.** A frame with a
 //! commit-level keyless failure takes no step: [`count_only`] updates the
 //! day counter and leaves `last_rev`, `missing_revs` and `last_data`
 //! alone. A frame whose signature verified now steps with
@@ -474,8 +472,7 @@ pub struct SyncStep {
     pub reset: bool,
 }
 
-/// A `#sync` of a tracked DID (; "A DID gap is persisted at
-/// once"): a `sync` hosting row with its class and a DID gap, always; the
+/// A `#sync` of a tracked DID: a `sync` hosting row with its class and a DID gap, always; the
 /// relay's chain is reset (`last_rev` = the signed rev, missing revs
 /// cleared, `last_data` = the commit's `data`) only when the `#sync`
 /// verified, its rev is above `last_rev` (or there is none) and not more

@@ -1,12 +1,12 @@
-//! The notification producers (; `ozone/inbox/producers.ts`,
-//! `ozone/report/notifications.ts`; S4, S5; T2, T3).
+//! The notification producers (`ozone/inbox/producers.ts`,
+//! `ozone/report/notifications.ts`).
 //!
 //! **Moderation-event producer**, inside [`crate::model::events::write_event`]
 //! for every event written through the common event path, after the fold:
 //!
 //! 1. **standing before** ([`standing_applies`]): for a takedown or
 //!    reverseTakedown on any subject, and a mute, unmute, reporter mute or
-//!    reporter unmute on an account (), the
+//!    reporter unmute on an account, the
 //!    subject DID's standing is read before the fold, under the chain-tip
 //!    lock the transaction holds, at the event's own clock read;
 //! 2. **action**: with a public action type ([`super::action::action_type`]),
@@ -22,7 +22,7 @@
 //! events write none.
 //!
 //! **Report-activity producer** ([`after_activity`]), after every
-//! `closeActivity` and `reopenActivity` 2b writes, in the same transaction.
+//! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
 //! Escalation, routing, claims, queue moves and notes write none.
 
 use chrono::{DateTime, Utc};
@@ -63,12 +63,12 @@ pub fn subject_union(subject: &Subject, cid: Option<&str>) -> Value {
 pub fn standing_applies(ev: &Event) -> bool {
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => true,
-        // : reporter mute and unmute on an account too.
+        // Reporter mute and unmute on an account too.
         EventType::Mute
         | EventType::Unmute
         | EventType::MuteReporter
         | EventType::UnmuteReporter => !ev.subject.is_record(),
-        // : an email that carries a
+        // An email that carries a
         // strike count.
         EventType::Email => ev.strike_count.is_some(),
         _ => false,
@@ -177,7 +177,7 @@ struct ActivityReport {
 
 /// The report-activity producer, after a
 /// `closeActivity` or `reopenActivity` row `activity` is written, in the
-/// same transaction. Every 2b path (`createActivity`, each `closeReports`
+/// same transaction. Every report-layer path (`createActivity`, each `closeReports`
 /// batch, `reportAction` inside its event transaction) inserts its
 /// activities through [`crate::model::reports::store::insert_activity`],
 /// which calls this:

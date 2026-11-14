@@ -1,11 +1,11 @@
 //! Queue membership: `tools.ozone.queue.assignModerator`,
-//! `unassignModerator` and `getAssignments` (,,
-//! error codes; `ozone/api/queue/{assignModerator,unassignModerator}.ts`,
+//! `unassignModerator` and `getAssignments`
+//! (`ozone/api/queue/{assignModerator,unassignModerator}.ts`,
 //! , 262-392`).
 //!
 //! - `assignModerator`: `did` must be a DID (`400 InvalidRequest`, before
 //!   the role check); moderator+ (`403 Forbidden`); another DID needs an
-//!   admin (`403`); member check (`400 InvalidAssignment`); under the
+//!   admin (`403`); the member check (`400 InvalidAssignment`); under the
 //!   queue row's lock, a live, enabled queue (`400 InvalidAssignment`), and
 //!   a strict queue only by an admin's call (`403`, even for oneself). An
 //!   active membership is returned as is (a future-ending one made
@@ -77,8 +77,8 @@ fn rbac(caller: &str, role: Grants, did: &str) -> Result<(), XrpcError> {
 }
 
 /// Make `did` a member of queue `queue_id` of labeler `labeler_id` (another
-/// labeler's queue is `400 InvalidAssignment`, as a missing one, 
-///), called by `caller` with `role`.
+/// labeler's queue is `400 InvalidAssignment`, as a missing one),
+/// called by `caller` with `role`.
 ///
 /// # Errors
 ///

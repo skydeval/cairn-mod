@@ -1,7 +1,7 @@
 //! The OAuth server stub, its record writes and its PLC calls,
 //! driven by cairn's own OAuth client ([`crate::ui::oauth`]) where that
 //! client exists, and by its primitives (assertion, DPoP key, PKCE) for the
-//! publish session  adds.
+//! publish session.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,8 +208,8 @@ async fn a_token_for_another_account_is_refused_and_still_revoked() {
     assert_eq!(grants(&env)["access"].as_object().unwrap().len(), 1);
 }
 
-/// A request may ask only for scopes the client metadata declares (
-/// step 1): cairn's metadata declares the publish scopes (9-7), so they
+/// A request may ask only for scopes the client metadata declares: cairn's
+/// metadata declares the publish scopes, so they
 /// pass PAR, and anything else (`transition:generic`) is refused.
 #[tokio::test]
 async fn a_scope_the_client_metadata_does_not_declare_is_refused_at_par() {
@@ -225,7 +225,7 @@ async fn a_scope_the_client_metadata_does_not_declare_is_refused_at_par() {
 }
 
 /// A hand-driven client built from cairn's own primitives (its assertion,
-/// a DPoP key, PKCE), for the publish session  adds.
+/// a DPoP key, PKCE), for the publish session.
 struct Session {
     http: reqwest::Client,
     base: String,
@@ -569,8 +569,8 @@ async fn a_publish_session_writes_with_swap_record_until_revoked() {
     assert_eq!(env.pds.state()["records"][&uri]["value"], record(3));
 }
 
-/// A server that does not grant `identity:*` (  "Refused
-/// scopes"): refused at PAR, or left out of the token's scope, where the
+/// A server that does not grant `identity:*` (refused scopes): refused at PAR, or
+/// left out of the token's scope, where the
 /// PLC calls then answer `403`.
 #[tokio::test]
 async fn a_server_can_refuse_the_identity_scope_at_par_or_at_the_token() {
@@ -708,7 +708,7 @@ fn audit_cids(env: &Env) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// flow: the emailed code, a signed operation changing only the
+/// The PLC operation flow: the emailed code, a signed operation changing only the
 /// label key and endpoint, its submission forwarded to the PLC stub, and
 /// the PDS's `#identity` frame on the relay.
 #[tokio::test]
@@ -813,7 +813,7 @@ async fn the_plc_flow_signs_submits_forwards_and_announces() {
 }
 
 /// `signTamper`: the PDS returns an operation that also changes
-/// `alsoKnownAs`.
+/// `alsoKnownAs` (cairn must refuse to submit it).
 #[tokio::test]
 async fn sign_tamper_returns_an_operation_that_changes_also_known_as() {
     let env = env().await;
@@ -827,7 +827,7 @@ async fn sign_tamper_returns_an_operation_that_changes_also_known_as() {
     assert_ne!(op["alsoKnownAs"], current["alsoKnownAs"]);
 }
 
-/// 's submit controls: a refusal (`400`, never forwarded), a
+/// The submit controls: a refusal (`400`, never forwarded), a
 /// `504` forwarded later, and a forwarded operation whose answer is held
 /// past the client's patience.
 #[tokio::test]

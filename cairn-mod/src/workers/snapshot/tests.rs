@@ -1,6 +1,5 @@
-//! The retry pass against the intake's fakes ( "Attempt when the
-//! fallback opens", two workers one attempt, retry end, the
-//! private-post fallback).
+//! The retry pass against the intake's fakes (an attempt when the fallback
+//! opens, two workers one attempt, retry end, the private-post fallback).
 
 use std::time::Duration;
 
@@ -106,7 +105,7 @@ async fn a_due_row_is_read_on_the_background_class_and_moves_to_its_next_slot(po
     assert!(last > reported);
 }
 
-/// #296 on the worker: a retry whose E5 answer is a version of another
+/// On the worker: a retry whose E5 answer is a version of another
 /// collection stores nothing and leaves the row and live state alone.
 #[crate::testing::cairn_test]
 async fn a_retry_reading_a_version_of_another_collection_changes_nothing(pool: PgPool) {

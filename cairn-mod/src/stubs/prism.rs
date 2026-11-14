@@ -46,8 +46,7 @@
 //! - Every answer is checked against the committed lexicons before it is
 //!   sent; one that fails is `500 StubAnswerInvalid`.
 //!
-//! **prism's labeler lists (, item
-//! 4).** `labelers` (`{"did:web:l2.example": "public", "did:web:l2-twin…":
+//! **prism's labeler lists.** `labelers` (`{"did:web:l2.example": "public", "did:web:l2-twin…":
 //! "private"}`) lists more identities beside `publicLabeler` and
 //! `privateLabeler`, each in its role: a listed `private` one is treated as
 //! the private labeler is (E6 only, `tools.kryphocron.*` subjects), a
@@ -92,7 +91,7 @@ async fn xrpc(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    // Who asked is logged with the token's claims.
+    // Who asked is logged with the token's claims (the E6 caller).
     c.record_with(
         "GET",
         &format!("/xrpc/{nsid}"),
@@ -191,7 +190,7 @@ async fn edit_labelers(State(c): State<Ctl>, axum::Json(v): axum::Json<Value>) -
     StatusCode::NO_CONTENT
 }
 
-/// A `tools.kryphocron.*` record: the private labeler's role.
+/// A `tools.kryphocron.*` record: the private labeler's role at E6.
 fn private_subject(subject: &str) -> bool {
     subject
         .strip_prefix("at://")

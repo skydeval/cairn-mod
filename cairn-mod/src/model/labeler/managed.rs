@@ -1,5 +1,5 @@
-//! A managed account's record writes through the Locus trust link (
-//! A4, path a): no sign-in, signed by [`TrustLink`].
+//! A managed account's record writes through the Locus trust link
+//! (no sign-in, signed by [`TrustLink`]).
 //!
 //! - **The writes** ([`Managed`]): `putLabelerRecord`, `deleteLabelerRecord`
 //!   and `uploadLabelerBlob` ([`super::locus`] holds the contract). An

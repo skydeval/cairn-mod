@@ -1,12 +1,10 @@
-//! The moderator event path behind `tools.ozone.moderation.emitEvent`
-//! (,,,,,,; L36, L45, L54, L58,
-//! L60, L66, L67).
+//! The moderator event path behind `tools.ozone.moderation.emitEvent`.
 //!
 //! [`Intake::emit`] takes an [`Event`] whose request-shape checks, role check
 //! and value checks already ran (the handler,
 //! [`crate::xrpc::emit_event`]), with the caller's `subjectBlobCids` already
 //! canonical in [`Event::blob_cids`]. It is a service-layer function: a
-//! background caller ( scheduler) calls it with its own attribution
+//! background caller (the scheduler) calls it with its own attribution
 //! DID in `created_by`, no role check, its own [`EmitOptions`] (no cascade,
 //! the background E5 class) and tells "already taken down" apart with
 //! [`crate::model::events::is_already_taken_down`].
@@ -23,30 +21,30 @@
 //! 3. **the lock-free pre-check**: a takedown of a taken-down subject or a
 //!    reversal of one that is not (`400 InvalidRequest`), and the
 //!    `externalId` repeat (`400 DuplicateExternalId`); both run again under
-//!    the chain-tip lock.  lock-free pre-check and 
+//!    the chain-tip lock. The `reportAction` lock-free pre-check and the
 //!    protected-tag checks go after this step, before any external read;
 //! 4. **the reads**, with no lock held:
-//!    - a takedown resolves the subject's PDS target first (;
-//!      `503 PdsResolutionUnavailable`), then captures ( "The capture
-//!      before a takedown"): a record in the event transaction, an account's
+//!    - a takedown resolves the subject's PDS target first
+//!      (`503 PdsResolutionUnavailable`), then captures: a record in the event
+//!      transaction, an account's
 //!      profile and tracked records each in its own short transaction;
 //!    - any other event on an **untracked** subject, and a moderator's
 //!      report, reads the subject's sources as intake does;
-//!    - then, for an account or its profile,  author feed for the
+//!    - then, for an account or its profile, the author feed for the
 //!      language tagger ([`Intake::prefetch_feed`]);
 //! 5. **the event transaction**: the per-URI lock (a record event, or the
 //!    URI read), the versions read, the covered set and the caller's CIDs
 //!    (`400 RecordNotRead`, `400 BlobNotInRecord`), the event's own
 //!    `subjectBlobCids` (a record takedown's covered set or `[]`, a record
-//!    reversal's blob rows), the event and its fold.  report-row
-//!    step and  auto-tagger go right after the event, before the
+//!    reversal's blob rows), the event and its fold. The report-row
+//!    step and the auto-tagger go right after the event, before the
 //!    takedown, label, outbox and cascade steps. Then by type:
 //!    - **takedown**: the outbox rows by target match in every mode,
 //!      the `!takedown` / `!suspend` label, the deletion of the subject's
 //!      pending negations and (a `!takedown`) its re-index checks, and the
 //!      takedown re-read flag of each captured URI that calls for one;
 //!    - **reverseTakedown**: the reversal rows, the deferred or immediate
-//!      negations of, and the re-read flags cleared;
+//!      negations in reversal order, and the re-read flags cleared;
 //!    - **label**: its labels on the subject's labeler;
 //!    - an account acknowledge or takedown with
 //!      `acknowledgeAccountSubjects`: the cascade, when
@@ -58,9 +56,8 @@
 //! answer is `503 SubjectBusy` ([`busy_error`]), never a `500`.
 //!
 //! Author notifications are written by [`write_event`] alone. A
-//! version stored here joins its URI's applied takedowns after the event
-//!. `durationInHours` 0 is permanent (,
-//! [`Event::timed_hours`]).
+//! version stored here joins its URI's applied takedowns after the event.
+//! `durationInHours` 0 is permanent ([`Event::timed_hours`]).
 
 use chrono::{DateTime, Utc};
 use tokio::time::Instant;
@@ -90,9 +87,9 @@ use crate::relay::PreAdd;
 /// How one emit runs.
 #[derive(Debug)]
 pub struct EmitOptions<'a, I> {
-    /// Both labelers (each label goes to its subject's, L66).
+    /// Both labelers (each label goes to its subject's).
     pub labelers: &'a Labelers,
-    /// The request's deadline.
+    /// The request's deadline (10 s from its start).
     pub deadline: Instant,
     /// How many of an account capture's E5 calls are interactive (8 for a
     /// moderator's takedown, 0 for a background caller); the rest go
@@ -104,11 +101,11 @@ pub struct EmitOptions<'a, I> {
     /// it (a background caller stores the flag without cascading).
     pub cascade: bool,
     /// The caller-sent event's member grants (the XRPC method and the UI's
-    /// panels):  protected-tag checks run for it. `None`
+    /// panels): the protected-tag checks run for it. `None`
     /// for a background caller, which passes them.
     pub caller: Option<crate::auth::roles::Grants>,
-    ///  scheduler firing `scheduled_action` row `id` (an account
-    /// takedown,): the scope step is skipped (the scheduler checked
+    /// The scheduler firing `scheduled_action` row `id` (an account
+    /// takedown): the scope step is skipped (the scheduler checked
     /// scope per row on the background E1 class), the auto-tagger is not
     /// run, and the event transaction takes the row after the chain-tip lock
     /// ([`crate::model::scheduled::claim_for_fire`]) and marks it executed
@@ -121,23 +118,22 @@ pub struct EmitOptions<'a, I> {
     /// auto-tagger; the event takes the common path otherwise. `None` for
     /// every other caller.
     pub scheduled: Option<i64>,
-    /// : the send path a `modEventEmail` with `content` sends
+    /// The send path a `modEventEmail` with `content` sends
     /// through. `None` (a caller that sends no email) refuses such an
     /// email with `500` before anything is written.
     pub mailer: Option<&'a dyn Mailer>,
 }
 
-///  step 6a: a scope answer older than this (elapsed on the
-/// monotonic clock) is asked again before an email's transaction (
-/// request budget).
+/// A scope answer older than this (elapsed on the monotonic clock) is
+/// asked again before an email's transaction (the request budget).
 pub const EMAIL_RECHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
-///  step 5: how long the author-feed prefetch is awaited after
-/// the send ends (or after step 5, with no send); a later one is dropped.
+/// How long an email's author-feed prefetch is awaited after the send ends
+/// (or after the reads, with no send); a later one is dropped.
 pub const EMAIL_FEED_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Whether `did` has filed a report in cairn's log (,
-/// ): a `modEventReport` it created. Read from the log,
+/// Whether `did` has filed a report in cairn's log: a `modEventReport` it
+/// created. Read from the log,
 /// with no E1 call.
 ///
 /// # Errors
@@ -166,13 +162,13 @@ pub struct Emitted {
     pub target: Option<TargetMatch>,
     /// The `report_snapshot` row's status (a record event that read).
     pub snapshot: Option<SnapshotStatus>,
-    /// : an email's send outcome, when it sent (the UI's `busy` is
+    /// An email's send outcome, when it sent (the UI's `busy` is
     /// read from it; not a wire field).
     pub email: Option<Outcome>,
 }
 
-/// A takedown's `target_services` from its target match ( S11,;
-/// L67): `None` (`network`) when it writes or updates an enforcement outbox
+/// A takedown's `target_services` from its target match: `None` (`network`)
+/// when it writes or updates an enforcement outbox
 /// row (a designated PDS target matched, in any mode), else
 /// [`TARGET_APPVIEW`] (label-only: prism enforces it). Every takedown writer
 /// reaches it through [`Intake::emit`].
@@ -190,7 +186,7 @@ pub fn writes_labels(kind: EventType) -> bool {
 }
 
 /// How many times a caller-sent event's transaction runs when it fails in a
-/// way a new run can clear (#346, [`crate::error::retryable_sqlstate`]).
+/// way a new run can clear ([`crate::error::retryable_sqlstate`]).
 pub const TX_ATTEMPTS: u32 = 6;
 
 /// The pause before run `n + 1` of an event transaction: 20 ms, doubled
@@ -241,7 +237,7 @@ fn signer(labels: &[crate::model::labels::StoredLabel]) -> &str {
     labels.first().map_or("", |l| l.label.src.as_str())
 }
 
-///  report-row step: `reportAction`'s reports, locked
+/// The report-row step: `reportAction`'s reports, locked
 /// after the chain-tip lock and before any label or outbox row; an `ids`
 /// error fails the whole transaction.
 pub(crate) async fn report_action(
@@ -254,7 +250,7 @@ pub(crate) async fn report_action(
         .map(|_| ())
 }
 
-///  tag-service step: the `report:`, `lang:` and `embed:`
+/// The tag-service step: the `report:`, `lang:` and `embed:`
 /// auto-tags as one service-DID tag event, in this transaction, with the
 /// author feed fetched before it ([`Intake::prefetch_feed`]; `None` gives
 /// an account or profile no `lang:` tag, Ozone's failed-fetch case).
@@ -298,10 +294,9 @@ where
     ///
     /// Every refusal of the module docs, `503 SubjectBusy`, or `500`; none
     /// writes a row (an
-    /// account takedown's captures, committed before its event, excepted,
-    ///).
+    /// account takedown's captures, committed before its event, excepted).
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
-        // 0. : the event's labeler must have an identity for
+        // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
         // lock: `400 SubjectOutOfScope`.
         let identity = opts
@@ -314,7 +309,7 @@ where
             if restore::labels_held(&mut c).await.map_err(db_error)? {
                 return Err(restore::held_error());
             }
-            // : the identity it signs as unable to sign,
+            // The identity it signs as unable to sign,
             // before any read or lock (the label store checks again under
             // the chain-tip lock).
             if let Err(blocked) = identity.can_sign() {
@@ -326,7 +321,7 @@ where
         let tracked = is_tracked(&self.pool, &ev.subject)
             .await
             .map_err(db_error)?;
-        // : a reporter mute is also
+        // A reporter mute is also
         // admitted, in every mode and while unscoped, on a DID that has
         // filed a report in cairn's log; the log is read first, so E1 is
         // called only when it finds none. An untracked unmute is admitted
@@ -348,11 +343,11 @@ where
             )
             .await?;
         }
-        //  step 6a times the scope answer from here.
+        // An email's step 6a times the scope answer from here.
         let scoped_at = Instant::now();
         // 3. The lock-free pre-check.
         self.precheck(ev).await?;
-        //  protected-tag checks, on a caller-sent event
+        // The protected-tag checks, on a caller-sent event
         // only: after every check above, before any external read.
         if let Some(role) = opts.caller {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
@@ -393,7 +388,7 @@ where
             .map_err(db_error)?;
             check_taken_down(ev.kind, taken)?;
         }
-        // : `reportAction`'s lock-free `ids` check, after
+        // `reportAction`'s lock-free `ids` check, after
         // every check before it and before the external-id check (the
         // stated ordering difference) and any external read.
         crate::model::reports::action::precheck(&self.pool, ev).await?;
@@ -490,7 +485,7 @@ where
             did,
         )
         .await?;
-        //  S11: where the takedown is
+        // Where the takedown is
         // enforced, decided from the match before the event row is inserted
         // and never patched after; any caller `targetServices` is ignored.
         let mut ev = ev.clone();
@@ -556,8 +551,8 @@ where
     ) -> Result<Wrote, XrpcError> {
         let did = ev.subject.did();
         tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
-        // The capture writes on behalf of the takedown ( "The
-        // deleted-account purge"): a running purge stops.
+        // The capture writes on behalf of the takedown: a running purge
+        // stops.
         tx.clear_purge_marks(did).await.map_err(tx_error)?;
         let captured = apply_capture(
             tx.conn(),
@@ -571,11 +566,11 @@ where
             .await
             .map_err(db_error)?;
         rows::check_caller_cids(&ev.blob_cids, &covered)?;
-        // L45: the server's list, never the caller's.
+        // The server's list, never the caller's.
         let mut ev = ev.clone();
         ev.blob_cids = rows::takedown_blob_cids(target, &covered);
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger.
+        // The report-row step, then the auto-tagger.
         report_action(tx, &ev, written.event_id).await?;
         self.autotag(tx, &ev, feed).await?;
         if let Some(doc) = &reads.doc {
@@ -643,7 +638,7 @@ where
         let did = ev.subject.did();
         // A positive duration is a suspension (`!suspend`); 0 is permanent.
         let suspend = ev.timed_hours().is_some();
-        // : a fire takes its row after the chain-tip lock,
+        // A fire takes its row after the chain-tip lock,
         // before the clock read.
         if let Some(id) = opts.scheduled {
             crate::model::scheduled::claim_for_fire(tx, id, did)
@@ -651,7 +646,7 @@ where
                 .map_err(event_error)?;
         }
         let written = write_event(tx, ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger,
+        // The report-row step, then the auto-tagger,
         // which a fire does not run, and its mark.
         report_action(tx, ev, written.event_id).await?;
         if let Some(id) = opts.scheduled {
@@ -722,7 +717,7 @@ where
     }
 
     /// A moderator's `modEventReport`: read as intake does, then the
-    /// report's transaction.
+    /// report's transaction (no appeal checks, as Ozone).
     async fn emit_report(
         &self,
         ev: &Event,
@@ -797,7 +792,7 @@ where
         })
     }
 
-    ///  steps 4 (an untracked subject's reads), 6 (the send),
+    /// An email's steps 4 (an untracked subject's reads), 6 (the send),
     /// 6a (scope again after a long send), 7 (the event transaction) and 8
     /// (`email_sent_unrecorded`). Steps 1–3 and 5's checks ran in
     /// [`Self::emit`] with no lock; the send runs in no transaction and
@@ -822,10 +817,10 @@ where
         };
         let mut ev = ev.clone();
         let mut sent = None;
-        // : the scheduler's email was sent before this call; it
+        // The scheduler's email was sent before this call; it
         // runs no auto-tagger, so it fetches no feed either.
         let scheduler = opts.scheduled.is_some();
-        // Step 5's last part:  author-feed prefetch, started now and
+        // Step 5's last part: the author-feed prefetch, started now and
         // run beside the send; it cannot refuse the request (a failed one is
         // no feed), and one not done 10 s after the send ends is dropped
         // (no `lang:` tag), so the transaction makes no network call.
@@ -857,7 +852,7 @@ where
                     f = &mut feed_fut, if feed.is_none() => feed = Some(f),
                 }
             };
-            // C5: only a confirmed send is delivered.
+            // Only a confirmed send is delivered.
             ev.email_is_delivered = s.outcome.is_delivered();
             sent = Some(s);
         }
@@ -869,9 +864,9 @@ where
         };
         let result = async {
             // Step 6a: a scope answer used at step 4 (a punitive email, or an
-            // untracked subject) is asked again when it is older than slice
-            // 1's request budget. It only refuses, never widens: the subject
-            // keeps step 4's tracked state. Since  A6 an account
+            // untracked subject) is asked again when it is older than the
+            // request budget. It only refuses, never widens: the subject
+            // keeps step 4's tracked state. An account
             // is always admitted, so for an email's account this never
             // refuses; it is kept for the rule's shape.
             let used_scope = scope::emit_path(&ev) == scope::Path::Punitive || !tracked;
@@ -904,8 +899,8 @@ where
                 email: sent.map(|s| s.outcome),
             }),
             Err(e) => {
-                // Step 8: the email went out and no event records it (C7:
-                // the DID, the host and the error's name only).
+                // Step 8: the email went out and no event records it (the
+                // DID, the host and the error's name only).
                 if let Some(s) = sent.as_ref().filter(|s| s.outcome.is_delivered()) {
                     tracing::error!(
                         event = "email_sent_unrecorded",
@@ -952,7 +947,7 @@ where
             .await
             .map_err(db_error)?;
         let written = write_event(tx, &ev).await.map_err(event_error)?;
-        //  report-row step, then  auto-tagger,
+        // The report-row step, then the auto-tagger,
         // which the scheduler's email does not run.
         report_action(tx, &ev, written.event_id).await?;
         if opts.scheduled.is_none() {

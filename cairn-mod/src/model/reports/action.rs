@@ -1,4 +1,4 @@
-//! `reportAction` on `emitEvent` (, R3, R7; ported from
+//! `reportAction` on `emitEvent` (ported from
 //!  and
 //! , 628-779`).
 //!
@@ -12,7 +12,7 @@
 //!   and folded (so after the chain-tip lock) and before label, outbox and
 //!   notification rows: the subject's matching reports locked `FOR UPDATE`
 //!   in ascending id (closing or not, a stated divergence), the `ids` check
-//!   (either error fails the whole event transaction), event rule per
+//!   (either error fails the whole event transaction), the event rule per
 //!   report (refused transitions skipped silently), and per updated report
 //!   the event id appended to `action_event_ids`, `action_note` set (null
 //!   without a `note`), the status columns, and one activity with the linked
@@ -47,7 +47,7 @@ pub struct ReportActionSpec {
     pub types: Vec<String>,
     /// Every report on the subject.
     pub all: bool,
-    /// The note (to the reporter, ).
+    /// The note (to the reporter).
     pub note: Option<String>,
     /// Automated.
     pub is_automated: bool,
@@ -85,7 +85,7 @@ fn closes(ev: &Event) -> bool {
 }
 
 /// The matching reports of `ev`'s subject in `ev`'s labeler's case space
-/// for `spec`,
+/// (another labeler's report ids match nothing) for `spec`,
 /// `(id, status)` by ascending id; within `within` when given.
 async fn matching(
     conn: &mut PgConnection,
@@ -164,7 +164,7 @@ fn check_ids(spec: &ReportActionSpec, matched: &[(i64, String, String)]) -> Resu
     Ok(())
 }
 
-/// : the email branch acts only on a non-empty `ids` with no
+/// The email branch acts only on a non-empty `ids` with no
 /// `types` and no `all` (); the ids, deduplicated, in
 /// ascending order.
 fn email_ids(spec: &ReportActionSpec) -> Option<Vec<i64>> {
@@ -217,8 +217,8 @@ fn check_email_ids(ids: &[i64], found: &[i64]) -> Result<(), XrpcError> {
     Ok(())
 }
 
-/// , in the event transaction after the chain-tip lock: the
-/// listed reports locked `FOR UPDATE` in ascending id, checked again, and
+/// An email's `reportAction`, in the event transaction after the chain-tip
+/// lock: the listed reports locked `FOR UPDATE` in ascending id, checked again, and
 /// the event's id appended to each one's `action_event_ids` in one
 /// statement. No status, `updated_at`, `action_note`, activity or reporter
 /// notification changes: an email never reopens or closes a report.
@@ -263,7 +263,7 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
     let Some(spec) = &ev.report_action else {
         return Ok(());
     };
-    // : the email branch's id test, before the send.
+    // The email branch's id test, before the send.
     if ev.kind == crate::model::events::EventType::Email {
         let Some(ids) = email_ids(spec) else {
             return Ok(());
@@ -360,7 +360,7 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
         .await
         .map_err(db)?;
         // A closeActivity's reporter notification was written with it, in
-        // the event transaction.
+        // the event transaction (`insert_activity`).
         updated += 1;
     }
     Ok(updated)
@@ -371,7 +371,7 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
 /// type `kind`, a closing type) is written, each of `ids` that is a
 /// non-closed report of `did` in labeler `labeler_id`'s case space is
 /// closed as [`apply`] closes one, in its own transaction: locked `FOR
-/// UPDATE` in ascending id, event rule, the event id appended to
+/// UPDATE` in ascending id, the event rule, the event id appended to
 /// `action_event_ids`, `action_note` set, and a `closeActivity` linking the
 /// event (so the reporter's inbox reads the action). Returns the ids closed.
 ///

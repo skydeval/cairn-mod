@@ -1,5 +1,4 @@
-//! The Scheduled actions screen and the account screen's pending schedule
-//!.
+//! The Scheduled actions screen and the account screen's pending schedule.
 //!
 //! - `GET /ui/scheduled-actions` ([`screen`]): the stock UI's filters
 //!   (status, all four by default; subjects; starts after; ends before) over

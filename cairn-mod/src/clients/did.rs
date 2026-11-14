@@ -9,7 +9,7 @@
 //! - **Cache.** A resolved document is cached for [`CACHE_TTL`] (5 min)
 //!   from its fetch's start. [`Freshness::Cached`] answers from a live
 //!   entry; [`Freshness::Fresh`] always fetches (the purge's confirmation
-//!   needs it,), and refreshes the entry on success. A write never
+//!   needs it), and refreshes the entry on success. A write never
 //!   replaces an entry whose fetch started later (newest-fetch-start-wins).
 //!   Expired entries are kept, so a caller that needs *any* answer can fall
 //!   back to one. Clones share the cache; `serve` hands the relay log and
@@ -61,7 +61,7 @@ pub const DOC_LIMITS: Limits = Limits {
 
 /// The service id of a PDS endpoint.
 pub const ATPROTO_PDS: &str = "atproto_pds";
-/// The service id of an appview endpoint.
+/// The service id of an appview endpoint (prism's).
 pub const BSKY_APPVIEW: &str = "bsky_appview";
 
 /// A DID document: the parts cairn reads. Unknown fields are ignored.
@@ -414,8 +414,8 @@ impl DidResolver {
         Ok(doc)
     }
 
-    /// A fresh resolution for the deleted-account purge's confirmation
-    ///: always fetched, never the cache or a stored document. The PLC
+    /// A fresh resolution for the deleted-account purge's confirmation:
+    /// always fetched, never the cache or a stored document. The PLC
     /// directory answers `410` for a tombstoned `did:plc`, which is
     /// [`FreshAnswer::Tombstoned`]; every other failure is an error (a failed
     /// check, never a confirmation).
@@ -439,8 +439,8 @@ impl DidResolver {
     }
 
     /// The current document for `did`: the cached one when its fetch started
-    /// less than [`CACHE_TTL`] ago. Never fetches (relay-verification:
-    /// the consumer never waits on the network).
+    /// less than [`CACHE_TTL`] ago. Never fetches (the
+    /// consumer never waits on the network).
     pub fn current(&self, did: &str) -> Option<Current> {
         self.cache()
             .get(did)
@@ -527,7 +527,7 @@ impl DidResolver {
         })
     }
 
-    ///: a fresh resolution, else the cached document however
+    /// A fresh resolution, else the cached document however
     /// old, else the document stored with a snapshot. `None` when none is
     /// available (the caller answers `503 PdsResolutionUnavailable`).
     ///
@@ -571,8 +571,8 @@ pub async fn load_stored(
 }
 
 /// Keep `doc`, with its handle, as the document stored with the subject's
-/// snapshot (: the author's DID document;
-/// an account subject's DID document and handle), replacing an older one;
+/// snapshot (for a record subject the author's DID document; for
+/// an account subject its DID document and handle), replacing an older one;
 /// `resolved_at` on the database clock. Called after the chain-tip lock, so
 /// two event transactions never wait on each other's row here while one of
 /// them waits for that lock.
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(stub.requests().len(), 2, "refetched after 5 minutes");
     }
 
-    /// the non-fetching accessor serves only a live entry, and
+    /// The non-fetching accessor serves only a live entry, and
     /// never fetches.
     #[tokio::test]
     async fn the_current_document_never_fetches_and_ends_at_the_ttl() {
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(stub.requests().len(), 1, "the accessor never fetched");
     }
 
-    /// an older fetch finishing last does not overwrite a newer
+    /// An older fetch finishing last does not overwrite a newer
     /// one.
     #[tokio::test]
     async fn an_older_fetch_finishing_last_never_overwrites_a_newer_one() {
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(c.started_at, clock.now());
     }
 
-    /// only the worker's fetch sets `last_fresh_at` and carries a
+    /// Only the worker's fetch sets `last_fresh_at` and carries a
     /// database-clock start; a `Fresh` fetch on the takedown path refreshes
     /// the cache and sets neither.
     #[crate::testing::cairn_test]
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(resolver.last_fresh_at("did:plc:abc"), Some(clock.now()));
     }
 
-    /// relay A's `#identity` makes no document current for A
+    /// Relay A's `#identity` makes no document current for A
     /// until a fetch that starts later; relay B is unaffected.
     #[tokio::test]
     async fn an_identity_frame_holds_back_only_its_own_relay() {

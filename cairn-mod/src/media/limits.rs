@@ -1,5 +1,4 @@
-//! The media concurrency limits ( step 1,
-//! "Concurrency", "Finishing the check", "Memory bound"; L47).
+//! The media concurrency limits.
 //!
 //! One in-memory ledger, under one lock, holds every count:
 //!
@@ -31,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-/// Upstream fetches to one source host at once (fixed in ).
+/// Upstream fetches to one source host at once (fixed).
 pub const STREAMS_PER_HOST: usize = 8;
 /// Image fetches to one host at once (fixed; none for an exempt host).
 pub const IMAGES_PER_HOST: usize = 2;

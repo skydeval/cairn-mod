@@ -1,4 +1,4 @@
-//!  first issue (9-1) as tests: the expand migration under the old
+//! The expand migration's tests: the expand migration under the old
 //! binary, the import and backfill, the registry and its live reload, and
 //! the proof that nothing published changes.
 
@@ -39,8 +39,8 @@ fn loaded(extra: &str) -> crate::config::Loaded {
     crate::testing::config_with("postgres://u@h/d", "/k", extra)
 }
 
-/// The migrations before : the old binary's schema.
-fn pre_slice9() -> Migrator {
+/// The migrations before the labeler tables: the old binary's schema.
+fn pre_multi_labeler() -> Migrator {
     Migrator {
         migrations: Cow::Owned(
             MIGRATOR
@@ -117,7 +117,7 @@ async fn reindex_check(pool: &PgPool, uri: Option<&str>) -> i64 {
     .unwrap()
 }
 
-/// ,  (as tests): the expand migration applied while
+/// The expand migration applied while
 /// the old binary serves, its writes after it belonging to labeler 1; then
 /// the restart's import and backfill; and nothing published changes:
 /// every label row (id, `seq`, signature) and every event hash is as it
@@ -126,7 +126,7 @@ async fn reindex_check(pool: &PgPool, uri: Option<&str>) -> i64 {
 /// twin hold the TOML values.
 #[crate::testing::cairn_test(migrations = false)]
 async fn the_upgrade_changes_nothing_published(pool: PgPool) {
-    pre_slice9().run(&pool).await.unwrap();
+    pre_multi_labeler().run(&pool).await.unwrap();
     // The old binary's state.
     let post = TestSubject::public_post(AUTHOR, "1");
     let lifted = TestSubject::public_post(AUTHOR, "3");
@@ -499,7 +499,7 @@ locales = [{ lang = "en", name = "Spam", description = "Spam" }]
     );
 }
 
-/// T1: once imported, `publish-service-record` reads the database and
+/// Once imported, `publish-service-record` reads the database and
 /// no longer reads the files, which log `labeler_config_superseded`; before
 /// the import, the files are read as today.
 #[crate::testing::cairn_test]
@@ -525,7 +525,7 @@ async fn after_the_import_the_files_are_superseded(pool: PgPool) {
     assert!(text.contains("[labels] definitions_file"), "{text}");
 }
 
-///: a committed change with its notification reaches every holder of
+/// A committed change with its notification reaches every holder of
 /// the labeler's slots, without a restart; a change that sends none, or
 /// rolls back, does not.
 #[crate::testing::cairn_test]
@@ -613,8 +613,8 @@ async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
     assert!(refused, "the removed reason is no longer accepted");
 }
 
-/// The roles and wire defaults the expand migration creates (,
-///): fixed rows, the same on every database.
+/// The roles and wire defaults the expand migration creates: fixed rows, the same on
+/// every database.
 #[crate::testing::cairn_test]
 async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     type RoleRow = (String, i32, String, Option<String>, Vec<String>);
@@ -639,9 +639,9 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     );
     let owner = &roles[0].4;
     let admin = &roles[1].4;
-    // 26, with 0023's two splits () and 0028's
+    // The original 26, with 0023's two splits and 0028's
     // `horizon.reveal`.
-    assert_eq!(owner.len(), 29, "every permission of");
+    assert_eq!(owner.len(), 29, "every permission");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }

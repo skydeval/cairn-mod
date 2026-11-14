@@ -95,8 +95,8 @@ pub(crate) async fn env(pool: &PgPool) -> Env {
     env_with(pool, "").await
 }
 
-/// The same instance on another moderation labeler's public origin
-///: that labeler's router, its state (`origin`, its `aud`, its
+/// The same instance on another moderation labeler's public origin:
+/// that labeler's router, its state (`origin`, its `aud`, its
 /// reasons, its keys loaded), and tokens minted for its DID.
 pub(crate) struct LabelerEnv {
     pub(crate) addr: SocketAddr,
@@ -317,7 +317,7 @@ async fn on_host(e: &Env, host: &str, path: &str) -> (u16, String) {
     (status, resp.text().await.unwrap())
 }
 
-///: the private host selects the private origin, which answers only
+/// The private host selects the private origin, which answers only
 /// its DID document and its two label routes; every other host is public.
 #[crate::testing::cairn_test]
 async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: PgPool) {
@@ -389,8 +389,7 @@ async fn the_private_origin_is_chosen_by_host_and_serves_only_its_routes(pool: P
     }
 }
 
-/// A labeler's DID document is served only for `did:web:<its host>` (;
-/// a change from v84, which served any `did:web`).
+/// A labeler's DID document is served only for `did:web:<its host>`.
 #[crate::testing::cairn_test]
 async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
     let e = env(&pool).await;
@@ -523,7 +522,7 @@ fn get_config_names_the_first_enforcement_target_as_the_pds() {
 
 #[test]
 fn get_config_pds_url_is_never_empty() {
-    // Decisions log : the stock UI hides takedown and email
+    // The stock UI hides takedown and email
     // controls when pds.url is empty. With no enforcement target it falls
     // back to [service] public_url, in every role.
     let plain = config_with("postgres://u@h/d", "/k", "");
@@ -793,8 +792,7 @@ async fn only_an_admin_updates_members(pool: PgPool) {
     );
 }
 
-///  on the Ozone team API ( items 10, 10b's expected
-/// differences): an admin cannot act on another admin or on itself; a
+/// The team hierarchy on the Ozone team API: an admin cannot act on another admin or on itself; a
 /// refusal writes nothing; a change is a `config_change` row by the caller.
 #[crate::testing::cairn_test]
 async fn the_team_api_follows_the_hierarchy(pool: PgPool) {

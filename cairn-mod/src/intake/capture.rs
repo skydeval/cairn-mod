@@ -1,5 +1,4 @@
-//! The capture before a takedown ( "The capture before a
-//! takedown", "What the capture reads"; L45, L54, L58, L60, L63).
+//! The capture before a takedown.
 //!
 //! Every takedown, in every mode, first reads the subject's sources as a
 //! capture read, before its event transaction and within its budget; the
@@ -13,8 +12,8 @@
 //!   "absent"` only the PDS is read;
 //! - a public record: `public_sources` in order, as a capture read; when
 //!   `"prism"` answered with a version (or a `live` field) and `"pds"` is
-//!   listed, the author's PDS is read too, after `"prism"`'s answer (the
-//!   L60 read). A source before `"prism"` that answers leaves the PDS
+//!   listed, the author's PDS is read too, after `"prism"`'s answer. A source
+//!   before `"prism"` that answers leaves the PDS
 //!   `not_read` unless the order reached it.
 //!
 //! **What is applied** ([`apply_capture`], under the URI's lock): E5's answer
@@ -447,7 +446,7 @@ where
         }
 
         // A public record: the ordinary order as a capture read, then the
-        // L60 read after a `"prism"` version.
+        // PDS read after a `"prism"` version.
         let mut input = ChainInput::new(uri, did, collection, rkey, false, sources);
         input.capture = true;
         input.fallback_open = true;
@@ -621,7 +620,7 @@ where
         let run = async {
             let mut tx = OrderedTx::begin(&self.pool).await.map_err(TxFail::Db)?;
             tx.lock_uri(&reads.uri).await.map_err(TxFail::Tx)?;
-            //: a capture transaction writes on behalf of the takedown,
+            // A capture transaction writes on behalf of the takedown,
             // so it clears the DID's purge marks first (a running purge
             // stops; a purged DID is tracked again).
             if tx.clear_purge_marks(&reads.did).await.map_err(TxFail::Tx)? {
@@ -636,7 +635,7 @@ where
             .await
             .map_err(TxFail::Db)?;
             // The URI's row exists before the event transaction, which locks
-            // it `NOWAIT` (#346, [`record_account_outcomes`]).
+            // it `NOWAIT` ([`record_account_outcomes`]).
             ensure_row(tx.conn(), &reads.uri, &reads.did)
                 .await
                 .map_err(TxFail::Db)?;
@@ -725,7 +724,7 @@ pub async fn apply_capture<O: OwnTakedownCheck>(
 }
 
 /// An account takedown's outcomes, written in its event transaction after
-/// its event (#330: a capture whose takedown never commits leaves them
+/// its event (a capture whose takedown never commits leaves them
 /// alone). The account takedown being written is this transaction's own, so
 /// the "a takedown stands" guard counts only a record takedown of the URI;
 /// rows are written in URI order.

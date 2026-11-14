@@ -11,8 +11,7 @@
 //!   serves the version. The value is never replaced, and no function here deletes a
 //!   version. A `(uri, cid)` a relay frame proved (a `relay_proof` row, or
 //!   a verified hosting row when the proof was too large to keep) is stored
-//!   with `commit_proof = verified`, whatever the path ( "Commit
-//!   verification").
+//!   with `commit_proof = verified`, whatever the path.
 //! - [`apply_live`]: `subject_record_state` live state, with the `state_at`
 //!   rule and the `live_from_fallback` marker.
 //! - [`current_version`], [`deletion_stands`], [`reevaluate`], and
@@ -308,7 +307,7 @@ pub struct LiveState {
     pub checked_at: Option<DateTime<Utc>>,
     /// `prism_index` or `pds`.
     pub source: Option<String>,
-    /// The marker of.
+    /// The live-state marker.
     pub live_from_fallback: bool,
 }
 
@@ -457,11 +456,10 @@ pub async fn fallback_version_held(
 }
 
 /// Whether E5 has served the URI since its stored deletion was last read
-/// from the author's PDS (`e5_served_since_deletion`; "Live state after
-/// a fallback"). A `RecordNotFound` agrees with a stored
-/// deletion only when this holds (and no fallback version is held): a
-/// deletion cairn recorded before prism drained the create, for a post cairn
-/// never captured, must not be cleared by prism's "not held".
+/// from the author's PDS (`e5_served_since_deletion`). A `RecordNotFound`
+/// agrees with a stored deletion only when this holds (and no fallback version
+/// is held): a deletion cairn recorded before prism drained the create, for a
+/// post cairn never captured, must not be cleared by prism's "not held".
 ///
 /// # Errors
 ///
@@ -532,8 +530,7 @@ pub async fn note_e5_served(
 }
 
 /// Whether the URI's stored live state is a deletion the author's PDS
-/// reported ( "A deletion the author's PDS reported stands against a
-/// `RecordNotFound`").
+/// reported (one stands against a `RecordNotFound`).
 ///
 /// # Errors
 ///
@@ -597,8 +594,8 @@ pub async fn current_version(
     }))
 }
 
-/// Re-evaluate every non-`matched` `report_snapshot` row of the URI
-///: `matched` if a stored version has the
+/// Re-evaluate every non-`matched` `report_snapshot` row of the URI:
+/// `matched` if a stored version has the
 /// reported CID; else `not_found` if any version is stored; else `gone` if
 /// the live state says deleted; else `unavailable`. Returns the rows whose
 /// status changed.
@@ -623,7 +620,7 @@ pub async fn reevaluate(conn: &mut PgConnection, uri: &str) -> Result<u64, sqlx:
     Ok(r.rows_affected())
 }
 
-/// The rule as SQL, for the row naming `uri_col` and
+/// The status rule as SQL, for the row naming `uri_col` and
 /// `cid_col`.
 fn status_case(uri_col: &str, cid_col: &str) -> String {
     format!(
@@ -637,10 +634,9 @@ fn status_case(uri_col: &str, cid_col: &str) -> String {
     )
 }
 
-/// Write a report's `report_snapshot` row ( "Intake for a record
-/// subject" step 4), its status evaluated by the rule [`reevaluate`] uses,
-/// and its first retry slot one minute after the report (`reported_at`,
-/// the event's `created_at`;). Returns the status.
+/// Write a report's `report_snapshot` row, its status evaluated by the rule
+/// [`reevaluate`] uses, and its first retry slot one minute after the report
+/// (`reported_at`, the event's `created_at`). Returns the status.
 ///
 /// # Errors
 ///

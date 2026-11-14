@@ -1,4 +1,4 @@
-//! The ticket hold (, R13,, ):
+//! The ticket hold:
 //! only a ticket someone is visibly working holds the purge; report-layer
 //! rows are never purged.
 

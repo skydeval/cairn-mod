@@ -1,5 +1,4 @@
-//! The deleted-account purge (, L55,
-//! L62).
+//! The deleted-account purge.
 //!
 //! - **Learning of a deletion.** The relay consumer's `#account` / `#identity`
 //!   transaction calls [`note_frame`]: an `#account` frame with status
@@ -44,7 +43,7 @@
 //!   stored block as a screen renders them ([`crate::decode`]), so deleting
 //!   the `subject_snapshot` rows leaves nothing decoded behind.
 //!
-//! Every time is the database clock ( S13).
+//! Every time is the database clock.
 
 use std::future::Future;
 use std::sync::Arc;

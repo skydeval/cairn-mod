@@ -602,7 +602,7 @@ async fn plan_now(api: &CairnApi, pool: &PgPool, files: &Files) -> Plan {
         .unwrap()
 }
 
-/// #335 end to end. A subject reversed at its end whose takedown came after
+/// The re-run rule end to end. A subject reversed at its end whose takedown came after
 /// the backup is taken down and reversed by the first run only, an account
 /// suspension and a record alike: `ZF` and `RF` run whole and a re-run
 /// sends nothing for them; `ZP` and `RP` stop between the takedown and the
@@ -695,7 +695,7 @@ async fn a_subject_reversed_after_the_backup_is_taken_down_once_across_runs(pool
     }
 }
 
-/// #336: a link-safety item the guard's re-check leaves (a newer decision
+/// A link-safety item the guard's re-check leaves (a newer decision
 /// landed between the plan and its writes) is not sent and not counted.
 #[crate::testing::cairn_test]
 async fn an_item_the_guard_leaves_is_not_counted_as_sent(pool: PgPool) {

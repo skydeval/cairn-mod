@@ -178,7 +178,7 @@ fn a_reversed_subject_taken_down_after_the_backup_gets_a_row_then_its_reversal()
     );
 }
 
-/// #335: once an earlier run sent the replay's reversal of such a subject,
+/// Once an earlier run sent the replay's reversal of such a subject,
 /// a re-run neither takes it down nor reverses it again (an account and a
 /// record alike). A run stopped between the takedown and the reversal
 /// leaves it taken down: the re-run sends only the reversal.
@@ -695,8 +695,8 @@ async fn the_replay_acts_as_the_moderator_over_admin_xrpc() {
 }
 
 /// In a `stubs` build the replay resolves DIDs where `cairn serve` does:
-/// `[dev] plc_url`, over a client that admits `[dev] stub_origins` (verification
-/// #63: a plain client refused the stub PLC's `http` URL, so no subject's
+/// `[dev] plc_url`, over a client that admits `[dev] stub_origins` (a
+/// plain client refused the stub PLC's `http` URL, so no subject's
 /// DID resolved and the replay stopped at its first subject).
 #[cfg(feature = "stubs")]
 #[tokio::test]

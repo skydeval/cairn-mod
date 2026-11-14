@@ -1,5 +1,4 @@
-//! The inbox's takedown `policies` (, P11, decisions
-//! log ; ).
+//! The inbox's takedown `policies` ().
 //!
 //! Each element of the takedown's stored `J.split(',')` resolves, in order,
 //! to the instance `policyList` entry whose key is the element (Ozone's
@@ -7,7 +6,7 @@
 //! UI's `nameToKey` of it; ties go to the smallest key by byte order. A
 //! resolved entry is served once, at its first place, as `policyView {key,
 //! displayName, link}`; a string that resolves to nothing is not served
-//! (cairn, P11).
+//! (cairn).
 
 use serde_json::{Map, Value, json};
 
@@ -90,7 +89,6 @@ pub fn policy_views(list: &Map<String, Value>, j: Option<&str>, default_url: &st
 mod tests {
     use super::*;
 
-    /// .
     #[test]
     fn resolution() {
         let list = json!({

@@ -1,20 +1,20 @@
 //! The event-write step, inside the caller's
 //! [`OrderedTx`].
 //!
-//! [`write_event`] takes, in the lock order of:
+//! [`write_event`] takes, in cairn's lock order:
 //!
 //! 1. step 2, the DID's `tracked_account` row: created if absent (`INSERT …
 //!    ON CONFLICT DO NOTHING`), locked `FOR UPDATE`, and its `purging_at` /
-//!    `purged_at` marks cleared with one conditional update ( "The
-//!    deleted-account purge"; an event tracks the DID again);
+//!    `purged_at` marks cleared with one conditional update (an event
+//!    tracks the DID again);
 //! 2. step 5, the chain-tip lock;
 //!
-//! then reads the one clock (the event's `created_at`,  S13), reads the
+//! then reads the one clock (the event's `created_at`), reads the
 //! subject's status row, runs the checks that need it (takedown on a
 //! taken-down subject, reverse on one that is not, `externalId`), appends the
 //! event at the audit-chain tip, upserts the folded status row, and runs
-//!  moderation-event producer (`inbox_notification`, ,
-//! replacing  `author_notification`; T2, T3).
+//! the moderation-event producer (`inbox_notification`, which replaced
+//! `author_notification`).
 //!
 //! A record event's caller takes the per-URI lock (step 1) and stores its
 //! versions before calling this. Labels and outbox rows are written by the
@@ -129,9 +129,8 @@ fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
     })
 }
 
-/// Whether `did`'s reporting is muted at `now` on labeler `labeler_id`
-///: its account row's `mute_reporting_until` is
-/// later.
+/// Whether `did`'s reporting is muted at `now` on labeler `labeler_id`:
+/// its account row's `mute_reporting_until` is later.
 ///
 /// # Errors
 ///
@@ -155,8 +154,7 @@ pub async fn reporting_muted(
     Ok(muted.unwrap_or(false))
 }
 
-/// Read a subject's status row in labeler `labeler_id`'s case space
-///.
+/// Read a subject's status row in labeler `labeler_id`'s case space.
 ///
 /// # Errors
 ///
@@ -179,7 +177,7 @@ pub async fn read_status(
 }
 
 /// Whether the subject is muted now: `mute_until > now` on the database
-/// clock, so an expired mute reads
+/// clock (read-time mute expiry), so an expired mute reads
 /// unmuted before the timed reverser's unmute. In labeler `labeler_id`'s
 /// case space.
 ///
@@ -217,7 +215,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     if let Some(id) = ev.trigger_event_id {
         meta.insert("triggerEventId".into(), serde_json::Value::from(id));
     }
-    // : the strike fields on the types that carry them, the
+    // The strike fields on the types that carry them, the
     // other types' ignored; `policies` as Ozone's joined string on a
     // takedown only (no longer in `meta`).
     let strikes = ev.kind.carries_strikes();
@@ -259,7 +257,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         appeal_action_id: ev.appeal.as_ref().and_then(|a| a.action_id),
         appeal_label: ev.appeal.as_ref().and_then(|a| a.label.clone()),
         appeal_submitted_by: ev.appeal.as_ref().and_then(|a| a.submitted_by.clone()),
-        // Only a takedown records where it was enforced ( S11).
+        // Only a takedown records where it was enforced.
         target_services: match ev.kind {
             EventType::Takedown => ev.target_services.clone(),
             _ => None,
@@ -275,7 +273,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .priority_score
             .filter(|_| ev.kind == EventType::PriorityScore),
         reporter_muted: (ev.kind == EventType::Report && ev.reporter_muted).then_some(true),
-        // : a scheduleTakedownEvent's times, each when given.
+        // A scheduleTakedownEvent's times, each when given.
         execute_at: ev
             .schedule
             .execute_at
@@ -288,7 +286,7 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .schedule
             .execute_until
             .filter(|_| ev.kind == EventType::ScheduleTakedown),
-        // : an email's subject line always (`""` kept), its
+        // An email's subject line always (`""` kept), its
         // content only when non-empty, `isDelivered` always.
         email_subject_line: (ev.kind == EventType::Email)
             .then(|| ev.email_subject_line.clone().unwrap_or_default()),
@@ -297,13 +295,13 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
             .clone()
             .filter(|c| ev.kind == EventType::Email && !c.is_empty()),
         email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
-        // : hashed only when not the primary.
+        // Hashed only when not the primary.
         labeler_id: Some(ev.labeler_id),
     }
 }
 
 /// The checks that read the status row and the log, under the chain-tip
-/// lock.
+/// lock (Ozone's validation, `externalId`).
 async fn check_against_state(
     conn: &mut PgConnection,
     ev: &Event,
@@ -336,13 +334,13 @@ pub fn check_taken_down(kind: EventType, taken_down: bool) -> Result<(), XrpcErr
     }
 }
 
-/// Whether `e` is the [`ALREADY_TAKEN_DOWN`] refusal ( scheduler
+/// Whether `e` is the [`ALREADY_TAKEN_DOWN`] refusal (the scheduler
 /// stores Ozone's "Account is already taken down" for it).
 pub fn is_already_taken_down(e: &XrpcError) -> bool {
     e.body().error == "InvalidRequest" && e.body().message.as_deref() == Some(ALREADY_TAKEN_DOWN)
 }
 
-/// The lock-free `externalId` check ( pre-transaction twin of the
+/// The lock-free `externalId` check (the pre-transaction twin of the
 /// one under the chain-tip lock): a repeat of (event type, externalId,
 /// subject) is `400 DuplicateExternalId`.
 ///
@@ -401,7 +399,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     let conn = tx.after_chain_tip()?;
     let current = read_status(conn, ev.labeler_id, &ev.subject).await?;
     check_against_state(conn, ev, current.as_ref()).await?;
-    // : a report by a reporter whose reporting is muted at
+    // A report by a reporter whose reporting is muted at
     // this transaction's clock read is written flagged and changes no
     // status row.
     let flagged;
@@ -427,7 +425,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
     };
     debug_assert_eq!(appended.created_at, now);
 
-    //  producer, step 1: standing before the fold, under the
+    // The producer, step 1: standing before the fold, under the
     // chain-tip lock, at the event's clock read.
     let conn = tx.after_chain_tip()?;
     let before = producer::standing_before(conn, ev, now).await?;
@@ -440,9 +438,9 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
         upsert_status(conn, ev.labeler_id, &status).await?;
         status
     };
-    // : a tag event's expiring-tag rows.
+    // A tag event's expiring-tag rows.
     crate::model::expiring_tags::apply(conn, ev, appended.id, now).await?;
-    // : an event that stored a strike count recomputes the
+    // An event that stored a strike count recomputes the
     // DID's totals before standing is read again.
     if ev.kind.carries_strikes() && ev.strike_count.is_some() {
         crate::model::strikes::recompute(conn, ev.labeler_id, ev.subject.did(), now).await?;
@@ -473,7 +471,7 @@ pub async fn write_event(tx: &mut OrderedTx, ev: &Event) -> Result<Written, Even
 /// row (created if absent, locked, its purge marks cleared) and the
 /// chain-tip lock, each unless the transaction already holds it. A caller
 /// that must read under the chain-tip lock before the event (an appeal's
-/// check,) calls this first; [`write_event`] then skips both.
+/// check) calls this first; [`write_event`] then skips both.
 ///
 /// # Errors
 ///
@@ -518,7 +516,7 @@ fn is_external_id_conflict(e: &sqlx::Error) -> bool {
         })
 }
 
-/// Write the folded row of labeler `labeler_id` (: unique per
+/// Write the folded row of labeler `labeler_id` (unique per
 /// `(labeler_id, did, record_path)`). An update, then an insert when no row
 /// was there: the caller holds the DID's `tracked_account` row and the
 /// chain-tip lock, which every event write takes, so no other writer can

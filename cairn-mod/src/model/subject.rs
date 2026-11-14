@@ -2,9 +2,9 @@
 //! `(did, collection/rkey)`.
 //!
 //! Status is keyed by URI, never by CID. A record's collection must be one of
-//! the **moderable collections**: `tools.kryphocron.feed.postPrivate`
-//!, guarded by `Tier::from_nsid` returning `Private`, and every
-//! `app.bsky.*` collection ( A6: posts, profiles, lists, feeds,
+//! the **moderable collections**: `tools.kryphocron.feed.postPrivate`,
+//! guarded by `Tier::from_nsid` returning `Private`, and every
+//! `app.bsky.*` collection (posts, profiles, lists, feeds,
 //! starter packs, likes, follows and the rest). Anything else,
 //! `tools.kryphocron.feed.postPublic`, other `tools.kryphocron.*` records,
 //! `chat.bsky.*` and every `app.nearhorizon.*` record included, is
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(s.did(), DID);
         assert_eq!(s.status_path(), format!("{POST_PRIVATE}/3kabc"));
         assert_eq!(s.uri().unwrap(), format!("at://{DID}/{POST_PRIVATE}/3kabc"));
-        //  A6: every `app.bsky.*` collection is moderable.
+        // Every `app.bsky.*` collection is moderable.
         for collection in PUBLIC_MODERABLE.into_iter().chain([
             "app.bsky.feed.like",
             "app.bsky.feed.repost",

@@ -31,7 +31,7 @@ async fn memberships(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// error precedence and role rules, each writing nothing.
+/// The error precedence and role rules, each writing nothing.
 #[crate::testing::cairn_test]
 async fn refusals(pool: PgPool) {
     let e = env(&pool).await;

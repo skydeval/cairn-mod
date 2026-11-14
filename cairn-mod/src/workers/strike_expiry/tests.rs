@@ -130,7 +130,7 @@ async fn held_during_a_restore(pool: PgPool) {
     assert_eq!(counts(&pool).await, (0, 2));
 }
 
-/// : strikes are per labeler. Labeler 2's strikes on the same
+/// Strikes are per labeler. Labeler 2's strikes on the same
 /// DID count in its own `account_strike` row only, and its expiry
 /// recomputes only that row.
 #[crate::testing::cairn_test]

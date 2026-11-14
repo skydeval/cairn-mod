@@ -14,8 +14,8 @@ fn status(r: Result<Grants, XrpcError>) -> u16 {
 
 const ROLES: [Role; 3] = [Role::Triage, Role::Moderator, Role::Admin];
 
-/// item 10b at the unit level: every call site gives each built-in role
-/// the answer its role got before .
+/// Every call site gives each built-in role the answer its role got before
+/// roles became rows.
 #[test]
 fn the_built_in_roles_reproduce_every_call_site() {
     for c in CALL_SITES {
@@ -80,7 +80,7 @@ fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
         ["cases.view"]
     );
     // skydeval's example "admin": every permission but five (and
-    // `horizon.reveal`, added later, A5).
+    // `horizon.reveal`, added later).
     let example = OWNER_PERMS.minus(Perms::of(&[
         Permission::InstanceLabelers,
         Permission::InstanceRoles,
@@ -92,7 +92,7 @@ fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
     assert!(example.within(ADMIN_PERMS));
 }
 
-/// A5: `horizon.reveal` is per labeler, held by `owner` alone among
+/// `horizon.reveal` is per labeler, held by `owner` alone among
 /// the built-ins, and gates nothing in cairn.
 #[test]
 fn horizon_reveal_is_the_owners_alone_by_default() {
@@ -293,7 +293,7 @@ async fn member_lookup_and_add(pool: sqlx::PgPool) {
     assert_eq!((rows, role), (1, None), "member.role is no longer written");
 }
 
-///: the union of the instance role and the role on L; L's flag
+/// The union of the instance role and the role on L; L's flag
 /// stops both on L; the roster-wide flag stops everything.
 #[crate::testing::cairn_test]
 async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgPool) {
@@ -349,7 +349,7 @@ async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgP
     assert_eq!(instance_grants(&mut conn, "did:plc:m").await.unwrap(), None);
 }
 
-///: a member whose only role is on a labels-only labeler may sign in
+/// A member whose only role is on a labels-only labeler may sign in
 /// but is not on the moderation team, and is no member on the primary.
 #[crate::testing::cairn_test]
 async fn a_labels_only_role_is_not_the_moderation_team(pool: sqlx::PgPool) {

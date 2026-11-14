@@ -1,6 +1,5 @@
-//! The capture before a takedown against fakes ( "capture
-//! before takedown", "Lagging index", "Own takedown at capture", 
-//! ; the account capture's bounds).
+//! The capture before a takedown against fakes (a lagging index, an own
+//! takedown at capture, the account capture's bounds).
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;

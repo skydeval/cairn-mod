@@ -1,4 +1,4 @@
-//! Expiring tags (; ,
+//! Expiring tags (,
 //! `ozone/mod-service/expiring-tags.ts`, `ozone/daemon/event-reverser.ts`).
 //!
 //! - [`apply`]: in every tag event's transaction, after the fold: the
@@ -98,7 +98,7 @@ pub struct Group {
     pub ids: Vec<i64>,
 }
 
-/// Step 1 of: up to [`BATCH`] rows due on the database clock, by
+/// Step 1 of tag expiry: up to [`BATCH`] rows due on the database clock, by
 /// `expires_at`, grouped by `(labeler_id, did, record_path, created_by)`.
 ///
 /// # Errors
@@ -133,7 +133,7 @@ pub async fn due_groups(pool: &PgPool) -> Result<Vec<Group>, sqlx::Error> {
     Ok(groups)
 }
 
-/// Step 2 of for one group: in  lock order (per-URI,
+/// Step 2 of tag expiry for one group: in the event log's lock order (per-URI,
 /// `tracked_account`, chain-tip), then the one clock read, the re-read of
 /// the selected rows still due, their deletion, and the removal of the tags
 /// still on the subject as one `modEventTag` by the original tagger. No

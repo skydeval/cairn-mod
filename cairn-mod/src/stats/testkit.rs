@@ -1,6 +1,6 @@
 //! Fixtures for the stats tests: reports at given times, closes, reopens,
 //! escalations and linked events, written straight into the report layer's
-//! tables as 2b's writers leave them.
+//! tables as the report layer's writers leave them.
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::json;

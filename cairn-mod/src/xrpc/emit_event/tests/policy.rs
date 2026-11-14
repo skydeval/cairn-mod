@@ -1,7 +1,6 @@
-//!  policy and standing rules through `emitEvent`: protected tags,
+//! The policy and standing rules through `emitEvent`: protected tags,
 //! expiring tags and their expiry, the tag filters, priority scores,
-//! strikes and standing, and reporter mute ( items 4–7, 9, 13,
-//! 15, 16).
+//! strikes and standing, and reporter mute.
 
 use super::*;
 use crate::model::settings::{self, ROLE_ADMIN, ROLE_MODERATOR, ROLE_TRIAGE, Scope, Upsert};
@@ -45,7 +44,7 @@ fn tag(add: &[&str], remove: &[&str], hours: Option<i64>) -> Value {
     event("modEventTag", e)
 }
 
-/// : protected tags on tag events (roles, with Ozone's
+/// Protected tags on tag events (roles, with Ozone's
 /// cumulative evaluation) and on takedowns (moderators; admins not exempt),
 /// each refusal writing no event, no status change and no expiring row.
 #[crate::testing::cairn_test]
@@ -169,7 +168,7 @@ async fn protected_tags(pool: PgPool) {
     }
 }
 
-/// items 5, 6: expiring tags (reset, permanent re-add, removal), the
+/// Expiring tags (reset, permanent re-add, removal), the
 /// expiry by the original tagger on the database clock, and the `&&` and
 /// exclusion filters.
 #[crate::testing::cairn_test]
@@ -275,7 +274,7 @@ async fn expiring_tags_and_filters(pool: PgPool) {
     assert!(!excluded.contains(&"did:plc:a".to_owned()));
 }
 
-/// : triage sets a priority score, `review_state` is kept, the
+/// Triage sets a priority score, `review_state` is kept, the
 /// filter and the sort find it, and 101 is refused.
 #[crate::testing::cairn_test]
 async fn priority_scores(pool: PgPool) {
@@ -354,7 +353,7 @@ async fn priority_scores(pool: PgPool) {
     assert_eq!(status_of(&err), (400, "InvalidRequest".into()));
 }
 
-/// items 7 and 9 (sent by XRPC): strike totals, `accountStrike` on both
+/// Sent by XRPC: strike totals, `accountStrike` on both
 /// records, `minStrikeCount`, `withStrike`, and one `standingChanged` with
 /// the crossing takedown; no server threshold action.
 #[crate::testing::cairn_test]
@@ -461,7 +460,7 @@ async fn strikes_and_standing(pool: PgPool) {
     assert_eq!(v["standing"], "atRisk");
 }
 
-/// items 15 and 16: a moderator mutes a reporter (0 hours = 24);
+/// A moderator mutes a reporter (0 hours = 24);
 /// the reporter's next report is written flagged, changes no status, and
 /// its ticket is muted; the inbox gets `reportingRestricted` and standing
 /// changes; triage is 401 and a record subject 400; the non-member bases.
@@ -537,7 +536,7 @@ async fn reporter_mute(pool: PgPool) {
         until.timestamp_millis(),
         (created + chrono::TimeDelta::hours(24)).timestamp_millis()
     );
-    //  A6: a non-member who filed no report is an account, a
+    // A non-member who filed no report is an account, a
     // public subject: muted all the same, with E1 down.
     let before = count(&pool, "SELECT count(*) FROM moderation_event").await;
     ok(
@@ -647,7 +646,7 @@ async fn reporter_mute(pool: PgPool) {
     assert_eq!(last["standing"], "good");
 }
 
-///  (minus detection): a report on a post with `langs: [en-US]`
+/// Minus detection: a report on a post with `langs: [en-US]`
 /// and an image writes one service-DID tag event `[report:…, lang:en,
 /// embed:image]`; a second report adds only its `report:` tag; removing
 /// `lang:en` re-adds it in the same transaction.
@@ -717,7 +716,7 @@ async fn auto_tags(pool: PgPool) {
         ["lang:en"],
         "re-added by the tagger"
     );
-    // : a post without `langs` gets a detected `lang:`.
+    // A post without `langs` gets a detected `lang:`.
     let uri = format!("at://{AUTHOR}/app.bsky.feed.post/3kdetect");
     let v = json!({"$type": "app.bsky.feed.post",
                    "text": "Ceci est un message écrit entièrement en français pour le détecteur.",
@@ -742,7 +741,7 @@ async fn auto_tags(pool: PgPool) {
     );
 }
 
-/// : in `kryphocron_only`, an account report's
+/// In `kryphocron_only`, an account report's
 /// author feed is asked of prism, which does not answer it (its `501`), then
 /// of the fallback appview, before the transaction; the feed's languages
 /// (a repost's included, each before its `-`) are tagged. With every appview

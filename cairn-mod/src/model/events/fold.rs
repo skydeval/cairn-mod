@@ -1,6 +1,6 @@
 //! The status fold: one `moderation_subject_status` row from
 //! the row before and one event. Pure; the caller supplies "now", which is
-//! the event's own `created_at` ( S13).
+//! the event's own `created_at`.
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -93,7 +93,7 @@ fn hours(h: i32) -> TimeDelta {
 /// Fold `ev` into `current` (the subject's row, or `None` for a new row) at
 /// `now`, the event's `created_at`.
 ///
-/// The rules are table and post-rules:
+/// The rules are Ozone's table and post-rules:
 ///
 /// - `review_state`: report → open (escalated stays escalated); an appeal
 ///   report → escalated; acknowledge, takedown, reverseTakedown → closed;
@@ -111,7 +111,7 @@ fn hours(h: i32) -> TimeDelta {
 /// - `record_cid` keeps the first event's CID; `blob_cids` is replaced only by
 ///   a non-empty list; tags are `dedupe(current ++ add) − remove`; a sticky
 ///   comment is set by a sticky comment event and never cleared by another.
-/// - : muteReporter sets `mute_reporting_until = now + (duration, or
+/// - muteReporter sets `mute_reporting_until = now + (duration, or
 ///   24 when 0 or absent)`, unmuteReporter clears it; priorityScore sets
 ///   `priority_score`;
 /// - `last_reviewed_by/at` for acknowledge, escalate, takedown,
@@ -165,10 +165,10 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         | EventType::PriorityScore
         | EventType::MuteReporter
         | EventType::UnmuteReporter
-        // : Ozone folds both as nothing.
+        // Ozone folds both as nothing.
         | EventType::ScheduleTakedown
         | EventType::CancelScheduledTakedown
-        // : an email changes no status column but
+        // An email changes no status column but
         // `updated_at`; a new row is `none`.
         | EventType::Email => s.review_state,
     };
@@ -228,14 +228,13 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
             }
             s.tags.retain(|t| !ev.remove_tags.contains(t));
         }
-        // : a falsy duration is Ozone's 24 hours; a
+        // A falsy duration is Ozone's 24 hours; a
         // negative one ends in the past.
         EventType::MuteReporter => {
             let h = ev.duration_in_hours.filter(|h| *h != 0).unwrap_or(24);
             s.mute_reporting_until = Some(now + hours(h));
         }
         EventType::UnmuteReporter => s.mute_reporting_until = None,
-        // .
         EventType::PriorityScore => s.priority_score = ev.priority_score.unwrap_or(0),
         _ => {}
     }

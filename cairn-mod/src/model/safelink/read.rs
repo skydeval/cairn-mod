@@ -1,5 +1,5 @@
-//! `tools.ozone.safelink.queryRules` and `queryEvents` (,
-//!; Q7), ported from .
+//! `tools.ozone.safelink.queryRules` and `queryEvents`, ported from
+//! .
 //!
 //! Rows are ordered by their internal id in the sort direction (default
 //! `desc`); with a cursor, only rows strictly after it in that direction. The
@@ -254,7 +254,7 @@ pub async fn query_events(
 }
 
 /// One of labeler `labeler_id`'s rules by its internal id (the UI's edit
-/// and remove pages,), for a caller with `role`.
+/// and remove pages), for a caller with `role`.
 ///
 /// # Errors
 ///

@@ -1,5 +1,4 @@
-//! The scheduled-action model (–; S5-01, S5-03, S5-06's
-//! row steps).
+//! The scheduled-action model (and the scheduler's row steps).
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -24,7 +23,7 @@ fn msg(e: &XrpcError) -> String {
     e.body().message.clone().unwrap_or_default().into_owned()
 }
 
-/// and : a 0 and an absent duration give no key; unknown keys are
+/// A 0 and an absent duration give no key; unknown keys are
 /// dropped; an empty comment is kept; `$type` is always the takedown's.
 #[test]
 fn event_data_keys() {
@@ -57,7 +56,7 @@ fn the_type_must_be_exactly_the_takedown() {
     assert!(TakedownAction::parse(&raw(json!({})), None).is_err());
 }
 
-///  bounds, as an `emitEvent` takedown's (±1,000,000, 2000 bytes,
+/// The takedown's bounds, as an `emitEvent` takedown's (±1,000,000, 2000 bytes,
 /// U+0000), the email strings' U+0000, the duration's sign, and the 64 KiB
 /// bound on the built object.
 #[test]
@@ -87,7 +86,7 @@ fn field_bounds() {
     assert!(msg(&e).contains("64 KiB"), "{}", msg(&e));
 }
 
-///: incoming times are truncated to whole milliseconds.
+/// Incoming times are truncated to whole milliseconds.
 #[test]
 fn times_are_truncated_to_milliseconds() {
     let a = takedown(json!({"strikeExpiresAt": "2030-01-01T00:00:00.123456Z"})).unwrap();
@@ -153,7 +152,7 @@ fn mod_tool_bytes_and_json() {
     assert!(ev.target_services.is_none());
 }
 
-/// step 5: the comment's default for an absent or empty one; the
+/// The fire: the comment's default for an absent or empty one; the
 /// stored fields pass through; a stored 0 duration is permanent.
 #[test]
 fn the_fired_event() {
@@ -275,7 +274,7 @@ async fn insert(pool: &PgPool, did: &str, status: &str, at: &str) -> i64 {
     .unwrap()
 }
 
-/// S5-10: a new event's derived `modTool` columns are written by its insert
+/// A new event's derived `modTool` columns are written by its insert
 /// with Ozone's `->>` (a string, an integer's text, an object's jsonb text,
 /// none for a JSON null); they are not chained.
 #[crate::testing::cairn_test]
@@ -328,7 +327,7 @@ async fn derived_mod_tool_columns_at_insert(pool: PgPool) {
     );
 }
 
-/// and: the two event types fold as nothing (a new row gets
+/// The two event types fold as nothing (a new row gets
 /// `none`, an existing row keeps its state and its pending appeal), write
 /// their times for `scheduleTakedownEvent` only, notify no one, and are
 /// served by `queryEvents types`.
@@ -398,7 +397,7 @@ async fn count_notifications(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// S5-01: one pending row per (did, takedown); another after it executed.
+/// One pending row per (did, takedown); another after it executed.
 #[crate::testing::cairn_test]
 async fn one_pending_row_per_subject(pool: PgPool) {
     let first = insert(&pool, DID, "pending", "2030-01-01T00:00:00Z").await;
@@ -431,7 +430,7 @@ async fn one_pending_row_per_subject(pool: PgPool) {
     }
 }
 
-/// S5-01: the lock step sits after the chain-tip lock and before any
+/// The lock step sits after the chain-tip lock and before any
 /// outbox row, and before the clock.
 #[crate::testing::cairn_test]
 async fn the_lock_step(pool: PgPool) {
@@ -464,7 +463,7 @@ async fn the_lock_step(pool: PgPool) {
     ));
 }
 
-/// predicates on exact, window and open-window rows; paging ends
+/// The list predicates on exact, window and open-window rows; paging ends
 /// with one extra empty page.
 #[crate::testing::cairn_test]
 async fn list_predicates_and_paging(pool: PgPool) {
@@ -552,7 +551,7 @@ async fn list_predicates_and_paging(pool: PgPool) {
     assert!(p3.is_empty() && c3.is_none());
 }
 
-/// : each labeler lists, finds and locks only its own rows;
+/// Each labeler lists, finds and locks only its own rows;
 /// a pending row in one labeler does not block the same DID in another.
 #[crate::testing::cairn_test]
 async fn each_labeler_sees_only_its_own_scheduled_actions(pool: PgPool) {
@@ -600,7 +599,7 @@ async fn each_labeler_sees_only_its_own_scheduled_actions(pool: PgPool) {
     assert_eq!(tx.lock_pending_scheduled(l2, DID).await.unwrap(), [theirs]);
 }
 
-///: the failure mark never overwrites a settled row; its stamps are
+/// The failure mark never overwrites a settled row; its stamps are
 /// the database clock.
 #[crate::testing::cairn_test]
 async fn the_failure_mark(pool: PgPool) {
@@ -636,7 +635,7 @@ async fn the_failure_mark(pool: PgPool) {
     }
 }
 
-/// S5-06: a cancel of a never-seen DID creates no `tracked_account` row;
+/// A cancel of a never-seen DID creates no `tracked_account` row;
 /// a cancel writes the event and the tag removal and cancels every pending
 /// row; nothing pending is `NoPendingActions` with nothing written.
 #[crate::testing::cairn_test]

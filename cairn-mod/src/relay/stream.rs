@@ -1,5 +1,4 @@
-//! One relay's stream (, "Cursors", "Unreachable
-//! relays").
+//! One relay's stream.
 //!
 //! - **Connect:** to [`SUBSCRIBE_PATH`] under the configured host root
 //!   ([`subscribe_url`]), `wss` only, to an address the SSRF rules allow (cairn
@@ -72,7 +71,7 @@ pub fn subscribe_url(configured: &Url) -> Url {
     url
 }
 
-/// The UI's view of the relays.
+/// The UI's view of the relays (for the status header).
 #[derive(Debug, Default)]
 pub struct RelayStatus {
     /// `[relays] urls = []`: the relay log is off.
@@ -246,8 +245,8 @@ pub struct Consumer {
     tracked: Arc<TrackedSet>,
     status: Arc<RelayStatus>,
     /// The shared resolver: the consumer reads it only through its
-    /// non-fetching accessors and records `#identity` in it
-    ///; it never fetches.
+    /// non-fetching accessors and records `#identity` in it; it never
+    /// fetches.
     resolver: DidResolver,
     replay: mpsc::UnboundedReceiver<Arc<Frame>>,
     processed: Option<i64>,
@@ -319,7 +318,7 @@ impl Consumer {
         let frame = match frame::decode(bytes) {
             Ok(f) => f,
             Err(e) => {
-                //: an unusable frame whose DID can be read is a
+                // An unusable frame whose DID can be read is a
                 // DID gap (when tracked); one whose DID cannot is a relay
                 // gap.
                 tracing::warn!(event = "relay_frame_undecodable", relay = %self.relay, error = %e);
@@ -516,7 +515,7 @@ impl Consumer {
     ) -> Result<(), crate::db::TxError> {
         match self.tracked.did_class(did) {
             Class::Tracked => {
-                // Relay-verification: until a fetch that starts later,
+                // Until a fetch that starts later,
                 // this relay's frames for the DID have no current document.
                 if row.kind == "identity" {
                     self.resolver.note_identity(&self.relay, did);

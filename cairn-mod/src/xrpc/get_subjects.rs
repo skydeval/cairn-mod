@@ -1,9 +1,9 @@
-//! `tools.ozone.moderation.getSubjects` (; T4;
-//! `ozone/api/moderation/getSubjects.ts`), triage and up.
+//! `tools.ozone.moderation.getSubjects`
+//! (`ozone/api/moderation/getSubjects.ts`), triage and up.
 //!
 //! Up to 100 subjects, each a DID or an AT-URI that round-trips (anything
 //! else is `400 InvalidRequest`), each answered in request order with the
-//! `subjectView`  builds for `reportView.subject`
+//! `subjectView` cairn builds for `reportView.subject`
 //! ([`crate::xrpc::report::views::subject_view`]): gated fields redacted,
 //! `blobs: []`, from stored rows only, with no PDS, E5, prism or appview
 //! call. A subject cairn holds nothing for is still answered, with whatever

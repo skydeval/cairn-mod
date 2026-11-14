@@ -102,7 +102,7 @@ async fn account_takedown_and_suspension_labels(pool: PgPool) {
     verify(&labels[0]);
 }
 
-/// Decisions log : an account takedown with `durationInHours` 0 is the
+/// An account takedown with `durationInHours` 0 is the
 /// stock UI's Permanent: `!takedown`, never `!suspend`; a label event's 0
 /// sets no `exp`.
 #[crate::testing::cairn_test]
@@ -267,7 +267,7 @@ async fn each_labeler_has_its_own_gap_free_seq(pool: PgPool) {
     assert_eq!(of(PRIV), [1, 2, 3]);
 }
 
-///: a `tools.kryphocron.*` record's labels are signed and
+/// Routing: a `tools.kryphocron.*` record's labels are signed and
 /// sequenced by the private labeler; an `app.bsky.*` record's and every
 /// account's (even over private posts) by the public one. The same value on
 /// both kinds goes to each subject's labeler.
@@ -463,7 +463,7 @@ async fn q_on(
     query_labels(&mut c, src, &QueryLabels::from_query(query)?).await
 }
 
-///: each origin's `queryLabels` serves its own labeler's rows only,
+/// Each origin's `queryLabels` serves its own labeler's rows only,
 /// whatever `sources` or `uriPatterns` ask; the cursor is that labeler's
 /// `seq`.
 #[crate::testing::cairn_test]

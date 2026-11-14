@@ -1,18 +1,18 @@
 //! The web UI: server-rendered screens under `/ui`, served by
 //! the same binary. UI handlers call the same service layer as XRPC.
 //!
-//! - [`oauth`]: sign-in;
+//! - [`oauth`]: sign-in (atproto OAuth, confidential client);
 //! - [`session`]: sessions and CSRF;
 //! - [`status`]: the status header every signed-in screen carries;
 //! - [`screens`]: the Queue, Events and Team screens;
-//! - [`reports`]: the Reports screen ();
-//! - [`report`]: the report detail screen ();
+//! - [`reports`]: the Reports screen;
+//! - [`report`]: the report detail screen;
 //! - [`report_actions`]: its action form and No-action;
 //! - [`resolve`]: the Resolve section, on the report detail and the
 //!   Subject screen;
-//! - [`queues`]: the Queues screen ();
+//! - [`queues`]: the Queues screen;
 //! - [`analytics`]: the analytics overview, detail and recompute form
-//!   (, `/ui/analytics`);
+//!   (`/ui/analytics`);
 //! - [`subject`]: the Subject screen;
 //! - [`actions`]: the Subject screen's action panels;
 //! - [`capture`]: capturing a private post cairn does not hold yet;
@@ -29,12 +29,12 @@
 //!   signed in as the labeler account, under
 //!   `/ui/labelers/{id}/publish`, `/ui/oauth/publish-callback` and
 //!   `/ui/publish/`;
-//! - [`safelink`]: the Configure screen's Link safety tab ();
+//! - [`safelink`]: the Configure screen's Link safety tab;
 //! - [`service`]: the service-layer calls that need the source clients;
 //! - [`email`]: the email composer's markdown rendering and placeholders;
 //! - [`compose`]: the email composer and the Communication section (slice
 //!   6), every post under `/ui/email/`;
-//! - [`communication`]: the message templates screen ();
+//! - [`communication`]: the message templates screen;
 //! - [`assets`]: the stylesheet, the fonts and the security headers;
 //! - [`live`]: live editing, a saved change updating its section in place;
 //! - [`nav`]: the trail and back link on every screen, where each action
@@ -371,7 +371,7 @@ async fn callback(State(st): State<UiState>, Query(q): Query<Callback>) -> Respo
         }
     };
     // Sign-in needs an effective assignment on at least one labeler
-    //; a DID not on the roster is refused, as before.
+    // a DID not on the roster is refused, as before.
     match roles::can_sign_in(&st.pool, &did).await {
         Ok(true) => {}
         Ok(false) => {
@@ -511,7 +511,7 @@ async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Respon
 /// The UI routes.
 pub fn router(state: UiState) -> Router {
     compose::routes(Router::new())
-        // : the templates screen.
+        // The templates screen.
         .route(communication::TEMPLATES_PATH, get(communication::list))
         .route(
             "/ui/communication-templates/create",
@@ -583,7 +583,7 @@ pub fn router(state: UiState) -> Router {
             axum::routing::post(analytics::refresh),
         )
         .route("/ui/events", get(screens::events))
-        // .
+        // Batches and scheduled actions.
         .route("/ui/events/batch/{batch}", get(screens::batch_events))
         .route(scheduled::SCHEDULED_PATH, get(scheduled::screen))
         .route(
@@ -611,7 +611,7 @@ pub fn router(state: UiState) -> Router {
             workspace::SUBMIT_PATH,
             axum::routing::post(workspace::submit),
         )
-        // : the workspace's email chunks, under `/ui/email/`.
+        // The workspace's email chunks, under `/ui/email/`.
         .route(
             workspace::EMAIL_PATH,
             axum::routing::post(workspace::email_submit),
@@ -697,7 +697,7 @@ pub fn router(state: UiState) -> Router {
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
         )
-        // : Configure → Labelers, a labeler's pages and
+        // Configure → Labelers, a labeler's pages and
         // the new-labeler wizard.
         .route(labelers::LIST_PATH, get(labelers::list))
         .route(
@@ -727,7 +727,7 @@ pub fn router(state: UiState) -> Router {
             "/ui/labelers/{id}/reasons/order",
             axum::routing::post(labelers::reasons_order),
         )
-        //  A4: each identity's profile; the image upload alone
+        // Each identity's profile; the image upload alone
         // takes a body past the default limit.
         .route(
             "/ui/labelers/{id}/profile",
@@ -747,7 +747,7 @@ pub fn router(state: UiState) -> Router {
             "/ui/labelers/{id}/{tab}",
             get(labelers::tab_page).post(labelers::tab_post),
         )
-        // : the Publish screen and its session.
+        // The Publish screen and its session.
         .route(
             "/ui/labelers/{id}/publish",
             get(publish::screen).post(publish::start),
@@ -796,9 +796,9 @@ pub fn router(state: UiState) -> Router {
 }
 
 /// The routes the shipped proxy templates (`Caddyfile`,
-/// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s (#68;
-///  T3,  T3): `emitEvent` and cairn's email form posts, and
-/// `refreshStats` and cairn's stats refresh form, and  workspace
+/// `deploy/nginx/cairn.conf`) give a read timeout of at least 200 s:
+/// `emitEvent` and cairn's email form posts, and
+/// `refreshStats` and cairn's stats refresh form, and the workspace's
 /// chunk posts. A trailing `/` is a prefix. cairn's email forms post under
 /// `/ui/email/` ([`compose`]); the stats refresh form posts to
 /// [`analytics::REFRESH_PATH`]; the workspace chunks post to

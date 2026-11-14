@@ -1,6 +1,5 @@
-//! `tools.ozone.queue.listQueues`, `createQueue` and `updateQueue`
-//! (,,, R12, ), ported
-//! from `ozone/api/queue/{listQueues,createQueue,updateQueue}.ts` and
+//! `tools.ozone.queue.listQueues`, `createQueue` and `updateQueue`,
+//! ported from `ozone/api/queue/{listQueues,createQueue,updateQueue}.ts` and
 //! .
 //!
 //! - `listQueues` (triage+): live queues the caller can see,
@@ -72,10 +71,10 @@ pub fn is_nsid(s: &str) -> bool {
     proto_blue::syntax::Nsid::new(s).is_ok()
 }
 
-/// `assertRecommendedPolicies` (; 
-///): every key must be a key of the instance `policyList`; with no
-/// list every non-empty list is refused (R12's behaviour until one is
-/// configured). The instance rows are the service DID's alone (its DID
+/// `assertRecommendedPolicies` ():
+/// every key must be a key of the instance `policyList`; with no
+/// list every non-empty list is refused (until one is configured). The
+/// instance rows are the service DID's alone (its DID
 /// never changes), so the row is read by key, in labeler
 /// `labeler_id`'s settings.
 ///

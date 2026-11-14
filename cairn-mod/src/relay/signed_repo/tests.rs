@@ -1,4 +1,4 @@
-//! the signed-repo builder makes genuine frames for k256 and
+//! The signed-repo builder makes genuine frames for k256 and
 //! p256 keys, and each tamper helper produces the class it targets through
 //! `relay::verify`.
 
@@ -136,7 +136,7 @@ fn signing_is_deterministic_and_the_tree_is_the_records() {
     assert_eq!(e.nodes[0].1, block_of(&node(None, &[])).1);
 }
 
-/// item 12b: the builder writes empty intermediate nodes, and a path
+/// The builder writes empty intermediate nodes, and a path
 /// through one verifies.
 #[test]
 fn a_path_through_an_empty_intermediate_node_verifies() {
@@ -160,7 +160,7 @@ fn a_path_through_an_empty_intermediate_node_verifies() {
     assert_genuine(&signed.frame(1).encode(), &repo.key().multibase());
 }
 
-/// : a delete's absence lookup verifies; without a node on its
+/// A delete's absence lookup verifies; without a node on its
 /// path, `mst_incomplete`.
 #[test]
 fn a_delete_verifies_and_without_its_path_node_is_mst_incomplete() {
@@ -310,7 +310,7 @@ fn signature_forgeries_get_their_classes() {
     }
 }
 
-/// items 14c, 15d: far-future, non-TID and top-bit revs.
+/// Far-future, non-TID and top-bit revs.
 #[test]
 fn rev_forgeries_get_their_classes() {
     for repo in repos() {
@@ -337,7 +337,7 @@ fn rev_forgeries_get_their_classes() {
     }
 }
 
-/// items 12 and 12c: each hostile shape signed by the author is
+/// Each hostile shape signed by the author is
 /// `mst_invalid`; under a bad signature, `pending` then `bad_signature`.
 #[test]
 fn hostile_nodes_signed_by_the_author_are_mst_invalid() {

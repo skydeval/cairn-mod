@@ -1,6 +1,6 @@
 //! `tools.ozone.queue.deleteQueue`, `tools.ozone.report.reassignQueue` and
-//! `tools.ozone.queue.routeReports` (–,;
-//! `ozone/api/queue/{deleteQueue,routeReports}.ts`,
+//! `tools.ozone.queue.routeReports`
+//! (`ozone/api/queue/{deleteQueue,routeReports}.ts`,
 //! `ozone/report/reassign.ts`, , 620-850`).
 //!
 //! - `deleteQueue` (moderator+, `401`): `migrateToQueueId` equal to
@@ -474,7 +474,7 @@ async fn route_batch(
             .map_err(db)?;
         let none = Vec::new();
         let mut out = Routed::default();
-        // : every report re-resolved is re-stamped with the
+        // Every report re-resolved is re-stamped with the
         // priority settings read once for the batch.
         let priorities = crate::model::settings::priority_pair(tx.conn(), labeler_id, service_did)
             .await

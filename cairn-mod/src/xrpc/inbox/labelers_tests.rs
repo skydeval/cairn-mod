@@ -1,5 +1,5 @@
-//! The inbox with several moderation labelers (; items 3
-//! and 4a): the primary's origin aggregates the caller's items from every
+//! The inbox with several moderation labelers: the primary's origin
+//! aggregates the caller's items from every
 //! moderation labeler, each naming its labeler's public DID; another
 //! labeler's origin lists its own; per-item calls and `getAccountStatus`
 //! answer for the origin's labeler; the taken-down screen's appeal on the
@@ -59,7 +59,7 @@ fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// item 4a: an author actioned by the primary and by L2 sees both items
+/// An author actioned by the primary and by L2 sees both items
 /// from the primary's `listActionedSubjects`, each naming its labeler, on
 /// one cursor over the merged stream; L2's origin lists L2's only;
 /// `getActionedSubject` on L2 answers L2; a member's preview on the primary
@@ -139,7 +139,7 @@ async fn the_primary_origin_aggregates_every_labelers_items(pool: PgPool) {
     assert_eq!(items(&v["subjects"]), [(p1, P_DID.to_owned())]);
 }
 
-///: `getAccountStatus` answers for the origin's labeler (one
+/// `getAccountStatus` answers for the origin's labeler (one
 /// standing per labeler).
 #[crate::testing::cairn_test]
 async fn account_status_is_the_origins_labelers(pool: PgPool) {
@@ -164,7 +164,7 @@ async fn account_status_is_the_origins_labelers(pool: PgPool) {
     );
 }
 
-///: the reporter's `listReports` on the primary's origin lists the
+/// The reporter's `listReports` on the primary's origin lists the
 /// reports filed with every labeler, each naming its labeler; `getReport`
 /// answers for the origin's labeler only.
 #[crate::testing::cairn_test]
@@ -254,7 +254,7 @@ async fn appeals(pool: &PgPool) -> Vec<(i64, String)> {
     .unwrap()
 }
 
-/// : the taken-down screen's appeal (an account `takedownRef`)
+/// The taken-down screen's appeal (an account `takedownRef`)
 /// on the primary's origin for an L2-only takedown is filed in L2, and
 /// with both labelers' takedowns in force in both, each its own report
 /// event; on L2's origin an appeal is filed in L2 only.

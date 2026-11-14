@@ -5,15 +5,15 @@
 //! **set aside** (logged as `event = "config_set_aside"`, returned in
 //! [`Loaded::set_aside`]) and its default applies. A load **fails**, which
 //! the commands turn into exit 78 ([`crate::error::exit::CONFIG`]), only for
-//! the errors of, none of which depend on prism's live state:
+//! these errors, none of which depend on prism's live state:
 //!
 //! - a file that cannot be read or parsed;
 //! - a missing or unusable required key (`[service] did`, `public_url`;
 //!   the same two of `[private_labeler]`; `[prism] did`; `[ui]
 //!   oauth_key_path`; the database URL in the environment). A missing
 //!   `signing_key_path` is checked by `cairn serve` once the database has
-//!   been read: it is exit 78 there unless the
-//!   identity's key no longer comes from it;
+//!   been read: it is exit 78 there unless the identity's key no
+//!   longer comes from it;
 //! - a labeler identity key (`did`, `public_url`, `signing_key_path`,
 //!   `pds_url`, `repo_key` of `[service]` or `[private_labeler]`) with a bad
 //!   value, a `public_url` that is not an https origin (no path), or the two
@@ -24,22 +24,20 @@
 //!   https or whose `did` is not a DID (never set aside: dropping an
 //!   identity would make cairn read its own takedowns as deletions);
 //! - two `[[enforcement.pds]]` targets sharing an identity;
-//! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120
-//!  ;
+//! - an `[inbox] appeal_window_months` that is not an integer from 1 to 120;
 //! - a malformed `[strikes] suspension`, an `[inbox] policy_default_url` that
-//!   is not https, or a `[tags] report_tags_disabled` that is not a boolean
-//!  ;
+//!   is not https, or a `[tags] report_tags_disabled` that is not a boolean;
 //! - a `[stats]` key that is not an integer, a `reporter_window_days` below
-//!   1, or a `finalize_after_minutes` outside 0 to 1439 (: an
+//!   1, or a `finalize_after_minutes` outside 0 to 1439 (an
 //!   exception to setting bad optional keys aside, following Ozone's
 //!   assertion);
-//! - `CAIRN_SIGNING_KEY` set in the environment.
+//! - `CAIRN_SIGNING_KEY` set in the environment (the key is a file).
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
 //! `stub_origins` widen the https/wss checks of the upstream URLs to those
 //! loopback origins, and a bad entry fails the load.
-//! Its two test switches, `media_root_ca` and `media_allow_http10`
-//!, are described in `clients::stub_origins` (a `stubs` build). Any other
+//! Its two test switches, `media_root_ca` and `media_allow_http10`,
+//! are described in `clients::stub_origins` (a `stubs` build). Any other
 //! build sets the section aside, so it relaxes nothing.
 //!
 //! **Environment.** The only secret read from the environment is the
@@ -71,7 +69,7 @@ pub const DEFAULT_DATABASE_URL_ENV: &str = "CAIRN_DATABASE_URL";
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/cairn/cairn.toml";
 
 /// A deployment mode, named after prism's indexing scopes. Ordered
-/// from narrowest to widest. Since  A6 it says only what prism
+/// from narrowest to widest. It says only what prism
 /// indexes, so what prism can serve: it never refuses a public subject. It
 /// still decides whether a private post's author must be a member, and
 /// which prism-side steps (the E5 re-read, the re-index check's E1 step)
@@ -142,8 +140,7 @@ impl std::fmt::Display for Did {
 pub struct Config {
     /// `[service]`: the public labeler and cairn's service identity.
     pub service: ServiceConfig,
-    /// `[private_labeler]`: the labeler of `tools.kryphocron.*` records
-    ///.
+    /// `[private_labeler]`: the labeler of `tools.kryphocron.*` records.
     pub private_labeler: PrivateLabelerConfig,
     /// `[database]`.
     pub database: DatabaseConfig,
@@ -179,14 +176,14 @@ pub struct Config {
     pub stats: StatsConfig,
     /// `[ui]`.
     pub ui: UiConfig,
-    /// `[dev]`: read only by a build with the `stubs` feature (decisions
-    /// log ); any other build sets the section aside.
+    /// `[dev]`: read only by a build with the `stubs` feature; any other
+    /// build sets the section aside.
     #[cfg(feature = "stubs")]
     pub dev: DevConfig,
 }
 
 /// `[dev]` (a `stubs` build only): what lets `cairn serve` reach the
-/// loopback verification stubs.
+/// loopback stubs.
 #[cfg(feature = "stubs")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DevConfig {
@@ -201,7 +198,7 @@ pub struct DevConfig {
     /// as DER. Empty (the default) adds none.
     pub media_root_ca: Vec<Vec<u8>>,
     /// `media_allow_http10`: answer HTTP/1.0 on `/ui/media/` instead of
-    /// `505`. Default `false`.
+    /// `505` (a positive control). Default `false`.
     pub media_allow_http10: bool,
 }
 
@@ -274,8 +271,7 @@ pub struct DatabaseConfig {
 pub struct PrismConfig {
     /// prism's DID. Required.
     pub did: Did,
-    /// Optional; must equal the DID document's `#bsky_appview` endpoint
-    ///.
+    /// Optional; must equal the DID document's `#bsky_appview` endpoint.
     pub url: Option<NormalizedUrl>,
     /// Default 25.
     pub restore_grace_hours: u32,
@@ -444,7 +440,7 @@ pub struct InboxConfig {
     /// default 6 (Ozone's `OZONE_INBOX_APPEAL_WINDOW_MONTHS`). Anything else
     /// fails the load (exit 78).
     pub appeal_window_months: u32,
-    /// `policy_default_url` (; Ozone's
+    /// `policy_default_url` (Ozone's
     /// `OZONE_INBOX_POLICY_DEFAULT_URL`): an inbox policy's link when its
     /// entry has no usable `url`. Must be https, else exit 78.
     pub policy_default_url: NormalizedUrl,
@@ -512,13 +508,13 @@ pub struct UiConfig {
     pub oauth_client_name: String,
     /// The OAuth confidential-client key file. Required.
     pub oauth_key_path: PathBuf,
-    /// : PDS endpoint host suffixes the UI treats as
+    /// PDS endpoint host suffixes the UI treats as
     /// able to receive email (the stock UI's
     /// `NEXT_PUBLIC_DOMAINS_ALLOWING_EMAIL_COMMUNICATION`). Default `[]`: no
     /// account passes. Read by the UI's receive check only, never by the
     /// send path.
     pub email_pds_domains: Vec<String>,
-    /// : the template that turns on the automated strike
+    /// The template that turns on the automated strike
     /// email (the stock UI's `NEXT_PUBLIC_STRIKE_EMAIL_TEMPLATE_ID`), a
     /// decimal template id given as a TOML string; anything else is set
     /// aside.

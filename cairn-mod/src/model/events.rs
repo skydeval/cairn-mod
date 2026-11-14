@@ -1,8 +1,8 @@
 //! The event log and the status fold, report-based appeals
 //! and report reasons.
 //!
-//! - [`EventType`]: the eleven  event types and 
-//!   priority score and reporter mute and unmute, and 
+//! - [`EventType`]: the eleven base event types, the priority score,
+//!   reporter mute and unmute, and
 //!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
 //!   only); any other `$type` is `400 UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
@@ -11,7 +11,7 @@
 //! - [`fold()`]: the pure status fold, Ozone's rules with cairn's stated
 //!   divergences.
 //! - [`write_event`]: the event-write step inside an [`crate::db::OrderedTx`]
-//!   (event row and audit link, fold, `tracked_account`, and 
+//!   (event row and audit link, fold, `tracked_account`, and the
 //!   inbox notifications, [`crate::model::inbox::producer`]).
 //! - [`mod_tool`]: the `modTool` check and its stored form.
 //! - [`appeal`]: the appeal checks and the `acknowledgeAccountSubjects`
@@ -53,11 +53,11 @@ pub const APPEAL_REASONS: [&str; 2] = [
     "com.atproto.moderation.defs#reasonAppeal",
 ];
 
-/// The characters a label value may not contain (, from Ozone's
+/// The characters a label value may not contain (from Ozone's
 /// `emitEvent`): space, comma, semicolon, single and double quote.
 pub const LABEL_VALUE_FORBIDDEN: [char; 5] = [' ', ',', ';', '\'', '"'];
 
-/// The  event types.
+/// The event types cairn writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventType {
     /// `modEventReport`.
@@ -97,8 +97,7 @@ pub enum EventType {
 }
 
 impl EventType {
-    /// Every type cairn writes:  eleven,  three, 
-    /// two and  email.
+    /// Every type cairn writes.
     pub const ALL: [Self; 17] = [
         Self::Report,
         Self::Acknowledge,
@@ -136,7 +135,7 @@ impl EventType {
             Self::PriorityScore => "modEventPriorityScore",
             Self::MuteReporter => "modEventMuteReporter",
             Self::UnmuteReporter => "modEventUnmuteReporter",
-            // : the lexicon's short names (they carry no `modEvent`
+            // The lexicon's short names (they carry no `modEvent`
             // prefix there either).
             Self::ScheduleTakedown => "scheduleTakedownEvent",
             Self::CancelScheduledTakedown => "cancelScheduledTakedownEvent",
@@ -164,8 +163,7 @@ impl EventType {
     ///
     /// # Errors
     ///
-    /// `400 UnsupportedEvent` for anything but [`Self::ALL`] (; 
-    ///).
+    /// `400 UnsupportedEvent` for anything but [`Self::ALL`].
     pub fn from_lexicon_type(t: &str) -> Result<Self, XrpcError> {
         t.strip_prefix(EVENT_TYPE_PREFIX)
             .and_then(Self::from_action)
@@ -219,16 +217,16 @@ pub struct Event {
     /// `acknowledgeAccountSubjects` (acknowledge and takedown; the cascade
     /// is [`appeal::acknowledge_account_subjects`], run by the caller).
     pub acknowledge_account_subjects: bool,
-    /// The event a cascade event answers for (
-    /// `acknowledgeAccountSubjects`), stored in `meta.triggerEventId`.
+    /// The event a cascade event answers for
+    /// (`acknowledgeAccountSubjects`), stored in `meta.triggerEventId`.
     pub trigger_event_id: Option<i64>,
     /// A takedown's or reversal's `policies`. A takedown
     /// stores Ozone's joined string `join(",")` in the chained `policies`
     /// column when the list is non-empty ([`Event::policies_joined`]); a
-    /// reversal's are accepted and not stored. Rows written before 
-    /// keep theirs in `meta.policies`.
+    /// reversal's are accepted and not stored. Rows written before the
+    /// `policies` column keep theirs in `meta.policies`.
     pub policies: Vec<String>,
-    /// `severityLevel`, stored when
+    /// `severityLevel` (takedown, reversal), stored when
     /// non-empty.
     pub severity_level: Option<String>,
     /// `strikeCount` (takedown, reversal), any sign, within
@@ -238,8 +236,8 @@ pub struct Event {
     pub strike_expires_at: Option<DateTime<Utc>>,
     /// `modEventPriorityScore.score`, 0–100.
     pub priority_score: Option<i32>,
-    /// A report filed while its reporter's reporting is muted (
-    ///): set by the report's transaction, never by a caller.
+    /// A report filed while its reporter's reporting is muted: set by the
+    /// report's transaction, never by a caller.
     pub reporter_muted: bool,
     /// `modTool`, checked ([`mod_tool::parse`]): its canonical DAG-CBOR,
     /// stored in `moderation_event.mod_tool`.
@@ -265,10 +263,10 @@ pub struct Event {
     /// `modEventEmail.content`: stored only when non-empty.
     pub email_content: Option<String>,
     /// `modEventEmail.isDelivered`: the send's outcome when `content` was
-    /// sent, else the caller's value (`!!isDelivered`, Q3).
+    /// sent, else the caller's value (`!!isDelivered`).
     pub email_is_delivered: bool,
     /// The moderation labeler whose case space the event belongs to
-    ///, and whose identity
+    /// (`moderation_event.labeler_id`), and whose identity
     /// signs its labels. [`crate::model::labeler::PRIMARY`] unless
     /// the caller acts for another labeler.
     pub labeler_id: i64,
@@ -285,7 +283,7 @@ pub struct ScheduleTimes {
     pub execute_until: Option<DateTime<Utc>>,
 }
 
-/// `t` truncated to whole milliseconds (: Ozone's
+/// `t` truncated to whole milliseconds (Ozone's
 /// `toDatetimeString` keeps milliseconds, so every incoming scheduling time
 /// is compared and stored at that precision).
 pub fn truncate_ms(t: DateTime<Utc>) -> DateTime<Utc> {
@@ -300,12 +298,11 @@ pub const MAX_EMAIL_CONTENT_BYTES: usize = 256 * 1024;
 /// ).
 pub const EMAIL_REPO_ONLY: &str = "Email can only be sent to a repo subject";
 
-/// `target_services` of a label-only takedown ( S11): prism, an
+/// `target_services` of a label-only takedown: prism, an
 /// appview, enforces it.
 pub const TARGET_APPVIEW: &str = "appview";
 
-/// The appeal columns an inbox appeal's `modEventReport` stores (
-/// step 9).
+/// The appeal columns an inbox appeal's `modEventReport` stores.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppealColumns {
     /// The input reference's full `$type`, when an `action` was given.
@@ -358,19 +355,19 @@ impl Event {
     }
 
     /// Whether this is an email that sends: `modEventEmail` with non-empty
-    /// `content`.
+    /// `content` (Ozone's truthiness test).
     pub fn sends_email(&self) -> bool {
         self.kind == EventType::Email
             && self.email_content.as_deref().is_some_and(|c| !c.is_empty())
     }
 
     /// The duration that times this event out, in hours: `durationInHours`
-    /// when it is positive. `0` is **permanent** (: the
+    /// when it is positive. `0` is **permanent** (the
     /// stock Ozone UI's Permanent takedown sends `0`), so a takedown or label
     /// with `0` gets no `suspend_until`, no `exp` and no `!suspend`, exactly
     /// as one with no duration. The stored event keeps the `0`
     /// ([`Event::duration_in_hours`]), so permanent stays distinguishable
-    /// from a positive duration ( maps it to `accountTakedown`).
+    /// from a positive duration (the inbox maps it to `accountTakedown`).
     pub fn timed_hours(&self) -> Option<i32> {
         self.duration_in_hours.filter(|h| *h > 0)
     }
@@ -395,7 +392,7 @@ impl Event {
 
     /// The checks that need no stored state: label values (create and
     /// negate) contain none of [`LABEL_VALUE_FORBIDDEN`]; a mute
-    /// carries `durationInHours` (required by the lexicon); 
+    /// carries `durationInHours` (required by the lexicon); the strike
     /// bounds: at most [`MAX_POLICIES`] policies, each policy and
     /// the severity at most [`MAX_POLICY_BYTES`] bytes with no U+0000, a
     /// strike count within ±[`MAX_STRIKE_COUNT`]; a priority score event's
@@ -458,7 +455,7 @@ impl Event {
         Ok(())
     }
 
-    ///  steps 2–3: `subjectLine` present (may be empty), at most
+    /// `subjectLine` present (may be empty), at most
     /// [`MAX_EMAIL_SUBJECT_BYTES`]; `content` at most
     /// [`MAX_EMAIL_CONTENT_BYTES`]; neither holding U+0000; non-empty
     /// `content` only on an account subject. Each refusal names the field,

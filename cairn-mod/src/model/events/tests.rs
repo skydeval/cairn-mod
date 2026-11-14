@@ -63,7 +63,7 @@ fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
         "modEventPriorityScore",
         "modEventMuteReporter",
         "modEventUnmuteReporter",
-        // : no longer UnsupportedEvent.
+        // No longer UnsupportedEvent.
         "modEventEmail",
     ] {
         assert!(EventType::from_action(k).is_some(), "{k}");
@@ -110,7 +110,7 @@ fn email(subject: Subject, f: impl FnOnce(&mut Event)) -> Event {
     e
 }
 
-///  steps 2–3: each refusal is `400 InvalidRequest`
+/// Each refusal is `400 InvalidRequest`
 /// naming the field, never its value.
 #[test]
 fn email_shape_checks() {
@@ -175,7 +175,7 @@ fn email_shape_checks() {
     .unwrap();
 }
 
-/// : an email folds only `updated_at`; a new row is
+/// An email folds only `updated_at`; a new row is
 /// `none`; `appealed` and the review columns are untouched.
 #[test]
 fn email_fold_row() {
@@ -202,7 +202,7 @@ fn email_fold_row() {
     }
 }
 
-/// : `strikeCount > 0` is punitive, anything else
+/// `strikeCount > 0` is punitive, anything else
 /// bookkeeping; what each needs on a tracked and an untracked account.
 #[test]
 fn email_scope_class() {
@@ -324,7 +324,7 @@ fn fold_takedown() {
     assert_eq!(s.appealed, None);
 }
 
-/// Decisions log : `durationInHours` 0 (the stock UI's Permanent) is a
+/// `durationInHours` 0 (the stock UI's Permanent) is a
 /// permanent takedown, never a zero-length suspension.
 #[test]
 fn fold_a_zero_duration_takedown_is_permanent() {
@@ -840,7 +840,7 @@ async fn last_notification(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-///  (S3-08): the moderation-event producer's notifications,
+/// The moderation-event producer's notifications,
 /// one per event write, in the event's transaction at its time.
 #[crate::testing::cairn_test]
 async fn the_moderation_event_producer(pool: PgPool) {
@@ -1022,7 +1022,7 @@ async fn the_moderation_event_producer(pool: PgPool) {
     assert_eq!(count(&pool, "inbox_notification").await, total);
 }
 
-/// : an injected notification failure rolls back the
+/// An injected notification failure rolls back the
 /// event, its fold, the tracked row and the chain.
 #[crate::testing::cairn_test]
 async fn a_failed_notification_fails_the_event(pool: PgPool) {
@@ -1256,7 +1256,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
     );
 }
 
-///  : the same checks with the application host's clock
+/// The same checks with the application host's clock
 /// 5 minutes ahead of the database server's, then 5 minutes behind.
 #[crate::testing::cairn_test]
 async fn one_clock_on_a_skewed_host(pool: PgPool) {

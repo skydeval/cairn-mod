@@ -1,5 +1,4 @@
-//! Report intake (, "Intake capture
-//! of a version E5 lacks"; `createReport`;; L51, L57, L58).
+//! Report intake (`createReport`).
 //!
 //! [`Intake::file_report`] files a `modEventReport` with its snapshot:
 //!
@@ -14,7 +13,7 @@
 //!    account check of "Reading the author's PDS" starts beside E5 once the
 //!    DID is resolved. The author's DID document is resolved beside the
 //!    first E5 read. When E5 answers a version whose CID is not the
-//!    reported one, the author's PDS is read too (L57: a private post, or a
+//!    reported one, the author's PDS is read too (a private post, or a
 //!    public record whose answer came from `"prism"` with `"pds"` listed),
 //!    and a version it serves is stored `author_pds` with `e5_fallback`.
 //!    An **account** subject reads its DID document, its handle and
@@ -141,7 +140,7 @@ pub struct Report {
     pub reason: Option<String>,
     /// Who files it: the reporter, or a moderator.
     pub created_by: String,
-    /// The path it takes.
+    /// The scope path it takes.
     pub path: Path,
     /// `modTool`, checked before any read: its canonical
     /// DAG-CBOR, stored on the report event.
@@ -339,7 +338,7 @@ where
         Ok(None)
     }
 
-    /// The check for `report` under `mode` (read once by the caller).
+    /// The scope check for `report` under `mode` (read once by the caller).
     ///
     /// # Errors
     ///
@@ -373,9 +372,9 @@ where
         self.read_as(subject, reported_cid, deadline, true).await
     }
 
-    /// The read of [`Self::read`], as a capture read (`capture`, L58) or as
+    /// The read of [`Self::read`], as a capture read (`capture`) or as
     /// an ordinary one (the subject-screen refresh): then the fallback is
-    /// open only as the clocks say (), E5 has the
+    /// open only as the clocks say, E5 has the
     /// interactive cap, and the PDS is not read beside E5 or for an answer
     /// without a version.
     async fn read_as(
@@ -457,7 +456,7 @@ where
         Ok(reads)
     }
 
-    /// L57: E5 answered with a version that is not the reported one, so the
+    /// E5 answered with a version that is not the reported one, so the
     /// author's PDS is read too, in the same budget, as a flagged capture
     /// read. For a public record only when `"prism"` answered and `"pds"` is
     /// listed. A failed read changes nothing.
@@ -567,7 +566,7 @@ where
         }
     }
 
-    /// : an untracked account's snapshot before a scheduled
+    /// An untracked account's snapshot before a scheduled
     /// takedown's event transaction, as any punitive event on an untracked
     /// subject reads it: the capture read of its DID document, handle and
     /// profile within `deadline`, stored in its own short transaction under
@@ -795,7 +794,7 @@ where
 
     /// Step 4 for the report event `ev` (built by `createReport`, or by
     /// `emitEvent` for a moderator's report): the URI's lock, the reads
-    /// applied, for an author's appeal (`author_appeal`) check 3
+    /// applied, for an author's appeal (`author_appeal`) the appeal check
     /// under the chain-tip lock, the event, the DID document, the
     /// `report_snapshot` row of a record, and the URI's joins.
     pub(crate) async fn write_report_event(
@@ -811,7 +810,7 @@ where
         chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
             .await
             .map_err(db_error)?;
-        // An author's appeal: check 3 of under the chain-tip lock,
+        // An author's appeal: the appeal check under the chain-tip lock,
         // so two concurrent appeals of one subject cannot both pass.
         if author_appeal {
             lock_for_event(tx, ev.subject.did())
@@ -825,7 +824,7 @@ where
         // A moderator's report may carry `reportAction`; a
         // report event changes no report, but its `ids` are checked.
         emit::report_action(tx, ev, written.event_id).await?;
-        //  auto-tagger: `createReport` and a moderator's
+        // The auto-tagger: `createReport` and a moderator's
         // report (an inbox appeal does not run it).
         emit::autotag(tx, ev, &self.config, feed).await?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
@@ -850,8 +849,7 @@ where
             None => None,
         };
         // A version stored while a takedown of the URI is in force joins its
-        // blobs; on this event path after the chain-tip lock ( "Outbox
-        // row lock order").
+        // blobs; on this event path after the chain-tip lock.
         crate::outbox::rows::join_uri(tx, &reads.uri, &reads.did)
             .await
             .map_err(tx_error)?;

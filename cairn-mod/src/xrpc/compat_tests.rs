@@ -1,5 +1,5 @@
 //! The compat reads and the author inbox: redaction on every
-//! endpoint, read endpoints admit nothing,, the filters, and the
+//! endpoint, read endpoints admit nothing, the filters, and the
 //! one-clock rule on a skewed host.
 
 use base64::Engine;
@@ -709,7 +709,7 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
         .await;
     assert_eq!(ids(&v), [report]);
     assert!(v.get("cursor").is_none());
-    // : modEventEmail is a known type now (no email events
+    // modEventEmail is a known type now (no email events
     // here, so none match).
     let (status, v) = e
         .get(moderation::QUERY_EVENTS, "types=modEventEmail", Some(&t))
@@ -747,7 +747,7 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
     assert_eq!(v["event"]["durationInHours"], 24);
 }
 
-/// : `modTool` is stored as DAG-CBOR, chained only when set,
+/// `modTool` is stored as DAG-CBOR, chained only when set,
 /// never in `meta`, and shown by `queryEvents` and `getEvent`.
 #[crate::testing::cairn_test]
 async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
@@ -781,7 +781,7 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
             a.id
         }
     };
-    // A row as  wrote it, then rows with and without modTool.
+    // A row from before `modTool`, then rows with and without modTool.
     let before = append(None, 1).await;
     let input: Value =
         serde_json::from_str(r#"{"name": "automod", "meta": {"x": 100, "queueId": 2}}"#).unwrap();
@@ -829,7 +829,7 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
         .await
         .unwrap();
     let report = audit::verify(&pool).await.unwrap();
-    // The three events and the env's import `config_change` row ().
+    // The three events and the env's import `config_change` row.
     assert_eq!(report.rows, 4);
     assert_eq!(report.broken.len(), 1, "{:?}", report.broken);
     assert_eq!(report.broken[0].id, with);
@@ -847,7 +847,7 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
 async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
-    // A label-only takedown ( S11).
+    // A label-only takedown.
     sqlx::query("UPDATE moderation_event SET target_services = 'appview' WHERE id = $1")
         .bind(s.events[3])
         .execute(&pool)
@@ -986,7 +986,7 @@ pub(crate) async fn label_event(
     tx.commit().await.unwrap();
 }
 
-///: the moderation views list cairn's
+/// The moderation views list cairn's
 /// labels from both labelers, each as the service's own (`src` the service
 /// DID) and unsigned; the inbox carries the private post's label value to
 /// its author.
@@ -1149,7 +1149,7 @@ async fn add_status_in(pool: &PgPool, labeler: i64, s: &TestSubject) -> i64 {
     .unwrap()
 }
 
-/// , (9-6): every `tools.ozone.moderation.*` read on a
+/// Every `tools.ozone.moderation.*` read on a
 /// moderation labeler's origin answers from its own case space: its events,
 /// its status rows (with its own strike totals), and another labeler's
 /// event id answers as a missing one.

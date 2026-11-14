@@ -1,5 +1,4 @@
-//! Disabling, re-enabling and deleting a labeler (,
-//!, A3).
+//! Disabling, re-enabling and deleting a labeler.
 //!
 //! - **Disable** is retirement ([`disable`]): `state = 'retired'`.
 //!   Its host keeps serving its DID document, its labels and its streams,
@@ -11,7 +10,7 @@
 //!   ([`crate::ui::publish`]).
 //! - **Re-enable** ([`enable`]) undoes it: back to `active` (or `draft`, if
 //!   it was never activated). Publishing again is a separate step.
-//! - **Delete** removes the labeler for good, used or
+//! - **Delete** ([`delete`]) removes the labeler for good, used or
 //!   not: every row that names it, in one transaction, leaving no record of
 //!   it in cairn's database. A draft is deleted as it is; any other labeler
 //!   must be disabled first; and its records must be unpublished, so nothing
@@ -19,7 +18,7 @@
 //!   and sidecars go first ([`KeyDir::remove_identity`]), so a key file
 //!   never outlives its row. Its DIDs and hosts are free again, and its
 //!   DID document stops being served once the registry drops it (the
-//!   change notification). Its audit chain goes with it ( A2: no other
+//!   change notification). Its audit chain goes with it (no other
 //!   labeler's chain links to it), so the delete itself writes no audit row;
 //!   the server log records it (`labeler_deleted`). Its accounts are asked
 //!   to be deleted at their PDS by the outbox of [`super::account_delete`]
@@ -72,7 +71,7 @@ async fn lock(conn: &mut PgConnection, id: i64) -> Result<Option<Row>, sqlx::Err
     }))
 }
 
-/// Disable labeler `id`. A draft can be disabled
+/// Disable labeler `id` (retirement). A draft can be disabled
 /// too. Every UI session on it moves to the primary.
 ///
 /// # Errors
@@ -357,7 +356,7 @@ async fn run(conn: &mut PgConnection, sql: &str, id: i64) -> Result<u64, sqlx::E
         .rows_affected())
 }
 
-/// Delete labeler `id` for good: every row naming
+/// Delete labeler `id` for good (module docs): every row naming
 /// it, in one transaction under the chain-tip lock, after its key files and
 /// sidecars. Its UI sessions move to the primary. The Locus accounts of
 /// [`DeletePlan::locus`] are queued for `deleteLabelerAccount`.

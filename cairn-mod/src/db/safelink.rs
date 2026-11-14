@@ -10,8 +10,8 @@
 //!
 //! that is, class [`locks::SAFELINK_CLASS`] (`0x6361_0005`, decimal
 //! `1667301381`) and key [`locks::SAFELINK_KEY`] (`0`), in Postgres's
-//! two-key advisory form. An operator can take the same lock by hand (
-//! ) with that statement in an open transaction. The lock is held to
+//! two-key advisory form. An operator can take the same lock by hand with
+//! that statement in an open transaction. The lock is held to
 //! commit, and no `safelink_event` row is inserted before it, so event ids
 //! are drawn, and committed, in order: a consumer paging `queryEvents` by id
 //! never skips one (the id sequence keeps `CACHE 1`, migration 0005).
@@ -22,7 +22,7 @@
 //! row. Nothing else takes the safelink lock, so a safelink write waits only
 //! on another safelink write.
 //!
-//! **One clock (U4,  S13).** [`SafelinkTx::db_now`] is one read of
+//! **One clock.** [`SafelinkTx::db_now`] is one read of
 //! the database server's `clock_timestamp()`, taken after the lock and
 //! truncated to milliseconds, and every row of the write is stamped with it.
 

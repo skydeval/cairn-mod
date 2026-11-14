@@ -230,7 +230,7 @@ fn form<'a>(page: &'a str, class: &str) -> &'a str {
     &page[at..end]
 }
 
-/// and : a panel's event is `emitEvent`'s. A comment is written as
+/// A panel's event is `emitEvent`'s. A comment is written as
 /// the signed-in member with its sticky fold; an account takedown signs
 /// `!takedown` and writes the outbox row at the matched target with the
 /// event's reference, which only the emit path does.
@@ -470,7 +470,7 @@ async fn store_doc(pool: &PgPool, pds: &str) {
         .unwrap();
 }
 
-/// and "A shared blob": a private
+/// A private
 /// post's takedown has no blob checkboxes, says every media file is taken
 /// down with it, lists only its clear-field CIDs (never a record-level
 /// `embed` CID) and the records whose clear fields, or public values, name
@@ -593,7 +593,7 @@ async fn check(pool: &PgPool, did: &str, ago: TimeDelta) {
     .unwrap();
 }
 
-/// (v99): the account takedown asks for the duration
+/// The account takedown asks for the duration
 /// typed; an open check within the grace warns for a suspension that ends
 /// after the grace less two hours, not for a short one or a permanent one,
 /// and not when the takedown writes no account row. It writes nothing.
@@ -632,7 +632,7 @@ async fn the_suspension_warning_reads_stored_checks(pool: PgPool) {
     assert!(!warns(&e, &m, "48").await);
 }
 
-///: the panel lists the covering record
+/// "Taken down by cairn": the panel lists the covering record
 /// URIs that are clear-field or public matches, and uses the restore-window
 /// words when only the window holds.
 #[crate::testing::cairn_test]
@@ -762,7 +762,7 @@ async fn reread_state(pool: &PgPool, uri: &str) -> (bool, bool) {
     .unwrap()
 }
 
-/// #301, and "Retry": the screen offers a
+/// The screen offers a
 /// manual re-read to a moderator+ once the E5 re-read has stopped or a
 /// report's retry has ended; the form (CSRF, moderator+) starts a new
 /// episode (the stop cleared, `e5_reread_due` set) and reads; triage is

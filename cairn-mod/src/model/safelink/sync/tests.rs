@@ -90,7 +90,6 @@ async fn last_event(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// verification .
 #[crate::testing::cairn_test]
 async fn update_add_remove_in_step_order(pool: PgPool) {
     hand(
@@ -311,7 +310,7 @@ async fn an_empty_snapshot_removes_every_rule_of_its_source(pool: PgPool) {
         .unwrap();
     assert_eq!((r.removed, r.events), (2, 2));
     assert!(rule(&pool, "c.example").await.is_some());
-    // Q4: a sync named ozone/default can remove every hand rule.
+    // A sync named ozone/default can remove every hand rule.
     let r = sync_source(&pool, FEED, M, &snapshot("ozone/default", vec![]))
         .await
         .unwrap();

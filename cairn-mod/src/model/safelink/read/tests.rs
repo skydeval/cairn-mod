@@ -103,7 +103,7 @@ fn urls_of(p: &Page<RuleRow>) -> Vec<&str> {
     p.rows.iter().map(|r| r.url.as_str()).collect()
 }
 
-/// verification : the consumer contract.
+/// The consumer contract.
 #[crate::testing::cairn_test]
 async fn events_page_ascending_from_an_empty_cursor(pool: PgPool) {
     seed(&pool).await;
@@ -237,7 +237,7 @@ async fn rule_filters(pool: PgPool) {
             "d.example"
         ]
     );
-    // 's last clause: "" patternType and reason are no filter.
+    // "" patternType and reason are no filter.
     let blank = run(q(|q| {
         q.pattern_type = Some(String::new());
         q.reason = Some(String::new());

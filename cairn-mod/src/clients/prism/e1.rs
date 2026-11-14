@@ -1,5 +1,5 @@
-//! E1, `tools.cairn.appview.getMemberships` (,,,
-//!): the scope and membership source ([`MembershipSource`]).
+//! E1, `tools.cairn.appview.getMemberships`: the scope and membership
+//! source ([`MembershipSource`]).
 //!
 //! - At most [`MAX_DIDS`] DIDs per call: a larger set is split into calls of
 //!   at most 100, each a separate call under the bucket. Duplicates are

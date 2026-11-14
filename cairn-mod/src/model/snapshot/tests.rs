@@ -230,7 +230,7 @@ fn pds<'a>(uri: &'a str, v: &'a serde_json::Value) -> NewVersion<'a> {
     nv(uri, v, SourceKind::Pds, Provenance::AuthorPds)
 }
 
-/// Decisions log : every `author_pds` store of a `postPrivate`
+/// Every `author_pds` store of a `postPrivate`
 /// whose CID E5 has not served flags it, on insert and on a later store,
 /// whatever the caller says; E5 serving the CID clears it for good.
 #[crate::testing::cairn_test]
@@ -331,10 +331,7 @@ async fn a_public_posts_flag_is_still_its_first_stores(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert!(
-        row(&pool, &uri, &cid_of(&v2)).await.2,
-        "an L57 read flags it"
-    );
+    assert!(row(&pool, &uri, &cid_of(&v2)).await.2, "a read flags it");
     store_version(&mut c, e5v(&uri, &v2)).await.unwrap();
     assert!(!row(&pool, &uri, &cid_of(&v2)).await.2, "E5 clears it");
     assert!(!fallback_version_held(&mut c, &uri).await.unwrap());
@@ -980,7 +977,7 @@ async fn private_post_e5_no_record_goes_to_the_pds(pool: PgPool) {
     );
 }
 
-/// #307,: a read whose author's
+/// An account whose membership ended: a read whose author's
 /// DID did not resolve (no PDS host) is a failed PDS read that keeps the
 /// live state and stamps `pds_unresolved_at`; a read that reaches the PDS
 /// clears it; a read that never tries the PDS leaves it.
@@ -1044,7 +1041,7 @@ async fn a_did_that_no_longer_resolves_is_marked_until_a_pds_read(pool: PgPool) 
     assert_eq!(unresolved(pool.clone(), uri.clone()).await, None, "cleared");
 }
 
-/// #281,: with the account taken down or
+/// Reading the author's PDS: with the account taken down or
 /// deactivated at its PDS, `getRecord` is never sent (so the version the
 /// PDS would pass through from its appview is never stored), the read is
 /// failed, no `deleted_at` is set, `pds_account_inactive` is logged with
@@ -1100,7 +1097,7 @@ async fn an_inactive_account_sends_no_get_record_and_deletes_nothing(pool: PgPoo
     }
 }
 
-/// #281: a repo the host no longer has (`RepoNotFound`) is that PDS's
+/// A repo the host no longer has (`RepoNotFound`) is that PDS's
 /// `RecordNotFound`: the record is marked deleted, with no `getRecord`.
 #[crate::testing::cairn_test]
 async fn a_gone_repo_marks_the_record_deleted_as_record_not_found_would(pool: PgPool) {
@@ -1118,7 +1115,7 @@ async fn a_gone_repo_marks_the_record_deleted_as_record_not_found_would(pool: Pg
     assert!(state(&pool, &uri).await.deleted_at.is_some());
 }
 
-/// #281: the answer carries step 1's send time (the own-takedown rule's
+/// The answer carries step 1's send time (the own-takedown rule's
 /// timing test uses it), and a check the request already made at that host
 /// is used instead of a new one.
 #[crate::testing::cairn_test]
@@ -1166,7 +1163,7 @@ async fn the_answer_carries_step_ones_send_time_and_a_shared_check_is_reused(poo
     assert_eq!(f.records.calls.lock().unwrap().len(), 2);
 }
 
-/// #281: a record cache is not the author's PDS: no account check before
+/// A record cache is not the author's PDS: no account check before
 /// it, and an inactive author account does not stop it.
 #[crate::testing::cairn_test]
 async fn a_record_cache_read_has_no_account_check(pool: PgPool) {
@@ -1424,7 +1421,8 @@ fn no_decode_and_no_version_delete() {
     }
     let mut all = Vec::new();
     walk(&root, &mut all);
-    // The deleted-account purge is the one exception to L51.
+    // The deleted-account purge is the one exception to never deleting a
+    // stored version.
     let purge = root.join("purge");
     for f in all.into_iter().filter(|f| !f.starts_with(&purge)) {
         let text = std::fs::read_to_string(&f).unwrap().to_ascii_lowercase();

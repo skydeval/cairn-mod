@@ -1,6 +1,6 @@
-//! `cairn probe …`: the verification first-run probes ( "PDS answers
-//! under a takedown (run first)", and `aud` checks
-//! #54). Built only with the `probe` feature; not part of a release build.
+//! `cairn probe …`: the first-run probes (what a PDS answers under a
+//! takedown, run first, and the inbound and outbound `aud` checks).
+//! Built only with the `probe` feature; not part of a release build.
 //!
 //! Each subcommand does one step and prints what it saw, so the operator can
 //! stop and read the result between steps:
@@ -10,7 +10,7 @@
 //! - `serve`: serves that document, and answers every `/xrpc/<nsid>` call by
 //!   verifying its service JWT, printing the `aud` form it carried, and
 //!   answering `501`. No database: it writes nothing;
-//! - `pds-read`: what a PDS answers, right now, to every read of
+//! - `pds-read`: what a PDS answers, right now, to every read of the
 //!   expected-answers table (`getRepoStatus`, `getLatestCommit`,
 //!   `getRecord`, `listRecords`, `sync.getRecord`, `getBlob`), each sent
 //!   regardless of the others so every answer is seen, plus cairn's account
@@ -80,7 +80,7 @@ pub enum ProbeCommand {
     },
     /// Read a subject from a PDS: getRepoStatus, getLatestCommit, getRecord,
     /// listRecords, sync.getRecord and getBlob, plus cairn's account check,
-    /// printed as rows of expected-answers table.
+    /// printed as rows of the expected-answers table.
     PdsRead {
         /// The PDS.
         #[command(flatten)]
@@ -160,7 +160,7 @@ pub enum ProbeCommand {
     /// Build a test record and print `{uri, cid, value}`: the JSON record in
     /// `--record` as given, or, with a payload, a `postPrivate` whose
     /// `encodedContent` is that payload encoded with laquna at the URI (the
-    /// record's other fields kept). For stub state in verification; test data only.
+    /// record's other fields kept). For stub state; test data only.
     Record {
         /// The record's AT-URI (at://did/collection/rkey).
         #[arg(long)]
@@ -709,7 +709,7 @@ fn account_json(step: &AccountStep) -> serde_json::Value {
     }
 }
 
-/// Every read of expected-answers table for `uri` (and `blob`), each
+/// Every read of the expected-answers table for `uri` (and `blob`), each
 /// sent whatever the others answered, so the run sees every answer; then
 /// cairn's own account check (steps 1–2, which never sends getRecord).
 async fn pds_read_json(
@@ -860,7 +860,7 @@ fn answer_cell(a: &serde_json::Value) -> String {
     }
 }
 
-/// The run as `| Read | Under | Answer |` rows.
+/// The run as `| Read | Under | Answer |` rows (the expected-answers table's form).
 fn pds_read_table(v: &serde_json::Value) -> String {
     let mut out = String::from("| Read | Under | Answer |\n|---|---|---|\n");
     for r in v["rows"].as_array().into_iter().flatten() {

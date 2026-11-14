@@ -12,7 +12,7 @@
 //!   events when the subject is tagged (admins **not** exempt).
 //!
 //! The timed reverser, the `acknowledgeAccountSubjects` cascade, the
-//! auto-tagger, tag expiry and  inbox appeal write through the
+//! auto-tagger, tag expiry and the inbox appeal write through the
 //! internal path and pass neither.
 
 use std::collections::BTreeMap;
@@ -31,8 +31,8 @@ fn has(list: Option<&Vec<String>>, v: &str) -> bool {
 /// `assertTagAuth`: for each protected tag the event adds or removes, a
 /// configured `moderators` list must hold the caller; then, with `roles`,
 /// a moderator needs `roleModerator`, **else** any member `roleTriage`
-/// (Ozone's cumulative flags, Q4). An admin passes: `settings.admin`
-///; the tier compared is the caller's Ozone token.
+/// (Ozone's cumulative flags). An admin passes: `settings.admin`;
+/// the tier compared is the caller's Ozone token.
 ///
 /// # Errors
 ///
@@ -75,7 +75,7 @@ pub fn assert_tag_auth(
 
 /// `assertProtectedTagAction`: for each of the subject's tags the setting
 /// lists, a configured `moderators` list must hold the caller; then, with
-/// `roles`, the caller's highest role
+/// `roles`, the caller's highest role (its Ozone token)
 /// must be listed. Admins are not exempt.
 ///
 /// # Errors
@@ -173,7 +173,7 @@ mod tests {
             .and_then(|e| e.body().message.as_deref().map(str::to_owned))
     }
 
-    ///  and Q4: Ozone's evaluation of a roles list on tag events.
+    /// Ozone's evaluation of a roles list on tag events.
     #[test]
     fn tag_events() {
         let add = vec!["w".to_owned()];

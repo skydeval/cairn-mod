@@ -1,6 +1,5 @@
 //! The snapshot worker's retry pass, the manual re-read and the subject
-//! screen's refresh (, "An attempt when the fallback
-//! opens", "The subject view", "Lock order").
+//! screen's refresh.
 //!
 //! - **Due rows** are selected without `FOR UPDATE`: a `report_snapshot`
 //!   row in `unavailable` or `not_found` whose `next_attempt_at` has come,
@@ -24,7 +23,7 @@
 //!   other, no bookkeeping); [`Refresher`] is the subject screen's read, at
 //!   most once per 5 minutes per URI.
 //!
-//! **One clock ( S13).** Every due comparison and every time written
+//! **One clock.** Every due comparison and every time written
 //! is the database's `clock_timestamp()`. The E5 instance clock is held in
 //! memory as the database time it was set, and compared in SQL. The
 //! refresher's 5-minute gate is an in-memory timer on the process clock,
@@ -217,7 +216,7 @@ where
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;
         tx.lock_uri(uri).await?;
-        //: nothing is written for a DID being purged or purged.
+        // Nothing is written for a DID being purged or purged.
         if crate::purge::marked(tx.conn(), did).await? {
             tx.rollback().await?;
             return Ok(false);

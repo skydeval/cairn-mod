@@ -1,6 +1,6 @@
 //! The Outbox screen and note resolution: rows grouped by state, a
 //! released reversal's mark, frozen blob rows under their record row and
-//! alone where says, the unmatched takedowns and joins as counts with
+//! alone where they belong, the unmatched takedowns and joins as counts with
 //! the latest few, the open notes and failing restores; Resolve needs a
 //! moderator+, a reason and the CSRF token, and writes only the note.
 
@@ -175,7 +175,7 @@ fn ids(lines: &[super::outbox::RowLine]) -> Vec<i64> {
     lines.iter().map(|l| l.id).collect()
 }
 
-/// Outbox,,: each row under its state,
+/// Each row under its state,
 /// confirmed rows only counted; a `dead` or `reconcile_failed` reversal
 /// marked "label released, PDS not confirmed" (and only a reversal), each
 /// failed row with its retry hint; a frozen blob row under the frozen
@@ -367,7 +367,7 @@ async fn resolved(pool: &PgPool, id: i64) -> (Option<String>, Option<String>) {
         .unwrap()
 }
 
-///,: the Outbox lists open notes with Resolve
+/// The Outbox lists open notes with Resolve
 /// for a moderator, not for triage; triage's POST is refused, as is one
 /// without a reason or the CSRF token, each writing nothing; a moderator's
 /// writes its DID and reason, logs `reindex_note_resolved`, and hides the

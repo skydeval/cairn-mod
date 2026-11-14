@@ -15,7 +15,7 @@
 //! - [`pds`]: author PDS reads and the admin calls;
 //! - [`prism`]: E1 and E5;
 //! - `stub_origins` (a `stubs` build only): the dev relaxation that lets
-//!   `cairn serve` reach the loopback verification stubs.
+//!   `cairn serve` reach the loopback test stubs.
 
 pub mod appview;
 pub mod did;

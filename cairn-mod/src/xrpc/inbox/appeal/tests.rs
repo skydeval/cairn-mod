@@ -83,7 +83,7 @@ fn code(e: &XrpcError) -> (u16, String) {
     (e.status().as_u16(), e.body().error.to_string())
 }
 
-///: the author's appeal of the takedown by `actionRef`.
+/// The author's appeal of the takedown by `actionRef`.
 #[crate::testing::cairn_test]
 async fn the_author_appeals(pool: PgPool) {
     let e = env(&pool).await;
@@ -186,7 +186,7 @@ async fn the_author_appeals(pool: PgPool) {
     assert_eq!(state(&pool).await, before);
 }
 
-///,: refusals write nothing.
+/// Refusals write nothing.
 #[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
@@ -264,13 +264,13 @@ async fn refusals_write_nothing(pool: PgPool) {
         we
     );
     assert_eq!(state(&pool).await, expired);
-    // Q6: with no action, accepted on the expired subject.
+    // With no action, accepted on the expired subject.
     appeal_as(&r, AUTHOR, false, &body(repo(), None, None))
         .await
         .unwrap();
 }
 
-/// L24: with `reasonAppeal` removed from the list, `NotAppealable` and no
+/// With `reasonAppeal` removed from the list, `NotAppealable` and no
 /// `availableActions`.
 #[crate::testing::cairn_test]
 async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
@@ -295,7 +295,7 @@ async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
     assert_eq!(s.appeal.available_actions(), Vec::<&str>::new());
 }
 
-///: on behalf.  A6: the account is a public subject, so
+/// On behalf. The account is a public subject, so
 /// a moderator-filed appeal has no scope row: it is filed though the author
 /// left the community and E1 is down, with no E1 call.
 #[crate::testing::cairn_test]
@@ -306,7 +306,7 @@ async fn on_behalf(pool: PgPool) {
     *r.intake.membership.member.lock().unwrap() = false;
     *r.intake.membership.fail.lock().unwrap() = true;
     // The author's own appeal on a post (an account appeal pending would
-    // block it,  check 3).
+    // block it).
     let p = take_down(&pool, 9).await;
     let strong = json!({"$type": "com.atproto.repo.strongRef",
                         "uri": post(9).uri().unwrap(), "cid": crate::intake::tests::cid_of(&json!({"a": 1}))});
@@ -374,7 +374,7 @@ async fn on_behalf(pool: PgPool) {
     let _ = Role::Triage;
 }
 
-///: an appeal of a takedown that closed reports in queue Q lands in
+/// An appeal of a takedown that closed reports in queue Q lands in
 /// Q; a `labelRef` follows the one queue recommending the value.
 #[crate::testing::cairn_test]
 async fn the_appeal_queue(pool: PgPool) {
@@ -420,7 +420,7 @@ async fn the_appeal_queue(pool: PgPool) {
     assert_eq!((queue, status.as_str()), (q, "queued"));
 }
 
-/// N1: a reversal committing after the checks and before the lock is
+/// A reversal committing after the checks and before the lock is
 /// refused under the lock.
 #[crate::testing::cairn_test]
 async fn a_reversal_between_the_checks_and_the_lock(pool: PgPool) {
@@ -488,7 +488,7 @@ fn strong(n: u32) -> Value {
            "cid": crate::intake::tests::cid_of(&json!({"n": n}))})
 }
 
-///: a `createReport` appeal while an inbox appeal is pending is
+/// A `createReport` appeal while an inbox appeal is pending is
 /// `403 AlreadyAppealed`.
 #[crate::testing::cairn_test]
 async fn a_create_report_appeal_while_pending(pool: PgPool) {
@@ -508,7 +508,7 @@ async fn a_create_report_appeal_while_pending(pool: PgPool) {
     assert_eq!(state(&pool).await, before);
 }
 
-///: an inbox appeal while a `createReport` appeal awaits the
+/// An inbox appeal while a `createReport` appeal awaits the
 /// router is `403 AlreadyAppealed`, with no second event.
 #[crate::testing::cairn_test]
 async fn router_lag(pool: PgPool) {
@@ -528,7 +528,7 @@ async fn router_lag(pool: PgPool) {
     assert_eq!(state(&pool).await, before);
 }
 
-/// N5 (with 's carry-forward, in every mode),: a `takedownRef`
+/// In every mode, a `takedownRef`
 /// resolves cairn's in-force label-only takedown; the author's own appeal
 /// needs no E1, so it is accepted with E1 down, also in `kryphocron_only`.
 #[crate::testing::cairn_test]
@@ -560,7 +560,7 @@ async fn a_takedown_ref_in_every_mode(pool: PgPool) {
     }
 }
 
-///: a `labelRef` to a back-dated label is `403 AppealWindowExpired`,
+/// A `labelRef` to a back-dated label is `403 AppealWindowExpired`,
 /// writing nothing.
 #[crate::testing::cairn_test]
 async fn an_expired_label_ref(pool: PgPool) {
@@ -588,7 +588,7 @@ async fn an_expired_label_ref(pool: PgPool) {
     assert_eq!(state(&pool).await, before);
 }
 
-///: a ticket closed without an answering
+/// "Offered = accepted": a ticket closed without an answering
 /// event keeps the flag, so a new label offers nothing and a submission is
 /// refused; once an acknowledge clears the flag, both say yes.
 #[crate::testing::cairn_test]
@@ -679,7 +679,7 @@ async fn ticket_queue(pool: &PgPool, n: u32) -> (i64, i32) {
     .unwrap()
 }
 
-///: a takedown that closed reports in two queues falls to the
+/// A takedown that closed reports in two queues falls to the
 /// matcher; a `labelRef` follows the one queue recommending its value, and
 /// with two such queues the matcher; an account-tag match by the author's
 /// tags (not the member's, on behalf) carries 2b's routing note.

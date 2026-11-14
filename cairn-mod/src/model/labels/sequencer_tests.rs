@@ -161,7 +161,7 @@ fn error_of(frame: &[u8]) -> String {
     }
 }
 
-/// ordering: concurrent takedowns, one held open after its label
+/// Ordering: concurrent takedowns, one held open after its label
 /// insert while the others wait to commit; a consumer receives every label
 /// with strictly increasing ids and none missing.
 #[crate::testing::cairn_test]

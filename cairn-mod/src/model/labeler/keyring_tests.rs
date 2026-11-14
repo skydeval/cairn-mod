@@ -1,5 +1,4 @@
-//! The key ring and the unable-to-sign state (,, T14;
-//! items 8 and 11, as tests).
+//! The key ring and the unable-to-sign state, as tests.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -110,7 +109,7 @@ async fn insert_l2(pool: &PgPool, key: Option<&SigningKey>) -> IdentityRow {
 }
 
 /// The issue's own requirement: the primary pair signs labels and outbound
-/// service JWTs byte-for-byte as before , with its TOML keys.
+/// service JWTs byte-for-byte as before multiple labelers, with its TOML keys.
 #[crate::testing::cairn_test]
 async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
     primary(&pool).await;
@@ -159,7 +158,7 @@ async fn the_primary_pair_signs_byte_for_byte_as_before(pool: PgPool) {
     );
 }
 
-///, : a swapped key file, one with the wrong mode,
+/// A swapped key file, one with the wrong mode,
 /// or a missing one marks only its identity unable to sign
 /// (`LabelerKeyUnavailable`), never refusing the start; the primary keeps
 /// signing.
@@ -212,7 +211,7 @@ async fn a_bad_key_file_makes_only_its_identity_unable_to_sign(pool: PgPool) {
     assert!(can_sign(&pool, L2).await);
 }
 
-/// ,: every further labeler the ring read is a routing
+/// Every further labeler the ring read is a routing
 /// labeler, signing with its key-ring key; one whose key is not loaded is
 /// refused by the ring, writing nothing.
 #[crate::testing::cairn_test]
@@ -259,7 +258,7 @@ async fn further_labelers_route_and_sign_through_the_ring(pool: PgPool) {
     );
 }
 
-///, items 8 and 11: a file the database does
+/// A file the database does
 /// not know blocks its identity (`LabelerKeyMismatch`), refusing its label
 /// writes with nothing written; Dismiss lifts it, and it stays lifted after
 /// a restart.
@@ -317,7 +316,7 @@ fn err_xrpc(e: &LabelError) -> crate::error::XrpcError {
     }
 }
 
-///, : a `generating` orphan (with its file)
+/// A `generating` orphan (with its file)
 /// blocks nothing.
 #[crate::testing::cairn_test]
 async fn a_generating_orphan_blocks_nothing(pool: PgPool) {
@@ -346,7 +345,7 @@ async fn a_generating_orphan_blocks_nothing(pool: PgPool) {
     assert!(ring.header().unable.is_empty());
 }
 
-///,: a key generated while serving joins the ring on the
+/// A key generated while serving joins the ring on the
 /// registry's notification, without a restart.
 #[crate::testing::cairn_test]
 async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
@@ -385,7 +384,7 @@ async fn a_new_key_joins_on_the_registrys_notification(pool: PgPool) {
     assert!(joined, "the new key joined without a restart");
 }
 
-///: a primary identity whose active key does not load
+/// A primary identity whose active key does not load
 /// refuses the start (exit 78 in `cairn serve`) unless a newer key exists,
 /// when it starts unable to sign; its outbound key is then held in memory
 /// only.
@@ -426,7 +425,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
     assert!(labelers.private.key.same_key(&twin_key()));
 }
 
-///, T14,  (`plc` case): a parsed document naming one of the
+/// The `plc` case: a parsed document naming one of the
 /// identity's retired or discarded keys blocks its label writes until a
 /// document names the active key; a key cairn never had only leaves the
 /// banner; a cairn-hosted `did:web` is never blocked by a network fetch.
@@ -523,7 +522,7 @@ async fn a_document_naming_a_retired_key_blocks_and_an_unknown_one_does_not(pool
     assert!(ring.signer(PUB).is_ok());
 }
 
-///, : a sidecar whose DID and uuid the
+/// A sidecar whose DID and uuid the
 /// database does not know makes its host lost (`404`) and the header names
 /// it; a forgotten one stays lost without the header line; a known host
 /// always wins.
@@ -590,7 +589,7 @@ async fn a_sidecar_the_database_does_not_know_makes_its_host_lost(pool: PgPool) 
     );
 }
 
-///: one that cannot be read at all, or an
+/// One that cannot be read at all, or an
 /// unset one once the database lists a generated key, closes unknown hosts
 /// and leaves the identities whose keys live there unable to sign; a
 /// read-only one is read and named in the header.
@@ -636,7 +635,7 @@ async fn a_key_dir_that_cannot_be_read_closes_unknown_hosts(pool: PgPool) {
     assert!(!ring.lost_hosts().get().key_dir_unreadable);
 }
 
-///: once the primary's active key is a `key_dir` file, its TOML path is
+/// Once the primary's active key is a `key_dir` file, its TOML path is
 /// not read: a missing TOML key no longer matters.
 #[crate::testing::cairn_test]
 async fn after_a_rotation_the_toml_key_is_not_read(pool: PgPool) {

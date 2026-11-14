@@ -1,16 +1,16 @@
-//! The status header on every UI screen (, with the
-//! restore holds and connection list of, terminal-9 N840):
+//! The status header on every UI screen, with the restore holds and
+//! connection list:
 //!
 //! - the effective mode, prism's observed scope and when it was last
 //!   confirmed, the configured ceiling;
-//! - banners: unscoped, clamped, `prism_endpoint_mismatch`
-//!  , service-record drift naming each drifting labeler (
-//!  , replacing mode-only banner), the label hold (one hold over
+//! - banners: unscoped, clamped, `prism_endpoint_mismatch`,
+//!   service-record drift naming each drifting labeler (replacing the
+//!   mode-only banner), the label hold (one hold over
 //!   both labelers) and the subscribeLabels connections recorded during it,
 //!   each with its labeler, the timed-reversal hold, relays silent
 //!   for 5 minutes, relay log off, a labeler whose DID document
-//!   did not match at the last check, and, from the key ring
-//!  , each identity unable to sign, each lost
+//!   did not match at the last check, and, from the key ring,
+//!   each identity unable to sign, each lost
 //!   identity, and a key directory that cannot be read or written.
 //!
 //! [`StatusView::gather`] reads the live sources; the view itself is plain
@@ -83,7 +83,7 @@ pub struct StatusView {
     /// subscribeLabels connections since the restore, both labelers'.
     pub connections: Vec<ConnLine>,
     /// Labelers whose DID document did not match at the last check
-    ///: `(labeler, why)`.
+    /// (`labeler_did_document_mismatch`): `(labeler, why)`.
     pub doc_mismatch: Vec<(String, String)>,
     /// `[relays] urls = []`.
     pub relays_off: bool,

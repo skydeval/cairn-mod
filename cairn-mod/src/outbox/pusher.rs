@@ -1,5 +1,4 @@
-//! The pusher and reconcile (, "Retrying a failed row";
-//! L42), in every mode.
+//! The pusher and reconcile, in every mode.
 //!
 //! **Which rows have work** ([`claim`]). A row is *claimable* when
 //! `pushed_generation < generation`, and *reconcile-due* when
@@ -42,7 +41,7 @@
 //! `dead` after 10 passes, not 10 back-to-back calls. A `429` upserts the
 //! target's row with `GREATEST`, so a concurrent `429` never shortens it.
 //!
-//! Every stored time here is the database clock ( S13) except
+//! Every stored time here is the database clock except
 //! `pushed_confirmed_at`, which the own-takedown rule compares with PDS read
 //! send times on cairn's process clock.
 

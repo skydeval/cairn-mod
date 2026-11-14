@@ -1,21 +1,20 @@
-//! The timed reverser (; restore holds;
-//! L66, L67).
+//! The timed reverser.
 //!
 //! Every minute, unless `timed_reversals_held_after_restore` is set
-//! ([`timed_hold`], which  scheduler shares), the two expiries are
+//! ([`timed_hold`], which the scheduler shares), the two expiries are
 //! handled independently:
 //!
 //! - `takendown` and `suspend_until < now`: `modEventReverseTakedown`
 //!   through the normal event path, sharing emitEvent's reversal steps
 //!   ([`set_reversal_cids`], [`write_event`], [`after_reversal`]: a record's
 //!   blob rows' CIDs, the outbox reversal rows, the deferred or immediate
-//!   negations of on the subject's labeler, the re-read flags
+//!   negations on the subject's labeler, the re-read flags
 //!   cleared), `created_by` the moderator of the latest takedown that
 //!   carried a duration, with [`COMMENT`];
 //! - `mute_until < now`: `modEventUnmute` the same way, `created_by` the
 //!   moderator of the latest mute.
 //!
-//! Then  tag-expiry pass ([`crate::model::expiring_tags`]): the
+//! Then the tag-expiry pass ([`crate::model::expiring_tags`]): the
 //! due `expiring_tag` rows, one event transaction per `(did, record_path,
 //! created_by)` group, as the original tagger.
 //!
@@ -23,7 +22,7 @@
 //! `scheduled_reversal_orphan`; an expired value is never left in place. The
 //! reverser acts as the service: no role is checked.
 //!
-//! **One clock ( S13).** "Expired" is compared with the database's
+//! **One clock.** "Expired" is compared with the database's
 //! `clock_timestamp()` in the query, again under the subject's lock before
 //! the write; the event's time is its transaction's one clock read.
 
@@ -42,7 +41,7 @@ use crate::outbox::release::{after_reversal, set_reversal_cids};
 /// How often the reverser runs.
 pub const TICK: Duration = Duration::from_secs(60);
 /// The `service_state` key of the restore's timed hold (JSON `true` while
-/// set; `cairn admin restored` sets it, `restore-done` clears it,).
+/// set; `cairn admin restored` sets it, `restore-done` clears it).
 pub const TIMED_HOLD_KEY: &str = "timed_reversals_held_after_restore";
 /// A timed reversal's comment.
 pub const COMMENT: &str = "[SCHEDULED_REVERSAL] Reverting action as originally scheduled";
@@ -172,7 +171,7 @@ impl Reverser {
             return Ok(report);
         }
         for kind in [Expiry::Suspension, Expiry::Mute] {
-            // Each status row is one labeler's ( C1): its expiry is
+            // Each status row is one labeler's: its expiry is
             // reversed in that labeler's case space, by its identity.
             let due: Vec<(i64, String, String)> = sqlx::query_as(&format!(
                 "SELECT labeler_id, did, record_path FROM moderation_subject_status
@@ -215,7 +214,7 @@ impl Reverser {
                 }
             }
         }
-        // : the tag-expiry pass, in the same held
+        // The tag-expiry pass, in the same held
         // minute, after the suspension and mute passes.
         for g in crate::model::expiring_tags::due_groups(&self.pool).await? {
             match crate::model::expiring_tags::expire_group(&self.pool, &g).await {
@@ -229,7 +228,7 @@ impl Reverser {
                 ),
             }
         }
-        // : labels-only manual expiries leave their
+        // Labels-only manual expiries leave their
         // holdings; no event, no PDS push.
         report.manual_expired =
             crate::model::labels::holding::expire_due(&self.pool, &self.labelers).await?;
@@ -334,7 +333,7 @@ impl Reverser {
 
     /// Run [`Reverser::pass`] once a minute, aligned to the database clock's
     /// minute, forever, publishing on `marks` the minute of each pass once
-    /// it has finished (: the scheduler's pass for a minute
+    /// it has finished (the scheduler's pass for a minute
     /// waits, at most 30 s, for that minute's reversal pass). A pacing
     /// signal only: nothing is stamped from it.
     pub async fn run_marked(self, marks: tokio::sync::watch::Sender<Option<DateTime<Utc>>>) {

@@ -1,12 +1,11 @@
-//! The PDS calls of the email send path ( steps 2–3,
-//! C7): `com.atproto.server.describeServer` (unauthenticated) and
-//! `com.atproto.admin.sendEmail` with cairn's outbound service token
-//!.
+//! The PDS calls of the email send path:
+//! `com.atproto.server.describeServer` (unauthenticated) and
+//! `com.atproto.admin.sendEmail` with cairn's outbound service token.
 //!
 //! Both go through the hardened client (https only, no redirects, no private
 //! addresses), 10 s per call, answers capped at 64 KiB. The token is signed
 //! by the [`PdsClient`]'s signer, which is the public labeler's (cairn's
-//! service identity, L66): `iss = "<public DID>#atproto_labeler"`, `aud` the
+//! service identity): `iss = "<public DID>#atproto_labeler"`, `aud` the
 //! PDS DID from `describeServer`, `lxm = com.atproto.admin.sendEmail`, 60 s,
 //! a fresh `jti` per call. No `comment` is sent.
 //!

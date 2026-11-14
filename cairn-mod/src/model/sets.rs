@@ -110,8 +110,8 @@ async fn locked(
         .await
 }
 
-/// One set of labeler `labeler_id` by name, with its size (:
-/// sets are per labeler).
+/// One set of labeler `labeler_id` by name, with its size (sets are
+/// per labeler).
 ///
 /// # Errors
 ///
@@ -262,7 +262,7 @@ pub async fn upsert(
 ) -> Result<SetRow, Error> {
     let mut tx = pool.begin().await?;
     let t = now(&mut tx).await?;
-    // Insert, else update the labeler's set (: the name's
+    // Insert, else update the labeler's set (the name's
     // uniqueness gains `labeler_id`, so no key is named as a conflict target).
     let inserted = sqlx::query(
         "INSERT INTO set_detail (name, description, created_at, updated_at, labeler_id)

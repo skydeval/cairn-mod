@@ -5,7 +5,7 @@
 //! **The tick.** Once a minute, aligned to the database clock's
 //! minute, the next pass scheduled when one ends (passes never overlap). A
 //! pass ([`Scheduler::pass`]): nothing while `timed_reversals_held_after_
-//! restore` is set (A8: no source read, no write); after waiting at most 30
+//! restore` is set (no source read, no write); after waiting at most 30
 //! s for the timed reverser's pass of the same minute ([`Scheduler::run`]),
 //! one `SELECT clock_timestamp()` read `T`, the pending rows due at `T`
 //! (bound into the select, by id), the randomized gate drawn for each
@@ -13,21 +13,21 @@
 //! id order.
 //!
 //! **Firing one row.** Pre-checks, unlocked, in order: the labels
-//! hold (it stops the whole pass, N4); the row still `pending` (else skip);
+//! hold (it stops the whole pass); the row still `pending` (else skip);
 //! the account taken down (then the takedown checks run under the event
 //! locks at once: a row whose account is still taken down fails "Account is
 //! already taken down"; one reversed in between goes on); protected tags as
 //! Ozone's daemon evaluates them (the row's creator, as an admin). There is
 //! no scope step: the subject is an account, a public
 //! subject, admitted in every mode, member or not. Then the fire
-//! itself is  account takedown, [`crate::intake::Intake::emit`]
+//! itself is the ordinary account takedown, [`crate::intake::Intake::emit`]
 //! with [`EmitOptions::scheduled`]: the PDS target (`503
 //! PdsResolutionUnavailable` leaves it pending), the capture before a
 //! takedown with every E5 call on the background class and an `emitEvent`
 //! account takedown's budget, started when the capture starts, and the event
 //! transaction, which takes the row `FOR UPDATE` after the chain-tip lock,
 //! re-checks it under the lock and marks it `executed` with the takedown
-//!. The scheduler acts as the service: `created_by` is the row's, no
+//! The scheduler acts as the service: `created_by` is the row's, no
 //! role is checked.
 //!
 //! **Failure and deferral.** A refusal marks the row `failed`
@@ -93,7 +93,7 @@ pub const DEFAULT_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 /// The fail message for a taken-down account ().
 pub const ALREADY_TAKEN_DOWN: &str = "Account is already taken down";
-/// The labeler-key refusals A7's retry list gains: a
+/// The labeler-key refusals the retry list gains: a
 /// fire refused with one of these leaves the row `pending`.
 pub const KEY_RETRYABLE: [&str; 3] = [
     "LabelerRotating",
@@ -160,8 +160,8 @@ struct Entry {
 /// A row's key in the registry: its database's name and its id.
 type Key = (String, i64);
 
-/// The deferrals of this process's scheduler (one instance per database,
-/// L42), by database and row id.
+/// The deferrals of this process's scheduler (one instance per database),
+/// by database and row id.
 fn registry() -> &'static Mutex<HashMap<Key, Entry>> {
     static R: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
     R.get_or_init(|| Mutex::new(HashMap::new()))
@@ -178,7 +178,7 @@ fn key(pool: &PgPool, id: i64) -> Key {
 }
 
 /// The scheduler's deferral of row `id` in `pool`'s database, if it is
-/// deferred now.
+/// deferred now (the screen's "deferred since").
 pub fn deferral(pool: &PgPool, id: i64) -> Option<Deferral> {
     registry()
         .lock()
@@ -227,7 +227,7 @@ fn clear_deferral(pool: &PgPool, id: i64) {
 }
 
 /// The scheduler's email comment when delivered (Ozone's `join('.')`,
-/// ; ).
+/// ).
 pub const EMAIL_DELIVERED: &str = "Communication attached to scheduled action.";
 /// The same when not delivered.
 pub const EMAIL_FAILED: &str = "Communication attached to scheduled action.Email delivery failed";
@@ -458,7 +458,7 @@ where
         if status.as_deref() != Some("pending") {
             return Ok(Fire::Skipped);
         }
-        // 3. Taken down: confirm under
+        // 3. Taken down (in the row's labeler): confirm under
         // the event locks at once.
         let taken: bool = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
@@ -497,8 +497,8 @@ where
                 }
             }
         }
-        // 5. No scope step: an account is a public subject (
-        // A6). 6 and the fire:  account takedown.
+        // 5. No scope step: an account is a public subject. 6 and the
+        // fire: the ordinary account takedown.
         let action = row.takedown();
         let mut ev = action.takedown_event(subject, &row.created_by);
         // The row's labeler acts: its case space and its
@@ -739,8 +739,8 @@ fn tx_db(t: crate::db::TxError) -> crate::error::Error {
     }
 }
 
-/// The `stubs`-only pause point between rows (verification's deterministic
-/// mid-pass departure, N2): while the file named by
+/// The `stubs`-only pause point between rows (a deterministic mid-pass
+/// departure): while the file named by
 /// `CAIRN_SCHEDULER_PAUSE_FILE` exists, the pass waits before its next
 /// row. Never in a release build.
 #[cfg(feature = "stubs")]

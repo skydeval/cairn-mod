@@ -1,6 +1,6 @@
 //! The E5 failure clocks, the fallback-open predicate, the probe and the
-//! request budget (, "Budget during an
-//! outage", "Request budget"; L33, L58).
+//! request budget (the E5 fallback, the budget during an outage, the
+//! request budget).
 //!
 //! - **Instance clock** ([`InstanceClock`]): the time of the first failed E5
 //!   version query (or probe) since the last parsed E5 answer, held in
@@ -25,7 +25,7 @@
 //!   gets at most 5 s of it while the fallback is open, 3 s on intake's
 //!   capture read ([`e5_cap`]).
 //!
-//! **One clock ( S13).** Every clock value is the database's
+//! **One clock.** Every clock value is the database's
 //! `clock_timestamp()`, and the 30-minute comparison is against it; the
 //! in-memory instance clock holds the database value.
 
@@ -188,7 +188,7 @@ pub async fn record_uri_clock_alone(
         crate::db::TxError::Db(e) => e,
         crate::db::TxError::Order(_) => sqlx::Error::Protocol("lock order".into()),
     })?;
-    //: no URI-clock write for a DID being purged or purged.
+    // No URI-clock write for a DID being purged or purged.
     if crate::purge::marked(tx.conn(), did).await? {
         return tx.rollback().await;
     }
@@ -215,7 +215,7 @@ pub async fn uri_clock(
 
 /// When the fallback opens (or opened) for a URI from its clocks: the
 /// earlier of either clock plus 30 minutes; `None` while both are clear
-///.
+/// (the worker's extra-attempt predicate uses this).
 pub fn fallback_open_at(
     instance: Option<DateTime<Utc>>,
     uri: Option<DateTime<Utc>>,

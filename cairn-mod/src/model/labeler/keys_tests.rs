@@ -1,5 +1,4 @@
-//! The key directory, sidecars, generation and the operator's remedies
-//!.
+//! The key directory, sidecars, generation and the operator's remedies.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -80,7 +79,7 @@ fn key_file_names_are_exactly_the_pattern() {
     assert_eq!(d.key_path("toml"), None);
 }
 
-///: a directory owned by the effective UID with mode 0700 is used;
+/// A directory owned by the effective UID with mode 0700 is used;
 /// any other mode is read but never written; a missing path or a file is
 /// unreadable.
 #[test]
@@ -133,7 +132,7 @@ fn sidecar(uuid: &str, did: &str, host: &str) -> Sidecar {
     }
 }
 
-///: a file no row of the identity names, above
+/// A file no row of the identity names, above
 /// every row's `n`; a `generating` orphan's or a `dismissed` file's name
 /// never counts, nor another identity's file.
 #[test]
@@ -162,7 +161,7 @@ fn a_newer_key_is_a_file_no_row_names_above_every_row() {
     assert_eq!(newer_files(UUID, &top, &[name(4)]), [name(4).file()]);
 }
 
-///: a sidecar is written whole (a temporary file renamed), mode 0600,
+/// A sidecar is written whole (a temporary file renamed), mode 0600,
 /// and an update keeps the entries of keys the database does not know.
 #[test]
 fn a_sidecar_is_written_whole_and_keeps_unknown_keys() {
@@ -255,7 +254,7 @@ async fn changes(pool: &PgPool, kind: &str) -> i64 {
         .unwrap()
 }
 
-///,  (file modes): the row is reserved, the
+/// File modes: the row is reserved, the
 /// file written 0600 and read back, the sidecar updated, then the public
 /// key committed; the sidecar holds no secret.
 #[crate::testing::cairn_test]
@@ -320,7 +319,7 @@ async fn generation_numbers_past_a_newer_file(pool: PgPool) {
     assert!(still.same_key(&newer));
 }
 
-///: no generation while `key_dir` is unset or not usable; nothing is
+/// No generation while `key_dir` is unset or not usable; nothing is
 /// written anywhere.
 #[crate::testing::cairn_test]
 async fn an_unusable_key_dir_generates_nothing(pool: PgPool) {
@@ -337,7 +336,7 @@ async fn an_unusable_key_dir_generates_nothing(pool: PgPool) {
     assert!(names(&dir).is_empty());
 }
 
-///, : a generation killed between its row and its commit
+/// A generation killed between its row and its commit
 /// leaves a `generating` orphan that is never "a newer key"; the next
 /// generation takes a fresh number; the orphan's file goes before its row.
 #[crate::testing::cairn_test]
@@ -372,7 +371,7 @@ async fn uuid_of(pool: &PgPool, did: &str) -> String {
     identity_by_did(&mut c, did).await.unwrap().unwrap().uuid
 }
 
-///, step 3a: Adopt makes a newer file the active key, retiring
+/// Adopt makes a newer file the active key, retiring
 /// the old one and discarding a pending one, in one audited transaction;
 /// again is a no-op.
 #[crate::testing::cairn_test]
@@ -431,7 +430,7 @@ async fn adopt_makes_a_newer_file_active(pool: PgPool) {
     );
 }
 
-///: Adopt asks to confirm when the sidecar does not record the file as
+/// Adopt asks to confirm when the sidecar does not record the file as
 /// last active, and refuses a file that is not the identity's, or does not
 /// load under the file rules; nothing is written by a refusal.
 #[crate::testing::cairn_test]
@@ -470,7 +469,7 @@ async fn adopt_warns_and_refuses_as_it_should(pool: PgPool) {
     assert!(rows_of(&pool, id.id).await.is_empty());
 }
 
-///, : Dismiss writes a `dismissed` row (and an audit row),
+/// Dismiss writes a `dismissed` row (and an audit row),
 /// keeps the file, and the file is then no newer key; Adopt can reuse the
 /// dismissed row.
 #[crate::testing::cairn_test]
@@ -504,7 +503,7 @@ async fn dismiss_records_the_file_and_adopt_reuses_the_row(pool: PgPool) {
     );
 }
 
-///: forget marks a lost identity's sidecar; a DID the
+/// Forget marks a lost identity's sidecar; a DID the
 /// database knows, or one no sidecar names, is refused.
 #[crate::testing::cairn_test]
 async fn forget_marks_only_a_lost_sidecar(pool: PgPool) {
@@ -526,7 +525,7 @@ async fn forget_marks_only_a_lost_sidecar(pool: PgPool) {
     ));
 }
 
-///, step 2: the import reuses a sidecar's uuid by DID, writes
+/// The import reuses a sidecar's uuid by DID, writes
 /// the TOML key when it loaded, and falls back to no key row only when the
 /// sidecar's uuid has a key file; otherwise the start refuses (`None`).
 #[test]
@@ -564,7 +563,7 @@ fn the_import_plans_each_key_from_the_sidecars() {
     );
 }
 
-///: every identity without a sidecar gets one; one that exists is not
+/// Every identity without a sidecar gets one; one that exists is not
 /// rewritten; nothing is written to a read-only directory.
 #[crate::testing::cairn_test]
 async fn missing_sidecars_are_written_for_every_identity(pool: PgPool) {

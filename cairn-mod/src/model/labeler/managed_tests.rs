@@ -1,5 +1,5 @@
-//! Write notifications against the ledger ( A4, safety
-//! invariant c): a write cairn made is matched and raises nothing; one it
+//! Write notifications against the ledger: a write cairn made is matched and
+//! raises nothing; one it
 //! did not make raises the status header's red banner and an audit row.
 
 use askama::Template as _;

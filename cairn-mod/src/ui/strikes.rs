@@ -1,6 +1,5 @@
-//! The action panel's strike rules (,; decisions
-//! log , D1): cairn's UI applies the strike thresholds, as the stock UI
-//! does; the server never acts on them.
+//! The action panel's strike rules: cairn's UI applies the strike
+//! thresholds, as the stock UI does; the server never acts on them.
 //!
 //! - [`recommend`]: a port of the stock UI's `getRecommendedAction`
 //!   ()
@@ -132,8 +131,8 @@ pub fn recommend(sev: &Severity, previous: usize, active: i64, t: &Thresholds) -
 }
 
 /// The DID's live active strike total in labeler `labeler_id`'s case space
-/// at the database clock (not the
-/// hourly-lagged stored count,).
+/// (strikes are per labeler) at the database clock (not the
+/// hourly-lagged stored count).
 ///
 /// # Errors
 ///
@@ -477,7 +476,7 @@ pub async fn after_record_takedown<E: Emit>(
     Ok(steps)
 }
 
-/// The strike fields of a manual record or account reversal (; never
+/// The strike fields of a manual record or account reversal (never
 /// the timed reverser's, whose suspension served its term): the subject's latest
 /// takedown's strikes negated with that takedown's own expiry, when they
 /// are still active at the database clock; else none.
@@ -589,9 +588,9 @@ pub fn remainder(start: DateTime<Utc>, hours: u32, now: DateTime<Utc>) -> Option
     u32::try_from((ms + 3_599_999) / 3_600_000).ok()
 }
 
-/// The form's words before submit for a record reversal of `subject`
-///: the strikes it removes and the tier reduction it causes, from
-/// the account's stored columns and the event log at the database clock.
+/// The form's words before submit for a record reversal of `subject`:
+/// the strikes it removes and the tier reduction it causes, from the
+/// account's stored columns and the event log at the database clock.
 ///
 /// # Errors
 ///
@@ -732,7 +731,7 @@ pub enum Follow {
     },
 }
 
-/// The panel's  inputs for a takedown or reversal: the policy
+/// The panel's strike inputs for a takedown or reversal: the policy
 /// (required on a takedown when the list is non-empty), the severity (which
 /// fills the strike count from the recommendation), the strike expiry from
 /// the database clock and `modTool.meta.strikeExpiryDays`; a record
@@ -905,9 +904,9 @@ pub(crate) async fn cancel_scheduled_with(
     }
 }
 
-/// The strike preview partial.
+/// The strike preview partial: the form says so before submit.
 pub const PREVIEW_PATH: &str = "/ui/subject/strike-preview";
-/// The refused account takedown's retry.
+/// The refused account takedown's retry: it offers the takedown again.
 pub const RETRY_PATH: &str = "/ui/subject/strike-retry";
 
 /// The strike preview's query: the subject and the takedown form's pickers.
@@ -1148,7 +1147,7 @@ mod tests {
         assert_eq!(r.crossed, None, "already at the tier");
         let r = recommend(&sev, 1, 8, &th);
         assert_eq!(r.crossed, Some(Hours::Infinite));
-        // A negative active total (#328: Ozone's unclamped sum) is below
+        // A negative active total (Ozone's unclamped sum) is below
         // every threshold, and the new total is the sum the server stores.
         assert_eq!(th.tier_at(-1), None);
         let r = recommend(&sev, 1, -1, &th);

@@ -1,5 +1,4 @@
-//! `com.atproto.moderation.createReport` (, "Intake for a
-//! record subject",,).
+//! `com.atproto.moderation.createReport`.
 //!
 //! In this order, each refusal writing no row:
 //!
@@ -12,14 +11,14 @@
 //! 2. the body: `reasonType`, an optional `reason` (at most 20,000 bytes,
 //!    no NUL), and a `com.atproto.admin.defs#repoRef` or
 //!    `com.atproto.repo.strongRef` subject (a moderable collection, a record
-//!    CID), and an optional `modTool` (,: checked by
+//!    CID), and an optional `modTool` (checked by
 //!    [`crate::model::events::mod_tool::parse`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
-//!    Forbidden`, check 1); then the reason against the configured
+//!    Forbidden`); then the reason against the configured
 //!    list, not via an appview lookup: `400 InvalidReasonType`. An
-//!    appeal's pending check runs in the event transaction (check 3);
+//!    appeal's pending check runs in the event transaction;
 //! 4. a reporter whose account status row is taken down may file only
-//!    appeals: `403 AccountTakedown`;
+//!    appeals: `403 AccountTakedown` (Ozone `createReport.ts`);
 //! 5. the intake ([`crate::intake::Intake::file_report`]): scope, the
 //!    capture read, the event transaction; within the request's 10 s
 //!    budget.
@@ -157,7 +156,7 @@ fn subject_json(subject: &Subject, cid: Option<&str>) -> Value {
 }
 
 /// Whether `did`'s account status row in labeler `labeler_id`'s case space
-/// is taken down ( C1: Ozone's rule, per labeler).
+/// is taken down (Ozone's rule, per labeler).
 ///
 /// # Errors
 ///
@@ -247,7 +246,7 @@ where
     }
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     let (subject, cid) = parse_subject(&input.subject)?;
-    // : the labeler reported to, and its identity for
+    // The labeler reported to, and its identity for
     // the subject, before any read or lock; a private post on a labeler
     // with no twin is `400 SubjectOutOfScope`.
     st.app
@@ -260,14 +259,14 @@ where
         }
         check_no_nul("reason", r)?;
     }
-    // : `modTool` is checked with the body, before any read.
+    // `modTool` is checked with the body, before any read.
     let mod_tool = input
         .mod_tool
         .as_ref()
         .map(mod_tool::parse)
         .transpose()?
         .map(mod_tool::ModTool::into_bytes);
-    // order for an appeal: the reporter is the subject's DID, then
+    // The order for an appeal: the reporter is the subject's DID, then
     // the reason is listed, then (in the transaction) none is pending.
     let appeal = APPEAL_REASONS.contains(&input.reason_type.as_str());
     if appeal {

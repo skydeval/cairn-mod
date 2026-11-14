@@ -1,13 +1,10 @@
-//! The email composer's helpers ( and
-//! "Placeholder guard", placeholder map, replace-then-render,
-//!; C10).
+//! The email composer's helpers.
 //!
 //! - [`render_markdown`]: the composer's markdown to the HTML sent as an
 //!   email event's `content`. CommonMark, as the stock UI's `remark`.
 //!   **Raw HTML is dropped**, as the stock UI's `remark-html` does (its
-//!   sanitizer removes it), not escaped (a cairn choice made at
-//!   implementation,  noteN1; is replaced
-//!   by the stock UI's behaviour). Link URLs other than relative, `http`,
+//!   sanitizer removes it), not escaped (a cairn choice, to match the stock
+//!   UI's behaviour). Link URLs other than relative, `http`,
 //!   `https` and `mailto`, and image URLs other than relative, `http` and
 //!   `https`, are dropped (the link keeps its text, the image its alt text),
 //!   so a `javascript:`, `data:` or `vbscript:` URL never reaches the HTML.
@@ -16,7 +13,7 @@
 //!   typed.
 //! - [`needs_confirmation`]: the `###.*###` guard of the stock composer.
 //! - [`AutomatedEmailValues`]: the automated strike email's placeholder map,
-//!   exactly the fixed keys of plus `recordContent` mapped to `""`. No
+//!   exactly the fixed keys plus `recordContent` mapped to `""`. No
 //!   field can hold a value read from a record.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
@@ -197,7 +194,7 @@ impl AutomatedEmailValues {
     }
 }
 
-/// per-recipient order: `{{handle}}` replaced first, then rendered.
+/// The per-recipient order: `{{handle}}` replaced first, then rendered.
 pub fn fill_handle_and_render(markdown: &str, handle: &str) -> String {
     render_markdown(&fill_placeholders(markdown, [("handle", handle)]))
 }

@@ -1,5 +1,4 @@
-//! Report-layer lock order and the report clock (, R7, R13;
-//!  S13,).
+//! Report-layer lock order and the report clock.
 
 use std::time::Duration;
 

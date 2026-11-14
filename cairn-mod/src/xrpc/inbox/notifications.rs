@@ -1,5 +1,5 @@
-//! Notifications, unread counts, seen markers and preferences (
-//!; `ozone/inbox/notifications.ts`, `seen.ts`, `preferences.ts`; S10).
+//! Notifications, unread counts, seen markers and preferences
+//! (`ozone/inbox/notifications.ts`, `seen.ts`, `preferences.ts`).
 //!
 //! - `listNotifications`: newest first by `(created_at, id)`; `section`,
 //!   `reasons`, `unreadOnly` (newer than the notification's own section
@@ -68,7 +68,7 @@ struct Row {
 }
 
 /// The `listNotifications` answer for `did` over the labelers `labelers`
-/// (: one newest-first stream, ties broken by labeler id then
+/// (one newest-first stream, ties broken by labeler id then
 /// row id).
 ///
 /// # Errors

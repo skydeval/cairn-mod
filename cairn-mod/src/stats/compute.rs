@@ -1,5 +1,5 @@
-//! One stats computation and its guarded write (,,
-//!,; , 412-577, 670-768`).
+//! One stats computation and its guarded write
+//! (, 412-577, 670-768`).
 //!
 //! **Snapshot.** A computation opens a `READ ONLY` transaction at
 //! `REPEATABLE READ` whose first statement is `SELECT
@@ -7,13 +7,13 @@
 //! snapshot and its value is `computed_at` (T) for every row written. The
 //! group enumeration, the existing-row read and the four queries all run in
 //! that snapshot, in order (Ozone runs the four concurrently; a stated
-//! divergence, recorded on ). Day bounds are bound as `timestamptz`
+//! divergence). Day bounds are bound as `timestamptz`
 //! built from the date in UTC, never through the session time zone, and
 //! every duration is a difference of `extract(epoch …)` on `timestamptz`
 //! (never a `::timestamp` cast).
 //!
 //! **Modes.** [`Mode::Today`] (the computer's non-forced run) writes nothing
-//! when D is not T's UTC date (M7: D has become yesterday, and only the
+//! when D is not T's UTC date (D has become yesterday, and only the
 //! gated finalization writes it), and otherwise drops each group whose row
 //! is younger than Ozone's 15-minute TTL. [`Mode::Finalize`] and
 //! [`Mode::Refresh`] are forced: every group (or, for a refresh with queue
@@ -22,7 +22,7 @@
 //! **Write.** One `READ COMMITTED` transaction per computation
 //! upserts its rows de-duplicated by `group_key` and in ascending byte order
 //! of it (sorted in Rust), each an insert or, for a row that exists (per
-//! labeler, ), an update `… WHERE computed_at <= T`, so an older
+//! labeler), an update `… WHERE computed_at <= T`, so an older
 //! computation
 //! committing after a newer one leaves the newer row, and two stats writers
 //! lock their common rows in one order. A row keeps its `id`. The
@@ -331,8 +331,8 @@ fn merge(into: &mut Batched, rows: &[GroupedRow]) {
     }
 }
 
-/// The four queries for `d` over labeler `labeler_id`'s reports (
-///) in the caller's snapshot, whose `computed_at` is `t`
+/// The four queries for `d` over labeler `labeler_id`'s reports
+/// in the caller's snapshot, whose `computed_at` is `t`
 /// (`computeBatchedStats`).
 ///
 /// # Errors
@@ -494,7 +494,7 @@ pub async fn compute_date(
 }
 
 /// A row's insert; a row that exists already (any uniqueness: the old
-/// `(date, group_key)` or  `(labeler_id, date, group_key)`,)
+/// `(date, group_key)` or the per-labeler `(labeler_id, date, group_key)`)
 /// is left to [`UPDATE`].
 const INSERT: &str = "INSERT INTO report_stat
      (date, group_key, queue_id, moderator_did, report_types,
@@ -542,8 +542,8 @@ const UPDATE: &str = "UPDATE report_stat SET
 /// Write labeler `labeler_id`'s `rows` in one `READ COMMITTED` transaction,
 /// de-duplicated by `group_key` and in ascending byte order of it;
 /// `finalized` only from the gated finalization. Each row is an insert, or
-/// when the row exists the guarded update (: the per-labeler key is
-/// never named as a conflict target,). Returns the rows written and
+/// when the row exists the guarded update (the per-labeler key is
+/// never named as a conflict target). Returns the rows written and
 /// whether the aggregate row was one of them.
 ///
 /// # Errors

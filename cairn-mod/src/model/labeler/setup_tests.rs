@@ -29,7 +29,7 @@ fn refused_with(r: Result<impl std::fmt::Debug, SetupError>) -> String {
     }
 }
 
-/// step 4: a second moderation labeler is refused, writing nothing,
+/// A second moderation labeler is refused, writing nothing,
 /// until the contract step; a labels-only labeler needs none.
 #[crate::testing::cairn_test]
 async fn a_second_moderation_labeler_waits_for_the_contract_step(pool: PgPool) {
@@ -71,7 +71,7 @@ fn input(side: Side, doc_mode: DocMode, did: &str, host: &str) -> IdentityInput 
     }
 }
 
-/// step 2,,: the identity step refuses a twin or labels-only
+/// The identity step refuses a twin or labels-only
 /// DID on the roster, a DID or host another identity uses, and a lost
 /// identity's DID or host; a moderation public DID may be a member; a
 /// draft's identity can be edited.
@@ -222,7 +222,7 @@ async fn the_identity_step_refuses_what_it_must(pool: PgPool) {
     );
 }
 
-///: the editor's writes, live, each with its audit row.
+/// The editor's writes, live, each with its audit row.
 #[crate::testing::cairn_test]
 async fn definitions_and_reasons_are_edited_live(pool: PgPool) {
     primary(&pool).await;

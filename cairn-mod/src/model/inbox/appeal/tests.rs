@@ -90,7 +90,7 @@ async fn state(pool: &PgPool, listed: bool) -> AppealState {
     derive(&mut c, 1, AUTHOR, PATH, 6, listed, n).await.unwrap()
 }
 
-///: 31 August + 6 months is the last day of February.
+/// 31 August + 6 months is the last day of February.
 #[test]
 fn the_month_end_clamp() {
     let t = Utc.with_ymd_and_hms(2026, 8, 31, 12, 30, 0).unwrap();
@@ -156,7 +156,7 @@ async fn offered_with_an_open_window(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(s.appealable_until, Some(window_end(at, 6)));
-    // L24: without the token in the reason list, nothing is offered.
+    // Without the token in the reason list, nothing is offered.
     assert_eq!(
         state(&pool, false).await.available_actions(),
         Vec::<&str>::new()
@@ -214,7 +214,7 @@ async fn ticket_selection(pool: PgPool) {
     assert_eq!((s.state(), s.available_actions()), ("pending", vec![]));
 }
 
-///: a closed ticket while the flag is still set reads `resolved` and
+/// A closed ticket while the flag is still set reads `resolved` and
 /// offers nothing; a pending account appeal empties a record's actions.
 #[crate::testing::cairn_test]
 async fn ticket_and_flag_disagree(pool: PgPool) {

@@ -1,4 +1,4 @@
-//! #334: a DID whose first frame arrives before its DID document exists.
+//! A DID whose first frame arrives before its DID document exists.
 //! Every later op of the DID writes its hosting row, both relays' chains
 //! advance to the last rev, and once the document resolves the worker
 //! settles every parked bundle. And a frame that cannot be applied is never

@@ -1,4 +1,4 @@
-//! `cairn stubs` (the `stubs` feature only): run every verification stub
+//! `cairn stubs` (the `stubs` feature only): run every test stub
 //! ([`crate::stubs`]) on consecutive ports from `--base`, print their URLs,
 //! and serve until interrupted.
 //!

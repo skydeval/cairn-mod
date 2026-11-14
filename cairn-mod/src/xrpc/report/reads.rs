@@ -1,5 +1,5 @@
-//! `tools.ozone.report.queryReports`, `getReport` and `getLatestReport`
-//!, each triage+.
+//! `tools.ozone.report.queryReports`, `getReport` and `getLatestReport`,
+//! each triage+.
 //!
 //! Ported from  and
 //! `ozone/api/report/{queryReports,getReport,getLatestReport}.ts`:

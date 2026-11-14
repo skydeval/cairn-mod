@@ -1,5 +1,5 @@
-//! The account screen's Standing tab, beside slice
-//! 3's inbox preview: standing with its terms, `accountStrike`, the
+//! The account screen's Standing tab, beside the
+//! inbox preview: standing with its terms, `accountStrike`, the
 //! strike history (events with strikes on any of the DID's subjects), and
 //! the reporter mute with its expiry and the Mute / Unmute reporter forms
 //! (moderator+; they post to the action panel's path, so the server checks
@@ -107,7 +107,7 @@ pub async fn standing(
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let now = crate::xrpc::compat::db_now(&st.pool).await?;
         let mut conn = st.pool.acquire().await?;
-        // The selected labeler's standing.
+        // The selected labeler's standing (one per labeler).
         let row = account_state(&mut conn, s.labeler_id, &q.did).await?;
         let terms = strike_terms(&mut conn, s.labeler_id, &q.did).await?;
         let standing = derive(row.as_ref(), terms, now).as_str();

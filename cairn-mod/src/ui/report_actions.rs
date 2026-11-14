@@ -1,9 +1,8 @@
-//! The report detail's action form and No-action (,;
-//!, L28), following the stock UI's report page
+//! The report detail's action form and No-action, following the stock UI's report page
 //! (`ui/app/reports/[id], 594-767`,
 //! ).
 //!
-//! **The action form** is  action panel
+//! **The action form** is the subject screen's action panel
 //! ([`super::actions::ActionPanelTemplate`]) posting to `POST
 //! /ui/reports/{id}/action`, with, in every report-status event's form, a
 //! scope ("this report", "all eligible reports on the subject", "reports of
@@ -40,8 +39,7 @@
 //!
 //! A resolveAppeal sent from the form changes no ticket: the screen
 //! says so and points to No-action. On the account path its notice does not
-//! say it answered the report's appeal, which stays pending on the record
-//! (r9 N1).
+//! say it answered the report's appeal, which stays pending on the record.
 //!
 //! **No-action** (`POST /ui/reports/{id}/no-action`, for `open`, `assigned`
 //! and `escalated`): on an appeal report it first sends the resolveAppeal
@@ -50,11 +48,11 @@
 //! on the subject (with the types for "types"), reporting "no reports were
 //! closed" when none was, and saying so when this report was skipped
 //! because it is assigned, escalated or claimed. Its default scope is the
-//! stock expression (, r9 N2): "types" when the
+//! stock expression (): "types" when the
 //! report's queue lists report types and [`default_report_types`] includes
 //! the report's own type, else "this report". Its resolveAppeal is the
 //! moderator's event: cairn's `createdBy` is always the caller, where the
-//! stock UI attributes it to the service DID (r9 N3).
+//! stock UI attributes it to the service DID.
 
 use std::sync::Arc;
 
@@ -101,7 +99,7 @@ pub const RESOLVING_APPEAL: &str = "[RESOLVING_APPEAL]";
 pub const ACCOUNT_LEVEL_NOTE: &str =
     "Account-level actions were taken as a result of actioning this report.";
 
-/// What the report's forms add to  action panel; plain data.
+/// What the report's forms add to the subject screen's action panel; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportForm {
     /// The form target.
@@ -329,7 +327,7 @@ impl Run<'_> {
 }
 
 /// The report `id` of the session's labeler and its subject, or the
-/// refusal.
+/// refusal (another labeler's report is not found).
 async fn report_and_subject(
     st: &UiState,
     s: &Session,
@@ -428,7 +426,7 @@ pub(crate) async fn perform(
     if resolving.is_some() {
         ev.labeler_id = s.labeler_id;
     }
-    // : the policy, severity and strike rules of the panel,
+    // The policy, severity and strike rules of the panel,
     // and its account follow-ups after the event.
     let follow = match super::strikes::prepare(&st, &fields, &mut ev).await {
         Ok(Ok(x)) => x,

@@ -17,17 +17,17 @@ use serde::Serialize;
 /// Process exit codes.
 pub mod exit {
     /// A configuration error that does not depend on prism's live state
-    ///.
+    /// (`EX_CONFIG`).
     pub const CONFIG: u8 = 78;
-    /// The instance-lock connection or the database failed.
+    /// The instance-lock connection or the database failed (`EX_SOFTWARE`).
     pub const DATABASE: u8 = 70;
     /// `publish-service-record` has no scope to publish, neither live nor
-    /// persisted.
+    /// persisted (`EX_UNAVAILABLE`).
     pub const NO_SCOPE: u8 = 69;
-    /// `cairn admin restore-done` refused while labels are still held (;
-    /// `EX_DATAERR`).
+    /// `cairn admin restore-done` refused while labels are still held
+    /// (`EX_DATAERR`).
     pub const RESTORE_DONE_REFUSED: u8 = 65;
-    /// The crash-signal handler's `_exit` code.
+    /// The crash-signal handler's `_exit` code (128 + SIGABRT).
     pub const SIGNAL: u8 = 134;
 }
 
@@ -94,8 +94,8 @@ impl XrpcError {
         )
     }
 
-    /// `401 AuthenticationRequired` with Ozone's own message (
-    /// setting gates).
+    /// `401 AuthenticationRequired` with Ozone's own message (the settings'
+    /// gates).
     pub fn authentication_required_msg(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
@@ -192,7 +192,7 @@ impl IntoResponse for XrpcError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A configuration error. The detail names the key,
+    /// A configuration error (exit 78). The detail names the key,
     /// never a secret's value.
     #[error("configuration error: {0}")]
     Config(String),

@@ -115,8 +115,8 @@ async fn add_inserts_then_upserts_as_update_rule(pool: PgPool) {
     assert_eq!(r0.updated_at, first.created_at);
 
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    // Q1: a second add on the same key and source updates it, logged as
-    // updateRule; Q6: createdBy becomes the updater.
+    // A second add on the same key and source updates it, logged as
+    // updateRule; createdBy becomes the updater.
     let second = add_rule(
         &pool,
         MOD2,
@@ -235,7 +235,7 @@ async fn update_keeps_updated_at_and_clears_a_missing_comment(pool: PgPool) {
     assert_eq!((e.action.as_str(), e.reason.as_str()), ("warn", "csam"));
     assert_eq!(e.source, DEFAULT_SOURCE);
     let after = rules(&pool).await.remove(0);
-    assert_eq!(after.updated_at, before.updated_at, "Q2");
+    assert_eq!(after.updated_at, before.updated_at, "updated_at unchanged");
     assert_eq!(after.comment, None, "an update without a comment clears it");
     assert_eq!(after.created_by, MOD2);
     assert_eq!(after.action, "warn");
@@ -476,7 +476,7 @@ async fn value_checks_refuse_before_any_write(pool: PgPool) {
             );
         }
     }
-    // N5: on updateRule and removeRule, a long URL is InvalidRequest, not
+    // On updateRule and removeRule, a long URL is InvalidRequest, not
     // RuleNotFound.
     let e = remove_rule(&pool, MOD, M, &removal(&over, "url", None))
         .await

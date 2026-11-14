@@ -3,8 +3,7 @@
 //!
 //! - [`key`]: the label and service-auth signing key file;
 //! - [`jwt`]: service-auth token parsing;
-//! - [`service`]: inbound service-JWT verification and the replay cache
-//!  ;
+//! - [`service`]: inbound service-JWT verification and the replay cache;
 //! - [`roles`]: the role ladder, capabilities and the member table;
 //! - [`outbound`]: the service JWTs cairn signs for prism and PDSes.
 

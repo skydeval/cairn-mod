@@ -131,7 +131,7 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-///: tagged beats untagged, explicit `queueId` wins (a disabled one
+/// Tagged beats untagged, explicit `queueId` wins (a disabled one
 /// leaves the report unmatched, with no fallback), an account report enters
 /// a mixed-type queue whatever its collection, and no snapshot table is
 /// read.
@@ -335,8 +335,8 @@ fn matcher_rules() {
     );
 }
 
-/// R9: muted at the report event by the account's latest mute or unmute
-/// below it, as  fold read it then.
+/// Muted at the report event by the account's latest mute or unmute
+/// below it, as the fold read it then.
 #[crate::testing::cairn_test]
 async fn muted_is_derived_from_the_event_log(pool: PgPool) {
     let acct = TestSubject::account(PLAIN);
@@ -488,7 +488,7 @@ async fn another_error_rolls_the_batch_back(pool: PgPool) {
     assert_eq!(out.inserted, 2);
 }
 
-/// : the router reads the event log once and routes each
+/// The router reads the event log once and routes each
 /// event into its own labeler's case space: the report row carries the
 /// event's labeler, and only that labeler's queues, account tags and mutes
 /// decide its queue and `isMuted`.
@@ -576,7 +576,7 @@ async fn each_event_routes_into_its_own_labelers_queues(pool: PgPool) {
     assert_eq!(note_labelers, [l2]);
 }
 
-/// R8 and S13 on a host whose clock is 5 minutes ahead, then behind:
+/// The router's times on a host whose clock is 5 minutes ahead, then behind:
 /// `created_at` is the event's, `updated_at`/`queued_at` the database
 /// clock's.
 #[crate::testing::cairn_test]

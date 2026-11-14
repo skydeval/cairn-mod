@@ -1,5 +1,5 @@
-//! Templates ( 's server half, 's template bounds;
-//! #194's unique key).
+//! Templates: the server half of the permission check, the template
+//! bounds, the unique key and the strike template check.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ async fn count(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-/// #194: `UNIQUE (name, disabled)`.
+/// `UNIQUE (name, disabled)`.
 #[crate::testing::cairn_test]
 async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
     let insert = |name: &'static str, disabled: bool| {
@@ -58,7 +58,7 @@ async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
     assert!(insert("a", true).await.is_err());
 }
 
-/// : each labeler's origin lists, updates and deletes
+/// Each labeler's origin lists, updates and deletes
 /// only its own templates, and a name taken in one labeler is free in
 /// another.
 #[crate::testing::cairn_test]
@@ -133,7 +133,7 @@ fn language_tags() {
     }
 }
 
-///  (server half): triage gets `401` on all four calls; the row
+/// Server half: triage gets `401` on all four calls; the row
 /// records the caller whatever `createdBy` says; `lang: ""` stores null and
 /// serves none; an enabled duplicate is `400 DuplicateTemplateName`, a
 /// disabled one with the name is accepted; an update with only `id` and
@@ -303,7 +303,7 @@ async fn the_four_calls(pool: PgPool) {
     assert_eq!(count(&pool).await, 2);
 }
 
-///  (templates): over-bound and U+0000 values are `400` with no
+/// Over-bound and U+0000 values are `400` with no
 /// row, and the message names the field, never the value.
 #[crate::testing::cairn_test]
 async fn bounds_refuse_with_no_row(pool: PgPool) {
@@ -329,7 +329,7 @@ async fn bounds_refuse_with_no_row(pool: PgPool) {
     assert_eq!(count(&pool).await, 0);
 }
 
-/// C7: a template write logs no template text.
+/// A template write logs no template text.
 #[crate::testing::cairn_test]
 async fn no_template_text_in_logs(pool: PgPool) {
     let logs = Capture::default();
@@ -389,7 +389,7 @@ async fn check_stamps(pool: &PgPool) {
     assert_eq!(u.created_at, t.created_at);
 }
 
-/// S13: template stamps are the database clock on a skewed host.
+/// Template stamps are the database clock on a skewed host.
 #[crate::testing::cairn_test]
 async fn template_stamps_on_a_skewed_host(pool: PgPool) {
     let url = crate::testing::db_url(&pool).await;

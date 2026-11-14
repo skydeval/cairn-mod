@@ -1,6 +1,6 @@
-//! `refreshStats` as a service function,
+//! `refreshStats` as a service function (),
 //! callable without an XRPC caller (the scripted restore replay calls it
-//! in-process; gap recorded on ).
+//! in-process).
 //!
 //! `startDate` and `endDate` are each a `YYYY-MM-DD` date or an RFC 3339
 //! datetime, taken as its UTC date (both stated divergences from Ozone's raw

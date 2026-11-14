@@ -1,5 +1,4 @@
-//! Creating and editing labelers (–,,,
-//!, step 4): what the Configure → Labelers screens and the
+//! Creating and editing labelers: what the Configure → Labelers screens and the
 //! new-labeler wizard write.
 //!
 //! Every write is one transaction under the chain-tip lock that writes its
@@ -273,7 +272,7 @@ fn resolved_identity(input: &IdentityInput) -> Result<(String, String, String), 
     ))
 }
 
-/// The lost identity holding `did` or `host`, if any (: a sidecar in
+/// The lost identity holding `did` or `host`, if any (a sidecar in
 /// `key_dir` whose DID and uuid no identity has).
 async fn lost_holder(
     conn: &mut PgConnection,
@@ -294,7 +293,7 @@ async fn lost_holder(
 }
 
 /// Whether identity `identity_id` (DID `did`) has published anything or
-/// signed a label.
+/// signed a label (then its DID and host are fixed).
 pub(super) async fn used(
     conn: &mut PgConnection,
     identity_id: i64,
@@ -738,7 +737,7 @@ pub async fn generate_key(
 }
 
 /// Record that wizard step `step` of `side` is done (a step that writes
-/// nothing of its own,).
+/// nothing of its own).
 ///
 /// # Errors
 ///
@@ -929,7 +928,7 @@ pub fn locales_text(l: &[Locale]) -> String {
         .join("\n")
 }
 
-/// Add or edit one definition of labeler `labeler_id` (: the
+/// Add or edit one definition of labeler `labeler_id` (the
 /// identifier is fixed once saved, every other field can change; a removed
 /// value saved again is active again).
 ///
@@ -986,7 +985,7 @@ pub async fn save_definition(
 }
 
 /// The number of labels in force of labeler `labeler_id` with value
-/// `identifier`.
+/// `identifier` (the removal warning).
 ///
 /// # Errors
 ///
@@ -1011,7 +1010,7 @@ pub async fn in_force(
     .await
 }
 
-/// Remove one definition (: `removed`; it can still be negated, labels
+/// Remove one definition (`removed`; it can still be negated, labels
 /// in force keep it). Returns the labels in force it had.
 ///
 /// # Errors
@@ -1472,8 +1471,8 @@ pub async fn default_reasons(
     .await
 }
 
-/// An identity's document check in Ozone's terms ( Overview,
-/// `ozone-ui/lib/client-config.ts`).
+/// An identity's document check in Ozone's terms
+/// (`ozone-ui/lib/client-config.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocCheck {
     /// `needs.identity`: the DID resolves (for a cairn-hosted `did:web`,
@@ -1496,8 +1495,8 @@ pub struct DocCheck {
 }
 
 impl DocCheck {
-    /// Whether the document names the origin and the active key (:
-    /// what activation needs).
+    /// Whether the document names the origin and the active key
+    /// (what activation needs).
     pub fn matches(&self) -> bool {
         self.identity && self.service_matches && self.key_matches
     }

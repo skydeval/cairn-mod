@@ -1,4 +1,4 @@
-//!  stub controls: the PLC stub's operations and hand
+//! Further stub controls: the PLC stub's operations and hand
 //! edits, `listRepos` and `listRecords`, the relay stub's like frames,
 //! prism's labeler lists, and the label consumer's signature checks and
 //! replay generations. The OAuth server and the PLC calls are in
@@ -57,7 +57,7 @@ fn label_key(doc: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The directory side of: operations applied with their CIDs, the
+/// The directory side of key rotation: operations applied with their CIDs, the
 /// log failing on demand, a document edited by hand, and a nullified
 /// entry returning the document to the key before it.
 #[tokio::test]
@@ -228,8 +228,7 @@ fn like_record(bytes: &[u8]) -> Value {
     crate::model::record::value_to_json(&crate::model::record::decode_block(block).unwrap())
 }
 
-/// Like, unlike and forged-like frames, unsigned and signed (,
-/// ).
+/// Like, unlike and forged-like frames, unsigned and signed.
 #[tokio::test]
 async fn the_relay_stub_sends_likes_unlikes_and_forged_likes() {
     use crate::relay::signed_repo::{Verdict, check_frame, is_genuine};

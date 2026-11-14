@@ -1,4 +1,4 @@
-//! The timed reverser.
+//! The timed reverser, including a skewed host clock.
 
 use std::sync::Arc;
 
@@ -125,7 +125,7 @@ async fn active(pool: &PgPool) -> Vec<String> {
         .collect()
 }
 
-/// Decisions log : a takedown with `durationInHours` 0 is permanent, so
+/// A takedown with `durationInHours` 0 is permanent, so
 /// the reverser never reverses it; and as the originator of a timed
 /// reversal it never counts as "a takedown that carried a duration".
 #[crate::testing::cairn_test]
@@ -156,7 +156,7 @@ async fn a_zero_duration_takedown_is_never_reversed(pool: PgPool) {
     );
 }
 
-///: a 1 h takedown and a mute on one subject, both expired, are both
+/// A 1 h takedown and a mute on one subject, both expired, are both
 /// reversed on the next tick, each as its own originator and through the
 /// normal path (the `!suspend` negated on the public labeler); the pass
 /// after finds nothing.
@@ -289,7 +289,7 @@ async fn the_timed_hold_stops_the_reverser(pool: PgPool) {
     assert_eq!(r.pass().await.unwrap().reversed, 1);
 }
 
-/// With a PDS target (any mode, L67) the timed reversal delivers the PDS
+/// With a PDS target (any mode) the timed reversal delivers the PDS
 /// reversal: the account row's desired state is lifted and the negation
 /// waits for its push, and the pusher is kicked.
 #[crate::testing::cairn_test]
@@ -390,10 +390,9 @@ async fn flagged(pool: &PgPool, uri: &str) -> bool {
         .is_some()
 }
 
-/// #292: a timed record reversal runs emitEvent's reversal steps: its event
-/// carries the CIDs of the blob rows listing the URI ( "Record
-/// reverseTakedown"), the blob row is lifted, and the URI's takedown re-read
-/// flag is cleared.
+/// A timed record reversal runs emitEvent's reversal steps: its event
+/// carries the CIDs of the blob rows listing the URI, the blob row is
+/// lifted, and the URI's takedown re-read flag is cleared.
 #[crate::testing::cairn_test]
 async fn a_timed_record_reversal_carries_its_blob_cids_and_clears_its_flag(pool: PgPool) {
     let subject = Subject::record(POST).unwrap();
@@ -425,7 +424,7 @@ async fn a_timed_record_reversal_carries_its_blob_cids_and_clears_its_flag(pool:
     assert!(!flagged(&pool, POST).await, "the re-read flag is cleared");
 }
 
-/// #292: a timed account reversal clears the re-read flags its takedown
+/// A timed account reversal clears the re-read flags its takedown
 /// set (`clear_account`), and its event carries no blob list.
 #[crate::testing::cairn_test]
 async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
@@ -443,7 +442,7 @@ async fn a_timed_account_reversal_clears_its_reread_flags(pool: PgPool) {
     assert!(!flagged(&pool, POST).await, "the re-read flag is cleared");
 }
 
-///  : with the app host's clock 5 minutes off either
+/// With the app host's clock 5 minutes off either
 /// way, expiry fires at the database-clock instant.
 #[crate::testing::cairn_test]
 async fn expiry_follows_the_database_clock_on_a_skewed_host(pool: PgPool) {

@@ -1,7 +1,6 @@
-//! The Subject screen's action panels ( action panel,
-//! "What the panel shows" for a takedown,; L45, L67).
+//! The Subject screen's action panels.
 //!
-//! `POST /ui/subject/action` builds the event from the form
+//! `POST /ui/subject/action` (CSRF) builds the event from the form
 //! and hands it to [`super::service::UiService::emit`]: the same role and
 //! value checks as `emitEvent` and then [`crate::intake::Intake::emit`], so
 //! a panel's event is refused, written and folded exactly as the XRPC
@@ -66,8 +65,7 @@ pub const ACTION_PATH: &str = "/ui/subject/action";
 /// The account takedown's suspension-warning partial.
 pub const SUSPENSION_PATH: &str = "/ui/subject/suspension-warning";
 
-/// The manual re-read's form target (, "When the re-read
-/// stops").
+/// The manual re-read's form target.
 pub const REREAD_PATH: &str = "/ui/subject/reread";
 
 /// A record takedown's media line.
@@ -92,22 +90,21 @@ pub struct PanelConfig {
     /// `[prism] restore_grace_hours`.
     pub restore_grace: TimeDelta,
     /// `[assignments] report_claim_minutes` (the report screen's viewer
-    /// claims, ).
+    /// claims).
     pub report_claim_minutes: u32,
-    /// `[inbox] appeal_window_months` (the inbox preview's appeal state,
-    /// ).
+    /// `[inbox] appeal_window_months` (the inbox preview's appeal state).
     pub appeal_window_months: u32,
     /// `[inbox] policy_default_url`.
     pub policy_default_url: String,
     /// `[stats] reporter_window_days` (the account screen's reporter
-    /// stats, ).
+    /// stats).
     pub reporter_window_days: u32,
     /// `[strikes] suspension`.
     pub thresholds: crate::model::strikes::Thresholds,
-    /// `[ui] email_pds_domains`.
+    /// `[ui] email_pds_domains` (the receive check).
     pub email_pds_domains: Vec<String>,
-    /// `[ui] strike_email_template_id` (: checked after every
-    /// template write; turns on the automated strike email,).
+    /// `[ui] strike_email_template_id` (checked after every
+    /// template write; turns on the automated strike email).
     pub strike_email_template_id: Option<i64>,
     /// The service's name signing the automated strike email (`[ui]
     /// oauth_client_name`).
@@ -157,7 +154,7 @@ impl PanelConfig {
 }
 
 /// Whether a takedown of one of `did`'s subjects may write outbox rows (a
-/// matching target, any mode, L67), from the stored DID document only (no
+/// matching target, any mode), from the stored DID document only (no
 /// resolution): no targets is no; targets and no stored document is yes.
 ///
 /// # Errors
@@ -198,8 +195,8 @@ fn clear_field_cids(collection: &str, block: &[u8]) -> BTreeSet<String> {
     blob_cids(&value).iter().map(|c| c.canonical()).collect()
 }
 
-/// The "taken down by cairn" words when only the restore window holds
-///, word for word.
+/// The "taken down by cairn" words when only the restore window holds,
+/// word for word.
 pub const OWN_TAKEDOWN_WINDOW: &str = "Refused by the author's PDS within 7 days of a database \
      restore; this may be a takedown of cairn's lost in the restore (re-issue it) or the author's \
      deletion.";
@@ -207,8 +204,8 @@ pub const OWN_TAKEDOWN_WINDOW: &str = "Refused by the author's PDS within 7 days
 /// The lead of the covering record URIs on the "taken down by cairn" line.
 pub const OWN_TAKEDOWN_COVERING: &str = "Taken down with: ";
 
-/// A media panel's facts line for `(did, cid)`'s row ( "When a fetch
-/// fails"). For `own_takedown` it is judged again from the stored rows:
+/// A media panel's facts line for `(did, cid)`'s row. For `own_takedown`
+/// it is judged again from the stored rows:
 ///
 /// - when no blob row of `(did, cid)` and no account row of `did` may still
 ///   be applied, on any target, and the restore window is open (database
@@ -292,12 +289,11 @@ pub struct BlobChoice {
     pub gated: bool,
 }
 
-/// What the panel says on a private post of a labeler with no twin
-///.
+/// What the panel says on a private post of a labeler with no twin.
 pub const NO_TWIN_PANEL: &str = "This labeler does not moderate private posts.";
 
 /// The `!` system values the label panel offers a member whose role may
-/// apply them (`design.md`; `!takedown` and `!suspend` are the
+/// apply them (`!takedown` and `!suspend` are the
 /// takedown's own).
 pub const SYSTEM_VALUES: [(&str, &str); 3] = [
     ("!hide", "Hide"),
@@ -364,18 +360,17 @@ pub struct ActionPanel {
     /// The suspension-warning partial's URL (an account), or empty.
     pub suspension_url: String,
     /// The subject's shown re-index notes a moderator+ may resolve here
-    ///.
+    /// (empty for triage).
     pub resolvable_notes: Vec<i64>,
     /// The manual re-read is offered (moderator+, a record whose E5
     /// re-read has stopped or one of whose reports' retry has ended).
     pub manual_reread: bool,
-    /// The instance policy names, for the takedown's policy picker (
-    ///; required when non-empty).
+    /// The instance policy names, for the takedown's policy picker
+    /// (required when non-empty).
     pub policies: Vec<String>,
     /// The instance severity levels, for the severity picker.
     pub severities: Vec<String>,
-    /// The strike preview partial's URL, asked as the pickers change
-    ///.
+    /// The strike preview partial's URL, asked as the pickers change.
     pub strike_url: String,
     /// A reversal's strikes (and, for a record, its tier reduction), said
     /// before submit.
@@ -383,11 +378,11 @@ pub struct ActionPanel {
     /// The account's pending scheduled takedowns the reversal offers to
     /// cancel (shown to a member holding `scheduled`), else 0.
     pub scheduled_pending: i64,
-    /// : the automated strike email partial's URL, asked as
+    /// The automated strike email partial's URL, asked as
     /// the takedown's pickers change, or empty when the email is not
     /// offered.
     pub auto_email_url: String,
-    /// : [`super::automated::CANT_EMAIL`] when a template is
+    /// [`super::automated::CANT_EMAIL`] when a template is
     /// configured but the account cannot be emailed, else empty.
     pub cant_email: String,
 }
@@ -415,10 +410,9 @@ impl ActionPanel {
             can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
             ..Self::default()
         };
-        // : the panel acts for the session's selected labeler;
+        // The panel acts for the session's selected labeler;
         // its status row, definitions and labels are that labeler's. Each
-        // control shows by the member's role (per-labeler roles are issue
-        // 9-3a's), and the server checks again.
+        // control shows by the member's role, and the server checks again.
         labeler_parts(&mut conn, s, subject, &mut p).await?;
         p.takendown = sqlx::query_scalar(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
@@ -466,7 +460,7 @@ impl ActionPanel {
         if p.blob_choices.iter().any(|c| c.gated) {
             GATED_CIDS_WARNING.clone_into(&mut p.choice_warning);
         }
-        // : the pickers, from the instance settings. The
+        // The pickers, from the instance settings. The
         // service DID owns them; they are read by key.
         let read = |key: &'static str| async move {
             let v: Option<serde_json::Value> = sqlx::query_scalar(
@@ -507,7 +501,7 @@ impl ActionPanel {
             p.scheduled_pending =
                 super::strikes::pending_scheduled(pool, s.labeler_id, did).await?;
         }
-        // : the automated strike email on the takedown form.
+        // The automated strike email on the takedown form.
         if p.can_takedown && !p.takendown && super::compose::may_email(s.role) {
             match super::automated::offered(pool, cfg, did).await? {
                 Some(true) => {
@@ -658,8 +652,7 @@ async fn record_media(
         })
         .collect();
     // A private post shows decoded on its screens, so its gated-field CIDs
-    // of the covered set are offered too, marked gated, with the warning
-    //.
+    // of the covered set are offered too, marked gated, with the warning.
     if is_private_collection(&collection) {
         let gated: BTreeSet<String> = blocks
             .iter()
@@ -707,7 +700,7 @@ async fn record_media(
 }
 
 /// The action panels (included by the Subject screen, and by the report
-/// detail with its report fields, ).
+/// detail with its report fields).
 #[derive(Template)]
 #[template(path = "action_panel.html")]
 pub struct ActionPanelTemplate<'a> {
@@ -732,7 +725,7 @@ impl Fields {
         )
     }
 
-    /// Every field, in order ( workspace carries them to its next
+    /// Every field, in order (the workspace carries them to its next
     /// chunk).
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.0
@@ -860,8 +853,8 @@ pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>)
                 );
             }
         }
-        // : a tag's and a reporter mute's duration in hours (a
-        // tag's 0 is none; a reporter mute's 0 is Ozone's 24 hours, Q1); a
+        // A tag's and a reporter mute's duration in hours (a
+        // tag's 0 is none; a reporter mute's 0 is Ozone's 24 hours); a
         // priority score 0–100.
         EventType::Tag | EventType::MuteReporter => {
             let d = f.get("duration").trim();
@@ -958,7 +951,7 @@ pub(crate) async fn emit_panel(
         Ok(x) => x,
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
-    // : the event is the selected labeler's, signed and
+    // The event is the selected labeler's, signed and
     // recorded as it (the emit path routes it to that labeler's identity
     // and refuses a private post of a labeler with no twin).
     ev.labeler_id = s.labeler_id;
@@ -1059,7 +1052,7 @@ pub(crate) async fn emit_panel(
                 Err(e) => return Error::from(e).into_response(),
             };
             if automated {
-                // : the automated strike email follows, as its
+                // The automated strike email follows, as its
                 // own request from the page.
                 super::automated::after_takedown(st, s, &ev, id, &steps, f, &back).await
             } else if steps.lines.is_empty() {

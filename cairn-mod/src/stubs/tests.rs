@@ -121,7 +121,7 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     assert_eq!(ctl.log().len(), 12);
 }
 
-/// #297: `delayMs` stalls one method while the others answer at once, and
+/// `delayMs` stalls one method while the others answer at once, and
 /// the PLC stub's `resolveDelayMs` stalls DID documents.
 #[tokio::test]
 async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
@@ -190,7 +190,7 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
     );
 }
 
-/// #62 : `uriDelayMs` stalls E5 for one URI while another answers
+/// `uriDelayMs` stalls E5 for one URI while another answers
 /// at once; `answerUri` makes the E5 and PDS stubs answer a record under
 /// another URI (a wrong answer).
 #[tokio::test]
@@ -279,7 +279,7 @@ fn e6_url(base: &str, subjects: &[&str]) -> String {
     format!("{base}/xrpc/{E6}?{}", q.join("&"))
 }
 
-/// #288: E6 for both labelers, the per-caller and per-role `none` rule,
+/// E6 for both labelers, the per-caller and per-role `none` rule,
 /// scripted times kept, on-demand failures, the private token refused
 /// elsewhere, and a wrong `lxm` refused.
 #[tokio::test]
@@ -479,7 +479,7 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     assert!(started.elapsed() >= Duration::from_millis(40), "paced");
 }
 
-/// #299: `push.ignore` accepts a push without applying it; `read.liftLagMs`
+/// `push.ignore` accepts a push without applying it; `read.liftLagMs`
 /// keeps a lifted record refusing; `did` refuses a token for another target.
 #[tokio::test]
 async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
@@ -569,8 +569,8 @@ async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
     assert_eq!(st["takedown"]["applied"], false);
 }
 
-/// #282: getLatestCommit and getRepoStatus answer each account state as
-/// expected-answers table says.
+/// getLatestCommit and getRepoStatus answer each account state as
+/// the design's expected-answers table says.
 #[tokio::test]
 async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
     let ctl = Ctl::new(pds::initial());
@@ -618,7 +618,7 @@ async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
     assert_eq!(ctl.log().len(), 9, "every sync read is logged");
 }
 
-/// #282: under an account takedown (and a deactivation or deletion)
+/// Under an account takedown (and a deactivation or deletion)
 /// getRecord and listRecords pass through to the scripted appview answer by
 /// default; takedownAnswer.account overrides it for a takedown; with no
 /// appview configured the answer is InvalidRequest.
@@ -670,7 +670,7 @@ async fn the_pds_stub_passes_an_inactive_accounts_record_reads_through_to_its_ap
     assert_eq!(get(&rec, None).await.1["cid"], "bafyown");
 }
 
-/// #282,  "PDS read order": cairn's reader against the stub,
+/// PDS read order: cairn's reader against the stub,
 /// read back through the request log: getRepoStatus, getLatestCommit, then
 /// getRecord for an active repo; no getRecord for a taken-down one.
 #[tokio::test]
@@ -774,7 +774,7 @@ async fn the_plc_and_media_stubs_serve_their_state() {
     assert_eq!(missing.status(), 404);
 }
 
-/// #308: blob answers honour Range, send a true or declared
+/// Blob answers honour Range, send a true or declared
 /// `Content-Length`, follow per-blob scripts, pacing and cuts, read large
 /// blobs from files, and log the range and the bytes sent.
 #[tokio::test]
@@ -1051,7 +1051,7 @@ async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     assert!(find_block(&first.blocks, c).is_some());
 }
 
-/// in signed mode every frame is genuine under the key
+/// In signed mode every frame is genuine under the key
 /// `/_stub/authors` names, and each tamper flag gets its class.
 #[tokio::test]
 async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
@@ -1148,9 +1148,9 @@ async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
     ));
 }
 
-/// #339: signed mode's controls for  no-`since` commit, r9 N5
-/// (a bad CID form in `data` or a node's `t`) and r9 N6 (a 63-byte or a
-/// zero-`s` signature). A `"since": null` still sends the repo's.
+/// Signed mode's controls for the no-`since` commit, a bad CID form (in
+/// `data` or a node's `t`) and a bad signature (a 63-byte or a zero-`s`
+/// one). A `"since": null` still sends the repo's.
 #[test]
 fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs() {
     use crate::relay::signed_repo::{AuthorKey, Curve, Verdict, check_frame, is_genuine};
@@ -1205,7 +1205,7 @@ fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs
     assert_eq!(since(2), None, "noSince");
     assert!(is_genuine(&frames[2], &key));
 
-    // r9 N6: refused keylessly, whatever the key.
+    // A bad signature: refused keylessly, whatever the key.
     for i in [3, 4] {
         assert_eq!(
             check_frame(&frames[i], None, false),
@@ -1215,7 +1215,7 @@ fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs
         );
     }
 
-    // r9 N5: a raw CID as `data` is commit_invalid keylessly; one as a
+    // A raw CID as `data` is commit_invalid keylessly; one as a
     // node's `t` is mst_invalid under a signature that verifies.
     assert_eq!(
         check_frame(&frames[5], None, false),
@@ -1233,7 +1233,7 @@ fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs
 const PUB_DID: &str = "did:web:mod.example";
 const PRIV_DID: &str = "did:web:labels-private.mod.example";
 
-/// E2's source binding, as the stub applies it.
+/// prism's source binding, as the stub applies it.
 #[test]
 fn the_source_binding_drops_misrouted_labels() {
     let post = "at://did:plc:a/app.bsky.feed.post/1";
@@ -1458,7 +1458,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     );
 }
 
-/// #298: the test labeler's misrouted labels reach the consumer stub over
+/// The test labeler's misrouted labels reach the consumer stub over
 /// both streams, signed with each labeler's key, and the consumer drops
 /// each while applying the correctly routed ones.
 #[tokio::test]

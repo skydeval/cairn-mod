@@ -100,7 +100,7 @@ pub enum Verb {
     Delete,
 }
 
-/// Moderator+, else `401 AuthenticationRequired`
+/// Moderator+ (`email`), else `401 AuthenticationRequired`
 /// with Ozone's message ( and its siblings).
 ///
 /// # Errors
@@ -190,8 +190,8 @@ async fn now(conn: &mut PgConnection) -> Result<DateTime<Utc>, sqlx::Error> {
         .await
 }
 
-/// `listTemplates`: every row of labeler `labeler_id` (
-///), `id` ascending, no paging.
+/// `listTemplates`: every row of labeler `labeler_id`, `id`
+/// ascending, no paging.
 ///
 /// # Errors
 ///
@@ -308,8 +308,7 @@ impl TemplatePatch {
     }
 }
 
-/// `updateTemplate` by
-/// `caller`: a patch of the given fields under the row lock.
+/// `updateTemplate` by `caller`: a patch of the given fields under the row lock.
 ///
 /// # Errors
 ///
@@ -399,11 +398,11 @@ pub async fn delete(pool: &PgPool, labeler_id: i64, caller: &str, id: i64) -> Re
     Ok(())
 }
 
-///: a `[ui] strike_email_template_id` that names no template turns the
+/// A `[ui] strike_email_template_id` that names no template turns the
 /// automated email off; log it (`strike_email_template_missing`, the id
 /// only). Run at startup and after every template write. Returns whether
 /// the configured template exists (`true` when none is configured). The id
-/// names one of the primary's templates (: the setting is the
+/// names one of the primary's templates (the setting is the
 /// instance configuration's, read as the primary's).
 pub async fn check_strike_template(pool: &PgPool, configured: Option<i64>) -> bool {
     let Some(id) = configured else {

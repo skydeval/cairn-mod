@@ -10,7 +10,7 @@ use crate::testing::fixtures::TestSubject;
 const ME: &str = "did:plc:reporter1";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 
-///: three reports on one record (one linked to a takedown), one
+/// Three reports on one record (one linked to a takedown), one
 /// muted account report linked to a label, one appeal of each token, one
 /// report older than the window.
 #[crate::testing::cairn_test]

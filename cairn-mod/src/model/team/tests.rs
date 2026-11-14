@@ -112,7 +112,7 @@ fn give(role: i64) -> LabelerChange {
     }
 }
 
-/// : a built-in admin cannot disable an owner or another admin;
+/// A built-in admin cannot disable an owner or another admin;
 /// an owner can; nobody acts on themselves; refusals write nothing.
 #[crate::testing::cairn_test]
 async fn the_hierarchy_protects_equals_owners_and_yourself(pool: PgPool) {
@@ -204,7 +204,7 @@ async fn the_hierarchy_protects_equals_owners_and_yourself(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-///: a role given carries no labeler permission the actor lacks on
+/// A role given carries no labeler permission the actor lacks on
 /// L, and no stronger token.
 #[crate::testing::cairn_test]
 async fn assignments_are_capped_by_the_actors_permissions_and_token(pool: PgPool) {
@@ -277,7 +277,7 @@ async fn assignments_are_capped_by_the_actors_permissions_and_token(pool: PgPool
 
 const MODERATOR_FOR_TEST: Perms = crate::auth::roles::MODERATOR_PERMS;
 
-///,  "Tokens": an editor whose instance
+/// Editing roles and tokens: an editor whose instance
 /// role's token is roleModerator cannot create, retoken or assign a
 /// roleAdmin-token role; nor tick a permission it lacks; nor edit at or
 /// above its rank; the owner role is never edited.
@@ -474,7 +474,7 @@ async fn role_editing_follows_the_hierarchy(pool: PgPool) {
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
 }
 
-///: its assignments go (a flag stays), and a wire
+/// Deleting a role: its assignments go (a flag stays), and a wire
 /// default it was leaves its token with none.
 #[crate::testing::cairn_test]
 async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
@@ -529,7 +529,7 @@ async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
-///: a twin's or a labels-only labeler's DID is never a member.
+/// A twin's or a labels-only labeler's DID is never a member.
 #[crate::testing::cairn_test]
 async fn identity_dids_are_refused_as_members(pool: PgPool) {
     test_import_identities(&pool).await;
@@ -568,7 +568,7 @@ async fn identity_dids_are_refused_as_members(pool: PgPool) {
     );
 }
 
-///: the member import, and that it runs once.
+/// The member import, and that it runs once.
 #[crate::testing::cairn_test]
 async fn the_import_of_todays_roles(pool: PgPool) {
     use crate::model::labeler::import::{MembersImported, import_members};

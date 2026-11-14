@@ -1,5 +1,5 @@
 //! The report layer's surface: every
-//!  NSID is routed,  stats calls are routed, every other
+//! report-layer NSID is routed, the stats calls are routed, every other
 //! `tools.ozone.report.*` / `queue.*` NSID answers `501`, and
 //! `listOnlineMembers` counts manual report activity.
 
@@ -10,7 +10,7 @@ use crate::auth::roles::Role;
 use crate::testing::fixtures::{ReportFixture, TestSubject};
 use crate::xrpc::tests::env;
 
-/// The NSIDs  serves, by method.
+/// The report-layer NSIDs, by method.
 const QUERIES: [&str; 8] = [
     "tools.ozone.report.queryReports",
     "tools.ozone.report.getReport",
@@ -36,7 +36,7 @@ const PROCEDURES: [&str; 11] = [
 ];
 
 #[crate::testing::cairn_test]
-async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool) {
+async fn every_report_layer_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool) {
     let e = env(&pool).await;
     let t = e.member("did:plc:t", Role::Triage).await;
     for nsid in QUERIES {
@@ -49,7 +49,7 @@ async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool
         assert_ne!(s, 501, "{nsid}: {v}");
         assert_ne!(v["error"], "MethodNotImplemented", "{nsid}");
     }
-    //  serves the stats calls.
+    // The stats calls are served.
     for nsid in [
         "tools.ozone.report.getLiveStats",
         "tools.ozone.report.getHistoricalStats",
@@ -76,7 +76,7 @@ async fn every_slice_2b_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool
     }
 }
 
-/// ,: each moderation labeler's origin reads and
+/// Each moderation labeler's origin reads and
 /// writes its own report layer: its reports and activities, its queues
 /// (names unique per labeler), its claims; another labeler's ids answer as
 /// missing ones do.
