@@ -193,7 +193,7 @@ mod tests {
     use super::*;
 
     fn read(rel: &str) -> String {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy");
         std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
     }
 
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn the_templates_carry_the_blocks_commented() {
         let caddyfile = read("Caddyfile");
-        let nginx_conf = read("deploy/nginx/cairn.conf");
+        let nginx_conf = read("nginx/cairn.conf");
         for (kind, host) in EXAMPLES {
             let b = blocks(kind, host);
             assert!(

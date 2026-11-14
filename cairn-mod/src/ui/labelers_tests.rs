@@ -394,8 +394,8 @@ async fn step_8_adds_the_twin_in_one_step_without_an_account(pool: PgPool) {
 #[test]
 fn the_twin_host_puts_private_before_the_first_dot() {
     assert_eq!(
-        twin_host("mod2.example.com"),
-        "mod2-private.example.com"
+        twin_host("mod.example.com"),
+        "mod-private.example.com"
     );
     assert_eq!(twin_host("eu.example:8443"), "eu-private.example:8443");
     assert_eq!(twin_host("localhost:3000"), "localhost-private:3000");

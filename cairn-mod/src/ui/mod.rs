@@ -821,7 +821,7 @@ mod proxy_template_tests {
     /// A template's active lines: comment lines (the commented per-labeler
     /// examples among them, `xrpc::proxy`) are left out.
     fn read(rel: &str) -> String {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy");
         std::fs::read_to_string(root.join(rel))
             .unwrap_or_else(|e| panic!("{rel}: {e}"))
             .lines()
@@ -860,7 +860,7 @@ mod proxy_template_tests {
 
     #[test]
     fn nginx_gives_the_long_routes_200_s_and_nothing_else() {
-        let n = read("deploy/nginx/cairn.conf");
+        let n = read("nginx/cairn.conf");
         let t = format!("proxy_read_timeout {LONG_READ_TIMEOUT_SECS}s;");
         for r in LONG_READ_ROUTES {
             let loc = if r.ends_with('/') {
@@ -949,7 +949,7 @@ mod proxy_template_tests {
 
     #[test]
     fn nginx_serves_both_labeler_hosts_and_restricts_the_private_one() {
-        let n = read("deploy/nginx/cairn.conf");
+        let n = read("nginx/cairn.conf");
         let at = n
             .find("server_name labels-private.cairn.example;")
             .expect("the private server");

@@ -563,17 +563,17 @@ fn service_profile_link() {
     );
     let c = ok(&set(
         "service",
-        r#"profile_link = "https://nearhorizon.app/profile/{actor}""#,
+        r#"profile_link = "https://horizon.example.com/profile/{actor}""#,
     ))
     .config;
     assert_eq!(
         c.service.profile_link,
-        "https://nearhorizon.app/profile/{actor}"
+        "https://horizon.example.com/profile/{actor}"
     );
     for line in [
-        r#"profile_link = "http://nearhorizon.app/profile/{actor}""#,
-        r#"profile_link = "https://nearhorizon.app/profile/""#,
-        r#"profile_link = "https://nearhorizon.app/{actor}/{actor}""#,
+        r#"profile_link = "http://horizon.example.com/profile/{actor}""#,
+        r#"profile_link = "https://horizon.example.com/profile/""#,
+        r#"profile_link = "https://horizon.example.com/{actor}/{actor}""#,
         r#"profile_link = "not a url {actor}""#,
         "profile_link = 3",
     ] {
@@ -593,16 +593,16 @@ fn service_horizon_url() {
     assert_eq!(ok(MINIMAL).config.service.horizon_url, None);
     let c = ok(&set(
         "service",
-        r#"horizon_url = "https://nearhorizon.app/""#,
+        r#"horizon_url = "https://horizon.example.com/""#,
     ))
     .config;
     assert_eq!(
         c.service.horizon_url.as_deref(),
-        Some("https://nearhorizon.app")
+        Some("https://horizon.example.com")
     );
     for line in [
-        r#"horizon_url = "http://nearhorizon.app""#,
-        r#"horizon_url = "https://nearhorizon.app/profile""#,
+        r#"horizon_url = "http://horizon.example.com""#,
+        r#"horizon_url = "https://horizon.example.com/profile""#,
         r#"horizon_url = "not a url""#,
         "horizon_url = 3",
     ] {
@@ -702,11 +702,11 @@ fn slice_6_ui_keys() {
     assert_eq!(c.ui.strike_email_template_id, None);
     let l = ok(&set(
         "ui",
-        "email_pds_domains = [\"nearhorizon.app\", \"PDS.Example\", 3, \"\"]\nstrike_email_template_id = \"3\"",
+        "email_pds_domains = [\"pds-host.example\", \"PDS.Example\", 3, \"\"]\nstrike_email_template_id = \"3\"",
     ));
     assert_eq!(
         l.config.ui.email_pds_domains,
-        vec!["nearhorizon.app".to_owned(), "pds.example".to_owned()]
+        vec!["pds-host.example".to_owned(), "pds.example".to_owned()]
     );
     assert_eq!(l.config.ui.strike_email_template_id, Some(3));
     let keys = set_aside_keys(&l);

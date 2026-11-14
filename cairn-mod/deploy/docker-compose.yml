@@ -1,9 +1,9 @@
-# cairn, its Postgres and a Caddy front.
+# cairn, its Postgres and a Caddy front. Run from this folder (cairn-mod/deploy/).
 #
 # Before the first start: copy cairn.toml next to this file and the key files
 # below (each `chmod 600`, `chown 1000:1000`), set CAIRN_DOMAIN (the public
-# labeler's host), CAIRN_PRIVATE_DOMAIN (the private labeler's host, L66,
-#) and POSTGRES_PASSWORD in .env, then:
+# labeler's host), CAIRN_PRIVATE_DOMAIN (the private labeler's host) and
+# POSTGRES_PASSWORD in .env, then:
 #
 #   docker compose run --rm cairn migrate --owner <your DID>
 #   docker compose up -d
@@ -16,7 +16,9 @@
 
 services:
   cairn:
-    build: .
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
@@ -45,7 +47,7 @@ services:
       - cairn
 
   postgres:
-    # Postgres 14 or later.
+    # Postgres 14 or later (the instance lock sets idle_session_timeout).
     image: postgres:16.6-bookworm
     restart: unless-stopped
     environment:
@@ -63,9 +65,8 @@ services:
       - cairn
 
   caddy:
-    # Pinned: 2.8 or later (log_skip), and a release on which proxy
-    # abort case passes. The release is confirmed in verification; until
-    # then this pin is provisional.
+    # Pinned: 2.8 or later (log_skip), and a release whose proxy passes an
+    # aborted upstream response through as an abort.
     image: caddy:2.8.4-alpine
     restart: unless-stopped
     depends_on:

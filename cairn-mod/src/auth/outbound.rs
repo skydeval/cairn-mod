@@ -122,13 +122,13 @@ mod tests {
             Arc::new(ManualClock::at(at)),
         );
         let token = signer.token(
-            "did:web:prism.nearhorizon.app",
+            "did:web:prism.example.com",
             "tools.cairn.appview.getMemberships",
         );
         let p = jwt::parse(&token).unwrap();
         assert_eq!(p.header.alg, "ES256K");
         assert_eq!(p.claims.iss, "did:web:mod.example#atproto_labeler");
-        assert_eq!(p.claims.aud, "did:web:prism.nearhorizon.app");
+        assert_eq!(p.claims.aud, "did:web:prism.example.com");
         assert_eq!(p.claims.lxm, "tools.cairn.appview.getMemberships");
         assert_eq!(p.claims.iat, at.timestamp());
         assert_eq!(p.claims.exp - p.claims.iat, 60);

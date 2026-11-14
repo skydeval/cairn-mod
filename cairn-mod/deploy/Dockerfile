@@ -1,6 +1,8 @@
 # cairn container image.
 #
-# Build from the repository root:  docker build -t cairn .
+# Build from the crate folder (cairn-mod/):
+#   docker build -f deploy/Dockerfile -t cairn .
+# or let deploy/docker-compose.yml build it.
 #
 # ---- builder ----
 FROM rust:1.90-bookworm AS builder
@@ -13,11 +15,11 @@ RUN cargo install proto-blue-codegen --version "=0.3.3" --locked
 # contract), build.rs, the migrations (embedded by sqlx::migrate!), the
 # committed lexicons, and the sources. The test attribute crate is a path
 # dev-dependency: cargo reads its manifest even for a release build.
-COPY cairn-mod/Cargo.toml cairn-mod/Cargo.lock cairn-mod/build.rs cairn-mod/clippy.toml ./
-COPY cairn-mod/test-macros test-macros
-COPY cairn-mod/migrations migrations
-COPY cairn-mod/lexicons lexicons
-COPY cairn-mod/src src
+COPY Cargo.toml Cargo.lock build.rs clippy.toml ./
+COPY test-macros test-macros
+COPY migrations migrations
+COPY lexicons lexicons
+COPY src src
 RUN cargo build --release --locked --bin cairn
 
 # ---- runtime ----
@@ -27,8 +29,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # A fixed UID: the signing-key loader requires the key file to be owned by
-# the effective UID and mode 0600, so the host-side
-# `chown 1000:1000` of the key files stays valid across image releases.
+# the effective UID and mode 0600, so the host-side `chown 1000:1000` of the
+# key files stays valid across image releases.
 RUN useradd --system --uid 1000 --create-home \
       --home-dir /var/lib/cairn --shell /usr/sbin/nologin cairn \
     && chmod 0750 /var/lib/cairn

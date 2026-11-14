@@ -194,12 +194,12 @@ fn every_email_post_is_a_long_read_route() {
 #[test]
 fn the_receive_check_is_a_host_suffix_test() {
     let u = |s: &str| Url::parse(s).unwrap();
-    let d = vec!["nearhorizon.app".to_owned()];
-    assert!(can_receive(Some(&u("https://pds.example.com")), &d));
-    assert!(can_receive(Some(&u("https://NEARHORIZON.app/x")), &d));
+    let d = vec!["pds-host.example".to_owned()];
+    assert!(can_receive(Some(&u("https://pds.pds-host.example")), &d));
+    assert!(can_receive(Some(&u("https://PDS-HOST.example/x")), &d));
     assert!(!can_receive(Some(&u("https://bsky.social")), &d));
     assert!(!can_receive(None, &d));
-    assert!(!can_receive(Some(&u("https://pds.example.com")), &[]));
+    assert!(!can_receive(Some(&u("https://pds.pds-host.example")), &[]));
 }
 
 ///: the account screen shows a moderator the composer under the fixed
@@ -231,7 +231,7 @@ async fn the_composer_is_for_moderators(pool: PgPool) {
 /// sentence and Send anyway in place of the composer; Send anyway opens it.
 #[crate::testing::cairn_test]
 async fn an_unlisted_pds_offers_send_anyway(pool: PgPool) {
-    let e = env(&pool, &["nearhorizon.app"]).await;
+    let e = env(&pool, &["pds-host.example"]).await;
     let (m, _) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let (_, page) = e.get(&m, "/ui/subject", &[("subject", AUTHOR)]).await;
     let page = unescape(&page);
@@ -700,7 +700,7 @@ async fn the_automated_strike_email(pool: PgPool) {
     );
 
     // An unlisted PDS: the form says the account cannot be emailed.
-    let other = env_with(&pool, panel("nearhorizon.app")).await;
+    let other = env_with(&pool, panel("pds-host.example")).await;
     let fresh = "did:plc:freshauthor";
     let mut c = pool.acquire().await.unwrap();
     did::store_with_snapshot(&mut c, &author_doc(fresh))

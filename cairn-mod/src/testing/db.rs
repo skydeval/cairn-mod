@@ -20,8 +20,8 @@
 //! process-wide pool. `#[sqlx::test]`'s pools all drew on one master pool of
 //! 20 connections, so under parallel load a test could time out waiting for
 //! a connection before it started (`PoolTimedOut`). The scratch
-//! Postgres allows enough connections for every test thread's pool
-//! (`scripts/the build host-remote.sh`).
+//! Postgres must allow enough connections for every test thread's pool
+//! (`max_connections=400`; see the README's Development section).
 
 use std::future::Future;
 use std::str::FromStr;

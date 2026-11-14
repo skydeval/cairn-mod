@@ -474,11 +474,11 @@ mod tests {
     async fn an_html_homepage_with_a_txt_record_resolves_through_dns() {
         let txt = format!("did={DID}");
         let (stub, handles, dids) =
-            setup(&[("_atproto.skydeval.nearhorizon.test", &[txt.as_str()])]).await;
+            setup(&[("_atproto.mod.example.test", &[txt.as_str()])]).await;
         let html = "<!doctype html><html><body>did:plc:notthis</body></html>";
         stub.script(
             "GET",
-            "/skydeval.nearhorizon.test/.well-known/atproto-did",
+            "/mod.example.test/.well-known/atproto-did",
             [Reply::status(200)
                 .header("content-type", "text/html")
                 .body(html)],
@@ -488,11 +488,11 @@ mod tests {
             &format!("/{DID}"),
             [Reply::json(
                 200,
-                &doc(DID, &["at://skydeval.nearhorizon.test"]),
+                &doc(DID, &["at://mod.example.test"]),
             )],
         );
         let r = handles
-            .resolve("skydeval.nearhorizon.test", &dids, Freshness::Fresh)
+            .resolve("mod.example.test", &dids, Freshness::Fresh)
             .await
             .unwrap();
         assert_eq!(r.did, DID);
@@ -500,14 +500,14 @@ mod tests {
         let (stub, handles, dids) = setup(&[]).await;
         stub.script(
             "GET",
-            "/skydeval.nearhorizon.test/.well-known/atproto-did",
+            "/mod.example.test/.well-known/atproto-did",
             [Reply::status(200)
                 .header("content-type", "text/html")
                 .body(html)],
         );
         assert_eq!(
             handles
-                .resolve("skydeval.nearhorizon.test", &dids, Freshness::Fresh)
+                .resolve("mod.example.test", &dids, Freshness::Fresh)
                 .await
                 .unwrap_err(),
             HandleError::NotFound

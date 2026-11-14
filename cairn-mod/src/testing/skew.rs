@@ -9,8 +9,8 @@
 //! child first calls [`assert_skewed`], so a run where the preload did not
 //! take effect fails instead of passing on an unskewed clock.
 //!
-//! `CAIRN_FAKETIME_LIB` names the library; the QA script under `scripts/`
-//! provides it. A run without it fails.
+//! `CAIRN_FAKETIME_LIB` names the library (`libfaketimeMT.so.1`). A run
+//! without it fails.
 
 use std::process::Command;
 

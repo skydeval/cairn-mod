@@ -53,6 +53,6 @@ npm install
 npm run generate
 ```
 
-Then run the parity tests through `scripts/the build host.sh`. A failure after a
+Then run the parity tests (`cargo test --test signature_parity`). A failure after a
 regeneration is a real parity regression: fix the encoder, not the fixtures.
 Commit all four files of every fixture together with the reason.

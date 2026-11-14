@@ -934,14 +934,14 @@ mod tests {
         let public = Subject::record("at://did:plc:a/app.bsky.feed.post/3kx").unwrap();
         let private =
             Subject::record("at://did:plc:a/tools.kryphocron.feed.postPrivate/3ky").unwrap();
-        let base = Some("https://nearhorizon.app/");
+        let base = Some("https://horizon.example.com/");
         assert_eq!(
             horizon_link(base, &public),
-            "https://nearhorizon.app/profile/did:plc:a/post/3kx"
+            "https://horizon.example.com/profile/did:plc:a/post/3kx"
         );
         assert_eq!(
             horizon_link(base, &private),
-            "https://nearhorizon.app/profile/did:plc:a/ppost/3ky"
+            "https://horizon.example.com/profile/did:plc:a/ppost/3ky"
         );
         assert_eq!(horizon_link(None, &public), "");
         let account = Subject::account("did:plc:a").unwrap();
