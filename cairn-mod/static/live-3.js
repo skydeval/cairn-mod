@@ -9,7 +9,22 @@
 // - Drawers (details.drawer, each with a stable id) that are open stay open
 //   when an answer swaps their section, and so does the drawer of the form
 //   just sent, so its notice and what was typed stay in view.
+// - In a Resolve form, using an outcome's own controls (ticking a label,
+//   picking a suspension length) selects that outcome.
 (function () {
+  function pickOutcome(e) {
+    var t = e.target;
+    if (!t || !t.closest || t.name === "outcome") {
+      return;
+    }
+    var o = t.closest(".resolve-outcome");
+    var r = o && o.querySelector('input[type="radio"][name="outcome"]');
+    if (r && !r.checked) {
+      r.checked = true;
+    }
+  }
+  document.addEventListener("change", pickOutcome);
+  document.addEventListener("input", pickOutcome);
   var reopen = null;
   document.addEventListener("htmx:beforeSwap", function (e) {
     var ids = [];

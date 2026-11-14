@@ -66,12 +66,12 @@ use axum::response::{IntoResponse, Response};
 /// The header that marks a live request (set by `hx-headers` on `<main>`).
 pub const LIVE_HEADER: &str = "x-cairn-live";
 /// Where cairn serves the live-editing script.
-pub const SCRIPT_PATH: &str = "/ui/static/live-2.js";
+pub const SCRIPT_PATH: &str = "/ui/static/live-3.js";
 /// Its subresource-integrity hash (`screen.html` carries the same string).
 pub const SCRIPT_INTEGRITY: &str =
-    "sha384-wvW8/aW0kEQEccQDmF7tB1uEPfqrZUmBvGf40dnVKuEc8HpVL3WkiGRsDSX+Fx2f";
-/// `cairn-mod/static/live-2.js`.
-pub static SCRIPT: &[u8] = include_bytes!("../../static/live-2.js");
+    "sha384-AdgRANhywEiubIkwjB6IFJjVSAT61LRbvpiK707Nq4pzPrK/byFsMk7oyz1DAqXY";
+/// `cairn-mod/static/live-3.js`.
+pub static SCRIPT: &[u8] = include_bytes!("../../static/live-3.js");
 
 /// The largest page [`layer`] reads to cut a section from.
 const MAX_PAGE: usize = 16 * 1024 * 1024;
@@ -104,7 +104,7 @@ pub fn renamed(name: &str, was: &str) -> bool {
     !name.is_empty() && name != was.trim()
 }
 
-/// `GET /ui/static/live-2.js`: versioned, so cacheable.
+/// `GET /ui/static/live-3.js`: versioned, so cacheable.
 pub async fn script() -> Response {
     (
         [
