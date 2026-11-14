@@ -45,7 +45,7 @@
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form></details>
 {% if panel.can_label %}
 {% call drawer("label", "Label", "Apply labels to the subject or remove those in force.") %}<form method="post" action="{% call target() %}" class="action-label" hx-post="{% call target() %}">{% call hidden("modEventLabel") %}
-<fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
+<fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label title="{{ c.name }} ({{ c.severity }})"><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.val }}</label>
 {% endfor %}</fieldset>
 <fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
 {% endfor %}{% if panel.negations.is_empty() %}<p class="empty">None in force.</p>{% endif %}</fieldset>

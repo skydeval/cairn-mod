@@ -1,6 +1,6 @@
 <section class="card resolve" id="resolve-card">
 <h2>{% if card.in_layout %}{% let card_label = "Resolve" %}{% include "layout_grip.html" %}{% endif %}Resolve</h2>
-<p class="hint">Pick what was done. One submit does it and closes {% if card.reports.is_empty() %}this report{% else %}the reports ticked below{% endif %}, linked to the action, so the reporter's inbox shows the outcome.</p>
+<p class="hint">Tick what was done: one outcome or several (say, the post removed and the account suspended). One submit does them all and closes {% if card.reports.is_empty() %}this report{% else %}the reports ticked below{% endif %}, linked to the action, so the reporter's inbox shows the outcome.</p>
 <form method="post" action="{{ card.path }}" class="resolve-form" hx-post="{{ card.path }}"><input type="hidden" name="csrf" value="{{ card.csrf }}">
 <input type="hidden" name="subject" value="{{ card.subject }}">
 <input type="hidden" name="cid" value="{{ card.cid }}">
@@ -9,11 +9,11 @@
 {% for r in card.reports %}<label><input type="checkbox" name="report" value="{{ r.id }}" checked> <a href="/ui/reports/{{ r.id }}">Report {{ r.id }}</a> · {{ r.reason }} · {{ r.status }} · from {{ r.reporter }}</label>
 {% endfor %}</fieldset>
 {% endif %}<fieldset class="resolve-outcomes"><legend>Outcome</legend>
-{% for o in card.outcomes %}<div class="resolve-outcome"><label><input type="radio" name="outcome" value="{{ o.value }}"{% if loop.first %} checked{% endif %}> {{ o.title }}</label>
+{% for o in card.outcomes %}<div class="resolve-outcome"><label><input type="checkbox" name="outcome" value="{{ o.value }}"> {{ o.title }}</label>
 <p class="hint">{{ o.hint }}</p>
 {% if o.value == "account_suspended" %}<label>Length <select name="suspend_duration"><option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="336">14 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
 <label>or hours <input name="suspend_custom" inputmode="numeric" placeholder="custom"></label>
-{% endif %}{% if o.value == "labeled" %}<fieldset class="label-choices"><legend>Labels to apply</legend>{% for c in card.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
+{% endif %}{% if o.value == "labeled" %}<fieldset class="label-choices"><legend>Labels to apply</legend>{% for c in card.label_choices %}<label title="{{ c.name }} ({{ c.severity }})"><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.val }}</label>
 {% endfor %}</fieldset>
 {% endif %}</div>
 {% endfor %}</fieldset>

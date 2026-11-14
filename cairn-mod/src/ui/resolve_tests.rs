@@ -141,6 +141,70 @@ async fn account_suspended_takes_the_account_down_for_a_while(pool: PgPool) {
     assert_eq!(status_of(&pool, other).await, "open");
 }
 
+/// Several outcomes in one submit: the post removed and the account
+/// suspended from a record report write both takedowns, the report closes
+/// once and the reporter sees the most serious (the suspension). No action
+/// with another outcome, and a suspension with a permanent takedown, are
+/// refused before anything is sent.
+#[crate::testing::cairn_test]
+async fn several_outcomes_run_together(pool: PgPool) {
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    script(
+        &e,
+        &json!({"$type": "app.bsky.feed.post", "text": "x", "createdAt": "2026-01-01T00:00:00Z"}),
+    );
+    let post = TestSubject::public_post(AUTHOR, "3rs4");
+    let (id, _) = ReportFixture::new(&post).insert(&pool).await;
+    let events = || async {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_event")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        n
+    };
+    let before = events().await;
+    for bad in [
+        &[("outcome", "no_action"), ("outcome", "post_removed")][..],
+        &[
+            ("outcome", "account_suspended"),
+            ("outcome", "account_takedown"),
+            ("suspend_duration", "24"),
+        ][..],
+    ] {
+        let (s, _, _) = resolve(&e, &m, id, bad).await;
+        assert_eq!(s, 400);
+    }
+    assert_eq!(events().await, before, "nothing sent");
+    assert_eq!(status_of(&pool, id).await, "open");
+
+    let (s, _, body) = resolve(
+        &e,
+        &m,
+        id,
+        &[
+            ("outcome", "post_removed"),
+            ("outcome", "account_suspended"),
+            ("suspend_duration", "24"),
+        ],
+    )
+    .await;
+    assert_eq!(s, 303, "{body}");
+    let takedowns: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT subject_record_path, duration_in_hours FROM moderation_event
+         WHERE action = 'modEventTakedown' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(takedowns.len(), 2, "{takedowns:?}");
+    assert_eq!(takedowns[0], (String::new(), Some(24)), "the account first");
+    assert!(!takedowns[1].0.is_empty(), "then the post");
+    assert_eq!(status_of(&pool, id).await, "closed");
+    let v = inbox(&pool, id).await;
+    assert_eq!(v["resolution"]["actionTaken"], "accountSuspended", "{v}");
+}
+
 /// The Subject screen lists the subject's open reports, all ticked, and
 /// resolves only the ticked ones; a record report of the account is not
 /// listed.

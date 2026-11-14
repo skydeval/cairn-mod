@@ -9,18 +9,46 @@
 // - Drawers (details.drawer, each with a stable id) that are open stay open
 //   when an answer swaps their section, and so does the drawer of the form
 //   just sent, so its notice and what was typed stay in view.
-// - In a Resolve form, using an outcome's own controls (ticking a label,
-//   picking a suspension length) selects that outcome.
+// - In a Resolve form, several outcomes can be ticked. Using an outcome's
+//   own controls (ticking a label, picking a suspension length) ticks that
+//   outcome. "No action taken" unticks the others and they untick it, and
+//   a suspension and a permanent takedown untick each other.
 (function () {
+  var APART = {
+    no_action: ["post_removed", "account_suspended", "account_takedown", "labeled"],
+    post_removed: ["no_action"],
+    account_suspended: ["no_action", "account_takedown"],
+    account_takedown: ["no_action", "account_suspended"],
+    labeled: ["no_action"]
+  };
+  function tick(form, box) {
+    box.checked = true;
+    (APART[box.value] || []).forEach(function (v) {
+      var other = form.querySelector('input[name="outcome"][value="' + v + '"]');
+      if (other) {
+        other.checked = false;
+      }
+    });
+  }
   function pickOutcome(e) {
     var t = e.target;
-    if (!t || !t.closest || t.name === "outcome") {
+    if (!t || !t.closest) {
+      return;
+    }
+    var form = t.closest(".resolve-form");
+    if (!form) {
+      return;
+    }
+    if (t.name === "outcome") {
+      if (t.checked) {
+        tick(form, t);
+      }
       return;
     }
     var o = t.closest(".resolve-outcome");
-    var r = o && o.querySelector('input[type="radio"][name="outcome"]');
-    if (r && !r.checked) {
-      r.checked = true;
+    var box = o && o.querySelector('input[name="outcome"]');
+    if (box && !box.checked) {
+      tick(form, box);
     }
   }
   document.addEventListener("change", pickOutcome);

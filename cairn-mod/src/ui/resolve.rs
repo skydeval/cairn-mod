@@ -24,7 +24,15 @@
 //!   (`accountTakedown`);
 //! - **Labeled:** the labels picked, on the subject (`labelApplied`).
 //!
-//! **How:** the outcome becomes the fields of the existing action form and
+//! **Several at once:** the outcomes are checkboxes, so a decision can be,
+//! say, the post removed and the account suspended. No action taken goes
+//! alone, and a suspension and a permanent takedown exclude each other. The
+//! most serious outcome ticked ([`Outcome::rank`]) is the primary: it runs
+//! first, carries the severity (so the strikes are counted once) and closes
+//! the reports, so the reporter sees it. The others then run without the
+//! severity and without touching the reports.
+//!
+//! **How:** each outcome becomes the fields of the existing action form and
 //! goes down its path: on the report screen
 //! `report_actions::perform` (scope "this report"; an account outcome
 //! from a record report is the form's "apply to the account"), on the
@@ -138,6 +146,46 @@ impl Outcome {
     pub fn is_account(self) -> bool {
         matches!(self, Self::Suspended | Self::TakenDown)
     }
+
+    /// How serious it is: of several ticked, the highest is the primary.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::NoAction => 0,
+            Self::Labeled => 1,
+            Self::PostRemoved => 2,
+            Self::Suspended => 3,
+            Self::TakenDown => 4,
+        }
+    }
+}
+
+/// The outcomes ticked, most serious first, or the refusal: none, No
+/// action with another, a suspension with a permanent takedown.
+fn ticked(values: &[String]) -> Result<Vec<Outcome>, &'static str> {
+    let mut v: Vec<Outcome> = Vec::new();
+    for x in values {
+        let o = Outcome::parse(x).ok_or("Pick an outcome.")?;
+        if !v.contains(&o) {
+            v.push(o);
+        }
+    }
+    if v.is_empty() {
+        return Err("Pick an outcome.");
+    }
+    if v.len() > 1 && v.contains(&Outcome::NoAction) {
+        return Err("No action taken goes alone: untick it or the other outcomes.");
+    }
+    if v.contains(&Outcome::Suspended) && v.contains(&Outcome::TakenDown) {
+        return Err("Pick either a suspension or a permanent takedown, not both.");
+    }
+    v.sort_by_key(|o| std::cmp::Reverse(o.rank()));
+    Ok(v)
+}
+
+/// An outcome done alongside the primary: its event carries no severity
+/// (the primary's strikes are the decision's).
+fn side_fields(f: Fields) -> Fields {
+    f.with("severity", "")
 }
 
 /// One outcome offered.
@@ -344,26 +392,28 @@ fn refused(m: &str) -> Response {
     no_store(page(StatusCode::BAD_REQUEST, "refused", m))
 }
 
-/// The picked outcome, checked against the ones offered on `subject`.
+/// The picked outcomes, most serious first, each checked against the ones
+/// offered on `subject`, with each one's action fields (all checked before
+/// anything is sent).
 async fn picked(
     st: &UiState,
     s: &Session,
     subject: &Subject,
     f: &Fields,
-) -> Result<Outcome, Response> {
-    let Some(o) = Outcome::parse(f.get("outcome")) else {
-        return Err(refused("Pick an outcome."));
-    };
+) -> Result<Vec<(Outcome, Fields)>, Response> {
+    let picked = ticked(&f.all("outcome")).map_err(refused)?;
     let panel = ActionPanel::gather(&st.pool, &st.panel, s, subject)
         .await
         .map_err(|e| Error::from(e).into_response())?;
-    if !outcomes(s, subject, &panel)
-        .iter()
-        .any(|c| c.value == o.value())
-    {
-        return Err(refused("That outcome is not offered here."));
+    let offered = outcomes(s, subject, &panel);
+    let mut out = Vec::new();
+    for o in picked {
+        if !offered.iter().any(|c| c.value == o.value()) {
+            return Err(refused("That outcome is not offered here."));
+        }
+        out.push((o, outcome_fields(f, o).map_err(refused)?));
     }
-    Ok(o)
+    Ok(out)
 }
 
 /// `POST /ui/reports/{id}/resolve` (CSRF): the report screen's Resolve.
@@ -388,33 +438,54 @@ pub async fn report_resolve(
     let Some(subject) = parse_subject(&super::screens::subject_text(&r.did, &r.record_path)) else {
         return crate::error::XrpcError::internal().into_response();
     };
-    let o = match picked(&st, &s, &subject, &f).await {
-        Ok(o) => o,
+    let picked = match picked(&st, &s, &subject, &f).await {
+        Ok(p) => p,
         Err(resp) => return resp,
     };
-    let fields = match outcome_fields(&f, o) {
-        Ok(x) => x,
-        Err(m) => return refused(m),
-    };
-    let fields = fields.with("scope", "this").with(
-        "apply_account",
-        if o.is_account() && subject.is_record() {
-            "on"
-        } else {
-            ""
-        },
-    );
-    tracing::info!(event = "ui_report_resolve", report = id, outcome = o.value(), by = %s.did);
-    perform(
-        &st,
-        &s,
-        &fields,
-        id,
-        Some(Resolving {
-            note: f.text("reporter_note"),
-        }),
-    )
-    .await
+    let mut answer = None;
+    for (i, (o, fields)) in picked.into_iter().enumerate() {
+        let primary = i == 0;
+        let fields = fields.with("scope", "this").with(
+            "apply_account",
+            if o.is_account() && subject.is_record() {
+                "on"
+            } else {
+                ""
+            },
+        );
+        let fields = if primary { fields } else { side_fields(fields) };
+        tracing::info!(event = "ui_report_resolve", report = id, outcome = o.value(), primary, by = %s.did);
+        let r = perform(
+            &st,
+            &s,
+            &fields,
+            id,
+            Some(Resolving {
+                note: f.text("reporter_note"),
+                close: primary,
+            }),
+        )
+        .await;
+        if let Some(r) = after(primary, r, &mut answer) {
+            return r;
+        }
+    }
+    answer.unwrap_or_else(|| refused("Pick an outcome."))
+}
+
+/// One outcome's answer: the primary's is kept (a redirect back, or its
+/// strike follow-ups' page) unless it refused; a side outcome's must be a
+/// redirect. `Some` is the refusal to show, stopping the rest.
+fn after(primary: bool, r: Response, answer: &mut Option<Response>) -> Option<Response> {
+    let st = r.status();
+    let passed = st.is_redirection() || (primary && st.is_success());
+    if !passed {
+        return Some(r);
+    }
+    if primary {
+        *answer = Some(r);
+    }
+    None
 }
 
 /// `POST /ui/subject/resolve` (CSRF): the Subject screen's Resolve, over
@@ -435,8 +506,8 @@ pub async fn subject_resolve(
     let Some(subject) = parse_subject(f.get("subject")) else {
         return refused("Not a DID or a record at-URI.");
     };
-    let o = match picked(&st, &s, &subject, &f).await {
-        Ok(o) => o,
+    let picked = match picked(&st, &s, &subject, &f).await {
+        Ok(p) => p,
         Err(resp) => return resp,
     };
     let open = match open_reports(&st.pool, s.labeler_id, &subject).await {
@@ -452,22 +523,30 @@ pub async fn subject_resolve(
     if ticked.is_empty() {
         return refused("Tick at least one open report to resolve.");
     }
-    let fields = match outcome_fields(&f, o) {
-        Ok(x) => x,
-        Err(m) => return refused(m),
-    };
-    let fields = if o.is_account() && subject.is_record() {
-        fields.with("subject", subject.did()).with("cid", "")
-    } else {
-        fields
-    };
-    tracing::info!(event = "ui_subject_resolve", outcome = o.value(), reports = ticked.len(), by = %s.did);
-    let closing = Closing {
-        subject: subject.label_uri(),
-        did: subject.did().to_owned(),
-        ids: ticked,
-        note: f.text("reporter_note"),
-        back: super::nav::subject_href(subject.label_uri()),
-    };
-    super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
+    let mut answer = None;
+    for (i, (o, fields)) in picked.into_iter().enumerate() {
+        let primary = i == 0;
+        let fields = if o.is_account() && subject.is_record() {
+            fields.with("subject", subject.did()).with("cid", "")
+        } else {
+            fields
+        };
+        tracing::info!(event = "ui_subject_resolve", outcome = o.value(), primary, reports = ticked.len(), by = %s.did);
+        let r = if primary {
+            let closing = Closing {
+                subject: subject.label_uri(),
+                did: subject.did().to_owned(),
+                ids: ticked.clone(),
+                note: f.text("reporter_note"),
+                back: super::nav::subject_href(subject.label_uri()),
+            };
+            super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
+        } else {
+            super::actions::emit_panel(&st, &s, &side_fields(fields), None).await
+        };
+        if let Some(r) = after(primary, r, &mut answer) {
+            return r;
+        }
+    }
+    answer.unwrap_or_else(|| refused("Pick an outcome."))
 }

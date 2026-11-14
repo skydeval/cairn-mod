@@ -376,11 +376,14 @@ pub async fn action(
 
 /// The Resolve section's part in [`perform`] ([`super::resolve`]): the note
 /// to the reporter, and that the report is closed even when the event is
-/// the account's.
+/// the account's; or, for an outcome done alongside the one that closes
+/// it (`close` false), that the event leaves the report alone.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Resolving {
     /// The note to the reporter.
     pub note: Option<String>,
+    /// This event closes the report.
+    pub close: bool,
 }
 
 /// The action form's sequence for report `id` from fields `f` (module
@@ -434,7 +437,8 @@ pub(crate) async fn perform(
     };
     let kind = ev.kind;
     let status_event = STATUS_EVENTS.contains(&kind);
-    if status_event && !to_account {
+    let closes = resolving.as_ref().is_none_or(|r| r.close);
+    if status_event && !to_account && closes {
         let scope = f.get("scope");
         let mut ra = ReportActionSpec::default();
         if scope == "this" || !matches!(kind, EventType::Escalate | EventType::ResolveAppeal) {
@@ -464,7 +468,10 @@ pub(crate) async fn perform(
     let sent = ev.clone();
     let result = async {
         let event_id = run.submit("the event", ev, blobs).await?;
-        if to_account && let Some(res) = &resolving {
+        if to_account
+            && let Some(res) = &resolving
+            && res.close
+        {
             let step = "closing this report";
             crate::model::reports::action::close_linked(
                 &run.st.pool,
