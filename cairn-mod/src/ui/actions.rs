@@ -923,7 +923,38 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         return r;
     }
     let f = Fields::parse(&body);
-    let (mut ev, blobs) = match build(&f, &s.did) {
+    emit_panel(&st, &s, &f, None).await
+}
+
+/// The Subject screen's Resolve section's part in [`emit_panel`]
+/// ([`super::resolve`]): the reports to close, linked to the event, and the
+/// note to the reporter.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Closing {
+    /// The page subject (its label URI).
+    pub subject: String,
+    /// The page subject's DID.
+    pub did: String,
+    /// The page subject's reports to close.
+    pub ids: Vec<i64>,
+    /// The note to the reporter.
+    pub note: Option<String>,
+    /// Where the answer goes back to (the page subject's screen).
+    pub back: String,
+}
+
+/// A panel's event from fields `f`, written and followed up as `POST
+/// /ui/subject/action` does; with `closing`, the reports it names are
+/// closed linked to the event: through the event's `reportAction` when they
+/// are the event's own subject's, else right after it
+/// ([`crate::model::reports::action::close_linked`]).
+pub(crate) async fn emit_panel(
+    st: &UiState,
+    s: &Session,
+    f: &Fields,
+    closing: Option<Closing>,
+) -> Response {
+    let (mut ev, blobs) = match build(f, &s.did) {
         Ok(x) => x,
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
@@ -955,19 +986,61 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
     };
     // Back to the screen the form was on: its `return_to` (another of the
     // subject's views, such as Standing), else the subject's screen.
-    let back = match super::nav::return_to(f.get(super::nav::RETURN_TO)) {
-        Some(to) => to.to_owned(),
-        None => super::nav::subject_href(ev.subject.label_uri()),
+    let back = match (
+        &closing,
+        super::nav::return_to(f.get(super::nav::RETURN_TO)),
+    ) {
+        (Some(c), _) => c.back.clone(),
+        (None, Some(to)) => to.to_owned(),
+        (None, None) => super::nav::subject_href(ev.subject.label_uri()),
     };
-    let follow = match super::strikes::prepare(&st, &f, &mut ev).await {
+    let follow = match super::strikes::prepare(st, f, &mut ev).await {
         Ok(Ok(x)) => x,
         Ok(Err(m)) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
         Err(e) => return e.into_response(),
     };
+    // The Resolve section: the page subject's reports, through the event's
+    // `reportAction` when it is that subject's, else closed after it.
+    let mut after: Option<Closing> = None;
+    if let Some(c) = closing {
+        if ev.subject.label_uri() == c.subject {
+            ev.report_action = Some(crate::model::reports::action::ReportActionSpec {
+                ids: c.ids.clone(),
+                note: c.note.clone(),
+                ..Default::default()
+            });
+        } else {
+            after = Some(c);
+        }
+    }
     let action = ev.kind.action();
     match svc.emit(s.role, ev.clone(), blobs).await {
         Ok(id) => {
             tracing::info!(event = "ui_event_emitted", id, action, by = %s.did);
+            if let Some(c) = &after
+                && let Err(e) = crate::model::reports::action::close_linked(
+                    &st.pool,
+                    s.labeler_id,
+                    &c.did,
+                    &c.ids,
+                    ev.kind,
+                    id,
+                    c.note.as_deref(),
+                    &s.did,
+                )
+                .await
+            {
+                let b = e.body();
+                let msg = b.message.as_deref().unwrap_or(b.error.as_ref());
+                return no_store(page(
+                    e.status(),
+                    "refused",
+                    &format!(
+                        "The event was written (event {id}), but closing the reports failed: {}: {msg}",
+                        b.error
+                    ),
+                ));
+            }
             let emitter = super::strikes::UiEmitter {
                 svc: svc.as_ref(),
                 role: s.role,
@@ -975,10 +1048,10 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             let automated = ev.kind == EventType::Takedown
                 && f.on("auto_email")
                 && !f.get("auto_content").trim().is_empty();
-            let steps = match super::strikes::follow_up(&st, &emitter, &ev, follow).await {
+            let steps = match super::strikes::follow_up(st, &emitter, &ev, follow).await {
                 Ok(mut steps) => {
                     super::strikes::cancel_scheduled_with(
-                        &st.pool, s.role, &s.did, &f, &ev, &mut steps,
+                        &st.pool, s.role, &s.did, f, &ev, &mut steps,
                     )
                     .await;
                     steps
@@ -988,7 +1061,7 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
             if automated {
                 // : the automated strike email follows, as its
                 // own request from the page.
-                super::automated::after_takedown(&st, &s, &ev, id, &steps, &f, &back).await
+                super::automated::after_takedown(st, s, &ev, id, &steps, f, &back).await
             } else if steps.lines.is_empty() {
                 no_store(see_other(&back))
             } else {

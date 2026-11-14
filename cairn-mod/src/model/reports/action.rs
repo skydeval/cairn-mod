@@ -366,6 +366,117 @@ pub async fn apply(tx: &mut OrderedTx, ev: &Event, event_id: i64) -> Result<usiz
     Ok(updated)
 }
 
+/// The UI's Resolve section on reports that are not the event's subject (an
+/// account action resolving a record report): after event `event_id` (of
+/// type `kind`, a closing type) is written, each of `ids` that is a
+/// non-closed report of `did` in labeler `labeler_id`'s case space is
+/// closed as [`apply`] closes one, in its own transaction: locked `FOR
+/// UPDATE` in ascending id, event rule, the event id appended to
+/// `action_event_ids`, `action_note` set, and a `closeActivity` linking the
+/// event (so the reporter's inbox reads the action). Returns the ids closed.
+///
+/// # Errors
+///
+/// `500` on a database error.
+#[allow(clippy::too_many_arguments)]
+pub async fn close_linked(
+    pool: &sqlx::PgPool,
+    labeler_id: i64,
+    did: &str,
+    ids: &[i64],
+    kind: crate::model::events::EventType,
+    event_id: i64,
+    note: Option<&str>,
+    created_by: &str,
+) -> Result<Vec<i64>, XrpcError> {
+    async fn open(
+        conn: &mut PgConnection,
+        labeler_id: i64,
+        did: &str,
+        ids: &[i64],
+    ) -> Result<Vec<(i64, String)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT id, status FROM report
+             WHERE labeler_id = $1 AND did = $2 AND id = ANY($3) AND status <> 'closed'
+             ORDER BY id",
+        )
+        .bind(labeler_id)
+        .bind(did)
+        .bind(ids)
+        .fetch_all(conn)
+        .await
+    }
+    if let Some(n) = note {
+        check_no_nul("reportAction.note", n)?;
+    }
+    let mut tx = OrderedTx::begin(pool).await.map_err(db)?;
+    let result = async {
+        let candidates: Vec<i64> = open(tx.conn(), labeler_id, did, ids)
+            .await
+            .map_err(db)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        tx.lock_report_rows(&candidates)
+            .await
+            .map_err(crate::intake::tx_error)?;
+        let rows = open(tx.conn(), labeler_id, did, &candidates)
+            .await
+            .map_err(db)?;
+        let now = tx.report_now().await.map_err(db)?;
+        let mut closed = Vec::new();
+        for (id, status) in &rows {
+            let from = ReportStatus::parse(status).unwrap_or(ReportStatus::Open);
+            let Ok(Some(t)) = transition(from, ReportAction::Event(kind)) else {
+                continue;
+            };
+            apply_transition(tx.conn(), *id, &t, now, true)
+                .await
+                .map_err(db)?;
+            sqlx::query(
+                "UPDATE report SET action_event_ids = coalesce(action_event_ids, '{}') || $2::bigint,
+                                   action_note = $3
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(event_id)
+            .bind(note)
+            .execute(tx.conn())
+            .await
+            .map_err(db)?;
+            insert_activity(
+                tx.conn(),
+                &NewActivity {
+                    report_id: *id,
+                    activity: t.activity,
+                    previous_status: Some(t.from),
+                    internal_note: None,
+                    public_note: note,
+                    meta: linked_activity_meta(t.activity, None, event_id),
+                    is_automated: false,
+                    created_by,
+                    created_at: now,
+                },
+            )
+            .await
+            .map_err(db)?;
+            closed.push(*id);
+        }
+        Ok::<_, XrpcError>(closed)
+    }
+    .await;
+    match result {
+        Ok(closed) => {
+            tx.commit().await.map_err(db)?;
+            Ok(closed)
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
 /// A `reportAction` JSON object, as `emitEvent` receives it.
 ///
 /// # Errors

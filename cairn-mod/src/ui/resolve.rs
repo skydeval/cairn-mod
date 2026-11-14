@@ -1,0 +1,473 @@
+//! The Resolve section: one submit that does what was decided about a
+//! report and closes it, linked to the action, so the reporter's inbox
+//! (`tools.ozone.inbox.getReport`, [`crate::xrpc::inbox::reports`]) says
+//! `resolved` with the right outcome.
+//!
+//! **Where:** the report screen's Resolve card (a card of
+//! [`super::layout::REPORT`], right after Post, while the report is open,
+//! assigned or escalated and is not an appeal), posting to `POST
+//! /ui/reports/{id}/resolve`; and the Subject screen, above the action
+//! panels, while the subject has open reports in the selected labeler's
+//! case space that are not appeals, listing them (all ticked) and posting
+//! to [`SUBJECT_RESOLVE_PATH`]. Appeals keep their own flow (the report
+//! screen's resolveAppeal and No-action).
+//!
+//! **The outcomes** ([`Outcome`]), each shown only when the member's role
+//! may perform it, each with what the reporter will see:
+//!
+//! - **No action taken:** an acknowledge (`noAction`);
+//! - **Post removed:** a permanent takedown of the record, on a record only
+//!   (`contentRemoved`);
+//! - **Account suspended:** a takedown of the account for the length picked
+//!   (1, 3, 7, 14, 30 or 90 days, or hours typed), `accountSuspended`;
+//! - **Account taken down:** a permanent takedown of the account
+//!   (`accountTakedown`);
+//! - **Labeled:** the labels picked, on the subject (`labelApplied`).
+//!
+//! **How:** the outcome becomes the fields of the existing action form and
+//! goes down its path: on the report screen
+//! `report_actions::perform` (scope "this report"; an account outcome
+//! from a record report is the form's "apply to the account"), on the
+//! Subject screen `actions::emit_panel`. So the policy and
+//! severity checks, strikes and their threshold follow-ups
+//! ([`super::strikes`]) and enforcement are the equivalent action's. The
+//! reports close through the event's `reportAction` (`ids`, with the note
+//! to the reporter) when they are the event's subject's; an account
+//! outcome on a record's reports closes them right after the event, linked
+//! to it ([`crate::model::reports::action::close_linked`]). The internal
+//! comment is the event's comment.
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use sqlx::PgPool;
+
+use super::actions::{ActionPanel, Closing, DURATION_CUSTOM, Fields, LabelChoice, pick_duration};
+use super::report_actions::{Resolving, actionable, perform};
+use super::session::Session;
+use super::subject::parse_subject;
+use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
+use crate::auth::roles;
+use crate::error::Error;
+use crate::model::reports::is_appeal;
+use crate::model::subject::Subject;
+
+/// The Subject screen's Resolve target.
+pub const SUBJECT_RESOLVE_PATH: &str = "/ui/subject/resolve";
+
+/// What was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing done.
+    NoAction,
+    /// The record taken down.
+    PostRemoved,
+    /// The account taken down for a while.
+    Suspended,
+    /// The account taken down for good.
+    TakenDown,
+    /// Labels applied.
+    Labeled,
+}
+
+impl Outcome {
+    /// Every outcome, in the order shown.
+    pub const ALL: [Self; 5] = [
+        Self::NoAction,
+        Self::PostRemoved,
+        Self::Suspended,
+        Self::TakenDown,
+        Self::Labeled,
+    ];
+
+    /// The form value.
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::NoAction => "no_action",
+            Self::PostRemoved => "post_removed",
+            Self::Suspended => "account_suspended",
+            Self::TakenDown => "account_takedown",
+            Self::Labeled => "labeled",
+        }
+    }
+
+    /// The outcome a form value names.
+    pub fn parse(v: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.value() == v)
+    }
+
+    /// Its name.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NoAction => "No action taken",
+            Self::PostRemoved => "Post removed",
+            Self::Suspended => "Account suspended",
+            Self::TakenDown => "Account taken down",
+            Self::Labeled => "Labeled",
+        }
+    }
+
+    /// What happens, and what the reporter sees.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::NoAction => {
+                "Marks the subject reviewed and closes the report; nothing else changes. \
+                 The reporter sees: resolved, no action taken."
+            }
+            Self::PostRemoved => {
+                "Takes the post down for good. The reporter sees: resolved, content removed."
+            }
+            Self::Suspended => {
+                "Takes the whole account down for the length picked; it comes back after. \
+                 The reporter sees: resolved, account suspended."
+            }
+            Self::TakenDown => {
+                "Takes the whole account down for good. \
+                 The reporter sees: resolved, account taken down."
+            }
+            Self::Labeled => {
+                "Applies the labels picked to the subject. \
+                 The reporter sees: resolved, label applied (not which label)."
+            }
+        }
+    }
+
+    /// An account outcome (its event is the account's).
+    pub fn is_account(self) -> bool {
+        matches!(self, Self::Suspended | Self::TakenDown)
+    }
+}
+
+/// One outcome offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutcomeChoice {
+    /// The form value.
+    pub value: &'static str,
+    /// Its name.
+    pub title: &'static str,
+    /// Its hint.
+    pub hint: &'static str,
+}
+
+/// One report the Subject screen's section lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportChoice {
+    /// Its id.
+    pub id: i64,
+    /// Its reason, short.
+    pub reason: String,
+    /// Its status.
+    pub status: String,
+    /// The reporter.
+    pub reporter: String,
+}
+
+/// The section; plain data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolveCard {
+    /// The form target.
+    pub path: String,
+    /// The CSRF token.
+    pub csrf: String,
+    /// The page subject (DID or at-URI).
+    pub subject: String,
+    /// The version a record event names, or empty.
+    pub cid: String,
+    /// The report list's filters (the report screen's redirect back), or
+    /// empty.
+    pub back: String,
+    /// On the report screen (a layout card with its handle).
+    pub in_layout: bool,
+    /// The Subject screen's reports, all ticked.
+    pub reports: Vec<ReportChoice>,
+    /// The outcomes the member may pick.
+    pub outcomes: Vec<OutcomeChoice>,
+    /// The labels the Labeled outcome offers.
+    pub label_choices: Vec<LabelChoice>,
+    /// The instance policies (a takedown outcome's picker).
+    pub policies: Vec<String>,
+    /// The instance severity levels.
+    pub severities: Vec<String>,
+    /// The note-to-the-reporter warning on a private post, or empty.
+    pub reporter_warning: String,
+}
+
+/// The section's template.
+#[derive(Template)]
+#[template(path = "resolve_card.html")]
+pub struct ResolveTemplate<'a> {
+    /// The section.
+    pub card: &'a ResolveCard,
+}
+
+impl ResolveTemplate<'_> {
+    /// Rendered, or empty when it fails (never expected: the template is
+    /// type-checked).
+    pub fn html(&self) -> String {
+        self.render().unwrap_or_default()
+    }
+}
+
+/// The outcomes the member of `s` may pick on `subject`, given its panel.
+fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
+    let account_ok = Subject::account(subject.did())
+        .is_ok_and(|a| roles::authorize_takedown(Some(s.role), &a).is_ok());
+    Outcome::ALL
+        .into_iter()
+        .filter(|o| match o {
+            Outcome::NoAction => true,
+            Outcome::PostRemoved => subject.is_record() && panel.can_takedown,
+            Outcome::Suspended | Outcome::TakenDown => account_ok,
+            Outcome::Labeled => panel.can_label && !panel.label_choices.is_empty(),
+        })
+        .map(|o| OutcomeChoice {
+            value: o.value(),
+            title: o.title(),
+            hint: o.hint(),
+        })
+        .collect()
+}
+
+/// The non-closed reports on `subject` in labeler `labeler_id`'s case space
+/// that are not appeals, ascending: `(id, report_type, status, reporter)`.
+async fn open_reports(
+    pool: &PgPool,
+    labeler_id: i64,
+    subject: &Subject,
+) -> Result<Vec<(i64, String, String, String)>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, report_type, status, reporter_did FROM report
+         WHERE labeler_id = $1 AND did = $2 AND record_path = $3 AND status <> 'closed'
+         ORDER BY id",
+    )
+    .bind(labeler_id)
+    .bind(subject.did())
+    .bind(subject.status_path())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().filter(|r| !is_appeal(&r.1)).collect())
+}
+
+/// The section for `subject` from its gathered `panel`, or `None` when it
+/// is not offered (a labels-only labeler, a private post of a labeler with
+/// no twin; on the Subject screen, no open report that is not an appeal).
+/// `report` is the report screen's `(id, back)`.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn card_for(
+    pool: &PgPool,
+    s: &Session,
+    subject: &Subject,
+    panel: &ActionPanel,
+    report: Option<(i64, &str)>,
+) -> Result<Option<ResolveCard>, sqlx::Error> {
+    if !panel.moderation || !panel.no_twin.is_empty() {
+        return Ok(None);
+    }
+    let mut card = ResolveCard {
+        csrf: s.csrf.clone(),
+        subject: subject.label_uri(),
+        cid: panel.cid.clone(),
+        outcomes: outcomes(s, subject, panel),
+        label_choices: panel.label_choices.clone(),
+        policies: panel.policies.clone(),
+        severities: panel.severities.clone(),
+        reporter_warning: if subject.is_private_post() {
+            super::report::PUBLIC_NOTE_WARNING.to_owned()
+        } else {
+            String::new()
+        },
+        ..ResolveCard::default()
+    };
+    match report {
+        Some((id, back)) => {
+            card.path = format!("{}/{id}/resolve", super::reports::REPORTS_PATH);
+            back.clone_into(&mut card.back);
+            card.in_layout = true;
+        }
+        None => {
+            card.reports = open_reports(pool, s.labeler_id, subject)
+                .await?
+                .into_iter()
+                .map(|(id, t, status, reporter)| ReportChoice {
+                    id,
+                    reason: t.rsplit('#').next().unwrap_or(&t).to_owned(),
+                    status,
+                    reporter,
+                })
+                .collect();
+            if card.reports.is_empty() {
+                return Ok(None);
+            }
+            SUBJECT_RESOLVE_PATH.clone_into(&mut card.path);
+        }
+    }
+    Ok(Some(card))
+}
+
+/// The action form's fields for outcome `o` from the Resolve form `f`: the
+/// event type, its duration, and (`account`) the account as the subject;
+/// `Err` a fixed refusal.
+fn outcome_fields(f: &Fields, o: Outcome) -> Result<Fields, &'static str> {
+    let f = f.clone();
+    Ok(match o {
+        Outcome::NoAction => f.with("action", "modEventAcknowledge").with("cascade", ""),
+        Outcome::PostRemoved | Outcome::TakenDown => f
+            .with("action", "modEventTakedown")
+            .with("duration", "")
+            .with(DURATION_CUSTOM, ""),
+        Outcome::Suspended => {
+            let hours = pick_duration(f.get("suspend_duration"), f.get("suspend_custom"))
+                .trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|h| *h > 0)
+                .ok_or("Pick how long the suspension lasts, in whole hours above 0.")?;
+            f.with("action", "modEventTakedown")
+                .with("duration", &hours.to_string())
+                .with(DURATION_CUSTOM, "")
+        }
+        Outcome::Labeled => {
+            if f.list_all("create").is_empty() {
+                return Err("Pick a label to apply.");
+            }
+            f.with("action", "modEventLabel")
+        }
+    })
+}
+
+fn refused(m: &str) -> Response {
+    no_store(page(StatusCode::BAD_REQUEST, "refused", m))
+}
+
+/// The picked outcome, checked against the ones offered on `subject`.
+async fn picked(
+    st: &UiState,
+    s: &Session,
+    subject: &Subject,
+    f: &Fields,
+) -> Result<Outcome, Response> {
+    let Some(o) = Outcome::parse(f.get("outcome")) else {
+        return Err(refused("Pick an outcome."));
+    };
+    let panel = ActionPanel::gather(&st.pool, &st.panel, s, subject)
+        .await
+        .map_err(|e| Error::from(e).into_response())?;
+    if !outcomes(s, subject, &panel)
+        .iter()
+        .any(|c| c.value == o.value())
+    {
+        return Err(refused("That outcome is not offered here."));
+    }
+    Ok(o)
+}
+
+/// `POST /ui/reports/{id}/resolve` (CSRF): the report screen's Resolve.
+pub async fn report_resolve(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    let (s, f) = match super::report::posted(&st, &headers, &body).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let r = match crate::xrpc::report::views::report_by_id(&st.pool, s.labeler_id, id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return refused(&format!("NotFound: Report not found: {id}")),
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if !actionable(&r.status) || is_appeal(&r.report_type) {
+        return refused("This report cannot be resolved here.");
+    }
+    let Some(subject) = parse_subject(&super::screens::subject_text(&r.did, &r.record_path)) else {
+        return crate::error::XrpcError::internal().into_response();
+    };
+    let o = match picked(&st, &s, &subject, &f).await {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
+    let fields = match outcome_fields(&f, o) {
+        Ok(x) => x,
+        Err(m) => return refused(m),
+    };
+    let fields = fields.with("scope", "this").with(
+        "apply_account",
+        if o.is_account() && subject.is_record() {
+            "on"
+        } else {
+            ""
+        },
+    );
+    tracing::info!(event = "ui_report_resolve", report = id, outcome = o.value(), by = %s.did);
+    perform(
+        &st,
+        &s,
+        &fields,
+        id,
+        Some(Resolving {
+            note: f.text("reporter_note"),
+        }),
+    )
+    .await
+}
+
+/// `POST /ui/subject/resolve` (CSRF): the Subject screen's Resolve, over
+/// the ticked reports.
+pub async fn subject_resolve(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let f = Fields::parse(&body);
+    let Some(subject) = parse_subject(f.get("subject")) else {
+        return refused("Not a DID or a record at-URI.");
+    };
+    let o = match picked(&st, &s, &subject, &f).await {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
+    let open = match open_reports(&st.pool, s.labeler_id, &subject).await {
+        Ok(o) => o,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    let ticked: Vec<i64> = f
+        .all("report")
+        .iter()
+        .filter_map(|v| v.parse::<i64>().ok())
+        .filter(|id| open.iter().any(|r| r.0 == *id))
+        .collect();
+    if ticked.is_empty() {
+        return refused("Tick at least one open report to resolve.");
+    }
+    let fields = match outcome_fields(&f, o) {
+        Ok(x) => x,
+        Err(m) => return refused(m),
+    };
+    let fields = if o.is_account() && subject.is_record() {
+        fields.with("subject", subject.did()).with("cid", "")
+    } else {
+        fields
+    };
+    tracing::info!(event = "ui_subject_resolve", outcome = o.value(), reports = ticked.len(), by = %s.did);
+    let closing = Closing {
+        subject: subject.label_uri(),
+        did: subject.did().to_owned(),
+        ids: ticked,
+        note: f.text("reporter_note"),
+        back: super::nav::subject_href(subject.label_uri()),
+    };
+    super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
+}

@@ -371,6 +371,31 @@ pub async fn action(
         Ok(x) => x,
         Err(r) => return r,
     };
+    perform(&st, &s, &f, id, None).await
+}
+
+/// The Resolve section's part in [`perform`] ([`super::resolve`]): the note
+/// to the reporter, and that the report is closed even when the event is
+/// the account's.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Resolving {
+    /// The note to the reporter.
+    pub note: Option<String>,
+}
+
+/// The action form's sequence for report `id` from fields `f` (module
+/// docs); with `resolving`, the event is the session labeler's and, applied
+/// to the account, this report is closed linked to it afterwards
+/// ([`crate::model::reports::action::close_linked`]).
+pub(crate) async fn perform(
+    st: &UiState,
+    s: &Session,
+    f: &super::actions::Fields,
+    id: i64,
+    resolving: Option<Resolving>,
+) -> Response {
+    let (st, s) = (st.clone(), s.clone());
+    let f = f.clone();
     let (r, report_subject) = match report_and_subject(&st, &s, id).await {
         Ok(x) => x,
         Err(resp) => return resp,
@@ -397,6 +422,9 @@ pub async fn action(
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
     let blobs = if to_account { Vec::new() } else { blobs };
+    if resolving.is_some() {
+        ev.labeler_id = s.labeler_id;
+    }
     // : the policy, severity and strike rules of the panel,
     // and its account follow-ups after the event.
     let follow = match super::strikes::prepare(&st, &fields, &mut ev).await {
@@ -436,6 +464,22 @@ pub async fn action(
     let sent = ev.clone();
     let result = async {
         let event_id = run.submit("the event", ev, blobs).await?;
+        if to_account && let Some(res) = &resolving {
+            let step = "closing this report";
+            crate::model::reports::action::close_linked(
+                &run.st.pool,
+                run.s.labeler_id,
+                &run.r.did,
+                &[run.r.id],
+                kind,
+                event_id,
+                res.note.as_deref(),
+                &run.s.did,
+            )
+            .await
+            .map_err(failed(step))?;
+            run.done.push(step);
+        }
         if status_event && appeal && kind != EventType::ResolveAppeal {
             let follow = if to_account {
                 matches!(

@@ -8,6 +8,8 @@
 //! - [`reports`]: the Reports screen ();
 //! - [`report`]: the report detail screen ();
 //! - [`report_actions`]: its action form and No-action;
+//! - [`resolve`]: the Resolve section, on the report detail and the
+//!   Subject screen;
 //! - [`queues`]: the Queues screen ();
 //! - [`analytics`]: the analytics overview, detail and recompute form
 //!   (, `/ui/analytics`);
@@ -55,8 +57,8 @@
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
 //! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
-//! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`
-//! and `no-action` routes, `GET /ui/queues` with its `create`, `update`,
+//! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
+//! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
 //! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
@@ -103,6 +105,7 @@ pub mod report;
 pub mod report_actions;
 pub mod reportable;
 pub mod reports;
+pub mod resolve;
 pub mod roles_tab;
 pub mod safelink;
 pub mod scheduled;
@@ -551,6 +554,10 @@ pub fn router(state: UiState) -> Router {
             axum::routing::post(report_actions::action),
         )
         .route(
+            "/ui/reports/{id}/resolve",
+            axum::routing::post(resolve::report_resolve),
+        )
+        .route(
             "/ui/reports/{id}/no-action",
             axum::routing::post(report_actions::no_action),
         )
@@ -632,6 +639,10 @@ pub fn router(state: UiState) -> Router {
         .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
+        .route(
+            resolve::SUBJECT_RESOLVE_PATH,
+            axum::routing::post(resolve::subject_resolve),
+        )
         .route(actions::SUSPENSION_PATH, get(actions::suspension_warning))
         .route(strikes::PREVIEW_PATH, get(strikes::preview))
         .route(strikes::RETRY_PATH, axum::routing::post(strikes::retry))
@@ -1002,6 +1013,8 @@ mod report_sees_tests;
 mod report_tests;
 #[cfg(test)]
 mod reports_tests;
+#[cfg(test)]
+mod resolve_tests;
 #[cfg(test)]
 mod screens_tests;
 #[cfg(test)]

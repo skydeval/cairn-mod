@@ -28,6 +28,7 @@
 {% if !r.action_note.is_empty() %}<p class="action-note">Note sent with the linked action: {{ r.action_note }}</p>{% endif %}
 {% if !r.actions.is_empty() %}<p class="linked-actions">Linked actions: {% for a in r.actions %}#{{ a }}{% if !loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
 </section></div>
+{% else if c.key == "resolve" %}{% if !resolve.is_empty() %}<div class="layout-card" data-sort-item data-sort-id="resolve" data-sort-label="{{ c.label }}">{{ resolve|safe }}</div>{% endif %}
 {% else if c.key == "actions" %}{% if !actions.is_empty() %}<div class="layout-card" data-sort-item data-sort-id="actions" data-sort-label="{{ c.label }}">{{ actions|safe }}</div>{% endif %}
 {% else if c.key == "claim" %}<div class="layout-card" data-sort-item data-sort-id="claim" data-sort-label="{{ c.label }}"><section class="card claim">
 <h2>{% include "layout_grip.html" %}Claim</h2>

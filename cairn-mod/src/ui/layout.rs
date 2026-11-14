@@ -6,13 +6,13 @@
 //! - **A page** ([`Page`]) names its layout key and its cards in their
 //!   default order. Only the report screen ([`REPORT`]) uses one so far.
 //! - **Reading** ([`order`]): the saved keys the page still has, in their
-//!   saved order, then every card the saved list does not name, in the
-//!   default order ([`resolve`]). An unknown key is ignored, so removing or
+//!   saved order, each card the saved list does not name placed right after
+//!   its predecessor in the default order ([`resolve`]). An unknown key is ignored, so removing or
 //!   adding a card never breaks a saved layout.
 //! - **Saving** (`post_order`, then [`save`]): the save form (`static/sort-2.js` fills
 //!   it) sends `item` per card shown, in order. A page may show only some of
-//!   its cards (the report screen's Actions card is there only while the
-//!   report is actionable), so the cards sent take the places the shown
+//!   its cards (the report screen's Resolve and Actions cards are there
+//!   only while the report is actionable), so the cards sent take the places the shown
 //!   cards held, in their new order, and the others keep theirs
 //!   ([`reorder`]). Unknown and repeated keys are ignored; a save naming no
 //!   card of the page is refused and changes nothing.
@@ -66,6 +66,10 @@ pub const REPORT: Page = Page {
             label: "Post",
         },
         Card {
+            key: "resolve",
+            label: "Resolve",
+        },
+        Card {
             key: "summary",
             label: "Summary",
         },
@@ -93,8 +97,10 @@ pub const REPORT: Page = Page {
 };
 
 /// The page's cards in the order `saved` gives: the keys it has, in saved
-/// order (unknown and repeated ones ignored), then the cards `saved` does
-/// not name, in the default order.
+/// order (unknown and repeated ones ignored); each card `saved` does not
+/// name (one added since the save) goes right after the nearest card before
+/// it in the default order, or first when there is none, so a new card
+/// lands where the default puts it.
 pub fn resolve(page: &Page, saved: &[String]) -> Vec<Card> {
     let mut out: Vec<Card> = Vec::with_capacity(page.cards.len());
     for k in saved {
@@ -104,10 +110,16 @@ pub fn resolve(page: &Page, saved: &[String]) -> Vec<Card> {
             out.push(c);
         }
     }
-    for c in page.cards {
-        if !out.contains(c) {
-            out.push(*c);
+    for (i, c) in page.cards.iter().enumerate() {
+        if out.contains(c) {
+            continue;
         }
+        let at = page.cards[..i]
+            .iter()
+            .rev()
+            .find_map(|p| out.iter().position(|o| o == p))
+            .map_or(0, |p| p + 1);
+        out.insert(at, *c);
     }
     out
 }
@@ -290,14 +302,25 @@ mod tests {
         assert_eq!(
             keys(&resolve(&REPORT, &[])),
             [
-                "post", "summary", "actions", "claim", "activity", "reassign", "subject"
+                "post", "resolve", "summary", "actions", "claim", "activity", "reassign", "subject"
             ]
         );
+        // Missing cards go after their default predecessor.
         let saved = strings(&["activity", "gone", "post", "activity", "subject"]);
         assert_eq!(
             keys(&resolve(&REPORT, &saved)),
             [
-                "activity", "post", "subject", "summary", "actions", "claim", "reassign"
+                "activity", "reassign", "post", "resolve", "summary", "actions", "claim", "subject"
+            ]
+        );
+        // A layout saved before Resolve existed: Resolve right after Post.
+        let saved = strings(&[
+            "subject", "post", "summary", "actions", "claim", "activity", "reassign",
+        ]);
+        assert_eq!(
+            keys(&resolve(&REPORT, &saved)),
+            [
+                "subject", "post", "resolve", "summary", "actions", "claim", "activity", "reassign"
             ]
         );
     }
@@ -305,14 +328,15 @@ mod tests {
     #[test]
     fn reorder_keeps_the_places_of_cards_not_shown() {
         let current = resolve(&REPORT, &[]);
-        // Actions not shown (a closed report): it keeps its third place.
+        // Resolve and Actions not shown (a closed report): they keep their
+        // places.
         let shown = strings(&[
             "subject", "post", "summary", "claim", "activity", "reassign", "nope",
         ]);
         assert_eq!(
             keys(&reorder(&REPORT, &current, &shown).unwrap()),
             [
-                "subject", "post", "actions", "summary", "claim", "activity", "reassign"
+                "subject", "resolve", "post", "actions", "summary", "claim", "activity", "reassign"
             ]
         );
         assert!(reorder(&REPORT, &current, &strings(&["nope"])).is_none());

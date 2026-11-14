@@ -1386,6 +1386,16 @@ pub async fn subject(
     .render() else {
         return crate::error::XrpcError::internal().into_response();
     };
+    // The Resolve section above the panels, while the subject has open
+    // reports ([`super::resolve`]).
+    let actions = match super::resolve::card_for(&st.pool, &s, &subject, &panel, None).await {
+        Ok(Some(card)) => format!(
+            "{}{actions}",
+            super::resolve::ResolveTemplate { card: &card }.html()
+        ),
+        Ok(None) => actions,
+        Err(e) => return Error::from(e).into_response(),
+    };
     let reveal = match super::context::section_for(&st.pool, &s, &subject).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),

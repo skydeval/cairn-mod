@@ -1,0 +1,27 @@
+<section class="card resolve" id="resolve-card">
+<h2>{% if card.in_layout %}{% let card_label = "Resolve" %}{% include "layout_grip.html" %}{% endif %}Resolve</h2>
+<p class="hint">Pick what was done. One submit does it and closes {% if card.reports.is_empty() %}this report{% else %}the reports ticked below{% endif %}, linked to the action, so the reporter's inbox shows the outcome.</p>
+<form method="post" action="{{ card.path }}" class="resolve-form" hx-post="{{ card.path }}"><input type="hidden" name="csrf" value="{{ card.csrf }}">
+<input type="hidden" name="subject" value="{{ card.subject }}">
+<input type="hidden" name="cid" value="{{ card.cid }}">
+{% if !card.back.is_empty() %}<input type="hidden" name="back" value="{{ card.back }}">
+{% endif %}{% if !card.reports.is_empty() %}<fieldset class="resolve-reports"><legend>Open reports</legend>
+{% for r in card.reports %}<label><input type="checkbox" name="report" value="{{ r.id }}" checked> <a href="/ui/reports/{{ r.id }}">Report {{ r.id }}</a> · {{ r.reason }} · {{ r.status }} · from {{ r.reporter }}</label>
+{% endfor %}</fieldset>
+{% endif %}<fieldset class="resolve-outcomes"><legend>Outcome</legend>
+{% for o in card.outcomes %}<div class="resolve-outcome"><label><input type="radio" name="outcome" value="{{ o.value }}"{% if loop.first %} checked{% endif %}> {{ o.title }}</label>
+<p class="hint">{{ o.hint }}</p>
+{% if o.value == "account_suspended" %}<label>Length <select name="suspend_duration"><option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="336">14 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
+<label>or hours <input name="suspend_custom" inputmode="numeric" placeholder="custom"></label>
+{% endif %}{% if o.value == "labeled" %}<fieldset class="label-choices"><legend>Labels to apply</legend>{% for c in card.label_choices %}<label><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.name }} <code>{{ c.val }}</code> ({{ c.severity }})</label>
+{% endfor %}</fieldset>
+{% endif %}</div>
+{% endfor %}</fieldset>
+{% if !card.policies.is_empty() || !card.severities.is_empty() %}<div class="strike-pickers"><p class="hint">For a removal, suspension or takedown{% if !card.policies.is_empty() %}: a policy is required{% endif %}.</p>
+{% if !card.policies.is_empty() %}<label>Policy <select name="policy"><option value="">pick one</option>{% for p in card.policies %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>{% endif %}
+{% if !card.severities.is_empty() %}<label>Severity (sets the strikes) <select name="severity"><option value="">none</option>{% for v in card.severities %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}</div>
+{% endif %}<label>Note to the reporter (optional) <textarea name="reporter_note"></textarea></label>
+{% if !card.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ card.reporter_warning }}</p>
+{% endif %}<label>Internal comment (optional) <textarea name="comment"></textarea></label>
+<button>Resolve</button></form>
+</section>

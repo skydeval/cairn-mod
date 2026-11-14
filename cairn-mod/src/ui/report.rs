@@ -347,6 +347,8 @@ pub struct ReportTemplate<'a> {
     pub reveal: &'a str,
     /// The action form, rendered, or empty.
     pub actions: &'a str,
+    /// The Resolve card ([`super::resolve`]), rendered, or empty.
+    pub resolve: &'a str,
     /// The Post card ([`super::preview`]), rendered.
     pub preview: &'a str,
     /// The member's order of the cards ([`super::layout::REPORT`]).
@@ -671,11 +673,30 @@ pub async fn report(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
+    let mut resolve = String::new();
     let actions = if detail.actionable {
         let action_panel = match ActionPanel::gather(&st.pool, &st.panel, &s, &subject).await {
             Ok(p) => p,
             Err(e) => return Error::from(e).into_response(),
         };
+        // The Resolve card ([`super::resolve`]), not for an appeal report.
+        if !crate::model::reports::is_appeal(&r.report_type) {
+            match super::resolve::card_for(
+                &st.pool,
+                &s,
+                &subject,
+                &action_panel,
+                Some((id, &detail.back)),
+            )
+            .await
+            {
+                Ok(Some(card)) => {
+                    resolve = super::resolve::ResolveTemplate { card: &card }.html();
+                }
+                Ok(None) => {}
+                Err(e) => return Error::from(e).into_response(),
+            }
+        }
         let form = ReportForm {
             path: format!("{REPORTS_PATH}/{id}/action"),
             back: detail.back.clone(),
@@ -739,6 +760,7 @@ pub async fn report(
             panel: &panel,
             reveal: &reveal,
             actions: &actions,
+            resolve: &resolve,
             preview: &preview,
             cards: &cards,
         },

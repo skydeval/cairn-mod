@@ -1,5 +1,6 @@
 //! The report screen's card layout, drawers and Post card: a member's
-//! saved order (unknown keys ignored, missing ones appended, a card not
+//! saved order (unknown keys ignored, missing ones after their default
+//! predecessor, a card not
 //! shown keeping its place), Reset, the CSRF and refusal paths, the closed
 //! drawers, and the Post card of a public post (facets escaped, images with
 //! alt text, the reported version when edited since) and of a private post
@@ -32,8 +33,8 @@ async fn saved(pool: &PgPool, did: &str) -> Option<Vec<String>> {
         .unwrap()
 }
 
-const DEFAULT: [&str; 7] = [
-    "post", "summary", "actions", "claim", "activity", "reassign", "subject",
+const DEFAULT: [&str; 8] = [
+    "post", "resolve", "summary", "actions", "claim", "activity", "reassign", "subject",
 ];
 
 #[crate::testing::cairn_test]
@@ -68,7 +69,7 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     assert_eq!(s, 303);
     assert_eq!(loc, format!("/ui/reports/{id}?status=open"));
     let want = [
-        "subject", "summary", "actions", "claim", "activity", "reassign", "post",
+        "subject", "resolve", "summary", "actions", "claim", "activity", "reassign", "post",
     ];
     assert_eq!(saved(&pool, TRIAGE).await.unwrap(), want);
     let (_, html) = e.get(&path(id, ""), &t).await;
@@ -95,9 +96,9 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     assert!(body.contains(super::layout::NOTHING_TO_REORDER), "{body}");
     assert_eq!(saved(&pool, TRIAGE).await.unwrap(), want);
 
-    // A saved list with an unknown key and cards missing: the known ones
-    // first, the rest appended in the default order.
-    sqlx::query("UPDATE ui_layout SET cards = '{activity,gone}' WHERE member_did = $1")
+    // A saved list with an unknown key and cards missing: the known ones in
+    // their order, each missing one right after its default predecessor.
+    sqlx::query("UPDATE ui_layout SET cards = '{activity,gone,post}' WHERE member_did = $1")
         .bind(TRIAGE)
         .execute(&pool)
         .await
@@ -106,19 +107,24 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     assert_eq!(
         cards(&html),
         [
-            "activity", "post", "summary", "actions", "claim", "reassign", "subject"
+            "activity", "reassign", "subject", "post", "resolve", "summary", "actions", "claim"
         ]
     );
 
-    // A closed report has no Actions or Reassign card; a save there keeps
-    // their places.
+    // A closed report has no Resolve, Actions or Reassign card; a save
+    // there keeps their places.
     sqlx::query("UPDATE report SET status = 'closed' WHERE id = $1")
         .bind(id)
         .execute(&pool)
         .await
         .unwrap();
     let (_, html) = e.get(&path(id, ""), &t).await;
-    assert!(!cards(&html).iter().any(|c| c == "actions"), "{html}");
+    assert!(
+        !cards(&html)
+            .iter()
+            .any(|c| c == "actions" || c == "resolve"),
+        "{html}"
+    );
     let (s, _, _) = e
         .post(
             &path(id, "/layout"),
@@ -137,7 +143,7 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     assert_eq!(
         saved(&pool, TRIAGE).await.unwrap(),
         [
-            "subject", "activity", "post", "actions", "summary", "reassign", "claim"
+            "subject", "reassign", "activity", "post", "resolve", "summary", "actions", "claim"
         ]
     );
 
