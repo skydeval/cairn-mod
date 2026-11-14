@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-14
+
+First public release.
+
+### Added
+
+- Ozone-compatible moderation API (`tools.ozone.*`): events, subjects,
+  reports, queues, settings, sets, team, communication templates and
+  scheduled actions.
+- cairn's own API (`tools.cairn.*`): roles and permissions, labeler
+  discovery, report reason sets, and the endpoints Horizon and prism use.
+- Several labelers per instance, each moderation or non-moderation, with
+  its own DID, signing key, label definitions and published service record.
+  Publishing signs in as the labeler, writes the records, and keeps no
+  secret.
+- Private twins of moderation labelers for kryphocron private posts; every
+  team member can read captured private content decoded.
+- Reports: queues, claims, assignment, escalation, appeals, a reporter
+  inbox, and a Resolve section that performs one or several outcomes and
+  closes the reports in one submit.
+- Actions: labels, takedowns, suspensions, strikes with policies and
+  severity levels, thresholds, scheduled takedowns, and reversals.
+- Operator-defined roles with per-permission grants and an ordered
+  hierarchy.
+- A relay log for tracked subjects with commit signature checks, stored
+  record versions, and follow-up reads from the author's PDS.
+- Link safety rules, email to account holders through their PDS, and
+  statistics.
+- A web UI with live editing, per-member card layouts, and an appearance
+  picker.
+- Integrations: Horizon (Reveal in Horizon, profile links), Aurora Locus
+  community PDSes (community-only reporting, the trust link for labeler
+  accounts), and prism.
+- Deployment templates for Docker Compose, Caddy and nginx; backup and
+  restore with replay.
+
+[Unreleased]: https://github.com/skydeval/cairn-mod/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/skydeval/cairn-mod/releases/tag/v0.1.0
