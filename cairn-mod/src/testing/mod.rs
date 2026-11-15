@@ -18,6 +18,8 @@
 //! - **Skewed host clock.** [`skew::run_skewed`] runs a child test with the
 //!   process's wall clock offset from the database server's.
 //! - **Logs.** [`log_capture::Capture`] captures what a test logs.
+//! - **The Ozone sandbox** (the `ozone-sandbox` feature): `sandbox` is the
+//!   harness side of the cases that run the published Ozone image.
 
 pub mod db;
 pub mod fixtures;
@@ -25,6 +27,8 @@ pub mod identity;
 pub mod labelers;
 pub mod log_capture;
 pub mod relay_stub;
+#[cfg(feature = "ozone-sandbox")]
+pub mod sandbox;
 pub mod skew;
 pub mod stub;
 

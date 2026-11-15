@@ -1,0 +1,22 @@
+# The images the Ozone sandbox runs, each pinned by digest. The driver
+# (tests/ozone-sandbox/run.sh) reads its own copy of this file and runs
+# nothing that has no line here.
+#
+# One line per image: <target> <version> <repository>@sha256:<64 hex>
+#
+#   api         the published Ozone image of a fixture version (latest,
+#               _20250923T000000000Z, _20240228T003647759Z): each the image
+#               whose migration list ends at that name. The daemon runs
+#               from the api line of the same version.
+#   ui          the stock Ozone UI image (latest only).
+#   postgres    the run's Ozone Postgres, a Debian bookworm variant (latest
+#               only). The harness and stubs containers run on it too.
+#   harness-pg  the harness's own test database (latest only).
+#   nginx       the stock nginx image (latest only).
+#   caddy       the stock Caddy image (latest only).
+#
+# A digest is changed only by a commit that regenerates what it produced
+# (the fixtures and columns.csv), so an image bump shows as a diff. Lines
+# are added by the step that first pins each image, run on the build host
+# under the sandbox's containment; until a target has its line, the driver
+# refuses to start it.
