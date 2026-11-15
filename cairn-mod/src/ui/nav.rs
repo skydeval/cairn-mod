@@ -277,6 +277,18 @@ pub fn subject_href(subject: impl AsRef<str>) -> String {
     href("/ui/subject", "subject", subject)
 }
 
+/// The subject screen's link for `subject`: its string, and a message's
+/// convo id as `convo` when it has one.
+#[must_use]
+pub fn subject_link(subject: &crate::model::subject::Subject) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair("subject", &subject.to_param());
+    if let Some(c) = subject.convo_param() {
+        q.append_pair("convo", c);
+    }
+    format!("/ui/subject?{}", q.finish())
+}
+
 /// `path?key=value`, the value form-encoded.
 #[must_use]
 pub fn href(path: impl AsRef<str>, key: impl AsRef<str>, value: impl AsRef<str>) -> String {

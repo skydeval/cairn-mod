@@ -28,6 +28,8 @@
 //! stored columns and the event log at the database clock. Submit reads
 //! them again.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -36,7 +38,13 @@ use crate::auth::roles::{Grants, Permission};
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType, mod_tool};
 use crate::model::strikes::{Hours, Thresholds};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind, sql};
+
+/// Whether `s` is an account. A takedown of a record or a chat subject is
+/// not an action on the account, so the strike follow-ups treat both alike.
+fn is_account(s: &Subject) -> bool {
+    matches!(s.kind(), SubjectKind::Account)
+}
 
 /// The escalation's reversal comment (cairn's own string).
 pub const ESCALATION: &str = "Strike escalation - replacing account suspension";
@@ -200,10 +208,11 @@ pub async fn account_state(
     labeler_id: i64,
     did: &str,
 ) -> Result<AccountState, sqlx::Error> {
-    let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+    let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(&format!(
         "SELECT takendown, suspend_until FROM moderation_subject_status
-         WHERE labeler_id = $2 AND did = $1 AND record_path = ''",
-    )
+         WHERE labeler_id = $2 AND did = $1 AND {}",
+        sql::account_status_sql("")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_optional(pool)
@@ -267,12 +276,13 @@ pub async fn suspension_start(
     labeler_id: i64,
     did: &str,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    let row: Option<(DateTime<Utc>, Option<Vec<u8>>)> = sqlx::query_as(
+    let row: Option<(DateTime<Utc>, Option<Vec<u8>>)> = sqlx::query_as(&format!(
         "SELECT created_at, mod_tool FROM moderation_event
-         WHERE labeler_id = $2 AND subject_did = $1 AND subject_record_path = ''
+         WHERE labeler_id = $2 AND subject_did = $1 AND {}
            AND action = 'modEventTakedown' AND duration_in_hours > 0
          ORDER BY id DESC LIMIT 1",
-    )
+        sql::account_event_sql("")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_optional(pool)
@@ -489,19 +499,23 @@ pub async fn reversal_strikes(
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<Option<(i32, Option<DateTime<Utc>>)>, sqlx::Error> {
-    let row: Option<(Option<i32>, Option<DateTime<Utc>>, bool)> = sqlx::query_as(
-        "SELECT strike_count, strike_expires_at,
-                strike_expires_at IS NULL OR strike_expires_at > clock_timestamp()
-         FROM moderation_event
-         WHERE labeler_id = $3 AND subject_did = $1 AND subject_record_path = $2
-           AND action = 'modEventTakedown'
-         ORDER BY id DESC LIMIT 1",
-    )
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .bind(labeler_id)
-    .fetch_optional(pool)
-    .await?;
+    let key = subject.event_key();
+    let k = key.pred("");
+    let row: Option<(Option<i32>, Option<DateTime<Utc>>, bool)> = k
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT strike_count, strike_expires_at,
+                        strike_expires_at IS NULL OR strike_expires_at > clock_timestamp()
+                 FROM moderation_event
+                 WHERE labeler_id = $1 AND {}
+                   AND action = 'modEventTakedown'
+                 ORDER BY id DESC LIMIT 1",
+                k.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(pool)
+        .await?;
     Ok(row.and_then(|(n, exp, active)| n.filter(|n| *n != 0 && active).map(|n| (-n, exp))))
 }
 
@@ -610,7 +624,7 @@ pub async fn reversal_preview(
         "This reversal removes the takedown's {} active strikes ({before} active now).",
         -n
     )];
-    if !subject.is_record() {
+    if is_account(subject) {
         // An account reversal restores the account: no tier reduction.
         return Ok(out);
     }
@@ -682,7 +696,7 @@ pub async fn takedown_preview(
         rec.message, rec.strikes
     )];
     if let Some(h) = rec.crossed
-        && subject.is_record()
+        && !is_account(subject)
     {
         out.push(crossing_words(
             crossing_plan(pool, labeler_id, did, h).await?,
@@ -740,6 +754,9 @@ pub enum Follow {
 /// # Errors
 ///
 /// A database error; `Ok(Err(..))` is a refusal for the form.
+// Only a takedown and its reversal carry strikes; every other type has no
+// follow-up, so that arm is a wildcard by intent.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) async fn prepare(
     st: &super::UiState,
     f: &super::actions::Fields,
@@ -788,7 +805,7 @@ pub(crate) async fn prepare(
                 ev.mod_tool = mod_tool::parse(&tool).ok().map(|t| t.into_bytes());
             }
             Ok(Ok(match rec.crossed {
-                Some(h) if ev.subject.is_record() => Follow::Crossed(h),
+                Some(h) if !is_account(&ev.subject) => Follow::Crossed(h),
                 _ => Follow::Nothing,
             }))
         }
@@ -802,7 +819,7 @@ pub(crate) async fn prepare(
             let before = live_active(pool, labeler, ev.subject.did()).await?;
             ev.strike_count = Some(n);
             ev.strike_expires_at = exp;
-            if !ev.subject.is_record() {
+            if is_account(&ev.subject) {
                 return Ok(Ok(Follow::Nothing));
             }
             Ok(Ok(Follow::Reduced {
@@ -875,7 +892,8 @@ pub(crate) async fn cancel_scheduled_with(
     ev: &Event,
     steps: &mut Steps,
 ) {
-    if ev.kind != EventType::ReverseTakedown || ev.subject.is_record() || !f.on(CANCEL_SCHEDULED) {
+    if ev.kind != EventType::ReverseTakedown || !is_account(&ev.subject) || !f.on(CANCEL_SCHEDULED)
+    {
         return;
     }
     if !role.has(Permission::Scheduled) {
@@ -1066,8 +1084,7 @@ pub async fn retry(
     }
     let f = super::actions::Fields::parse(&body);
     let refused = |m: &str| super::no_store(super::page(StatusCode::BAD_REQUEST, "refused", m));
-    let Some(subject) = super::subject::parse_subject(f.get("subject")).filter(|s| !s.is_record())
-    else {
+    let Some(subject) = super::subject::parse_subject(f.get("subject")).filter(is_account) else {
         return refused("Not a DID.");
     };
     let hours = match f.text("duration") {

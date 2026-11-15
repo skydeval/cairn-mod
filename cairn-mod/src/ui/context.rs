@@ -26,6 +26,8 @@
 //! private post of the expected shape is dropped. Listings write no rows and
 //! log no record values.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -45,7 +47,7 @@ use crate::clients::prism::e5::{ListAnswer, ListBy, ListedPost};
 use crate::error::{Error, XrpcError};
 use crate::model::context::{self, Relation};
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::{POST_PRIVATE, Subject};
+use crate::model::subject::{POST_PRIVATE, Subject, SubjectKind};
 
 /// The context listing route.
 pub const CONTEXT_PATH: &str = "/ui/context";
@@ -283,7 +285,7 @@ pub async fn context_listing(
         Ok(None) => return refused(&not_revealable()),
         Err(e) => return Error::from(e).into_response(),
     }
-    let a = anchor.uri().unwrap_or_default();
+    let a = anchor.to_param();
     let (by, relation) = match Relation::parse(&q.relation) {
         Some(Relation::Reply) => (ListBy::ReplyParent(a.clone()), Relation::Reply),
         Some(Relation::QuotedBy) => (ListBy::QuoteOf(a.clone()), Relation::QuotedBy),
@@ -589,8 +591,9 @@ pub struct PrivatePostsTemplate<'a> {
 pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Result<String, Error> {
     let mut c = pool.acquire().await?;
     let viewing = Viewing::of(&mut c, &s.did).await?;
-    match subject.uri() {
-        Some(a) => {
+    match subject.kind() {
+        SubjectKind::Record(r) => {
+            let a = format!("at://{}/{}", subject.did(), r.path());
             if own_basis(&mut c, subject).await?.is_none() {
                 return Ok(String::new());
             }
@@ -612,7 +615,9 @@ pub async fn section_for(pool: &PgPool, s: &Session, subject: &Subject) -> Resul
             .render()
             .map_err(render_err)
         }
-        None => {
+        // A chat subject has no private posts to show.
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => Ok(String::new()),
+        SubjectKind::Account => {
             let did = subject.did();
             if !account_basis(&mut c, did).await? {
                 return Ok(String::new());

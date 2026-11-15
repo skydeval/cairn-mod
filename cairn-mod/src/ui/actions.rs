@@ -33,6 +33,8 @@
 //! resolution: with targets configured and no stored document it counts as
 //! yes, so the advisory warnings err toward showing.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::BTreeSet;
 
 use askama::Template;
@@ -46,7 +48,7 @@ use serde::Deserialize;
 use sqlx::{PgConnection, PgPool};
 
 use super::session::Session;
-use super::subject::parse_subject;
+use super::subject::{parse_subject, parse_subject_in};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::{self, Permission};
 use crate::clients::did;
@@ -54,7 +56,7 @@ use crate::config::{Config, PdsTarget};
 use crate::error::{Error, XrpcError};
 use crate::model::events::{Event, EventType};
 use crate::model::record::{blob_cids, decode_block};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::outbox::rows::match_target;
 use crate::reindex;
 use crate::xrpc::compat::{GATED_FIELDS, is_private_collection, split_uri};
@@ -257,11 +259,7 @@ pub(crate) async fn media_facts(
     }
     let mut covering = Vec::new();
     for uri in parents {
-        let blocks: Vec<Vec<u8>> =
-            sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
-                .bind(&uri)
-                .fetch_all(&mut *conn)
-                .await?;
+        let blocks = snapshot_blocks(conn, &uri).await?;
         let collection = split_uri(&uri).map(|(_, c, _)| c).unwrap_or_default();
         if blocks
             .iter()
@@ -277,6 +275,14 @@ pub(crate) async fn media_facts(
         own,
         &format!("{own} {OWN_TAKEDOWN_COVERING}{}.", covering.join(", ")),
     ))
+}
+
+/// Every stored version of `uri`, as DAG-CBOR blocks.
+async fn snapshot_blocks(conn: &mut PgConnection, uri: &str) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
+        .bind(uri)
+        .fetch_all(conn)
+        .await
 }
 
 /// One blob checkbox of the label and mute panels.
@@ -328,14 +334,19 @@ pub struct ActionPanel {
     pub label_choices: Vec<LabelChoice>,
     /// The labeler's labels in force on the subject (the negation list).
     pub negations: Vec<String>,
-    /// The DID or at-URI.
+    /// The DID, the record at-URI or the synthetic chat URI.
     pub subject: String,
+    /// A message's convo id (the form's `convo` field), or empty.
+    pub convo: String,
     /// The version a record event names (its current version), or empty.
     pub cid: String,
     /// The CSRF token.
     pub csrf: String,
     /// A record subject.
     pub is_record: bool,
+    /// An account subject (reporter mutes, suspensions and emails are the
+    /// account's only).
+    pub account: bool,
     /// Taken down now.
     pub takendown: bool,
     /// The member may label (`labels.apply`).
@@ -402,9 +413,11 @@ impl ActionPanel {
         let mut conn = pool.acquire().await?;
         let did = subject.did();
         let mut p = Self {
-            subject: subject.label_uri(),
+            subject: subject.to_param(),
+            convo: subject.convo_param().unwrap_or_default().to_owned(),
             csrf: s.csrf.clone(),
-            is_record: subject.is_record(),
+            is_record: matches!(subject.kind(), SubjectKind::Record(_)),
+            account: matches!(subject.kind(), SubjectKind::Account),
             can_label: s.role.has(Permission::LabelsApply),
             can_mute: s.role.has(Permission::Mutes),
             can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
@@ -414,18 +427,23 @@ impl ActionPanel {
         // its status row, definitions and labels are that labeler's. Each
         // control shows by the member's role, and the server checks again.
         labeler_parts(&mut conn, s, subject, &mut p).await?;
-        p.takendown = sqlx::query_scalar(
-            "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = $2 AND labeler_id = $3), false)",
-        )
-        .bind(did)
-        .bind(subject.status_path())
-        .bind(s.labeler_id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let key = subject.status_key();
+        let k = key.pred("");
+        p.takendown = k
+            .bind(
+                sqlx::query_scalar(&format!(
+                    "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                                      WHERE labeler_id = $1 AND {}), false)",
+                    k.render(2)
+                ))
+                .bind(s.labeler_id),
+            )
+            .fetch_one(&mut *conn)
+            .await?;
         let rows = may_write_rows(pool, &cfg.targets, did).await?;
-        match subject.uri() {
-            Some(uri) => {
+        match subject.kind() {
+            SubjectKind::Record(r) => {
+                let uri = format!("at://{did}/{}", r.path());
                 p.cid = sqlx::query_scalar::<_, Option<String>>(
                     "SELECT coalesce(
                          (SELECT current_cid FROM subject_record_state WHERE uri = $1),
@@ -436,18 +454,20 @@ impl ActionPanel {
                 .fetch_one(&mut *conn)
                 .await?
                 .unwrap_or_default();
-                record_media(&mut conn, subject, &uri, &mut p).await?;
+                record_media(&mut conn, did, r.collection(), &uri, &mut p).await?;
                 if subject.is_private_post() && rows {
                     GATED_CIDS_WARNING.clone_into(&mut p.gated_warning);
                 }
                 p.manual_reread =
                     s.role.has(Permission::Takedowns) && reread_offered(&mut conn, &uri).await?;
             }
-            None => {
+            SubjectKind::Account => {
                 let mut q = url::form_urlencoded::Serializer::new(String::new());
                 q.append_pair("subject", did);
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
+            // A chat subject has no record parts and no suspension.
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {}
         }
         if s.role.has(Permission::ReindexResolve)
             && let Some(e) = subject.enforceable()
@@ -487,7 +507,10 @@ impl ActionPanel {
             .collect();
         p.strike_url = {
             let mut q = url::form_urlencoded::Serializer::new(String::new());
-            q.append_pair("subject", &subject.label_uri());
+            q.append_pair("subject", &subject.to_param());
+            if let Some(c) = subject.convo_param() {
+                q.append_pair("convo", c);
+            }
             format!("{}?{}", super::strikes::PREVIEW_PATH, q.finish())
         };
         if p.takendown && p.can_takedown {
@@ -498,16 +521,17 @@ impl ActionPanel {
         // A reversal of an account may cancel its pending scheduled
         // takedowns too (scheduled actions are of accounts), shown to a
         // member who may cancel them.
-        if p.takendown && p.can_takedown && !p.is_record && s.role.has(Permission::Scheduled) {
+        let account = matches!(subject.kind(), SubjectKind::Account);
+        if p.takendown && p.can_takedown && account && s.role.has(Permission::Scheduled) {
             p.scheduled_pending =
                 super::strikes::pending_scheduled(pool, s.labeler_id, did).await?;
         }
         // The automated strike email on the takedown form.
-        if p.can_takedown && !p.takendown && super::compose::may_email(s.role) {
+        if p.can_takedown && !p.takendown && account && super::compose::may_email(s.role) {
             match super::automated::offered(pool, cfg, did).await? {
                 Some(true) => {
                     let mut q = url::form_urlencoded::Serializer::new(String::new());
-                    q.append_pair("subject", &subject.label_uri());
+                    q.append_pair("subject", &subject.to_param());
                     p.auto_email_url =
                         format!("{}?{}", super::automated::AUTOMATED_PATH, q.finish());
                 }
@@ -585,21 +609,29 @@ async fn labeler_parts(
                 }));
         }
     }
-    p.negations = sqlx::query_scalar(
-        "SELECT DISTINCT val FROM (
-             SELECT DISTINCT ON (l.src, l.cid, l.val) l.val, l.neg, l.exp
-             FROM label l JOIN labeler_identity i ON i.did = l.src
-             WHERE i.labeler_id = $1 AND l.uri = $2
-             ORDER BY l.src, l.cid, l.val, l.id DESC
-         ) latest
-         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
-           AND val NOT IN ('!takedown', '!suspend')
-         ORDER BY val",
-    )
-    .bind(s.labeler_id)
-    .bind(subject.label_uri())
-    .fetch_all(&mut *conn)
-    .await?;
+    // A message carries no labels.
+    let Some(target) = subject.label_target() else {
+        return Ok(());
+    };
+    let on = crate::model::labels::keys::uri_sql("l", &target);
+    p.negations = on
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT DISTINCT val FROM (
+                     SELECT DISTINCT ON (l.src, l.cid, l.val) l.val, l.neg, l.exp
+                     FROM label l JOIN labeler_identity i ON i.did = l.src
+                     WHERE i.labeler_id = $1 AND {}
+                     ORDER BY l.src, l.cid, l.val, l.id DESC
+                 ) latest
+                 WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+                   AND val NOT IN ('!takedown', '!suspend')
+                 ORDER BY val",
+                on.render(2)
+            ))
+            .bind(s.labeler_id),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -624,14 +656,12 @@ async fn reread_offered(conn: &mut PgConnection, uri: &str) -> Result<bool, sqlx
 /// name a covered blob in a clear field (or anywhere, in a public record).
 async fn record_media(
     conn: &mut PgConnection,
-    subject: &Subject,
+    did: &str,
+    collection: &str,
     uri: &str,
     p: &mut ActionPanel,
 ) -> Result<(), sqlx::Error> {
-    let collection = subject
-        .record_path()
-        .map(|r| r.collection().to_owned())
-        .unwrap_or_default();
+    let collection = collection.to_owned();
     let covered = crate::outbox::rows::covered_set(&mut *conn, uri).await?;
     let blocks: Vec<Vec<u8>> =
         sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
@@ -679,7 +709,7 @@ async fn record_media(
     let others: Vec<(String, Vec<u8>)> = sqlx::query_as(
         "SELECT uri, value_cbor FROM subject_snapshot WHERE did = $1 AND uri <> $2 ORDER BY uri, id",
     )
-    .bind(subject.did())
+    .bind(did)
     .bind(uri)
     .fetch_all(&mut *conn)
     .await?;
@@ -827,12 +857,16 @@ pub(crate) fn pick_duration<'a>(select: &'a str, custom: &'a str) -> &'a str {
 
 /// The panel's event, with the caller's raw blob CIDs; `Err` is a fixed
 /// message for a `400`.
+// The form's event types each read the fields of their own kind; every
+// other type takes none, so those arms are a wildcard by intent.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
     let kind = EventType::from_action(f.get("action"))
         .filter(|k| *k != EventType::Report && k.written_live())
         .ok_or("Unknown action.")?;
-    let subject = parse_subject(f.get("subject")).ok_or("Not a DID or a record at-URI.")?;
-    let is_record = subject.is_record();
+    let subject = parse_subject_in(f.get("subject"), Some(f.get("convo")))
+        .ok_or("Not a DID or a record at-URI.")?;
+    let is_record = matches!(subject.kind(), SubjectKind::Record(_));
     let mut ev = Event::new(kind, subject, created_by);
     if is_record && !f.get("cid").is_empty() {
         ev.subject_cid = Some(f.get("cid").to_owned());
@@ -923,10 +957,10 @@ pub async fn action(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
 /// The Subject screen's Resolve section's part in [`emit_panel`]
 /// ([`super::resolve`]): the reports to close, linked to the event, and the
 /// note to the reporter.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Closing {
-    /// The page subject (its label URI).
-    pub subject: String,
+    /// The page subject.
+    pub subject: Subject,
     /// The page subject's DID.
     pub did: String,
     /// The page subject's reports to close.
@@ -986,7 +1020,7 @@ pub(crate) async fn emit_panel(
     ) {
         (Some(c), _) => c.back.clone(),
         (None, Some(to)) => to.to_owned(),
-        (None, None) => super::nav::subject_href(ev.subject.label_uri()),
+        (None, None) => super::nav::subject_link(&ev.subject),
     };
     let follow = match super::strikes::prepare(st, f, &mut ev).await {
         Ok(Ok(x)) => x,
@@ -997,7 +1031,7 @@ pub(crate) async fn emit_panel(
     // `reportAction` when it is that subject's, else closed after it.
     let mut after: Option<Closing> = None;
     if let Some(c) = closing {
-        if ev.subject.label_uri() == c.subject {
+        if ev.subject == c.subject {
             ev.report_action = Some(crate::model::reports::action::ReportActionSpec {
                 ids: c.ids.clone(),
                 note: c.note.clone(),
@@ -1091,7 +1125,8 @@ pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: 
     }
     let f = Fields::parse(&body);
     let subject = parse_subject(f.get("subject"));
-    let Some((subject, uri)) = subject.and_then(|s| s.uri().map(|u| (s, u))) else {
+    let Some((subject, uri)) = subject.and_then(|s| super::subject::record_uri(&s).map(|u| (s, u)))
+    else {
         return no_store(page(
             StatusCode::BAD_REQUEST,
             "refused",
@@ -1108,9 +1143,7 @@ pub async fn manual_reread(State(st): State<UiState>, headers: HeaderMap, body: 
     match svc.manual_reread(&uri, subject.did()).await {
         Ok(()) => {
             tracing::info!(event = "ui_manual_reread", uri = %uri, by = %s.did);
-            let mut q = url::form_urlencoded::Serializer::new(String::new());
-            q.append_pair("subject", &subject.label_uri());
-            no_store(see_other(&format!("/ui/subject?{}", q.finish())))
+            no_store(see_other(&super::nav::subject_link(&subject)))
         }
         Err(e) => {
             tracing::warn!(event = "ui_manual_reread_failed", uri = %uri, status = e.status().as_u16());
@@ -1151,7 +1184,9 @@ pub async fn suspension_warning(
     if let Err(r) = signed_in(&st.pool, &headers).await {
         return r;
     }
-    let Some(subject) = parse_subject(&q.subject).filter(|s| !s.is_record()) else {
+    let Some(subject) =
+        parse_subject(&q.subject).filter(|s| matches!(s.kind(), SubjectKind::Account))
+    else {
         return no_store(page(StatusCode::BAD_REQUEST, "refused", "Not a DID."));
     };
     let hours = pick_duration(&q.duration, &q.duration_custom)

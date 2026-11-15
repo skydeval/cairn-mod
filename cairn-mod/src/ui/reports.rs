@@ -22,6 +22,8 @@
 //! per-row read (queue names, members, clear fields) is one query for the
 //! whole page.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::{HashMap, HashSet};
 
 use askama::Template;
@@ -32,12 +34,13 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::screens::{ReasonOption, failed, href, is_swap, reason_options, subject_text};
+use super::screens::{ReasonOption, failed, href, is_swap, reason_options};
 use super::status::StatusView;
 use super::{UiState, no_store, render, signed_in};
 use crate::error::Error;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::ReportStatus;
+use crate::model::subject::SubjectKind;
 use crate::xrpc::compat::{self, is_private_collection};
 use crate::xrpc::moderation::Params;
 use crate::xrpc::report::queues::list_queue_rows;
@@ -407,21 +410,25 @@ pub async fn lines(
     let names = queue_names(pool, &qids).await?;
     let assignees: Vec<String> = rows.iter().filter_map(|r| r.assigned_to.clone()).collect();
     let active = active_members(pool, labeler_id, &assignees).await?;
+    // A record report's collection, by the kind of the stored report.
+    let record_of = |r: &ReportRow| match r.key.to_subject().kind() {
+        SubjectKind::Record(p) => Some(p.collection().to_owned()),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+    };
     let uris: Vec<String> = rows
         .iter()
-        .filter(|r| !r.record_path.is_empty())
-        .map(|r| subject_text(&r.did, &r.record_path))
+        .filter(|r| record_of(r).is_some())
+        .map(|r| r.key.to_param())
         .collect();
     let fields = clear_summaries(pool, &uris).await?;
     Ok(rows
         .iter()
         .map(|r| {
-            let subject = subject_text(&r.did, &r.record_path);
-            let collection = r.record_path.split('/').next().unwrap_or_default();
+            let subject = r.key.to_param();
             ReportLine {
                 id: r.id,
                 href: filter.link(&format!("{REPORTS_PATH}/{}", r.id)),
-                private: !r.record_path.is_empty() && is_private_collection(collection),
+                private: record_of(r).is_some_and(|c| is_private_collection(&c)),
                 fields: fields.get(&subject).cloned().unwrap_or_default(),
                 subject,
                 reason: r.report_type.clone(),

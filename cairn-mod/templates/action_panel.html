@@ -2,7 +2,7 @@
 <h2>{% if report.is_some() %}{% let card_label = "Actions" %}{% include "layout_grip.html" %}{% endif %}Actions</h2>
 <p class="acting-as">Acting as {{ panel.labeler_name }}</p>
 {% macro hidden(action) %}<input type="hidden" name="csrf" value="{{ panel.csrf }}">
-<input type="hidden" name="subject" value="{{ panel.subject }}">
+<input type="hidden" name="subject" value="{{ panel.subject }}">{% if !panel.convo.is_empty() %}<input type="hidden" name="convo" value="{{ panel.convo }}">{% endif %}
 <input type="hidden" name="cid" value="{{ panel.cid }}">
 <input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro drawer(id, title, hint) %}<details class="drawer" id="drawer-{{ id }}"><summary><span class="drawer-title">{{ title }}</span><span class="drawer-hint">{{ hint }}</span></summary>{% endmacro %}
@@ -12,7 +12,7 @@
 <label>Types <input name="types" value="{{ rp.types }}"></label>
 <label>Note to the reporter <textarea name="reporter_note"></textarea></label>
 {% if !rp.reporter_warning.is_empty() %}<p class="reporter-note-warning">{{ rp.reporter_warning }}</p>{% endif %}{% endif %}
-{% if rp.is_record %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
+{% if rp.not_account %}<label><input type="checkbox" name="apply_account"> Apply to the account</label>{% endif %}
 {% when None %}{% endmatch %}{% endmacro %}
 {% macro duration_pick(id, none) %}<label>Duration <select name="duration"{% if !id.is_empty() %} id="{{ id }}"{% endif %}>{% if !none.is_empty() %}<option value="">{{ none }}</option>{% endif %}<option value="24">1 day</option><option value="72">3 days</option><option value="168">7 days</option><option value="336">14 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
 <label>or hours <input name="duration_custom"{% if !id.is_empty() %} id="{{ id }}-custom"{% endif %} inputmode="numeric" placeholder="custom"></label>{% endmacro %}
@@ -36,7 +36,7 @@
 {% if report.is_none() %}{% call drawer("priority", "Set priority", "Set the subject's priority score, 0 to 100.") %}<form method="post" action="{% call target() %}" class="action-priority" hx-post="{% call target() %}">{% call hidden("modEventPriorityScore") %}
 <label>Priority score (0–100) <input name="score" inputmode="numeric" required></label>
 {% call comment_input() %}<button class="secondary">Set priority</button></form></details>
-{% if panel.can_mute && !panel.is_record %}{% call drawer("mute-reporter", "Mute reporter", "Keep the account's reports out of the queues for a while.") %}<form method="post" action="{% call target() %}" class="action-mute-reporter" hx-post="{% call target() %}">{% call hidden("modEventMuteReporter") %}
+{% if panel.can_mute && panel.account %}{% call drawer("mute-reporter", "Mute reporter", "Keep the account's reports out of the queues for a while.") %}<form method="post" action="{% call target() %}" class="action-mute-reporter" hx-post="{% call target() %}">{% call hidden("modEventMuteReporter") %}
 <label>Duration <select name="duration"><option value="0">Permanent (24 hours)</option><option value="1">1 hour</option><option value="24">1 day</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
 {% call comment_input() %}<button>Mute reporter</button></form></details>
 {% call drawer("unmute-reporter", "Unmute reporter", "Let the account's reports reach the queues again.") %}<form method="post" action="{% call target() %}" class="action-unmute-reporter" hx-post="{% call target() %}">{% call hidden("modEventUnmuteReporter") %}

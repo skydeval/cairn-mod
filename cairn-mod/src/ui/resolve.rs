@@ -45,6 +45,8 @@
 //! to it ([`crate::model::reports::action::close_linked`]). The internal
 //! comment is the event's comment.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -55,12 +57,12 @@ use sqlx::PgPool;
 use super::actions::{ActionPanel, Closing, DURATION_CUSTOM, Fields, LabelChoice, pick_duration};
 use super::report_actions::{Resolving, actionable, perform};
 use super::session::Session;
-use super::subject::parse_subject;
+use super::subject::parse_subject_in;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
 use crate::auth::roles;
 use crate::error::Error;
 use crate::model::reports::is_appeal;
-use crate::model::subject::Subject;
+use crate::model::subject::{Pred, Subject, SubjectKind, sql};
 
 /// The Subject screen's Resolve target.
 pub const SUBJECT_RESOLVE_PATH: &str = "/ui/subject/resolve";
@@ -219,8 +221,10 @@ pub struct ResolveCard {
     pub path: String,
     /// The CSRF token.
     pub csrf: String,
-    /// The page subject (DID or at-URI).
+    /// The page subject (a DID, a record at-URI or a synthetic chat URI).
     pub subject: String,
+    /// A message's convo id, or empty.
+    pub convo: String,
     /// The version a record event names, or empty.
     pub cid: String,
     /// The report list's filters (the report screen's redirect back), or
@@ -266,7 +270,14 @@ fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeC
         .into_iter()
         .filter(|o| match o {
             Outcome::NoAction => true,
-            Outcome::PostRemoved => subject.is_record() && panel.can_takedown,
+            // A record's takedown, or a conversation's (the event and its
+            // status only); a message is never taken down.
+            Outcome::PostRemoved => {
+                matches!(
+                    subject.kind(),
+                    SubjectKind::Record(_) | SubjectKind::Convo { .. }
+                ) && panel.can_takedown
+            }
             Outcome::Suspended | Outcome::TakenDown => account_ok,
             Outcome::Labeled => panel.can_label && !panel.label_choices.is_empty(),
         })
@@ -280,21 +291,34 @@ fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeC
 
 /// The non-closed reports on `subject` in labeler `labeler_id`'s case space
 /// that are not appeals, ascending: `(id, report_type, status, reporter)`.
-async fn open_reports(
+pub(crate) async fn open_reports(
     pool: &PgPool,
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<Vec<(i64, String, String, String)>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT id, report_type, status, reporter_did FROM report
-         WHERE labeler_id = $1 AND did = $2 AND record_path = $3 AND status <> 'closed'
-         ORDER BY id",
-    )
-    .bind(labeler_id)
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .fetch_all(pool)
-    .await?;
+    // On an account, every report whose stored kind is the account's,
+    // which takes a conversation's with convo id '' (it routes and renders
+    // as the account's); closed by id. Else the subject's report key.
+    let which = match subject.kind() {
+        SubjectKind::Account => Pred::sql("did = ")
+            .and_text(subject.did())
+            .and(Pred::sql(sql::account_kind_report_sql(""))),
+        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
+            subject.report_key().pred("")
+        }
+    };
+    let rows: Vec<(i64, String, String, String)> = which
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT id, report_type, status, reporter_did FROM report
+                 WHERE labeler_id = $1 AND {} AND status <> 'closed'
+                 ORDER BY id",
+                which.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().filter(|r| !is_appeal(&r.1)).collect())
 }
 
@@ -318,7 +342,8 @@ pub async fn card_for(
     }
     let mut card = ResolveCard {
         csrf: s.csrf.clone(),
-        subject: subject.label_uri(),
+        subject: subject.to_param(),
+        convo: subject.convo_param().unwrap_or_default().to_owned(),
         cid: panel.cid.clone(),
         outcomes: outcomes(s, subject, panel),
         label_choices: panel.label_choices.clone(),
@@ -435,9 +460,8 @@ pub async fn report_resolve(
     if !actionable(&r.status) || is_appeal(&r.report_type) {
         return refused("This report cannot be resolved here.");
     }
-    let Some(subject) = parse_subject(&super::screens::subject_text(&r.did, &r.record_path)) else {
-        return crate::error::XrpcError::internal().into_response();
-    };
+    let subject = r.key.to_subject();
+    let account_subject = matches!(subject.kind(), SubjectKind::Account);
     let picked = match picked(&st, &s, &subject, &f).await {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -447,7 +471,7 @@ pub async fn report_resolve(
         let primary = i == 0;
         let fields = fields.with("scope", "this").with(
             "apply_account",
-            if o.is_account() && subject.is_record() {
+            if o.is_account() && !account_subject {
                 "on"
             } else {
                 ""
@@ -503,7 +527,7 @@ pub async fn subject_resolve(
         return r;
     }
     let f = Fields::parse(&body);
-    let Some(subject) = parse_subject(f.get("subject")) else {
+    let Some(subject) = parse_subject_in(f.get("subject"), Some(f.get("convo"))) else {
         return refused("Not a DID or a record at-URI.");
     };
     let picked = match picked(&st, &s, &subject, &f).await {
@@ -526,19 +550,22 @@ pub async fn subject_resolve(
     let mut answer = None;
     for (i, (o, fields)) in picked.into_iter().enumerate() {
         let primary = i == 0;
-        let fields = if o.is_account() && subject.is_record() {
-            fields.with("subject", subject.did()).with("cid", "")
+        let fields = if o.is_account() && !matches!(subject.kind(), SubjectKind::Account) {
+            fields
+                .with("subject", subject.did())
+                .with("convo", "")
+                .with("cid", "")
         } else {
             fields
         };
         tracing::info!(event = "ui_subject_resolve", outcome = o.value(), primary, reports = ticked.len(), by = %s.did);
         let r = if primary {
             let closing = Closing {
-                subject: subject.label_uri(),
+                subject: subject.clone(),
                 did: subject.did().to_owned(),
                 ids: ticked.clone(),
                 note: f.text("reporter_note"),
-                back: super::nav::subject_href(subject.label_uri()),
+                back: super::nav::subject_link(&subject),
             };
             super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
         } else {

@@ -103,6 +103,9 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("src/outbox/release.rs", "release", "S6"),
     ("src/reindex/worker.rs", "Row::subject", "S6"),
     ("src/ui/outbox.rs", "subject_of", "S6"),
+    // The timeline's summary type, a display string the stats timeline
+    // computes from the stored kind.
+    ("src/ui/analytics.rs", "account_panels", "S4"),
     // Record URIs only: an account's or a chat subject's event has none.
     ("src/purge/mod.rs", "uris_of", "S1"),
     ("src/relay/followup.rs", "tracked_uris_of", "S1"),
@@ -128,6 +131,13 @@ const ALLOW: &[(&str, &str, &str)] = &[
 /// column without its prefix on purpose (a `LIKE` filter no index serves,
 /// or a `NOT` filter).
 const ALLOW_S8: &[(&str, &str, &str)] = &[
+    // A frozen blob row's parents: the outer record row's URI correlates a
+    // read of the reversal's event, not a lookup of the outbox.
+    (
+        "src/ui/outbox.rs",
+        "OutboxView::gather",
+        "enforcement_outbox.uri",
+    ),
     // queryLabels' prefix patterns: a LIKE filter, the page served by
     // (src, seq).
     ("src/model/labels/store.rs", "query_labels", "label.uri"),

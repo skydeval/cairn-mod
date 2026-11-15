@@ -14,7 +14,7 @@
 <label>Reason <select name="reason"><option value="">any</option>
 {% for r in reasons %}<option value="{{ r.token }}"{% if r.selected %} selected{% endif %}>{{ r.name }}</option>
 {% endfor %}</select></label>
-<label>Subject type <select name="subject_type"><option value="">any</option><option value="account"{% if filter.subject_type == "account" %} selected{% endif %}>account</option><option value="record"{% if filter.subject_type == "record" %} selected{% endif %}>record</option></select></label>
+<label>Subject type <select name="subject_type"><option value="">any</option><option value="account"{% if filter.subject_type == "account" %} selected{% endif %}>account</option><option value="record"{% if filter.subject_type == "record" %} selected{% endif %}>record</option><option value="message"{% if filter.subject_type == "message" %} selected{% endif %}>message</option><option value="conversation"{% if filter.subject_type == "conversation" %} selected{% endif %}>conversation</option></select></label>
 <label>Collection <input name="collection" value="{{ filter.collection }}"></label>
 <label><input type="checkbox" name="mine"{% if filter.mine_on() %} checked{% endif %}> Assigned to me</label>
 <label><input type="checkbox" name="muted"{% if filter.muted_on() %} checked{% endif %}> Show muted</label>

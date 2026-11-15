@@ -181,8 +181,12 @@ impl Row {
     }
 }
 
+/// An enforcement row's subject as the screen shows it: the record's URI,
+/// else the account's DID (only an account or a record writes these rows).
 fn subject_of(did: &str, uri: Option<&str>) -> String {
-    uri.map_or_else(|| did.to_owned(), str::to_owned)
+    crate::model::subject::Enforceable::from_enforcement_row(did, uri)
+        .label_uri()
+        .to_owned()
 }
 
 impl OutboxView {
@@ -397,11 +401,7 @@ pub async fn resolve(State(st): State<UiState>, headers: HeaderMap, body: Bytes)
         ));
     }
     let back = match parse_subject(&field("subject")) {
-        Some(subject) => {
-            let mut q = url::form_urlencoded::Serializer::new(String::new());
-            q.append_pair("subject", &subject.label_uri());
-            format!("/ui/subject?{}", q.finish())
-        }
+        Some(subject) => super::nav::subject_link(&subject),
         None => OUTBOX_PATH.to_owned(),
     };
     match reindex::resolve_note(&st.pool, id, &s.did, reason).await {

@@ -45,7 +45,7 @@ use crate::model::context::{self, Relation};
 use crate::model::record::{check_version, decode_block, value_to_json};
 use crate::model::snapshot::chain::{Answer, Applied, IndexAnswer, ReadOutcome};
 use crate::model::snapshot::live_state;
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, sql};
 
 /// The capture form's target.
 pub const CAPTURE_PATH: &str = "/ui/capture";
@@ -72,16 +72,21 @@ pub async fn own_basis(
     if !subject.is_private_post() {
         return Ok(None);
     }
-    let (record, account): (bool, bool) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM moderation_event
-                        WHERE subject_did = $1 AND subject_record_path = $2),
-                EXISTS (SELECT 1 FROM moderation_event
-                        WHERE subject_did = $1 AND subject_record_path = '')",
-    )
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .fetch_one(conn)
-    .await?;
+    let key = subject.event_key();
+    let er = key.pred("er");
+    let (record, account): (bool, bool) = er
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT EXISTS (SELECT 1 FROM moderation_event er WHERE {}),
+                        EXISTS (SELECT 1 FROM moderation_event ea
+                                WHERE ea.subject_did = $1 AND {})",
+                er.render(2),
+                sql::account_event_sql("ea")
+            ))
+            .bind(subject.did()),
+        )
+        .fetch_one(conn)
+        .await?;
     Ok(if record {
         Some(Basis::Record)
     } else if account {
@@ -125,7 +130,7 @@ impl CaptureRequest {
             .ok()
             .filter(Subject::is_private_post)
             .ok_or_else(not_revealable)?;
-        let uri = subject.uri().unwrap_or_default();
+        let uri = subject.to_param();
         let anchor = match (
             Some(get(&fields, "anchor").trim()).filter(|a| !a.is_empty()),
             Relation::parse(get(&fields, "relation").trim()),
@@ -135,7 +140,7 @@ impl CaptureRequest {
                     .ok()
                     .filter(Subject::is_private_post)
                     .map(|s| {
-                        let u = s.uri().unwrap_or_default();
+                        let u = s.to_param();
                         (s, u, relation)
                     })
                     .ok_or_else(not_revealable)?,
@@ -342,10 +347,11 @@ async fn fetch_refusal(
 ///
 /// A database error.
 pub async fn account_basis(conn: &mut PgConnection, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM moderation_event
-                        WHERE subject_did = $1 AND subject_record_path = '')",
-    )
+                        WHERE subject_did = $1 AND {})",
+        sql::account_event_sql("")
+    ))
     .bind(did)
     .fetch_one(conn)
     .await

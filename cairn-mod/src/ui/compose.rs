@@ -50,6 +50,8 @@
 //! record text, decoded or not. [`EMAIL_WARNING`] is above the inputs,
 //! always.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -71,7 +73,7 @@ use crate::communication::send::{NotDelivered, Outcome};
 use crate::communication::templates::{self, Template as TemplateRow};
 use crate::error::Error;
 use crate::model::events::{Event, EventType, mod_tool};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 
 #[cfg(test)]
 mod tests;
@@ -307,7 +309,7 @@ pub struct CommunicationTemplate<'a> {
 ///
 /// A database error.
 pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result<String, Error> {
-    if subject.is_record() {
+    if !matches!(subject.kind(), SubjectKind::Account) {
         return Ok(String::new());
     }
     let did = subject.did();
@@ -351,7 +353,7 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
 ///
 /// A database error.
 pub async fn panel_for(st: &UiState, s: &Session, subject: &Subject) -> Result<String, Error> {
-    if subject.is_record() || !may_email(s.role) {
+    if !matches!(subject.kind(), SubjectKind::Account) || !may_email(s.role) {
         return Ok(String::new());
     }
     let draft = Draft {

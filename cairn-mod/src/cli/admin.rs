@@ -993,7 +993,10 @@ pub async fn labels_report(
     use std::fmt::Write as _;
     let kind = kind_for_subject(subject);
     let src = labeler_did(config, kind);
-    let uri = subject.label_uri();
+    // The CLI takes accounts and records only, each with a label target.
+    let uri = subject
+        .label_target()
+        .unwrap_or_else(|| subject.did().to_owned());
     let mut conn = pool.acquire().await?;
     let rows = current_labels(&mut conn, src, &uri).await?;
     let mut out = String::new();
@@ -1655,7 +1658,9 @@ mod tests {
             Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
         );
         let mut tx = OrderedTx::begin(pool).await.unwrap();
-        if let Some(uri) = ev.subject.uri() {
+        if let Some(crate::model::subject::Enforceable::Record { uri, .. }) =
+            ev.subject.enforceable()
+        {
             tx.lock_uri(&uri).await.unwrap();
         }
         let w = crate::model::events::write_event(&mut tx, ev)

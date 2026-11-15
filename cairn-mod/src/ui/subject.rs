@@ -37,6 +37,8 @@
 //! Every time shown is as stored (database clock, or a frame's own time
 //! where the log says so); "now" is one database clock read per request.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -55,7 +57,8 @@ use crate::error::Error;
 use crate::intake::wording::{Facts, SnapshotStatus, status_text};
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::snapshot::takedown_reread;
-use crate::model::subject::Subject;
+use crate::model::subject::{Enforceable, Pred, Subject, SubjectKind, SubjectType, sql};
+use crate::outbox;
 use crate::outbox::release;
 use crate::reindex;
 use crate::xrpc::compat::{self, REDACTED_KEY};
@@ -91,12 +94,47 @@ fn when_opt(t: Option<DateTime<Utc>>) -> String {
     t.map_or_else(|| "not given".to_owned(), when)
 }
 
-/// Parse the screen's `subject` (a DID or an at-URI).
+/// Parse a form's or link's `subject` (a DID, a record at-URI or a
+/// synthetic chat URI) with the live bounds, as an action takes it.
 pub fn parse_subject(s: &str) -> Option<Subject> {
-    if s.starts_with("at://") {
-        Subject::record(s).ok()
-    } else {
-        Subject::account(s).ok()
+    parse_subject_in(s, None)
+}
+
+/// [`parse_subject`] with a message's convo id from the form's `convo`
+/// field (empty or absent: none).
+pub fn parse_subject_in(s: &str, convo: Option<&str>) -> Option<Subject> {
+    Subject::parse_live(s, convo.filter(|c| !c.is_empty())).ok()
+}
+
+/// The subject screen's `subject` read leniently ([`Subject::parse_stored`]),
+/// so a stored subject a live bound would refuse still opens; a message's
+/// convo id from `convo`.
+pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
+    let parsed = Subject::parse_stored(s).ok()?;
+    Some(match (parsed.kind(), convo.filter(|c| !c.is_empty())) {
+        (SubjectKind::Message { message_id, .. }, Some(c)) => Subject::from_stored(
+            SubjectType::Message,
+            parsed.did(),
+            "",
+            None,
+            Some(c),
+            Some(message_id),
+        ),
+        (
+            SubjectKind::Account
+            | SubjectKind::Record(_)
+            | SubjectKind::Message { .. }
+            | SubjectKind::Convo { .. },
+            _,
+        ) => parsed,
+    })
+}
+
+/// A record subject's URI.
+pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
+    match subject.kind() {
+        SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
 
@@ -277,8 +315,10 @@ pub struct ViewLine {
 /// from a fixture.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubjectView {
-    /// The DID or at-URI.
+    /// The DID, the record at-URI or the synthetic chat URI.
     pub subject: String,
+    /// A message's convo id, or empty.
+    pub convo: String,
     /// The DID.
     pub did: String,
     /// The stored handle, or empty.
@@ -378,7 +418,11 @@ pub(crate) fn version_fields(
             name: k.clone(),
             value: match v {
                 Value::String(s) => s.clone(),
-                other => other.to_string(),
+                other @ (Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::Array(_)
+                | Value::Object(_)) => other.to_string(),
             },
         })
         .collect();
@@ -456,12 +500,12 @@ impl SubjectView {
         ctx: GatherCtx<'_>,
     ) -> Result<Self, sqlx::Error> {
         let did = subject.did().to_owned();
-        let uri = subject.uri();
-        let label_uri = subject.label_uri();
+        let uri = record_uri(subject);
         let mut v = Self {
-            subject: label_uri.clone(),
+            subject: subject.to_param(),
+            convo: subject.convo_param().unwrap_or_default().to_owned(),
             did: did.clone(),
-            is_record: subject.is_record(),
+            is_record: matches!(subject.kind(), SubjectKind::Record(_)),
             private: subject.is_private_post(),
             review: "none".to_owned(),
             ..Self::default()
@@ -475,29 +519,31 @@ impl SubjectView {
         .flatten()
         .unwrap_or_default();
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
-        v.labels = labels(conn, &label_uri, ctx.private_labeler).await?;
+        if let Some(target) = subject.label_target() {
+            v.labels = labels(conn, &target, ctx.private_labeler).await?;
+        }
         // The other labelers with a case on the subject
         // where the viewer holds a role, each opening the subject there
         // through the switcher.
-        let others: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT l.id, l.display_name FROM labeler l
-             WHERE l.id <> $3 AND EXISTS (SELECT 1 FROM moderation_subject_status s
-                 WHERE s.labeler_id = l.id AND s.did = $1 AND s.record_path = $2)
-               AND EXISTS (SELECT 1 FROM member_effective e
-                           WHERE e.did = $4 AND e.labeler_id = l.id)
-             ORDER BY l.id",
-        )
-        .bind(&did)
-        .bind(subject.status_path())
-        .bind(ctx.labeler_id)
-        .bind(ctx.viewer)
-        .fetch_all(&mut *conn)
-        .await?;
-        let to = {
-            let mut here = url::form_urlencoded::Serializer::new(String::new());
-            here.append_pair("subject", &label_uri);
-            format!("/ui/subject?{}", here.finish())
-        };
+        let key = subject.status_key();
+        let k = key.pred("s");
+        let others: Vec<(i64, String)> = k
+            .bind(
+                sqlx::query_as(&format!(
+                    "SELECT l.id, l.display_name FROM labeler l
+                     WHERE l.id <> $1 AND EXISTS (SELECT 1 FROM moderation_subject_status s
+                         WHERE s.labeler_id = l.id AND {})
+                       AND EXISTS (SELECT 1 FROM member_effective e
+                                   WHERE e.did = $2 AND e.labeler_id = l.id)
+                     ORDER BY l.id",
+                    k.render(3)
+                ))
+                .bind(ctx.labeler_id)
+                .bind(ctx.viewer),
+            )
+            .fetch_all(&mut *conn)
+            .await?;
+        let to = super::nav::subject_link(subject);
         v.other_cases = others
             .into_iter()
             .map(|(id, name)| {
@@ -524,8 +570,8 @@ impl SubjectView {
                 when(t)
             );
         }
-        if let Some(u) = &uri {
-            record_parts(conn, subject, u, ctx, &mut v).await?;
+        if let (Some(u), SubjectKind::Record(r)) = (&uri, subject.kind()) {
+            record_parts(conn, subject, r.collection(), u, ctx, &mut v).await?;
         }
         restore_parts(conn, subject, &mut v).await?;
         hosting(conn, &did, uri.as_deref(), &mut v).await?;
@@ -549,15 +595,20 @@ async fn status(
         Vec<String>,
         DateTime<Utc>,
     );
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT review_state, takendown, suspend_until, mute_until, comment, tags, created_at
-         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
-    )
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .bind(labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let key = subject.status_key();
+    let k = key.pred("");
+    let row: Option<Row> = k
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT review_state, takendown, suspend_until, mute_until, comment, tags,
+                        created_at
+                 FROM moderation_subject_status WHERE labeler_id = $1 AND {}",
+                k.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
     if let Some((review, takendown, suspend, mute, comment, tags, created)) = row {
         v.review = review;
         v.takendown = takendown;
@@ -595,22 +646,24 @@ async fn labels(
     );
     // Every labeler's labels, grouped by labeler and
     // identity (the primary first, the public identity before its twin).
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT latest.src, latest.cid, latest.val, latest.exp, l.display_name, i.side
-         FROM (
-             SELECT DISTINCT ON (src, cid, val) src, cid, val, neg, exp, id
-             FROM label WHERE uri = $1
-             ORDER BY src, cid, val, id DESC
-         ) latest
-         LEFT JOIN labeler_identity i ON i.did = latest.src
-         LEFT JOIN labeler l ON l.id = i.labeler_id
-         WHERE NOT latest.neg
-           AND (latest.exp IS NULL OR latest.exp::timestamptz > clock_timestamp())
-         ORDER BY l.id NULLS LAST, i.side = 'private', latest.src, latest.id",
-    )
-    .bind(uri)
-    .fetch_all(conn)
-    .await?;
+    let on = crate::model::labels::keys::uri_sql("", uri);
+    let rows: Vec<Row> = on
+        .bind(sqlx::query_as(&format!(
+            "SELECT latest.src, latest.cid, latest.val, latest.exp, l.display_name, i.side
+             FROM (
+                 SELECT DISTINCT ON (src, cid, val) src, cid, val, neg, exp, id
+                 FROM label WHERE {}
+                 ORDER BY src, cid, val, id DESC
+             ) latest
+             LEFT JOIN labeler_identity i ON i.did = latest.src
+             LEFT JOIN labeler l ON l.id = i.labeler_id
+             WHERE NOT latest.neg
+               AND (latest.exp IS NULL OR latest.exp::timestamptz > clock_timestamp())
+             ORDER BY l.id NULLS LAST, i.side = 'private', latest.src, latest.id",
+            on.render(1)
+        )))
+        .fetch_all(conn)
+        .await?;
     let mut last = None;
     Ok(rows
         .into_iter()
@@ -646,19 +699,24 @@ async fn pds_state(
     subject: &Subject,
     v: &mut SubjectView,
 ) -> Result<(), sqlx::Error> {
+    // Only an account or a record has push rows.
+    let Some(e) = subject.enforceable() else {
+        return Ok(());
+    };
+    let rows_of = match &e {
+        Enforceable::Account { did } => Pred::sql("kind = 'account' AND did = ").and_text(did),
+        Enforceable::Record { uri, .. } => outbox::record_sql("", uri),
+    };
     type Row = (String, bool, bool, bool, bool, bool, bool, bool);
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT target_url, applied, pushed_applied, pushed_generation >= generation,
-                dead, reconcile_failed, restore_frozen, uncertain_until <> '-infinity'
-         FROM enforcement_outbox
-         WHERE (kind = 'account' AND did = $1 AND $2::text IS NULL)
-            OR (kind = 'record' AND uri = $2)
-         ORDER BY id",
-    )
-    .bind(subject.did())
-    .bind(subject.uri())
-    .fetch_all(&mut *conn)
-    .await?;
+    let rows: Vec<Row> = rows_of
+        .bind(sqlx::query_as(&format!(
+            "SELECT target_url, applied, pushed_applied, pushed_generation >= generation,
+                    dead, reconcile_failed, restore_frozen, uncertain_until <> '-infinity'
+             FROM enforcement_outbox WHERE {} ORDER BY id",
+            rows_of.render(1)
+        )))
+        .fetch_all(&mut *conn)
+        .await?;
     for (url, applied, pushed, confirmed, dead, failed, frozen, uncertain) in rows {
         let want = if applied { "taken down" } else { "lifted" };
         let state = if dead {
@@ -682,17 +740,8 @@ async fn pds_state(
     if !v.takendown {
         return Ok(());
     }
-    let unmatched: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM outbox_note
-                        WHERE kind = 'pds_target_unmatched' AND did = $1
-                          AND uri IS NOT DISTINCT FROM $2)",
-    )
-    .bind(subject.did())
-    .bind(subject.uri())
-    .fetch_one(conn)
-    .await?;
-    if unmatched {
-        let val = if !subject.is_record() && v.suspended {
+    if target_unmatched(conn, &e).await? {
+        let val = if matches!(e, Enforceable::Account { .. }) && v.suspended {
             crate::model::label_values::SUSPEND
         } else {
             crate::model::label_values::TAKEDOWN
@@ -702,18 +751,42 @@ async fn pds_state(
     Ok(())
 }
 
+/// Whether a takedown of `e` found no matching PDS target (its
+/// `pds_target_unmatched` note).
+async fn target_unmatched(conn: &mut PgConnection, e: &Enforceable) -> Result<bool, sqlx::Error> {
+    match e {
+        Enforceable::Account { did } => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM outbox_note
+                                WHERE kind = 'pds_target_unmatched' AND did = $1 AND uri IS NULL)",
+            )
+            .bind(did)
+            .fetch_one(conn)
+            .await
+        }
+        Enforceable::Record { did, uri, .. } => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM outbox_note
+                                WHERE kind = 'pds_target_unmatched' AND did = $1 AND uri = $2)",
+            )
+            .bind(did)
+            .bind(uri)
+            .fetch_one(conn)
+            .await
+        }
+    }
+}
+
 /// A record's history, live state, reports, capture and re-read note.
 async fn record_parts(
     conn: &mut PgConnection,
     subject: &Subject,
+    collection: &str,
     uri: &str,
     ctx: GatherCtx<'_>,
     v: &mut SubjectView,
 ) -> Result<(), sqlx::Error> {
-    let collection = subject
-        .record_path()
-        .map(|p| p.collection().to_owned())
-        .unwrap_or_default();
+    let collection = collection.to_owned();
     type State = (
         Option<String>,
         Option<DateTime<Utc>>,
@@ -914,14 +987,20 @@ async fn record_parts(
 
     // The capture before a takedown, shown only while a takedown of the
     // record or its account stands.
-    let stands: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND takendown AND (record_path = '' OR record_path = $2))",
-    )
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .fetch_one(&mut *conn)
-    .await?;
+    let own = subject.status_key();
+    let k = own.pred("");
+    let stands: bool = k
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                                WHERE did = $1 AND takendown AND (({}) OR ({})))",
+                sql::account_status_sql(""),
+                k.render(2)
+            ))
+            .bind(subject.did()),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
     if stands {
         capture_lines(conn, uri, capture, capture_at, capture_pds, v).await?;
     }
@@ -1052,6 +1131,10 @@ async fn restore_parts(
         bool,
         bool,
     );
+    // Re-index checks and notes are about an account or a record only.
+    let Some(e) = subject.enforceable() else {
+        return Ok(());
+    };
     let row: Option<Row> = sqlx::query_as(
         "SELECT prism_state, prism_last_answer, prism_changed_at, prism_waiting_since,
                 prism_next_attempt_at, prism_updated_at, prism_read_at,
@@ -1061,10 +1144,10 @@ async fn restore_parts(
                 coalesce(prism_state = 'restoring' AND prism_last_answer = 'failed'
                          AND prism_failing_since <= clock_timestamp() - $3, false)
          FROM prism_reindex_check
-         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2",
+         WHERE subject_did = $1 AND coalesce(subject_uri, '') = $2",
     )
-    .bind(subject.did())
-    .bind(subject.uri())
+    .bind(e.did())
+    .bind(e.uri().unwrap_or_default())
     .bind(reindex::FAILING_FOR)
     .fetch_optional(&mut *conn)
     .await?;
@@ -1132,10 +1215,7 @@ async fn restore_parts(
             failing,
         });
     }
-    let notes = match subject.enforceable() {
-        Some(e) => reindex::shown_notes(conn, &e).await?,
-        None => Vec::new(),
-    };
+    let notes = reindex::shown_notes(conn, &e).await?;
     for n in notes {
         let text = match n.cause.as_str() {
             "prism_abandoned" => reindex::NoteCause::PrismAbandoned.text(),
@@ -1289,8 +1369,11 @@ pub struct SubjectTemplate<'a> {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SubjectQuery {
-    /// A DID or an at-URI.
+    /// A DID, a record at-URI or a synthetic chat URI.
     pub subject: String,
+    /// A message's convo id, when it has one.
+    #[serde(default)]
+    pub convo: Option<String>,
 }
 
 /// An account's Standing tab.
@@ -1300,9 +1383,12 @@ pub fn standing_link(did: &str) -> String {
     format!("{}?{}", super::standing::STANDING_PATH, s.finish())
 }
 
-pub(crate) fn refresh_url(subject: &str) -> String {
+pub(crate) fn refresh_url(view: &SubjectView) -> String {
     let mut s = url::form_urlencoded::Serializer::new(String::new());
-    s.append_pair("subject", subject);
+    s.append_pair("subject", &view.subject);
+    if !view.convo.is_empty() {
+        s.append_pair("convo", &view.convo);
+    }
     format!("/ui/subject/refresh?{}", s.finish())
 }
 
@@ -1352,7 +1438,7 @@ pub async fn subject(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let Some(subject) = parse_subject(&q.subject) else {
+    let Some(subject) = parse_shown(&q.subject, q.convo.as_deref()) else {
         // A handle: resolved both ways to its account's DID,
         // then the account's screen; never guessed.
         let typed = q.subject.trim().trim_start_matches('@');
@@ -1414,12 +1500,9 @@ pub async fn subject(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
-    let refresh = refresh_url(&view.subject);
-    let subject_link = {
-        let mut q = url::form_urlencoded::Serializer::new(String::new());
-        q.append_pair("subject", &view.subject);
-        format!("/ui/subject?{}", q.finish())
-    };
+    let refresh = refresh_url(&view);
+    let subject_link = super::nav::subject_link(&subject);
+    let account = matches!(subject.kind(), SubjectKind::Account);
     // The pending schedule and Add to workspace,
     // above the action panels.
     let actions =
@@ -1427,10 +1510,10 @@ pub async fn subject(
             Ok(x) => format!("{x}{actions}"),
             Err(e) => return e.into_response(),
         };
-    let inbox_link = if subject.is_record() {
-        String::new()
-    } else {
+    let inbox_link = if account {
         super::inbox::inbox_link(subject.did())
+    } else {
+        String::new()
     };
     let appeal = match super::inbox::form_for(&st.pool, &s.did, &subject, &subject_link).await {
         Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
@@ -1445,13 +1528,13 @@ pub async fn subject(
         Ok(None) => String::new(),
         Err(e) => return Error::from(e).into_response(),
     };
-    let account_stats = if subject.is_record() {
-        String::new()
-    } else {
+    let account_stats = if account {
         match super::analytics::account_panels(&st, s.labeler_id, subject.did()).await {
             Ok(a) => a,
             Err(e) => return e.into_response(),
         }
+    } else {
+        String::new()
     };
     let communication = match super::compose::section_for(&st, &s, &subject).await {
         Ok(c) => c,
@@ -1474,10 +1557,10 @@ pub async fn subject(
             actions: &actions,
             reveal: &reveal,
             account_stats: &account_stats,
-            standing_link: &if subject.is_record() {
-                String::new()
-            } else {
+            standing_link: &if account {
                 standing_link(subject.did())
+            } else {
+                String::new()
             },
             inbox_link: &inbox_link,
             subject_link: &subject_link,
@@ -1500,20 +1583,23 @@ pub async fn refresh(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let Some(subject) = parse_subject(&q.subject) else {
+    let Some(subject) = parse_shown(&q.subject, q.convo.as_deref()) else {
         return bad_subject();
     };
+    // A chat subject has no PDS record or profile to read.
+    let readable = subject.enforceable().is_some();
     if let Some(svc) = &st.service
-        && st.refresh_gate.take(&subject.label_uri())
+        && readable
+        && st.refresh_gate.take(&subject.to_param())
         && let Err(e) = svc.refresh(&subject).await
     {
-        tracing::warn!(event = "subject_refresh_failed", subject = %subject.label_uri(), status = %e.status());
+        tracing::warn!(event = "subject_refresh_failed", subject = %subject.to_param(), status = %e.status());
     }
     let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let refresh = refresh_url(&view.subject);
+    let refresh = refresh_url(&view);
     no_store(render(
         StatusCode::OK,
         &SubjectPanelTemplate {

@@ -44,7 +44,7 @@
 <h2>Create a queue</h2>
 <form method="post" action="/ui/queues/create" class="create-form" hx-post="/ui/queues/create">{% call csrf_input() %}
 <label>Name <input name="name" required></label>
-<fieldset><legend>Subject types</legend><label><input type="checkbox" name="subject_type" value="account"> account</label> <label><input type="checkbox" name="subject_type" value="record"> record</label></fieldset>
+<fieldset><legend>Subject types</legend><label><input type="checkbox" name="subject_type" value="account"> account</label> <label><input type="checkbox" name="subject_type" value="record"> record</label> <label><input type="checkbox" name="subject_type" value="message"> message</label> <label><input type="checkbox" name="subject_type" value="conversation"> conversation</label></fieldset>
 <label>Collection <select name="collection"><option value="">any</option>{% for c in collections %}<option value="{{ c.nsid }}">{{ c.nsid }}{% if !c.mark.is_empty() %} ({{ c.mark }}){% endif %}</option>{% endfor %}</select></label>
 <label>Reasons (comma-separated tokens) <input name="report_types"></label>
 <label>Reporter tags <input name="reporter_tags"></label>
