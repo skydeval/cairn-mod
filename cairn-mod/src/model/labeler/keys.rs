@@ -41,6 +41,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
+use super::registry::Side;
 use super::{CONFIG_CHANNEL, notify};
 use crate::auth::key::{KeyFileError, SigningKey, euid};
 use crate::db::audit::{NewConfigChange, append_config_change};
@@ -424,8 +425,8 @@ pub struct IdentityRow {
     pub uuid: String,
     /// Its labeler.
     pub labeler_id: i64,
-    /// `public` or `private`.
-    pub side: String,
+    /// Which identity of its labeler.
+    pub side: Side,
     /// Its DID.
     pub did: String,
     /// Its host.
@@ -455,16 +456,18 @@ const IDENTITY_COLUMNS: &str = "id, uuid::text, labeler_id, side, did, host, doc
 
 type IdentityTuple = (i64, String, i64, String, String, String, String);
 
-fn identity_of(t: IdentityTuple) -> IdentityRow {
-    IdentityRow {
+fn identity_of(t: IdentityTuple) -> Result<IdentityRow, sqlx::Error> {
+    let side =
+        Side::parse(&t.3).ok_or_else(|| sqlx::Error::Decode(format!("side {:?}", t.3).into()))?;
+    Ok(IdentityRow {
         id: t.0,
         uuid: t.1,
         labeler_id: t.2,
-        side: t.3,
+        side,
         did: t.4,
         host: t.5,
         doc_mode: t.6,
-    }
+    })
 }
 
 /// Every identity, by id.
@@ -478,7 +481,7 @@ pub async fn identities(conn: &mut PgConnection) -> Result<Vec<IdentityRow>, sql
     ))
     .fetch_all(conn)
     .await?;
-    Ok(rows.into_iter().map(identity_of).collect())
+    rows.into_iter().map(identity_of).collect()
 }
 
 /// The identity whose DID is `did`.
@@ -496,7 +499,7 @@ pub async fn identity_by_did(
     .bind(did)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(identity_of))
+    row.map(identity_of).transpose()
 }
 
 async fn identity_by_id(
@@ -509,7 +512,7 @@ async fn identity_by_id(
     .bind(id)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(identity_of))
+    row.map(identity_of).transpose()
 }
 
 type KeyTuple = (i64, i64, i32, String, Option<String>, String);

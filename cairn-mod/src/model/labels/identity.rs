@@ -18,7 +18,9 @@
 //! `tools.kryphocron.*` record goes to the labeler's private twin, anything
 //! else (every DID included) to its public identity; a labeler with no twin
 //! is refused a private subject before any read or lock
-//! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`).
+//! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`). A record inside a
+//! permissioned space (`at://<did>/space/…`) routes to no identity on any
+//! labeler ([`RouteError::OutOfScope`], `400 SubjectOutOfScope`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,10 +42,16 @@ pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 /// prism's source binding).
 pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
+/// The first path segment of an AT-URI that names a record inside a
+/// permissioned space (`at://<did>/space/…`). Such a URI is not a public
+/// record, and no labeler identity serves it.
+pub const SPACE_SEGMENT: &str = "space";
+
 /// The labeler of a subject: a record whose collection
 /// starts with `tools.kryphocron.` goes to the private labeler; any other
 /// record and every account (DID) to the public one. By subject, never by
-/// value.
+/// value. A [`Subject`]'s collection is always a moderable NSID, so it is
+/// never a space URI.
 pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
     match subject.record_path() {
         Some(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
@@ -52,15 +60,21 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 }
 
 /// The labeler of a label subject string: an `at://<did>/<collection>/…`
-/// URI routes by its collection as [`kind_for_subject`] does; a DID (or
-/// anything else) is public.
-pub fn kind_for_uri(uri: &str) -> LabelerKind {
+/// URI routes by its collection as [`kind_for_subject`] does; a DID is
+/// public.
+///
+/// # Errors
+///
+/// [`RouteError::OutOfScope`] for a URI whose first path segment is
+/// [`SPACE_SEGMENT`]: it never routes to the public identity.
+pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
     let collection = uri
         .strip_prefix("at://")
-        .and_then(|rest| rest.split('/').nth(1));
+        .and_then(|rest| rest.split(['/', '?', '#']).nth(1));
     match collection {
-        Some(c) if c.starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
-        _ => LabelerKind::Public,
+        Some(c) if c.starts_with(PRIVATE_COLLECTION_PREFIX) => Ok(LabelerKind::Private),
+        Some(SPACE_SEGMENT) => Err(RouteError::OutOfScope),
+        _ => Ok(LabelerKind::Public),
     }
 }
 
@@ -153,18 +167,26 @@ pub enum RouteError {
     /// The labeler's keys are not loaded: it cannot sign now.
     #[error("this labeler cannot sign labels now")]
     Unavailable,
+    /// A subject no labeler identity serves (a record in a permissioned
+    /// space).
+    #[error("this subject is not labeled here")]
+    OutOfScope,
 }
 
 /// The refusal text of a private subject on a labeler with no twin.
 pub const NO_TWIN: &str = "this labeler does not moderate private posts; report to another labeler";
 
+/// The refusal text of a subject no labeler identity serves.
+pub const OUT_OF_SCOPE: &str = "this subject is not labeled here";
+
 impl RouteError {
-    /// The XRPC answer: `400 SubjectOutOfScope` for [`RouteError::NoTwin`],
-    /// `503 LabelerKeyUnavailable` (retryable) for
-    /// [`RouteError::Unavailable`].
+    /// The XRPC answer: `400 SubjectOutOfScope` for [`RouteError::NoTwin`]
+    /// and [`RouteError::OutOfScope`], `503 LabelerKeyUnavailable`
+    /// (retryable) for [`RouteError::Unavailable`].
     pub fn to_xrpc(self) -> XrpcError {
         match self {
             Self::NoTwin => XrpcError::bad_request("SubjectOutOfScope", NO_TWIN),
+            Self::OutOfScope => XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE),
             Self::Unavailable => XrpcError::unavailable(
                 "LabelerKeyUnavailable",
                 "this labeler cannot sign labels now; try again later",
@@ -289,9 +311,9 @@ impl Labelers {
     ///
     /// [`RouteError::NoTwin`] for a private subject of a labeler with no
     /// twin; [`RouteError::Unavailable`] for a labeler whose keys are not
-    /// loaded.
+    /// loaded; [`RouteError::OutOfScope`] as [`kind_for_uri`].
     pub fn route_uri(&self, labeler_id: i64, uri: &str) -> Result<LabelerIdentity, RouteError> {
-        let kind = kind_for_uri(uri);
+        let kind = kind_for_uri(uri)?;
         if labeler_id == PRIMARY {
             return Ok(self.get(kind).clone());
         }
@@ -376,13 +398,21 @@ impl Labelers {
     }
 
     /// The labeler of the label subject `uri` ([`kind_for_uri`]).
-    pub fn for_uri(&self, uri: &str) -> &LabelerIdentity {
-        self.get(kind_for_uri(uri))
+    ///
+    /// # Errors
+    ///
+    /// As [`kind_for_uri`].
+    pub fn for_uri(&self, uri: &str) -> Result<&LabelerIdentity, RouteError> {
+        Ok(self.get(kind_for_uri(uri)?))
     }
 
     /// The DID of `uri`'s labeler, for reads of its label rows.
-    pub fn did_for_uri(&self, uri: &str) -> &str {
-        &self.for_uri(uri).did
+    ///
+    /// # Errors
+    ///
+    /// As [`kind_for_uri`].
+    pub fn did_for_uri(&self, uri: &str) -> Result<&str, RouteError> {
+        Ok(&self.for_uri(uri)?.did)
     }
 
     /// The identity whose DID is `did`, if any.
@@ -503,12 +533,12 @@ mod tests {
         assert_eq!(kind_for_subject(&public), LabelerKind::Public);
         assert_eq!(kind_for_subject(&account), LabelerKind::Public);
         for s in [&private, &public, &account] {
-            assert_eq!(kind_for_uri(&s.label_uri()), kind_for_subject(s));
+            assert_eq!(kind_for_uri(&s.label_uri()), Ok(kind_for_subject(s)));
         }
         // Any tools.kryphocron.* collection, as prism binds it; nothing else.
         assert_eq!(
             kind_for_uri("at://did:plc:a/tools.kryphocron.graph.other/x"),
-            LabelerKind::Private
+            Ok(LabelerKind::Private)
         );
         for uri in [
             "did:plc:a",
@@ -518,13 +548,52 @@ mod tests {
             "at://tools.kryphocron.feed.postPrivate",
             "tools.kryphocron.feed.postPrivate",
         ] {
-            assert_eq!(kind_for_uri(uri), LabelerKind::Public, "{uri}");
+            assert_eq!(kind_for_uri(uri), Ok(LabelerKind::Public), "{uri}");
         }
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
         assert_eq!(l.for_subject(&private).did, "did:web:b");
-        assert_eq!(l.did_for_uri(&public.label_uri()), "did:web:a");
-        assert_eq!(l.did_for_uri(did), "did:web:a");
+        assert_eq!(l.did_for_uri(&public.label_uri()), Ok("did:web:a"));
+        assert_eq!(l.did_for_uri(did), Ok("did:web:a"));
+    }
+
+    /// A record in a permissioned space is refused by every routing
+    /// function, on every labeler, rather than routed to a public identity.
+    #[test]
+    fn space_uris_route_nowhere() {
+        let k = Arc::new(SigningKey::from_bytes([1; 32]));
+        let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k.clone())
+            .with_labeler(2, ("did:web:c", k.clone()), Some(("did:web:d", k.clone())))
+            .with_labeler(3, ("did:web:e", k), None);
+        for uri in [
+            "at://did:plc:a/space/did:plc:owner/app.bsky.feed.post/3k",
+            "at://did:plc:a/space/x",
+            "at://did:plc:a/space",
+            "at://did:plc:a/space?x=1",
+            "at://did:plc:a/space#frag",
+        ] {
+            assert_eq!(kind_for_uri(uri), Err(RouteError::OutOfScope), "{uri}");
+            assert_eq!(l.for_uri(uri).unwrap_err(), RouteError::OutOfScope);
+            assert_eq!(l.did_for_uri(uri).unwrap_err(), RouteError::OutOfScope);
+            for labeler in [PRIMARY, 2, 3] {
+                assert_eq!(
+                    l.route_uri(labeler, uri).unwrap_err(),
+                    RouteError::OutOfScope,
+                    "{uri} on {labeler}"
+                );
+            }
+        }
+        // Only the first path segment counts.
+        for uri in [
+            "at://did:plc:a/app.bsky.feed.post/space",
+            "at://did:plc:a/spaces/x",
+            "at://space/app.bsky.feed.post/x",
+        ] {
+            assert_eq!(kind_for_uri(uri), Ok(LabelerKind::Public), "{uri}");
+        }
+        let e = RouteError::OutOfScope.to_xrpc();
+        assert_eq!(e.status().as_u16(), 400);
+        assert_eq!(e.body().error, "SubjectOutOfScope");
     }
 
     /// (labeler, subject) → identity. The primary routes

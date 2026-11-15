@@ -655,14 +655,16 @@ pub async fn backfill(pool: &PgPool) -> Result<Backfilled, sqlx::Error> {
                 break;
             };
             let last = *last;
+            // A subject no identity serves gets no asker.
             let (ids, asks): (Vec<i64>, Vec<i64>) = rows
                 .iter()
-                .map(|(id, uri)| {
+                .filter_map(|(id, uri)| {
                     let ask = match uri.as_deref().map(kind_for_uri) {
-                        Some(LabelerKind::Private) => private,
-                        _ => public,
+                        Some(Ok(LabelerKind::Private)) => private,
+                        Some(Ok(LabelerKind::Public)) | None => public,
+                        Some(Err(_)) => return None,
                     };
-                    (*id, ask)
+                    Some((*id, ask))
                 })
                 .unzip();
             out.ask_as += sqlx::query(
