@@ -328,21 +328,29 @@ pub async fn form_for(
     subject: &Subject,
     back: &str,
 ) -> Result<Option<AppealForm>, sqlx::Error> {
+    // Appeals are of an account or a record only.
+    if subject.enforceable().is_none() {
+        return Ok(None);
+    }
     let mut conn = pool.acquire().await?;
     type Row = (i64, String, Vec<String>, Option<String>, DateTime<Utc>);
     // The primary's events: the UI files its appeals through the primary's
     // route until the labeler-aware action panel.
-    let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT id, action, create_label_vals, subject_cid, created_at FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
-           AND labeler_id = $3
-         ORDER BY id DESC"
-    ))
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .bind(crate::model::labeler::PRIMARY)
-    .fetch_all(&mut *conn)
-    .await?;
+    let key = subject.event_key();
+    let k = key.pred("");
+    let rows: Vec<Row> = k
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT id, action, create_label_vals, subject_cid, created_at
+                 FROM moderation_event
+                 WHERE labeler_id = $1 AND {} AND {APPEALABLE_SQL}
+                 ORDER BY id DESC",
+                k.render(2)
+            ))
+            .bind(crate::model::labeler::PRIMARY),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -359,7 +367,7 @@ pub async fn form_for(
         })
         .collect();
     Ok(Some(AppealForm {
-        subject: subject.label_uri(),
+        subject: subject.to_param(),
         cid,
         choices,
         back: back.to_owned(),

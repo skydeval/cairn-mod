@@ -2,7 +2,7 @@
 <h2>{% if card.in_layout %}{% let card_label = "Resolve" %}{% include "layout_grip.html" %}{% endif %}Resolve</h2>
 <p class="hint">Tick what was done: one outcome or several (say, the post removed and the account suspended). One submit does them all and closes {% if card.reports.is_empty() %}this report{% else %}the reports ticked below{% endif %}, linked to the action, so the reporter's inbox shows the outcome.</p>
 <form method="post" action="{{ card.path }}" class="resolve-form" hx-post="{{ card.path }}"><input type="hidden" name="csrf" value="{{ card.csrf }}">
-<input type="hidden" name="subject" value="{{ card.subject }}">
+<input type="hidden" name="subject" value="{{ card.subject }}">{% if !card.convo.is_empty() %}<input type="hidden" name="convo" value="{{ card.convo }}">{% endif %}
 <input type="hidden" name="cid" value="{{ card.cid }}">
 {% if !card.back.is_empty() %}<input type="hidden" name="back" value="{{ card.back }}">
 {% endif %}{% if !card.reports.is_empty() %}<fieldset class="resolve-reports"><legend>Open reports</legend>

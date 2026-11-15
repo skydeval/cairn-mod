@@ -40,6 +40,8 @@
 //! UseTakedownEvent`; the permission check runs first, so this gate
 //! leaves them to that check.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use sqlx::PgConnection;
 
 use crate::error::XrpcError;
@@ -569,9 +571,12 @@ pub fn non_member_may_call(nsid: &str) -> bool {
 
 /// Whether `subject` is an `app.bsky.feed.generator` record.
 pub fn is_feed_generator(subject: &Subject) -> bool {
-    subject
-        .record_path()
-        .is_some_and(|r| r.collection() == FEED_GENERATOR)
+    match subject.kind() {
+        crate::model::subject::SubjectKind::Record(r) => r.collection() == FEED_GENERATOR,
+        crate::model::subject::SubjectKind::Account
+        | crate::model::subject::SubjectKind::Message { .. }
+        | crate::model::subject::SubjectKind::Convo { .. } => false,
+    }
 }
 
 /// Whether a stored record path (`collection/rkey`, `''` for an account)

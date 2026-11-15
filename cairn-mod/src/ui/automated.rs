@@ -31,6 +31,8 @@
 //! page says so and offers the email in a composer to send alone. A failed
 //! email never undoes the takedown.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -44,7 +46,7 @@ use super::email::AutomatedEmailValues;
 use super::strikes::{self, Severity};
 use super::{UiState, no_store, page, signed_in};
 use crate::model::strikes::{Hours, Thresholds};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 
 #[cfg(test)]
 mod tests;
@@ -132,9 +134,11 @@ pub struct Input {
 
 /// The kind of record a collection holds, as the stock UI names it.
 pub fn subject_name(subject: &Subject) -> String {
-    match subject.record_path().map(|r| r.collection().to_owned()) {
-        None => "account".to_owned(),
-        Some(c) => match c.as_str() {
+    match subject.kind() {
+        SubjectKind::Account => "account".to_owned(),
+        SubjectKind::Message { .. } => "message".to_owned(),
+        SubjectKind::Convo { .. } => "conversation".to_owned(),
+        SubjectKind::Record(r) => match r.collection() {
             "app.bsky.feed.post" | "tools.kryphocron.feed.postPrivate" => "post",
             "app.bsky.graph.list" => "list",
             "app.bsky.feed.generator" => "feed",
@@ -470,8 +474,8 @@ pub async fn input_for(
         .as_ref()
         .and_then(|r| r.crossed)
         .map(|h| (t.tier_at(total).map_or(0, |(c, _)| c), h));
-    let account_permanent =
-        !subject.is_record() && duration.trim().parse::<i64>().map_or(true, |h| h == 0);
+    let account_permanent = matches!(subject.kind(), SubjectKind::Account)
+        && duration.trim().parse::<i64>().map_or(true, |h| h == 0);
     let handle: String = sqlx::query_scalar::<_, Option<String>>(
         "SELECT handle FROM stored_did_document WHERE did = $1",
     )

@@ -52,6 +52,8 @@
 //! redirects back to the screen, a refusal answers its status with the
 //! service layer's error name and message.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -67,17 +69,17 @@ use super::report_actions::{
 use super::reports::{
     REPORTS_PATH, ReportsForm, active_members, queue_label, queue_names, visible_queues,
 };
-use super::screens::{failed, href, subject_text, when};
+use super::screens::{failed, href, when};
 use super::session::Session;
 use super::status::StatusView;
-use super::subject::{SubjectPanelTemplate, TRIGGER_OPEN, parse_subject, refresh_url, view_for};
+use super::subject::{SubjectPanelTemplate, TRIGGER_OPEN, refresh_url, view_for};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::Permission;
 use crate::error::{Error, XrpcError};
 use crate::model::queues::QueueAccess;
 use crate::model::reports::store::ReportRef;
 use crate::model::reports::{ActivityType, ReportStatus, check_no_nul};
-use crate::model::subject::Subject;
+use crate::model::subject::SubjectKind;
 use crate::xrpc::moderation::{Params, cursor};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as, list_activity_rows};
 use crate::xrpc::report::claims::{check_claim, claim_as, unclaim_as};
@@ -546,8 +548,8 @@ pub async fn gather(
             href(&format!("{REPORTS_PATH}/{}", r.id), &pairs)
         })
         .unwrap_or_default();
-    let subject = parse_subject(&subject_text(&r.did, &r.record_path));
-    let revealed = subject.as_ref().is_some_and(Subject::is_private_post);
+    let subject = r.key.to_subject();
+    let revealed = subject.is_private_post();
     let mut moves = Vec::new();
     if status != Some(ReportStatus::Closed) {
         moves.push(MoveOption {
@@ -566,7 +568,7 @@ pub async fn gather(
     }
     let (prev, next) = neighbours(pool, s.labeler_id, r, &q.list, &s.did).await?;
     let queue_types = queue_types(pool, r).await?;
-    let cid: Option<String> = match subject.as_ref().and_then(Subject::uri) {
+    let cid: Option<String> = match super::subject::record_uri(&subject) {
         Some(uri) => {
             sqlx::query_scalar(
                 "SELECT coalesce(
@@ -596,7 +598,7 @@ pub async fn gather(
         queue: queue_label(&names, r.queue_id),
         reporter: r.reporter_did.clone(),
         comment: r.comment.clone().unwrap_or_default(),
-        subject: subject_text(&r.did, &r.record_path),
+        subject: r.key.to_param(),
         created: when(Some(r.created_at)),
         updated: when(Some(r.updated_at)),
         action_note: r.action_note.clone().unwrap_or_default(),
@@ -642,14 +644,12 @@ pub async fn report(
         Ok(d) => d,
         Err(e) => return failed(e),
     };
-    let Some(subject) = parse_subject(&detail.subject) else {
-        return XrpcError::internal().into_response();
-    };
+    let subject = r.key.to_subject();
     let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let refresh = refresh_url(&view.subject);
+    let refresh = refresh_url(&view);
     let rendered = (|| -> Result<(String, String), askama::Error> {
         let panel = SubjectPanelTemplate {
             view: &view,
@@ -700,7 +700,7 @@ pub async fn report(
             path: format!("{REPORTS_PATH}/{id}/action"),
             back: detail.back.clone(),
             types: detail.types.clone(),
-            is_record: subject.is_record(),
+            not_account: !matches!(subject.kind(), SubjectKind::Account),
             reporter_warning: detail.public_warning.clone(),
         };
         let Ok(a) = (ActionPanelTemplate {

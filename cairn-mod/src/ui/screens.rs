@@ -37,6 +37,7 @@ use serde::Deserialize;
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
 use crate::error::Error;
+use crate::model::subject::{StatusKey, keys, sql};
 use crate::xrpc::compat;
 use crate::xrpc::moderation::{self, EVENT_TYPES, EventRow, Params, QueueFilter};
 
@@ -69,14 +70,6 @@ pub(crate) fn when(t: Option<DateTime<Utc>>) -> String {
         || "never".to_owned(),
         |t| t.to_rfc3339_opts(SecondsFormat::Secs, true),
     )
-}
-
-pub(crate) fn subject_text(did: &str, record_path: &str) -> String {
-    if record_path.is_empty() {
-        did.to_owned()
-    } else {
-        format!("at://{did}/{record_path}")
-    }
 }
 
 /// A filter error is the member's to fix (`400` page); anything else is
@@ -190,9 +183,10 @@ pub struct QueueLine {
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
-/// `queued`, `assigned`, `escalated`) of each subject in `subjects`
-/// (`(did, record_path)`), in one read: each assignee with whether it is
-/// still an active member, by DID; labeler `labeler_id`'s tickets only.
+/// `queued`, `assigned`, `escalated`) of each status in `subjects`, paired
+/// with its reports by the report key of the status's kind, in one read:
+/// each assignee with whether it is still an active member, by DID;
+/// labeler `labeler_id`'s tickets only.
 ///
 /// # Errors
 ///
@@ -200,25 +194,40 @@ pub struct QueueLine {
 pub async fn claims_by_subject(
     pool: &sqlx::PgPool,
     labeler_id: i64,
-    subjects: &[(String, String)],
-) -> Result<HashMap<(String, String), Vec<(String, bool)>>, sqlx::Error> {
-    let (dids, paths): (Vec<String>, Vec<String>) = subjects.iter().cloned().unzip();
-    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
-        "SELECT DISTINCT r.did, r.record_path, r.assigned_to, m.did IS NOT NULL
-         FROM unnest($1::text[], $2::text[]) AS k(did, path)
-         JOIN report r ON r.did = k.did AND r.record_path = k.path AND r.labeler_id = $3
-         LEFT JOIN member_effective m ON m.did = r.assigned_to AND m.labeler_id = $3
+    subjects: &[StatusKey],
+) -> Result<HashMap<StatusKey, Vec<(String, bool)>>, sqlx::Error> {
+    let mut dids = Vec::with_capacity(subjects.len());
+    let mut paths = Vec::with_capacity(subjects.len());
+    let mut convos = Vec::with_capacity(subjects.len());
+    for k in subjects {
+        let [d, p, c] = k.columns();
+        dids.push(d.to_owned());
+        paths.push(p.to_owned());
+        convos.push(c.to_owned());
+    }
+    // Each status key's place in `subjects` comes back as `n`.
+    let rows: Vec<(i64, String, bool)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT k.n, r.assigned_to, m.did IS NOT NULL
+         FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS k({}, n)
+         JOIN report r ON {} AND r.labeler_id = $4
+         LEFT JOIN member_effective m ON m.did = r.assigned_to AND m.labeler_id = $4
          WHERE r.status <> 'closed' AND r.assigned_to IS NOT NULL
-         ORDER BY r.did, r.record_path, r.assigned_to",
-    )
+         ORDER BY k.n, r.assigned_to",
+        keys::STATUS_KEY_COLUMNS,
+        sql::status_report_join("k", "r")
+    ))
     .bind(dids)
     .bind(paths)
+    .bind(convos)
     .bind(labeler_id)
     .fetch_all(pool)
     .await?;
-    let mut out: HashMap<(String, String), Vec<(String, bool)>> = HashMap::new();
-    for (did, path, by, active) in rows {
-        out.entry((did, path)).or_default().push((by, active));
+    let mut out: HashMap<StatusKey, Vec<(String, bool)>> = HashMap::new();
+    for (n, by, active) in rows {
+        let Some(key) = usize::try_from(n - 1).ok().and_then(|i| subjects.get(i)) else {
+            continue;
+        };
+        out.entry(key.clone()).or_default().push((by, active));
     }
     Ok(out)
 }
@@ -343,10 +352,7 @@ pub async fn queue(
         Ok(r) => r,
         Err(e) => return failed(e),
     };
-    let keys: Vec<(String, String)> = rows
-        .iter()
-        .map(|r| (r.did.clone(), r.record_path.clone()))
-        .collect();
+    let keys: Vec<StatusKey> = rows.iter().map(|r| r.key.clone()).collect();
     let claims = match claims_by_subject(&st.pool, s.labeler_id, &keys).await {
         Ok(c) => c,
         Err(e) => return Error::from(e).into_response(),
@@ -354,12 +360,12 @@ pub async fn queue(
     let lines: Vec<QueueLine> = rows
         .iter()
         .map(|r| QueueLine {
-            subject: subject_text(&r.did, &r.record_path),
+            subject: r.key.to_param(),
             handle: r.handle.clone().unwrap_or_default(),
             state: r.review_state.clone(),
             last_reported: when(r.last_reported_at),
             tags: r.tags.join(", "),
-            claimed_by: claimed_text(claims.get(&(r.did.clone(), r.record_path.clone()))),
+            claimed_by: claimed_text(claims.get(&r.key)),
             priority: r.priority_score,
             muted: r.mute_until.is_some_and(|t| t > now)
                 || r.mute_reporting_until.is_some_and(|t| t > now),
@@ -563,7 +569,7 @@ pub fn event_line(r: &EventRow) -> EventLine {
             .strip_prefix("modEvent")
             .unwrap_or(&r.action)
             .to_owned(),
-        subject: subject_text(&r.subject_did, &r.subject_record_path),
+        subject: r.key.view_subject(&r.meta).to_param(),
         by: r
             .creator_handle
             .clone()

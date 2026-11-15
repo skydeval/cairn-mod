@@ -19,6 +19,8 @@
 //!
 //! Read only but for the cancel: no view writes a row or a notification.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -35,7 +37,7 @@ use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other
 use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::scheduled::{self, ListQuery, Row, STATUSES};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::compat::time;
 
 /// The screen's path.
@@ -484,9 +486,8 @@ pub async fn subject_section(
     subject: &Subject,
     back: &str,
 ) -> Result<String, Error> {
-    let pending = if subject.is_record() {
-        None
-    } else {
+    // Scheduled actions are of accounts only.
+    let pending = if matches!(subject.kind(), SubjectKind::Account) {
         match scheduled::pending_for(pool, s.labeler_id, subject.did()).await? {
             Some(r) => {
                 let now = crate::xrpc::compat::db_now(pool).await?;
@@ -494,11 +495,14 @@ pub async fn subject_section(
             }
             None => None,
         }
+    } else {
+        None
     };
-    let in_workspace = super::workspace::contains(pool, &s.did, &subject.label_uri()).await?;
+    let item = subject.to_param();
+    let in_workspace = super::workspace::contains(pool, &s.did, &item).await?;
     SubjectScheduleTemplate {
         csrf: &s.csrf,
-        subject: &subject.label_uri(),
+        subject: &item,
         back,
         pending,
         can_cancel: s.role.has(Permission::Scheduled),

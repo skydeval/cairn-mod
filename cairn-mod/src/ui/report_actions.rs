@@ -54,6 +54,8 @@
 //! moderator's event: cairn's `createdBy` is always the caller, where the
 //! stock UI attributes it to the service DID.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -63,17 +65,16 @@ use axum::response::{IntoResponse, Response};
 
 use super::actions::build;
 use super::report::{back_with, posted};
-use super::screens::subject_text;
+
 use super::service::UiService;
 use super::session::Session;
-use super::subject::parse_subject;
 use super::{UiState, no_store, page};
 use crate::error::XrpcError;
 use crate::model::events::{Event, EventType};
 use crate::model::reports::action::ReportActionSpec;
 use crate::model::reports::store::ReportRef;
 use crate::model::reports::{ActivityType, ReportStatus, is_appeal};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::close::{CloseRequest, close_reports_as};
 use crate::xrpc::report::views::{ReportRow, report_by_id};
@@ -108,8 +109,9 @@ pub struct ReportForm {
     pub back: String,
     /// The default types, comma-separated.
     pub types: String,
-    /// A record report ("apply to the account").
-    pub is_record: bool,
+    /// A report on a subject other than the account (a record, a message or
+    /// a conversation): the form offers "apply to the account".
+    pub not_account: bool,
     /// The note-to-the-reporter warning on a private post's report
     /// ([`super::report::PUBLIC_NOTE_WARNING`]), or empty.
     pub reporter_warning: String,
@@ -258,7 +260,7 @@ impl Run<'_> {
             )
             .await?;
         }
-        if self.subject.is_record() && !subject.is_record() {
+        if !is_account(&self.subject) && is_account(&subject) {
             let req = ActivityRequest {
                 report: ReportRef::Id(self.r.id),
                 activity: ActivityType::Note,
@@ -279,7 +281,7 @@ impl Run<'_> {
     /// through [`Self::submit`].
     async fn resolve_appeal(&mut self, comment: Option<&str>) -> Result<(), Failed> {
         let mut ev = Event::new(EventType::ResolveAppeal, self.subject.clone(), &self.s.did);
-        if self.subject.is_record() && !self.cid.is_empty() {
+        if matches!(self.subject.kind(), SubjectKind::Record(_)) && !self.cid.is_empty() {
             ev.subject_cid = Some(self.cid.clone());
         }
         ev.comment = Some(
@@ -344,10 +346,13 @@ async fn report_and_subject(
         }
         Err(e) => return Err(crate::error::Error::from(e).into_response()),
     };
-    match parse_subject(&subject_text(&r.did, &r.record_path)) {
-        Some(s) => Ok((r, s)),
-        None => Err(XrpcError::internal().into_response()),
-    }
+    let subject = r.key.to_subject();
+    Ok((r, subject))
+}
+
+/// Whether `s` is an account subject.
+fn is_account(s: &Subject) -> bool {
+    matches!(s.kind(), SubjectKind::Account)
 }
 
 fn no_service() -> Response {
@@ -404,7 +409,7 @@ pub(crate) async fn perform(
     let Some(svc) = st.service.clone() else {
         return no_service();
     };
-    let to_account = report_subject.is_record() && f.on("apply_account");
+    let to_account = !is_account(&report_subject) && f.on("apply_account");
     let subject = if to_account {
         match Subject::account(report_subject.did()) {
             Ok(a) => a,
@@ -414,7 +419,10 @@ pub(crate) async fn perform(
         report_subject.clone()
     };
     let cid = f.get("cid").to_owned();
-    let mut fields = f.clone().with("subject", &subject.label_uri());
+    let mut fields = f
+        .clone()
+        .with("subject", &subject.to_param())
+        .with("convo", subject.convo_param().unwrap_or_default());
     if to_account {
         fields = fields.with("cid", "");
     }

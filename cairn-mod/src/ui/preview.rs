@@ -37,6 +37,8 @@
 //! Every value is escaped by the template; nothing from a record is marked
 //! safe.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -45,7 +47,7 @@ use sqlx::PgConnection;
 use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::compat;
 
 /// A profile record's path under its DID.
@@ -748,7 +750,7 @@ async fn ancestors(
 /// The post in Horizon (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost`
 /// for a private post), or empty without a link or a record.
 pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
-    let (Some(base), Some(path)) = (horizon_url, subject.record_path()) else {
+    let (Some(base), SubjectKind::Record(path)) = (horizon_url, subject.kind()) else {
         return String::new();
     };
     let segment = if compat::is_private_collection(path.collection()) {
@@ -759,10 +761,7 @@ pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
         return String::new();
     };
     let did = subject.did();
-    let rkey = subject
-        .uri()
-        .and_then(|u| u.rsplit('/').next().map(str::to_owned))
-        .unwrap_or_default();
+    let rkey = path.rkey();
     format!(
         "{}/profile/{did}/{segment}/{rkey}",
         base.trim_end_matches('/')
@@ -790,18 +789,17 @@ pub async fn gather(
         }
     }
     let mut p = Preview {
-        is_record: subject.is_record(),
+        is_record: matches!(subject.kind(), SubjectKind::Record(_)),
         author: author(conn, did, &view.handle).await?,
         labels,
         ..Preview::default()
     };
-    let Some(uri) = subject.uri() else {
+    // An account or a chat subject gets the author card only.
+    let SubjectKind::Record(r) = subject.kind() else {
         return Ok(p);
     };
-    let collection = subject
-        .record_path()
-        .map(|r| r.collection().to_owned())
-        .unwrap_or_default();
+    let uri = format!("at://{did}/{}", r.path());
+    let collection = r.collection().to_owned();
     let deleted: Option<Option<DateTime<Utc>>> =
         sqlx::query_scalar("SELECT deleted_at FROM subject_record_state WHERE uri = $1")
             .bind(&uri)

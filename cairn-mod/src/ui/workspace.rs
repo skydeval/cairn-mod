@@ -60,6 +60,8 @@
 //! s) to the whole-request bound (about 146 s): about 151 s, under the
 //! 200 s proxy timeout.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -87,6 +89,7 @@ use crate::model::events::{EMAIL_REPO_ONLY, Event, EventType, mod_tool};
 use crate::model::scheduled::schedule::Request;
 use crate::model::scheduled::{RawAction, Scheduling, TAKEDOWN_TYPE, TakedownAction};
 use crate::model::strikes::Hours;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::compat::time;
 
 /// The screen's path.
@@ -468,7 +471,7 @@ pub async fn screen(
         let mut list = Vec::new();
         for (subject, added) in rows {
             let parsed = parse_subject(&subject);
-            let account = parsed.as_ref().is_some_and(|p| !p.is_record());
+            let account = parsed.as_ref().is_some_and(is_account);
             let mut scheduled = String::new();
             if account
                 && let Some(r) =
@@ -560,6 +563,14 @@ macro_rules! member_post {
     };
 }
 
+/// The longest subject string a workspace item takes.
+pub const MAX_ITEM_BYTES: usize = 1323;
+
+/// Whether `s` is an account.
+fn is_account(s: &Subject) -> bool {
+    matches!(s.kind(), SubjectKind::Account)
+}
+
 /// `POST /ui/workspace/add` (CSRF).
 pub async fn add_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     member_post!(st, headers, body, s);
@@ -583,7 +594,17 @@ pub async fn add_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
             "Not a DID, a handle that resolves, or a record at-URI.",
         ));
     };
-    match add(&st.pool, &s.did, &subject.label_uri()).await {
+    // The item key holds the subject string; past this length it would not
+    // fit the workspace's key beside the member's DID.
+    let item = subject.to_param();
+    if item.len() > MAX_ITEM_BYTES {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "this subject cannot be added to a workspace",
+        ));
+    }
+    match add(&st.pool, &s.did, &item).await {
         Ok(()) => no_store(see_other(&back_to(&f))),
         Err(e) => Error::from(e).into_response(),
     }
@@ -776,7 +797,7 @@ async fn run_chunk(
         }
         if chunk
             .iter()
-            .any(|s| parse_subject(s).is_none_or(|p| p.is_record()))
+            .any(|s| !parse_subject(s).is_some_and(|p| is_account(&p)))
         {
             return Ok(Err(
                 "Scheduled is offered only when every selected subject is an account.",
@@ -885,7 +906,7 @@ fn enforcing(f: &Fields) -> bool {
 /// follow-up: a record, with a severity picked on a
 /// takedown (the strikes, the crossing and `needsTakedown` all need one).
 fn may_follow_up(f: &Fields, subject: &str) -> bool {
-    parse_subject(subject).is_some_and(|p| p.is_record())
+    parse_subject(subject).is_some_and(|p| !is_account(&p))
         && (f.get("action") == "modEventReverseTakedown" || f.text("severity").is_some())
 }
 
@@ -1128,7 +1149,7 @@ async fn run_email_chunk(
                         "Not a DID or a record at-URI.".to_owned(),
                     ));
                 };
-                if account.is_record() {
+                if !is_account(&account) {
                     return Ok(Outcome::new(subject, false, EMAIL_REPO_ONLY.to_owned()));
                 }
                 let handle = if needs {

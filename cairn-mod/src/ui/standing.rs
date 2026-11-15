@@ -153,11 +153,7 @@ pub async fn standing(
             .iter()
             .map(|r| StrikeLine {
                 at: time(r.created_at),
-                subject: if r.subject_record_path.is_empty() {
-                    r.subject_did.clone()
-                } else {
-                    format!("at://{}/{}", r.subject_did, r.subject_record_path)
-                },
+                subject: r.key.view_subject(&r.meta).to_param(),
                 action: r.action.clone(),
                 policies: split_policies(r.policies.as_deref()).join(", "),
                 severity: r.severity_level.clone().unwrap_or_default(),

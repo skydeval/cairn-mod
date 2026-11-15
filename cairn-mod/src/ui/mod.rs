@@ -1009,6 +1009,8 @@ mod analytics_tests;
 #[cfg(test)]
 mod assets_tests;
 #[cfg(test)]
+mod chat_forms_tests;
+#[cfg(test)]
 mod claims_tests;
 #[cfg(test)]
 mod context_tests;
