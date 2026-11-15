@@ -19,6 +19,8 @@
 //! closed and answers the error; a retry closes the rest. The answer counts
 //! every batch.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 #[cfg(test)]
 mod tests;
 

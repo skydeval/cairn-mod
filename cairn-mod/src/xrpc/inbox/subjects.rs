@@ -60,7 +60,6 @@ use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
-use crate::model::subject::keys::pre_empty;
 use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
 use crate::xrpc::AppState;
 use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow};
@@ -559,11 +558,10 @@ fn listed_sql() -> String {
                       r.closed_at DESC NULLS FIRST, r.id DESC
              LIMIT 1
          ) t ON true
-         WHERE {} AND s.record_path NOT LIKE 'chat.bsky.convo.message/%'
-           AND s.labeler_id = ANY(",
+         WHERE {} AND s.labeler_id = ANY(",
         sql::status_event_join("s", "e"),
         sql::inbox_ticket_join("s", "r"),
-        pre_empty("s.convo_id", 64)
+        sql::account_or_record_status_sql("s")
     )
 }
 

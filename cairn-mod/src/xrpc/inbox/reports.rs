@@ -24,6 +24,8 @@
 //! moderator's comment or another reporter. No label value reaches a
 //! reporter: the action type is all they learn.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};

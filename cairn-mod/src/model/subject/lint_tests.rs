@@ -85,7 +85,22 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "S2",
     ),
     ("src/model/subject/sql.rs", "status_report_join", "S2"),
-    // The keys decode and bind their own columns.
+    // The keys decode and bind their own columns, and tell a row's kind
+    // from them.
+    ("src/model/subject/keys.rs", "StatusKey::kind", "S3"),
+    ("src/model/subject/keys.rs", "ReportKey::from_columns", "S3"),
+    ("src/model/subject.rs", "Subject::from_stored", "S3"),
+    (
+        "src/model/subject/sql.rs",
+        "account_or_record_status_sql",
+        "S2",
+    ),
+    // Record events only: a record event's URI is set.
+    (
+        "src/intake/capture.rs",
+        "Intake::account_capture_uris",
+        "S1",
+    ),
     ("src/model/subject/keys.rs", "StatusKey::from_row", "S2"),
     ("src/model/subject/keys.rs", "StatusKey::pred", "S2"),
     ("src/model/subject/keys.rs", "STATUS_KEY_COLUMNS", "S2"),
@@ -584,11 +599,13 @@ fn tables_named(text: &str) -> BTreeSet<String> {
 /// The unit's text, with each named table constant's text added for table
 /// naming and alias mapping.
 fn table_text(u: &Unit, consts: &BTreeMap<String, String>) -> String {
+    // In place, so `FROM {REPORT_FROM}` reads `FROM report r JOIN …` and the
+    // constant's first table keeps its alias.
     let mut text = u.lits.join(" ");
     for (name, ctext) in consts {
-        if text.contains(&format!("{{{name}}}")) {
-            text.push(' ');
-            text.push_str(ctext);
+        let placeholder = format!("{{{name}}}");
+        if text.contains(&placeholder) {
+            text = text.replace(&placeholder, ctext);
         }
     }
     text

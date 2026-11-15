@@ -381,3 +381,13 @@ pub fn record_collection(subject: &Subject) -> Option<&str> {
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
+
+/// Account and record statuses only: no conversation and no message
+/// status (the author inbox lists these).
+pub fn account_or_record_status_sql(alias: &str) -> String {
+    let a = dot(alias);
+    format!(
+        "{} AND {a}record_path NOT LIKE 'chat.bsky.convo.message/%'",
+        pre_empty(&format!("{a}convo_id"), 64)
+    )
+}
