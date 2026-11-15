@@ -11,8 +11,14 @@
 # (`--owner` names the installer as the owner; it is required on an empty
 # database and not needed afterwards.)
 #
-# One cairn per database: the service is not replicated, and an update
-# stops the old container before starting the new one.
+# Every start of the `cairn` service runs `cairn migrate` before `cairn
+# serve` (the image's entrypoint), and serves only if the migrate exits 0.
+# An upgrade is: `docker compose stop cairn`, back up the database, then
+# `docker compose up -d --build` from the new release's files.
+#
+# One cairn per database: the service is not replicated, and compose's
+# recreate stops and removes the old container before it starts the new
+# one, so the new container's migrate never runs while the old one serves.
 
 services:
   cairn:
@@ -39,6 +45,8 @@ services:
     # No swap for process memory: memswap_limit equals mem_limit.
     mem_limit: 2g
     memswap_limit: 2g
+    # `update_config` is a Swarm key: plain `docker compose up` does not read
+    # it (its own recreate already stops the old container first).
     deploy:
       replicas: 1
       update_config:
