@@ -113,14 +113,9 @@ async fn setup(pool: &PgPool) {
         .await
         .unwrap();
     }
-    for sql in [
-        "ALTER TABLE moderation_subject_status
-             DROP CONSTRAINT moderation_subject_status_did_record_path_key",
-        "CREATE UNIQUE INDEX moderation_subject_status_labeler_subject_idx
-             ON moderation_subject_status (labeler_id, did, record_path)",
-    ] {
-        sqlx::query(sql).execute(pool).await.unwrap();
-    }
+    // The contracted status key, as production has it after the contract
+    // step.
+    crate::testing::labelers::contract_uniqueness(pool).await;
 }
 
 /// Mark identities confirmed at prism.

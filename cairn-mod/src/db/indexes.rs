@@ -17,12 +17,16 @@
 //! - a failure stops the step with the index named ([`IndexError`]); the next
 //!   run resumes.
 //!
-//! Each new unique index sits beside the old uniqueness it will replace,
-//! which stays until the contract step (`cairn migrate --contract`,
-//! [`super::contract`]) drops it: [`CONTRACT_DROPS`] lists each one, and whether it is a
-//! table constraint (`ALTER TABLE … DROP CONSTRAINT`) or a plain index
-//! (`DROP INDEX`). The old binary's writes satisfy both, since every row it
-//! writes gets `labeler_id` 1.
+//! Each new index sits beside the old key it will replace, which stays
+//! until the contract step (`cairn migrate --contract`, [`super::contract`])
+//! drops it: [`CONTRACT_DROPS`] lists each one, whether it is a table
+//! constraint, a primary key, a unique index or a plain one, and whether the
+//! migrations or only an earlier index step built it. The old binary's
+//! writes satisfy both, since every row it writes gets `labeler_id` 1.
+//!
+//! A listed key that a new one replaces leaves this list for a
+//! [`CONTRACT_DROPS`] entry: kept on the list, its drop would stop the next
+//! `cairn serve`, and the next `cairn migrate` would build it again.
 //!
 //! `cairn serve` refuses to start (exit 78) unless every index here is valid
 //! and ready ([`not_ready`]).
@@ -46,21 +50,14 @@ pub struct LabelerIndex {
 /// gains `labeler_id` in front; `label_signed_by_key_idx` is the
 /// re-sign's read path, built here since `label` is the largest
 /// table.
+///
+/// The subject lookup keys come after it. Each holds a free-text column as
+/// a prefix (`left(col, n)`), so its entry fits whatever the value, and a
+/// subject column's prefix is followed by its digest (`cairn_key_digest`),
+/// so a lookup of one value visits that value's rows only, whatever shares
+/// its prefix. None is unique: the status key's one row per subject is
+/// `upsert_status`'s protocol under the chain-tip lock.
 pub const LABELER_INDEXES: &[LabelerIndex] = &[
-    LabelerIndex {
-        name: "moderation_subject_status_labeler_subject_idx",
-        table: "moderation_subject_status",
-        create: "CREATE UNIQUE INDEX CONCURRENTLY moderation_subject_status_labeler_subject_idx
-                 ON moderation_subject_status (labeler_id, did, record_path)",
-    },
-    LabelerIndex {
-        name: "moderation_event_labeler_external_id_idx",
-        table: "moderation_event",
-        create: "CREATE UNIQUE INDEX CONCURRENTLY moderation_event_labeler_external_id_idx
-                 ON moderation_event (labeler_id, action, external_id, subject_did,
-                                      subject_record_path)
-                 WHERE external_id IS NOT NULL",
-    },
     LabelerIndex {
         name: "report_queue_labeler_live_name_idx",
         table: "report_queue",
@@ -115,6 +112,94 @@ pub const LABELER_INDEXES: &[LabelerIndex] = &[
         create: "CREATE INDEX CONCURRENTLY label_signed_by_key_idx
                  ON label (src, signed_by_key, id)",
     },
+    LabelerIndex {
+        name: "moderation_subject_status_subject_idx",
+        table: "moderation_subject_status",
+        create: "CREATE INDEX CONCURRENTLY moderation_subject_status_subject_idx
+                 ON moderation_subject_status (did, left(record_path, 64),
+                    cairn_key_digest(record_path), left(convo_id, 64), cairn_key_digest(convo_id))",
+    },
+    LabelerIndex {
+        name: "moderation_event_subject_left_idx",
+        table: "moderation_event",
+        create: "CREATE INDEX CONCURRENTLY moderation_event_subject_left_idx
+                 ON moderation_event (subject_did, left(subject_record_path, 64),
+                    cairn_key_digest(subject_record_path))",
+    },
+    LabelerIndex {
+        name: "moderation_event_external_id_left_idx",
+        table: "moderation_event",
+        create: "CREATE INDEX CONCURRENTLY moderation_event_external_id_left_idx
+                 ON moderation_event (left(external_id, 128), subject_did)
+                 WHERE external_id IS NOT NULL",
+    },
+    LabelerIndex {
+        name: "moderation_event_report_type_left_idx",
+        table: "moderation_event",
+        create: "CREATE INDEX CONCURRENTLY moderation_event_report_type_left_idx
+                 ON moderation_event (left(report_type, 128)) WHERE action = 'modEventReport'",
+    },
+    LabelerIndex {
+        name: "moderation_event_message_left_idx",
+        table: "moderation_event",
+        create: "CREATE INDEX CONCURRENTLY moderation_event_message_left_idx
+                 ON moderation_event (left(subject_message_id, 128),
+                    cairn_key_digest(subject_message_id))
+                 WHERE subject_message_id IS NOT NULL AND action = 'modEventReport'",
+    },
+    LabelerIndex {
+        name: "moderation_event_mod_tool_batch_id_left_idx",
+        table: "moderation_event",
+        create: "CREATE INDEX CONCURRENTLY moderation_event_mod_tool_batch_id_left_idx
+                 ON moderation_event (left(mod_tool_batch_id, 128))
+                 WHERE mod_tool_batch_id IS NOT NULL",
+    },
+    LabelerIndex {
+        name: "label_uri_left_idx",
+        table: "label",
+        create: "CREATE INDEX CONCURRENTLY label_uri_left_idx
+                 ON label (left(uri, 512), cairn_key_digest(uri))",
+    },
+    LabelerIndex {
+        name: "label_key_left_idx",
+        table: "label",
+        create: "CREATE INDEX CONCURRENTLY label_key_left_idx
+                 ON label (src, left(uri, 256), cairn_key_digest(uri), left(cid, 64),
+                    left(val, 64), id DESC)",
+    },
+    LabelerIndex {
+        name: "expiring_tag_subject_left_idx",
+        table: "expiring_tag",
+        create: "CREATE INDEX CONCURRENTLY expiring_tag_subject_left_idx
+                 ON expiring_tag (did, left(record_path, 64), cairn_key_digest(record_path))",
+    },
+    LabelerIndex {
+        name: "report_subject_left_idx",
+        table: "report",
+        create: "CREATE INDEX CONCURRENTLY report_subject_left_idx
+                 ON report (did, left(record_path, 64), cairn_key_digest(record_path))",
+    },
+    LabelerIndex {
+        name: "report_appeal_subject_left_idx",
+        table: "report",
+        create: "CREATE INDEX CONCURRENTLY report_appeal_subject_left_idx
+                 ON report (did, left(record_path, 64), cairn_key_digest(record_path), id DESC)
+                 WHERE report_type IN ('tools.ozone.report.defs#reasonAppeal',
+                                       'com.atproto.moderation.defs#reasonAppeal')",
+    },
+    LabelerIndex {
+        name: "report_record_path_left_idx",
+        table: "report",
+        create: "CREATE INDEX CONCURRENTLY report_record_path_left_idx
+                 ON report (left(record_path, 512) text_pattern_ops)",
+    },
+    LabelerIndex {
+        name: "enforcement_outbox_record_left_idx",
+        table: "enforcement_outbox",
+        create: "CREATE INDEX CONCURRENTLY enforcement_outbox_record_left_idx
+                 ON enforcement_outbox (left(uri, 512), cairn_key_digest(uri), target_did)
+                 WHERE kind = 'record'",
+    },
 ];
 
 /// How the contract step removes one old uniqueness.
@@ -125,11 +210,24 @@ pub enum OldUniqueness {
     /// A primary key: swapped for one that leads with `labeler_id`
     /// (`DROP CONSTRAINT`, then `ADD PRIMARY KEY USING INDEX` the new one).
     PrimaryKey,
-    /// A plain unique index: `DROP INDEX`.
+    /// A unique index that is no constraint: `DROP INDEX CONCURRENTLY`.
     Index,
+    /// A non-unique index: `DROP INDEX CONCURRENTLY`.
+    PlainIndex,
 }
 
-/// One old uniqueness the contract step removes, and the new index that
+/// What built an old key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltBy {
+    /// The sqlx migrations: every database holds it until the contract
+    /// step.
+    Migration,
+    /// An earlier index step only: a database migrated by the sqlx set
+    /// alone, or since the key left [`LABELER_INDEXES`], never holds it.
+    IndexStep,
+}
+
+/// One old key the contract step removes, and the new index that
 /// replaces it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContractDrop {
@@ -141,6 +239,8 @@ pub struct ContractDrop {
     pub kind: OldUniqueness,
     /// The new index (one of [`LABELER_INDEXES`]).
     pub replaced_by: &'static str,
+    /// What built the old key.
+    pub built_by: BuiltBy,
 }
 
 /// Every old uniqueness that the per-labeler indexes replace. Tables whose
@@ -154,61 +254,88 @@ pub const CONTRACT_DROPS: &[ContractDrop] = &[
         table: "moderation_subject_status",
         old: "moderation_subject_status_did_record_path_key",
         kind: OldUniqueness::Constraint,
-        replaced_by: "moderation_subject_status_labeler_subject_idx",
+        replaced_by: "moderation_subject_status_subject_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "moderation_event",
         old: "moderation_event_external_id_idx",
         kind: OldUniqueness::Index,
-        replaced_by: "moderation_event_labeler_external_id_idx",
+        replaced_by: "moderation_event_external_id_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    // The earlier index step's per-labeler status and external-id keys:
+    // a conversation status beside its account's would break the first, and
+    // Ozone's external-id key leaves out the record path.
+    ContractDrop {
+        table: "moderation_subject_status",
+        old: "moderation_subject_status_labeler_subject_idx",
+        kind: OldUniqueness::Index,
+        replaced_by: "moderation_subject_status_subject_idx",
+        built_by: BuiltBy::IndexStep,
+    },
+    ContractDrop {
+        table: "moderation_event",
+        old: "moderation_event_labeler_external_id_idx",
+        kind: OldUniqueness::Index,
+        replaced_by: "moderation_event_external_id_left_idx",
+        built_by: BuiltBy::IndexStep,
     },
     ContractDrop {
         table: "report_queue",
         old: "report_queue_live_name_idx",
         kind: OldUniqueness::Index,
         replaced_by: "report_queue_labeler_live_name_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "setting",
         old: "setting_did_scope_key_key",
         kind: OldUniqueness::Constraint,
         replaced_by: "setting_labeler_did_scope_key_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "set_detail",
         old: "set_detail_name_key",
         kind: OldUniqueness::Constraint,
         replaced_by: "set_detail_labeler_name_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "account_strike",
         old: "account_strike_pkey",
         kind: OldUniqueness::PrimaryKey,
         replaced_by: "account_strike_labeler_did_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "scheduled_action",
         old: "scheduled_action_unique_pending_subject",
         kind: OldUniqueness::Index,
         replaced_by: "scheduled_action_labeler_unique_pending_subject",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "communication_template",
         old: "communication_template_unique_name",
         kind: OldUniqueness::Constraint,
         replaced_by: "communication_template_labeler_unique_name",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "report_stat",
         old: "report_stat_date_group_key_key",
         kind: OldUniqueness::Constraint,
         replaced_by: "report_stat_labeler_date_group_idx",
+        built_by: BuiltBy::Migration,
     },
     ContractDrop {
         table: "safelink_rule",
         old: "safelink_rule_url_pattern_key",
         kind: OldUniqueness::Constraint,
         replaced_by: "safelink_rule_labeler_url_pattern_idx",
+        built_by: BuiltBy::Migration,
     },
 ];
 

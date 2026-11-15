@@ -2306,8 +2306,9 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         let mut prev = GENESIS;
         let mut after = 0;
+        let cutoff = canonical_from(&mut conn).await.unwrap();
         loop {
-            let links = page(&mut conn, after).await.unwrap();
+            let links = page(&mut conn, after, cutoff).await.unwrap();
             if links.is_empty() {
                 break;
             }
