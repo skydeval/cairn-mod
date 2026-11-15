@@ -343,6 +343,7 @@ fn hiding_reporting_publishes_empty_report_lists() {
         repo_key: None,
         active_key: None,
         handle: None,
+        did_document_base: None,
     };
     let mut l = Labeler {
         id: 2,
@@ -410,6 +411,7 @@ fn the_hash_follows_what_would_be_written() {
         repo_key: None,
         active_key: None,
         handle: None,
+        did_document_base: None,
     };
     let l = Labeler {
         id: 2,

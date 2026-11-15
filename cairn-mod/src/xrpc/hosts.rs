@@ -254,6 +254,7 @@ mod tests {
             repo_key: None,
             active_key: None,
             handle: None,
+            did_document_base: None,
         }
     }
 

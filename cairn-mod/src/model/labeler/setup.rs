@@ -1540,14 +1540,18 @@ pub async fn doc_check(resolver: &DidResolver, i: &Identity) -> DocCheck {
     let endpoint = doc
         .service_endpoint("atproto_labeler")
         .and_then(|u| NormalizedUrl::parse(u.as_str()).ok());
-    let label = doc.verification_key("atproto_label").map(str::to_owned);
+    // The key as `owned_values` decodes it (by the method's `type`), so a
+    // legacy method served unchanged matches the same key.
+    let label = crate::xrpc::discovery::label_did_key(&doc);
     DocCheck {
         identity: true,
         service: endpoint.is_some(),
         service_matches: endpoint.is_some() && endpoint == origin,
-        key: label.is_some(),
+        key: doc.verification_key("atproto_label").is_some(),
         key_matches: match (&label, &i.active_key) {
-            (Some(l), Some(active)) => multibase_of(active) == Some(l.as_str()),
+            (Some(l), Some(active)) => {
+                multibase_of(active).is_some_and(|m| l.strip_prefix("did:key:") == Some(m))
+            }
             _ => false,
         },
         pds: doc.pds_endpoint().is_some(),

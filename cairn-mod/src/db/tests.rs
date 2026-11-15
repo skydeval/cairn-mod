@@ -853,7 +853,8 @@ async fn the_0030_migration_respects_an_operators_roles(pool: PgPool) {
             "INSERT INTO role (name, rank, permissions, ozone_token, created_at, updated_at,
                                updated_by)
              VALUES ($1, (SELECT max(rank) + 1 FROM role), ARRAY['cases.view'],
-                     'tools.ozone.team.defs#roleTriage', now(), now(), 'operator')",
+                     'tools.ozone.team.defs#roleTriage', clock_timestamp(), clock_timestamp(),
+                     'operator')",
         )
         .bind(name)
         .execute(&pool)

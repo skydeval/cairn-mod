@@ -1026,6 +1026,7 @@ fn only_the_label_key_and_the_labeler_endpoint_may_change() {
         repo_key: None,
         active_key: Some("did:key:zQ3shnew".into()),
         handle: None,
+        did_document_base: None,
     };
     let data = json!({
         "rotationKeys": ["did:key:r1"],
