@@ -731,13 +731,38 @@ async fn only_an_admin_adds_members(pool: PgPool) {
     assert_eq!(s, 401);
     assert_eq!(member_row(&pool, "did:plc:sneaky").await, None, "no row");
     for body in [
-        add("did:plc:v", "tools.ozone.team.defs#roleVerifier"),
         add("not-a-did", "tools.ozone.team.defs#roleTriage"),
         json!({"did": "did:plc:x"}),
     ] {
         assert_eq!(e.post(team::ADD_MEMBER, &body, Some(&admin)).await.0, 400);
     }
-    assert_eq!(member_row(&pool, "did:plc:v").await, None);
+    // The verifier token assigns its wire default, the built-in verifier, and
+    // the member view and the roles filter name it.
+    let (s, b) = e
+        .post(
+            team::ADD_MEMBER,
+            &add("did:plc:v", "tools.ozone.team.defs#roleVerifier"),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["role"], "tools.ozone.team.defs#roleVerifier");
+    assert_eq!(member_row(&pool, "did:plc:v").await.unwrap().0, "verifier");
+    let (s, b) = e
+        .get(
+            team::LIST_MEMBERS,
+            "roles=tools.ozone.team.defs%23roleVerifier",
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let dids: Vec<&str> = b["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["did"].as_str())
+        .collect();
+    assert_eq!(dids, ["did:plc:v"]);
 }
 
 #[crate::testing::cairn_test]
