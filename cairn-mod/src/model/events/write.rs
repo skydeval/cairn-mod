@@ -297,6 +297,12 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
         // Hashed only when not the primary.
         labeler_id: Some(ev.labeler_id),
+        // Live subjects are accounts and records, and a live `modTool` is
+        // stored in its canonical form, so these stay unset.
+        subject_message_id: None,
+        subject_convo_id: None,
+        mod_tool_json: None,
+        detail_commitment: None,
     }
 }
 

@@ -134,6 +134,55 @@ pub struct NewEvent {
     /// Hashed only when it is not 1, so every row written before the column
     /// existed hashes as it did.
     pub labeler_id: Option<i64>,
+    /// A message subject's id.
+    pub subject_message_id: Option<String>,
+    /// A conversation's convo id, or a message's (possibly `""`).
+    pub subject_convo_id: Option<String>,
+    /// A `modTool` kept losslessly, when its canonical DAG-CBOR form is
+    /// refused (`mod_tool` is then `None`).
+    pub mod_tool_json: Option<serde_json::Value>,
+    /// An age-assurance event's detail commitment.
+    pub detail_commitment: Option<Vec<u8>>,
+}
+
+/// The `service_state` key of the first event id whose `meta` is hashed as
+/// [`canonical_json`] (`metaJson`); every event below it keeps the lenient
+/// `meta` form it was written with. Absent until the first event write of a
+/// binary that knows it, which writes it first: `{"event_id": N}`.
+pub const META_HASH_CANONICAL_KEY: &str = "meta_hash_canonical_from";
+
+/// The cutoff of [`META_HASH_CANONICAL_KEY`], if written.
+async fn canonical_from(conn: &mut PgConnection) -> Result<Option<i64>, sqlx::Error> {
+    let v: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
+            .bind(META_HASH_CANONICAL_KEY)
+            .fetch_optional(conn)
+            .await?;
+    Ok(v.and_then(|v| v.get("event_id").and_then(serde_json::Value::as_i64)))
+}
+
+/// Write the cutoff when it is absent, at one past the highest event id, so
+/// every event written from now on is at or above it. The caller holds the
+/// chain-tip lock, which every event insert holds, so no event lands between
+/// the read and the insert.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn ensure_canonical_from(conn: &mut PgConnection) -> Result<i64, sqlx::Error> {
+    if let Some(n) = canonical_from(&mut *conn).await? {
+        return Ok(n);
+    }
+    sqlx::query(
+        "INSERT INTO service_state (key, value, updated_at)
+         SELECT $1, jsonb_build_object('event_id', coalesce(max(id), 0) + 1), clock_timestamp()
+         FROM moderation_event
+         ON CONFLICT (key) DO NOTHING",
+    )
+    .bind(META_HASH_CANONICAL_KEY)
+    .execute(&mut *conn)
+    .await?;
+    Ok(canonical_from(conn).await?.unwrap_or(1))
 }
 
 /// A new `private_view` row.
@@ -220,7 +269,11 @@ fn put_opt(m: &mut BTreeMap<String, LexValue>, k: &str, v: Option<LexValue>) {
     }
 }
 
-fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
+/// The hashed content of an event row. `canonical` is whether its id is at
+/// or above the cutoff ([`META_HASH_CANONICAL_KEY`]): then `meta` is hashed
+/// as the string `metaJson` ([`canonical_json`]) in place of the lenient
+/// `meta` map.
+fn event_content(e: &NewEvent, created_at: DateTime<Utc>, canonical: bool) -> LexValue {
     let mut m = BTreeMap::new();
     m.insert("table".into(), s("moderation_event"));
     m.insert("action".into(), s(&e.action));
@@ -243,10 +296,17 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
     );
     put_opt(&mut m, "expires_at", e.expires_at.map(micros));
     put_opt(&mut m, "external_id", e.external_id.as_deref().map(s));
-    m.insert(
-        "meta".into(),
-        proto_blue::lex_json::json_to_lex(&normalize_meta(&e.meta)),
-    );
+    if canonical {
+        m.insert(
+            "metaJson".into(),
+            LexValue::String(canonical_json(&normalize_meta(&e.meta))),
+        );
+    } else {
+        m.insert(
+            "meta".into(),
+            proto_blue::lex_json::json_to_lex(&normalize_meta(&e.meta)),
+        );
+    }
     m.insert("created_by".into(), s(&e.created_by));
     m.insert("created_at".into(), micros(created_at));
     // The stored bytes as a byte string, only when set, so
@@ -317,6 +377,30 @@ fn event_content(e: &NewEvent, created_at: DateTime<Utc>) -> LexValue {
             .filter(|id| *id != crate::model::labeler::PRIMARY)
             .map(LexValue::Integer),
     );
+    // Each only when set, so every row written before the column hashes as
+    // it did.
+    put_opt(
+        &mut m,
+        "subjectMessageId",
+        e.subject_message_id.as_deref().map(s),
+    );
+    put_opt(
+        &mut m,
+        "subjectConvoId",
+        e.subject_convo_id.as_deref().map(s),
+    );
+    put_opt(
+        &mut m,
+        "modToolJson",
+        e.mod_tool_json
+            .as_ref()
+            .map(|v| LexValue::String(canonical_json(v))),
+    );
+    put_opt(
+        &mut m,
+        "detailCommitment",
+        e.detail_commitment.clone().map(LexValue::Bytes),
+    );
     LexValue::Map(m)
 }
 
@@ -362,6 +446,108 @@ fn label_action_content(a: &NewLabelAction, created_at: DateTime<Utc>) -> LexVal
     m.insert("label_id".into(), LexValue::Integer(a.label_id));
     m.insert("created_at".into(), micros(created_at));
     LexValue::Map(m)
+}
+
+/// The largest magnitude written as an integer by [`canonical_json`]: 2^53.
+const CANONICAL_INT_MAX: f64 = 9_007_199_254_740_992.0;
+
+/// One canonical text of a JSON value, computed from the value and never
+/// from how it was written, with no whitespace:
+///
+/// - `null`, `true`, `false`;
+/// - a string as `"…"` with `"` as `\"`, `\` as `\\`, U+0000 to U+001F as
+///   `\u00` and two lowercase hex digits, and every other character as its
+///   UTF-8 bytes;
+/// - an array as its items joined by `,` in `[…]`;
+/// - an object as its members sorted by the UTF-8 bytes of their keys,
+///   each `"key":value`, joined by `,` in `{…}`;
+/// - a number that is an integer (a `u64` or `i64` number, or an `f64`
+///   with no fractional part) of magnitude at most 2^53 as its decimal
+///   digits, `-` for a negative value and no sign on zero; any other as its
+///   `f64` value in Rust's shortest exponent form (`1.5e-7`).
+///
+/// The hashed form of an event's `meta` (`metaJson`) and `mod_tool_json`
+/// (`modToolJson`): any text that parses to the same value hashes the same,
+/// so the live writer, the import and `verify` agree whatever text the bytes
+/// travelled in. It rests on a correctly rounded float parse (serde_json's
+/// `float_roundtrip` feature).
+pub fn canonical_json(v: &serde_json::Value) -> String {
+    let mut out = String::new();
+    write_canonical(v, &mut out);
+    out
+}
+
+fn write_canonical(v: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::String(s) => write_canonical_string(s, out),
+        Value::Number(n) => write_canonical_number(n, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            // A map may keep insertion order (another crate turns on
+            // serde_json's `preserve_order`), so the keys are sorted here.
+            let mut members: Vec<(&String, &Value)> = map.iter().collect();
+            members.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            out.push('{');
+            for (i, (k, v)) in members.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_string(k, out);
+                out.push(':');
+                write_canonical(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn write_canonical_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_canonical_number(n: &serde_json::Number, out: &mut String) {
+    const LIMIT: u64 = 1 << 53;
+    // An integer past 2^53 goes through its nearest f64, as a float does.
+    let integer = n.as_u64().map(|u| (u <= LIMIT, u.to_string())).or_else(|| {
+        n.as_i64()
+            .map(|i| (i.unsigned_abs() <= LIMIT, i.to_string()))
+    });
+    if let Some((true, digits)) = integer {
+        out.push_str(&digits);
+        return;
+    }
+    let x = n.as_f64().unwrap_or(0.0);
+    if integer.is_none() && x.fract() == 0.0 && x.abs() <= CANONICAL_INT_MAX {
+        // An integer-valued float within 2^53 is exact as an i64; -0.0 is 0.
+        let i = x as i64;
+        out.push_str(&i.to_string());
+    } else {
+        out.push_str(&format!("{x:e}"));
+    }
 }
 
 /// `{}` for a null meta, so an absent meta and the column default agree.
@@ -447,13 +633,22 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     let conn = tx.after_chain_tip()?;
     let chain = e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
     let (chain_seq, prev) = tip(conn, chain).await?;
-    let hash = link_hash(&prev, &event_content(e, created_at));
-    // `modTool`'s JSON decoding, bound as `jsonb` so the
-    // database derives the two unchained filter columns with Ozone's `->>`.
-    let mod_tool_json = e
+    // Every event this binary writes is at or above the cutoff, which is
+    // written first when absent.
+    ensure_canonical_from(&mut *conn).await?;
+    let hash = link_hash(&prev, &event_content(e, created_at, true));
+    // `modTool` as JSON (decoded from its stored bytes, or kept losslessly),
+    // bound as `jsonb` so the database derives the batch id with Ozone's
+    // `->>`; the name column is cut in Rust, by the one function every
+    // writer of it calls.
+    let tool_json = e
         .mod_tool
         .as_deref()
-        .and_then(crate::model::events::mod_tool::decode);
+        .and_then(crate::model::events::mod_tool::decode)
+        .or_else(|| e.mod_tool_json.clone());
+    let tool_name = tool_json
+        .as_ref()
+        .and_then(crate::model::events::mod_tool::index_name_of);
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO moderation_event
              (action, subject_type, subject_did, subject_record_path, subject_uri, subject_cid,
@@ -464,12 +659,13 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
               target_services, severity_level, strike_count, strike_expires_at, policies,
               priority_score, reporter_muted, execute_at, execute_after, execute_until,
               email_subject_line, email_content, email_is_delivered,
-              mod_tool_name, mod_tool_batch_id, labeler_id)
+              mod_tool_name, mod_tool_batch_id, labeler_id,
+              subject_message_id, subject_convo_id, mod_tool_json, detail_commitment)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                  $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
                  $33, $34, $35, $36, $37, $38, $39, $40,
-                 ($41::jsonb ->> 'name'), ($41::jsonb -> 'meta' ->> 'batchId'),
-                 coalesce($42::bigint, 1))
+                 $47, ($41::jsonb -> 'meta' ->> 'batchId'),
+                 coalesce($42::bigint, 1), $43, $44, $45, $46)
          RETURNING id",
     )
     .bind(&e.action)
@@ -512,8 +708,13 @@ pub async fn append_event(tx: &mut OrderedTx, e: &NewEvent) -> Result<Appended, 
     .bind(&e.email_subject_line)
     .bind(&e.email_content)
     .bind(e.email_is_delivered)
-    .bind(mod_tool_json)
+    .bind(tool_json)
     .bind(e.labeler_id)
+    .bind(&e.subject_message_id)
+    .bind(&e.subject_convo_id)
+    .bind(&e.mod_tool_json)
+    .bind(&e.detail_commitment)
+    .bind(tool_name)
     .fetch_one(&mut *conn)
     .await?;
     Ok(Appended {
@@ -571,14 +772,18 @@ pub async fn backfill_mod_tool(pool: &PgPool) -> Result<u64, sqlx::Error> {
         let next = if let Some((last, _)) = rows.last() {
             for (id, bytes) in &rows {
                 let json = crate::model::events::mod_tool::decode(bytes);
+                let name = json
+                    .as_ref()
+                    .and_then(crate::model::events::mod_tool::index_name_of);
                 sqlx::query(
                     "UPDATE moderation_event
-                     SET mod_tool_name = ($2::jsonb ->> 'name'),
+                     SET mod_tool_name = $3,
                          mod_tool_batch_id = ($2::jsonb -> 'meta' ->> 'batchId')
                      WHERE id = $1",
                 )
                 .bind(id)
                 .bind(json)
+                .bind(name)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -819,15 +1024,32 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
     let mut report = VerifyReport::default();
     let mut prev: BTreeMap<i64, [u8; 32]> = BTreeMap::new();
     let mut after = 0_i64;
+    // The pages are autocommit reads while serve may be writing, so while
+    // the cutoff is absent it is read again on every page (absent means
+    // every event read so far is below it), and once more before a break
+    // is reported at an event, which a cutoff written meanwhile may cover.
+    let mut cutoff = canonical_from(&mut conn).await?;
     loop {
-        let links = page(&mut conn, after).await?;
+        if cutoff.is_none() {
+            cutoff = canonical_from(&mut conn).await?;
+        }
+        let links = page(&mut conn, after, cutoff).await?;
         if links.is_empty() {
             break;
         }
-        for l in links {
+        for mut l in links {
             after = l.chain_seq;
             let expected = prev.get(&l.chain).copied().unwrap_or(GENESIS);
-            let faults = l.faults(&expected);
+            let mut faults = l.faults(&expected);
+            if faults.contains(&LinkFault::HashMismatch) && cutoff.is_none() && l.event.is_some() {
+                cutoff = canonical_from(&mut conn).await?;
+                if let (Some(n), Some((e, at))) = (cutoff, &l.event)
+                    && l.id >= n
+                {
+                    l.content = event_content(e, *at, true);
+                    faults = l.faults(&expected);
+                }
+            }
             let chain = report.chains.entry(l.chain).or_default();
             chain.rows += 1;
             chain.broken += faults.len();
@@ -956,8 +1178,10 @@ pub async fn relink_per_labeler(pool: &PgPool) -> Result<Option<Relinked>, Relin
     let mut chains: BTreeMap<i64, [u8; 32]> = BTreeMap::new();
     let (mut rows, mut broken, mut changed) = (0_u64, 0_usize, 0_u64);
     let mut after = 0_i64;
+    // Under the chain-tip lock, so no event write changes it meanwhile.
+    let cutoff = canonical_from(&mut *conn).await?;
     loop {
-        let links = page(&mut *conn, after).await?;
+        let links = page(&mut *conn, after, cutoff).await?;
         if links.is_empty() {
             break;
         }
@@ -1016,8 +1240,13 @@ pub async fn relink_per_labeler(pool: &PgPool) -> Result<Option<Relinked>, Relin
 }
 
 /// The links above `chain_seq` `after`, at most [`PAGE`], in `chain_seq`
-/// order across every table.
-async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Error> {
+/// order across every table; events at or above `canonical_from` hashed
+/// with `metaJson`.
+async fn page(
+    conn: &mut PgConnection,
+    after: i64,
+    canonical_from: Option<i64>,
+) -> Result<Vec<Link>, sqlx::Error> {
     let rows = sqlx::query(
         "SELECT 'e' AS t, id, chain_seq, prev_hash, hash,
                     action, subject_type, subject_did, subject_record_path, subject_uri,
@@ -1031,7 +1260,8 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
                     strike_count, strike_expires_at, policies, priority_score, reporter_muted,
                     execute_at, execute_after, execute_until,
                     email_subject_line, email_content, email_is_delivered,
-                    labeler_id AS e_labeler_id
+                    labeler_id AS e_labeler_id, subject_message_id, subject_convo_id,
+                    mod_tool_json, detail_commitment
              FROM moderation_event WHERE chain_seq > $1
              UNION ALL
              SELECT 'v', id, chain_seq, prev_hash, hash,
@@ -1041,7 +1271,8 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
                     NULL::bytea, NULL::text, NULL::bigint, NULL::text, NULL::text, NULL::text,
                     NULL::text, NULL::int, NULL::timestamptz, NULL::text, NULL::int,
                     NULL::boolean, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz,
-                    NULL::text, NULL::text, NULL::boolean, NULL::bigint
+                    NULL::text, NULL::text, NULL::boolean, NULL::bigint, NULL::text, NULL::text,
+                    NULL::jsonb, NULL::bytea
              FROM private_view WHERE chain_seq > $1
              ORDER BY chain_seq LIMIT $2",
     )
@@ -1057,6 +1288,7 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
         let stored_prev: Vec<u8> = row.try_get("prev_hash")?;
         let stored_hash: Vec<u8> = row.try_get("hash")?;
         let created_at: DateTime<Utc> = row.try_get("created_at")?;
+        let mut event = None;
         let (table, chain, content) = if kind == "e" {
             let e = NewEvent {
                 action: row.try_get("action")?,
@@ -1096,9 +1328,15 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
                 email_content: row.try_get("email_content")?,
                 email_is_delivered: row.try_get("email_is_delivered")?,
                 labeler_id: row.try_get("e_labeler_id")?,
+                subject_message_id: row.try_get("subject_message_id")?,
+                subject_convo_id: row.try_get("subject_convo_id")?,
+                mod_tool_json: row.try_get("mod_tool_json")?,
+                detail_commitment: row.try_get("detail_commitment")?,
             };
             let chain = e.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
-            (ChainTable::Event, chain, event_content(&e, created_at))
+            let content = event_content(&e, created_at, canonical_from.is_some_and(|n| id >= n));
+            event = Some((e, created_at));
+            (ChainTable::Event, chain, content)
         } else {
             let v = NewPrivateView {
                 moderator_did: row.try_get("moderator_did")?,
@@ -1123,6 +1361,7 @@ async fn page(conn: &mut PgConnection, after: i64) -> Result<Vec<Link>, sqlx::Er
             stored_prev,
             stored_hash,
             content,
+            event,
         });
     }
     // The two newer link tables, each its own page above `after`;
@@ -1144,6 +1383,9 @@ struct Link {
     stored_prev: Vec<u8>,
     stored_hash: Vec<u8>,
     content: LexValue,
+    /// An event row as read, so its content can be recomputed with the
+    /// canonical `meta` when a cutoff written meanwhile covers it.
+    event: Option<(NewEvent, DateTime<Utc>)>,
 }
 
 impl Link {
@@ -1196,6 +1438,7 @@ async fn config_change_links(
                 stored_prev: row.try_get("prev_hash")?,
                 stored_hash: row.try_get("hash")?,
                 content: config_change_content(&c, row.try_get("created_at")?),
+                event: None,
             })
         })
         .collect()
@@ -1233,10 +1476,15 @@ async fn label_action_links(conn: &mut PgConnection, after: i64) -> Result<Vec<L
                 stored_prev: row.try_get("prev_hash")?,
                 stored_hash: row.try_get("hash")?,
                 content: label_action_content(&a, row.try_get("created_at")?),
+                event: None,
             })
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "audit_json_tests.rs"]
+mod json_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1472,7 +1720,7 @@ mod tests {
     #[test]
     fn schedule_and_email_columns_are_in_the_content_only_when_set() {
         let (e, t) = full_event();
-        let base = link_hash(&GENESIS, &event_content(&e, t));
+        let base = link_hash(&GENESIS, &event_content(&e, t, false));
         type Set = fn(&mut NewEvent);
         let variants: [(&str, Set); 6] = [
             ("execute_at", |e| {
@@ -1491,17 +1739,21 @@ mod tests {
             ("email_is_delivered", |e| e.email_is_delivered = Some(false)),
         ];
         for (key, set) in variants {
-            let LexValue::Map(m) = event_content(&e, t) else {
+            let LexValue::Map(m) = event_content(&e, t, false) else {
                 panic!("a map")
             };
             assert!(!m.contains_key(key), "{key} absent when null");
             let mut with = e.clone();
             set(&mut with);
-            let LexValue::Map(m) = event_content(&with, t) else {
+            let LexValue::Map(m) = event_content(&with, t, false) else {
                 panic!("a map")
             };
             assert!(m.contains_key(key), "{key} present when set");
-            assert_ne!(link_hash(&GENESIS, &event_content(&with, t)), base, "{key}");
+            assert_ne!(
+                link_hash(&GENESIS, &event_content(&with, t, false)),
+                base,
+                "{key}"
+            );
         }
     }
 
@@ -1564,7 +1816,7 @@ mod tests {
     #[test]
     fn appeal_and_target_columns_are_in_the_content_only_when_set() {
         let (e, t) = full_event();
-        let base = link_hash(&GENESIS, &event_content(&e, t));
+        let base = link_hash(&GENESIS, &event_content(&e, t, false));
         type Set = fn(&mut NewEvent);
         let variants: [(&str, Set); 5] = [
             ("appeal_action_type", |e| {
@@ -1581,40 +1833,44 @@ mod tests {
             }),
         ];
         for (key, set) in variants {
-            let LexValue::Map(m) = event_content(&e, t) else {
+            let LexValue::Map(m) = event_content(&e, t, false) else {
                 panic!("a map")
             };
             assert!(!m.contains_key(key), "{key} absent when null");
             let mut with = e.clone();
             set(&mut with);
-            let LexValue::Map(m) = event_content(&with, t) else {
+            let LexValue::Map(m) = event_content(&with, t, false) else {
                 panic!("a map")
             };
             assert!(m.contains_key(key), "{key} present when set");
-            assert_ne!(link_hash(&GENESIS, &event_content(&with, t)), base, "{key}");
+            assert_ne!(
+                link_hash(&GENESIS, &event_content(&with, t, false)),
+                base,
+                "{key}"
+            );
         }
     }
 
     #[test]
     fn mod_tool_is_in_the_content_only_when_set() {
         let (mut e, t) = full_event();
-        let LexValue::Map(m) = event_content(&e, t) else {
+        let LexValue::Map(m) = event_content(&e, t, false) else {
             panic!("a map")
         };
         assert!(!m.contains_key("modTool"));
-        let without = link_hash(&GENESIS, &event_content(&e, t));
+        let without = link_hash(&GENESIS, &event_content(&e, t, false));
         e.mod_tool = Some(vec![0xa1, 0x61, 0x61, 0x01]);
-        let LexValue::Map(m) = event_content(&e, t) else {
+        let LexValue::Map(m) = event_content(&e, t, false) else {
             panic!("a map")
         };
         assert_eq!(
             m.get("modTool"),
             Some(&LexValue::Bytes(vec![0xa1, 0x61, 0x61, 0x01]))
         );
-        let with = link_hash(&GENESIS, &event_content(&e, t));
+        let with = link_hash(&GENESIS, &event_content(&e, t, false));
         assert_ne!(with, without);
         e.mod_tool = Some(vec![0xa1, 0x61, 0x61, 0x02]);
-        assert_ne!(link_hash(&GENESIS, &event_content(&e, t)), with);
+        assert_ne!(link_hash(&GENESIS, &event_content(&e, t, false)), with);
     }
 
     fn hex(b: &[u8]) -> String {
@@ -1626,7 +1882,7 @@ mod tests {
     #[test]
     fn pre_mod_tool_hashes_are_unchanged() {
         let (e, t) = full_event();
-        let full = link_hash(&GENESIS, &event_content(&e, t));
+        let full = link_hash(&GENESIS, &event_content(&e, t, false));
         let bare = NewEvent {
             action: "modEventComment".into(),
             subject_type: "account".into(),
@@ -1634,7 +1890,7 @@ mod tests {
             created_by: "did:plc:mod".into(),
             ..NewEvent::default()
         };
-        let bare = link_hash(&full, &event_content(&bare, t));
+        let bare = link_hash(&full, &event_content(&bare, t, false));
         assert_eq!(
             hex(&full),
             "21a51b05c8d031144feabddac4391ddabca056cefb3992c8e562a369d206a3e9"
@@ -1651,15 +1907,15 @@ mod tests {
     #[test]
     fn the_primary_labeler_leaves_the_hash_unchanged() {
         let (mut e, t) = full_event();
-        let before = link_hash(&GENESIS, &event_content(&e, t));
+        let before = link_hash(&GENESIS, &event_content(&e, t, false));
         e.labeler_id = Some(crate::model::labeler::PRIMARY);
-        assert_eq!(link_hash(&GENESIS, &event_content(&e, t)), before);
+        assert_eq!(link_hash(&GENESIS, &event_content(&e, t, false)), before);
         e.labeler_id = Some(2);
-        let LexValue::Map(m) = event_content(&e, t) else {
+        let LexValue::Map(m) = event_content(&e, t, false) else {
             panic!("a map");
         };
         assert_eq!(m.get("labeler_id"), Some(&LexValue::Integer(2)));
-        assert_ne!(link_hash(&GENESIS, &event_content(&e, t)), before);
+        assert_ne!(link_hash(&GENESIS, &event_content(&e, t, false)), before);
     }
 
     /// Moving an event into another labeler's
