@@ -44,7 +44,7 @@ async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     for (built_in, perms, token, rank) in rows {
         let set = Perms::from_ids(perms.iter().map(String::as_str));
         assert_eq!(
@@ -57,6 +57,7 @@ async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
             "admin" => (ADMIN_PERMS, TOKEN_ADMIN, 1),
             "moderator" => (MODERATOR_PERMS, TOKEN_MODERATOR, 2),
             "triage" => (TRIAGE_PERMS, TOKEN_TRIAGE, 3),
+            "verifier" => (VERIFIER_PERMS, TOKEN_VERIFIER, 4),
             other => panic!("{other}"),
         };
         assert_eq!(set, want, "{built_in}");
@@ -65,9 +66,51 @@ async fn the_built_in_rows_hold_the_built_in_permissions(pool: sqlx::PgPool) {
     }
 }
 
+/// `Role::ALL` holds every variant (a later one cannot be left out of the
+/// role editor's options), and only an admin's token covers the verifier's.
+#[test]
+fn every_token_is_listed_and_only_an_admin_covers_the_verifier() {
+    // An exhaustive match numbering the variants: a new one fails to compile
+    // here until it gets the next number, and then fails the count below
+    // until `Role::ALL` lists it.
+    let number = |r: Role| match r {
+        Role::Admin => 0,
+        Role::Moderator => 1,
+        Role::Triage => 2,
+        Role::Verifier => 3,
+    };
+    let mut seen: Vec<usize> = Role::ALL.into_iter().map(number).collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3], "Role::ALL lists every variant once");
+    for r in Role::ALL {
+        assert_eq!(Role::from_token(r.token()), Some(r));
+        assert_eq!(Role::parse(r.as_str()), Some(r));
+    }
+    let covered = |by: Role| Role::ALL.into_iter().filter(move |t| by.covers(*t));
+    assert_eq!(covered(Role::Admin).count(), 4);
+    assert_eq!(
+        covered(Role::Moderator).collect::<Vec<_>>(),
+        [Role::Moderator, Role::Triage]
+    );
+    assert_eq!(covered(Role::Triage).collect::<Vec<_>>(), [Role::Triage]);
+    assert_eq!(covered(Role::Verifier).count(), 0);
+    // The derived order ranks the verifier below triage, so a member with
+    // both shows triage.
+    assert!(Role::Verifier < Role::Triage);
+}
+
+/// `getConfig`'s `viewer.role` is Ozone's three-way answer.
+#[test]
+fn the_viewer_token_is_admin_moderator_or_triage() {
+    assert_eq!(Role::Admin.viewer_token(), TOKEN_ADMIN);
+    assert_eq!(Role::Moderator.viewer_token(), TOKEN_MODERATOR);
+    assert_eq!(Role::Triage.viewer_token(), TOKEN_TRIAGE);
+    assert_eq!(Role::Verifier.viewer_token(), TOKEN_TRIAGE);
+}
+
 #[test]
 fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
-    assert_eq!(Permission::ALL.len(), 29);
+    assert_eq!(Permission::ALL.len(), 36);
     for p in Permission::ALL {
         assert_eq!(Permission::parse(p.id()), Some(*p));
         assert!(!p.description().is_empty());

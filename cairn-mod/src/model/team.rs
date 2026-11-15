@@ -252,10 +252,7 @@ pub fn permission_not_held(p: Permission) -> XrpcError {
 
 /// `400 TokenNotHeld`.
 pub fn token_not_held() -> XrpcError {
-    XrpcError::bad_request(
-        "TokenNotHeld",
-        "the role's Ozone token is stronger than yours",
-    )
+    XrpcError::bad_request("TokenNotHeld", "your Ozone token does not cover the role's")
 }
 
 /// `400 LastOwner`.
@@ -552,7 +549,7 @@ pub async fn set_labeler(
             if let Some(p) = first_missing(r.perms.labeler_scope(), g.perms) {
                 return Err(permission_not_held(p).into());
             }
-            if r.token > g.token {
+            if !g.token.covers(r.token) {
                 return Err(token_not_held().into());
             }
         }
@@ -678,7 +675,7 @@ pub async fn set_instance_role(
             if let Some(p) = first_missing(r.perms, g.perms) {
                 return Err(permission_not_held(p).into());
             }
-            if r.token > g.token {
+            if !g.token.covers(r.token) {
                 return Err(token_not_held().into());
             }
         }
@@ -873,8 +870,10 @@ pub struct NewRole {
 
 /// The suggested Ozone token of a new role: `roleAdmin` with
 /// `team.assign`, else `roleModerator` with `takedowns` or `labels.apply`,
-/// else `roleTriage`, capped at `cap`.
-pub fn suggested_token(perms: Perms, cap: Role) -> Role {
+/// else `roleTriage`; then the strongest of those three at or below it that
+/// the editor's token `cap` covers. Never `roleVerifier`, and `None` for an
+/// editor whose token covers none of the three (a verifier's).
+pub fn suggested_token(perms: Perms, cap: Role) -> Option<Role> {
     let t = if perms.has(Permission::TeamAssign) {
         Role::Admin
     } else if perms.has(Permission::Takedowns) || perms.has(Permission::LabelsApply) {
@@ -882,7 +881,9 @@ pub fn suggested_token(perms: Perms, cap: Role) -> Role {
     } else {
         Role::Triage
     };
-    t.min(cap)
+    [Role::Admin, Role::Moderator, Role::Triage]
+        .into_iter()
+        .find(|r| *r <= t && cap.covers(*r))
 }
 
 /// The role editor's instance grants and instance rank.
@@ -903,15 +904,20 @@ async fn editor(conn: &mut PgConnection, actor: Actor<'_>) -> Result<(Grants, i3
     }
 }
 
-fn check_grantable(perms: Perms, token: Role, g: Grants) -> Result<(), TeamError> {
+/// Whether `g` may give `perms` and the token `token` (`None`: no token
+/// is being given).
+fn check_grantable(perms: Perms, token: Option<Role>, g: Grants) -> Result<(), TeamError> {
     if let Some(p) = first_missing(perms, g.perms) {
         return Err(permission_not_held(p).into());
     }
-    if token > g.token {
+    if token.is_some_and(|t| !g.token.covers(t)) {
         return Err(token_not_held().into());
     }
     Ok(())
 }
+
+/// `400 InvalidRequest` for a token change on a built-in role.
+pub const BUILT_IN_TOKEN_FIXED: &str = "a built-in role's Ozone token cannot be changed";
 
 fn name_ok(name: &str) -> Result<(), TeamError> {
     if name.trim().is_empty() || name.len() > 64 || name.contains('\0') {
@@ -958,8 +964,13 @@ pub async fn create_role(
     let (g, my_rank) = editor(conn, actor).await?;
     name_ok(&new.name)?;
     let perms = new.perms.union(Perms::of(&[Permission::CasesView]));
-    let token = new.token.unwrap_or_else(|| suggested_token(perms, g.token));
-    check_grantable(perms, token, g)?;
+    // No token named and none suggested: the editor's token covers none it
+    // could give, refused before anything is written.
+    let token = new
+        .token
+        .or_else(|| suggested_token(perms, g.token))
+        .ok_or_else(token_not_held)?;
+    check_grantable(perms, Some(token), g)?;
     let last: i32 = sqlx::query_scalar("SELECT coalesce(max(rank), 0) + 1 FROM role")
         .fetch_one(&mut *conn)
         .await?;
@@ -1033,13 +1044,15 @@ pub async fn update_role(
         .perms
         .map_or(old.perms, |p| p.union(Perms::of(&[Permission::CasesView])));
     let token = patch.token.unwrap_or(old.token);
+    // Each built-in is defined by its token: whatever a form or client
+    // submits, it never changes.
+    if old.built_in.is_some() && token != old.token {
+        return Err(XrpcError::invalid_request(BUILT_IN_TOKEN_FIXED).into());
+    }
     // Only what is added is ticked by the actor: a role below them may hold
-    // a permission they lack, and a rename does not need it.
-    let ticked_token = if token == old.token {
-        Role::Triage
-    } else {
-        token
-    };
+    // a permission they lack, and a rename does not need it. An unchanged
+    // token is not being given.
+    let ticked_token = (token != old.token).then_some(token);
     check_grantable(perms.minus(old.perms), ticked_token, g)?;
     if let Some(n) = &patch.name {
         name_ok(n)?;
@@ -1099,6 +1112,96 @@ pub async fn update_role(
         .await?;
     }
     Ok(row)
+}
+
+/// The token each built-in role carries, as a SQL `CASE` on `built_in`.
+const CANONICAL_TOKEN_SQL: &str = "CASE built_in
+    WHEN 'owner' THEN 'tools.ozone.team.defs#roleAdmin'
+    WHEN 'admin' THEN 'tools.ozone.team.defs#roleAdmin'
+    WHEN 'moderator' THEN 'tools.ozone.team.defs#roleModerator'
+    WHEN 'triage' THEN 'tools.ozone.team.defs#roleTriage'
+    WHEN 'verifier' THEN 'tools.ozone.team.defs#roleVerifier' END";
+
+/// One built-in role whose token [`reassert_builtin_tokens`] set back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRestored {
+    /// The built-in it is.
+    pub built_in: String,
+    /// Its name.
+    pub name: String,
+    /// The token it carried.
+    pub old_token: String,
+    /// The wire defaults cleared from it (tokens it no longer carries).
+    pub cleared: Vec<String>,
+    /// The wire default restored to it, when its own was unassigned.
+    pub restored: Option<String>,
+}
+
+/// Set every built-in role back to its own Ozone token, in one
+/// transaction: `cairn migrate`'s repair for a built-in whose token was
+/// changed before built-in tokens were fixed. For each role changed, first
+/// every wire default that names it under another token is cleared (it no
+/// longer carries that token); then, once every clear has run, its own
+/// token's default is restored to it where that default is unassigned, so
+/// a default the operator points at another role is never overwritten.
+/// The owner is never a wire default. Idempotent: a second run changes
+/// nothing.
+///
+/// # Errors
+///
+/// A database error (nothing is changed).
+pub async fn reassert_builtin_tokens(pool: &PgPool) -> Result<Vec<TokenRestored>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // `RETURNING` gives only new values, so the old token comes from the
+    // locked subquery.
+    let changed: Vec<(i64, String, String, String, String)> = sqlx::query_as(&format!(
+        "UPDATE role SET ozone_token = o.canonical, updated_at = clock_timestamp(),
+                         updated_by = 'operator'
+         FROM (SELECT id, ozone_token AS old_token, {CANONICAL_TOKEN_SQL} AS canonical
+               FROM role
+               WHERE built_in IS NOT NULL
+                 AND ozone_token IS DISTINCT FROM {CANONICAL_TOKEN_SQL}
+               FOR UPDATE) o
+         WHERE role.id = o.id
+         RETURNING role.id, role.built_in, role.name, o.old_token, role.ozone_token"
+    ))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut out: Vec<TokenRestored> = Vec::with_capacity(changed.len());
+    for (id, built_in, name, old_token, token) in &changed {
+        let cleared: Vec<String> = sqlx::query_scalar(
+            "UPDATE ozone_wire_default SET role_id = NULL
+             WHERE role_id = $1 AND token <> $2 RETURNING token",
+        )
+        .bind(id)
+        .bind(token)
+        .fetch_all(&mut *tx)
+        .await?;
+        out.push(TokenRestored {
+            built_in: built_in.clone(),
+            name: name.clone(),
+            old_token: old_token.clone(),
+            cleared,
+            restored: None,
+        });
+    }
+    for ((id, built_in, _, _, token), r) in changed.iter().zip(&mut out) {
+        if built_in == OWNER {
+            continue;
+        }
+        r.restored = sqlx::query_scalar(
+            "INSERT INTO ozone_wire_default (token, role_id) VALUES ($1, $2)
+             ON CONFLICT (token) DO UPDATE SET role_id = EXCLUDED.role_id
+                 WHERE ozone_wire_default.role_id IS NULL
+             RETURNING token",
+        )
+        .bind(token)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(out)
 }
 
 /// Reorder the roles below the actor's instance role: `ids` is every one

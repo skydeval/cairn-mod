@@ -2,7 +2,8 @@
 //! `tools.ozone.setting.listOptions` is replaced by [`super::setting`].)
 //!
 //! **getConfig** mirrors Ozone's answer (`api/server/getConfig.ts`):
-//! `viewer.role` as the `tools.ozone.team.defs#role…` token, `appview.url`
+//! `viewer.role` as Ozone's three-way `tools.ozone.team.defs#role…` token
+//! ([`role_token`]), `appview.url`
 //! (the stock UI builds an unauthenticated appview agent from it) and
 //! `pds.url` (the stock UI shows takedown actions only when it is set).
 //! cairn takes down in every mode (labels, and PDS pushes to a configured
@@ -23,9 +24,12 @@ use crate::config::Config;
 /// `tools.ozone.server.getConfig`.
 pub const GET_CONFIG: &str = "tools.ozone.server.getConfig";
 
-/// A token tier's `tools.ozone.team.defs` token.
+/// The `viewer.role` a member of token tier `role` is served: Ozone's
+/// three-way answer, `roleAdmin` and `roleModerator` as they are and every
+/// other token, the verifier's included, as `roleTriage` (Ozone never serves
+/// `roleVerifier` there).
 pub fn role_token(role: Role) -> &'static str {
-    role.token()
+    role.viewer_token()
 }
 
 /// The getConfig body for a caller whose token on the primary is `role`

@@ -18,11 +18,11 @@
 //! ([`CALL_SITES`]). Each built-in role holds every permission split from a
 //! check its role passed before roles became rows, so nothing changes for
 //! existing members (tested against the database's built-in rows). [`Role`]
-//! is the three original roles, which are now
-//! the built-in roles below `owner`, and also the Ozone token tiers
-//! (`roleTriage` < `roleModerator` < `roleAdmin`): the one place a token
+//! is the built-in roles below `owner` (the three original roles and the
+//! verifier), and also the Ozone token tiers: the one place a token
 //! decides anything is the stored-token checks (`managerRole`,
-//! protected tags), where the caller's tier is [`Grants::token`].
+//! protected tags), where the caller's tier is [`Grants::token`], and who
+//! may hand a token out ([`Role::covers`]).
 //!
 //! **No reveal permission in cairn**: reveal, the
 //! private-post listing and context reads are open to every member of the
@@ -69,11 +69,15 @@ pub const NON_MEMBER_METHODS: [&str; 12] = [
     "tools.ozone.inbox.appealActionedSubject",
 ];
 
-/// The three original roles, now the built-in roles below `owner`, ordered
-/// from least to most capable; also the Ozone token tiers (`roleTriage` <
-/// `roleModerator` < `roleAdmin`).
+/// The built-in roles below `owner`, and the Ozone token tiers. The derived
+/// order (`roleVerifier` < `roleTriage` < `roleModerator` < `roleAdmin`)
+/// only picks which token is shown for a member who holds several; what a
+/// token may grant is [`Role::covers`], since Ozone's verifier sits outside
+/// the admin, moderator, triage chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
+    /// Verifier (`roleVerifier`): verification only.
+    Verifier,
     /// Triage (`roleTriage`).
     Triage,
     /// Moderator (`roleModerator`).
@@ -88,20 +92,27 @@ pub const TOKEN_ADMIN: &str = "tools.ozone.team.defs#roleAdmin";
 pub const TOKEN_MODERATOR: &str = "tools.ozone.team.defs#roleModerator";
 /// `tools.ozone.team.defs#roleTriage`.
 pub const TOKEN_TRIAGE: &str = "tools.ozone.team.defs#roleTriage";
+/// `tools.ozone.team.defs#roleVerifier`.
+pub const TOKEN_VERIFIER: &str = "tools.ozone.team.defs#roleVerifier";
 
 impl Role {
-    /// The stored, built-in and CLI spelling.
+    /// Every token, from the strongest; the role editor's token options.
+    pub const ALL: [Self; 4] = [Self::Admin, Self::Moderator, Self::Triage, Self::Verifier];
+
+    /// The stored and built-in spelling.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Verifier => "verifier",
             Self::Triage => "triage",
             Self::Moderator => "moderator",
             Self::Admin => "admin",
         }
     }
 
-    /// Parse the stored, built-in and CLI spelling.
+    /// Parse the stored and built-in spelling.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
+            "verifier" => Some(Self::Verifier),
             "triage" => Some(Self::Triage),
             "moderator" => Some(Self::Moderator),
             "admin" => Some(Self::Admin),
@@ -115,17 +126,43 @@ impl Role {
             Self::Admin => TOKEN_ADMIN,
             Self::Moderator => TOKEN_MODERATOR,
             Self::Triage => TOKEN_TRIAGE,
+            Self::Verifier => TOKEN_VERIFIER,
         }
     }
 
-    /// A `tools.ozone.team.defs` token as its tier (the verifier role is not
-    /// implemented).
+    /// A `tools.ozone.team.defs` token as its tier.
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             TOKEN_ADMIN => Some(Self::Admin),
             TOKEN_MODERATOR => Some(Self::Moderator),
             TOKEN_TRIAGE => Some(Self::Triage),
+            TOKEN_VERIFIER => Some(Self::Verifier),
             _ => None,
+        }
+    }
+
+    /// Whether a holder of this token may hand out `t` (create a role
+    /// carrying it, change a role's token to it, or assign a role carrying
+    /// it): an admin covers every token, a moderator the moderator and
+    /// triage tokens, triage only its own, and a verifier none, not even its
+    /// own, so that only an admin hands the verifier token out, as in Ozone.
+    pub fn covers(self, t: Self) -> bool {
+        match self {
+            Self::Admin => true,
+            Self::Moderator => matches!(t, Self::Moderator | Self::Triage),
+            Self::Triage => t == Self::Triage,
+            Self::Verifier => false,
+        }
+    }
+
+    /// The token `getConfig` serves as `viewer.role`: Ozone's three-way
+    /// answer, admin and moderator as they are and every other token (the
+    /// verifier's included) as triage.
+    pub fn viewer_token(self) -> &'static str {
+        match self {
+            Self::Admin => TOKEN_ADMIN,
+            Self::Moderator => TOKEN_MODERATOR,
+            Self::Triage | Self::Verifier => TOKEN_TRIAGE,
         }
     }
 }
@@ -281,6 +318,27 @@ permissions! {
     /// cairn: prism reads its holders (`tools.cairn.team.getRevealHolders`).
     HorizonReveal = "horizon.reveal", Labeler,
         "use Reveal in Horizon (via prism) on this labeler's private posts";
+    /// Grant and revoke verifications through the instance's verifier.
+    VerificationManage = "verification.manage", Labeler,
+        "grant and revoke verifications through the instance's verifier, acting on this labeler";
+    /// Read the personal data stored beside events.
+    PrivacyView = "privacy.view", Labeler,
+        "read age-assurance IPs and user agents and email bodies on this labeler's events";
+    /// Divert a record's blobs.
+    Divert = "divert", Labeler,
+        "divert a record's blobs (modEventDivert); its follow-up takedown needs what a takedown needs";
+    /// Override an account's age-assurance state.
+    AgeAssuranceOverride = "age_assurance.override", Labeler,
+        "override an account's age-assurance state (ageAssuranceOverrideEvent)";
+    /// Purge an account's age-assurance details.
+    AgeAssurancePurge = "age_assurance.purge", Labeler,
+        "purge an account's age-assurance details (ageAssurancePurgeEvent)";
+    /// Revoke an account's credentials at its PDS.
+    CredentialsRevoke = "credentials.revoke", Labeler,
+        "revoke an account's credentials at its PDS, as an event or through the proxied method";
+    /// Read messages around a reported one.
+    ChatContext = "chat.context", Labeler,
+        "read the messages around a reported chat message (getMessageContext)";
 }
 
 impl Permission {
@@ -402,6 +460,11 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::Safelink,
     Permission::Stats,
     Permission::StatsRefresh,
+    Permission::Divert,
+    Permission::AgeAssuranceOverride,
+    Permission::AgeAssurancePurge,
+    Permission::ChatContext,
+    Permission::PrivacyView,
 ]);
 
 /// The built-in `triage`: today's triage gates.
@@ -411,6 +474,10 @@ pub const TRIAGE_PERMS: Perms = Perms::of(&[
     Permission::EmailSend,
     Permission::Stats,
 ]);
+
+/// The built-in `verifier`: verification, and the read every role has.
+pub const VERIFIER_PERMS: Perms =
+    Perms::of(&[Permission::CasesView, Permission::VerificationManage]);
 
 impl Perms {
     const fn minus_const(self, other: Self) -> Self {
@@ -424,6 +491,7 @@ pub const fn built_in_perms(role: Role) -> Perms {
         Role::Admin => ADMIN_PERMS,
         Role::Moderator => MODERATOR_PERMS,
         Role::Triage => TRIAGE_PERMS,
+        Role::Verifier => VERIFIER_PERMS,
     }
 }
 

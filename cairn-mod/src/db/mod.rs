@@ -45,6 +45,60 @@ pub async fn migrate(pool: &PgPool) -> Result<(), MigrateError> {
     MIGRATOR.run(pool).await
 }
 
+/// Why cairn refuses a database server before migrating it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unsupported {
+    /// The server's page size is under 8 192 bytes: every key bound is
+    /// computed for a btree entry limit of 2 704 bytes.
+    #[error(
+        "the database server's block_size is {0}; cairn needs 8192 or more (a server built with the default page size)"
+    )]
+    BlockSize(i32),
+    /// The database's encoding is not UTF-8: the key prefixes and digests
+    /// cairn computes count and hash UTF-8.
+    #[error(
+        "the database's encoding is {0}; cairn needs a UTF8 database (move it with a dump and a restore into a new UTF8 database)"
+    )]
+    Encoding(String),
+}
+
+impl Unsupported {
+    /// The log event's name.
+    pub fn event(&self) -> &'static str {
+        match self {
+            Self::BlockSize(_) => "DatabaseBlockSizeUnsupported",
+            Self::Encoding(_) => "DatabaseEncodingUnsupported",
+        }
+    }
+
+    /// The refusal for a server of `block_size` and a database of
+    /// `encoding`, if any.
+    pub fn of(block_size: i32, encoding: &str) -> Option<Self> {
+        if block_size < 8192 {
+            Some(Self::BlockSize(block_size))
+        } else if encoding != "UTF8" {
+            Some(Self::Encoding(encoding.to_owned()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether the server and database are ones cairn refuses
+/// ([`Unsupported`]): read before anything is migrated.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn server_unsupported(pool: &PgPool) -> Result<Option<Unsupported>, sqlx::Error> {
+    let (block_size, encoding): (i32, String) = sqlx::query_as(
+        "SELECT current_setting('block_size')::int, current_setting('server_encoding')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(Unsupported::of(block_size, &encoding))
+}
+
 /// A description of a connection error fit for a log line: the error class
 /// and, for a server error, its SQLSTATE and message. Never the URL.
 pub fn describe_connect_error(e: &sqlx::Error) -> String {

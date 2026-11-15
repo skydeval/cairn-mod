@@ -635,13 +635,14 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
             ("admin", 1, "tools.ozone.team.defs#roleAdmin"),
             ("moderator", 2, "tools.ozone.team.defs#roleModerator"),
             ("triage", 3, "tools.ozone.team.defs#roleTriage"),
+            ("verifier", 4, "tools.ozone.team.defs#roleVerifier"),
         ]
     );
     let owner = &roles[0].4;
     let admin = &roles[1].4;
-    // The original 26, with 0023's two splits and 0028's
-    // `horizon.reveal`.
-    assert_eq!(owner.len(), 29, "every permission");
+    // The original 26, with 0023's two splits, 0028's
+    // `horizon.reveal` and 0030's seven.
+    assert_eq!(owner.len(), 36, "every permission");
     for p in admin {
         assert!(owner.contains(p), "{p}");
     }
@@ -670,6 +671,10 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
                 "moderator".into()
             ),
             ("tools.ozone.team.defs#roleTriage".into(), "triage".into()),
+            (
+                "tools.ozone.team.defs#roleVerifier".into(),
+                "verifier".into()
+            ),
         ]
     );
     // Labeler 1, not yet filled; the next labeler is 2.

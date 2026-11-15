@@ -30,8 +30,8 @@
 //!   changes the role on the labeler only (never an instance role), and its
 //!   `disabled` sets the labeler's flag only; `400 MemberNotFound`, and a
 //!   service owner is never updated. `lastUpdatedBy` is the caller's DID. A
-//!   token with no wire default, and the verifier token (not implemented),
-//!   are `400 InvalidRequest`.
+//!   token with no wire default, or one that is not a role token, is `400
+//!   InvalidRequest`.
 //!
 //! Every time is the database clock.
 
@@ -87,13 +87,18 @@ type MemberRow = (
 const MEMBER_VIEW: &str = "
     SELECT m.did,
            CASE greatest(
-                  CASE ir.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 3
-                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 2
-                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 1 ELSE 0 END,
-                  CASE lr.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 3
-                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 2
-                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 1 ELSE 0 END)
-             WHEN 3 THEN 'admin' WHEN 2 THEN 'moderator' WHEN 1 THEN 'triage' END AS role,
+                  CASE ir.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 4
+                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 3
+                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 2
+                                      WHEN 'tools.ozone.team.defs#roleVerifier' THEN 1
+                                      ELSE 0 END,
+                  CASE lr.ozone_token WHEN 'tools.ozone.team.defs#roleAdmin' THEN 4
+                                      WHEN 'tools.ozone.team.defs#roleModerator' THEN 3
+                                      WHEN 'tools.ozone.team.defs#roleTriage' THEN 2
+                                      WHEN 'tools.ozone.team.defs#roleVerifier' THEN 1
+                                      ELSE 0 END)
+             WHEN 4 THEN 'admin' WHEN 3 THEN 'moderator' WHEN 2 THEN 'triage'
+             WHEN 1 THEN 'verifier' END AS role,
            m.disabled OR coalesce(mr.disabled, false) AS disabled,
            m.handle, m.display_name, m.last_updated_by, m.created_at, m.updated_at,
            (mr.role_id IS NOT NULL OR m.instance_role_id IS NOT NULL

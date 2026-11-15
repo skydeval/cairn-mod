@@ -665,6 +665,28 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
     assert!(refused.is_err(), "the CHECK still refuses an unknown type");
 }
 
+/// `cairn migrate` refuses a server with pages under 8 KiB and a database
+/// that is not UTF-8, the page size first; the test database passes.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_server_and_encoding_cairn_refuses(pool: PgPool) {
+    use super::Unsupported;
+    assert_eq!(Unsupported::of(8192, "UTF8"), None);
+    assert_eq!(Unsupported::of(32768, "UTF8"), None);
+    assert_eq!(
+        Unsupported::of(4096, "LATIN1"),
+        Some(Unsupported::BlockSize(4096))
+    );
+    assert_eq!(
+        Unsupported::of(8192, "SQL_ASCII"),
+        Some(Unsupported::Encoding("SQL_ASCII".into()))
+    );
+    assert_eq!(
+        Unsupported::Encoding("LATIN1".into()).event(),
+        "DatabaseEncodingUnsupported"
+    );
+    assert_eq!(super::server_unsupported(&pool).await.unwrap(), None);
+}
+
 /// Apply every embedded migration before `version`.
 async fn migrate_before(pool: &PgPool, version: i64) {
     assert!(MIGRATOR.iter().any(|m| m.version == version));
