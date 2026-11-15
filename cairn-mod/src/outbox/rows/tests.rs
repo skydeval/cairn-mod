@@ -156,8 +156,7 @@ async fn takedown(
         target,
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
-            did: AUTHOR,
-            uri,
+            subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, uri),
             record_cid: subject_cid,
             event_id: w.event_id,
             suspend: false,
@@ -194,9 +193,13 @@ async fn reverse(pool: &PgPool, uri: Option<&str>) -> Done {
     let mut ev = Event::new(EventType::ReverseTakedown, subject, MODERATOR);
     ev.blob_cids = list;
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let rows = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, uri)
-        .await
-        .unwrap();
+    let rows = write_reversal_rows(
+        &mut tx,
+        crate::model::labeler::PRIMARY,
+        &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, uri),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     Done {
         event_id: w.event_id,
@@ -791,8 +794,7 @@ async fn outbox_rows_follow_the_lock_order(pool: PgPool) {
         &matched(),
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
-            did: AUTHOR,
-            uri: None,
+            subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
             record_cid: None,
             event_id: 1,
             suspend: false,
@@ -896,9 +898,13 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     // A reversal of a row already lifted changes nothing.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     lock_for_event(&mut tx, AUTHOR).await.unwrap();
-    let r = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, Some(&p))
-        .await
-        .unwrap();
+    let r = write_reversal_rows(
+        &mut tx,
+        crate::model::labeler::PRIMARY,
+        &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, Some(&p)),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert!(r.changed.is_empty());
     assert_eq!(record_row(&pool, &p).await.generation, 3);
@@ -947,8 +953,7 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
         &matched(),
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
-            did: AUTHOR,
-            uri: None,
+            subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
             record_cid: None,
             event_id: 77,
             suspend: true,
@@ -967,9 +972,13 @@ async fn a_change_of_desired_state_resets_the_counters_and_keeps_the_claim(pool:
     assert_eq!(ours.reference, "CAIRN-SUSPEND-0-77");
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     lock_for_event(&mut tx, AUTHOR).await.unwrap();
-    let r = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, None)
-        .await
-        .unwrap();
+    let r = write_reversal_rows(
+        &mut tx,
+        crate::model::labeler::PRIMARY,
+        &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(r.changed.len(), 2);
     assert!(
@@ -1068,4 +1077,31 @@ async fn joins_and_takedowns_never_deadlock(pool: PgPool) {
         assert!(!row_x.parent_uris.contains(&a));
         assert!(row_x.parent_uris.contains(&b2));
     }
+}
+
+/// The record key is a lookup, not a unique index: a takedown, its
+/// reversal and a second takedown of one record keep one row per
+/// (target, URI), found again by its prefix, digest and value.
+#[crate::testing::cairn_test]
+async fn a_records_row_is_written_once_per_target(pool: PgPool) {
+    let p = format!("at://{AUTHOR}/{POST}/3kone");
+    takedown(&pool, &matched(), Some(&p), None, &[])
+        .await
+        .unwrap();
+    reverse(&pool, Some(&p)).await;
+    let again = takedown(&pool, &matched(), Some(&p), None, &[])
+        .await
+        .unwrap();
+    assert!(again.rows.wrote);
+    let rows: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT id, applied FROM enforcement_outbox
+         WHERE kind = 'record' AND target_did = $1 AND uri = $2",
+    )
+    .bind(T_DID)
+    .bind(&p)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].1);
 }

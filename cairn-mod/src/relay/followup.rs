@@ -26,6 +26,8 @@
 //!   gap merged meanwhile is served again; `relay_gap` is logged with its
 //!   kind.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::HashMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -102,7 +104,9 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     let (host, read, account) = match &subject {
         None => (None, failed_read(None, "not a moderable record URI"), None),
         Some(s) => {
-            let rp = s.record_path().expect("a record subject");
+            let crate::model::subject::SubjectKind::Record(rp) = s.kind() else {
+                unreachable!("Subject::record gives a record")
+            };
             let host = resolver
                 .resolve(s.did(), Freshness::Cached)
                 .await
@@ -146,7 +150,9 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
     // account row of cairn's is `source_asserted` with no live state.
     let completed = match &subject {
         Some(s) => {
-            let rp = s.record_path().expect("a record subject");
+            let crate::model::subject::SubjectKind::Record(rp) = s.kind() else {
+                unreachable!("Subject::record gives a record")
+            };
             let private = s.is_private_post();
             let input = ChainInput {
                 pds_host: host.as_ref(),

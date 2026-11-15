@@ -29,6 +29,8 @@
 //! refresher's 5-minute gate is an in-memory timer on the process clock,
 //! never stored or compared with a stored time.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -372,8 +374,11 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
         .filter(|p| {
             crate::model::subject::Subject::record(p).is_ok_and(|s| {
                 s.is_private_post()
-                    || s.record_path()
-                        .is_some_and(|r| r.collection() == "app.bsky.feed.post")
+                    || matches!(
+                        s.kind(),
+                        crate::model::subject::SubjectKind::Record(r)
+                            if r.collection() == "app.bsky.feed.post"
+                    )
             })
         }))
 }

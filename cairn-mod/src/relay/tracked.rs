@@ -80,6 +80,16 @@ impl Inner {
     }
 }
 
+/// Whether a record URI can be tracked: its authority is within the
+/// subject-DID bound ([`crate::model::subject::did_in_subject_bound`]), so
+/// the relay's record-level rows, keyed by the URI, fit. A URI of an
+/// imported account on a longer DID is never tracked; the DID still is.
+pub fn trackable_uri(uri: &str) -> bool {
+    uri.strip_prefix("at://")
+        .and_then(|rest| rest.split('/').next())
+        .is_some_and(crate::model::subject::did_in_subject_bound)
+}
+
 /// The tracked set, shared by every relay consumer and the event paths.
 #[derive(Debug, Default)]
 pub struct TrackedSet {
@@ -154,7 +164,9 @@ impl TrackedSet {
         // the refresh only adds (and cannot undo a `committed` that raced
         // its read).
         let mut inner = self.lock();
-        inner.uris.extend(uris);
+        inner
+            .uris
+            .extend(uris.into_iter().filter(|u| trackable_uri(u)));
         inner.dids.extend(dids);
         Self::release(&mut inner);
         Ok(())
@@ -163,7 +175,7 @@ impl TrackedSet {
     /// An event on `uri` (a record subject) or the account `did` committed.
     pub fn committed(&self, uri: Option<&str>, did: &str) {
         let mut inner = self.lock();
-        if let Some(u) = uri {
+        if let Some(u) = uri.filter(|u| trackable_uri(u)) {
             inner.uris.insert(u.to_owned());
         }
         inner.dids.insert(did.to_owned());
@@ -187,6 +199,9 @@ impl TrackedSet {
 
     /// How `uri` stands.
     pub fn uri_class(&self, uri: &str) -> Class {
+        if !trackable_uri(uri) {
+            return Class::Untracked;
+        }
         let inner = self.lock();
         if inner.uris.contains(uri) {
             Class::Tracked
@@ -197,7 +212,8 @@ impl TrackedSet {
         }
     }
 
-    /// How `did` stands.
+    /// How `did` stands. A DID outside the subject-DID bound is still
+    /// tracked: its account-level rows are keyed by the DID alone.
     pub fn did_class(&self, did: &str) -> Class {
         let inner = self.lock();
         if inner.dids.contains(did) {
@@ -313,6 +329,22 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().seq(), Some(7));
         assert_eq!(rx.try_recv().unwrap().seq(), Some(9));
         assert_eq!(set.lowest_held("wss://r"), None);
+    }
+
+    /// A URI whose DID is outside the subject-DID bound is never tracked,
+    /// whatever committed it; its DID is.
+    #[test]
+    fn a_long_dids_uris_are_untracked() {
+        let set = TrackedSet::new();
+        let did = format!("did:web:{}", "a".repeat(1900));
+        let uri = format!("at://{did}/app.bsky.feed.post/1");
+        set.committed(Some(&uri), &did);
+        assert_eq!(set.uri_class(&uri), Class::Untracked);
+        assert_eq!(set.did_class(&did), Class::Tracked);
+        assert!(!trackable_uri(&uri));
+        assert!(trackable_uri(
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1"
+        ));
     }
 
     #[test]

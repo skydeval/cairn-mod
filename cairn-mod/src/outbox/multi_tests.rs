@@ -165,8 +165,10 @@ async fn takedown(
         target,
         &Takedown {
             labeler_id: labeler,
-            did: subject.did(),
-            uri: uri.as_deref(),
+            subject: &crate::model::subject::Enforceable::from_enforcement_row(
+                subject.did(),
+                uri.as_deref(),
+            ),
             record_cid: ev.subject_cid.as_deref(),
             event_id: w.event_id,
             suspend,
@@ -176,11 +178,12 @@ async fn takedown(
     .await
     .unwrap();
     let labels = emit_for_event(&mut tx, &labelers(), &ev, &w).await.unwrap();
-    release::delete_for_takedown(&mut tx, labeler, subject, &labels[0].label.src, !suspend)
+    let e = subject.enforceable().unwrap();
+    release::delete_for_takedown(&mut tx, labeler, &e, &labels[0].label.src, !suspend)
         .await
         .unwrap();
     if !suspend {
-        crate::reindex::delete_for_takedown(&mut tx, subject)
+        crate::reindex::delete_for_takedown(&mut tx, &e)
             .await
             .unwrap();
     }
@@ -200,7 +203,15 @@ async fn reverse(pool: &PgPool, labeler: i64, subject: &Subject) -> Reversed {
         .await
         .unwrap();
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let r = after_reversal(&mut tx, &labelers(), &ev, &w).await.unwrap();
+    let r = after_reversal(
+        &mut tx,
+        &labelers(),
+        &ev,
+        &subject.enforceable().unwrap(),
+        &w,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     r
 }

@@ -14,6 +14,7 @@
 
 pub mod holding;
 pub mod identity;
+pub mod keys;
 pub mod sequencer;
 #[cfg(test)]
 mod sequencer_tests;

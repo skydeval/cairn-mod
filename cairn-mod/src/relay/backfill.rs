@@ -34,6 +34,8 @@
 //!
 //! Each version's result is logged (`relay_proof_backfill`) and returned.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -153,7 +155,9 @@ async fn read_and_check(
     cid: &str,
 ) -> Result<Checked, Outcome> {
     let subject = Subject::record(uri).map_err(|_| Outcome::Unreadable)?;
-    let path = subject.record_path().ok_or(Outcome::Unreadable)?;
+    let crate::model::subject::SubjectKind::Record(path) = subject.kind() else {
+        return Err(Outcome::Unreadable);
+    };
     let want: Cid = cid.parse().map_err(|_| Outcome::Unreadable)?;
     let did = subject.did();
     let doc = match docs.get(did) {

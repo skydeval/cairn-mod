@@ -379,9 +379,9 @@ async fn a_429_defers_the_whole_target_without_counting(pool: PgPool) {
     assert_eq!(statuses(&pds), 1);
 }
 
-/// Ordering and no stall: with takedown T1's push held, a reversal
+/// Ordering and no stall: with takedown T1's push held, a reversal (R1)
 /// commits at once (its row write waits on no push), then a re-takedown
-///; T1's completion misses (its generation is gone), the release
+/// (T2); T1's completion misses (its generation is gone), the release
 /// frees the row at once, and the next push sends T2: the PDS ends taken
 /// down, matching the row.
 #[crate::testing::cairn_test]
@@ -397,9 +397,13 @@ async fn t1_r1_t2_ends_taken_down_and_a_held_push_stalls_nothing(pool: PgPool) {
         let r1 = tokio::time::timeout(Duration::from_secs(5), async {
             let mut tx = OrderedTx::begin(&pool).await.unwrap();
             lock_for_event(&mut tx, AUTHOR).await.unwrap();
-            write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, AUTHOR, None)
-                .await
-                .unwrap();
+            write_reversal_rows(
+                &mut tx,
+                crate::model::labeler::PRIMARY,
+                &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         })
         .await;

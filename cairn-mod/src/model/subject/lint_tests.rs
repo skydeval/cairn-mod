@@ -103,12 +103,45 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("src/outbox/release.rs", "release", "S6"),
     ("src/reindex/worker.rs", "Row::subject", "S6"),
     ("src/ui/outbox.rs", "subject_of", "S6"),
+    // Record URIs only: an account's or a chat subject's event has none.
+    ("src/purge/mod.rs", "uris_of", "S1"),
+    ("src/relay/followup.rs", "tracked_uris_of", "S1"),
+    ("src/relay/tracked.rs", "TrackedSet::refresh", "S1"),
+    // The notes table holds enforceable subjects only: no URI is the
+    // account.
+    ("src/reindex/mod.rs", "hide_by_e5", "S1"),
+    // A record's own takedown keeps its flag: record URIs compared, which a
+    // message's path never spells.
+    (
+        "src/model/snapshot/takedown_reread.rs",
+        "clear_account",
+        "S1",
+    ),
+    // Ozone's getReporterStats query, column for column: it groups by
+    // (reporter, did, recordPath) and splits account from record by
+    // recordPath = ''.
+    ("src/stats/reporter.rs", "SQL", "S1"),
+    ("src/stats/reporter.rs", "SQL", "S2"),
 ];
 
 /// `(file, unit, "table.column")`: a unit that compares a prefix-keyed
 /// column without its prefix on purpose (a `LIKE` filter no index serves,
 /// or a `NOT` filter).
 const ALLOW_S8: &[(&str, &str, &str)] = &[
+    // queryLabels' prefix patterns: a LIKE filter, the page served by
+    // (src, seq).
+    ("src/model/labels/store.rs", "query_labels", "label.uri"),
+    (
+        "src/model/snapshot/takedown_reread.rs",
+        "clear_account",
+        "moderation_subject_status.record_path",
+    ),
+    (
+        "src/model/snapshot/takedown_reread.rs",
+        "clear_account",
+        "moderation_subject_status.convo_id",
+    ),
+    ("src/stats/reporter.rs", "SQL", "report.record_path"),
     (
         "src/model/subject/sql.rs",
         "status_collections_sql",
@@ -779,7 +812,10 @@ fn check_s8(u: &Unit, consts: &BTreeMap<String, String>, fails: &mut Vec<String>
 
 fn check_s5(file: &str, f: &syn::File, fails: &mut Vec<String>) {
     let tokens = f.to_token_stream().to_string();
-    let names = tokens.contains("SubjectKind") || tokens.contains("SubjectType");
+    // As identifiers, not inside a string literal.
+    let names = Regex::new(r#"(?:^|[^A-Za-z0-9_"])(SubjectKind|SubjectType)(?:$|[^A-Za-z0-9_"])"#)
+        .unwrap()
+        .is_match(&tokens);
     if !names {
         return;
     }

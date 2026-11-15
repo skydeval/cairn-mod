@@ -76,10 +76,6 @@ const STEPS: [TimeDelta; 10] = [
     TimeDelta::days(1),
 ];
 
-/// The SQL test of "may still be applied" on an outbox row `o`.
-const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
-      OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
-
 /// One identity's poll state (in memory, reset by a restart).
 #[derive(Debug, Default)]
 struct Poll {
@@ -559,32 +555,50 @@ where
             .clone()
             .unwrap_or_else(|| profile_uri(&row.subject_did));
         let settle = TimeDelta::seconds(i64::from(self.config.enforcement.reversal_settle_secs));
+        // The record arms bind the outbox record key's prefix and digest of
+        // the probe URI, the label arm the URI key's of the DID; each outbox
+        // scan has its own alias.
+        let record = |a: &str| {
+            format!(
+                "{a}.kind = 'record' AND left({a}.uri, 512) = left($2, 512) \
+                 AND cairn_key_digest({a}.uri) = cairn_key_digest($2) AND {a}.uri = $2"
+            )
+        };
         sqlx::query_as(&format!(
             "SELECT
-                 EXISTS (SELECT 1 FROM enforcement_outbox o
-                         WHERE o.kind = 'account' AND o.did = $1 AND {MAY_BE_APPLIED})
+                 EXISTS (SELECT 1 FROM enforcement_outbox oa
+                         WHERE oa.kind = 'account' AND oa.did = $1 AND oa.target_kind = 'pds'
+                           AND {oa_applied})
                      AS account_held,
-                 EXISTS (SELECT 1 FROM enforcement_outbox o
-                         WHERE ((NOT $3 AND o.kind = 'record' AND o.uri = $2)
-                                OR ($3 AND o.kind = 'account' AND o.did = $1))
-                           AND ({MAY_BE_APPLIED} OR o.pushed_confirmed_at >= $4))
+                 EXISTS (SELECT 1 FROM enforcement_outbox oo
+                         WHERE ((NOT $3 AND {oo_record})
+                                OR ($3 AND oo.kind = 'account' AND oo.did = $1))
+                           AND oo.target_kind = 'pds'
+                           AND ({oo_applied} OR oo.pushed_confirmed_at >= $4))
                      AS own_held,
                  (SELECT max(t) FROM (
-                      SELECT CASE WHEN isfinite(o.pushed_confirmed_at)
-                                  THEN o.pushed_confirmed_at END AS t
-                      FROM enforcement_outbox o
-                      WHERE (o.kind = 'account' AND o.did = $1)
-                         OR (NOT $3 AND o.kind = 'record' AND o.uri = $2)
+                      SELECT CASE WHEN isfinite(ow.pushed_confirmed_at)
+                                  THEN ow.pushed_confirmed_at END AS t
+                      FROM enforcement_outbox ow
+                      WHERE ((ow.kind = 'account' AND ow.did = $1)
+                             OR (NOT $3 AND {ow_record}))
+                        AND ow.target_kind = 'pds'
                       UNION ALL
                       SELECT l.cts::timestamptz FROM label l
-                      WHERE l.uri = $1 AND l.val = '!takedown' AND l.neg) w)
+                      WHERE left(l.uri, 512) = left($1, 512)
+                        AND cairn_key_digest(l.uri) = cairn_key_digest($1) AND l.uri = $1
+                        AND l.val = '!takedown' AND l.neg) w)
                      AS waits_end,
                  EXISTS (SELECT 1 FROM subject_record_state
                          WHERE e5_served_at IS NOT NULL AND (uri = $2 OR ($3 AND did = $1)))
                      AS served,
                  (SELECT takedown_capture_e5 FROM subject_record_state WHERE uri = $2)
                      AS capture_e5,
-                 clock_timestamp() AS now"
+                 clock_timestamp() AS now",
+            oa_applied = crate::outbox::may_be_applied("oa"),
+            oo_applied = crate::outbox::may_be_applied("oo"),
+            oo_record = record("oo"),
+            ow_record = record("ow"),
         ))
         .bind(&row.subject_did)
         .bind(&probe)
@@ -633,7 +647,7 @@ where
             );
             let did: Option<DidCheck> = sqlx::query_as(
                 "SELECT ended_at, ended_by, outcome, prism_changed_at FROM prism_reindex_check
-                 WHERE subject_did = $1 AND subject_uri IS NULL",
+                 WHERE subject_did = $1 AND coalesce(subject_uri, '') = ''",
             )
             .bind(&row.subject_did)
             .fetch_optional(&mut *c)

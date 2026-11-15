@@ -93,6 +93,7 @@ use crate::error::XrpcError;
 use crate::model::cid::BlobCid;
 use crate::model::events::EventType;
 use crate::model::record::{blob_cids, decode_block};
+use crate::model::subject::Enforceable;
 
 /// The `service_state` key holding the restore epoch: a random
 /// 64-bit value per `cairn admin restored`, absent (`0`) before any restore.
@@ -296,7 +297,8 @@ pub fn caller_blob_cids(
     }
     let mut out = BTreeSet::new();
     for text in raw {
-        let cid = BlobCid::parse(text).map_err(|_| XrpcError::invalid_request(NOT_A_BLOB_CID))?;
+        let cid = BlobCid::parse_canonical(text)
+            .map_err(|_| XrpcError::invalid_request(NOT_A_BLOB_CID))?;
         out.insert(cid.canonical());
     }
     Ok(out.into_iter().collect())
@@ -437,10 +439,8 @@ pub struct RowsWritten {
 pub struct Takedown<'a> {
     /// The labeler whose takedown it is (it becomes a holder).
     pub labeler_id: i64,
-    /// The subject DID (the record's author).
-    pub did: &'a str,
-    /// The record URI; `None` for an account takedown.
-    pub uri: Option<&'a str>,
+    /// The subject: the account, or the record.
+    pub subject: &'a Enforceable,
     /// The record row's `strongRef` cid: the takedown's subject CID.
     pub record_cid: Option<&'a str>,
     /// The takedown event.
@@ -527,57 +527,96 @@ async fn upsert_subject_row(
     reference: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<Changed>, TxError> {
-    let (key, kind, conflict) = match t.uri {
-        None => (
-            OutboxKey::Account,
-            "account",
-            "(target_did, did) WHERE kind = 'account'",
-        ),
-        Some(_) => (
-            OutboxKey::Record,
-            "record",
-            "(target_did, uri) WHERE kind = 'record'",
-        ),
+    let existing = match t.subject {
+        Enforceable::Account { did } => {
+            let conn = tx.outbox_row(&OutboxKey::Account)?;
+            let inserted: Option<(i64, i64)> = sqlx::query_as(
+                "INSERT INTO enforcement_outbox
+                     (kind, target_did, target_url, did, uri, record_cid, ref, applied,
+                      created_at, updated_at, holders)
+                 VALUES ('account', $1, $2, $3, NULL, $4, $5, true, $6, $6, ARRAY[$7::bigint])
+                 ON CONFLICT (target_did, did) WHERE kind = 'account' DO NOTHING
+                 RETURNING id, generation",
+            )
+            .bind(&target.did)
+            .bind(&target.url)
+            .bind(did)
+            .bind(t.record_cid)
+            .bind(reference)
+            .bind(now)
+            .bind(t.labeler_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some((id, generation)) = inserted {
+                return Ok(Some(Changed {
+                    id,
+                    generation,
+                    blob: false,
+                }));
+            }
+            let existing: Existing = sqlx::query_as(
+                "SELECT id, applied, holders, parents FROM enforcement_outbox
+                 WHERE kind = 'account' AND target_did = $1 AND did = $2
+                 FOR UPDATE",
+            )
+            .bind(&target.did)
+            .bind(did)
+            .fetch_one(&mut *conn)
+            .await?;
+            existing
+        }
+        Enforceable::Record { did, uri, .. } => {
+            // The record key is a lookup, not a unique index: one row per
+            // (target, URI) is kept here, under the chain-tip lock every
+            // takedown holds, by a read before the insert.
+            let conn = tx.outbox_row(&OutboxKey::Record)?;
+            let key = crate::outbox::record_sql("", uri);
+            let found: Option<Existing> = key
+                .bind(
+                    sqlx::query_as(&format!(
+                        "SELECT id, applied, holders, parents FROM enforcement_outbox
+                         WHERE target_did = $1 AND {}
+                         FOR UPDATE",
+                        key.render(2)
+                    ))
+                    .bind(&target.did),
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
+            match found {
+                Some(e) => e,
+                None => {
+                    let (id, generation): (i64, i64) = sqlx::query_as(
+                        "INSERT INTO enforcement_outbox
+                             (kind, target_did, target_url, did, uri, record_cid, ref, applied,
+                              created_at, updated_at, holders)
+                         VALUES ('record', $1, $2, $3, $4, $5, $6, true, $7, $7, ARRAY[$8::bigint])
+                         RETURNING id, generation",
+                    )
+                    .bind(&target.did)
+                    .bind(&target.url)
+                    .bind(did)
+                    .bind(uri)
+                    .bind(t.record_cid)
+                    .bind(reference)
+                    .bind(now)
+                    .bind(t.labeler_id)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                    return Ok(Some(Changed {
+                        id,
+                        generation,
+                        blob: false,
+                    }));
+                }
+            }
+        }
+    };
+    let key = match t.subject {
+        Enforceable::Account { .. } => OutboxKey::Account,
+        Enforceable::Record { .. } => OutboxKey::Record,
     };
     let conn = tx.outbox_row(&key)?;
-    let inserted: Option<(i64, i64)> = sqlx::query_as(&format!(
-        "INSERT INTO enforcement_outbox
-             (kind, target_did, target_url, did, uri, record_cid, ref, applied,
-              created_at, updated_at, holders)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, $8, ARRAY[$9::bigint])
-         ON CONFLICT {conflict} DO NOTHING
-         RETURNING id, generation"
-    ))
-    .bind(kind)
-    .bind(&target.did)
-    .bind(&target.url)
-    .bind(t.did)
-    .bind(t.uri)
-    .bind(t.record_cid)
-    .bind(reference)
-    .bind(now)
-    .bind(t.labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if let Some((id, generation)) = inserted {
-        return Ok(Some(Changed {
-            id,
-            generation,
-            blob: false,
-        }));
-    }
-    let existing: Existing = sqlx::query_as(
-        "SELECT id, applied, holders, parents FROM enforcement_outbox
-         WHERE kind = $1 AND target_did = $2
-           AND ((kind = 'account' AND did = $3) OR (kind = 'record' AND uri = $4))
-         FOR UPDATE",
-    )
-    .bind(kind)
-    .bind(&target.did)
-    .bind(t.did)
-    .bind(t.uri)
-    .fetch_one(&mut *conn)
-    .await?;
     let bump = !existing.applied;
     let mut holders = effective_holders(existing.applied, &existing.holders);
     // Held by another labeler: the PDS holds that push, whose ref stays.
@@ -796,16 +835,16 @@ pub async fn write_takedown_rows(
             let now = tx.db_now().await?;
             tracing::info!(
                 event = "pds_target_unmatched",
-                did = t.did,
-                uri = t.uri.unwrap_or_default(),
+                did = t.subject.did(),
+                uri = t.subject.uri().unwrap_or_default(),
                 event_id = t.event_id
             );
             sqlx::query(
                 "INSERT INTO outbox_note (kind, did, uri, event_id, pds_url, created_at)
                  VALUES ('pds_target_unmatched', $1, $2, $3, $4, $5)",
             )
-            .bind(t.did)
-            .bind(t.uri)
+            .bind(t.subject.did())
+            .bind(t.subject.uri())
             .bind(t.event_id)
             .bind(pds_url)
             .bind(now)
@@ -819,11 +858,12 @@ pub async fn write_takedown_rows(
     tx.after_chain_tip()?;
     let now = tx.db_now().await?;
     let epoch = restore_epoch(tx.conn()).await?;
-    let reference = takedown_ref(&epoch, t.event_id, t.suspend && t.uri.is_none());
+    let suspend = t.suspend && matches!(t.subject, Enforceable::Account { .. });
+    let reference = takedown_ref(&epoch, t.event_id, suspend);
     out.wrote = true;
     out.changed
         .extend(upsert_subject_row(tx, target, t, &reference, now).await?);
-    if let Some(uri) = t.uri {
+    if let Enforceable::Record { did, uri, .. } = t.subject {
         // Each labeler's post takedown covers the post's
         // blobs on its own, whether or not its record row push ran.
         let pair = [parent_pair(t.labeler_id, uri)];
@@ -832,7 +872,7 @@ pub async fn write_takedown_rows(
                 tx,
                 &target.did,
                 &target.url,
-                t.did,
+                did,
                 cid,
                 &pair,
                 &reference,
@@ -865,9 +905,10 @@ pub async fn write_takedown_rows(
 pub async fn write_reversal_rows(
     tx: &mut OrderedTx,
     labeler_id: i64,
-    did: &str,
-    uri: Option<&str>,
+    subject: &Enforceable,
 ) -> Result<RowsWritten, TxError> {
+    let did = subject.did();
+    let uri = subject.uri();
     tx.after_chain_tip()?;
     let now = tx.db_now().await?;
     let mut out = RowsWritten::default();
@@ -882,11 +923,11 @@ pub async fn write_reversal_rows(
             .await?
         }
         Some(u) => {
-            sqlx::query_as(
-                "SELECT target_did, id FROM enforcement_outbox
-                 WHERE kind = 'record' AND uri = $1",
-            )
-            .bind(u)
+            let key = crate::outbox::record_sql("", u);
+            key.bind(sqlx::query_as(&format!(
+                "SELECT target_did, id FROM enforcement_outbox WHERE {}",
+                key.render(1)
+            )))
             .fetch_all(tx.conn())
             .await?
         }
@@ -1021,13 +1062,15 @@ pub async fn write_reversal_rows(
 ///
 /// A lock-order refusal (an out-of-order outbox row) or a database error.
 pub async fn join_uri(tx: &mut OrderedTx, uri: &str, did: &str) -> Result<usize, TxError> {
-    let mut records: Vec<(String, String, String, Vec<i64>)> = sqlx::query_as(
-        "SELECT target_did, target_url, ref, holders FROM enforcement_outbox
-         WHERE kind = 'record' AND uri = $1 AND applied",
-    )
-    .bind(uri)
-    .fetch_all(tx.conn())
-    .await?;
+    let key = crate::outbox::record_sql("", uri);
+    let mut records: Vec<(String, String, String, Vec<i64>)> = key
+        .bind(sqlx::query_as(&format!(
+            "SELECT target_did, target_url, ref, holders FROM enforcement_outbox
+             WHERE {} AND applied",
+            key.render(1)
+        )))
+        .fetch_all(tx.conn())
+        .await?;
     if records.is_empty() {
         return Ok(0);
     }

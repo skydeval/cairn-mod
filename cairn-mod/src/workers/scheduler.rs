@@ -460,10 +460,11 @@ where
         }
         // 3. Taken down (in the row's labeler): confirm under
         // the event locks at once.
-        let taken: bool = sqlx::query_scalar(
+        let taken: bool = sqlx::query_scalar(&format!(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
-        )
+                                  WHERE did = $1 AND {} AND labeler_id = $2), false)",
+            crate::model::subject::sql::account_status_sql("")
+        ))
         .bind(&row.did)
         .bind(row.labeler_id)
         .fetch_one(pool)
@@ -479,10 +480,11 @@ where
             let tags =
                 crate::model::settings::protected_tags(&mut c, row.labeler_id, service).await?;
             if !tags.is_empty() {
-                let subject_tags: Option<Vec<String>> = sqlx::query_scalar(
+                let subject_tags: Option<Vec<String>> = sqlx::query_scalar(&format!(
                     "SELECT tags FROM moderation_subject_status
-                     WHERE did = $1 AND record_path = '' AND labeler_id = $2",
-                )
+                     WHERE did = $1 AND {} AND labeler_id = $2",
+                    crate::model::subject::sql::account_status_sql("")
+                ))
                 .bind(&row.did)
                 .bind(row.labeler_id)
                 .fetch_optional(&mut *c)
@@ -675,10 +677,11 @@ where
             tx.rollback().await?;
             return Ok(Some(Fire::Skipped));
         }
-        let taken: bool = sqlx::query_scalar(
+        let taken: bool = sqlx::query_scalar(&format!(
             "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                              WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
-        )
+                                  WHERE did = $1 AND {} AND labeler_id = $2), false)",
+            crate::model::subject::sql::account_status_sql("")
+        ))
         .bind(&row.did)
         .bind(row.labeler_id)
         .fetch_one(tx.conn())
