@@ -314,6 +314,10 @@ pub struct Event {
     /// `modTool`, checked ([`mod_tool::parse`]): its canonical DAG-CBOR,
     /// stored in `moderation_event.mod_tool`.
     pub mod_tool: Option<Vec<u8>>,
+    /// A `modTool` the data model refuses, kept as sent
+    /// ([`mod_tool::parse_wire`]), stored in `moderation_event.mod_tool_json`;
+    /// set only when `mod_tool` is not.
+    pub mod_tool_json: Option<serde_json::Value>,
     /// `reportAction`: the reports this event acts on. The
     /// timed reverser's, the cascade's and the router's events never carry
     /// one.
@@ -415,6 +419,7 @@ impl Event {
             priority_score: None,
             reporter_muted: false,
             mod_tool: None,
+            mod_tool_json: None,
             report_action: None,
             target_services: None,
             appeal: None,

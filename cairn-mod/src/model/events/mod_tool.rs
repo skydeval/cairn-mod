@@ -122,6 +122,76 @@ pub fn parse(value: &Value) -> Result<ModTool, XrpcError> {
     })
 }
 
+/// The largest `modTool` `emitEvent` and `createReport` take, as JSON text
+/// (64 KiB).
+pub const MAX_WIRE_BYTES: usize = 64 * 1024;
+
+/// A request's `modTool` as cairn keeps it: canonical DAG-CBOR when
+/// [`parse`] takes it, else the JSON as sent (`mod_tool_json`), so what
+/// Ozone accepts is kept losslessly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wire {
+    /// Stored in `mod_tool`.
+    Canonical(ModTool),
+    /// Stored in `mod_tool_json`.
+    Lossless(Value),
+}
+
+impl Wire {
+    /// The value as JSON.
+    pub fn json(&self) -> &Value {
+        match self {
+            Self::Canonical(t) => t.json(),
+            Self::Lossless(v) => v,
+        }
+    }
+
+    /// The two stored columns, `mod_tool` and `mod_tool_json`; one is set.
+    pub fn into_columns(self) -> (Option<Vec<u8>>, Option<Value>) {
+        match self {
+            Self::Canonical(t) => (Some(t.into_bytes()), None),
+            Self::Lossless(v) => (None, Some(v)),
+        }
+    }
+}
+
+/// Check a request's `modTool` as Ozone's lexicon does (an object, a
+/// string `name`, an object `meta` when present) and keep it: canonically
+/// when [`parse`] takes it, otherwise losslessly. U+0000 stays refused
+/// (`jsonb` cannot hold it), and so does a value over [`MAX_WIRE_BYTES`].
+///
+/// # Errors
+///
+/// `400 InvalidRequest`, naming the field, never the value.
+pub fn parse_wire(value: &Value) -> Result<Wire, XrpcError> {
+    let Some(obj) = value.as_object() else {
+        return Err(invalid("modTool must be an object"));
+    };
+    if !obj.get("name").is_some_and(Value::is_string) {
+        return Err(invalid("modTool.name must be a string"));
+    }
+    if obj.get("meta").is_some_and(|m| !m.is_object()) {
+        return Err(invalid("modTool.meta must be an object"));
+    }
+    if has_nul(value) {
+        return Err(invalid("modTool must not contain U+0000"));
+    }
+    let size = serde_json::to_string(value).map_or(usize::MAX, |s| s.len());
+    if size > MAX_WIRE_BYTES {
+        return Err(invalid("modTool is too large"));
+    }
+    Ok(match parse(value) {
+        Ok(t) => Wire::Canonical(t),
+        Err(_) => Wire::Lossless(value.clone()),
+    })
+}
+
+/// The `modTool` a view shows: the stored canonical bytes decoded, else the
+/// lossless JSON.
+pub fn view(bytes: Option<&[u8]>, json: Option<&Value>) -> Option<Value> {
+    bytes.and_then(decode).or_else(|| json.cloned())
+}
+
 /// `name` as the derived `mod_tool_name` column holds it: its longest prefix
 /// of at most [`MAX_NAME_BYTES`] bytes that ends on a character boundary.
 /// A name [`parse`] accepts is kept whole; only a name kept beside a
@@ -205,6 +275,44 @@ mod tests {
         // Just under the bound is kept.
         let ok = parse(&json!({"name": "t", "meta": {"x": "y".repeat(4000)}})).unwrap();
         assert!(ok.bytes().len() <= MAX_ENCODED_BYTES);
+    }
+
+    /// The wire takes what Ozone's lexicon takes, losslessly when the data
+    /// model refuses it, up to 64 KiB; U+0000 and the lexicon's shape
+    /// refusals stay `400`.
+    #[test]
+    fn the_wire_keeps_what_ozone_accepts() {
+        let canonical = parse_wire(&json!({"name": "t", "meta": {"x": 1}})).unwrap();
+        assert!(matches!(canonical, Wire::Canonical(_)));
+        for lossless in [
+            json!({"name": "t", "meta": {"score": 0.91}}),
+            json!({"name": "a".repeat(300)}),
+            json!({"name": "t", "meta": {"x": 9007199254740993_u64}}),
+            json!({"name": "t", "meta": {"x": "y".repeat(5 * 1024)}}),
+        ] {
+            let w = parse_wire(&lossless).unwrap();
+            assert_eq!(w, Wire::Lossless(lossless.clone()));
+            let (bytes, kept) = w.into_columns();
+            assert_eq!((bytes, kept), (None, Some(lossless)));
+        }
+        for refused in [
+            json!("tool"),
+            json!({"meta": {}}),
+            json!({"name": 3}),
+            json!({"name": "t", "meta": [1]}),
+            json!({"name": "t\u{0}"}),
+            json!({"name": "t", "meta": {"x": "y".repeat(MAX_WIRE_BYTES)}}),
+        ] {
+            let e = parse_wire(&refused).unwrap_err();
+            assert_eq!(e.status().as_u16(), 400, "{refused}");
+        }
+        let big = parse_wire(&json!({"name": "t", "meta": {"x": "y".repeat(MAX_WIRE_BYTES)}}))
+            .unwrap_err();
+        assert_eq!(big.body().message.as_deref(), Some("modTool is too large"));
+        assert_eq!(
+            view(None, Some(&json!({"name": "t"}))),
+            Some(json!({"name": "t"}))
+        );
     }
 
     #[test]
