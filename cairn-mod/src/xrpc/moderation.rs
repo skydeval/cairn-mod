@@ -810,6 +810,11 @@ pub struct EventRow {
     pub email_content: Option<String>,
     /// Whether an email was delivered.
     pub email_is_delivered: Option<bool>,
+    /// A `modTool` kept as sent, when the data model refused it.
+    pub mod_tool_json: Option<Value>,
+    /// The event's subject columns.
+    #[sqlx(flatten)]
+    pub key: crate::model::subject::EventKey,
 }
 
 const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_path, \
@@ -820,7 +825,8 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      e.appeal_action_type, e.appeal_action_id, e.appeal_label, e.appeal_submitted_by, \
      e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
      e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until, \
-     e.email_subject_line, e.email_content, e.email_is_delivered";
+     e.email_subject_line, e.email_content, e.email_is_delivered, e.mod_tool_json, \
+     e.subject_type, e.subject_uri, e.subject_message_id, e.subject_convo_id";
 
 /// A stored `J`'s policies as served: `J.split(',')` when
 /// `J` is non-empty, else none.

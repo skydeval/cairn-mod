@@ -184,6 +184,9 @@ pub struct StatusRow {
     pub first_strike_at: Option<DateTime<Utc>>,
     /// Its last strike.
     pub last_strike_at: Option<DateTime<Utc>>,
+    /// The status key.
+    #[sqlx(flatten)]
+    pub key: crate::model::subject::StatusKey,
 }
 
 /// The [`StatusRow`] columns, over [`STATUS_FROM`].
@@ -191,7 +194,8 @@ pub const STATUS_COLUMNS: &str = "s.id, s.did, s.record_path, s.record_cid, s.bl
      s.review_state, s.comment, s.mute_until, s.suspend_until, s.last_reviewed_by, \
      s.last_reviewed_at, s.last_reported_at, s.last_appealed_at, s.takendown, s.appealed, \
      s.tags, s.created_at, s.updated_at, d.handle, s.mute_reporting_until, s.priority_score, \
-     ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at";
+     ast.active_strike_count, ast.total_strike_count, ast.first_strike_at, ast.last_strike_at, \
+     s.convo_id";
 
 /// The status table with the stored handle and the DID's strike totals
 /// (joined on DID only, on record and account rows alike, as Ozone), the
