@@ -15,7 +15,12 @@
 //! `uploadLabelerBlob` (`?did=`, the raw image). `403 KeyNotPinned` until
 //! a key is pinned; `403 NotManagedByThisCairn` for an account the trusted
 //! call did not make (or with `released: true`), unless `managed: true`;
-//! `400 CollectionNotAllowed` outside the two collections; `400
+//! `400 CollectionNotAllowed` outside the labeler collections, except
+//! `app.bsky.graph.verification` for an account in
+//! `accountCtl.verifiers` while `accountCtl.verificationWrites` is true (a
+//! Locus that writes a verifier's records). The labeler collections take
+//! `rkey: "self"` only and a verification record a TID only; another rkey
+//! is `400 InvalidRequest` naming it. A delete of a missing record succeeds. `400
 //! InvalidSwap` (putRecord's status) on a swap that does not hold; an
 //! upload that is not a PNG or JPEG by its bytes `400`, one over 1,000,000
 //! bytes `413 BlobTooLarge`. A put stores `{cid, value}`
@@ -170,10 +175,55 @@ fn write_admit(
     }
     if let Some(coll) = collection
         && !ALLOWED_COLLECTIONS.contains(&coll)
+        && !(coll == VERIFICATION && verifier_writes(&st, did))
     {
         return Err(err(400, "CollectionNotAllowed"));
     }
     Ok(())
+}
+
+/// The verification record collection, written at caller-chosen TID rkeys.
+pub const VERIFICATION: &str = "app.bsky.graph.verification";
+
+/// Whether this Locus writes verification records for `did`: it serves
+/// them (`accountCtl.verificationWrites`) and `did` is registered as a
+/// cairn instance's verifier (`accountCtl.verifiers`).
+fn verifier_writes(st: &Value, did: &str) -> bool {
+    st["accountCtl"]["verificationWrites"].as_bool() == Some(true)
+        && st["accountCtl"]["verifiers"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|d| d.as_str() == Some(did)))
+}
+
+/// Whether `rkey` is a TID: 13 characters of `234567a-z`, the first one of
+/// `234567a-j` (its top bit clear).
+pub fn is_tid(rkey: &str) -> bool {
+    let b = rkey.as_bytes();
+    b.len() == 13
+        && b.iter().all(|c| matches!(c, b'2'..=b'7' | b'a'..=b'z'))
+        && matches!(b[0], b'2'..=b'7' | b'a'..=b'j')
+}
+
+/// The rkey a write names: `self` for the labeler collections, a TID for
+/// a verification record; `Err` is `400 InvalidRequest` naming the rkey.
+#[allow(clippy::result_large_err)]
+fn rkey_of(coll: &str, input: &Value) -> Result<String, Response> {
+    let rkey = input["rkey"].as_str().unwrap_or_default();
+    let ok = if coll == VERIFICATION {
+        is_tid(rkey)
+    } else {
+        rkey == "self"
+    };
+    if ok {
+        Ok(rkey.to_owned())
+    } else {
+        Err((
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": "InvalidRequest",
+                              "message": format!("rkey not allowed: {rkey}")})),
+        )
+            .into_response())
+    }
 }
 
 fn swap_holds(current: Option<&str>, swap: Option<&Value>) -> bool {
@@ -201,10 +251,14 @@ async fn put_record(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Re
     ) {
         return r;
     }
-    if input["rkey"] != "self" || !input["record"].is_object() {
+    let rkey = match rkey_of(coll, &input) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if !input["record"].is_object() {
         return err(400, "InvalidRequest");
     }
-    let uri = format!("at://{did}/{coll}/self");
+    let uri = format!("at://{did}/{coll}/{rkey}");
     let current = c.state()["records"][&uri]["cid"]
         .as_str()
         .map(str::to_owned);
@@ -235,7 +289,11 @@ async fn delete_record(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) ->
     ) {
         return r;
     }
-    let uri = format!("at://{did}/{coll}/self");
+    let rkey = match rkey_of(coll, &input) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let uri = format!("at://{did}/{coll}/{rkey}");
     let current = c.state()["records"][&uri]["cid"]
         .as_str()
         .map(str::to_owned);

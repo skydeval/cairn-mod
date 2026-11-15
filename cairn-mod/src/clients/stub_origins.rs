@@ -17,6 +17,20 @@
 //! - an origin is an IP literal, so no DNS answer is trusted for it;
 //! - redirects stay refused for every URL.
 //!
+//! **The test run's containers.** A stub origin's host may also be a
+//! container's name on a sandboxed test run's internal network: one DNS
+//! label (`stubs`, never `localhost`) or a name under the reserved `.test`
+//! domain (`labeler.sandbox.test`), neither of which the public DNS can
+//! answer. Its port may be left out for `https` (443), and must be given
+//! otherwise. The client resolves exactly those names without the private
+//! address filter (the container's address is private by nature); every
+//! other name keeps the filter.
+//!
+//! **`root_ca = "/path/ca.pem"`**: every request of serve's clients trusts
+//! these root certificates as well as the web PKI roots (the run's test
+//! CA, which signs the https stubs' certificates). A file that cannot be
+//! read or holds no usable certificate fails the load.
+//!
 //! An origin may also be `https://` (the TLS media source stub,
 //! [`crate::stubs::tls`]): https to that loopback address and port is then
 //! admitted. TLS is still verified, so only a client that trusts the stub's
@@ -47,11 +61,39 @@ use url::{Host, Url};
 use super::http::{FetchPolicy, HttpClient};
 use crate::config::NormalizedUrl;
 
+/// A stub origin's host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StubHost {
+    /// A loopback IP literal.
+    Ip(IpAddr),
+    /// A test run container's name (lower-case).
+    Name(String),
+}
+
+/// Whether `name` is a test run container's name: one DNS label other
+/// than `localhost`, or a name ending in the reserved `.test` domain.
+pub fn is_container_name(name: &str) -> bool {
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    let labels: Vec<&str> = name.split('.').collect();
+    match labels.as_slice() {
+        [one] => label(one) && *one != "localhost" && !one.bytes().all(|b| b.is_ascii_digit()),
+        [rest @ .., "test"] => !rest.is_empty() && rest.iter().all(|l| label(l)),
+        _ => false,
+    }
+}
+
 /// One configured stub origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StubOrigin {
     scheme: &'static str,
-    ip: IpAddr,
+    host: StubHost,
     port: u16,
 }
 
@@ -77,37 +119,44 @@ impl StubOrigin {
         {
             return Err("a stub origin is scheme://address:port and nothing else".to_owned());
         }
-        let ip = match url.host() {
-            Some(Host::Ipv4(v4)) => IpAddr::V4(v4),
-            Some(Host::Ipv6(v6)) => IpAddr::V6(v6),
-            _ => return Err("a stub origin's host is a loopback IP literal".to_owned()),
+        const HOST: &str =
+            "a stub origin's host is a loopback IP literal or a test run container's name";
+        let host = match url.host() {
+            Some(Host::Ipv4(v4)) => StubHost::Ip(IpAddr::V4(v4)),
+            Some(Host::Ipv6(v6)) => StubHost::Ip(IpAddr::V6(v6)),
+            Some(Host::Domain(d)) if is_container_name(d) => StubHost::Name(d.to_owned()),
+            _ => return Err(HOST.to_owned()),
         };
-        if !ip.is_loopback() {
-            return Err("a stub origin's host is a loopback IP literal".to_owned());
+        if let StubHost::Ip(ip) = host
+            && !ip.is_loopback()
+        {
+            return Err(HOST.to_owned());
         }
-        let port = url
-            .port()
-            .ok_or("a stub origin names its port (not the scheme's default)")?;
-        Ok(Self { scheme, ip, port })
+        let port = match (&host, scheme) {
+            (StubHost::Name(_), "https") => url.port_or_known_default(),
+            _ => url.port(),
+        }
+        .ok_or("a stub origin names its port (not the scheme's default)")?;
+        Ok(Self { scheme, host, port })
     }
 
     fn admits(&self, url: &Url) -> bool {
-        let ip = match url.host() {
-            Some(Host::Ipv4(v4)) => IpAddr::V4(v4),
-            Some(Host::Ipv6(v6)) => IpAddr::V6(v6),
-            _ => return false,
+        let host_ok = match (&self.host, url.host()) {
+            (StubHost::Ip(ip), Some(Host::Ipv4(v4))) => *ip == IpAddr::V4(v4),
+            (StubHost::Ip(ip), Some(Host::Ipv6(v6))) => *ip == IpAddr::V6(v6),
+            (StubHost::Name(n), Some(Host::Domain(d))) => n == d,
+            _ => false,
         };
-        url.scheme() == self.scheme
-            && ip == self.ip
-            && url.port_or_known_default() == Some(self.port)
+        url.scheme() == self.scheme && host_ok && url.port_or_known_default() == Some(self.port)
     }
 }
 
 impl std::fmt::Display for StubOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.ip {
-            IpAddr::V4(v4) => write!(f, "{}://{v4}:{}", self.scheme, self.port),
-            IpAddr::V6(v6) => write!(f, "{}://[{v6}]:{}", self.scheme, self.port),
+        match &self.host {
+            StubHost::Ip(IpAddr::V4(v4)) => write!(f, "{}://{v4}:{}", self.scheme, self.port),
+            StubHost::Ip(IpAddr::V6(v6)) => write!(f, "{}://[{v6}]:{}", self.scheme, self.port),
+            StubHost::Name(n) => write!(f, "{}://{n}:{}", self.scheme, self.port),
         }
     }
 }
@@ -130,6 +179,14 @@ impl StubOrigins {
     /// The origins, for the startup warning.
     pub fn iter(&self) -> impl Iterator<Item = &StubOrigin> {
         self.0.iter()
+    }
+
+    /// Whether `name` is the host name of a configured origin (a test run
+    /// container), which the client resolves without the address filter.
+    pub fn names_host(&self, name: &str) -> bool {
+        self.0
+            .iter()
+            .any(|o| matches!(&o.host, StubHost::Name(n) if n.eq_ignore_ascii_case(name)))
     }
 
     /// Whether `url` is at a configured origin of scheme `scheme` (`http`
@@ -175,7 +232,16 @@ impl HttpClient {
     pub fn with_stub_origins(origins: Arc<StubOrigins>) -> Self {
         let mut client = Self::with_policy(FetchPolicy::STRICT);
         client.stub_origins = Some(origins);
+        client.client = client.build(false);
         client
+    }
+
+    /// This client, every request of which also trusts `roots` (DER,
+    /// `[dev] root_ca`), its media client included.
+    pub fn with_root_ca(mut self, roots: Arc<Vec<Vec<u8>>>) -> Self {
+        self.roots = roots;
+        self.client = self.build(false);
+        self
     }
 
     /// This client, whose [`Self::for_media`] also trusts `roots` (DER,
@@ -236,6 +302,74 @@ mod tests {
         ] {
             assert!(StubOrigin::parse(bad).is_err(), "{bad} must be refused");
         }
+    }
+
+    #[test]
+    fn a_test_run_container_name_is_an_origin_and_a_public_name_is_not() {
+        for ok in [
+            "http://stubs:7101",
+            "ws://stubs:7103",
+            "https://labeler.sandbox.test",
+            "https://api-1.run.test:8443",
+            "http://ozone-api:3000",
+        ] {
+            StubOrigin::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            "http://stubs",
+            "http://localhost:7101",
+            "http://stub.example:7100",
+            "https://cloudfront.amazonaws.com",
+            "http://Stubs:7101x",
+            "http://-stubs:7101",
+            "http://test:7101/x",
+            "https://sandbox.test.example",
+        ] {
+            assert!(StubOrigin::parse(bad).is_err(), "{bad} must be refused");
+        }
+        let o = origins(&["http://stubs:7101", "https://labeler.sandbox.test"]);
+        let u = |s: &str| Url::parse(s).unwrap();
+        assert!(o.admits(&u("http://stubs:7101/xrpc/x"), "http"));
+        assert!(!o.admits(&u("http://stubs:7102/xrpc/x"), "http"));
+        assert!(!o.admits(&u("http://other:7101/xrpc/x"), "http"));
+        assert!(o.admits(
+            &u("https://labeler.sandbox.test/.well-known/did.json"),
+            "https"
+        ));
+        assert!(o.names_host("stubs") && o.names_host("labeler.sandbox.test"));
+        assert!(!o.names_host("other"));
+    }
+
+    #[test]
+    fn root_ca_loads_and_a_bad_file_fails_the_load() {
+        let tls = crate::stubs::tls::TestTls::generate();
+        let ca = temp_file(tls.ca_pem().as_bytes());
+        let dev = format!("{DEV}root_ca = \"{}\"\n", ca.display());
+        let loaded = config(&dev, "").unwrap();
+        assert_eq!(loaded.config.dev.root_ca, [tls.ca_der().to_vec()]);
+        let missing = std::env::temp_dir().join("cairn-test-root-ca-missing.pem");
+        let dev = format!("{DEV}root_ca = \"{}\"\n", missing.display());
+        let err = config(&dev, "").unwrap_err();
+        assert!(err.to_string().contains("dev.root_ca"), "{err}");
+        let _ = std::fs::remove_file(ca);
+    }
+
+    #[tokio::test]
+    async fn every_request_trusts_the_root_ca_not_only_media() {
+        let tls = crate::stubs::tls::TestTls::generate();
+        let (origin, ctl, task) = tls_stub(&tls).await;
+        let url = Url::parse(&format!("{origin}/{TLS_KEY}")).unwrap();
+        let base = HttpClient::with_stub_origins(Arc::new(origins(&[origin.as_str()])));
+        assert!(base.get(&url, HeaderMap::new(), LIMITS).await.is_err());
+        let http = base.with_root_ca(Arc::new(vec![tls.ca_der().to_vec()]));
+        let big = Limits {
+            timeout: Duration::from_secs(10),
+            max_bytes: 1 << 20,
+        };
+        let answer = http.get(&url, HeaderMap::new(), big).await.unwrap();
+        assert_eq!(answer.body, tls_blob());
+        assert_eq!(ctl.log().len(), 1);
+        task.abort();
     }
 
     #[test]

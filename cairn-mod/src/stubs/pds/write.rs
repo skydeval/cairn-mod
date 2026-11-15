@@ -2,7 +2,9 @@
 //! `com.atproto.repo.putRecord`, `createRecord` and
 //! `deleteRecord` (an unpublish), each checked
 //! by [`crate::stubs::oauth::resource`] (a DPoP-bound token whose `sub` is
-//! the `repo` and whose scope covers `repo:<collection>`).
+//! the `repo` and whose scope covers `repo:<collection>`), or under a
+//! password session (`Bearer` with an access token `createSession` issued
+//! for the `repo`, as an app-password client writes).
 //!
 //! - `putRecord` with `swapRecord`: the write happens only if the record's
 //!   CID is that one (`swapRecord: null`: only if there is none); otherwise
@@ -57,11 +59,25 @@ fn admit_any(
     let (Some(repo), Some(coll)) = (input["repo"].as_str(), input["collection"].as_str()) else {
         return Err(Box::new(xrpc_error(400, "InvalidRequest")));
     };
-    let grant = resource(c, headers, "POST", path, &format!("repo:{coll}"))?;
+    let grant = match password_session(c, headers) {
+        Some(did) => json!({"sub": did}),
+        None => resource(c, headers, "POST", path, &format!("repo:{coll}"))?,
+    };
     if grant["sub"].as_str() != Some(repo) {
         return Err(Box::new(rs_answer(c, xrpc_error(403, "InvalidToken"))));
     }
     Ok(input)
+}
+
+/// The account of a password session's `Bearer` access token
+/// (`createSession`), if the request carries one.
+fn password_session(c: &Ctl, headers: &HeaderMap) -> Option<String> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?;
+    c.state()["accessTokens"][token].as_str().map(str::to_owned)
 }
 
 fn written(c: &Ctl, uri: &str, record: &Value) -> Response {

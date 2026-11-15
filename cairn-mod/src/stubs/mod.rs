@@ -28,9 +28,24 @@
 //! emits scripted signed labels, misrouted ones included) and [`tls`] (the
 //! media stub over TLS: 16-byte records, ALPN `h2` offered).
 //!
+//! The outside services a moderation service calls: [`chat`] (the
+//! `chat.bsky.moderation.*` methods), [`divert`] (the blob-divert
+//! upload), [`appview`] (a takedown push target and the reads made of an
+//! AppView), [`jetstream`] (verification records as JSON frames),
+//! [`cdn`] (Bunny, CloudFront with a SigV4 check, and video
+//! invalidation), and the https front [`web`] (`did:web` documents, with
+//! a switch, and Bunny's and CloudFront's fixed hosts by name). The PDS
+//! stub also answers credential revocation, preferences and the proxied
+//! reads ([`pds::admin`]), and the prism stub reads cairn's trusted
+//! verifier as prism does.
+//!
 //! `cairn stubs` takes consecutive ports from `--base` (default 7100): prism
 //! 7100, pds 7101, plc 7102, relays 7103 and 7104, media 7105, label
-//! consumer 7106, test labeler 7107, and the TLS media source 7108.
+//! consumer 7106, test labeler 7107, the TLS media source 7108, chat 7109,
+//! divert 7110, appview 7111, jetstream 7112, bunny 7113, cloudfront 7114,
+//! video 7115, and the https front 7116 (or `--https`). Every stub also
+//! serves `GET /_stub/ca.pem`: the run's test CA, which signed the TLS
+//! media source's and the https front's certificates.
 //!
 //! # OAuth, PLC and listings
 //!
@@ -123,7 +138,12 @@
 //! 5. Remove `media_allow_http10` and restart: a direct `curl --http1.0` to
 //!    `/ui/media/` is `505` with no body again.
 
+pub mod appview;
 pub mod blob;
+pub mod cdn;
+pub mod chat;
+pub mod divert;
+pub mod jetstream;
 pub mod labeler;
 pub mod labels;
 pub mod media;
@@ -133,6 +153,7 @@ pub mod plc;
 pub mod prism;
 pub mod relay;
 pub mod tls;
+pub mod web;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -333,6 +354,58 @@ pub async fn spawn(app: Router, addr: SocketAddr) -> (SocketAddr, JoinHandle<()>
     (bound, task)
 }
 
+/// Whether the request's bearer is a service token for method `lxm` and,
+/// when the state names a `did`, addressed to it (`aud`, bare or with a
+/// fragment). The stubs check the binding, not the signature.
+pub fn service_auth_ok(st: &Value, headers: &HeaderMap, lxm: &str) -> bool {
+    let Some(claims) = claims_of(headers) else {
+        return false;
+    };
+    if claims["lxm"].as_str() != Some(lxm) {
+        return false;
+    }
+    match st["did"].as_str() {
+        None => true,
+        Some(want) => claims["aud"]
+            .as_str()
+            .is_some_and(|aud| aud.split('#').next() == Some(want)),
+    }
+}
+
+/// Take the next scripted status from the queue at `ctl`'s state key
+/// `key` (an array of numbers, or of `{status, …}` objects); `None` when it
+/// is empty or absent. The taken entry is returned whole.
+pub fn take_scripted(ctl: &Ctl, key: &str) -> Option<Value> {
+    let mut taken = None;
+    ctl.update(|s| {
+        if let Some(q) = s[key].as_array_mut()
+            && !q.is_empty()
+        {
+            taken = Some(q.remove(0));
+        }
+    });
+    taken
+}
+
+/// The status of a scripted entry ([`take_scripted`]): the number itself,
+/// or its `status`.
+pub fn scripted_status(v: &Value) -> u16 {
+    let n = v.as_u64().or_else(|| v["status"].as_u64()).unwrap_or(500);
+    u16::try_from(n).unwrap_or(500)
+}
+
+/// Sleep for the state's `delayMs` (a number, or an object keyed by `key`).
+pub async fn scripted_delay(ctl: &Ctl, key: &str) {
+    let st = ctl.state();
+    let ms = st["delayMs"]
+        .as_u64()
+        .or_else(|| st["delayMs"][key].as_u64())
+        .unwrap_or(0);
+    if ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+}
+
 /// A query string's parameters, repeated keys kept.
 pub fn params(q: Option<&str>) -> Vec<(String, String)> {
     url::form_urlencoded::parse(q.unwrap_or("").as_bytes())
@@ -349,3 +422,5 @@ pub fn param<'a>(p: &'a [(String, String)], k: &str) -> Option<&'a str> {
 mod tests;
 #[cfg(test)]
 mod tests_ii;
+#[cfg(test)]
+mod tests_iii;

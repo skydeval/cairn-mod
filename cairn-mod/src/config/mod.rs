@@ -35,7 +35,8 @@
 //!
 //! **`[dev]`** is read only by a build with the `stubs` feature: its
 //! `stub_origins` widen the https/wss checks of the upstream URLs to those
-//! loopback origins, and a bad entry fails the load.
+//! loopback origins (or a sandboxed test run's container names), and a bad
+//! entry fails the load. `root_ca` names test roots every client trusts.
 //! Its two test switches, `media_root_ca` and `media_allow_http10`,
 //! are described in `clients::stub_origins` (a `stubs` build). Any other
 //! build sets the section aside, so it relaxes nothing.
@@ -200,6 +201,10 @@ pub struct DevConfig {
     /// `media_allow_http10`: answer HTTP/1.0 on `/ui/media/` instead of
     /// `505` (a positive control). Default `false`.
     pub media_allow_http10: bool,
+    /// `root_ca`: a PEM file of test root certificates every client of
+    /// serve trusts besides the web PKI roots (a test run's CA), read at
+    /// load, held as DER. Empty (the default) adds none.
+    pub root_ca: Vec<Vec<u8>>,
 }
 
 /// `[service]`.

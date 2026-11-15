@@ -90,6 +90,32 @@ impl Resolve for SafeDnsResolver {
     }
 }
 
+/// A `stubs` build's DNS step for a client with `[dev] stub_origins`: a
+/// configured stub host name (a container on the test run's network) is
+/// resolved without the filter, since its addresses are private by
+/// nature; every other name goes through [`SafeDnsResolver`]'s filter.
+#[cfg(feature = "stubs")]
+#[derive(Debug)]
+struct StubDnsResolver {
+    origins: Arc<super::stub_origins::StubOrigins>,
+}
+
+#[cfg(feature = "stubs")]
+impl Resolve for StubDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        if !self.origins.names_host(name.as_str()) {
+            return SafeDnsResolver.resolve(name);
+        }
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?;
+            Ok(Box::new(addrs.collect::<Vec<_>>().into_iter()) as Addrs)
+        })
+    }
+}
+
 /// What a client may reach. Production code uses [`FetchPolicy::STRICT`];
 /// the relaxations exist only for tests against loopback stubs and for an
 /// operator-run probe that names them explicitly.
@@ -202,7 +228,7 @@ pub struct Limits {
 /// The hardened client. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
-    client: reqwest::Client,
+    pub(super) client: reqwest::Client,
     policy: FetchPolicy,
     /// `[dev] stub_origins` (a `stubs` build only).
     #[cfg(feature = "stubs")]
@@ -211,6 +237,10 @@ pub struct HttpClient {
     /// [`Self::for_media`] trusts besides the web PKI roots, DER.
     #[cfg(feature = "stubs")]
     pub(super) media_roots: Arc<Vec<Vec<u8>>>,
+    /// `[dev] root_ca` (a `stubs` build only): test roots every request
+    /// of this client trusts besides the web PKI roots, DER.
+    #[cfg(feature = "stubs")]
+    pub(super) roots: Arc<Vec<Vec<u8>>>,
 }
 
 impl HttpClient {
@@ -226,22 +256,63 @@ impl HttpClient {
     ///
     /// The TLS backend cannot be initialized (a broken build).
     pub fn with_policy(policy: FetchPolicy) -> Self {
-        let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .user_agent(concat!("cairn/", env!("CARGO_PKG_VERSION")));
-        if !policy.allow_private {
-            builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
-        }
-        Self {
-            client: builder.build().expect("reqwest client"),
+        let mut client = Self {
+            client: reqwest::Client::new(),
             policy,
             #[cfg(feature = "stubs")]
             stub_origins: None,
             #[cfg(feature = "stubs")]
             media_roots: Arc::default(),
+            #[cfg(feature = "stubs")]
+            roots: Arc::default(),
+        };
+        client.client = client.build(false);
+        client
+    }
+
+    /// The reqwest client for this client's rules: the general one, or
+    /// (`media`) the media client (HTTP/1.1 only, 30 s to connect).
+    ///
+    /// # Panics
+    ///
+    /// The TLS backend cannot be initialized (a broken build).
+    pub(super) fn build(&self, media: bool) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("cairn/", env!("CARGO_PKG_VERSION")));
+        builder = if media {
+            builder
+                .http1_only()
+                .connect_timeout(Duration::from_secs(30))
+        } else {
+            builder.connect_timeout(Duration::from_secs(5))
+        };
+        if !self.policy.allow_private {
+            builder = self.with_resolver(builder);
         }
+        #[cfg(feature = "stubs")]
+        {
+            let media_roots: &[Vec<u8>] = if media { &self.media_roots } else { &[] };
+            for der in self.roots.iter().chain(media_roots) {
+                builder = builder.add_root_certificate(
+                    reqwest::Certificate::from_der(der).expect("a root checked at config load"),
+                );
+            }
+        }
+        builder.build().expect("reqwest client")
+    }
+
+    /// The DNS step: [`SafeDnsResolver`], or in a `stubs` build with stub
+    /// origins the resolver that also admits their host names.
+    fn with_resolver(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        #[cfg(feature = "stubs")]
+        if let Some(origins) = &self.stub_origins {
+            return builder.dns_resolver(Arc::new(StubDnsResolver {
+                origins: origins.clone(),
+            }));
+        }
+        builder.dns_resolver(Arc::new(SafeDnsResolver))
     }
 
     /// The policy this client enforces.
@@ -422,28 +493,15 @@ impl HttpClient {
     ///
     /// The TLS backend cannot be initialized (a broken build).
     pub fn for_media(&self) -> Self {
-        let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
-            .http1_only()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(30))
-            .user_agent(concat!("cairn/", env!("CARGO_PKG_VERSION")));
-        if !self.policy.allow_private {
-            builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
-        }
-        #[cfg(feature = "stubs")]
-        for der in self.media_roots.iter() {
-            builder = builder.add_root_certificate(
-                reqwest::Certificate::from_der(der).expect("a root checked at config load"),
-            );
-        }
         Self {
-            client: builder.build().expect("reqwest client"),
+            client: self.build(true),
             policy: self.policy,
             #[cfg(feature = "stubs")]
             stub_origins: self.stub_origins.clone(),
             #[cfg(feature = "stubs")]
             media_roots: self.media_roots.clone(),
+            #[cfg(feature = "stubs")]
+            roots: self.roots.clone(),
         }
     }
 

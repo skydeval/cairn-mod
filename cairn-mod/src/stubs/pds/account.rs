@@ -20,8 +20,11 @@
 //!   PDS's `signingKey`.
 //! - `com.atproto.identity.getRecommendedDidCredentials`,
 //!   `com.atproto.server.activateAccount` (sets `active`) and
-//!   `createSession` (handle and password), under the access token a create
-//!   or sign-in issued.
+//!   `createSession` (handle or DID, and password), under the access token a
+//!   create or sign-in issued; `refreshSession` with the refresh token
+//!   (`<access>-refresh`) answers a new pair and retires the old access
+//!   token. The access token is also a password session's token for the
+//!   record writes ([`super::write`]).
 //!
 //! `accountCtl.cap` caps the trusted creations, every one ever made
 //! counting (`trustedCreated`, deleted accounts included); the probe
@@ -54,6 +57,7 @@ const TRUSTED_DELETE: &str = "/xrpc/app.nearhorizon.locus.deleteLabelerAccount";
 const CREDENTIALS: &str = "/xrpc/com.atproto.identity.getRecommendedDidCredentials";
 const ACTIVATE: &str = "/xrpc/com.atproto.server.activateAccount";
 const SESSION: &str = "/xrpc/com.atproto.server.createSession";
+const REFRESH: &str = "/xrpc/com.atproto.server.refreshSession";
 
 /// The signing key answered by default.
 pub fn default_repo_key() -> String {
@@ -353,7 +357,10 @@ async fn create_session(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
     let st = c.state();
     let found = st["accounts"].as_object().and_then(|a| {
         a.iter()
-            .find(|(_, v)| v["handle"] == input["identifier"] && v["password"] == input["password"])
+            .find(|(d, v)| {
+                (v["handle"] == input["identifier"] || input["identifier"].as_str() == Some(d))
+                    && v["password"] == input["password"]
+            })
             .map(|(d, _)| d.clone())
     });
     let Some(did) = found else {
@@ -369,8 +376,41 @@ async fn create_session(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -
     );
     c.update(|s| s["accessTokens"][&token] = did.clone().into());
     axum::Json(
-        json!({"did": did, "accessJwt": token, "refreshJwt": format!("{token}-refresh"),
-                      "active": st["accounts"][&did]["active"]}),
+        json!({"did": did, "handle": st["accounts"][&did]["handle"], "accessJwt": token,
+               "refreshJwt": format!("{token}-refresh"),
+               "active": st["accounts"][&did]["active"]}),
+    )
+    .into_response()
+}
+
+/// `refreshSession`: the bearer is a refresh token a session issued
+/// (`<access>-refresh`); the old access token stops working and a new pair
+/// is answered. `accountCtl.refresh`, when scripted, answers instead.
+async fn refresh_session(State(c): State<Ctl>, headers: HeaderMap) -> Response {
+    c.record("POST", REFRESH, None, &headers);
+    let st = c.state();
+    if let Some(r) = scripted(&st, "refresh") {
+        return r;
+    }
+    let Some(old) = bearer(&headers).and_then(|t| t.strip_suffix("-refresh")) else {
+        return err(401, "InvalidToken", "Token could not be verified");
+    };
+    let Some(did) = st["accessTokens"][old].as_str().map(str::to_owned) else {
+        return err(400, "ExpiredToken", "Token has expired");
+    };
+    let token = format!(
+        "stub-access-{}",
+        hex::encode(proto_blue::crypto::random_bytes(12))
+    );
+    c.update(|s| {
+        if let Some(t) = s["accessTokens"].as_object_mut() {
+            t.remove(old);
+        }
+        s["accessTokens"][&token] = did.clone().into();
+    });
+    axum::Json(
+        json!({"did": did, "handle": st["accounts"][&did]["handle"], "accessJwt": token,
+               "refreshJwt": format!("{token}-refresh")}),
     )
     .into_response()
 }
@@ -385,5 +425,6 @@ pub fn router(ctl: Ctl) -> Router {
         .route(CREDENTIALS, get(credentials))
         .route(ACTIVATE, post(activate))
         .route(SESSION, post(create_session))
+        .route(REFRESH, post(refresh_session))
         .with_state(ctl)
 }

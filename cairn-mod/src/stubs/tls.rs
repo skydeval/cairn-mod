@@ -69,6 +69,16 @@ impl TestTls {
     ///
     /// The key cannot be encoded (a broken build).
     pub fn generate() -> Self {
+        Self::generate_for(&[])
+    }
+
+    /// A fresh CA and a leaf it signed that also names each DNS name in
+    /// `names` (the hosts the stubs serve over https by name).
+    ///
+    /// # Panics
+    ///
+    /// The key cannot be encoded (a broken build).
+    pub fn generate_for(names: &[String]) -> Self {
         let ca_key = random_key();
         let leaf_key = random_key();
         let ca_name = name("cairn stub test CA");
@@ -83,11 +93,14 @@ impl TestTls {
                 extension(OID_KEY_USAGE, true, &[0x03, 0x02, 0x01, 0x06]),
             ],
         );
-        let san = seq(&[
-            &tlv(0x87, &Ipv4Addr::LOCALHOST.octets()),
-            &tlv(0x87, &Ipv6Addr::LOCALHOST.octets()),
-            &tlv(0x82, b"localhost"),
-        ]);
+        let mut alt = vec![
+            tlv(0x87, &Ipv4Addr::LOCALHOST.octets()),
+            tlv(0x87, &Ipv6Addr::LOCALHOST.octets()),
+            tlv(0x82, b"localhost"),
+        ];
+        alt.extend(names.iter().map(|n| tlv(0x82, n.as_bytes())));
+        let alt: Vec<&[u8]> = alt.iter().map(Vec::as_slice).collect();
+        let san = seq(&alt);
         let leaf_der = certificate(
             &leaf_key,
             &name("cairn stub media source"),

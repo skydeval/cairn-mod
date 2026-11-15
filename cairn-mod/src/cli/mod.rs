@@ -103,6 +103,14 @@ pub enum Command {
         /// Plaintext bytes per TLS record on the TLS media source.
         #[arg(long, default_value_t = crate::stubs::tls::RECORD_BYTES)]
         tls_record_bytes: usize,
+        /// The https front's address (`did:web` documents, and Bunny's and
+        /// CloudFront's API hosts by name). Default: `--base` plus 16.
+        #[arg(long)]
+        https: Option<SocketAddr>,
+        /// A DNS name the https front's certificate names (repeatable),
+        /// besides `localhost` and the two API hosts.
+        #[arg(long = "tls-name")]
+        tls_names: Vec<String>,
     },
 }
 
@@ -138,7 +146,15 @@ pub fn run(cli: Cli) -> ExitCode {
             base,
             tls_ca_out,
             tls_record_bytes,
-        } => stubs::run(base, tls_ca_out, tls_record_bytes),
+            https,
+            tls_names,
+        } => stubs::run(stubs::Options {
+            base,
+            tls_ca_out,
+            tls_record_bytes,
+            https,
+            tls_names,
+        }),
     }
 }
 

@@ -145,6 +145,7 @@ fn load_dev(mut s: Section, out: &mut Vec<SetAside>) -> Result<DevConfig, Config
     let media_root_ca = s
         .strict_opt("media_root_ca", read_root_ca)?
         .unwrap_or_default();
+    let root_ca = s.strict_opt("root_ca", read_root_ca)?.unwrap_or_default();
     let media_allow_http10 = match s.raw("media_allow_http10") {
         None => false,
         Some(toml::Value::Boolean(b)) => b,
@@ -161,10 +162,11 @@ fn load_dev(mut s: Section, out: &mut Vec<SetAside>) -> Result<DevConfig, Config
         plc_url,
         media_root_ca,
         media_allow_http10,
+        root_ca,
     })
 }
 
-/// `[dev] media_root_ca`: the PEM file at `path`, every certificate
+/// `[dev] media_root_ca` and `root_ca`: the PEM file at `path`, every certificate
 /// in it usable as a root, at least one.
 #[cfg(feature = "stubs")]
 fn read_root_ca(path: &str) -> Result<Vec<Vec<u8>>, String> {

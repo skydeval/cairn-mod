@@ -56,6 +56,12 @@
 //! probe fails. `POST /_stub/labelers {"list": {did: role}, "unlist":
 //! [did]}` edits the list, as an operator listing or delisting a labeler at
 //! prism does.
+//!
+//! **prism's read of cairn's trusted verifier.** `POST
+//! /_stub/read-trusted-verifier` reads `getTrustedVerifier` from a cairn
+//! origin with prism's own service token (`prismDid`, signed with
+//! `prismKey`), plainly or conditionally, and keeps the answer as
+//! `trustedVerifier`.
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
@@ -346,11 +352,91 @@ fn listing(st: &Value, p: &[(String, String)]) -> Response {
     checked(LIST, body)
 }
 
+/// cairn's trusted-verifier method, which prism reads.
+pub const GET_TRUSTED_VERIFIER: &str = "tools.cairn.verification.getTrustedVerifier";
+
+/// The key prism's tokens are signed with when the state names none
+/// (`prismKey`, 64 hex characters).
+const DEFAULT_PRISM_KEY: [u8; 32] = [0x5a; 32];
+
+fn prism_key(st: &Value) -> crate::auth::key::SigningKey {
+    let bytes = st["prismKey"]
+        .as_str()
+        .and_then(|h| hex::decode(h).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .unwrap_or(DEFAULT_PRISM_KEY);
+    crate::auth::key::SigningKey::from_bytes(bytes)
+}
+
+/// `POST /_stub/read-trusted-verifier {url, aud, ifNoneMatch?}`: read
+/// cairn's trusted verifier as prism does, at `url` (cairn's origin), with
+/// a service token whose `iss` is `prismDid` (bare), `aud` the given
+/// labeler DID and `lxm` the method, signed with `prismKey`; with
+/// `ifNoneMatch` (or, when it is `"last"`, the last read's `ETag`) as a
+/// conditional read. The read is answered and kept as `trustedVerifier`:
+/// `{status, etag, cacheControl, body, readAt, keyDid}`.
+async fn read_trusted_verifier(
+    State(c): State<Ctl>,
+    axum::Json(input): axum::Json<Value>,
+) -> Response {
+    let st = c.state();
+    let (Some(url), Some(aud)) = (input["url"].as_str(), input["aud"].as_str()) else {
+        return xrpc_error(400, "InvalidRequest");
+    };
+    let iss = st["prismDid"].as_str().unwrap_or("did:plc:prismstub");
+    let key = std::sync::Arc::new(prism_key(&st));
+    let key_did = key.did_key();
+    let signer = crate::auth::outbound::ServiceSigner::bare(
+        iss,
+        key,
+        std::sync::Arc::new(crate::clock::SystemClock),
+    );
+    let mut req = reqwest::Client::new()
+        .get(format!(
+            "{}/xrpc/{GET_TRUSTED_VERIFIER}",
+            url.trim_end_matches('/')
+        ))
+        .header("authorization", signer.bearer(aud, GET_TRUSTED_VERIFIER));
+    let etag = match input["ifNoneMatch"].as_str() {
+        Some("last") => st["trustedVerifier"]["etag"].as_str().map(str::to_owned),
+        other => other.map(str::to_owned),
+    };
+    if let Some(e) = etag {
+        req = req.header("if-none-match", e);
+    }
+    let read = match req.send().await {
+        Ok(resp) => {
+            let h = |n: &str| {
+                resp.headers()
+                    .get(n)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let (status, etag, cc) = (resp.status().as_u16(), h("etag"), h("cache-control"));
+            let text = resp.text().await.unwrap_or_default();
+            json!({"status": status, "etag": etag, "cacheControl": cc,
+                   "body": serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+                   "readAt": chrono::Utc::now().to_rfc3339(), "keyDid": key_did})
+        }
+        Err(e) => json!({"status": null, "error": e.to_string(), "keyDid": key_did}),
+    };
+    c.note(
+        json!({"method": "READ", "path": format!("/xrpc/{GET_TRUSTED_VERIFIER}"),
+                  "read": read.clone()}),
+    );
+    c.update(|s| s["trustedVerifier"] = read.clone());
+    axum::Json(read).into_response()
+}
+
 /// The prism stub's routes.
 pub fn router(ctl: Ctl) -> Router {
     Router::new()
         .route("/xrpc/{nsid}", get(xrpc))
         .route("/_stub/labelers", axum::routing::post(edit_labelers))
+        .route(
+            "/_stub/read-trusted-verifier",
+            axum::routing::post(read_trusted_verifier),
+        )
         .merge(control())
         .with_state(ctl)
 }

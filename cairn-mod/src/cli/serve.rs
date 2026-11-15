@@ -98,19 +98,24 @@ pub struct Upstreams<M, I> {
 /// [`FetchPolicy::STRICT`]. In a build with the `stubs` feature and
 /// `[dev] stub_origins` set, it also admits plain http to those loopback
 /// origins, and only to them; with `[dev]
-/// media_root_ca`, its media client also trusts those test roots. A
+/// media_root_ca`, its media client also trusts those test roots, and with
+/// `[dev] root_ca` every request does. A
 /// build without the feature has no other client.
 #[cfg_attr(not(feature = "stubs"), allow(unused_variables))]
 pub fn upstream_http(loaded: &Loaded) -> HttpClient {
     #[cfg(feature = "stubs")]
     {
         let dev = &loaded.config.dev;
-        if !dev.stub_origins.is_empty() || !dev.media_root_ca.is_empty() {
-            let http = if dev.stub_origins.is_empty() {
+        if !dev.stub_origins.is_empty() || !dev.media_root_ca.is_empty() || !dev.root_ca.is_empty()
+        {
+            let mut http = if dev.stub_origins.is_empty() {
                 HttpClient::new()
             } else {
                 HttpClient::with_stub_origins(Arc::new(dev.stub_origins.clone()))
             };
+            if !dev.root_ca.is_empty() {
+                http = http.with_root_ca(Arc::new(dev.root_ca.clone()));
+            }
             return http.with_media_roots(Arc::new(dev.media_root_ca.clone()));
         }
     }

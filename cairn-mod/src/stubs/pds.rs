@@ -80,6 +80,9 @@
 //!   standard `createAccount`, a trusted PDS's labeler-account calls, the
 //!   repo key, activation and sign-in; a managed account's record writes
 //!   through the trust link ([`mod@locus`]).
+//! - A moderation service's other calls ([`mod@admin`]): credential
+//!   revocation, an account's preferences and the proxied hosting and
+//!   signature reads.
 
 use std::time::Duration;
 
@@ -94,6 +97,7 @@ use serde_json::{Value, json};
 use super::{Ctl, control, oauth, param, params, xrpc_error};
 
 pub mod account;
+pub mod admin;
 pub mod email;
 pub mod locus;
 pub mod plc_ops;
@@ -416,7 +420,11 @@ fn subject_key(s: &Value) -> Option<String> {
     }
 }
 
-async fn update_subject_status(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Response {
+pub(super) async fn update_subject_status(
+    State(c): State<Ctl>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     c.record_with(
         "POST",
         "/xrpc/com.atproto.admin.updateSubjectStatus",
@@ -469,7 +477,7 @@ async fn update_subject_status(State(c): State<Ctl>, headers: HeaderMap, body: B
     axum::Json(json!({"subject": input["subject"], "takedown": input["takedown"]})).into_response()
 }
 
-async fn get_subject_status(
+pub(super) async fn get_subject_status(
     State(c): State<Ctl>,
     headers: HeaderMap,
     RawQuery(q): RawQuery,
@@ -560,6 +568,7 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
     let writes = write::router(ctl.clone());
     let accounts = account::router(ctl.clone());
     let managed = locus::router(ctl.clone());
+    let admin = admin::router(ctl.clone());
     let plc = plc_ops::router(ctl.clone(), links.plc, links.relays);
     Router::new()
         .route("/xrpc/com.atproto.repo.getRecord", get(get_record))
@@ -583,5 +592,6 @@ pub fn router_linked(ctl: Ctl, links: Links) -> Router {
         .merge(writes)
         .merge(accounts)
         .merge(managed)
+        .merge(admin)
         .merge(plc)
 }
