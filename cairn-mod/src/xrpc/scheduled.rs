@@ -120,7 +120,8 @@ where
         .with_state(route)
 }
 
-/// The admitted `scheduleAction` for `did`, as the XRPC method and the UI
+/// The admitted `scheduleAction` for `did` on labeler `labeler_id`, as the
+/// XRPC method (its origin's labeler) and the UI (the session's labeler)
 /// run it: [`schedule::schedule`] in a task the caller awaits (a client that
 /// disconnects does not cut it short).
 ///
@@ -129,6 +130,7 @@ where
 /// `500`.
 pub async fn run_schedule<M, I, R, A, D>(
     route: &EmitRoute<M, I, R, A, D>,
+    labeler_id: i64,
     did: &str,
     req: Request,
 ) -> Result<scheduled::Outcome, XrpcError>
@@ -142,8 +144,6 @@ where
     let deadline = RequestBudget::start().deadline();
     let intake = route.intake.clone();
     let did = did.to_owned();
-    // The route's origin labeler's case space.
-    let labeler_id = route.app.origin.labeler_id;
     tokio::spawn(async move { schedule::schedule(&intake, labeler_id, &did, &req, deadline).await })
         .await
         .map_err(|e| {
@@ -186,7 +186,7 @@ where
     let c = caller(&route.app, headers, SCHEDULE_ACTION).await?;
     require(c.role, Permission::Scheduled)?;
     let req = parse_schedule(body)?;
-    run_schedule(route, &c.did, req).await
+    run_schedule(route, route.app.origin.labeler_id, &c.did, req).await
 }
 
 /// `POST /xrpc/tools.ozone.moderation.listScheduledActions` (triage+).

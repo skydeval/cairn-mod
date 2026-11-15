@@ -479,6 +479,51 @@ async fn create_roster_row(
     Ok(())
 }
 
+/// Whether `actor` may change assignments on `labeler`: the member's
+/// grants there when they hold `team.assign`, `None` for the operator.
+///
+/// The roster writes call this before reading the target, the labeler or
+/// a role, so a caller without the permission gets the same `401` for
+/// every DID and id. A labeler id that does not exist grants nothing
+/// beyond the caller's instance role.
+///
+/// # Errors
+///
+/// `401 AuthenticationRequired`, or a failure.
+pub async fn may_assign(
+    conn: &mut PgConnection,
+    actor: Actor<'_>,
+    labeler: i64,
+) -> Result<Option<Grants>, TeamError> {
+    match actor {
+        Actor::Member(me) => Ok(Some(roles::require(
+            roles::grants_on(conn, me, labeler).await?,
+            Permission::TeamAssign,
+        )?)),
+        Actor::Operator => Ok(None),
+    }
+}
+
+/// Whether `actor` may change instance roles and roster-wide flags: the
+/// member's instance grants when they hold `instance.members`, `None` for
+/// the operator. Called before any read of the target, as [`may_assign`].
+///
+/// # Errors
+///
+/// `401 AuthenticationRequired`, or a failure.
+pub async fn may_manage_members(
+    conn: &mut PgConnection,
+    actor: Actor<'_>,
+) -> Result<Option<Grants>, TeamError> {
+    match actor {
+        Actor::Member(me) => Ok(Some(roles::require(
+            roles::instance_grants(conn, me).await?,
+            Permission::InstanceMembers,
+        )?)),
+        Actor::Operator => Ok(None),
+    }
+}
+
 fn first_missing(want: Perms, held: Perms) -> Option<Permission> {
     want.iter().find(|p| !held.has(*p))
 }
@@ -509,6 +554,7 @@ pub async fn set_labeler(
     change: LabelerChange,
 ) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
+    let held = may_assign(conn, actor, labeler).await?;
     let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM labeler WHERE id = $1)")
         .bind(labeler)
         .fetch_one(&mut *conn)
@@ -529,11 +575,7 @@ pub async fn set_labeler(
         return Err(member_not_found().into());
     }
     refuse_identity(conn, target).await?;
-    if let Actor::Member(me) = actor {
-        let g = roles::require(
-            roles::grants_on(conn, me, labeler).await?,
-            Permission::TeamAssign,
-        )?;
+    if let (Actor::Member(me), Some(g)) = (actor, held) {
         if me == target {
             return Err(rank_refused(SELF).into());
         }
@@ -640,6 +682,7 @@ pub async fn set_instance_role(
     create: bool,
 ) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
+    let held = may_manage_members(conn, actor).await?;
     let t = standing(conn, target).await?;
     let given = match role {
         Some(id) => Some(
@@ -653,11 +696,7 @@ pub async fn set_instance_role(
         return Err(member_not_found().into());
     }
     refuse_identity(conn, target).await?;
-    if let Actor::Member(me) = actor {
-        let g = roles::require(
-            roles::instance_grants(conn, me).await?,
-            Permission::InstanceMembers,
-        )?;
+    if let (Actor::Member(me), Some(g)) = (actor, held) {
         if me == target {
             return Err(rank_refused(SELF).into());
         }
@@ -733,15 +772,12 @@ pub async fn set_disabled(
     disabled: bool,
 ) -> Result<(), TeamError> {
     let conn = tx.after_chain_tip()?;
+    may_manage_members(conn, actor).await?;
     let t = standing(conn, target).await?;
     if !t.exists {
         return Err(member_not_found().into());
     }
     if let Actor::Member(me) = actor {
-        roles::require(
-            roles::instance_grants(conn, me).await?,
-            Permission::InstanceMembers,
-        )?;
         if me == target {
             return Err(rank_refused(SELF).into());
         }

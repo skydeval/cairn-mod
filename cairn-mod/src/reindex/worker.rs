@@ -54,6 +54,7 @@ use crate::clients::prism::e6::{E6Client, LastAnswer, RestoreState, SubjectState
 use crate::config::Mode;
 use crate::db::{OrderedTx, TxError};
 use crate::intake::{AuthorResolver, Intake};
+use crate::model::labeler::registry::Side;
 use crate::model::labels::identity::{LabelerKind, kind_for_uri};
 use crate::model::scope::{E1Caller, MemberStatus, MembershipSource};
 use crate::model::snapshot::chain::{AppviewSource, IndexAnswer, IndexSource};
@@ -218,14 +219,16 @@ impl Row {
     }
 
     /// The primary identity the subject routes to: the default asker.
-    fn routed(&self) -> Asker {
+    /// `None` for a URI no identity serves, which is never asked about.
+    fn routed(&self) -> Option<Asker> {
         match self
             .subject_uri
             .as_deref()
-            .map_or(LabelerKind::Public, kind_for_uri)
+            .map_or(Ok(LabelerKind::Public), kind_for_uri)
         {
-            LabelerKind::Public => Asker::Public,
-            LabelerKind::Private => Asker::Private,
+            Ok(LabelerKind::Public) => Some(Asker::Public),
+            Ok(LabelerKind::Private) => Some(Asker::Private),
+            Err(_) => None,
         }
     }
 
@@ -241,7 +244,7 @@ impl Row {
             }
         }
         if out.is_empty() {
-            out.push(self.routed());
+            out.extend(self.routed());
         }
         out
     }
@@ -380,13 +383,17 @@ where
             .fetch_all(&self.pool)
             .await?
             .into_iter()
-            .map(|(id, labeler, side, did)| {
-                let a = match (labeler == crate::model::labeler::PRIMARY, side.as_str()) {
-                    (true, "private") => Asker::Private,
-                    (true, _) => Asker::Public,
+            .filter_map(|(id, labeler, side, did)| {
+                // An identity whose side does not parse is not asked as.
+                let a = match (
+                    labeler == crate::model::labeler::PRIMARY,
+                    Side::parse(&side)?,
+                ) {
+                    (true, Side::Private) => Asker::Private,
+                    (true, Side::Public) => Asker::Public,
                     (false, _) => Asker::Did(did),
                 };
-                (id, a)
+                Some((id, a))
             })
             .collect()
         };

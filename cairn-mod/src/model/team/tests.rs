@@ -530,6 +530,73 @@ async fn deleting_a_role_removes_its_assignments(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
+fn refusal_of(r: Result<(), TeamError>) -> XrpcError {
+    match r.unwrap_err() {
+        TeamError::Refused(e) => e,
+        TeamError::Tx(e) => panic!("{e}"),
+    }
+}
+
+/// A member without the permission gets one answer for a roster DID, a
+/// DID that is not on the roster, an unknown role id and an unknown
+/// labeler id, and nothing is written.
+#[crate::testing::cairn_test]
+async fn the_permission_comes_before_the_target(pool: PgPool) {
+    team(&pool).await;
+    let before = snapshot(&pool).await;
+    let moderator = Actor::Member(MODERATOR);
+    let triage = id_of(&pool, "triage").await;
+    const STRANGER: &str = "did:plc:stranger";
+    const NO_ROLE: i64 = 987_654;
+    const NO_LABELER: i64 = 876_543;
+
+    let mut seen = Vec::new();
+    for (target, role) in [
+        (TRIAGE, Some(triage)),
+        (STRANGER, Some(triage)),
+        (TRIAGE, Some(NO_ROLE)),
+        (STRANGER, Some(NO_ROLE)),
+        (TRIAGE, None),
+        (STRANGER, None),
+    ] {
+        seen.push(refusal_of(instance(&pool, moderator, target, role).await));
+        seen.push(refusal_of(disable(&pool, moderator, target, true).await));
+    }
+    for labeler in [roles::PRIMARY, NO_LABELER] {
+        for (target, role) in [
+            (TRIAGE, Some(Some(triage))),
+            (STRANGER, Some(Some(triage))),
+            (TRIAGE, Some(Some(NO_ROLE))),
+            (STRANGER, Some(Some(NO_ROLE))),
+            (TRIAGE, Some(None)),
+            (STRANGER, None),
+        ] {
+            let mut tx = begin(&pool).await.unwrap();
+            let change = LabelerChange {
+                role,
+                disabled: Some(true),
+                create: true,
+            };
+            let r = set_labeler(&mut tx, moderator, target, labeler, change).await;
+            seen.push(refusal_of(finish(tx, r).await));
+        }
+    }
+    let instance_scope = &seen[0];
+    assert_eq!(instance_scope.status().as_u16(), 401);
+    for e in seen.iter().take(12) {
+        assert_eq!(e, instance_scope);
+    }
+    // Per labeler id: the caller's own grants decide the wording, never
+    // the target or the role.
+    for group in seen[12..].chunks(6) {
+        assert_eq!(group[0].status().as_u16(), 401);
+        for e in group {
+            assert_eq!(e, &group[0]);
+        }
+    }
+    assert_eq!(snapshot(&pool).await, before);
+}
+
 /// A twin's or a labels-only labeler's DID is never a member.
 #[crate::testing::cairn_test]
 async fn identity_dids_are_refused_as_members(pool: PgPool) {

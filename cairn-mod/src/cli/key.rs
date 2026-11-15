@@ -270,7 +270,11 @@ async fn list(
         let v = evaluate(identity, &own, &files, dir, &toml, None);
         println!(
             "{} (labeler {}, {}, uuid {}, host {})",
-            identity.did, identity.labeler_id, identity.side, identity.uuid, identity.host
+            identity.did,
+            identity.labeler_id,
+            identity.side.as_str(),
+            identity.uuid,
+            identity.host
         );
         match &v.blocked {
             None => println!("  can sign"),

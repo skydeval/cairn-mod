@@ -404,3 +404,56 @@ async fn the_roles_tab_edits_with_instance_roles_only(pool: PgPool) {
     assert_eq!(moved, rank - 1);
     assert_eq!(changes(&pool).await, before + 2);
 }
+
+/// A member without the permission gets, on each roster route, the same
+/// answer for a roster DID and one that is not on it, and for a role name
+/// that exists and one that does not. Nothing is written.
+#[crate::testing::cairn_test]
+async fn roster_routes_refuse_before_reading_the_target(pool: PgPool) {
+    let e = env(&pool).await;
+    add_member(&pool, OWNER, Role::Admin).await.unwrap();
+    instance(&pool, OWNER, "owner").await;
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    let m = session_of(&pool, MODERATOR).await;
+    let before = changes(&pool).await;
+    let routes: [(&str, &[(&str, &str)]); 6] = [
+        ("/ui/team/role", &[("labeler", "1")]),
+        ("/ui/team/instance-role", &[]),
+        ("/ui/team/flag", &[("labeler", "1"), ("disabled", "true")]),
+        ("/ui/team/roster", &[("disabled", "true")]),
+        ("/ui/team/remove", &[("scope", "instance")]),
+        ("/ui/team/remove", &[("labeler", "1")]),
+    ];
+    for (route, extra) in routes {
+        let mut answers = Vec::new();
+        for did in [OWNER, NEWCOMER] {
+            for role in ["triage", "no-such-role"] {
+                let mut form = vec![("did", did), ("role", role)];
+                form.extend_from_slice(extra);
+                answers.push(e.post(&m, route, &form).await);
+            }
+        }
+        assert_eq!(answers[0].0, 403, "{route}: {}", answers[0].1);
+        for a in &answers {
+            assert_eq!(a, &answers[0], "{route}");
+        }
+    }
+    let mut answers = Vec::new();
+    for did in [OWNER, NEWCOMER] {
+        for role in ["triage", "no-such-role"] {
+            answers.push(
+                e.post(
+                    &m,
+                    "/ui/team/add",
+                    &[("who", did), ("role", role), ("instance_role", role)],
+                )
+                .await,
+            );
+        }
+    }
+    assert_eq!(answers[0].0, 403, "{}", answers[0].1);
+    for a in &answers {
+        assert_eq!(a, &answers[0], "add");
+    }
+    assert_eq!(changes(&pool).await, before, "no rows on refusal");
+}

@@ -187,7 +187,7 @@ fn a_sidecar_is_written_whole_and_keeps_unknown_keys() {
         id: 1,
         uuid: UUID.into(),
         labeler_id: 2,
-        side: "public".into(),
+        side: crate::model::labeler::registry::Side::Public,
         did: L2.into(),
         host: "eu.mod.example".into(),
         doc_mode: "cairn_web".into(),
@@ -585,4 +585,28 @@ async fn missing_sidecars_are_written_for_every_identity(pool: PgPool) {
     let public = d.read_sidecar(&uuid_of(&pool, PUB).await).unwrap().unwrap();
     assert!(public.keys.is_empty(), "the TOML key is never listed");
     assert_eq!(write_missing_sidecars(&pool, &d).await.unwrap(), 0);
+}
+
+/// An identity's side is `public` or `private`; any other stored value
+/// fails to decode instead of reading as the public identity.
+#[test]
+fn an_unknown_side_fails_to_decode() {
+    assert_eq!(Side::parse("public"), Some(Side::Public));
+    assert_eq!(Side::parse("private"), Some(Side::Private));
+    for s in ["", "Public", "PRIVATE", "twin", "hidden", "public "] {
+        assert_eq!(Side::parse(s), None, "{s:?}");
+    }
+    let row = |side: &str| {
+        identity_of((
+            1,
+            UUID.into(),
+            2,
+            side.into(),
+            L2.into(),
+            "eu.mod.example".into(),
+            "cairn_web".into(),
+        ))
+    };
+    assert_eq!(row("private").unwrap().side, Side::Private);
+    assert!(matches!(row("other"), Err(sqlx::Error::Decode(_))));
 }

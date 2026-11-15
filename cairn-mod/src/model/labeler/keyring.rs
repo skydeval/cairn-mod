@@ -41,6 +41,7 @@ use sqlx::PgPool;
 use super::keys::{
     self, Access, IdentityRow, KeyDir, KeyFileName, KeyRow, TOML_MARKER, newer_files,
 };
+use super::registry::Side;
 use super::{Live, PRIMARY, SUPERSEDED_EVENT};
 use crate::auth::key::{KeyFileError, SigningKey};
 use crate::error::XrpcError;
@@ -109,11 +110,10 @@ impl From<Labelers> for TomlKeys {
 }
 
 impl TomlKeys {
-    fn side(&self, side: &str) -> &Result<Arc<SigningKey>, KeyFileError> {
-        if side == "private" {
-            &self.private
-        } else {
-            &self.public
+    fn side(&self, side: Side) -> &Result<Arc<SigningKey>, KeyFileError> {
+        match side {
+            Side::Public => &self.public,
+            Side::Private => &self.private,
         }
     }
 }
@@ -159,7 +159,7 @@ fn load_active(
         if identity.labeler_id != PRIMARY {
             return Err("an imported key row outside the primary pair".to_owned());
         }
-        toml.side(&identity.side)
+        toml.side(identity.side)
             .clone()
             .map_err(|e| format!("its imported key: {e}"))?
     } else {
@@ -330,7 +330,7 @@ impl KeyRing {
             .filter(|v| v.identity.labeler_id == PRIMARY)
             .filter_map(|v| match &v.blocked {
                 Some(Blocked::Unavailable(why)) => Some(PrimaryRefusal {
-                    side: v.identity.side.clone(),
+                    side: v.identity.side.as_str().to_owned(),
                     did: v.identity.did.clone(),
                     why: why.clone(),
                 }),
@@ -463,7 +463,7 @@ impl KeyRing {
         if identity.labeler_id != PRIMARY {
             return;
         }
-        let i = usize::from(identity.side == "private");
+        let i = usize::from(identity.side == Side::Private);
         let generated = rows
             .iter()
             .any(|r| r.state == "active" && r.file != TOML_MARKER);
@@ -702,18 +702,18 @@ impl KeyRing {
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
-            let side = |s: &str| {
+            let side = |s: Side| {
                 identities
                     .iter()
                     .find(|i| i.labeler_id == id && i.side == s)
             };
-            let Some(public) = side("public") else {
+            let Some(public) = side(Side::Public) else {
                 continue;
             };
             out.push((
                 id,
                 (public.did.clone(), key(&public.did)),
-                side("private").map(|p| (p.did.clone(), key(&p.did))),
+                side(Side::Private).map(|p| (p.did.clone(), key(&p.did))),
             ));
         }
         out
