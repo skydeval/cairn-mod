@@ -257,7 +257,7 @@ mod tests {
             assert!(did_in_subject_bound(ok), "{ok}");
         }
         let long_label = format!("did:web:{}.example", "a".repeat(64));
-        let long_host = format!("did:web:{}", ["a".repeat(63); 5].join("."));
+        let long_host = format!("did:web:{}", vec!["a".repeat(63); 5].join("."));
         for bad in [
             "did:plc:short",
             "did:plc:Z72I7HDYNMK6R22Z27H6TVUR",
