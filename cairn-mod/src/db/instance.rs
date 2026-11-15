@@ -14,10 +14,14 @@
 //!   be reached, [`InstanceLock::acquire`] retries every [`RETRY`], each
 //!   connect bounded by [`CONNECT_TIMEOUT`], logging
 //!   `event = "instance_lock_wait"` once. It never gives up.
-//! - **Check.** [`InstanceLock::watch`] runs `SELECT 1` every
-//!   [`CHECK_INTERVAL`] with a [`CHECK_TIMEOUT`]; it returns on the first
-//!   failure, and the process then exits 70 so its supervisor restarts it
-//!   into the wait.
+//! - **Check.** [`InstanceLock::check`] runs one `SELECT 1` within a
+//!   timeout. Only use keeps the session inside its idle timeout, so the
+//!   held lock is checked every [`CHECK_INTERVAL`] with a [`CHECK_TIMEOUT`]
+//!   from the moment it is taken to its release: by a [`Holder`]
+//!   ([`InstanceLock::hold`]), a task that owns the session and polls it,
+//!   or by [`InstanceLock::watch`], which loops over the check. The first
+//!   failure gives the session up, and the process then exits 70 so its
+//!   supervisor restarts it into the wait.
 //!
 //! The lock needs a direct connection: a transaction-pooling bouncer would
 //! not keep a session lock.
@@ -56,6 +60,10 @@ pub enum LockLost {
     /// The check query did not answer within [`CHECK_TIMEOUT`].
     #[error("the instance-lock connection did not answer its check in time")]
     TimedOut,
+    /// The holder had already given the session up after a failed check,
+    /// reported to an earlier caller.
+    #[error("the instance-lock connection was already given up after a failed check")]
+    Gone,
 }
 
 /// The held instance lock: the dedicated session that holds it.
@@ -131,19 +139,47 @@ impl InstanceLock {
         }
     }
 
+    /// One check of the lock's connection: `SELECT 1`, bounded by `timeout`
+    /// (use [`CHECK_TIMEOUT`]). After an error the session is not to be used
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// [`LockLost`]: the query failed or did not answer in time.
+    pub async fn check(&mut self, timeout: Duration) -> Result<(), LockLost> {
+        match tokio::time::timeout(timeout, sqlx::query("SELECT 1").execute(&mut self.conn)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(LockLost::Failed(e)),
+            Err(_) => Err(LockLost::TimedOut),
+        }
+    }
+
     /// Check the lock's connection every `interval`, each check bounded by
     /// `timeout` (use [`CHECK_INTERVAL`] and [`CHECK_TIMEOUT`]). Returns only
     /// when a check fails.
     pub async fn watch(&mut self, interval: Duration, timeout: Duration) -> LockLost {
         loop {
             tokio::time::sleep(interval).await;
-            match tokio::time::timeout(timeout, sqlx::query("SELECT 1").execute(&mut self.conn))
-                .await
-            {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => return LockLost::Failed(e),
-                Err(_) => return LockLost::TimedOut,
+            if let Err(lost) = self.check(timeout).await {
+                return lost;
             }
+        }
+    }
+
+    /// Hand the lock to a [`Holder`] task that checks it every
+    /// [`CHECK_INTERVAL`], each check bounded by [`CHECK_TIMEOUT`].
+    pub fn hold(self) -> Holder {
+        self.hold_with(CHECK_INTERVAL, CHECK_TIMEOUT)
+    }
+
+    /// [`Self::hold`] with the given poll interval and check timeout.
+    pub fn hold_with(self, interval: Duration, timeout: Duration) -> Holder {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(1);
+        let (lost_tx, lost_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(hold_task(self, interval, timeout, cmd_rx, lost_tx));
+        Holder {
+            cmd: cmd_tx,
+            lost: Some(lost_rx),
         }
     }
 
@@ -173,6 +209,141 @@ impl InstanceLock {
     /// Release the lock by closing its session.
     pub async fn release(self) {
         let _ = self.conn.close().await;
+    }
+}
+
+/// The held instance lock, owned by a task that checks its session every
+/// interval ([`InstanceLock::hold`]), so the session is never idle long
+/// enough for the server to end it, whatever the owner of the holder is
+/// doing meanwhile.
+///
+/// The first failed check ends the task and drops the session; it is
+/// reported by [`Holder::lost`], or by the call that met it. Dropping the
+/// holder ends the task and closes the session, which frees the lock.
+#[derive(Debug)]
+pub struct Holder {
+    cmd: tokio::sync::mpsc::Sender<Command>,
+    lost: Option<tokio::sync::oneshot::Receiver<LockLost>>,
+}
+
+/// A request to the holder task. Each is taken only between checks, so a
+/// check in progress finishes first.
+#[derive(Debug)]
+enum Command {
+    /// Check now and answer.
+    Poll(tokio::sync::oneshot::Sender<Result<(), LockLost>>),
+    /// Stop and hand the lock back.
+    Take(tokio::sync::oneshot::Sender<InstanceLock>),
+}
+
+impl Holder {
+    /// Resolves with the [`LockLost`] of the first failed periodic check.
+    /// Cancel-safe: a `select!` may await it beside other work, and a later
+    /// call picks up where a cancelled one left off. Once it has resolved
+    /// it never resolves again.
+    pub async fn lost(&mut self) -> LockLost {
+        match self.lost.as_mut() {
+            Some(rx) => {
+                let lost = rx.await.unwrap_or(LockLost::Gone);
+                self.lost = None;
+                lost
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// One check at once (after any check in progress).
+    ///
+    /// # Errors
+    ///
+    /// [`LockLost`]: this check failed, or an earlier one had.
+    pub async fn poll_now(&mut self) -> Result<(), LockLost> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.cmd.send(Command::Poll(tx)).await.is_err() {
+            return Err(self.ended().await);
+        }
+        match rx.await {
+            Ok(r) => r,
+            Err(_) => Err(self.ended().await),
+        }
+    }
+
+    /// Stop the task, once a check in progress has finished, and take the
+    /// lock back.
+    ///
+    /// # Errors
+    ///
+    /// [`LockLost`]: a check had failed, so there is no lock to return.
+    pub async fn take(mut self) -> Result<InstanceLock, LockLost> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.cmd.send(Command::Take(tx)).await.is_err() {
+            return Err(self.ended().await);
+        }
+        match rx.await {
+            Ok(lock) => Ok(lock),
+            Err(_) => Err(self.ended().await),
+        }
+    }
+
+    /// Release the lock by closing its session.
+    pub async fn release(self) {
+        if let Ok(lock) = self.take().await {
+            lock.release().await;
+        }
+    }
+
+    /// The task has ended: the failure it reported, when no caller has seen
+    /// it yet.
+    async fn ended(&mut self) -> LockLost {
+        match self.lost.take() {
+            Some(rx) => rx.await.unwrap_or(LockLost::Gone),
+            None => LockLost::Gone,
+        }
+    }
+}
+
+async fn hold_task(
+    mut lock: InstanceLock,
+    interval: Duration,
+    timeout: Duration,
+    mut cmd: tokio::sync::mpsc::Receiver<Command>,
+    lost: tokio::sync::oneshot::Sender<LockLost>,
+) {
+    let mut next = tokio::time::Instant::now() + interval;
+    loop {
+        tokio::select! {
+            biased;
+            c = cmd.recv() => match c {
+                Some(Command::Poll(reply)) => {
+                    let r = lock.check(timeout).await;
+                    next = tokio::time::Instant::now() + interval;
+                    match r {
+                        Ok(()) => {
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(e) => {
+                            tracing::warn!(event = "instance_lock_check_failed", error = %e);
+                            let _ = reply.send(Err(e));
+                            return;
+                        }
+                    }
+                }
+                Some(Command::Take(reply)) => {
+                    // A caller that has gone drops the lock with the reply.
+                    let _ = reply.send(lock);
+                    return;
+                }
+                // The holder was dropped: the session closes with the lock.
+                None => return,
+            },
+            () = tokio::time::sleep_until(next) => {
+                if let Err(e) = lock.check(timeout).await {
+                    let _ = lost.send(e);
+                    return;
+                }
+                next = tokio::time::Instant::now() + interval;
+            }
+        }
     }
 }
 
@@ -286,6 +457,85 @@ mod tests {
         .await;
         assert!(r.is_err(), "no check failed");
         lock.release().await;
+    }
+
+    /// Whether a successor can take the lock within `within`.
+    async fn successor_gets_it(url: &str, within: Duration) -> bool {
+        match tokio::time::timeout(within, InstanceLock::acquire(url, FAST)).await {
+            Ok(next) => {
+                next.release().await;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    #[crate::testing::cairn_test(migrations = false)]
+    async fn the_holder_keeps_a_session_alive_past_its_idle_timeout(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let mut lock = InstanceLock::acquire(&url, FAST).await;
+        // A short idle timeout stands for the 20 s one: with no use for
+        // 1 s the server would end the session and free the lock.
+        sqlx::query("SET idle_session_timeout = '1s'")
+            .execute(&mut lock.conn)
+            .await
+            .unwrap();
+        let mut holder = lock.hold_with(Duration::from_millis(200), CHECK_TIMEOUT);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        holder.poll_now().await.expect("the session is still alive");
+        assert!(
+            !successor_gets_it(&url, Duration::from_millis(600)).await,
+            "the lock is still held"
+        );
+        let mut lock = holder.take().await.expect("the lock is handed back");
+        lock.backend_pid()
+            .await
+            .expect("the handed-back session works");
+        lock.hold().release().await;
+        assert!(
+            successor_gets_it(&url, Duration::from_secs(5)).await,
+            "release frees the lock"
+        );
+    }
+
+    #[crate::testing::cairn_test(migrations = false)]
+    async fn the_holder_reports_a_killed_backend(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let mut lock = InstanceLock::acquire(&url, FAST).await;
+        let pid = lock.backend_pid().await.unwrap();
+        let mut holder = lock.hold_with(Duration::from_millis(50), CHECK_TIMEOUT);
+        let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let lost = tokio::time::timeout(Duration::from_secs(5), holder.lost())
+            .await
+            .expect("the holder notices within 5 s");
+        assert!(matches!(lost, LockLost::Failed(_)), "{lost}");
+        assert!(holder.poll_now().await.is_err(), "no lock after a loss");
+        assert!(holder.take().await.is_err(), "nothing to hand back");
+        assert!(successor_gets_it(&url, Duration::from_secs(5)).await);
+    }
+
+    #[crate::testing::cairn_test(migrations = false)]
+    async fn a_failed_poll_now_is_reported(pool: sqlx::PgPool) {
+        let url = db_url(&pool).await;
+        let mut lock = InstanceLock::acquire(&url, FAST).await;
+        let pid = lock.backend_pid().await.unwrap();
+        // A long interval: only the explicit poll meets the failure.
+        let mut holder = lock.hold_with(Duration::from_secs(3600), CHECK_TIMEOUT);
+        let _: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(matches!(holder.poll_now().await, Err(LockLost::Failed(_))));
+        let lost = tokio::time::timeout(Duration::from_secs(1), holder.lost())
+            .await
+            .expect("lost resolves once the task has ended");
+        assert!(matches!(lost, LockLost::Gone), "{lost}");
     }
 
     #[tokio::test]
