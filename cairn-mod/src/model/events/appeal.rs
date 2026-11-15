@@ -21,8 +21,8 @@
 //!
 //! **The cascade** ([`acknowledge_account_subjects`]): after an account
 //! acknowledge or takedown carrying `acknowledgeAccountSubjects`, in the same
-//! transaction, every record status row of the DID that is open or
-//! escalated gets a `modEventResolveAppeal` (when its appeal is pending) and
+//! transaction, every status row of the DID but the account's (records,
+//! messages and conversations) that is open or escalated gets a `modEventResolveAppeal` (when its appeal is pending) and
 //! then a `modEventAcknowledge`, each by the same moderator with the comment
 //! [`AUTO_RESOLVE_COMMENT`] and the triggering event's id. They are written
 //! on the internal path: no labels, outbox rows or notifications. The caller
@@ -34,7 +34,8 @@ use sqlx::PgConnection;
 use super::{Event, EventError, EventType, Written, write_event};
 use crate::db::OrderedTx;
 use crate::error::XrpcError;
-use crate::model::subject::Subject;
+use crate::model::subject::keys::STATUS_KEY_COLUMNS;
+use crate::model::subject::{Pred, StatusKey, Subject, sql};
 
 /// The comment of the cascade's events.
 pub const AUTO_RESOLVE_COMMENT: &str = "[AUTO_RESOLVE_ON_ACCOUNT_ACTION]";
@@ -70,10 +71,21 @@ pub fn check_reporter(reporter: &str, subject: &Subject) -> Result<(), XrpcError
     }
 }
 
-const PENDING: &str = "SELECT EXISTS (
-     SELECT 1 FROM moderation_subject_status
-     WHERE did = $1 AND appealed IS TRUE AND (record_path = '' OR record_path = $2)
-       AND labeler_id = $3)";
+/// The pending-appeal read: the subject's own status row or its DID's
+/// account row, by their full keys. Binds the labeler as `$1`, the DID as
+/// `$2`, then the subject key's parameters.
+fn pending(subject: &Subject) -> (String, Pred) {
+    let key = subject.status_key().pred("");
+    let text = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM moderation_subject_status
+             WHERE labeler_id = $1 AND did = $2 AND appealed IS TRUE
+               AND (({}) OR ({})))",
+        sql::account_status_sql(""),
+        key.render(3)
+    );
+    (text, key)
+}
 
 /// Check 3's predicate in labeler `labeler_id`'s case space:
 /// an appeal is pending on `subject`'s row or, for a record, on its
@@ -88,12 +100,14 @@ pub async fn appeal_pending(
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(PENDING)
-        .bind(subject.did())
-        .bind(subject.status_path())
-        .bind(labeler_id)
-        .fetch_one(conn)
-        .await
+    let (text, key) = pending(subject);
+    key.bind(
+        sqlx::query_scalar(&text)
+            .bind(labeler_id)
+            .bind(subject.did()),
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// [`appeal_pending`] without a lock, in labeler `labeler_id`'s case space
@@ -107,12 +121,14 @@ pub async fn appeal_pending_now(
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(PENDING)
-        .bind(subject.did())
-        .bind(subject.status_path())
-        .bind(labeler_id)
-        .fetch_one(pool)
-        .await
+    let (text, key) = pending(subject);
+    key.bind(
+        sqlx::query_scalar(&text)
+            .bind(labeler_id)
+            .bind(subject.did()),
+    )
+    .fetch_one(pool)
+    .await
 }
 
 /// Check 3 in `tx`, which holds the chain-tip lock
@@ -134,6 +150,13 @@ pub async fn check_not_pending(
     Ok(())
 }
 
+#[derive(sqlx::FromRow)]
+struct CascadeRow {
+    #[sqlx(flatten)]
+    key: StatusKey,
+    appealed: Option<bool>,
+}
+
 /// The cascade after `trigger` (an account acknowledge or takedown with
 /// `acknowledgeAccountSubjects`, written in `tx` as event `trigger_id`):
 /// see the module docs. Rows are taken in record-path order. Returns the
@@ -149,25 +172,23 @@ pub async fn acknowledge_account_subjects(
 ) -> Result<Vec<Written>, EventError> {
     let did = trigger.subject.did();
     let conn = tx.after_chain_tip()?;
-    let rows: Vec<(String, Option<bool>)> = sqlx::query_as(
-        "SELECT record_path, appealed FROM moderation_subject_status
-         WHERE did = $1 AND record_path <> '' AND review_state IN ('open', 'escalated')
+    // Every open or escalated status of the DID but the account's:
+    // records, messages and conversations, each rebuilt from its full key
+    // without a live check.
+    let rows: Vec<CascadeRow> = sqlx::query_as(&format!(
+        "SELECT {STATUS_KEY_COLUMNS}, appealed FROM moderation_subject_status
+         WHERE did = $1 AND {} AND review_state IN ('open', 'escalated')
            AND labeler_id = $2
-         ORDER BY record_path",
-    )
+         ORDER BY record_path, convo_id",
+        sql::non_account_status_sql("")
+    ))
     .bind(did)
     .bind(trigger.labeler_id)
     .fetch_all(conn)
     .await?;
     let mut written = Vec::new();
-    for (path, appealed) in rows {
-        let subject = match Subject::record(&format!("at://{did}/{path}")) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(event = "cascade_subject_skipped", did, error = %e);
-                continue;
-            }
-        };
+    for CascadeRow { key, appealed } in rows {
+        let subject = key.to_subject();
         let kinds: &[EventType] = if appealed == Some(true) {
             &[EventType::ResolveAppeal, EventType::Acknowledge]
         } else {

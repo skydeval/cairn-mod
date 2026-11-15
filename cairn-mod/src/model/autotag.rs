@@ -18,6 +18,8 @@
 //! account language comes from an author feed fetched before the
 //! transaction ([`Feed`]); no network call is made inside it.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::sync::OnceLock;
 
 use serde_json::Value;
@@ -26,6 +28,7 @@ use sqlx::PgConnection;
 use crate::db::OrderedTx;
 use crate::model::events::{Event, EventError, EventType, read_status, write_event};
 use crate::model::record::{decode_block, value_to_json};
+use crate::model::subject::{RecordPath, SubjectKind};
 use crate::xrpc::compat::{compat_value, split_uri};
 
 /// The `lang:` prefix.
@@ -195,9 +198,10 @@ pub type Feed = Option<Vec<Vec<String>>>;
 
 /// The stored value of the event's subject record, redacted.
 async fn stored_value(conn: &mut PgConnection, ev: &Event) -> Result<Option<Value>, sqlx::Error> {
-    let Some(uri) = ev.subject.uri() else {
+    let Some(r) = record_of(ev) else {
         return Ok(None);
     };
+    let uri = format!("at://{}/{}", ev.subject.did(), r.path());
     let collection = split_uri(&uri)
         .map(|(_, c, _)| c.to_owned())
         .unwrap_or_default();
@@ -221,11 +225,21 @@ async fn stored_value(conn: &mut PgConnection, ev: &Event) -> Result<Option<Valu
         .map(|v| compat_value(&collection, value_to_json(&v))))
 }
 
-/// Whether the subject is an account or its `app.bsky.actor.profile/self`.
+/// The record part of a record subject.
+fn record_of(ev: &Event) -> Option<&RecordPath> {
+    match ev.subject.kind() {
+        SubjectKind::Record(r) => Some(r),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+    }
+}
+
+/// Whether the subject is an account or its `app.bsky.actor.profile/self`;
+/// a chat subject gets no author-feed read and no `lang:` tag.
 pub fn feed_subject(ev: &Event) -> bool {
-    match ev.subject.uri() {
-        None => true,
-        Some(u) => u.ends_with("/app.bsky.actor.profile/self"),
+    match ev.subject.kind() {
+        SubjectKind::Account => true,
+        SubjectKind::Record(r) => r.collection() == "app.bsky.actor.profile" && r.rkey() == "self",
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
     }
 }
 
@@ -250,19 +264,12 @@ async fn build(
     };
     let lacks = |p: &str| !tags.iter().any(|t| t.starts_with(p));
     let lang_applies = lacks(LANG);
-    let embed_applies = lacks(EMBED)
-        && ev
-            .subject
-            .record_path()
-            .is_some_and(|r| r.collection() == "app.bsky.feed.post");
+    let embed_applies =
+        lacks(EMBED) && record_of(ev).is_some_and(|r| r.collection() == "app.bsky.feed.post");
     if !lang_applies && !embed_applies {
         return Ok(out);
     }
-    let value = if ev.subject.is_record() {
-        stored_value(conn, ev).await?
-    } else {
-        None
-    };
+    let value = stored_value(conn, ev).await?;
     if lang_applies {
         let mut langs: Vec<String> = Vec::new();
         let mut feed_ok = true;

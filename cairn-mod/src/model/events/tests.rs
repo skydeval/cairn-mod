@@ -610,7 +610,7 @@ fn created_at_is_kept_and_updated_at_is_the_event_time() {
 
 async fn write(pool: &PgPool, e: &Event) -> Result<Written, EventError> {
     let mut tx = OrderedTx::begin(pool).await.unwrap();
-    if let Some(uri) = e.subject.uri() {
+    if let Some(uri) = e.subject.storage().uri {
         tx.lock_uri(&uri).await.unwrap();
     }
     let w = write_event(&mut tx, e).await?;
@@ -682,7 +682,7 @@ async fn the_write_stores_event_fold_tracking_and_chain(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(action, "modEventReport");
-    assert_eq!(uri, post().uri());
+    assert_eq!(uri, post().storage().uri);
     assert_eq!(cid.as_deref(), Some("bafyreicid1"));
     assert_eq!(report_type.as_deref(), Some(SPAM));
     assert_eq!(by, "did:plc:reporterzaaaaaaaaaaaaaaa");
@@ -865,7 +865,7 @@ async fn the_moderation_event_producer(pool: PgPool) {
     use serde_json::json;
     // (event, [(reason, section, target fields)]).
     let strong = json!({"$type": "com.atproto.repo.strongRef",
-                        "uri": post().uri().unwrap(), "cid": "bafyreicid1"});
+                        "uri": post().storage().uri.unwrap(), "cid": "bafyreicid1"});
     let repo = json!({"$type": "com.atproto.admin.defs#repoRef", "did": DID});
     let suspend = Event {
         duration_in_hours: Some(48),
@@ -1232,7 +1232,7 @@ async fn the_fold_uses_the_event_clock(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: PgPool) {
     let mut t1 = OrderedTx::begin(&pool).await.unwrap();
-    t1.lock_uri(&post().uri().unwrap()).await.unwrap();
+    t1.lock_uri(&post().storage().uri.unwrap()).await.unwrap();
     write_event(&mut t1, &ev(EventType::Comment)).await.unwrap();
 
     let pool2 = pool.clone();
@@ -1242,7 +1242,7 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
     let (started_tx, started_rx) = tokio::sync::oneshot::channel::<DateTime<Utc>>();
     let t2 = tokio::spawn(async move {
         let mut t2 = OrderedTx::begin(&pool2).await.unwrap();
-        t2.lock_uri(&other.uri().unwrap()).await.unwrap();
+        t2.lock_uri(&other.storage().uri.unwrap()).await.unwrap();
         let before = db_clock(&pool2).await;
         started_tx.send(before).unwrap();
         let w = write_event(&mut t2, &{
@@ -1310,4 +1310,127 @@ async fn skewed_child() {
         skew::assert_db_time(c, before, after);
     }
     skew::ok();
+}
+
+// ---------------------------------------------------------------------------
+// Chat subjects
+// ---------------------------------------------------------------------------
+
+fn convo(c: &str) -> Subject {
+    Subject::convo(DID, c).unwrap()
+}
+
+/// `(convo_id, tags, review_state)` of every status row of [`DID`].
+async fn statuses(pool: &PgPool) -> Vec<(String, Vec<String>, String)> {
+    sqlx::query_as(
+        "SELECT convo_id, tags, review_state FROM moderation_subject_status
+         WHERE did = $1 ORDER BY convo_id",
+    )
+    .bind(DID)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A conversation's event folds into the conversation's own status row,
+/// never the account's, and is stored as a `convo` event with its id.
+#[crate::testing::cairn_test]
+async fn a_conversation_event_folds_into_its_own_status(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let mut acct = Event::new(EventType::Tag, account(), MOD);
+    acct.add_tags = vec!["a".into()];
+    write(&pool, &acct).await.unwrap();
+    let mut chat = Event::new(EventType::Tag, convo("c1"), MOD);
+    chat.add_tags = vec!["c".into()];
+    let w = write(&pool, &chat).await.unwrap();
+    assert_eq!(w.status.key, convo("c1").status_key());
+    assert_eq!(
+        statuses(&pool).await,
+        [
+            ("".into(), vec!["a".into()], "none".into()),
+            ("c1".into(), vec!["c".into()], "none".into()),
+        ]
+    );
+    let (ty, path, convo_id, uri): (String, String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT subject_type, subject_record_path, subject_convo_id, subject_uri
+             FROM moderation_event WHERE id = $1",
+        )
+        .bind(w.event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (ty.as_str(), path.as_str(), convo_id.as_deref(), uri),
+        ("convo", "", Some("c1"), None)
+    );
+    // A message event folds into the message's status.
+    let m = Subject::message(DID, "c1", "m1").unwrap();
+    let w = write(&pool, &Event::new(EventType::Comment, m.clone(), MOD))
+        .await
+        .unwrap();
+    assert_eq!(w.status.key, m.status_key());
+}
+
+/// A conversation's expiring tag expires off the conversation's status,
+/// and the account's own tag of the same name stays.
+#[crate::testing::cairn_test]
+async fn a_conversation_tag_expires_off_the_conversation(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let mut acct = Event::new(EventType::Tag, account(), MOD);
+    acct.add_tags = vec!["t".into()];
+    write(&pool, &acct).await.unwrap();
+    let mut chat = Event::new(EventType::Tag, convo("c1"), MOD);
+    chat.add_tags = vec!["t".into()];
+    chat.duration_in_hours = Some(1);
+    write(&pool, &chat).await.unwrap();
+    let stored: Vec<String> = sqlx::query_scalar("SELECT convo_id FROM expiring_tag")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, ["c1"]);
+    sqlx::query("UPDATE expiring_tag SET expires_at = clock_timestamp() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let groups = crate::model::expiring_tags::due_groups(&pool)
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].key, convo("c1").status_key());
+    let id = crate::model::expiring_tags::expire_group(&pool, &groups[0])
+        .await
+        .unwrap();
+    assert!(id.is_some());
+    let rows = statuses(&pool).await;
+    assert_eq!(rows[0], ("".into(), vec!["t".into()], "none".into()));
+    assert_eq!(rows[1].0, "c1");
+    assert!(rows[1].1.is_empty(), "{rows:?}");
+}
+
+/// The acknowledge cascade takes the DID's conversation statuses too.
+#[crate::testing::cairn_test]
+async fn the_cascade_acknowledges_a_conversation(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let mut report = Event::new(
+        EventType::Report,
+        convo("c1"),
+        "did:plc:reporterzaaaaaaaaaaaaaaa",
+    );
+    report.report_type = Some(SPAM.into());
+    write(&pool, &report).await.unwrap();
+    assert_eq!(statuses(&pool).await[0].2, "open");
+    let mut tx = OrderedTx::begin(&pool).await.unwrap();
+    let mut trigger = Event::new(EventType::Acknowledge, account(), MOD);
+    trigger.acknowledge_account_subjects = true;
+    let w = write_event(&mut tx, &trigger).await.unwrap();
+    let done = appeal::acknowledge_account_subjects(&mut tx, &trigger, w.event_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].status.key, convo("c1").status_key());
+    let rows = statuses(&pool).await;
+    assert_eq!(rows[1].0, "c1");
+    assert_eq!(rows[1].2, "closed");
 }

@@ -141,15 +141,17 @@ pub async fn check(
         assert_tag_auth(&tags, role, caller, &ev.add_tags, &ev.remove_tags)?;
         return Ok(());
     }
-    let subject_tags: Option<Vec<String>> = sqlx::query_scalar(
-        "SELECT tags FROM moderation_subject_status
-         WHERE labeler_id = $3 AND did = $1 AND record_path = $2",
-    )
-    .bind(ev.subject.did())
-    .bind(ev.subject.status_path())
-    .bind(ev.labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let key = ev.subject.status_key().pred("");
+    let subject_tags: Option<Vec<String>> = key
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT tags FROM moderation_subject_status WHERE labeler_id = $1 AND {}",
+                key.render(2)
+            ))
+            .bind(ev.labeler_id),
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
     assert_protected_action(&tags, &subject_tags.unwrap_or_default(), role.token, caller)?;
     Ok(())
 }

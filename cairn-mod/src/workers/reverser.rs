@@ -222,8 +222,7 @@ impl Reverser {
                 Ok(None) => {}
                 Err(e) => tracing::warn!(
                     event = "tag_expiry_failed",
-                    did = %g.did,
-                    path = %g.record_path,
+                    subject = %g.key.to_param(),
                     error = %e
                 ),
             }

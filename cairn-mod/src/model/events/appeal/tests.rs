@@ -57,7 +57,7 @@ async fn appealed(pool: &PgPool, subject: &Subject) -> (String, Option<bool>) {
          WHERE did = $1 AND record_path = $2",
     )
     .bind(subject.did())
-    .bind(subject.status_path())
+    .bind(subject.storage().record_path)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -283,12 +283,15 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
     assert_eq!(
         got,
         [
-            (open.status_path().as_str(), "modEventAcknowledge"),
+            (open.storage().record_path.as_str(), "modEventAcknowledge"),
             (
-                appealed_post.status_path().as_str(),
+                appealed_post.storage().record_path.as_str(),
                 "modEventResolveAppeal"
             ),
-            (appealed_post.status_path().as_str(), "modEventAcknowledge"),
+            (
+                appealed_post.storage().record_path.as_str(),
+                "modEventAcknowledge"
+            ),
         ]
     );
     for (_, _, comment, meta) in &per_subject {
@@ -297,7 +300,7 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
     }
     let closed_events: i64 =
         sqlx::query_scalar("SELECT count(*) FROM moderation_event WHERE subject_record_path = $1")
-            .bind(closed.status_path())
+            .bind(closed.storage().record_path)
             .fetch_one(&pool)
             .await
             .unwrap();

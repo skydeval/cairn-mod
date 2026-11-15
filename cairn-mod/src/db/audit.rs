@@ -1522,7 +1522,7 @@ mod tests {
 
     async fn write(pool: &PgPool, ev: &crate::model::events::Event) -> i64 {
         let mut tx = OrderedTx::begin(pool).await.unwrap();
-        if let Some(uri) = ev.subject.uri() {
+        if let Some(uri) = ev.subject.storage().uri {
             tx.lock_uri(&uri).await.unwrap();
         }
         let w = crate::model::events::write_event(&mut tx, ev)
