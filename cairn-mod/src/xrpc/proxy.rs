@@ -116,7 +116,15 @@ fn location(path: &str, extra: &[&str]) -> String {
     out
 }
 
-const STREAM: [&str; 3] = [
+/// The WebSocket location's own lines. A location that sets any
+/// `proxy_set_header` inherits none from its server, so `Host` (cairn
+/// routes by it) and `X-Forwarded-*` are repeated here.
+const STREAM: [&str; 8] = [
+    "# A location with its own proxy_set_header inherits none from the",
+    "# server, so the server-level headers are repeated here.",
+    "proxy_set_header Host $host;",
+    "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+    "proxy_set_header X-Forwarded-Proto $scheme;",
     "proxy_set_header Upgrade $http_upgrade;",
     "proxy_set_header Connection \"upgrade\";",
     "proxy_read_timeout 1h;",

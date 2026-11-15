@@ -974,6 +974,25 @@ mod proxy_template_tests {
         assert!(stream.contains("proxy_set_header Upgrade $http_upgrade;"));
         assert!(stream.contains("proxy_set_header Connection \"upgrade\";"));
         assert!(private.contains("proxy_set_header Host $host;"));
+        // A location with its own proxy_set_header inherits none from the
+        // server: every such location repeats Host, or cairn routes the
+        // stream by the upstream's name and serves the primary's labels.
+        let mut offset = 0;
+        for line in n.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len();
+            let directive = line.trim_start_matches(['#', ' ', '\t']);
+            if !directive.starts_with("location ") {
+                continue;
+            }
+            let loc = block(&n[at..], "{");
+            if loc.contains("proxy_set_header") {
+                assert!(
+                    loc.contains("proxy_set_header Host $host;"),
+                    "a location sets headers without Host:\n{loc}"
+                );
+            }
+        }
         assert!(private.contains("access_log off;"));
         // The public server passes Host too, and no log format names the
         // Authorization header.
