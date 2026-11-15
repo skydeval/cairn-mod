@@ -1426,19 +1426,21 @@ pub async fn subject(
     } else {
         super::inbox::inbox_link(subject.did())
     };
-    let appeal = match super::inbox::form_for(&st.pool, &s.did, &subject, &subject_link).await {
-        Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
-            form: &form,
-            csrf: &s.csrf,
-        })
-        .render()
+    let appeal =
+        match super::inbox::form_for(&st.pool, s.labeler_id, &s.did, &subject, &subject_link).await
         {
-            Ok(a) => a,
-            Err(_) => return crate::error::XrpcError::internal().into_response(),
-        },
-        Ok(None) => String::new(),
-        Err(e) => return Error::from(e).into_response(),
-    };
+            Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
+                form: &form,
+                csrf: &s.csrf,
+            })
+            .render()
+            {
+                Ok(a) => a,
+                Err(_) => return crate::error::XrpcError::internal().into_response(),
+            },
+            Ok(None) => String::new(),
+            Err(e) => return Error::from(e).into_response(),
+        };
     let account_stats = if subject.is_record() {
         String::new()
     } else {

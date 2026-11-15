@@ -222,12 +222,14 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Emit `ev` on the session's labeler, the report's.
     async fn emit(
         &mut self,
         step: &'static str,
-        ev: Event,
+        mut ev: Event,
         blobs: Vec<String>,
     ) -> Result<i64, Failed> {
+        ev.labeler_id = self.s.labeler_id;
         let id = self
             .svc
             .emit(self.s.role, ev, blobs)
@@ -385,7 +387,7 @@ pub(crate) struct Resolving {
 }
 
 /// The action form's sequence for report `id` from fields `f` (module
-/// docs); with `resolving`, the event is the session labeler's and, applied
+/// docs), every event on the session's labeler; with `resolving`, applied
 /// to the account, this report is closed linked to it afterwards
 /// ([`crate::model::reports::action::close_linked`]).
 pub(crate) async fn perform(
@@ -423,9 +425,8 @@ pub(crate) async fn perform(
         Err(m) => return no_store(page(StatusCode::BAD_REQUEST, "refused", m)),
     };
     let blobs = if to_account { Vec::new() } else { blobs };
-    if resolving.is_some() {
-        ev.labeler_id = s.labeler_id;
-    }
+    // The report is the session labeler's, and so is every event on it.
+    ev.labeler_id = s.labeler_id;
     // The policy, severity and strike rules of the panel,
     // and its account follow-ups after the event.
     let follow = match super::strikes::prepare(&st, &fields, &mut ev).await {

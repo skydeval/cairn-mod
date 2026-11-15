@@ -361,3 +361,219 @@ async fn hidden_controls_are_refused_server_side(pool: PgPool) {
         );
     }
 }
+
+/// POST `form` to `path`: `(status, body)`.
+async fn post_to(e: &Env, path: &str, cookie: &str, form: &[(&str, &str)]) -> (u16, String) {
+    let r = e
+        .http
+        .post(format!("http://{}{path}", e.addr))
+        .header("cookie", cookie)
+        .form(form)
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), r.text().await.unwrap())
+}
+
+/// The workspace's bulk actions, its Scheduled run and the appeal form
+/// act for the selected labeler: with the session on labeler 2, every
+/// event, label, schedule and appeal is labeler 2's and none is the
+/// primary's; the appeal form lists labeler 2's events only there.
+#[crate::testing::cairn_test]
+async fn the_workspace_and_the_appeal_form_act_as_the_selected_labeler(pool: PgPool) {
+    use crate::ui::inbox::APPEAL_PATH;
+    use crate::ui::workspace::SUBMIT_PATH;
+    let (e, l2, _) = env_labelers(&pool).await;
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    select(&pool, MODERATOR, l2).await;
+    let first = LabelValues::default_set().values[0].identifier.clone();
+    for (k, v) in [("create", first.as_str()), ("comment", "bulk")] {
+        let action = if k == "create" {
+            "modEventLabel"
+        } else {
+            "modEventComment"
+        };
+        let (status, body) = post_to(
+            &e,
+            SUBMIT_PATH,
+            &cookie,
+            &[
+                ("csrf", &csrf),
+                ("action", action),
+                (k, v),
+                ("subject", AUTHOR),
+            ],
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("1 of 1 done"), "{action}: {body}");
+    }
+    let (status, body) = post_to(
+        &e,
+        SUBMIT_PATH,
+        &cookie,
+        &[
+            ("csrf", &csrf),
+            ("action", "modEventTakedown"),
+            ("mode", "scheduled"),
+            ("days", "1"),
+            ("subject", AUTHOR),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("1 of 1 done"), "scheduled: {body}");
+    let events: Vec<(String, i64)> =
+        sqlx::query_as("SELECT action, labeler_id FROM moderation_event ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    for want in ["modEventLabel", "modEventComment"] {
+        assert!(events.iter().any(|(a, _)| a == want), "{events:?}");
+    }
+    assert!(events.iter().all(|(_, l)| *l == l2), "{events:?}");
+    assert_eq!(signed_by(&pool, L2_DID, &l2_key()).await, 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM label WHERE src <> 'did:web:eu.mod.example'"
+        )
+        .await,
+        0,
+        "nothing signed as another labeler"
+    );
+    let scheduled: Vec<i64> = sqlx::query_scalar("SELECT labeler_id FROM scheduled_action")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(scheduled, [l2]);
+
+    // The appeal form: labeler 2's label event, on labeler 2 only.
+    let label_event: i64 =
+        sqlx::query_scalar("SELECT id FROM moderation_event WHERE action = 'modEventLabel'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let choice = format!("<option value=\"{label_event}\">");
+    let page = e.screen(&cookie, AUTHOR).await;
+    assert!(page.contains("class=\"appeal-form\""), "{page}");
+    assert!(page.contains(&choice), "{page}");
+    select(&pool, MODERATOR, 1).await;
+    let page = e.screen(&cookie, AUTHOR).await;
+    assert!(!page.contains("class=\"appeal-form\""), "{page}");
+    select(&pool, MODERATOR, l2).await;
+    let id = label_event.to_string();
+    let (status, body) = post_to(
+        &e,
+        APPEAL_PATH,
+        &cookie,
+        &[
+            ("csrf", &csrf),
+            ("subject", AUTHOR),
+            ("cid", ""),
+            ("reason", "on their behalf"),
+            ("action", &id),
+        ],
+    )
+    .await;
+    assert_eq!(status, 303, "{body}");
+    let reports: Vec<i64> = sqlx::query_scalar("SELECT labeler_id FROM report")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reports, [l2]);
+    let appeals: Vec<i64> = sqlx::query_scalar(
+        "SELECT labeler_id FROM moderation_event WHERE action = 'modEventReport'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(appeals, [l2]);
+}
+
+/// The report screen's action form writes on the report's labeler, the
+/// session's: a comment on labeler 2's report is labeler 2's event.
+#[crate::testing::cairn_test]
+async fn the_report_action_form_acts_as_the_selected_labeler(pool: PgPool) {
+    use crate::testing::fixtures::ReportFixture;
+    let (e, l2, _) = env_labelers(&pool).await;
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    select(&pool, MODERATOR, l2).await;
+    let (report, report_event) = ReportFixture::new(&TestSubject::account(AUTHOR))
+        .insert(&pool)
+        .await;
+    for (table, id) in [("report", report), ("moderation_event", report_event)] {
+        sqlx::query(&format!("UPDATE {table} SET labeler_id = $2 WHERE id = $1"))
+            .bind(id)
+            .bind(l2)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let (status, body) = post_to(
+        &e,
+        &format!("/ui/reports/{report}/action"),
+        &cookie,
+        &[
+            ("csrf", &csrf),
+            ("action", "modEventComment"),
+            ("comment", "on the report"),
+        ],
+    )
+    .await;
+    assert!(status == 303 || status == 200, "{status}: {body}");
+    let comments: Vec<i64> = sqlx::query_scalar(
+        "SELECT labeler_id FROM moderation_event WHERE action = 'modEventComment'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(comments, [l2]);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM moderation_event WHERE labeler_id = 1"
+        )
+        .await,
+        0
+    );
+}
+
+/// The workspace refuses a batch while the session is on a labels-only
+/// labeler, writing nothing.
+#[crate::testing::cairn_test]
+async fn the_workspace_refuses_a_labels_only_session(pool: PgPool) {
+    use crate::ui::workspace::SUBMIT_PATH;
+    let (e, _, _) = env_labelers(&pool).await;
+    let lo = insert_labeler(
+        &pool,
+        "tags",
+        Kind::LabelsOnly,
+        NewIdentity {
+            did: "did:web:tags.mod.example",
+            origin: "https://tags.mod.example",
+            key: Some(&SigningKey::from_bytes([0x71; 32])),
+        },
+        None,
+    )
+    .await;
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    select(&pool, MODERATOR, lo).await;
+    let (status, body) = post_to(
+        &e,
+        SUBMIT_PATH,
+        &cookie,
+        &[
+            ("csrf", &csrf),
+            ("action", "modEventComment"),
+            ("comment", "bulk"),
+            ("subject", AUTHOR),
+        ],
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        0
+    );
+}

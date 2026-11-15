@@ -735,6 +735,9 @@ pub async fn send(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         ));
     };
     let mut ev = Event::new(EventType::Email, subject, &s.did);
+    // The session's labeler, whose templates, policies and severity levels
+    // the composer offered.
+    ev.labeler_id = s.labeler_id;
     ev.email_subject_line = Some(draft.subject_line.clone());
     // The markdown, `{{handle}}` filled from the stored handle, rendered on
     // the server and sent as the content.
