@@ -306,6 +306,18 @@ fn exit_78_cases() {
             |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].did"),
         ),
         (
+            "pds did outside the subject-DID bound",
+            pds("url = \"https://pds.example\"\ndid = \"did:web:pds.example%2Fpath\""),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].did"),
+        ),
+        (
+            "previous did of another method",
+            pds(
+                "url = \"https://pds.example\"\ndid = \"did:web:pds.example\"\nprevious = [{ url = \"https://old.example\", did = \"did:key:zQ3sh\" }]",
+            ),
+            |e| matches!(e, ConfigError::Invalid { key, .. } if key == "enforcement.pds[0].previous[0].did"),
+        ),
+        (
             "pds missing did",
             pds("url = \"https://pds.example\""),
             |e| *e == ConfigError::Missing("enforcement.pds[0].did".into()),

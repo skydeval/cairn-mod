@@ -90,6 +90,37 @@ pub fn moderable_collection(nsid: &str) -> Result<CollectionTier, SubjectError> 
     }
 }
 
+/// The longest DID [`did_in_subject_bound`] admits: `did:web:`, a 253-byte
+/// host name, `%3A` and a 5-digit port.
+pub const SUBJECT_DID_MAX: usize = 269;
+
+/// Whether `did` is one atproto resolves, so a key holding it is sized for
+/// it: `did:plc:` and 24 characters of `[a-z2-7]`, or `did:web:` and a
+/// host name of at most 253 bytes (`.`-separated labels of 1 to 63
+/// characters of `[A-Za-z0-9-]`), optionally followed by `%3A` and 1 to 5
+/// digits, with no other `%` and no further `:`.
+pub fn did_in_subject_bound(did: &str) -> bool {
+    if did.len() > SUBJECT_DID_MAX {
+        return false;
+    }
+    if let Some(id) = did.strip_prefix("did:plc:") {
+        return id.len() == 24 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'));
+    }
+    let Some(rest) = did.strip_prefix("did:web:") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once("%3A") {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let port_ok =
+        port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    !host.is_empty() && host.len() <= 253 && host.split('.').all(label_ok) && port_ok
+}
+
 /// A record subject's collection and key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RecordPath {
@@ -212,6 +243,40 @@ mod tests {
     use super::*;
 
     const DID: &str = "did:plc:examplerecordsaaaaaaaaaa";
+
+    #[test]
+    fn the_subject_did_bound_is_what_atproto_resolves() {
+        let host = format!("{}.example", "a".repeat(63));
+        for ok in [
+            DID,
+            "did:web:pds.example",
+            "did:web:PDS.Example",
+            "did:web:localhost%3A8443",
+            &format!("did:web:{host}"),
+        ] {
+            assert!(did_in_subject_bound(ok), "{ok}");
+        }
+        let long_label = format!("did:web:{}.example", "a".repeat(64));
+        let long_host = format!("did:web:{}", ["a".repeat(63); 5].join("."));
+        for bad in [
+            "did:plc:short",
+            "did:plc:Z72I7HDYNMK6R22Z27H6TVUR",
+            "did:plc:z72i7hdynmk6r22z27h6tvu1",
+            "did:web:ex%61mple.com",
+            "did:web:pds.example%2Fpath",
+            "did:web:pds.example:path",
+            "did:web:pds_x.example",
+            "did:web:pds.example%3A123456",
+            "did:web:",
+            "did:web:a..example",
+            "did:key:zQ3sh",
+            "did:example:123",
+            long_label.as_str(),
+            long_host.as_str(),
+        ] {
+            assert!(!did_in_subject_bound(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn account_subject() {
