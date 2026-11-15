@@ -40,6 +40,9 @@ axum = { version = "=0.8.9", features = ["ws"] }
 base64 = "=0.22.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "=4.6.7", features = ["derive"] }
+# A CID's bytes from its multibase text, for the canonical-CID check.
+# Already built by proto-blue.
+multibase = "=0.9.3"
 # The relay consumer's WebSocket stream (Stream/Sink combinators).
 futures-util = { version = "=0.3.34", features = ["sink"] }
 hex = "=0.4.3"
@@ -104,7 +107,6 @@ zeroize = { version = "=1.9.1", features = ["derive"] }
 # `#[cairn_test]`: each database test's fresh database, cloned from a
 # migrated template (`src/testing/db.rs`).
 cairn-test-macros = { path = "test-macros" }
-multibase = "=0.9.3"
 # The subject source test (`model::subject::lint_tests`): it parses the
 # crate's own sources, so it needs syn's full syntax tree and visitor.
 proc-macro2 = "=1.0.107"

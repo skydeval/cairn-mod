@@ -276,11 +276,15 @@ fn op_of(v: &LexValue) -> Option<Op> {
     let action = Action::parse(get(m, "action")?.as_str()?)?;
     let path = get(m, "path")?.as_str()?;
     let (collection, rkey) = path.split_once('/')?;
-    if collection.is_empty() || rkey.is_empty() || rkey.contains('/') {
+    // The op path is an NSID and a record key, so every row keyed by the
+    // record's URI is within its bound.
+    if proto_blue::syntax::Nsid::new(collection).is_err()
+        || proto_blue::syntax::RecordKey::new(rkey).is_err()
+    {
         return None;
     }
     let cid = match get(m, "cid") {
-        Some(v) => Some(v.as_cid()?.clone()),
+        Some(v) => Some(v.as_cid().filter(|c| canonical(c))?.clone()),
         None => None,
     };
     if action != Action::Delete && cid.is_none() {
@@ -299,7 +303,27 @@ fn op_of(v: &LexValue) -> Option<Op> {
 /// verifier treats a missing commit CID as `commit_missing`; decoding before
 /// verification never needed these, so a bad one does not make the frame undecodable).
 fn cid_field(m: &BTreeMap<String, LexValue>, k: &str) -> Option<Cid> {
-    get(m, k).and_then(LexValue::as_cid).cloned()
+    get(m, k)
+        .and_then(LexValue::as_cid)
+        .filter(|c| canonical(c))
+        .cloned()
+}
+
+/// A CID as atproto repos carry them: a CIDv1 over a sha2-256 digest
+/// (stored in its canonical base32 form).
+fn canonical(c: &Cid) -> bool {
+    c.version == 1 && c.hash_code == proto_blue::lex_data::SHA2_256
+}
+
+/// The longest `rev` a frame may carry: a TID's 13 characters. A shorter
+/// rev that is not a TID still decodes, for the verifier to class as
+/// `commit_invalid`; a longer one is a malformed frame, so every key
+/// holding a rev stays within its bound.
+const MAX_REV_BYTES: usize = 13;
+
+/// A commit's `rev`, at most [`MAX_REV_BYTES`].
+fn tid(m: &BTreeMap<String, LexValue>, k: &str) -> Option<String> {
+    string(m, k).filter(|r| !r.is_empty() && r.len() <= MAX_REV_BYTES)
 }
 
 /// A frame's header and body as data-model values (for frames other than
@@ -347,7 +371,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
     Ok(match t.as_str() {
         "#commit" => {
             let repo = string(body, "repo").ok_or_else(bad_here)?;
-            let rev = string(body, "rev").ok_or_else(bad_here)?;
+            let rev = tid(body, "rev").ok_or_else(bad_here)?;
             let ops = get(body, "ops")
                 .and_then(LexValue::as_array)
                 .ok_or_else(bad_here)?
@@ -392,7 +416,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
         "#sync" => Frame::Sync {
             seq: seq_req()?,
             did: did()?,
-            rev: string(body, "rev").ok_or_else(bad_here)?,
+            rev: tid(body, "rev").ok_or_else(bad_here)?,
             time: time(body),
             blocks: get(body, "blocks")
                 .and_then(LexValue::as_bytes)
@@ -736,6 +760,51 @@ mod tests {
                 did: Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into())
             })
         );
+        // A rev longer than a TID, an op path that is not an NSID and a
+        // record key, and an op CID that is not sha2-256 each take the
+        // malformed-frame path.
+        let (cid, _) = block("x");
+        let mut other_hash = cid.clone();
+        other_hash.hash_code = 0x13;
+        let commit = |rev: &str, path: &str, c: &Cid| {
+            encode_frame(
+                "#commit",
+                &LexValue::Map(BTreeMap::from([
+                    ("seq".to_owned(), LexValue::Integer(1)),
+                    (
+                        "repo".to_owned(),
+                        LexValue::String("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into()),
+                    ),
+                    ("rev".to_owned(), LexValue::String(rev.into())),
+                    (
+                        "ops".to_owned(),
+                        LexValue::Array(vec![LexValue::Map(BTreeMap::from([
+                            ("action".to_owned(), LexValue::String("create".into())),
+                            ("path".to_owned(), LexValue::String(path.into())),
+                            ("cid".to_owned(), LexValue::Cid(c.clone())),
+                        ]))]),
+                    ),
+                ])),
+            )
+        };
+        assert!(decode(&commit("3kaaaaaaaaaa2", "app.bsky.feed.post/3k", &cid)).is_ok());
+        for bad in [
+            commit("3kaaaaaaaaaa22", "app.bsky.feed.post/3k", &cid),
+            commit("3kaaaaaaaaaa2", "not_an_nsid/3k", &cid),
+            commit(
+                "3kaaaaaaaaaa2",
+                &format!("app.bsky.feed.post/{}", "a".repeat(513)),
+                &cid,
+            ),
+            commit("3kaaaaaaaaaa2", "app.bsky.feed.post/a b", &cid),
+            commit("3kaaaaaaaaaa2", "app.bsky.feed.post/3k", &other_hash),
+        ] {
+            assert!(
+                matches!(decode(&bad), Err(FrameError::Undecodable { did: Some(_) })),
+                "{:?}",
+                decode(&bad)
+            );
+        }
         let big = vec![0u8; MAX_FRAME_BYTES + 1];
         assert_eq!(decode(&big), Err(FrameError::TooLarge));
         // Deeply nested input does not overflow the stack.

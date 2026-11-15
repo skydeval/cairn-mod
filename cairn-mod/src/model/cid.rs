@@ -30,6 +30,26 @@ pub enum CidRefused {
     Hash,
 }
 
+/// The canonical text of a CID over a sha2-256 digest, or `None` when it
+/// has none: the multibase text must decode to exactly one CID, with
+/// minimal varints, hash code `0x12` and length `0x20`, and no trailing
+/// bytes. A CIDv1 is written as base32 lowercase (`b…`); a CIDv0 (`Qm…`,
+/// 46 characters) is its own canonical form. Two texts with one canonical
+/// form name one CID.
+pub fn canonical_text(text: &str) -> Option<String> {
+    if text.len() == 46 && text.starts_with("Qm") {
+        let bytes = multibase::Base::Base58Btc.decode(text).ok()?;
+        return (bytes.len() == 34 && bytes[0] == 0x12 && bytes[1] == 0x20)
+            .then(|| text.to_owned());
+    }
+    let (_, bytes) = multibase::decode(text).ok()?;
+    let cid = Cid::from_bytes(&bytes).ok()?;
+    // Re-encoding gives the minimal varints and no trailing bytes; any
+    // other spelling of the bytes is not canonical.
+    (cid.version == 1 && cid.hash_code == SHA2_256 && cid.to_bytes() == bytes)
+        .then(|| cid.to_string_base32())
+}
+
 fn parse_v1(text: &str, codec: u64) -> Result<Cid, CidRefused> {
     let cid: Cid = text.parse().map_err(|_| CidRefused::NotV1)?;
     if cid.version != 1 {
@@ -57,6 +77,18 @@ impl BlobCid {
     /// The CID is not a raw sha2-256 CIDv1.
     pub fn parse(text: &str) -> Result<Self, CidRefused> {
         parse_v1(text, RAW_CODEC).map(Self)
+    }
+
+    /// Parse a blob CID whose bytes are canonical ([`canonical_text`]): any
+    /// multibase spelling, but exactly one CID with minimal varints and no
+    /// trailing bytes. For a caller's own list of CIDs.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are not canonical, or not a raw sha2-256 CIDv1.
+    pub fn parse_canonical(text: &str) -> Result<Self, CidRefused> {
+        let canonical = canonical_text(text).ok_or(CidRefused::NotV1)?;
+        Self::parse(&canonical)
     }
 
     /// Accept an already-parsed CID if it is a blob CID.
@@ -213,6 +245,35 @@ mod tests {
         assert_eq!(BlobCid::parse("not a cid"), Err(CidRefused::NotV1));
         assert_eq!(BlobCid::parse(""), Err(CidRefused::NotV1));
         assert!(canonical_blob_cids([BLOB_B32, "bad"]).is_err());
+    }
+
+    /// One CID, minimal varints, sha2-256 of 32 bytes, nothing after: the
+    /// canonical form, whatever multibase spelled it.
+    #[test]
+    fn canonical_text_takes_one_minimal_sha256_cid() {
+        let cid = BlobCid::parse(BLOB_B32).unwrap();
+        let bytes = cid.cid().to_bytes();
+        assert_eq!(canonical_text(BLOB_B32).as_deref(), Some(BLOB_B32));
+        assert_eq!(canonical_text(&base58btc(&cid)).as_deref(), Some(BLOB_B32));
+        let enc = |b: &[u8]| multibase::encode(multibase::Base::Base32Lower, b);
+        // Trailing bytes.
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(canonical_text(&enc(&trailing)), None);
+        // A non-minimal version varint (0x81 0x00 for 1).
+        let mut padded = vec![0x81, 0x00];
+        padded.extend_from_slice(&bytes[1..]);
+        assert_eq!(canonical_text(&enc(&padded)), None);
+        // Another hash code.
+        let mut other = bytes.clone();
+        other[2] = 0x13;
+        assert_eq!(canonical_text(&enc(&other)), None);
+        // A CIDv0 is its own canonical form.
+        let v0 = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+        assert_eq!(canonical_text(v0).as_deref(), Some(v0));
+        assert_eq!(canonical_text("not a cid"), None);
+        assert!(BlobCid::parse_canonical(&enc(&trailing)).is_err());
+        assert_eq!(BlobCid::parse_canonical(BLOB_B32).unwrap(), cid);
     }
 
     #[test]
