@@ -392,6 +392,8 @@ docker create --name "$harness" --network "$run_net" --network-alias harness \
 rm -f "$sock"
 coproc CTL { socat "UNIX-LISTEN:$sock,mode=0666,unlink-early" STDIO; }
 socat_pid="$CTL_PID"
+# The channel's ends, kept past the coprocess's exit (bash unsets CTL then).
+exec {ctl_in}<&"${CTL[0]}" {ctl_out}>&"${CTL[1]}"
 for _ in $(seq 1 50); do [ -S "$sock" ] && break; sleep 0.1; done
 [ -S "$sock" ] || die "the control socket was not made"
 
@@ -404,7 +406,7 @@ gateway_state=none       # none, open, closed
 last_migrated=""
 declare -A started=()    # target -> container name
 
-answer() { printf '%s\n' "$1" >&"${CTL[1]}"; }
+answer() { printf '%s\n' "$1" >&"$ctl_out"; }
 refuse() {
   answer "$(jq -cn --arg e "$1" '{ok: false, error: $e}')"
   die "refused a request: $1"
@@ -633,7 +635,7 @@ while true; do
   if (( SECONDS - started_at > wall_secs )); then
     die "the run passed its wall-clock limit (${wall_secs}s)"
   fi
-  if IFS= read -r -t 5 req <&"${CTL[0]}"; then
+  if IFS= read -r -t 5 req <&"$ctl_in"; then
     handle "$req"
   else
     rc=$?
