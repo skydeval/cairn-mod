@@ -554,3 +554,36 @@ async fn a_third_partys_appeal_is_forbidden_before_the_reason_check(pool: PgPool
     assert_eq!(*r.intake.index.calls.lock().unwrap(), 0);
     no_rows(&pool).await;
 }
+
+/// Until the contract step has dropped the old status uniquenesses, a chat
+/// subject answers `503 ContractPending` and writes nothing; once the gate
+/// reads the catalog open, the same report is taken.
+#[crate::testing::cairn_test]
+async fn the_chat_gate_holds_chat_reports_until_the_contract_step(pool: PgPool) {
+    let e = env(&pool).await;
+    let mut app = e.state.clone();
+    app.chat_gate = crate::xrpc::ChatGate::closed();
+    let gate = app.chat_gate.clone();
+    let r = route(app, &pool);
+    let who = e.issuer(REPORTER);
+    let convo = json!({"$type": "chat.bsky.convo.defs#convoRef", "did": AUTHOR, "convoId": "c1"});
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let err = handle(&r, &headers, &body(REASON, convo.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status().as_u16(), &*err.body().error),
+        (503, "ContractPending")
+    );
+    no_rows(&pool).await;
+    assert!(!gate.read(&pool).await.unwrap(), "still closed");
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    assert!(
+        gate.read(&pool).await.unwrap(),
+        "open after the contract step"
+    );
+    let headers = bearer(&who.token(|_, c| c.lxm = CREATE_REPORT.into()));
+    let out = handle(&r, &headers, &body(REASON, convo)).await.unwrap();
+    assert_eq!(out["subject"]["$type"], "chat.bsky.convo.defs#convoRef");
+    assert_eq!(out["subject"]["convoId"], "c1");
+}

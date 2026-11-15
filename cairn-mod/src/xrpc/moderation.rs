@@ -1271,7 +1271,7 @@ pub async fn get_event(
 /// `#repoViewNotFound`, a record's `#recordView`, else
 /// `#recordViewNotFound`, or `#repoViewNotFound` when its status says it is
 /// gone.
-async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
+pub(crate) async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
     let subject = r.key.view_subject(&r.meta);
     let did = subject.did();
     let path = match subject.kind() {

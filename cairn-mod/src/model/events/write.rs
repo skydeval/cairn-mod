@@ -229,6 +229,11 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     // takedown only (no longer in `meta`).
     let strikes = ev.kind.carries_strikes();
     let stored = ev.subject.storage();
+    // A message's or conversation's convo id, when not '', in `meta` too, as
+    // Ozone writes it (an event view reads a message's from there).
+    if let Some(c) = stored.convo_id.as_deref().filter(|c| !c.is_empty()) {
+        meta.insert("convoId".into(), serde_json::Value::String(c.to_owned()));
+    }
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: stored.subject_type.as_str().to_owned(),

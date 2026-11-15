@@ -22,6 +22,7 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod chat;
 mod email;
 mod keys;
 mod policy;
