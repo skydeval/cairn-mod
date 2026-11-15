@@ -5,6 +5,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{Event, EventType};
+use crate::model::subject::StatusKey;
 
 /// `review_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,10 +46,8 @@ impl ReviewState {
 /// A `moderation_subject_status` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
-    /// The subject DID.
-    pub did: String,
-    /// `''` for an account, else `collection/rkey`.
-    pub record_path: String,
+    /// The subject's status key.
+    pub key: StatusKey,
     /// The first event's CID.
     pub record_cid: Option<String>,
     /// The latest non-empty blob CID list.
@@ -118,10 +117,12 @@ fn hours(h: i32) -> TimeDelta {
 ///   reverseTakedown, mute, unmute, comment, muteReporter and
 ///   unmuteReporter; `last_reported_at` for a
 ///   (non-appeal) report; `last_appealed_at` for an appeal report.
+// Each type that changes a column is listed; every other type, a new
+// one included, changes none.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status {
     let mut s = current.cloned().unwrap_or_else(|| Status {
-        did: ev.subject.did().to_owned(),
-        record_path: ev.subject.status_path(),
+        key: ev.subject.status_key(),
         record_cid: None,
         blob_cids: Vec::new(),
         review_state: ReviewState::None,

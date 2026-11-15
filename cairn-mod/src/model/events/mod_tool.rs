@@ -144,7 +144,9 @@ pub fn index_name_of(tool: &Value) -> Option<String> {
     match tool.get("name")? {
         Value::Null => None,
         Value::String(s) => Some(index_name(s).to_owned()),
-        other => Some(index_name(&other.to_string()).to_owned()),
+        other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
+            Some(index_name(&other.to_string()).to_owned())
+        }
     }
 }
 

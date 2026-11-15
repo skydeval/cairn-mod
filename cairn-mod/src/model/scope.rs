@@ -26,6 +26,8 @@
 //!   prism-side steps (the E5 re-read) that are skipped, never refused, for
 //!   a subject prism does not hold.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,7 +41,7 @@ use crate::error::XrpcError;
 use crate::model::events::{Event, EventType};
 use crate::model::labeler::Registry;
 use crate::model::labeler::publish::DriftLine;
-use crate::model::subject::{CollectionTier, Subject};
+use crate::model::subject::{CollectionTier, Subject, SubjectKind};
 
 /// The `service_state` key of the observed scope: `{"scope", "at"}`.
 pub const OBSERVED_KEY: &str = "observed_scope";
@@ -426,6 +428,8 @@ pub enum Path {
 }
 
 /// The path an `emitEvent` event takes.
+// Every type not listed restores or records, a new one included.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub fn emit_path(ev: &Event) -> Path {
     match ev.kind {
         EventType::Report => Path::ModeratorReport,
@@ -472,9 +476,11 @@ pub fn checks_membership(mode: Mode) -> bool {
 /// Whether `subject` is a public subject: an account, or a
 /// record of a public collection. Only a private post is not.
 pub fn is_public(subject: &Subject) -> bool {
-    subject
-        .record_path()
-        .is_none_or(|r| r.tier() == CollectionTier::Public)
+    // Chat subjects are admitted as an account is.
+    match subject.kind() {
+        SubjectKind::Record(r) => r.tier() == CollectionTier::Public,
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
+    }
 }
 
 /// Whether prism may hold the records of `subject`, for a
@@ -493,7 +499,7 @@ pub async fn prism_may_hold<S: MembershipSource>(
     }
     match mode.effective() {
         None | Some(Mode::Full) => true,
-        Some(Mode::KryphocronOnly) => !subject.is_record(),
+        Some(Mode::KryphocronOnly) => !matches!(subject.kind(), SubjectKind::Record(_)),
         Some(Mode::Community) => {
             let did = subject.did().to_owned();
             match tokio::time::timeout(
@@ -555,7 +561,7 @@ pub async fn enforce<S: MembershipSource>(
             Requirement::InScope => {
                 XrpcError::unavailable("ScopeUnavailable", "prism's scope is not known yet")
             }
-            _ => membership_unavailable(),
+            Requirement::Membership | Requirement::ModerableOnly => membership_unavailable(),
         });
     };
     // A private post is in every mode's collections: only its author's

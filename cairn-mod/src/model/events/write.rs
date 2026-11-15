@@ -31,7 +31,7 @@ use crate::db::audit::{self, NewEvent};
 use crate::db::txn::{LockOrderError, OrderedTx, RowLock, Step, TxError};
 use crate::error::XrpcError;
 use crate::model::inbox::producer;
-use crate::model::subject::Subject;
+use crate::model::subject::{StatusKey, Subject, sql};
 
 /// An event written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,15 +75,15 @@ impl From<XrpcError> for EventError {
     }
 }
 
-const STATUS_COLUMNS: &str = "did, record_path, record_cid, blob_cids, review_state, comment, \
+const STATUS_COLUMNS: &str = "did, record_path, convo_id, record_cid, blob_cids, review_state, comment, \
      mute_until, suspend_until, last_reviewed_by, last_reviewed_at, last_reported_at, \
      last_appealed_at, takendown, appealed, tags, created_at, updated_at, mute_reporting_until, \
      priority_score";
 
 #[derive(sqlx::FromRow)]
 struct StatusRow {
-    did: String,
-    record_path: String,
+    #[sqlx(flatten)]
+    key: StatusKey,
     record_cid: Option<String>,
     blob_cids: Vec<String>,
     review_state: String,
@@ -107,8 +107,7 @@ fn from_row(r: StatusRow) -> Result<Status, sqlx::Error> {
     let review_state = ReviewState::parse(&r.review_state)
         .ok_or_else(|| sqlx::Error::Decode("unknown review_state".into()))?;
     Ok(Status {
-        did: r.did,
-        record_path: r.record_path,
+        key: r.key,
         record_cid: r.record_cid,
         blob_cids: r.blob_cids,
         review_state,
@@ -141,10 +140,11 @@ pub async fn reporting_muted(
     did: &str,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
-    let muted: Option<bool> = sqlx::query_scalar(
+    let muted: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT mute_reporting_until > $2 FROM moderation_subject_status
-         WHERE did = $1 AND record_path = '' AND labeler_id = $3",
-    )
+         WHERE did = $1 AND {} AND labeler_id = $3",
+        sql::account_status_sql("")
+    ))
     .bind(did)
     .bind(now)
     .bind(labeler_id)
@@ -164,15 +164,18 @@ pub async fn read_status(
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<Option<Status>, sqlx::Error> {
-    let row: Option<StatusRow> = sqlx::query_as(&format!(
-        "SELECT {STATUS_COLUMNS} FROM moderation_subject_status
-         WHERE did = $1 AND record_path = $2 AND labeler_id = $3"
-    ))
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .bind(labeler_id)
-    .fetch_optional(conn)
-    .await?;
+    let key = subject.status_key().pred("");
+    let row: Option<StatusRow> = key
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT {STATUS_COLUMNS} FROM moderation_subject_status
+                 WHERE labeler_id = $1 AND {}",
+                key.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(conn)
+        .await?;
     row.map(from_row).transpose()
 }
 
@@ -189,18 +192,24 @@ pub async fn muted_now(
     labeler_id: i64,
     subject: &Subject,
 ) -> Result<bool, sqlx::Error> {
-    let muted: Option<bool> = sqlx::query_scalar(
-        "SELECT mute_until IS NOT NULL AND mute_until > clock_timestamp()
-         FROM moderation_subject_status WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
-    )
-    .bind(subject.did())
-    .bind(subject.status_path())
-    .bind(labeler_id)
-    .fetch_optional(conn)
-    .await?;
+    let key = subject.status_key().pred("");
+    let muted: Option<bool> = key
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT mute_until IS NOT NULL AND mute_until > clock_timestamp()
+                 FROM moderation_subject_status WHERE labeler_id = $1 AND {}",
+                key.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(conn)
+        .await?;
     Ok(muted.unwrap_or(false))
 }
 
+// The columns a type sets are listed by type; every other type, a new one
+// included, leaves them unset.
+#[allow(clippy::wildcard_enum_match_arm)]
 fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     let mut meta = serde_json::Map::new();
     if ev.sticky {
@@ -219,17 +228,13 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     // other types' ignored; `policies` as Ozone's joined string on a
     // takedown only (no longer in `meta`).
     let strikes = ev.kind.carries_strikes();
+    let stored = ev.subject.storage();
     NewEvent {
         action: ev.kind.action().to_owned(),
-        subject_type: if ev.subject.is_record() {
-            "record"
-        } else {
-            "account"
-        }
-        .to_owned(),
-        subject_did: ev.subject.did().to_owned(),
-        subject_record_path: ev.subject.status_path(),
-        subject_uri: ev.subject.uri(),
+        subject_type: stored.subject_type.as_str().to_owned(),
+        subject_did: stored.did,
+        subject_record_path: stored.record_path,
+        subject_uri: stored.uri,
         subject_cid: ev.subject_cid.clone(),
         subject_blob_cids: ev.blob_cids.clone(),
         create_label_vals: ev.create_label_vals.clone(),
@@ -297,10 +302,10 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
         // Hashed only when not the primary.
         labeler_id: Some(ev.labeler_id),
-        // Live subjects are accounts and records, and a live `modTool` is
-        // stored in its canonical form, so these stay unset.
-        subject_message_id: None,
-        subject_convo_id: None,
+        // A live `modTool` is stored in its canonical form, so this stays
+        // unset.
+        subject_message_id: stored.message_id,
+        subject_convo_id: stored.convo_id,
         mod_tool_json: None,
         detail_commitment: None,
     }
@@ -330,6 +335,8 @@ pub const NOT_TAKEN_DOWN: &str = "the subject is not taken down";
 /// # Errors
 ///
 /// `400 InvalidRequest` ([`ALREADY_TAKEN_DOWN`], [`NOT_TAKEN_DOWN`]).
+// Only a takedown and its reversal are checked against the state.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub fn check_taken_down(kind: EventType, taken_down: bool) -> Result<(), XrpcError> {
     match kind {
         EventType::Takedown if taken_down => Err(XrpcError::invalid_request(ALREADY_TAKEN_DOWN)),
@@ -524,59 +531,64 @@ fn is_external_id_conflict(e: &sqlx::Error) -> bool {
         })
 }
 
-/// Write the folded row of labeler `labeler_id` (unique per
-/// `(labeler_id, did, record_path)`). An update, then an insert when no row
-/// was there: the caller holds the DID's `tracked_account` row and the
-/// chain-tip lock, which every event write takes, so no other writer can
-/// insert the row between the two. (An `ON CONFLICT` would have to name
-/// the old `(did, record_path)` key, which the contract step drops, or the
-/// new index, which `cairn migrate` builds outside the migration set.)
+/// Write the folded row of labeler `labeler_id`: one row per
+/// `(labeler_id, did, record_path, convo_id)`. An update by the full status
+/// key, then an insert when no row was there: the caller holds the DID's
+/// `tracked_account` row and the chain-tip lock, which every event write
+/// takes, so no other writer can insert the row between the two. The status
+/// key's index is a lookup index, not unique, so this is the table's one
+/// writer.
 async fn upsert_status(
     conn: &mut PgConnection,
     labeler_id: i64,
     s: &Status,
 ) -> Result<(), sqlx::Error> {
-    let updated = sqlx::query(
-        "UPDATE moderation_subject_status SET
-             record_cid = $4, blob_cids = $5, review_state = $6, comment = $7,
-             mute_until = $8, suspend_until = $9, last_reviewed_by = $10,
-             last_reviewed_at = $11, last_reported_at = $12, last_appealed_at = $13,
-             takendown = $14, appealed = $15, tags = $16, updated_at = $17,
-             mute_reporting_until = $18, priority_score = $19
-         WHERE labeler_id = $1 AND did = $2 AND record_path = $3",
-    )
-    .bind(labeler_id)
-    .bind(&s.did)
-    .bind(&s.record_path)
-    .bind(&s.record_cid)
-    .bind(&s.blob_cids)
-    .bind(s.review_state.as_str())
-    .bind(&s.comment)
-    .bind(s.mute_until)
-    .bind(s.suspend_until)
-    .bind(&s.last_reviewed_by)
-    .bind(s.last_reviewed_at)
-    .bind(s.last_reported_at)
-    .bind(s.last_appealed_at)
-    .bind(s.takendown)
-    .bind(s.appealed)
-    .bind(&s.tags)
-    .bind(s.updated_at)
-    .bind(s.mute_reporting_until)
-    .bind(s.priority_score)
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    let key = s.key.pred("");
+    let updated = key
+        .bind(
+            sqlx::query(&format!(
+                "UPDATE moderation_subject_status SET
+                     record_cid = $2, blob_cids = $3, review_state = $4, comment = $5,
+                     mute_until = $6, suspend_until = $7, last_reviewed_by = $8,
+                     last_reviewed_at = $9, last_reported_at = $10, last_appealed_at = $11,
+                     takendown = $12, appealed = $13, tags = $14, updated_at = $15,
+                     mute_reporting_until = $16, priority_score = $17
+                 WHERE labeler_id = $1 AND {}",
+                key.render(18)
+            ))
+            .bind(labeler_id)
+            .bind(&s.record_cid)
+            .bind(&s.blob_cids)
+            .bind(s.review_state.as_str())
+            .bind(&s.comment)
+            .bind(s.mute_until)
+            .bind(s.suspend_until)
+            .bind(&s.last_reviewed_by)
+            .bind(s.last_reviewed_at)
+            .bind(s.last_reported_at)
+            .bind(s.last_appealed_at)
+            .bind(s.takendown)
+            .bind(s.appealed)
+            .bind(&s.tags)
+            .bind(s.updated_at)
+            .bind(s.mute_reporting_until)
+            .bind(s.priority_score),
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
     if updated > 0 {
         return Ok(());
     }
+    let [did, path, convo] = s.key.columns();
     sqlx::query(&format!(
         "INSERT INTO moderation_subject_status ({STATUS_COLUMNS}, labeler_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                 $18, $19, $20)"
+                 $18, $19, $20, $21)"
     ))
-    .bind(&s.did)
-    .bind(&s.record_path)
+    .bind(did)
+    .bind(path)
+    .bind(convo)
     .bind(&s.record_cid)
     .bind(&s.blob_cids)
     .bind(s.review_state.as_str())

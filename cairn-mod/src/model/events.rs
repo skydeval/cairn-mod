@@ -26,6 +26,8 @@
 //! `updated_at` it writes are that same value. Read-time checks
 //! ([`muted_now`]) compare with the database clock too.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 pub mod appeal;
 mod fold;
 pub mod mod_tool;
@@ -43,7 +45,7 @@ pub use self::write::{
 use chrono::{DateTime, Utc};
 
 use crate::error::XrpcError;
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 
 /// The lexicon prefix of Ozone's event `$type`s.
 pub const EVENT_TYPE_PREFIX: &str = "tools.ozone.moderation.defs#";
@@ -548,7 +550,9 @@ impl Event {
                 "content may hold at most 262144 bytes and no U+0000",
             ));
         }
-        if self.sends_email() && self.subject.is_record() {
+        // Judged by the input's kind: a message with an empty id, stored as
+        // the account's, is still not a repo subject.
+        if self.sends_email() && !matches!(self.subject.kind(), SubjectKind::Account) {
             return Err(XrpcError::invalid_request(EMAIL_REPO_ONLY));
         }
         Ok(())
