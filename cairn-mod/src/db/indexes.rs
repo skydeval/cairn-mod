@@ -337,6 +337,78 @@ pub const CONTRACT_DROPS: &[ContractDrop] = &[
         replaced_by: "safelink_rule_labeler_url_pattern_idx",
         built_by: BuiltBy::Migration,
     },
+    // The raw-column keys the prefix keys replace. Every query on them
+    // states the prefix form, which only the new keys serve.
+    ContractDrop {
+        table: "enforcement_outbox",
+        old: "enforcement_outbox_record_idx",
+        kind: OldUniqueness::Index,
+        replaced_by: "enforcement_outbox_record_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "moderation_event",
+        old: "moderation_event_subject_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "moderation_event_subject_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "moderation_event",
+        old: "moderation_event_report_reason_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "moderation_event_report_type_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "moderation_event",
+        old: "moderation_event_mod_tool_batch_id_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "moderation_event_mod_tool_batch_id_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "label",
+        old: "label_uri_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "label_uri_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "label",
+        old: "label_key_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "label_key_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "expiring_tag",
+        old: "expiring_tag_subject_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "expiring_tag_subject_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "report",
+        old: "report_subject_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "report_subject_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "report",
+        old: "report_appeal_subject_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "report_appeal_subject_left_idx",
+        built_by: BuiltBy::Migration,
+    },
+    ContractDrop {
+        table: "report",
+        old: "report_record_path_prefix_idx",
+        kind: OldUniqueness::PlainIndex,
+        replaced_by: "report_record_path_left_idx",
+        built_by: BuiltBy::Migration,
+    },
 ];
 
 /// The foreign keys the expand migration added `NOT VALID`, which the

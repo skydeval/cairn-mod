@@ -114,6 +114,8 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("src/outbox/rows.rs", "upsert_subject_row", "S9"),
     ("src/outbox/rows.rs", "add_parent", "S9"),
     ("src/outbox/rename.rs", "rewrite_target", "S9"),
+    // The index step's DDL names the key columns it indexes, not a query.
+    ("src/db/indexes.rs", "LABELER_INDEXES", "S2"),
     // The second Enforceable constructor's readers of enforcement tables.
     ("src/outbox/release.rs", "release", "S6"),
     ("src/reindex/worker.rs", "Row::subject", "S6"),
@@ -761,6 +763,10 @@ fn check_s8(u: &Unit, consts: &BTreeMap<String, String>, fails: &mut Vec<String>
             }
             let before = text[..m.start()].trim_end();
             let after = text[m.end()..].trim_start();
+            // An `UPDATE … SET col = …` assignment is no comparison.
+            if before.ends_with(" set") || before.ends_with(',') {
+                continue;
+            }
             let cmp_after = after.starts_with("= any")
                 || (after.starts_with('=') && !after.starts_with("= ''"))
                 || after.starts_with("in (")
@@ -870,7 +876,6 @@ fn check_s5(file: &str, f: &syn::File, fails: &mut Vec<String>) {
 }
 
 #[test]
-#[ignore = "the subject sweep is still landing"]
 fn no_unit_tells_subjects_apart_by_absence_or_compares_a_prefix_key_bare() {
     let (units, parsed) = all_units();
     assert!(
@@ -981,6 +986,11 @@ fn the_rules_catch_their_shapes() {
             .any(|f| f.contains("moderation_event.report_type")),
         "{other:?}"
     );
+    // An assignment is no comparison.
+    let set = run(&unit(&[
+        "UPDATE moderation_event SET mod_tool_name = $1, mod_tool_batch_id = $2 WHERE id = $3",
+    ]));
+    assert!(set.iter().all(|f| !f.starts_with("S8")), "{set:?}");
     // The writers.
     assert!(
         !run(&unit(&[

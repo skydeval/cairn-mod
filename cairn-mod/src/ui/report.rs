@@ -276,7 +276,7 @@ pub async fn reporter_sees(
                   shows the current ticket."
                 .to_owned(),
         };
-        if r.reporter_did != r.did {
+        if r.reporter_did != r.key.did() {
             line.push_str(&format!(
                 " Its notification goes to the filing moderator, {}.",
                 r.reporter_did

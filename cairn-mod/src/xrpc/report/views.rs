@@ -73,10 +73,6 @@ pub struct ReportRow {
     pub priority_score: Option<i32>,
     /// Priority target in minutes (null on older rows).
     pub priority_target_minutes: Option<i32>,
-    /// The subject DID.
-    pub did: String,
-    /// `''` for an account, else `collection/rkey`.
-    pub record_path: String,
     /// The reporter.
     pub reporter_did: String,
     /// Created (the report event's time).

@@ -794,9 +794,10 @@ impl Enforceable {
     }
 }
 
-/// The accessors being replaced by [`Subject::kind`], [`Subject::status_key`],
-/// [`Subject::label_target`] and [`Subject::enforceable`]; removed once no
-/// caller is left.
+/// Test-only shorthands over [`Subject::storage`] and
+/// [`Subject::label_target`], for fixtures that build rows by hand. Non-test
+/// code has no accessor that answers "no record"; it matches on the kind.
+#[cfg(test)]
 impl Subject {
     /// The record part, for a record subject.
     pub fn record_path(&self) -> Option<&RecordPath> {
@@ -811,17 +812,17 @@ impl Subject {
         self.record_path().is_some()
     }
 
-    /// The status key's second part.
+    /// The stored `subject_record_path`.
     pub fn status_path(&self) -> String {
         self.storage().record_path
     }
 
-    /// The record's AT-URI, for a record subject.
+    /// The stored `subject_uri`.
     pub fn uri(&self) -> Option<String> {
         self.storage().uri
     }
 
-    /// The label subject: the record URI, else the DID.
+    /// The label target, else the DID.
     pub fn label_uri(&self) -> String {
         self.label_target().unwrap_or_else(|| self.did.clone())
     }

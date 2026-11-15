@@ -259,7 +259,7 @@ async fn expiring_tags_and_filters(pool: PgPool) {
             )
             .await
             .unwrap();
-            let mut d: Vec<String> = rows.into_iter().map(|r| r.did).collect();
+            let mut d: Vec<String> = rows.into_iter().map(|r| r.key.did().to_owned()).collect();
             d.sort();
             d
         }

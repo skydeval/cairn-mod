@@ -161,10 +161,6 @@ pub fn review_state_of(token: &str) -> Option<&'static str> {
 pub struct StatusRow {
     /// The row id.
     pub id: i64,
-    /// The subject DID.
-    pub did: String,
-    /// `''` or `collection/rkey`.
-    pub record_path: String,
     /// The first event's CID.
     pub record_cid: Option<String>,
     /// The subject's blob CIDs.

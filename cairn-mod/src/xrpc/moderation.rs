@@ -712,10 +712,6 @@ pub struct EventRow {
     pub id: i64,
     /// The short action name (`modEventReport`, …).
     pub action: String,
-    /// The subject DID.
-    pub subject_did: String,
-    /// `''` or `collection/rkey`.
-    pub subject_record_path: String,
     /// The subject CID (or the status row's first CID).
     pub subject_cid: Option<String>,
     /// The blob CIDs the event named.

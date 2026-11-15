@@ -482,7 +482,7 @@ pub(crate) async fn perform(
             crate::model::reports::action::close_linked(
                 &run.st.pool,
                 run.s.labeler_id,
-                &run.r.did,
+                run.r.key.did(),
                 &[run.r.id],
                 kind,
                 event_id,

@@ -2,23 +2,11 @@ use sqlx::PgPool;
 
 use super::*;
 
-/// The listed indexes that replace no old key: the re-sign's read path, the
-/// message key (new), and the prefix keys whose old keys stay until every
-/// query of theirs states the prefix form, without which those queries
-/// would lose their index.
-const REPLACE_NOTHING: [&str; 12] = [
+/// The listed indexes that replace no old key: the re-sign's read path and
+/// the message key (new).
+const REPLACE_NOTHING: [&str; 2] = [
     "label_signed_by_key_idx",
     "moderation_event_message_left_idx",
-    "moderation_event_subject_left_idx",
-    "moderation_event_report_type_left_idx",
-    "moderation_event_mod_tool_batch_id_left_idx",
-    "label_uri_left_idx",
-    "label_key_left_idx",
-    "expiring_tag_subject_left_idx",
-    "report_subject_left_idx",
-    "report_appeal_subject_left_idx",
-    "report_record_path_left_idx",
-    "enforcement_outbox_record_left_idx",
 ];
 
 async fn indexdef(pool: &PgPool, name: &str) -> Option<String> {
