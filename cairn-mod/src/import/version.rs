@@ -95,11 +95,11 @@ mod tests {
         for name in OZONE_MIGRATIONS {
             let b = name.as_bytes();
             assert!(
-                b.len() == 21
+                b.len() == 20
                     && b[0] == b'_'
                     && b[9] == b'T'
-                    && b[20] == b'Z'
-                    && b[1..9].iter().chain(&b[10..20]).all(u8::is_ascii_digit),
+                    && b[19] == b'Z'
+                    && b[1..9].iter().chain(&b[10..19]).all(u8::is_ascii_digit),
                 "{name}"
             );
         }
