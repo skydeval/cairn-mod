@@ -6,14 +6,15 @@
 //! (`service_state.labelers_backfilled`) and every index of the index step is
 //! valid and ready ([`super::indexes::not_ready`]). Then:
 //!
-//! - every old uniqueness of [`CONTRACT_DROPS`] goes: a table constraint by
-//!   `ALTER TABLE … DROP CONSTRAINT`, a plain index by `DROP INDEX`, and a
-//!   primary key is swapped, in one transaction, for one on the new index
-//!   (named as the index, so the index step and `cairn serve`'s start check
-//!   still find it);
+//! - every old key of [`CONTRACT_DROPS`] goes ([`drop_entry`]): a table
+//!   constraint by `ALTER TABLE … DROP CONSTRAINT`, an index by `DROP INDEX
+//!   CONCURRENTLY` outside a transaction, and a primary key is swapped, in
+//!   one transaction, for one on the new index (named as the index, so the
+//!   index step and `cairn serve`'s start check still find it);
 //! - `enforcement_outbox.parent_uris`, no longer read or written, is
 //!   dropped;
-//! - every foreign key of [`NOT_VALID_FOREIGN_KEYS`] is validated.
+//! - every foreign key of [`NOT_VALID_FOREIGN_KEYS`] and every CHECK of
+//!   [`NOT_VALID_CHECKS`] is validated.
 //!
 //! Each `ACCESS EXCLUSIVE` statement runs in its own short transaction with
 //! `SET LOCAL lock_timeout = '5s'`, retried a few times when the lock is not
@@ -29,7 +30,10 @@ use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool};
 
-use super::indexes::{CONTRACT_DROPS, NOT_VALID_FOREIGN_KEYS, OldUniqueness, not_ready};
+use super::indexes::{
+    CONTRACT_DROPS, ContractDrop, NOT_VALID_CHECKS, NOT_VALID_FOREIGN_KEYS, OldUniqueness,
+    not_ready,
+};
 use crate::model::labeler::BACKFILLED_KEY;
 
 /// The `service_state` key the contract step sets when it has finished.
@@ -47,6 +51,10 @@ pub enum ContractError {
         "the backfill has not finished (service_state.{BACKFILLED_KEY} is not set): start the new cairn serve once, then run cairn migrate --contract"
     )]
     NotBackfilled,
+    /// The contract step for an empty database found data in it. Nothing
+    /// was changed.
+    #[error("the database is not empty")]
+    NotEmpty,
     /// Indexes of the index step are not valid and ready: run `cairn
     /// migrate` first. Nothing was changed.
     #[error("indexes are not valid and ready: {}; run cairn migrate first", .0.join(", "))]
@@ -72,7 +80,7 @@ pub struct Contracted {
     pub parent_uris_dropped: bool,
     /// Whether `member.role` was dropped now.
     pub member_role_dropped: bool,
-    /// The foreign keys validated now.
+    /// The foreign keys and CHECKs validated now.
     pub validated: Vec<&'static str>,
 }
 
@@ -146,6 +154,25 @@ async fn has_relation(conn: &mut PgConnection, name: &str) -> Result<bool, sqlx:
         .await
 }
 
+/// Whether chat subjects may be written: the status uniquenesses under
+/// which a conversation status beside its account's would collide are
+/// gone. Its own catalog predicate, since the earlier contract step's marker
+/// may already be set on a database that still holds the per-labeler status
+/// index.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn chat_gate_open(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT to_regclass('moderation_subject_status_labeler_subject_idx') IS NULL
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint
+                            WHERE conname = 'moderation_subject_status_did_record_path_key')",
+    )
+    .fetch_one(pool)
+    .await
+}
+
 /// The preconditions: the backfill marker, and every index
 /// valid and ready.
 ///
@@ -167,6 +194,53 @@ pub async fn check(pool: &PgPool) -> Result<(), ContractError> {
     Ok(())
 }
 
+/// Remove one old key of [`CONTRACT_DROPS`], checking the catalog first:
+/// `false` when it is already gone (a resumed run, or a key an earlier index
+/// step built that this database never held). An index is dropped with
+/// `DROP INDEX CONCURRENTLY IF EXISTS`, one statement outside a
+/// transaction, which takes SHARE UPDATE EXCLUSIVE and so blocks no read or
+/// write of a busy table; a failed or cancelled one leaves the index
+/// invalid, which the next run drops. A table constraint cannot be dropped
+/// that way and keeps a short transaction (a primary key is swapped for its
+/// new index in the same one).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn drop_entry(pool: &PgPool, d: &ContractDrop) -> Result<bool, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    match d.kind {
+        OldUniqueness::Constraint | OldUniqueness::PrimaryKey => {
+            if !has_constraint(&mut conn, d.table, d.old).await? {
+                return Ok(false);
+            }
+            drop(conn);
+            let mut statements = vec![format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old)];
+            if d.kind == OldUniqueness::PrimaryKey {
+                statements.push(format!(
+                    "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY USING INDEX {}",
+                    d.table, d.replaced_by, d.replaced_by
+                ));
+            }
+            short_tx(pool, &statements).await?;
+        }
+        OldUniqueness::Index | OldUniqueness::PlainIndex => {
+            if !has_relation(&mut conn, d.old).await? {
+                return Ok(false);
+            }
+            sqlx::raw_sql(&format!("DROP INDEX CONCURRENTLY IF EXISTS {}", d.old))
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    tracing::info!(
+        event = "labelers_contract_dropped",
+        old = d.old,
+        table = d.table
+    );
+    Ok(true)
+}
+
 /// Run the contract step (module docs).
 ///
 /// # Errors
@@ -175,52 +249,61 @@ pub async fn check(pool: &PgPool) -> Result<(), ContractError> {
 /// ran before it stays; the next run resumes).
 pub async fn contract(pool: &PgPool) -> Result<Contracted, ContractError> {
     check(pool).await?;
-    let mut out = Contracted::default();
-    let mut conn = pool.acquire().await.map_err(step_err("connect"))?;
-    for d in CONTRACT_DROPS {
-        let statements = match d.kind {
-            OldUniqueness::Constraint => {
-                if !has_constraint(&mut conn, d.table, d.old)
-                    .await
-                    .map_err(step_err(d.old))?
-                {
-                    continue;
-                }
-                vec![format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old)]
-            }
-            OldUniqueness::Index => {
-                if !has_relation(&mut conn, d.old)
-                    .await
-                    .map_err(step_err(d.old))?
-                {
-                    continue;
-                }
-                vec![format!("DROP INDEX {}", d.old)]
-            }
-            OldUniqueness::PrimaryKey => {
-                if !has_constraint(&mut conn, d.table, d.old)
-                    .await
-                    .map_err(step_err(d.old))?
-                {
-                    continue;
-                }
-                vec![
-                    format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old),
-                    format!(
-                        "ALTER TABLE {} ADD CONSTRAINT {} PRIMARY KEY USING INDEX {}",
-                        d.table, d.replaced_by, d.replaced_by
-                    ),
-                ]
-            }
-        };
-        short_tx(pool, &statements).await.map_err(step_err(d.old))?;
-        tracing::info!(
-            event = "labelers_contract_dropped",
-            old = d.old,
-            table = d.table
-        );
-        out.dropped.push(d.old);
+    contract_steps(pool, false).await
+}
+
+/// Whether the database holds no case data: no event, status, report,
+/// label or member row.
+async fn holds_no_data(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM moderation_event)
+            AND NOT EXISTS (SELECT 1 FROM moderation_subject_status)
+            AND NOT EXISTS (SELECT 1 FROM report)
+            AND NOT EXISTS (SELECT 1 FROM label)
+            AND NOT EXISTS (SELECT 1 FROM member)",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The contract step on a database that holds no data yet (the import's
+/// target, before its data is written): every index of the index step must
+/// be valid and ready, and the database empty, in place of the backfill
+/// marker, which such a database cannot have; then the same steps as
+/// [`contract`], and `member.role` dropped outright, since an empty
+/// database has no role to import from it.
+///
+/// # Errors
+///
+/// [`ContractError::NotEmpty`] or [`ContractError::IndexesNotReady`] (nothing
+/// changed), or the step that failed.
+pub async fn contract_empty(pool: &PgPool) -> Result<Contracted, ContractError> {
+    if !holds_no_data(pool)
+        .await
+        .map_err(step_err("precondition"))?
+    {
+        return Err(ContractError::NotEmpty);
     }
+    let missing = not_ready(pool).await.map_err(step_err("precondition"))?;
+    if !missing.is_empty() {
+        return Err(ContractError::IndexesNotReady(missing));
+    }
+    contract_steps(pool, true).await
+}
+
+/// The steps [`contract`] and [`contract_empty`] share; `member_role_anyway`
+/// drops `member.role` without waiting for the role import.
+async fn contract_steps(
+    pool: &PgPool,
+    member_role_anyway: bool,
+) -> Result<Contracted, ContractError> {
+    let mut out = Contracted::default();
+    for d in CONTRACT_DROPS {
+        if drop_entry(pool, d).await.map_err(step_err(d.old))? {
+            out.dropped.push(d.old);
+        }
+    }
+    let mut conn = pool.acquire().await.map_err(step_err("connect"))?;
     let parent_uris: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns
                         WHERE table_schema = current_schema()
@@ -254,13 +337,15 @@ pub async fn contract(pool: &PgPool) -> Result<Contracted, ContractError> {
             .fetch_optional(&mut *conn)
             .await
             .map_err(step_err("member.role"))?;
-    if role_column && members_imported == Some(serde_json::Value::Bool(true)) {
+    if role_column
+        && (member_role_anyway || members_imported == Some(serde_json::Value::Bool(true)))
+    {
         short_tx(pool, &["ALTER TABLE member DROP COLUMN role".to_owned()])
             .await
             .map_err(step_err("member.role"))?;
         out.member_role_dropped = true;
     }
-    for (table, fk) in NOT_VALID_FOREIGN_KEYS {
+    for (table, fk) in NOT_VALID_FOREIGN_KEYS.iter().chain(NOT_VALID_CHECKS) {
         let valid: Option<bool> = sqlx::query_scalar(
             "SELECT convalidated FROM pg_constraint
              WHERE conrelid = to_regclass($1) AND conname = $2",

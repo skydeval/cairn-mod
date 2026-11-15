@@ -122,6 +122,32 @@ pub fn parse(value: &Value) -> Result<ModTool, XrpcError> {
     })
 }
 
+/// `name` as the derived `mod_tool_name` column holds it: its longest prefix
+/// of at most [`MAX_NAME_BYTES`] bytes that ends on a character boundary.
+/// A name [`parse`] accepts is kept whole; only a name kept beside a
+/// lossless `modTool` can be cut.
+pub fn index_name(name: &str) -> &str {
+    if name.len() <= MAX_NAME_BYTES {
+        return name;
+    }
+    let mut end = MAX_NAME_BYTES;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+/// The `mod_tool_name` of a `modTool` JSON value: its `name` through
+/// [`index_name`] (a value that is not a string as its JSON text, as
+/// Postgres's `->>` gives it); `None` without a name.
+pub fn index_name_of(tool: &Value) -> Option<String> {
+    match tool.get("name")? {
+        Value::Null => None,
+        Value::String(s) => Some(index_name(s).to_owned()),
+        other => Some(index_name(&other.to_string()).to_owned()),
+    }
+}
+
 /// Decode stored `mod_tool` bytes to the JSON a response shows. `None` for
 /// bytes that are not DAG-CBOR (an edited row; the chain reports it).
 pub fn decode(bytes: &[u8]) -> Option<Value> {
@@ -179,6 +205,20 @@ mod tests {
         // Just under the bound is kept.
         let ok = parse(&json!({"name": "t", "meta": {"x": "y".repeat(4000)}})).unwrap();
         assert!(ok.bytes().len() <= MAX_ENCODED_BYTES);
+    }
+
+    #[test]
+    fn the_index_name_is_cut_on_a_character_boundary() {
+        assert_eq!(index_name("tool"), "tool");
+        let whole = "a".repeat(256);
+        assert_eq!(index_name(&whole), whole);
+        // 255 ASCII bytes and a 2-byte character: the character would end
+        // at byte 257, so it is left out.
+        let long = format!("{}é", "a".repeat(255));
+        assert_eq!(index_name(&long), "a".repeat(255));
+        assert_eq!(index_name_of(&json!({"name": long})), Some("a".repeat(255)));
+        assert_eq!(index_name_of(&json!({"name": 7})), Some("7".into()));
+        assert_eq!(index_name_of(&json!({"meta": {}})), None);
     }
 
     #[test]

@@ -55,9 +55,17 @@ fn row(state: ReviewState, appealed: Option<bool>) -> Status {
 
 #[test]
 fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
+    assert_eq!(EventType::ALL.len(), 25, "the emitEvent union's count");
     for k in EventType::ALL {
-        assert_eq!(EventType::from_lexicon_type(&k.lexicon_type()).unwrap(), k);
+        // Every stored type reads back; only the types cairn writes parse
+        // from the wire.
         assert_eq!(EventType::from_action(k.action()), Some(k));
+        if k.written_live() {
+            assert_eq!(EventType::from_lexicon_type(&k.lexicon_type()).unwrap(), k);
+        } else {
+            let e = EventType::from_lexicon_type(&k.lexicon_type()).unwrap_err();
+            assert_eq!(e.body().error, "UnsupportedEvent", "{}", k.action());
+        }
     }
     for k in [
         "modEventPriorityScore",
@@ -788,8 +796,11 @@ async fn invalid_label_values_write_nothing(pool: PgPool) {
     }
 }
 
+/// Ozone's key, `(action, externalId, subjectDid)`: the same id on another
+/// record or on the account of the same DID is a duplicate; another type
+/// or another DID is not.
 #[crate::testing::cairn_test]
-async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
+async fn external_id_is_unique_per_type_and_did(pool: PgPool) {
     let tagged = |kind: EventType, subject: Subject| {
         let mut e = Event::new(kind, subject, MOD);
         e.external_id = Some("ext-1".into());
@@ -798,22 +809,25 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
     };
     let other_post = Subject::record(&format!("at://{DID}/app.bsky.feed.post/3kother")).unwrap();
     write(&pool, &tagged(EventType::Tag, post())).await.unwrap();
-    assert_eq!(
-        refused(write(&pool, &tagged(EventType::Tag, post())).await),
-        "DuplicateExternalId"
-    );
-    // Another record by the same author (Ozone would collide here), another
-    // type, and the account itself are all accepted.
-    write(&pool, &tagged(EventType::Tag, other_post))
-        .await
-        .unwrap();
+    for again in [post(), other_post, account()] {
+        assert_eq!(
+            refused(write(&pool, &tagged(EventType::Tag, again)).await),
+            "DuplicateExternalId"
+        );
+    }
     write(&pool, &tagged(EventType::Comment, post()))
         .await
         .unwrap();
-    write(&pool, &tagged(EventType::Tag, account()))
-        .await
-        .unwrap();
-    assert_eq!(count(&pool, "moderation_event").await, 4);
+    write(
+        &pool,
+        &tagged(
+            EventType::Tag,
+            Subject::account("did:plc:someoneelse").unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&pool, "moderation_event").await, 3);
 }
 
 /// The notifications written since the last call, oldest first: `(reason,

@@ -2,9 +2,12 @@
 //! and report reasons.
 //!
 //! - [`EventType`]: the eleven base event types, the priority score,
-//!   reporter mute and unmute, and
+//!   reporter mute and unmute,
 //!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
-//!   only); any other `$type` is `400 UnsupportedEvent`.
+//!   only) and the email, which cairn writes; and the divert, age-assurance,
+//!   credential-revocation and hosting types, which the log holds and whose
+//!   writes are refused for now ([`EventType::written_live`]); any other
+//!   `$type` is `400 UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
 //!   checks that need no stored state (the label value character rule, a
 //!   mute's required duration).
@@ -94,11 +97,27 @@ pub enum EventType {
     CancelScheduledTakedown,
     /// `modEventEmail`.
     Email,
+    /// `modEventDivert`.
+    Divert,
+    /// `ageAssuranceEvent`.
+    AgeAssurance,
+    /// `ageAssuranceOverrideEvent`.
+    AgeAssuranceOverride,
+    /// `ageAssurancePurgeEvent`.
+    AgeAssurancePurge,
+    /// `revokeAccountCredentialsEvent`.
+    RevokeAccountCredentials,
+    /// `accountEvent`.
+    Account,
+    /// `identityEvent`.
+    Identity,
+    /// `recordEvent`.
+    Record,
 }
 
 impl EventType {
-    /// Every type cairn writes.
-    pub const ALL: [Self; 17] = [
+    /// Every type the event log holds: the union of Ozone's `emitEvent`.
+    pub const ALL: [Self; 25] = [
         Self::Report,
         Self::Acknowledge,
         Self::Escalate,
@@ -116,7 +135,50 @@ impl EventType {
         Self::ScheduleTakedown,
         Self::CancelScheduledTakedown,
         Self::Email,
+        Self::Divert,
+        Self::AgeAssurance,
+        Self::AgeAssuranceOverride,
+        Self::AgeAssurancePurge,
+        Self::RevokeAccountCredentials,
+        Self::Account,
+        Self::Identity,
+        Self::Record,
     ];
+
+    /// Whether cairn writes events of this type yet, from `emitEvent` and
+    /// the UI. The divert, age-assurance, credential and hosting types are
+    /// stored and read (an imported history holds them), but their writes
+    /// are refused until their behaviour is in place, so none is logged
+    /// without it.
+    pub fn written_live(self) -> bool {
+        match self {
+            Self::Report
+            | Self::Acknowledge
+            | Self::Escalate
+            | Self::Takedown
+            | Self::ReverseTakedown
+            | Self::ResolveAppeal
+            | Self::Mute
+            | Self::Unmute
+            | Self::Comment
+            | Self::Tag
+            | Self::Label
+            | Self::PriorityScore
+            | Self::MuteReporter
+            | Self::UnmuteReporter
+            | Self::ScheduleTakedown
+            | Self::CancelScheduledTakedown
+            | Self::Email => true,
+            Self::Divert
+            | Self::AgeAssurance
+            | Self::AgeAssuranceOverride
+            | Self::AgeAssurancePurge
+            | Self::RevokeAccountCredentials
+            | Self::Account
+            | Self::Identity
+            | Self::Record => false,
+        }
+    }
 
     /// The short name stored in `moderation_event.action`.
     pub fn action(self) -> &'static str {
@@ -140,6 +202,14 @@ impl EventType {
             Self::ScheduleTakedown => "scheduleTakedownEvent",
             Self::CancelScheduledTakedown => "cancelScheduledTakedownEvent",
             Self::Email => "modEventEmail",
+            Self::Divert => "modEventDivert",
+            Self::AgeAssurance => "ageAssuranceEvent",
+            Self::AgeAssuranceOverride => "ageAssuranceOverrideEvent",
+            Self::AgeAssurancePurge => "ageAssurancePurgeEvent",
+            Self::RevokeAccountCredentials => "revokeAccountCredentialsEvent",
+            Self::Account => "accountEvent",
+            Self::Identity => "identityEvent",
+            Self::Record => "recordEvent",
         }
     }
 
@@ -163,10 +233,12 @@ impl EventType {
     ///
     /// # Errors
     ///
-    /// `400 UnsupportedEvent` for anything but [`Self::ALL`].
+    /// `400 UnsupportedEvent` for anything but the types of [`Self::ALL`]
+    /// that are [`Self::written_live`].
     pub fn from_lexicon_type(t: &str) -> Result<Self, XrpcError> {
         t.strip_prefix(EVENT_TYPE_PREFIX)
             .and_then(Self::from_action)
+            .filter(|k| k.written_live())
             .ok_or_else(|| {
                 XrpcError::bad_request("UnsupportedEvent", "this event type is not supported")
             })

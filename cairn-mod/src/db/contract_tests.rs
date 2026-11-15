@@ -60,17 +60,31 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
         }
         other => panic!("{other:?}"),
     }
+    // A key only an earlier index step built is absent on a database the
+    // sqlx set alone migrated; every other is kept until the step runs.
+    let held: Vec<_> = CONTRACT_DROPS
+        .iter()
+        .filter(|d| d.built_by == crate::db::indexes::BuiltBy::Migration)
+        .collect();
     for d in CONTRACT_DROPS {
-        assert!(exists(&pool, d.old).await, "{} kept", d.old);
+        assert_eq!(
+            exists(&pool, d.old).await,
+            held.contains(&d),
+            "{} kept",
+            d.old
+        );
     }
     build(&pool).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
     assert!(!setup::contracted(&mut conn).await.unwrap());
 
     let done = contract(&pool).await.unwrap();
-    assert_eq!(done.dropped.len(), CONTRACT_DROPS.len());
+    assert_eq!(done.dropped.len(), held.len());
     assert!(done.parent_uris_dropped);
-    assert_eq!(done.validated.len(), NOT_VALID_FOREIGN_KEYS.len());
+    assert_eq!(
+        done.validated.len(),
+        NOT_VALID_FOREIGN_KEYS.len() + NOT_VALID_CHECKS.len()
+    );
     for d in CONTRACT_DROPS {
         if d.kind == OldUniqueness::PrimaryKey {
             let pk: String = sqlx::query_scalar(
@@ -86,7 +100,11 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
             assert!(!exists(&pool, d.old).await, "{} dropped", d.old);
         }
     }
-    let names: Vec<&str> = NOT_VALID_FOREIGN_KEYS.iter().map(|(_, c)| *c).collect();
+    let names: Vec<&str> = NOT_VALID_FOREIGN_KEYS
+        .iter()
+        .chain(NOT_VALID_CHECKS)
+        .map(|(_, c)| *c)
+        .collect();
     let unvalidated: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND conname = ANY($1)",
     )
@@ -106,6 +124,39 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
     assert!(contract(&pool).await.unwrap().is_noop());
     build(&pool).await.unwrap();
     assert!(contract(&pool).await.unwrap().is_noop());
+}
+
+/// The contract step for an empty database: refused before the indexes and
+/// on a database with data, nothing changed; on an empty one it drops every
+/// old key and `member.role` without the backfill marker, and opens the
+/// chat gate. A second run changes nothing.
+#[crate::testing::cairn_test]
+async fn the_empty_contract_needs_an_empty_database(pool: PgPool) {
+    assert!(matches!(
+        contract_empty(&pool).await,
+        Err(ContractError::IndexesNotReady(_))
+    ));
+    build(&pool).await.unwrap();
+    assert!(!chat_gate_open(&pool).await.unwrap(), "closed before");
+    let done = contract_empty(&pool).await.unwrap();
+    assert!(done.member_role_dropped, "no role import to wait for");
+    assert!(chat_gate_open(&pool).await.unwrap(), "open after");
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(setup::contracted(&mut conn).await.unwrap());
+    drop(conn);
+    assert!(contract_empty(&pool).await.unwrap().is_noop());
+}
+
+/// A database holding data is not contracted as an empty one.
+#[crate::testing::cairn_test]
+async fn the_empty_contract_refuses_a_database_with_data(pool: PgPool) {
+    build(&pool).await.unwrap();
+    acknowledge(&pool, 1).await;
+    assert!(matches!(
+        contract_empty(&pool).await,
+        Err(ContractError::NotEmpty)
+    ));
+    assert!(!chat_gate_open(&pool).await.unwrap(), "nothing changed");
 }
 
 /// `member.role` goes only once the role import has run; then members are

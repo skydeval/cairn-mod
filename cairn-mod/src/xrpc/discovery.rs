@@ -150,7 +150,9 @@ pub fn multibase_of(did_key: &str) -> Option<&str> {
 /// host only, built from its registry row: its origin, its active key (an
 /// identity with no active key is served without
 /// `#atproto_label`, so its account's `#atproto` and `#atproto_pds` still
-/// resolve), and its `repo_key` and `pds_url`.
+/// resolve), and its `repo_key` and `pds_url`. An imported identity's
+/// stored document is served instead, with only cairn's own entries
+/// reconciled with the row ([`reconcile`]).
 pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
     if i.doc_mode != DocMode::CairnWeb {
         return None;
@@ -163,14 +165,325 @@ pub fn identity_document(i: &Identity) -> Option<serde_json::Value> {
     // The wizard stores the repo key as a `did:key`; the document names its
     // multibase.
     let repo_key = i.repo_key.as_deref().map(|k| multibase_of(k).unwrap_or(k));
-    served_document(Published {
+    let published = Published {
         did: &i.did,
         origin: &origin,
         label_key: i.active_key.as_deref().and_then(multibase_of),
         repo_key,
         pds_url: pds_url.as_ref(),
         handle: i.handle.as_deref(),
+    };
+    if published.did != did_web_of(published.origin) {
+        return None;
+    }
+    match &i.did_document_base {
+        Some(base) => Some(reconcile(base, published)),
+        None => Some(did_document(published)),
+    }
+}
+
+/// The values of a DID document cairn owns, decoded as cairn stores them:
+/// keys as `did:key`s, decoded by the method's `type`; endpoints as
+/// origins; the handle as the first `at://` entry of `alsoKnownAs`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnedValues {
+    /// `#atproto_label`'s key.
+    pub label_key: Option<String>,
+    /// `#atproto`'s key.
+    pub repo_key: Option<String>,
+    /// `#atproto_pds`'s endpoint, as an origin.
+    pub pds_url: Option<String>,
+    /// `#atproto_labeler`'s endpoint, as an origin.
+    pub labeler: Option<String>,
+    /// The handle.
+    pub handle: Option<String>,
+}
+
+/// The multicodec prefix of a secp256k1 public key.
+const SECP256K1_PREFIX: [u8; 2] = [0xe7, 0x01];
+/// The multicodec prefix of a P-256 public key.
+const P256_PREFIX: [u8; 2] = [0x80, 0x24];
+
+const BASE58: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+fn base58_encode(bytes: &[u8]) -> String {
+    let zeros = bytes.iter().take_while(|b| **b == 0).count();
+    let mut digits: Vec<u8> = Vec::new();
+    for &b in &bytes[zeros..] {
+        let mut carry = u32::from(b);
+        for d in &mut digits {
+            carry += u32::from(*d) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::with_capacity(zeros + digits.len());
+    out.extend(std::iter::repeat_n('1', zeros));
+    out.extend(
+        digits
+            .iter()
+            .rev()
+            .map(|d| char::from(BASE58[usize::from(*d)])),
+    );
+    out
+}
+
+fn base58_decode(s: &str) -> Option<Vec<u8>> {
+    let zeros = s.bytes().take_while(|c| *c == b'1').count();
+    let mut bytes: Vec<u8> = Vec::new();
+    for c in s.bytes().skip(zeros) {
+        let mut carry = u32::try_from(BASE58.iter().position(|a| *a == c)?).ok()?;
+        for b in &mut bytes {
+            carry += u32::from(*b) * 58;
+            *b = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            bytes.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let mut out = vec![0; zeros];
+    out.extend(bytes.iter().rev());
+    Some(out)
+}
+
+/// A curve point as its 33-byte compressed form.
+fn compressed(raw: &[u8]) -> Option<Vec<u8>> {
+    match raw {
+        [0x02 | 0x03, ..] if raw.len() == 33 => Some(raw.to_vec()),
+        [0x04, rest @ ..] if raw.len() == 65 => {
+            let mut out = Vec::with_capacity(33);
+            out.push(0x02 | (rest[63] & 1));
+            out.extend_from_slice(&rest[..32]);
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// A verification method's key as a `did:key`, decoded by its `type` as
+/// atproto's readers decode it: `Multikey` by its multicodec prefix; the
+/// two 2019 types as the raw key bytes of their curve. `None` for any other
+/// type or a key that does not decode.
+pub fn method_did_key(method: &serde_json::Value) -> Option<String> {
+    let mb = method.get("publicKeyMultibase")?.as_str()?;
+    let raw = base58_decode(mb.strip_prefix('z')?)?;
+    let (prefix, key) = match method.get("type")?.as_str()? {
+        "Multikey" => {
+            let prefix = if raw.starts_with(&SECP256K1_PREFIX) {
+                SECP256K1_PREFIX
+            } else if raw.starts_with(&P256_PREFIX) {
+                P256_PREFIX
+            } else {
+                return None;
+            };
+            (prefix, compressed(&raw[2..])?)
+        }
+        "EcdsaSecp256k1VerificationKey2019" => (SECP256K1_PREFIX, compressed(&raw)?),
+        "EcdsaSecp256r1VerificationKey2019" => (P256_PREFIX, compressed(&raw)?),
+        _ => return None,
+    };
+    let mut bytes = prefix.to_vec();
+    bytes.extend_from_slice(&key);
+    Some(format!("did:key:z{}", base58_encode(&bytes)))
+}
+
+/// A URL as its origin, `scheme://authority`.
+fn origin_of(url: &str) -> Option<String> {
+    let u = NormalizedUrl::parse(url).ok()?;
+    Some(format!("{}://{}", u.scheme(), u.authority()))
+}
+
+/// Whether entry id `id` names `fragment` in the document of `did`: either
+/// `#fragment` or `<did>#fragment`.
+fn names(did: &str, id: &str, fragment: &str) -> bool {
+    id.split_once('#')
+        .is_some_and(|(prefix, frag)| frag == fragment && (prefix.is_empty() || prefix == did))
+}
+
+/// The position of the entry of `list` (`verificationMethod` or `service`)
+/// named `fragment`.
+fn entry_of(doc: &serde_json::Value, list: &str, fragment: &str) -> Option<usize> {
+    let did = doc
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    doc.get(list)?.as_array()?.iter().position(|e| {
+        e.get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| names(did, id, fragment))
     })
+}
+
+fn entry<'a>(
+    doc: &'a serde_json::Value,
+    list: &str,
+    fragment: &str,
+) -> Option<&'a serde_json::Value> {
+    entry_of(doc, list, fragment).and_then(|n| doc.get(list)?.get(n))
+}
+
+fn endpoint(doc: &serde_json::Value, fragment: &str) -> Option<String> {
+    entry(doc, "service", fragment)?
+        .get("serviceEndpoint")?
+        .as_str()
+        .and_then(origin_of)
+}
+
+/// The handle of `alsoKnownAs`: its first `at://` entry, and that entry's
+/// position.
+fn handle_entry(doc: &serde_json::Value) -> Option<(usize, String)> {
+    doc.get("alsoKnownAs")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .find_map(|(n, a)| {
+            a.as_str()?
+                .strip_prefix("at://")
+                .filter(|h| !h.is_empty())
+                .map(|h| (n, h.to_owned()))
+        })
+}
+
+/// [`OwnedValues`] of a DID document.
+pub fn owned_values(doc: &serde_json::Value) -> OwnedValues {
+    OwnedValues {
+        label_key: entry(doc, "verificationMethod", "atproto_label").and_then(method_did_key),
+        repo_key: entry(doc, "verificationMethod", "atproto").and_then(method_did_key),
+        pds_url: endpoint(doc, "atproto_pds"),
+        labeler: endpoint(doc, "atproto_labeler"),
+        handle: handle_entry(doc).map(|(_, h)| h),
+    }
+}
+
+/// A resolved document's `#atproto_label` key as a `did:key`, decoded by
+/// its method's `type`, so a legacy method served unchanged compares equal
+/// to the same key.
+pub fn label_did_key(doc: &crate::clients::did::DidDocument) -> Option<String> {
+    let did = doc.id.as_str();
+    doc.verification_method
+        .iter()
+        .find(|m| names(did, &m.id, "atproto_label"))
+        .and_then(|m| {
+            method_did_key(&json!({
+                "type": m.kind,
+                "publicKeyMultibase": m.public_key_multibase,
+            }))
+        })
+}
+
+/// A `did:key` (or a bare multibase) as a `did:key`.
+fn as_did_key(k: &str) -> String {
+    if k.starts_with("did:key:") {
+        k.to_owned()
+    } else {
+        format!("did:key:{k}")
+    }
+}
+
+/// Set entry `fragment` of `list` to `cairn` (cairn's form), or remove it
+/// when `cairn` is `None`: in place of the base's entry, or added at the
+/// end when the base has none.
+fn put_entry(
+    doc: &mut serde_json::Value,
+    list: &str,
+    fragment: &str,
+    cairn: Option<serde_json::Value>,
+) {
+    let at = entry_of(doc, list, fragment);
+    let Some(obj) = doc.as_object_mut() else {
+        return;
+    };
+    let items = obj
+        .entry(list)
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(items) = items.as_array_mut() else {
+        return;
+    };
+    match (at, cairn) {
+        (Some(n), Some(v)) => items[n] = v,
+        (Some(n), None) => {
+            items.remove(n);
+        }
+        (None, Some(v)) => items.push(v),
+        (None, None) => {}
+    }
+}
+
+/// The stored document `base` as served for the row `p`: each part cairn
+/// owns (`#atproto_label` and the active key, `#atproto` and the repo key,
+/// `#atproto_pds` and the PDS, `#atproto_labeler` and the origin, the
+/// handle in `alsoKnownAs`) is the base's entry, untouched, while it
+/// decodes to the row's value, and cairn's own entry when a later act
+/// changed the value (added when the base has none, removed when the row
+/// has none). Every other part of the base is served as stored.
+pub fn reconcile(base: &serde_json::Value, p: Published<'_>) -> serde_json::Value {
+    let ours = did_document(p);
+    let have = owned_values(base);
+    let mut doc = base.clone();
+    let label = p.label_key.map(as_did_key);
+    if have.label_key != label {
+        put_entry(
+            &mut doc,
+            "verificationMethod",
+            "atproto_label",
+            entry(&ours, "verificationMethod", "atproto_label").cloned(),
+        );
+    }
+    let repo = p.repo_key.map(as_did_key);
+    if have.repo_key != repo {
+        put_entry(
+            &mut doc,
+            "verificationMethod",
+            "atproto",
+            entry(&ours, "verificationMethod", "atproto").cloned(),
+        );
+    }
+    if have.pds_url != p.pds_url.and_then(|u| origin_of(u.as_str())) {
+        put_entry(
+            &mut doc,
+            "service",
+            "atproto_pds",
+            entry(&ours, "service", "atproto_pds").cloned(),
+        );
+    }
+    if have.labeler != origin_of(p.origin.as_str()) {
+        put_entry(
+            &mut doc,
+            "service",
+            "atproto_labeler",
+            entry(&ours, "service", "atproto_labeler").cloned(),
+        );
+    }
+    let same_handle = match (&have.handle, p.handle) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_handle {
+        let at = handle_entry(&doc).map(|(n, _)| n);
+        if let Some(obj) = doc.as_object_mut() {
+            let aka = obj
+                .entry("alsoKnownAs")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let Some(list) = aka.as_array_mut() {
+                match (at, p.handle) {
+                    (Some(n), Some(h)) => list[n] = json!(format!("at://{h}")),
+                    (Some(n), None) => {
+                        list.remove(n);
+                    }
+                    (None, Some(h)) => list.insert(0, json!(format!("at://{h}"))),
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+    doc
 }
 
 /// The last document check's verdict per labeler, for the status header.
@@ -272,14 +585,14 @@ pub async fn check_other_documents(
                     let endpoint = doc
                         .service_endpoint("atproto_labeler")
                         .and_then(|u| NormalizedUrl::parse(u.as_str()).ok());
-                    let active = i.active_key.as_deref().and_then(multibase_of);
+                    let active = i.active_key.as_deref().map(as_did_key);
                     if endpoint.is_none() || endpoint != origin {
                         Some(format!(
                             "#atproto_labeler is {}, not {}",
                             endpoint.map_or_else(|| "absent".to_owned(), |u| u.to_string()),
                             i.origin
                         ))
-                    } else if active.is_some() && doc.verification_key("atproto_label") != active {
+                    } else if active.is_some() && label_did_key(&doc) != active {
                         Some("#atproto_label is not the active label key".to_owned())
                     } else {
                         None
@@ -368,7 +681,7 @@ pub async fn check_documents_with(
                         endpoint.map_or_else(|| "absent".to_owned(), |u| u.to_string()),
                         e.origin
                     ))
-                } else if doc.verification_key("atproto_label") != Some(e.key_multibase.as_str()) {
+                } else if label_did_key(&doc) != Some(as_did_key(&e.key_multibase)) {
                     Some("#atproto_label is not the loaded label key".to_owned())
                 } else {
                     None
@@ -485,6 +798,7 @@ mod tests {
             repo_key: Some("zQ3shRepoKey".into()),
             active_key: Some(SigningKey::from_bytes([5; 32]).did_key()),
             handle: None,
+            did_document_base: None,
         }
     }
 
@@ -564,6 +878,106 @@ mod tests {
             r.doc_mode = mode;
             assert!(identity_document(&r).is_none(), "{did} {mode:?}");
         }
+    }
+
+    /// A key decodes to one `did:key` whether its method is a `Multikey` or
+    /// a 2019 type holding the raw compressed key; an unknown type decodes
+    /// to nothing.
+    #[test]
+    fn methods_are_decoded_by_their_type() {
+        let key = SigningKey::from_bytes([5; 32]);
+        let mb = key.public_multibase();
+        let bytes = base58_decode(mb.strip_prefix('z').unwrap()).unwrap();
+        assert_eq!(
+            format!("z{}", base58_encode(&bytes)),
+            mb,
+            "base58 round trip"
+        );
+        assert_eq!(&bytes[..2], &SECP256K1_PREFIX);
+        let raw = format!("z{}", base58_encode(&bytes[2..]));
+        let multikey = json!({"type": "Multikey", "publicKeyMultibase": mb});
+        let legacy =
+            json!({"type": "EcdsaSecp256k1VerificationKey2019", "publicKeyMultibase": raw});
+        assert_eq!(method_did_key(&multikey), Some(key.did_key()));
+        assert_eq!(method_did_key(&legacy), Some(key.did_key()));
+        let other = json!({"type": "Ed25519VerificationKey2020", "publicKeyMultibase": raw});
+        assert_eq!(method_did_key(&other), None);
+        assert_eq!(base58_decode("0OIl"), None, "not base58");
+    }
+
+    /// An imported identity's stored document is served as stored while
+    /// every value cairn owns is the row's, a legacy key type and a foreign
+    /// service included; a value a later act changed is written in cairn's
+    /// form in place of the base's entry, and one the row no longer has is
+    /// removed. The page's check matches the faithfully served legacy key.
+    #[test]
+    fn a_stored_document_is_served_with_only_cairns_entries_reconciled() {
+        let key = SigningKey::from_bytes([5; 32]);
+        let bytes = base58_decode(key.public_multibase().strip_prefix('z').unwrap()).unwrap();
+        let raw = format!("z{}", base58_encode(&bytes[2..]));
+        let did = "did:web:eu.mod.example";
+        let base = json!({
+            "@context": ["https://www.w3.org/ns/did/v1"],
+            "id": did,
+            "alsoKnownAs": ["https://elsewhere.example", "at://EU.mod.example"],
+            "verificationMethod": [{
+                "id": "#atproto_label",
+                "type": "EcdsaSecp256k1VerificationKey2019",
+                "controller": did,
+                "publicKeyMultibase": raw
+            }],
+            "service": [
+                {"id": "#atproto_labeler", "type": "AtprotoLabeler",
+                 "serviceEndpoint": "https://eu.mod.example/"},
+                {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
+                 "serviceEndpoint": "https://pds.example"},
+                {"id": "#other", "type": "Other", "serviceEndpoint": "https://x.example"}
+            ]
+        });
+        let mut i = row(did, "https://eu.mod.example", DocMode::CairnWeb);
+        i.repo_key = None;
+        i.handle = Some("eu.mod.example".into());
+        i.did_document_base = Some(base.clone());
+        assert_eq!(identity_document(&i).unwrap(), base, "served as stored");
+        assert_eq!(
+            owned_values(&base),
+            OwnedValues {
+                label_key: Some(key.did_key()),
+                repo_key: None,
+                pds_url: Some("https://pds.example".into()),
+                labeler: Some("https://eu.mod.example".into()),
+                handle: Some("EU.mod.example".into()),
+            }
+        );
+        let parsed: crate::clients::did::DidDocument =
+            serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(label_did_key(&parsed), Some(key.did_key()));
+
+        // A rotation and a cleared PDS: the label method in cairn's form,
+        // the PDS service gone, every other part as stored.
+        let next = SigningKey::from_bytes([6; 32]);
+        i.active_key = Some(next.did_key());
+        i.pds_url = None;
+        let doc = identity_document(&i).unwrap();
+        assert_eq!(doc["verificationMethod"][0]["type"], "Multikey");
+        assert_eq!(
+            doc["verificationMethod"][0]["publicKeyMultibase"],
+            next.public_multibase()
+        );
+        assert_eq!(entry(&doc, "service", "atproto_pds"), None);
+        assert_eq!(
+            entry(&doc, "service", "other"),
+            entry(&base, "service", "other")
+        );
+        assert_eq!(doc["@context"], base["@context"]);
+        assert_eq!(doc["alsoKnownAs"], base["alsoKnownAs"]);
+        // A new handle replaces the first at:// entry only.
+        i.handle = Some("new.mod.example".into());
+        let doc = identity_document(&i).unwrap();
+        assert_eq!(
+            doc["alsoKnownAs"],
+            json!(["https://elsewhere.example", "at://new.mod.example"])
+        );
     }
 
     async fn resolver(stub: &StubServer) -> DidResolver {

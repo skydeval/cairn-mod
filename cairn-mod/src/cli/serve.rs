@@ -682,7 +682,66 @@ where
 
     warn_if_relaxed(loaded);
     let url = &loaded.config.database.url.0;
-    let mut lock = InstanceLock::acquire(url, instance::RETRY).await;
+    let lock = InstanceLock::acquire(url, instance::RETRY).await;
+    // From here to the release one task checks the lock's session every
+    // few seconds, whatever the start or the server is doing, so the
+    // session never idles out. A failed check ends the start or the serving
+    // at once: the future below is dropped, which rolls back a transaction
+    // it has open and, once serving, aborts the background tasks; the
+    // process then exits 70.
+    let mut holder = lock.hold();
+    let code = tokio::select! {
+        code = serve_held(loaded, keys, oauth_key, listen, bound, metrics, upstreams, shutdown) => code,
+        lost = holder.lost() => {
+            tracing::error!(event = "instance_lock_lost", error = %lost);
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
+    if code == ExitCode::SUCCESS {
+        holder.release().await;
+    }
+    code
+}
+
+/// Background tasks aborted together when dropped: on a lost lock the
+/// future that spawned them is dropped mid-await, and its tasks go with it.
+#[derive(Default)]
+struct AbortAll(Vec<tokio::task::AbortHandle>);
+
+impl AbortAll {
+    fn add<T>(&mut self, task: &tokio::task::JoinHandle<T>) {
+        self.0.push(task.abort_handle());
+    }
+}
+
+impl Drop for AbortAll {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
+        }
+    }
+}
+
+/// [`serve_with`] once the lock is held: connect, start, bind and serve
+/// until `shutdown` completes (exit 0), with every background task aborted
+/// when it returns or is dropped.
+#[allow(clippy::too_many_arguments)]
+async fn serve_held<M, I>(
+    loaded: &Loaded,
+    keys: StartKeys,
+    oauth_key: EcKey,
+    listen: SocketAddr,
+    bound: Option<tokio::sync::oneshot::Sender<SocketAddr>>,
+    metrics: Metrics,
+    upstreams: Upstreams<M, I>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> ExitCode
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + crate::clients::prism::e5::PrivateListing + 'static,
+{
+    let url = &loaded.config.database.url.0;
+    let mut tasks = AbortAll::default();
 
     // Connecting after the lock keeps a waiting process from opening a pool
     // it cannot use.
@@ -1439,11 +1498,27 @@ where
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .into_future();
+    for t in &background {
+        tasks.add(t);
+    }
+    tasks.add(&doc_task);
+    tasks.add(&sweeper_task);
+    tasks.add(&worker_task);
+    tasks.add(&purge_check_task);
+    tasks.add(&pusher_task);
+    tasks.add(&release_task);
+    tasks.add(&reverser_task);
+    tasks.add(&scheduler_task);
+    tasks.add(&router_task);
+    tasks.add(&strike_task);
+    tasks.add(&account_delete_task);
+    tasks.add(&stats_task);
+    if let Some(t) = &prism_probe_task {
+        tasks.add(t);
+    }
 
-    let outcome = tokio::select! {
-        r = server => Ok(r),
-        lost = lock.watch(instance::CHECK_INTERVAL, instance::CHECK_TIMEOUT) => Err(lost),
-    };
+    // The lock is checked by the caller's holder meanwhile.
+    let outcome = server.await;
     stop_background();
     doc_task.abort();
     sweeper_task.abort();
@@ -1460,19 +1535,15 @@ where
     if let Some(t) = &prism_probe_task {
         t.abort();
     }
+    drop(tasks);
     match outcome {
-        Ok(Ok(())) => {
-            lock.release().await;
+        Ok(()) => {
             tracing::info!(event = "stopped");
             ExitCode::SUCCESS
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             tracing::error!(event = "server_failed", error = %e.kind());
             ExitCode::from(STARTUP_FAILED)
-        }
-        Err(lost) => {
-            tracing::error!(event = "instance_lock_lost", error = %lost);
-            ExitCode::from(exit::DATABASE)
         }
     }
 }

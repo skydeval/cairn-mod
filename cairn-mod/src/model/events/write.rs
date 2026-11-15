@@ -297,6 +297,12 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
         email_is_delivered: (ev.kind == EventType::Email).then_some(ev.email_is_delivered),
         // Hashed only when not the primary.
         labeler_id: Some(ev.labeler_id),
+        // Live subjects are accounts and records, and a live `modTool` is
+        // stored in its canonical form, so these stay unset.
+        subject_message_id: None,
+        subject_convo_id: None,
+        mod_tool_json: None,
+        detail_commitment: None,
     }
 }
 
@@ -351,16 +357,18 @@ pub async fn check_external_id(conn: &mut PgConnection, ev: &Event) -> Result<()
     let Some(external_id) = &ev.external_id else {
         return Ok(());
     };
+    // Ozone's key, `(action, externalId, subjectDid)`, within the labeler:
+    // the same id on another record or conversation of the DID is a
+    // duplicate too. The prefix states the lookup key's expression.
     let seen: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM moderation_event
-         WHERE action = $1 AND external_id = $2 AND subject_did = $3
-           AND subject_record_path = $4 AND labeler_id = $5
+         WHERE action = $1 AND left(external_id, 128) = left($2, 128) AND external_id = $2
+           AND subject_did = $3 AND labeler_id = $4
          LIMIT 1",
     )
     .bind(ev.kind.action())
     .bind(external_id)
     .bind(ev.subject.did())
-    .bind(ev.subject.status_path())
     .bind(ev.labeler_id)
     .fetch_optional(conn)
     .await?;

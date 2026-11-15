@@ -128,6 +128,14 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "reveal_holders",
         // Per-member card layouts (0029).
         "ui_layout",
+        // Ozone parity (0030).
+        "age_assurance_detail",
+        "cdn_invalidation",
+        "import_held_row",
+        "import_item",
+        "import_run",
+        "outside_call_intent",
+        "verification",
     ];
     want.sort();
     assert_eq!(tables, want);
@@ -637,8 +645,12 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
     assert_eq!((after, line, delivered), (before, None, None));
     // The action CHECK accepts every type cairn writes after the last
     // migration: modEventEmail, and the two scheduling types, which 0018 added and
-    // 0019 re-creates the constraint over.
-    for t in crate::model::events::EventType::ALL {
+    // 0019 re-creates the constraint over. (The types a later migration adds
+    // are not written live, and 0019's CHECK does not take them.)
+    for t in crate::model::events::EventType::ALL
+        .into_iter()
+        .filter(|t| t.written_live())
+    {
         sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
             .bind(id)
             .bind(t.action())
@@ -651,6 +663,222 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
         .execute(&pool)
         .await;
     assert!(refused.is_err(), "the CHECK still refuses an unknown type");
+}
+
+/// `cairn migrate` refuses a server with pages under 8 KiB and a database
+/// that is not UTF-8, the page size first; the test database passes.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_server_and_encoding_cairn_refuses(pool: PgPool) {
+    use super::Unsupported;
+    assert_eq!(Unsupported::of(8192, "UTF8"), None);
+    assert_eq!(Unsupported::of(32768, "UTF8"), None);
+    assert_eq!(
+        Unsupported::of(4096, "LATIN1"),
+        Some(Unsupported::BlockSize(4096))
+    );
+    assert_eq!(
+        Unsupported::of(8192, "SQL_ASCII"),
+        Some(Unsupported::Encoding("SQL_ASCII".into()))
+    );
+    assert_eq!(
+        Unsupported::Encoding("LATIN1".into()).event(),
+        "DatabaseEncodingUnsupported"
+    );
+    assert_eq!(super::server_unsupported(&pool).await.unwrap(), None);
+}
+
+/// Apply every embedded migration before `version`.
+async fn migrate_before(pool: &PgPool, version: i64) {
+    assert!(MIGRATOR.iter().any(|m| m.version == version));
+    for m in MIGRATOR.iter().filter(|m| m.version < version) {
+        sqlx::raw_sql(&migration_sql(m.version))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// A built-in role's name and permissions.
+async fn built_in(pool: &PgPool, built_in: &str) -> (String, Vec<String>) {
+    sqlx::query_as("SELECT name, permissions FROM role WHERE built_in = $1")
+        .bind(built_in)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The ids 0030 adds to the built-ins.
+const NEW_PERMISSIONS: [&str; 7] = [
+    "verification.manage",
+    "privacy.view",
+    "divert",
+    "age_assurance.override",
+    "age_assurance.purge",
+    "credentials.revoke",
+    "chat.context",
+];
+
+/// Migration 0030 over a database at 0029 holding an event: the event keeps
+/// its hash, the replaced CHECKs are swapped by name and left `NOT VALID`
+/// for the contract step, the `verifier` built-in and its wire default are
+/// written after their CHECKs, the unedited built-ins gain the new
+/// permissions, and the key digest is the SHA-256 of a text's bytes.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_0030_migration_applies_over_earlier_rows(pool: PgPool) {
+    migrate_before(&pool, 30).await;
+    let id = insert_report_event(&pool, 1).await;
+    let before: Vec<u8> = sqlx::query_scalar("SELECT hash FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let max_rank: i32 = sqlx::query_scalar("SELECT max(rank) FROM role")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&migration_sql(30))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (after, msg, convo): (Vec<u8>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT hash, subject_message_id, subject_convo_id FROM moderation_event WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((after, msg, convo), (before, None, None));
+
+    // Every replacement and addition is NOT VALID until the contract step.
+    for (table, check) in crate::db::indexes::NOT_VALID_CHECKS {
+        let valid: Option<bool> = sqlx::query_scalar(
+            "SELECT convalidated FROM pg_constraint
+             WHERE conrelid = to_regclass($1) AND conname = $2",
+        )
+        .bind(table)
+        .bind(check)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(valid, Some(false), "{table}.{check}");
+    }
+    for gone in ["moderation_event_check", "moderation_event_check1"] {
+        let left: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = $1)")
+                .bind(gone)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!left, "{gone} is replaced");
+    }
+    // The action CHECK takes all 25 types.
+    for t in crate::model::events::EventType::ALL {
+        sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
+            .bind(id)
+            .bind(t.action())
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", t.action()));
+    }
+
+    // The verifier built-in, one rank below the lowest, and its default.
+    let (name, rank, perms, token): (String, i32, Vec<String>, String) = sqlx::query_as(
+        "SELECT name, rank, permissions, ozone_token FROM role WHERE built_in = 'verifier'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, "verifier");
+    assert_eq!(rank, max_rank + 1);
+    assert_eq!(perms, ["cases.view", "verification.manage"]);
+    assert_eq!(token, "tools.ozone.team.defs#roleVerifier");
+    let default: Option<String> = sqlx::query_scalar(
+        "SELECT r.built_in FROM ozone_wire_default w JOIN role r ON r.id = w.role_id
+         WHERE w.token = 'tools.ozone.team.defs#roleVerifier'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(default.as_deref(), Some("verifier"));
+
+    // The unedited built-ins gain their new permissions; triage none.
+    for (role, gains) in [
+        ("owner", &NEW_PERMISSIONS[..]),
+        ("admin", &NEW_PERMISSIONS[..]),
+        (
+            "moderator",
+            &[
+                "divert",
+                "age_assurance.override",
+                "age_assurance.purge",
+                "chat.context",
+                "privacy.view",
+            ][..],
+        ),
+    ] {
+        let (_, perms) = built_in(&pool, role).await;
+        for p in NEW_PERMISSIONS {
+            assert_eq!(
+                perms.iter().any(|q| q == p),
+                gains.contains(&p),
+                "{role} {p}"
+            );
+        }
+    }
+    let (_, triage) = built_in(&pool, "triage").await;
+    assert!(
+        NEW_PERMISSIONS
+            .iter()
+            .all(|p| !triage.iter().any(|q| q == p))
+    );
+
+    // The key digest hashes the text's UTF-8 bytes, a backslash included.
+    let digest: Vec<u8> = sqlx::query_scalar("SELECT cairn_key_digest($1)")
+        .bind("a\\b ü")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    use sha2::Digest;
+    assert_eq!(digest, sha2::Sha256::digest("a\\b ü".as_bytes()).to_vec());
+}
+
+/// Migration 0030 never fails on an operator's role named `verifier`: the
+/// built-in takes the next free name. A built-in an operator has edited keeps
+/// its permissions as they are.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_0030_migration_respects_an_operators_roles(pool: PgPool) {
+    migrate_before(&pool, 30).await;
+    for name in ["verifier", "verifier (built-in)"] {
+        sqlx::query(
+            "INSERT INTO role (name, rank, permissions, ozone_token, created_at, updated_at,
+                               updated_by)
+             VALUES ($1, (SELECT max(rank) + 1 FROM role), ARRAY['cases.view'],
+                     'tools.ozone.team.defs#roleTriage', clock_timestamp(), clock_timestamp(),
+                     'operator')",
+        )
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "UPDATE role SET permissions = array_remove(permissions, 'stats')
+         WHERE built_in = 'moderator'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, moderator_before) = built_in(&pool, "moderator").await;
+    sqlx::raw_sql(&migration_sql(30))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (name, _) = built_in(&pool, "verifier").await;
+    assert_eq!(name, "verifier (built-in 2)");
+    let (_, moderator) = built_in(&pool, "moderator").await;
+    assert_eq!(moderator, moderator_before, "an edited built-in stands");
+    let (_, admin) = built_in(&pool, "admin").await;
+    assert!(NEW_PERMISSIONS.iter().all(|p| admin.iter().any(|q| q == p)));
 }
 
 /// The SQL of one embedded migration.

@@ -386,6 +386,20 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
         Ok(p) => p,
         Err(code) => return code,
     };
+    // The server's page size and the database's encoding, before anything
+    // is applied, so a refused database is never left half-migrated.
+    match db::server_unsupported(&pool).await {
+        Ok(None) => {}
+        Ok(Some(why)) => {
+            tracing::error!(event = why.event(), detail = %why);
+            eprintln!("cairn migrate: {why}");
+            return ExitCode::from(exit::CONFIG);
+        }
+        Err(e) => {
+            eprintln!("cairn migrate: {}", db::describe_connect_error(&e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
     let empty = match database_empty(&pool).await {
         Ok(e) => e,
         Err(e) => {
@@ -420,6 +434,30 @@ async fn migrate_loaded(loaded: &config::Loaded, owner: Option<&str>) -> ExitCod
         return ExitCode::from(exit::DATABASE);
     }
     tracing::info!(event = "migrations_applied");
+    // Every built-in role back on its own Ozone token, on every run.
+    match crate::model::team::reassert_builtin_tokens(&pool).await {
+        Ok(restored) => {
+            for r in restored {
+                tracing::warn!(
+                    event = "builtin_token_restored",
+                    built_in = %r.built_in,
+                    role = %r.name,
+                    old_token = %r.old_token,
+                    defaults_cleared = ?r.cleared,
+                    default_restored = ?r.restored,
+                );
+                println!(
+                    "cairn migrate: the built-in role {} carried {}; it carries its own Ozone token again",
+                    r.name, r.old_token
+                );
+            }
+        }
+        Err(e) => {
+            tracing::error!(event = "builtin_token_restore_failed", error = %crate::error::Error::from(e));
+            eprintln!("cairn migrate: restoring the built-in roles' tokens failed");
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
     // The multi-labeler indexes the sqlx set cannot build, on
     // every run, resuming after a failed one.
     if let Err(e) = db::indexes::build(&pool).await {

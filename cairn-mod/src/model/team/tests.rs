@@ -397,7 +397,8 @@ async fn role_editing_follows_the_hierarchy(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(error_of(finish(tx, r).await), "TokenNotHeld");
+    // A built-in's token is fixed, whoever asks.
+    assert_eq!(error_of(finish(tx, r).await), "InvalidRequest");
     // Assigning a roleAdmin-token role (the built-in admin ranks above the
     // editor anyway; a lower one with roleAdmin):
     let mut tx = begin(&pool).await.unwrap();
@@ -654,4 +655,188 @@ async fn the_import_of_todays_roles(pool: PgPool) {
         kinds,
         ["owner_named", "members_imported", "assignment_enabled"]
     );
+}
+
+/// A role editor holding `instance.roles` as an instance role of token
+/// `token`, ranked just above the roles it may edit.
+async fn editor_with_token(pool: &PgPool, did: &str, token: Role) -> RoleRow {
+    let mut tx = begin(pool).await.unwrap();
+    let editor = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: format!("editor {}", token.as_str()),
+            perms: Perms::of(&[Permission::InstanceRoles, Permission::CasesTriage]),
+            token: Some(token),
+            rank: Some(2),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    add_member(pool, did, Role::Triage).await.unwrap();
+    instance(pool, Actor::Operator, did, Some(editor.id))
+        .await
+        .unwrap();
+    editor
+}
+
+async fn try_create(pool: &PgPool, me: &str, token: Option<Role>) -> Result<RoleRow, TeamError> {
+    let mut tx = begin(pool).await.unwrap();
+    let r = create_role(
+        &mut tx,
+        Actor::Member(me),
+        &NewRole {
+            name: format!("made by {me} {token:?}"),
+            perms: Perms::NONE,
+            token,
+            rank: None,
+        },
+    )
+    .await;
+    finish(tx, r).await
+}
+
+/// Only an admin-token holder hands out the verifier token: a
+/// moderator-token editor cannot name it, a verifier-token editor can name
+/// no token and gets no suggestion, and nothing is written on a refusal.
+#[crate::testing::cairn_test]
+async fn only_an_admin_token_hands_out_the_verifier_token(pool: PgPool) {
+    team(&pool).await;
+    editor_with_token(&pool, "did:plc:moded", Role::Moderator).await;
+    editor_with_token(&pool, "did:plc:vered", Role::Verifier).await;
+    let before = snapshot(&pool).await;
+    assert_eq!(
+        error_of(try_create(&pool, "did:plc:moded", Some(Role::Verifier)).await),
+        "TokenNotHeld"
+    );
+    for token in [None, Some(Role::Triage), Some(Role::Verifier)] {
+        assert_eq!(
+            error_of(try_create(&pool, "did:plc:vered", token).await),
+            "TokenNotHeld",
+            "{token:?}"
+        );
+    }
+    assert_eq!(snapshot(&pool).await, before, "no rows on refusal");
+    // The moderator-token editor's suggestion is still one it covers.
+    let made = try_create(&pool, "did:plc:moded", None).await.unwrap();
+    assert_eq!(made.token, Role::Triage);
+    // The operator (an admin token) may create a verifier-token role.
+    let mut tx = begin(&pool).await.unwrap();
+    let v = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "auditors".into(),
+            perms: Perms::of(&[Permission::VerificationManage]),
+            token: Some(Role::Verifier),
+            rank: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(v.token, Role::Verifier);
+    assert!(suggested_token(Perms::all(), Role::Verifier).is_none());
+    assert_eq!(
+        suggested_token(Perms::all(), Role::Admin),
+        Some(Role::Admin)
+    );
+}
+
+/// `cairn migrate`'s repair: built-ins whose tokens were changed get their
+/// own back; the defaults that named them under another token are cleared
+/// before any is restored; a default the operator pointed at another role
+/// stands; a second run changes nothing.
+#[crate::testing::cairn_test]
+async fn the_builtin_tokens_are_reasserted(pool: PgPool) {
+    let moderator = id_of(&pool, "moderator").await;
+    let triage = id_of(&pool, "triage").await;
+    // An operator's roleAdmin role holding the roleAdmin default.
+    let mut tx = begin(&pool).await.unwrap();
+    let theirs = create_role(
+        &mut tx,
+        Actor::Operator,
+        &NewRole {
+            name: "their admins".into(),
+            perms: Perms::NONE,
+            token: Some(Role::Admin),
+            rank: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    for (sql, a, b) in [
+        // moderator and triage swapped tokens before tokens were fixed, the
+        // roleModerator default pointed at triage, roleTriage's cleared.
+        (
+            "UPDATE role SET ozone_token = $2 WHERE id = $1",
+            moderator,
+            "tools.ozone.team.defs#roleTriage",
+        ),
+        (
+            "UPDATE role SET ozone_token = $2 WHERE id = $1",
+            triage,
+            "tools.ozone.team.defs#roleModerator",
+        ),
+        (
+            "UPDATE ozone_wire_default SET role_id = $1 WHERE token = $2",
+            triage,
+            "tools.ozone.team.defs#roleModerator",
+        ),
+        (
+            "UPDATE ozone_wire_default SET role_id = NULL WHERE token = $2 AND $1 > 0",
+            1,
+            "tools.ozone.team.defs#roleTriage",
+        ),
+        (
+            "UPDATE ozone_wire_default SET role_id = $1 WHERE token = $2",
+            theirs.id,
+            "tools.ozone.team.defs#roleAdmin",
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let restored = reassert_builtin_tokens(&pool).await.unwrap();
+    let mut names: Vec<&str> = restored.iter().map(|r| r.built_in.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["moderator", "triage"]);
+    let defaults: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT token, role_id FROM ozone_wire_default ORDER BY token")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        defaults,
+        [
+            ("tools.ozone.team.defs#roleAdmin".into(), Some(theirs.id)),
+            (
+                "tools.ozone.team.defs#roleModerator".into(),
+                Some(moderator)
+            ),
+            ("tools.ozone.team.defs#roleTriage".into(), Some(triage)),
+            (
+                "tools.ozone.team.defs#roleVerifier".into(),
+                Some(id_of(&pool, "verifier").await)
+            ),
+        ]
+    );
+    for (built_in, token) in [
+        ("moderator", "tools.ozone.team.defs#roleModerator"),
+        ("triage", "tools.ozone.team.defs#roleTriage"),
+    ] {
+        let t: String = sqlx::query_scalar("SELECT ozone_token FROM role WHERE built_in = $1")
+            .bind(built_in)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(t, token, "{built_in}");
+    }
+    assert!(reassert_builtin_tokens(&pool).await.unwrap().is_empty());
 }

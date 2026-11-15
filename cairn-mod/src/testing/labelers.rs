@@ -149,30 +149,15 @@ pub fn l2_twin_key() -> SigningKey {
 }
 
 /// The contract step's uniqueness swap, which a
-/// second moderation labeler's rows need: the index step's indexes (a test
-/// database runs the sqlx files only), then every old uniqueness of
-/// [`crate::db::indexes::CONTRACT_DROPS`] dropped (a primary key swapped
-/// for its new index).
+/// second moderation labeler's rows and chat subjects need: the index
+/// step's indexes (a test database runs the sqlx files only), then every
+/// old key of [`crate::db::indexes::CONTRACT_DROPS`] the database holds,
+/// dropped as the contract step drops it ([`crate::db::contract::drop_entry`]).
 pub async fn contract_uniqueness(pool: &PgPool) {
-    use crate::db::indexes::{CONTRACT_DROPS, OldUniqueness, build};
+    use crate::db::indexes::{CONTRACT_DROPS, build};
     build(pool).await.unwrap();
     for d in CONTRACT_DROPS {
-        let sqls = match d.kind {
-            OldUniqueness::Constraint => {
-                vec![format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old)]
-            }
-            OldUniqueness::Index => vec![format!("DROP INDEX {}", d.old)],
-            OldUniqueness::PrimaryKey => vec![
-                format!("ALTER TABLE {} DROP CONSTRAINT {}", d.table, d.old),
-                format!(
-                    "ALTER TABLE {} ADD PRIMARY KEY USING INDEX {}",
-                    d.table, d.replaced_by
-                ),
-            ],
-        };
-        for sql in sqls {
-            sqlx::raw_sql(&sql).execute(pool).await.unwrap();
-        }
+        crate::db::contract::drop_entry(pool, d).await.unwrap();
     }
 }
 

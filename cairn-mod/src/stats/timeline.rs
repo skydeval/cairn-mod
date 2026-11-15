@@ -3,17 +3,13 @@
 //!
 //! Three sources, as Ozone's:
 //!
-//! 1. **Event history:** `moderation_event` rows with `subject_did = did`,
-//!    plus cairn's relay log for the DID (`hosting_event`, in place of the
-//!    `accountEvent` / `identityEvent` / `recordEvent` rows an external
-//!    service sends into an Ozone deployment's event log): `record` →
-//!    `#recordEvent` on its `uri`, `account` → `#accountEvent`, `identity`
-//!    → `#identityEvent`, `sync` not counted; account and identity rows
-//!    counted once per distinct `(kind, status, active, handle,
-//!    event_time)`, on the UTC day of the earliest copy's `received_at`.
-//!    Grouped by UTC day, path and type with `count(*)`; days descending,
-//!    then (a gap) account entries before record ones, then
-//!    path and type. A failure is the call's error.
+//! 1. **Event history:** `moderation_event` rows with `subject_did = did`
+//!    (hosting events included once written as events; the relay log
+//!    itself is not counted), purged age-assurance attempts left out.
+//!    Grouped by UTC day, record URI and type with `count(*)`, so every
+//!    account, conversation and message event of a type on a day is one
+//!    account summary; days descending, then (a gap) account entries
+//!    before record ones, then URI and type. A failure is the call's error.
 //! 2. **Account history:** none (cairn has no PDS client for it).
 //! 3. **PLC history:** for a `did:plc`, the audit log (one bounded read);
 //!    `create`, `plc_operation` and `plc_tombstone` each count on the UTC day
@@ -22,8 +18,8 @@
 //!
 //! Assembly: days in the order first met (the event days, then PLC days
 //! not already present, in log order); a PLC summary joins its day's
-//! summaries after the event ones. Only type, day, path presence and count
-//! are read; nothing is written.
+//! summaries after the event ones. Only type, day, whether the subject is a
+//! record, and count are read; nothing is written.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -92,42 +88,21 @@ impl Timeline {
     }
 }
 
-const EVENTS: &str = "WITH events AS (
-         SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-                subject_record_path AS path,
+/// The event history, grouped as Ozone's `getAccountTimeline` groups it: by
+/// day, record URI and type, so every account, conversation and message
+/// event of one type on one day is one account summary, and each record's
+/// its own. Only events are counted (hosting events are events once
+/// written), and purged age-assurance attempts are left out, as Ozone's
+/// purge deletes them.
+const EVENTS: &str = "SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                bool_or(subject_type = 'record') AS is_record,
                 CASE WHEN position('#' IN action) > 0 THEN action
                      ELSE 'tools.ozone.moderation.defs#' || action END AS event_type,
                 count(*) AS n
          FROM moderation_event
-         WHERE subject_did = $1 AND labeler_id = $2
-         GROUP BY 1, 2, 3
-     ), relay_records AS (
-         SELECT to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-                uri AS path,
-                'tools.ozone.moderation.defs#recordEvent' AS event_type,
-                count(*) AS n
-         FROM hosting_event
-         WHERE did = $1 AND kind = 'record'
-         GROUP BY 1, 2
-     ), relay_frames AS (
-         SELECT kind, min(received_at) AS at
-         FROM hosting_event
-         WHERE did = $1 AND kind IN ('account', 'identity')
-         GROUP BY kind, status, active, handle, event_time
-     ), relay_accounts AS (
-         SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-                '' AS path,
-                'tools.ozone.moderation.defs#' || kind || 'Event' AS event_type,
-                count(*) AS n
-         FROM relay_frames
-         GROUP BY 1, 3
-     )
-     SELECT day, path <> '' AS is_record, event_type, n FROM (
-         SELECT * FROM events
-         UNION ALL SELECT * FROM relay_records
-         UNION ALL SELECT * FROM relay_accounts
-     ) t
-     ORDER BY day DESC, path <> '', path, event_type";
+         WHERE subject_did = $1 AND labeler_id = $2 AND detail_purged_by IS NULL
+         GROUP BY 1, subject_uri, 3
+         ORDER BY day DESC, is_record, subject_uri, event_type";
 
 /// The PLC operation types counted, and their timeline types.
 pub fn plc_event_type(kind: &str) -> Option<&'static str> {

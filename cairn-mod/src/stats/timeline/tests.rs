@@ -73,10 +73,10 @@ fn audit(kind: &str, at: &str) -> serde_json::Value {
            "operation": {"type": kind, "sig": "x", "prev": null}})
 }
 
-/// Record and account events on two days, an account frame from
-/// two relays counted once, full NSIDs, PLC days after the event days.
+/// Record and account events on two days, each record its own summary,
+/// relay frames not counted, full NSIDs, PLC days after the event days.
 #[crate::testing::cairn_test]
-async fn events_relay_rows_and_plc_history(pool: PgPool) {
+async fn events_and_plc_history(pool: PgPool) {
     let post = TestSubject::record(DID, "app.bsky.feed.post", "1");
     let post2 = TestSubject::record(DID, "app.bsky.feed.post", "2");
     let acct = TestSubject::account(DID);
@@ -132,10 +132,9 @@ async fn events_relay_rows_and_plc_history(pool: PgPool) {
                 {"eventSubjectType": "record", "eventType": format!("{d}modEventTakedown"), "count": 1},
                 {"eventSubjectType": "account", "eventType": format!("{d}timelineEventPlcOperation"), "count": 1},
             ]},
+            // The relay log's frames are not counted: only events are.
             {"day": "2026-01-01", "summary": [
-                {"eventSubjectType": "account", "eventType": format!("{d}accountEvent"), "count": 1},
                 {"eventSubjectType": "account", "eventType": format!("{d}modEventComment"), "count": 1},
-                {"eventSubjectType": "record", "eventType": format!("{d}recordEvent"), "count": 1},
             ]},
             {"day": "2025-12-01", "summary": [
                 {"eventSubjectType": "account", "eventType": format!("{d}timelineEventPlcCreate"), "count": 1},

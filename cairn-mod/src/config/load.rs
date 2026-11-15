@@ -596,6 +596,14 @@ fn pds_identity(
         .map_err(|e| ConfigError::invalid(format!("{key}.url"), e))?;
     let did = Did::parse(&identity_field(key, t, "did")?)
         .ok_or_else(|| ConfigError::invalid(format!("{key}.did"), "not a DID"))?;
+    // A target's DID is keyed beside subjects' (the outbox rows), so it
+    // takes the subject-DID bound.
+    if !crate::model::subject::did_in_subject_bound(did.as_str()) {
+        return Err(ConfigError::invalid(
+            format!("{key}.did"),
+            "must be a did:plc, or a did:web of a host name with an optional %3A port",
+        ));
+    }
     Ok(PdsIdentity { url, did })
 }
 

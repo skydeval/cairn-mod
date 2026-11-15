@@ -11,7 +11,7 @@
           "type": "object",
           "required": ["token"],
           "properties": {
-            "token": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage"], "description": "The Ozone token." },
+            "token": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage", "tools.ozone.team.defs#roleVerifier"], "description": "The Ozone token." },
             "role": { "type": "integer", "description": "The role." }
           }
         }

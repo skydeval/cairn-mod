@@ -70,7 +70,7 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-
 # web PKI roots. The same versions reqwest already builds.
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 # The path of a JSON input error (`rules[3].url`), so XRPC validation errors
 # name where the input failed without quoting it. Already
 # built by axum.

@@ -35,9 +35,17 @@ RUN useradd --system --uid 1000 --create-home \
       --home-dir /var/lib/cairn --shell /usr/sbin/nologin cairn \
     && chmod 0750 /var/lib/cairn
 COPY --from=builder /build/target/release/cairn /usr/local/bin/cairn
+# The entrypoint script; its mode is set here so it does not depend on the
+# file's mode in the checkout.
+COPY deploy/entrypoint.sh /usr/local/bin/cairn-entrypoint
+RUN chmod 0755 /usr/local/bin/cairn-entrypoint
 USER cairn
 EXPOSE 8080
+# The entrypoint runs `cairn migrate` (with the same `--config`, wherever it
+# is given) before `cairn serve`, and starts serve only if the migrate exits
+# 0; an older image on a database a newer one migrated therefore exits 70
+# instead of serving. Every other command runs as given, so
 # `docker compose run --rm cairn migrate` and `… cairn admin …` use the same
 # image, user and mounts as the server.
-ENTRYPOINT ["cairn"]
+ENTRYPOINT ["/usr/local/bin/cairn-entrypoint"]
 CMD ["serve", "--listen", "0.0.0.0:8080"]

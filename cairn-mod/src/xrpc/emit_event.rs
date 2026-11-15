@@ -362,6 +362,18 @@ fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
         // Logged only, triage+ as in Ozone.
         | EventType::ScheduleTakedown
         | EventType::CancelScheduledTakedown => roles::require(role, P::CasesTriage),
+        // Never parsed from the wire yet (`EventType::written_live`).
+        EventType::Divert
+        | EventType::AgeAssurance
+        | EventType::AgeAssuranceOverride
+        | EventType::AgeAssurancePurge
+        | EventType::RevokeAccountCredentials
+        | EventType::Account
+        | EventType::Identity
+        | EventType::Record => Err(XrpcError::bad_request(
+            "UnsupportedEvent",
+            "this event type is not supported",
+        )),
     }
 }
 

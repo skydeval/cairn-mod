@@ -50,8 +50,12 @@ pub struct RoleCard {
     pub name: String,
     /// Its rank.
     pub rank: i32,
-    /// Its Ozone token (`admin`, `moderator`, `triage`).
+    /// Its Ozone token (`admin`, `moderator`, `triage`, `verifier`).
     pub token: &'static str,
+    /// Its Ozone token as the wire names it (`roleVerifier`).
+    pub token_label: &'static str,
+    /// A built-in role: its token is fixed, shown read-only with no field.
+    pub built_in: bool,
     /// Members holding it (instance or labeler).
     pub members: i64,
     /// The instance-scope boxes.
@@ -77,6 +81,32 @@ pub struct WireLine {
     pub options: Vec<String>,
 }
 
+/// One option of a token select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenOption {
+    /// The form value (`admin`, …).
+    pub value: &'static str,
+    /// The wire name (`roleAdmin`, …).
+    pub label: &'static str,
+}
+
+/// Every token, one option each ([`Role::ALL`]).
+pub fn token_options() -> Vec<TokenOption> {
+    Role::ALL
+        .into_iter()
+        .map(|r| TokenOption {
+            value: tier(r),
+            label: token_label(r),
+        })
+        .collect()
+}
+
+/// A token as the wire names it, without the lexicon prefix.
+fn token_label(r: Role) -> &'static str {
+    let t = r.token();
+    t.strip_prefix("tools.ozone.team.defs#").unwrap_or(t)
+}
+
 /// The Roles tab.
 #[derive(Template)]
 #[template(path = "roles.html")]
@@ -99,6 +129,8 @@ pub struct RolesTemplate<'a> {
     pub new_labeler: Vec<PermBox>,
     /// The wire defaults.
     pub wire: Vec<WireLine>,
+    /// The token selects' options.
+    pub tokens: Vec<TokenOption>,
 }
 
 const LOCK_OWNER: &str = "the owner role cannot be changed";
@@ -205,6 +237,8 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
                 name: r.name.clone(),
                 rank: r.rank,
                 token: tier(r.token),
+                token_label: token_label(r.token),
+                built_in: r.built_in.is_some(),
                 members: counts
                     .iter()
                     .find(|(id, _)| *id == r.id)
@@ -217,7 +251,7 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             }
         })
         .collect();
-    let wire = [Role::Admin, Role::Moderator, Role::Triage]
+    let wire = Role::ALL
         .into_iter()
         .map(|t| WireLine {
             token: tier(t),
@@ -252,6 +286,7 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             new_instance: boxes(Perms::NONE, can_edit, mine, Scope::Instance),
             new_labeler: boxes(Perms::NONE, can_edit, mine, Scope::Labeler),
             wire,
+            tokens: token_options(),
         },
     ))
 }

@@ -1,2 +1,3 @@
 target
-deploy
+deploy/*
+!deploy/entrypoint.sh

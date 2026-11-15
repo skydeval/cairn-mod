@@ -260,6 +260,8 @@ pub fn manageable_roles(role: Role) -> &'static [&'static str] {
         Role::Admin => &ROLES,
         Role::Moderator => &[ROLE_MODERATOR, ROLE_TRIAGE],
         Role::Triage => &[ROLE_TRIAGE],
+        // Outside the admin, moderator, triage chain, as in Ozone.
+        Role::Verifier => &[ROLE_VERIFIER],
     }
 }
 

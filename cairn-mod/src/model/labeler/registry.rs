@@ -109,6 +109,10 @@ pub struct Identity {
     /// Its account's handle, when stored (a cairn-hosted document names it
     /// in `alsoKnownAs`).
     pub handle: Option<String>,
+    /// The DID document an imported identity was published with, served
+    /// with only cairn's own entries reconciled; `None` for every identity
+    /// cairn did not import.
+    pub did_document_base: Option<serde_json::Value>,
 }
 
 /// What a cairn-hosted `did:web` serves while cairn creates its account
@@ -253,13 +257,14 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<serde_json::Value>,
     );
     let rows: Vec<IdRow> = sqlx::query_as(
         "SELECT i.id, i.uuid::text, i.side, i.did, i.origin, i.host, i.doc_mode, i.pds_url,
                 i.repo_key,
                 (SELECT k.public_key FROM labeler_key k
                  WHERE k.identity_id = i.id AND k.state = 'active'),
-                i.handle
+                i.handle, i.did_document_base
          FROM labeler_identity i WHERE i.labeler_id = $1
          ORDER BY i.side = 'private', i.id",
     )
@@ -281,6 +286,7 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
                 repo_key,
                 active_key,
                 handle,
+                did_document_base,
             )| {
                 Ok(Identity {
                     id,
@@ -300,6 +306,7 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
                     repo_key,
                     active_key,
                     handle,
+                    did_document_base,
                 })
             },
         )

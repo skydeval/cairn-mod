@@ -97,10 +97,12 @@ pub fn assert_protected_action(
             return Err(refuse());
         }
         if rule.roles.is_some() {
+            // A verifier's token is judged at the triage tier, where the
+            // token order ranks it, never passing a role-gated tag outright.
             let need = match role {
                 Role::Admin => ROLE_ADMIN,
                 Role::Moderator => ROLE_MODERATOR,
-                Role::Triage => ROLE_TRIAGE,
+                Role::Triage | Role::Verifier => ROLE_TRIAGE,
             };
             if !has(rule.roles.as_ref(), need) {
                 return Err(refuse());

@@ -486,6 +486,27 @@ pub async fn delete(
             .await?
             .rows_affected();
     }
+    // Rows that name one of its events, before the events: outside-call
+    // intents (a recorded one names its event), age-assurance details and
+    // CDN invalidations.
+    for sql in [
+        "DELETE FROM outside_call_intent
+         WHERE labeler_id = $1
+            OR event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
+        "DELETE FROM age_assurance_detail
+         WHERE labeler_id = $1
+            OR event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
+        "DELETE FROM cdn_invalidation
+         WHERE labeler_id = $1
+            OR event_id IN (SELECT id FROM moderation_event WHERE labeler_id = $1)",
+    ] {
+        rows += run(&mut *conn, sql, id).await?;
+    }
+    // A verification is the instance's and outlives the labeler that acted.
+    sqlx::query("UPDATE verification SET acted_via = NULL WHERE acted_via = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     for sql in [
         "DELETE FROM set_value
          WHERE labeler_id = $1 OR set_id IN (SELECT id FROM set_detail WHERE labeler_id = $1)",

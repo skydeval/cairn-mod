@@ -11,7 +11,9 @@
         "labels.system", "takedowns", "takedowns.feedgen", "mutes", "reindex.resolve", "email",
         "email.send", "scheduled", "settings", "settings.admin", "sets", "safelink", "stats",
         "stats.moderators", "stats.refresh", "team.assign", "labeler.definitions",
-        "labeler.setup", "labeler.publish", "horizon.reveal"
+        "labeler.setup", "labeler.publish", "horizon.reveal", "verification.manage",
+        "privacy.view", "divert", "age_assurance.override", "age_assurance.purge",
+        "credentials.revoke", "chat.context"
       ]
     },
     "permissionView": {
@@ -33,7 +35,7 @@
         "name": { "type": "string", "description": "Its name, unique." },
         "rank": { "type": "integer", "minimum": 0, "description": "Its position: 0 is the highest." },
         "permissions": { "type": "array", "items": { "type": "ref", "ref": "#permission" }, "description": "Its permissions." },
-        "ozoneToken": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage"], "description": "The Ozone role token it shows as on the Ozone API, and the caller's tier in the stored-token checks." },
+        "ozoneToken": { "type": "string", "knownValues": ["tools.ozone.team.defs#roleAdmin", "tools.ozone.team.defs#roleModerator", "tools.ozone.team.defs#roleTriage", "tools.ozone.team.defs#roleVerifier"], "description": "The Ozone role token it shows as on the Ozone API, and the caller's tier in the stored-token checks." },
         "builtIn": { "type": "boolean", "description": "One of owner, admin, moderator, triage." },
         "assignedCount": { "type": "integer", "minimum": 0, "description": "Members holding it, as instance role or on a labeler." }
       }

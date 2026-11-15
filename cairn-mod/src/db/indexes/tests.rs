@@ -2,6 +2,25 @@ use sqlx::PgPool;
 
 use super::*;
 
+/// The listed indexes that replace no old key: the re-sign's read path, the
+/// message key (new), and the prefix keys whose old keys stay until every
+/// query of theirs states the prefix form, without which those queries
+/// would lose their index.
+const REPLACE_NOTHING: [&str; 12] = [
+    "label_signed_by_key_idx",
+    "moderation_event_message_left_idx",
+    "moderation_event_subject_left_idx",
+    "moderation_event_report_type_left_idx",
+    "moderation_event_mod_tool_batch_id_left_idx",
+    "label_uri_left_idx",
+    "label_key_left_idx",
+    "expiring_tag_subject_left_idx",
+    "report_subject_left_idx",
+    "report_appeal_subject_left_idx",
+    "report_record_path_left_idx",
+    "enforcement_outbox_record_left_idx",
+];
+
 async fn indexdef(pool: &PgPool, name: &str) -> Option<String> {
     sqlx::query_scalar("SELECT pg_get_indexdef(to_regclass($1))")
         .bind(name)
@@ -27,12 +46,24 @@ async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
     for idx in LABELER_INDEXES {
         let def = indexdef(&pool, idx.name).await.expect(idx.name);
         assert!(def.contains(&format!(" ON public.{} ", idx.table)), "{def}");
-        let unique = idx.name != "label_signed_by_key_idx";
+        let unique = idx.create.starts_with("CREATE UNIQUE INDEX");
         assert_eq!(def.starts_with("CREATE UNIQUE INDEX"), unique, "{def}");
         if unique {
             assert!(def.contains("(labeler_id, "), "labeler_id leads: {def}");
         }
     }
+    // The subject lookup keys are not unique, and each subject prefix is
+    // followed by its digest.
+    let status = indexdef(&pool, "moderation_subject_status_subject_idx")
+        .await
+        .unwrap();
+    assert!(
+        status.ends_with(
+            "(did, \"left\"(record_path, 64), cairn_key_digest(record_path), \
+             \"left\"(convo_id, 64), cairn_key_digest(convo_id))"
+        ),
+        "{status}"
+    );
     // The step's advisory lock went back with the step.
     let held: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = $1::oid
@@ -51,7 +82,7 @@ async fn the_step_builds_every_index_and_a_rerun_leaves_them(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn an_invalid_index_is_dropped_and_rebuilt(pool: PgPool) {
     build(&pool).await.unwrap();
-    let name = "moderation_subject_status_labeler_subject_idx";
+    let name = "moderation_subject_status_subject_idx";
     sqlx::raw_sql(&format!("DROP INDEX CONCURRENTLY {name}"))
         .execute(&pool)
         .await
@@ -95,7 +126,7 @@ async fn an_invalid_index_is_dropped_and_rebuilt(pool: PgPool) {
     assert!(not_ready(&pool).await.unwrap().is_empty());
     let def = indexdef(&pool, name).await.unwrap();
     assert!(
-        def.ends_with("(labeler_id, did, record_path)"),
+        def.contains("(did, \"left\"(record_path, 64)"),
         "the real definition: {def}"
     );
 }
@@ -144,8 +175,11 @@ async fn a_failed_step_names_the_index_and_the_next_run_resumes(pool: PgPool) {
     assert!(not_ready(&pool).await.unwrap().is_empty());
 }
 
-/// Every old uniqueness the contract step drops exists under
-/// the listed name and kind, and each new unique index replaces exactly one.
+/// Every old key the contract step drops is replaced by a listed index on
+/// its table; one the migrations built exists under the listed name and
+/// kind; one only an earlier index step built is absent here and no longer
+/// listed; and every listed index replaces some entry, but those that
+/// replace nothing.
 #[crate::testing::cairn_test]
 async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
     for d in CONTRACT_DROPS {
@@ -155,6 +189,19 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
                 .any(|i| i.name == d.replaced_by && i.table == d.table),
             "{d:?}"
         );
+        if d.built_by == BuiltBy::IndexStep {
+            assert!(
+                !LABELER_INDEXES.iter().any(|i| i.name == d.old),
+                "{d:?} left the list"
+            );
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(d.old)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert!(!present, "{d:?} is absent on the template");
+            continue;
+        }
         let contype: Option<String> = sqlx::query_scalar(
             "SELECT contype::text FROM pg_constraint
              WHERE conname = $1 AND conrelid = to_regclass($2)",
@@ -180,15 +227,21 @@ async fn the_contract_list_names_every_old_uniqueness(pool: PgPool) {
                 assert_eq!(contype, None, "{d:?} is no constraint");
                 assert_eq!(unique_index, Some(true), "{d:?}");
             }
+            OldUniqueness::PlainIndex => {
+                assert_eq!(contype, None, "{d:?} is no constraint");
+                assert_eq!(unique_index, Some(false), "{d:?}");
+            }
         }
     }
-    let unique_new: Vec<&str> = LABELER_INDEXES
-        .iter()
-        .map(|i| i.name)
-        .filter(|n| *n != "label_signed_by_key_idx")
-        .collect();
-    let replaced: Vec<&str> = CONTRACT_DROPS.iter().map(|d| d.replaced_by).collect();
-    assert_eq!(unique_new, replaced);
+    for i in LABELER_INDEXES {
+        let replaces = CONTRACT_DROPS.iter().any(|d| d.replaced_by == i.name);
+        assert_eq!(
+            replaces,
+            !REPLACE_NOTHING.contains(&i.name),
+            "{} and the contract list",
+            i.name
+        );
+    }
     // The foreign keys the contract validates are there, not yet valid.
     for (table, fk) in NOT_VALID_FOREIGN_KEYS {
         let valid: Option<bool> = sqlx::query_scalar(
