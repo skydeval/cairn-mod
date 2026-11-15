@@ -62,8 +62,7 @@ async fn event(
             t,
             &Takedown {
                 labeler_id: crate::model::labeler::PRIMARY,
-                did: AUTHOR,
-                uri: None,
+                subject: &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
                 record_cid: None,
                 event_id: w.event_id,
                 suspend: duration.is_some(),
@@ -365,8 +364,10 @@ async fn timed_takedown(pool: &PgPool, subject: &Subject, flag_uri: &str) {
         &matched(),
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
-            did: AUTHOR,
-            uri: uri.as_deref(),
+            subject: &crate::model::subject::Enforceable::from_enforcement_row(
+                AUTHOR,
+                uri.as_deref(),
+            ),
             record_cid: None,
             event_id: w.event_id,
             suspend: uri.is_none(),

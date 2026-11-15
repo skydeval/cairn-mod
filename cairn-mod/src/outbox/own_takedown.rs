@@ -256,7 +256,8 @@ impl OwnTakedownRule {
     ) -> Result<Vec<LabelRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT src, uri, cid, neg, cts::timestamptz FROM label
-             WHERE val = $3 AND (uri = $1 OR uri = $2)
+             WHERE val = $3 AND ((left(uri, 512) = left($1, 512) AND cairn_key_digest(uri) = cairn_key_digest($1) AND uri = $1)
+                    OR (left(uri, 512) = left($2, 512) AND cairn_key_digest(uri) = cairn_key_digest($2) AND uri = $2))
              ORDER BY src, uri, cid, id",
         )
         .bind(uri)
@@ -394,8 +395,10 @@ impl OwnTakedownCheck for OwnTakedownRule {
                     coalesce(bool_or(kind <> 'account'), false)
              FROM enforcement_outbox
              WHERE (target_url = ANY($1) OR target_did = ANY($1))
+               AND target_kind = 'pds'
                AND ((kind = 'account' AND did = $2)
-                    OR (kind = 'record' AND uri = $3)
+                    OR (kind = 'record' AND left(uri, 512) = left($3, 512)
+                        AND cairn_key_digest(uri) = cairn_key_digest($3) AND uri = $3)
                     OR (kind = 'blob' AND did = $2 AND blob_cid = $4))
                AND (applied OR pushed_applied OR pushed_generation < generation
                     OR uncertain_until <> '-infinity' OR dead OR reconcile_failed
@@ -430,7 +433,8 @@ impl OwnTakedownCheck for OwnTakedownRule {
              latest AS (
                  SELECT DISTINCT ON (src, uri, cid) neg, cts, exp
                  FROM label
-                 WHERE val = $3 AND (uri = $1 OR uri = $2)
+                 WHERE val = $3 AND ((left(uri, 512) = left($1, 512) AND cairn_key_digest(uri) = cairn_key_digest($1) AND uri = $1)
+                    OR (left(uri, 512) = left($2, 512) AND cairn_key_digest(uri) = cairn_key_digest($2) AND uri = $2))
                  ORDER BY src, uri, cid, id DESC)
              SELECT EXISTS (
                  SELECT 1 FROM latest, now

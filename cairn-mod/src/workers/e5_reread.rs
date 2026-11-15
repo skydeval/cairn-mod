@@ -184,7 +184,13 @@ where
                AND (s.e5_reread_next_at <= clock_timestamp()
                     OR EXISTS (
                         SELECT 1 FROM label l
-                        WHERE l.val = $1 AND l.neg AND (l.uri = s.uri OR l.uri = s.did)
+                        WHERE l.val = $1 AND l.neg
+                          AND ((left(l.uri, 512) = left(s.uri, 512)
+                                AND cairn_key_digest(l.uri) = cairn_key_digest(s.uri)
+                                AND l.uri = s.uri)
+                               OR (left(l.uri, 512) = left(s.did, 512)
+                                   AND cairn_key_digest(l.uri) = cairn_key_digest(s.did)
+                                   AND l.uri = s.did))
                           AND l.cts::timestamptz > s.e5_reread_last_attempt_at
                           AND l.cts::timestamptz
                               <= clock_timestamp() - $2 * interval '1 second'))

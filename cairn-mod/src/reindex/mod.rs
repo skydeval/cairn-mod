@@ -37,7 +37,8 @@ use sqlx::{PgConnection, PgPool};
 use crate::db::txn::{OrderedTx, TxError};
 use crate::model::label_values::TAKEDOWN;
 use crate::model::labels::StoredLabel;
-use crate::model::subject::Subject;
+use crate::model::labels::keys::uri_sql;
+use crate::model::subject::Enforceable;
 
 /// Each subject is asked at most this often.
 pub const ASK_EVERY: TimeDelta = TimeDelta::minutes(1);
@@ -206,16 +207,19 @@ pub async fn takedown_active(
     uri: &str,
     except: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM (
-                 SELECT DISTINCT ON (src, cid) src, neg FROM label
-                 WHERE uri = $1 AND val = $2 ORDER BY src, cid, id DESC) l
-             WHERE NOT l.neg AND l.src IS DISTINCT FROM $3)",
+    let key = uri_sql("", uri);
+    key.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM (
+                     SELECT DISTINCT ON (src, cid) src, neg FROM label
+                     WHERE val = $1 AND {} ORDER BY src, cid, id DESC) l
+                 WHERE NOT l.neg AND l.src IS DISTINCT FROM $2)",
+            key.render(3)
+        ))
+        .bind(TAKEDOWN)
+        .bind(except),
     )
-    .bind(uri)
-    .bind(TAKEDOWN)
-    .bind(except)
     .fetch_one(conn)
     .await
 }
@@ -232,17 +236,20 @@ pub async fn prism_removing_stands(
     uri: &str,
     except: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM (
-                 SELECT DISTINCT ON (src, cid) src, neg FROM label
-                 WHERE uri = $1 AND val = $2 ORDER BY src, cid, id DESC) l
-             JOIN labeler_identity i ON i.did = l.src AND i.prism_confirmed_at IS NOT NULL
-             WHERE NOT l.neg AND l.src IS DISTINCT FROM $3)",
+    let key = uri_sql("", uri);
+    key.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM (
+                     SELECT DISTINCT ON (src, cid) src, neg FROM label
+                     WHERE val = $1 AND {} ORDER BY src, cid, id DESC) l
+                 JOIN labeler_identity i ON i.did = l.src AND i.prism_confirmed_at IS NOT NULL
+                 WHERE NOT l.neg AND l.src IS DISTINCT FROM $2)",
+            key.render(3)
+        ))
+        .bind(TAKEDOWN)
+        .bind(except),
     )
-    .bind(uri)
-    .bind(TAKEDOWN)
-    .bind(except)
     .fetch_one(conn)
     .await
 }
@@ -264,14 +271,18 @@ pub async fn overlap_identities(
     conn: &mut PgConnection,
     uri: &str,
 ) -> Result<Vec<i64>, sqlx::Error> {
-    let rows: Vec<(String, String, bool, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT src, cid, neg, cts::timestamptz FROM label
-         WHERE uri = $1 AND val = $2 ORDER BY src, cid, id",
-    )
-    .bind(uri)
-    .bind(TAKEDOWN)
-    .fetch_all(&mut *conn)
-    .await?;
+    let key = uri_sql("", uri);
+    let rows: Vec<(String, String, bool, DateTime<Utc>)> = key
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT src, cid, neg, cts::timestamptz FROM label
+                 WHERE val = $1 AND {} ORDER BY src, cid, id",
+                key.render(2)
+            ))
+            .bind(TAKEDOWN),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
     let srcs = overlap_srcs(&rows);
     sqlx::query_scalar("SELECT id FROM labeler_identity WHERE did = ANY($1) ORDER BY id")
         .bind(&srcs)
@@ -351,6 +362,11 @@ pub async fn open_for_negations(
     {
         let subject = l.label.uri.as_str();
         let src = l.label.src.as_str();
+        // prism resolves and indexes only subjects within the syntax
+        // bounds, so there is nothing to re-index for another.
+        if !within_syntax_bounds(subject) {
+            continue;
+        }
         if confirmed_at_prism(&mut *conn, src).await?
             && prism_removing_stands(&mut *conn, subject, Some(src)).await?
         {
@@ -393,17 +409,45 @@ pub async fn open_for_negations(
 /// # Errors
 ///
 /// The chain-tip lock is not held, or a database error.
-pub async fn delete_for_takedown(tx: &mut OrderedTx, subject: &Subject) -> Result<u64, TxError> {
+pub async fn delete_for_takedown(
+    tx: &mut OrderedTx,
+    subject: &Enforceable,
+) -> Result<u64, TxError> {
     let conn = tx.after_chain_tip()?;
-    Ok(sqlx::query(
-        "DELETE FROM prism_reindex_check
-         WHERE subject_did = $1 AND ($2::text IS NULL OR subject_uri = $2)",
-    )
-    .bind(subject.did())
-    .bind(subject.uri())
-    .execute(conn)
-    .await?
-    .rows_affected())
+    let deleted = match subject {
+        Enforceable::Account { did } => {
+            sqlx::query("DELETE FROM prism_reindex_check WHERE subject_did = $1")
+                .bind(did)
+                .execute(conn)
+                .await?
+        }
+        Enforceable::Record { did, uri, .. } => {
+            sqlx::query(
+                "DELETE FROM prism_reindex_check WHERE subject_did = $1 AND subject_uri = $2",
+            )
+            .bind(did)
+            .bind(uri)
+            .execute(conn)
+            .await?
+        }
+    };
+    Ok(deleted.rows_affected())
+}
+
+/// Whether a label subject (a DID or a record URI) is one prism can
+/// resolve and index: a DID within the subject-DID bound and, for a URI, a
+/// well-formed record AT-URI. Re-index checks and notes are only kept for
+/// such subjects, so their unique keys stay within their bounds.
+pub fn within_syntax_bounds(subject: &str) -> bool {
+    if !subject.starts_with("at://") {
+        return crate::model::subject::did_in_subject_bound(subject);
+    }
+    proto_blue::syntax::AtUri::new(subject).is_ok_and(|u| {
+        crate::model::subject::did_in_subject_bound(u.authority())
+            && u.collection().is_some()
+            && u.rkey().is_some()
+            && u.fragment().is_none()
+    })
 }
 
 /// Write a note for the subject, unless its DID is being purged or was
@@ -417,7 +461,7 @@ pub(crate) async fn write_note(
     verified: bool,
     prism_last_answer: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    if crate::purge::marked(&mut *conn, did).await? {
+    if crate::purge::marked(&mut *conn, did).await? || !within_syntax_bounds(uri.unwrap_or(did)) {
         return Ok(false);
     }
     sqlx::query(
@@ -489,7 +533,7 @@ pub struct Note {
     pub created_at: DateTime<Utc>,
 }
 
-/// The notes shown now for one subject (`uri` `None`: the account):
+/// The notes shown now for one subject:
 /// unresolved, and with no later takedown of their subject that wrote a
 /// `!takedown` (a record takedown, or an account takedown with no
 /// duration).
@@ -499,28 +543,36 @@ pub struct Note {
 /// A database error.
 pub async fn shown_notes(
     conn: &mut PgConnection,
-    did: &str,
-    uri: Option<&str>,
+    subject: &Enforceable,
 ) -> Result<Vec<Note>, sqlx::Error> {
-    sqlx::query_as(
+    // The notes table holds enforceable subjects only: no URI is the
+    // account.
+    sqlx::query_as(&format!(
         "SELECT n.id, n.subject_did, n.subject_uri, n.cause, n.verified, n.prism_last_answer,
                 n.created_at
          FROM prism_reindex_note n
-         WHERE n.subject_did = $1 AND n.subject_uri IS NOT DISTINCT FROM $2
+         WHERE n.subject_did = $1 AND coalesce(n.subject_uri, '') = $2
            AND n.resolved_by IS NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM moderation_event e
-               WHERE e.id > n.event_id_at_write AND e.action = 'modEventTakedown'
-                 AND e.subject_did = n.subject_did
-                 AND e.subject_uri IS NOT DISTINCT FROM n.subject_uri
-                 AND (n.subject_uri IS NOT NULL OR coalesce(e.duration_in_hours, 0) <= 0))
-         ORDER BY n.id",
-    )
-    .bind(did)
-    .bind(uri)
+           AND {LATER_TAKEDOWN}
+         ORDER BY n.id"
+    ))
+    .bind(subject.did())
+    .bind(subject.uri().unwrap_or_default())
     .fetch_all(conn)
     .await
 }
+
+/// No later takedown of note `n`'s subject, of the note's kind, that wrote
+/// a `!takedown` (a record takedown, or an account takedown with no
+/// duration).
+const LATER_TAKEDOWN: &str = "NOT EXISTS (
+     SELECT 1 FROM moderation_event e
+     WHERE e.id > n.event_id_at_write AND e.action = 'modEventTakedown'
+       AND e.subject_did = n.subject_did
+       AND e.subject_type = CASE WHEN coalesce(n.subject_uri, '') = '' THEN 'account'
+                                 ELSE 'record' END
+       AND coalesce(e.subject_uri, '') = coalesce(n.subject_uri, '')
+       AND (e.subject_type = 'record' OR coalesce(e.duration_in_hours, 0) <= 0))";
 
 /// Every note shown now, on any subject (the Outbox screen), by the same
 /// rule as [`shown_notes`].
@@ -529,19 +581,13 @@ pub async fn shown_notes(
 ///
 /// A database error.
 pub async fn all_shown_notes(conn: &mut PgConnection) -> Result<Vec<Note>, sqlx::Error> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT n.id, n.subject_did, n.subject_uri, n.cause, n.verified, n.prism_last_answer,
                 n.created_at
          FROM prism_reindex_note n
-         WHERE n.resolved_by IS NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM moderation_event e
-               WHERE e.id > n.event_id_at_write AND e.action = 'modEventTakedown'
-                 AND e.subject_did = n.subject_did
-                 AND e.subject_uri IS NOT DISTINCT FROM n.subject_uri
-                 AND (n.subject_uri IS NOT NULL OR coalesce(e.duration_in_hours, 0) <= 0))
-         ORDER BY n.id",
-    )
+         WHERE n.resolved_by IS NULL AND {LATER_TAKEDOWN}
+         ORDER BY n.id"
+    ))
     .fetch_all(conn)
     .await
 }

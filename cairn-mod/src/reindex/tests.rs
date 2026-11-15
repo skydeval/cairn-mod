@@ -315,9 +315,19 @@ async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(p
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
     let post = crate::model::subject::Subject::record(&public_post()).unwrap();
-    assert_eq!(delete_for_takedown(&mut tx, &post).await.unwrap(), 1);
+    assert_eq!(
+        delete_for_takedown(&mut tx, &post.enforceable().unwrap())
+            .await
+            .unwrap(),
+        1
+    );
     let account = crate::model::subject::Subject::account(AUTHOR).unwrap();
-    assert_eq!(delete_for_takedown(&mut tx, &account).await.unwrap(), 2);
+    assert_eq!(
+        delete_for_takedown(&mut tx, &account.enforceable().unwrap())
+            .await
+            .unwrap(),
+        2
+    );
     tx.commit().await.unwrap();
     assert!(checks(&pool).await.is_empty());
 }
@@ -730,10 +740,16 @@ async fn the_fallback_steps_read_e5_then_the_pds(pool: PgPool) {
     // E5 serving the subject hid the earlier note.
     let mut c = pool.acquire().await.unwrap();
     assert!(
-        shown_notes(&mut c, AUTHOR, Some(&private_post()))
-            .await
-            .unwrap()
-            .is_empty()
+        shown_notes(
+            &mut c,
+            &crate::model::subject::Enforceable::from_enforcement_row(
+                AUTHOR,
+                Some(&private_post())
+            )
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -994,10 +1010,16 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
         .unwrap()
     );
     assert_eq!(
-        shown_notes(&mut c, AUTHOR, Some(&private_post()))
-            .await
-            .unwrap()
-            .len(),
+        shown_notes(
+            &mut c,
+            &crate::model::subject::Enforceable::from_enforcement_row(
+                AUTHOR,
+                Some(&private_post())
+            )
+        )
+        .await
+        .unwrap()
+        .len(),
         1
     );
     EventFixture::new(
@@ -1007,10 +1029,16 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     .insert(&pool)
     .await;
     assert!(
-        shown_notes(&mut c, AUTHOR, Some(&private_post()))
-            .await
-            .unwrap()
-            .is_empty()
+        shown_notes(
+            &mut c,
+            &crate::model::subject::Enforceable::from_enforcement_row(
+                AUTHOR,
+                Some(&private_post())
+            )
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
 
     write_note(
@@ -1023,7 +1051,13 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     )
     .await
     .unwrap();
-    let id = shown_notes(&mut c, AUTHOR, None).await.unwrap()[0].id;
+    let id = shown_notes(
+        &mut c,
+        &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
+    )
+    .await
+    .unwrap()[0]
+        .id;
     assert_eq!(
         resolve_note(&pool, id, "operator", "re-indexed by hand")
             .await
@@ -1074,7 +1108,15 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
             .unwrap(),
         1
     );
-    assert!(shown_notes(&mut c, AUTHOR, None).await.unwrap().is_empty());
+    assert!(
+        shown_notes(
+            &mut c,
+            &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None)
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
 
     exec(
         &pool,
@@ -1123,7 +1165,12 @@ async fn a_zero_duration_account_takedown_hides_the_accounts_note(pool: PgPool) 
             &format!("UPDATE moderation_event SET duration_in_hours = {hours} WHERE id = {id}"),
         )
         .await;
-        let shown = shown_notes(&mut c, AUTHOR, None).await.unwrap();
+        let shown = shown_notes(
+            &mut c,
+            &crate::model::subject::Enforceable::from_enforcement_row(AUTHOR, None),
+        )
+        .await
+        .unwrap();
         assert_eq!(shown.is_empty(), hides, "a {hours}-hour takedown");
     }
 }

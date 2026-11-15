@@ -20,6 +20,8 @@
 //! is refused a private subject before any read or lock
 //! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`).
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use crate::config::Config;
 use crate::error::XrpcError;
 use crate::model::labeler::keyring::{Blocked, KeyRing};
 use crate::model::labeler::{Live, PRIMARY};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 
 /// The `service_state` key holding both labelers' DIDs.
 pub const LABELER_DIDS_KEY: &str = "labeler_dids";
@@ -45,9 +47,14 @@ pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 /// record and every account (DID) to the public one. By subject, never by
 /// value.
 pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
-    match subject.record_path() {
-        Some(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
-        _ => LabelerKind::Public,
+    match subject.kind() {
+        SubjectKind::Record(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => {
+            LabelerKind::Private
+        }
+        SubjectKind::Record(_)
+        | SubjectKind::Account
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. } => LabelerKind::Public,
     }
 }
 
@@ -315,7 +322,11 @@ impl Labelers {
     ///
     /// As [`Labelers::route_uri`].
     pub fn route(&self, labeler_id: i64, subject: &Subject) -> Result<LabelerIdentity, RouteError> {
-        self.route_uri(labeler_id, &subject.label_uri())
+        // A chat subject routes as its DID: public.
+        let uri = subject
+            .label_target()
+            .unwrap_or_else(|| subject.did().to_owned());
+        self.route_uri(labeler_id, &uri)
     }
 
     /// Labeler `labeler_id`'s identities, the public one first (empty for a
@@ -503,7 +514,10 @@ mod tests {
         assert_eq!(kind_for_subject(&public), LabelerKind::Public);
         assert_eq!(kind_for_subject(&account), LabelerKind::Public);
         for s in [&private, &public, &account] {
-            assert_eq!(kind_for_uri(&s.label_uri()), kind_for_subject(s));
+            assert_eq!(
+                kind_for_uri(&s.label_target().unwrap()),
+                kind_for_subject(s)
+            );
         }
         // Any tools.kryphocron.* collection, as prism binds it; nothing else.
         assert_eq!(
@@ -523,7 +537,7 @@ mod tests {
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
         assert_eq!(l.for_subject(&private).did, "did:web:b");
-        assert_eq!(l.did_for_uri(&public.label_uri()), "did:web:a");
+        assert_eq!(l.did_for_uri(&public.label_target().unwrap()), "did:web:a");
         assert_eq!(l.did_for_uri(did), "did:web:a");
     }
 

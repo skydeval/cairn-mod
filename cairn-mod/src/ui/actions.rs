@@ -449,9 +449,10 @@ impl ActionPanel {
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
         }
-        if s.role.has(Permission::ReindexResolve) {
-            let uri = subject.uri();
-            p.resolvable_notes = reindex::shown_notes(&mut conn, did, uri.as_deref())
+        if s.role.has(Permission::ReindexResolve)
+            && let Some(e) = subject.enforceable()
+        {
+            p.resolvable_notes = reindex::shown_notes(&mut conn, &e)
                 .await?
                 .iter()
                 .map(|n| n.id)

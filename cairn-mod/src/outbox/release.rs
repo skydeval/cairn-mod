@@ -67,7 +67,7 @@ use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
 use crate::model::labels::{LabelError, Labelers, StoredLabel, emit_for_event, negate_active};
 use crate::model::snapshot::takedown_reread;
-use crate::model::subject::Subject;
+use crate::model::subject::{Enforceable, Subject};
 use crate::outbox::rows::{self, RowsWritten};
 
 /// How often the release checks the pending entries.
@@ -93,17 +93,12 @@ pub enum Reversal {
 }
 
 /// The labels a reversal negates on `subject`.
-fn values(subject: &Subject) -> &'static [&'static str] {
-    if subject.is_record() {
-        &[TAKEDOWN]
-    } else {
-        &[TAKEDOWN, SUSPEND]
+fn values(subject: &Enforceable) -> &'static [&'static str] {
+    match subject {
+        Enforceable::Record { .. } => &[TAKEDOWN],
+        Enforceable::Account { .. } => &[TAKEDOWN, SUSPEND],
     }
 }
-
-/// The SQL test of "may still be applied" on an outbox row `o`.
-const MAY_BE_APPLIED: &str = "(o.applied OR o.pushed_applied OR o.pushed_generation < o.generation
-      OR o.uncertain_until <> '-infinity' OR o.dead OR o.reconcile_failed)";
 
 /// Whether `did` carries an active `!takedown` from any identity of the
 /// instance (a pending negation still counts).
@@ -128,13 +123,13 @@ pub async fn defer_or_negate(
     tx: &mut OrderedTx,
     labelers: &Labelers,
     ev: &Event,
+    subject: &Enforceable,
     written: &Written,
     rows: &RowsWritten,
 ) -> Result<Reversal, LabelError> {
-    let subject = &ev.subject;
     let uri = subject.uri();
     let now = written.created_at;
-    let src = labelers.route(ev.labeler_id, subject)?.did.clone();
+    let src = labelers.route(ev.labeler_id, &ev.subject)?.did.clone();
     let mut entries = 0;
     {
         let conn = tx.after_chain_tip()?;
@@ -146,7 +141,7 @@ pub async fn defer_or_negate(
                  VALUES ('own', $1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(subject.did())
-            .bind(&uri)
+            .bind(uri)
             .bind(written.event_id)
             .bind(c.id)
             .bind(c.generation)
@@ -160,8 +155,7 @@ pub async fn defer_or_negate(
         // subject removed while a prism-removing takedown stands; otherwise
         // the negation waits for the row's lift.
         if !rows.held.is_empty()
-            && !crate::reindex::prism_removing_stands(conn, &subject.label_uri(), Some(&src))
-                .await?
+            && !crate::reindex::prism_removing_stands(conn, subject.label_uri(), Some(&src)).await?
         {
             for id in &rows.held {
                 sqlx::query(
@@ -171,7 +165,7 @@ pub async fn defer_or_negate(
                      VALUES ('other_holder', $1, $2, $3, $4, $5, $6)",
                 )
                 .bind(subject.did())
-                .bind(&uri)
+                .bind(uri)
                 .bind(written.event_id)
                 .bind(id)
                 .bind(now)
@@ -184,8 +178,9 @@ pub async fn defer_or_negate(
         if uri.is_some() && !did_taken_down(conn, subject.did()).await? {
             let held: Vec<i64> = sqlx::query_scalar(&format!(
                 "SELECT o.id FROM enforcement_outbox o
-                 WHERE o.kind = 'account' AND o.did = $1 AND {MAY_BE_APPLIED}
-                 ORDER BY o.id"
+                 WHERE o.kind = 'account' AND o.did = $1 AND o.target_kind = 'pds' AND {}
+                 ORDER BY o.id",
+                crate::outbox::may_be_applied("o")
             ))
             .bind(subject.did())
             .fetch_all(&mut *conn)
@@ -198,7 +193,7 @@ pub async fn defer_or_negate(
                      VALUES ('author_account', $1, $2, $3, $4, $5, $6)",
                 )
                 .bind(subject.did())
-                .bind(&uri)
+                .bind(uri)
                 .bind(written.event_id)
                 .bind(id)
                 .bind(now)
@@ -227,9 +222,9 @@ pub async fn defer_or_negate(
 /// A database error.
 pub async fn set_reversal_cids(conn: &mut PgConnection, ev: &mut Event) -> Result<(), sqlx::Error> {
     if ev.kind == EventType::ReverseTakedown
-        && let Some(u) = ev.subject.uri()
+        && let Some(Enforceable::Record { did, uri, .. }) = ev.subject.enforceable()
     {
-        ev.blob_cids = rows::reversal_blob_cids(conn, ev.labeler_id, ev.subject.did(), &u).await?;
+        ev.blob_cids = rows::reversal_blob_cids(conn, ev.labeler_id, &did, &uri).await?;
     }
     Ok(())
 }
@@ -244,8 +239,9 @@ pub struct Reversed {
     pub labels: Reversal,
 }
 
-/// A reverseTakedown's steps after its event, in its event transaction
-/// (any mode): the reversal rows, the deferred or immediate
+/// A reverseTakedown's steps after its event on `subject` (the event's
+/// subject; a message or a conversation never reaches it), in its event
+/// transaction (any mode): the reversal rows, the deferred or immediate
 /// negations ([`defer_or_negate`]) and the takedown re-read flags cleared
 /// (a record's own, or for an account every flag its takedown set
 /// whose URI has no standing record takedown). Shared by emitEvent and the
@@ -258,18 +254,17 @@ pub async fn after_reversal(
     tx: &mut OrderedTx,
     labelers: &Labelers,
     ev: &Event,
+    subject: &Enforceable,
     written: &Written,
 ) -> Result<Reversed, LabelError> {
-    let did = ev.subject.did();
-    let uri = ev.subject.uri();
-    let written_rows = rows::write_reversal_rows(tx, ev.labeler_id, did, uri.as_deref()).await?;
-    let labels = defer_or_negate(tx, labelers, ev, written, &written_rows).await?;
+    let written_rows = rows::write_reversal_rows(tx, ev.labeler_id, subject).await?;
+    let labels = defer_or_negate(tx, labelers, ev, subject, written, &written_rows).await?;
     let conn = tx.after_chain_tip()?;
-    match &uri {
-        Some(u) => {
-            takedown_reread::clear(conn, u).await?;
+    match subject {
+        Enforceable::Record { uri, .. } => {
+            takedown_reread::clear(conn, uri).await?;
         }
-        None => {
+        Enforceable::Account { did } => {
             takedown_reread::clear_account(conn, did).await?;
         }
     }
@@ -296,17 +291,19 @@ pub async fn after_reversal(
 pub async fn delete_for_takedown(
     tx: &mut OrderedTx,
     labeler_id: i64,
-    subject: &Subject,
+    subject: &Enforceable,
     src: &str,
     takedown: bool,
 ) -> Result<u64, TxError> {
     let conn = tx.after_chain_tip()?;
+    // The table holds enforceable subjects only: no URI is the account.
+    let uri = subject.uri().unwrap_or_default();
     let deleted = sqlx::query(
         "DELETE FROM label_negation_pending
-         WHERE subject_did = $1 AND subject_uri IS NOT DISTINCT FROM $2 AND labeler_id = $3",
+         WHERE subject_did = $1 AND coalesce(subject_uri, '') = $2 AND labeler_id = $3",
     )
     .bind(subject.did())
-    .bind(subject.uri())
+    .bind(uri)
     .bind(labeler_id)
     .execute(&mut *conn)
     .await?
@@ -319,11 +316,11 @@ pub async fn delete_for_takedown(
              generation_at_reversal = CASE WHEN $4 THEN o.generation END
          FROM enforcement_outbox o
          WHERE o.id = p.outbox_row_id AND o.applied AND p.kind = 'own'
-           AND p.subject_did = $1 AND p.subject_uri IS NOT DISTINCT FROM $2
+           AND p.subject_did = $1 AND coalesce(p.subject_uri, '') = $2
            AND p.labeler_id <> $3",
     )
     .bind(subject.did())
-    .bind(subject.uri())
+    .bind(uri)
     .bind(labeler_id)
     .bind(removing)
     .execute(conn)
@@ -395,13 +392,14 @@ async fn entries(conn: &mut PgConnection, reversal: i64) -> Result<Vec<Entry>, s
                     WHEN 'own' THEN o.pushed_generation >= p.generation_at_reversal
                                     AND (p.confirm_applied OR NOT o.pushed_applied)
                                     AND o.uncertain_until = '-infinity'
-                    ELSE NOT {MAY_BE_APPLIED} END, false) AS confirmed,
+                    ELSE NOT {may} END, false) AS confirmed,
                 coalesce(o.dead OR o.reconcile_failed, false) AS failed,
                 coalesce(o.applied, false) AS applied
          FROM label_negation_pending p
          LEFT JOIN enforcement_outbox o ON o.id = p.outbox_row_id
          WHERE p.reversal_event_id = $1
-         ORDER BY p.id"
+         ORDER BY p.id",
+        may = crate::outbox::may_be_applied("o")
     ))
     .bind(reversal)
     .fetch_all(conn)
@@ -445,15 +443,14 @@ pub async fn release(
         return Ok(Released::Waiting);
     }
     let labeler_id = list[0].labeler_id;
-    let subject = match &uri {
-        Some(u) => Subject::record(u),
-        None => Subject::account(&did),
-    }
-    .map_err(|_| sqlx::Error::Decode("a pending entry's subject does not parse".into()))?;
+    // Rebuilt as stored, never refused: a stored subject a live bound would
+    // refuse still has its negation released.
+    let enforceable = Enforceable::from_enforcement_row(&did, uri.as_deref());
+    let subject: Subject = enforceable.to_subject();
     let src = labelers.route(labeler_id, &subject)?.did.clone();
     let taken_down = did_taken_down(conn, &did).await?;
     let prism_removing = list.iter().any(|e| e.kind == "other_holder")
-        && crate::reindex::prism_removing_stands(conn, &subject.label_uri(), Some(&src)).await?;
+        && crate::reindex::prism_removing_stands(conn, enforceable.label_uri(), Some(&src)).await?;
     if !list
         .iter()
         .all(|e| e.releasable(taken_down, prism_removing))
@@ -464,18 +461,20 @@ pub async fn release(
     let unconfirmed = list.iter().any(Entry::unconfirmed);
     // A later takedown of the subject by the same labeler: its labels are in
     // force again (another labeler's takedown is its own).
-    let later: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_event
-                        WHERE id > $1 AND action = 'modEventTakedown'
-                          AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3
-                          AND labeler_id = $4)",
-    )
-    .bind(reversal)
-    .bind(&did)
-    .bind(&uri)
-    .bind(labeler_id)
-    .fetch_one(&mut *conn)
-    .await?;
+    let key = subject.event_key().pred("");
+    let later: bool = key
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM moderation_event
+                                WHERE id > $1 AND action = 'modEventTakedown'
+                                  AND labeler_id = $2 AND {})",
+                key.render(3)
+            ))
+            .bind(reversal)
+            .bind(labeler_id),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
     let out = if later {
         Released::Superseded
     } else {
@@ -483,8 +482,8 @@ pub async fn release(
             &mut tx,
             labelers,
             labeler_id,
-            &subject.label_uri(),
-            values(&subject),
+            enforceable.label_uri(),
+            values(&enforceable),
             now,
             Some(reversal),
         )
@@ -585,8 +584,9 @@ impl PendingNote {
 /// A database error.
 pub async fn pending_note(
     conn: &mut PgConnection,
-    subject: &Subject,
+    subject: &Enforceable,
 ) -> Result<Option<PendingNote>, sqlx::Error> {
+    let uri = subject.uri().unwrap_or_default();
     // An `own` entry whose row is already confirmed lifted (or settled by
     // `dead` / `reconcile_failed`) no longer waits for the PDS: a record
     // whose push confirmed but whose author's account row still holds it
@@ -600,10 +600,10 @@ pub async fn pending_note(
                              AND o.uncertain_until = '-infinity'), false)
          FROM label_negation_pending p
          LEFT JOIN enforcement_outbox o ON o.id = p.outbox_row_id
-         WHERE p.subject_did = $1 AND p.subject_uri IS NOT DISTINCT FROM $2",
+         WHERE p.subject_did = $1 AND coalesce(p.subject_uri, '') = $2",
     )
     .bind(subject.did())
-    .bind(subject.uri())
+    .bind(uri)
     .fetch_all(&mut *conn)
     .await?;
     if kinds.iter().any(|(_, waiting_own)| *waiting_own) {
@@ -615,16 +615,29 @@ pub async fn pending_note(
     if !kinds.is_empty() {
         return Ok(Some(PendingNote::WaitsForPds));
     }
-    let unconfirmed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM enforcement_outbox
-                        WHERE NOT applied AND (dead OR reconcile_failed)
-                          AND ((kind = 'account' AND did = $1 AND $2::text IS NULL)
-                               OR (kind = 'record' AND uri = $2)))",
-    )
-    .bind(subject.did())
-    .bind(subject.uri())
-    .fetch_one(conn)
-    .await?;
+    let unconfirmed: bool = match subject {
+        Enforceable::Account { did } => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM enforcement_outbox
+                                WHERE NOT applied AND (dead OR reconcile_failed)
+                                  AND target_kind = 'pds' AND kind = 'account' AND did = $1)",
+            )
+            .bind(did)
+            .fetch_one(conn)
+            .await?
+        }
+        Enforceable::Record { uri, .. } => {
+            let key = crate::outbox::record_sql("", uri);
+            key.bind(sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM enforcement_outbox
+                                WHERE NOT applied AND (dead OR reconcile_failed)
+                                  AND target_kind = 'pds' AND {})",
+                key.render(1)
+            )))
+            .fetch_one(conn)
+            .await?
+        }
+    };
     Ok(unconfirmed.then_some(PendingNote::Unconfirmed))
 }
 

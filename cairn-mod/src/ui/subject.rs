@@ -510,10 +510,13 @@ impl SubjectView {
                 }
             })
             .collect();
-        v.pending = release::pending_note(conn, subject)
-            .await?
-            .map(|n| n.text().to_owned())
-            .unwrap_or_default();
+        v.pending = match subject.enforceable() {
+            Some(e) => release::pending_note(conn, &e)
+                .await?
+                .map(|n| n.text().to_owned())
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         pds_state(conn, subject, &mut v).await?;
         if let Some(t) = crate::purge::purged_at(&mut *conn, &did).await? {
             v.purged = format!(
@@ -1129,8 +1132,11 @@ async fn restore_parts(
             failing,
         });
     }
-    let uri = subject.uri();
-    for n in reindex::shown_notes(conn, subject.did(), uri.as_deref()).await? {
+    let notes = match subject.enforceable() {
+        Some(e) => reindex::shown_notes(conn, &e).await?,
+        None => Vec::new(),
+    };
+    for n in notes {
         let text = match n.cause.as_str() {
             "prism_abandoned" => reindex::NoteCause::PrismAbandoned.text(),
             _ => reindex::NoteCause::PrismNotReindexed.text(),

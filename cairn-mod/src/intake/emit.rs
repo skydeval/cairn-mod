@@ -579,13 +579,14 @@ where
                 .await
                 .map_err(db_error)?;
         }
+        // Reached for a record subject only.
+        let subject = ev.subject.enforceable().ok_or_else(XrpcError::internal)?;
         let written_rows = rows::write_takedown_rows(
             tx,
             target,
             &Takedown {
                 labeler_id: ev.labeler_id,
-                did,
-                uri: Some(&reads.uri),
+                subject: &subject,
                 record_cid: ev.subject_cid.as_deref(),
                 event_id: written.event_id,
                 suspend: false,
@@ -597,10 +598,10 @@ where
         let labels = emit_for_event(tx, opts.labelers, &ev, &written)
             .await
             .map_err(label_error)?;
-        release::delete_for_takedown(tx, ev.labeler_id, &ev.subject, signer(&labels), true)
+        release::delete_for_takedown(tx, ev.labeler_id, &subject, signer(&labels), true)
             .await
             .map_err(tx_error)?;
-        crate::reindex::delete_for_takedown(tx, &ev.subject)
+        crate::reindex::delete_for_takedown(tx, &subject)
             .await
             .map_err(tx_error)?;
         if takedown_reread::should_flag(
@@ -657,13 +658,14 @@ where
             self.autotag(tx, ev, feed).await?;
         }
         let empty = CoveredSet::default();
+        // Reached for an account subject only.
+        let subject = ev.subject.enforceable().ok_or_else(XrpcError::internal)?;
         let written_rows = rows::write_takedown_rows(
             tx,
             target,
             &Takedown {
                 labeler_id: ev.labeler_id,
-                did,
-                uri: None,
+                subject: &subject,
                 record_cid: None,
                 event_id: written.event_id,
                 suspend,
@@ -675,12 +677,12 @@ where
         let labels = emit_for_event(tx, opts.labelers, ev, &written)
             .await
             .map_err(label_error)?;
-        release::delete_for_takedown(tx, ev.labeler_id, &ev.subject, signer(&labels), !suspend)
+        release::delete_for_takedown(tx, ev.labeler_id, &subject, signer(&labels), !suspend)
             .await
             .map_err(tx_error)?;
         // A `!suspend` never ends or deletes a re-index check.
         if !suspend {
-            crate::reindex::delete_for_takedown(tx, &ev.subject)
+            crate::reindex::delete_for_takedown(tx, &subject)
                 .await
                 .map_err(tx_error)?;
         }
@@ -984,11 +986,14 @@ where
                     .await
                     .map_err(label_error)?;
             }
+            // A conversation's reversal lifts nothing: no push, no label.
             EventType::ReverseTakedown => {
-                let reversed = release::after_reversal(tx, opts.labelers, &ev, &written)
-                    .await
-                    .map_err(label_error)?;
-                outbox_changed = !reversed.changed.is_empty();
+                if let Some(e) = ev.subject.enforceable() {
+                    let reversed = release::after_reversal(tx, opts.labelers, &ev, &e, &written)
+                        .await
+                        .map_err(label_error)?;
+                    outbox_changed = !reversed.changed.is_empty();
+                }
             }
             EventType::Acknowledge
                 if ev.acknowledge_account_subjects && opts.cascade && uri.is_none() =>

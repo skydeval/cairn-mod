@@ -61,8 +61,7 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
         target,
         &Takedown {
             labeler_id: crate::model::labeler::PRIMARY,
-            did: subject.did(),
-            uri: subject.uri().as_deref(),
+            subject: &subject.enforceable().unwrap(),
             record_cid: ev.subject_cid.as_deref(),
             event_id: w.event_id,
             suspend: duration.is_some() && !subject.is_record(),
@@ -74,7 +73,7 @@ async fn takedown(pool: &PgPool, subject: &Subject, target: &TargetMatch, durati
     delete_for_takedown(
         &mut tx,
         crate::model::labeler::PRIMARY,
-        subject,
+        &subject.enforceable().unwrap(),
         &labels[0].label.src,
         duration.is_none() || subject.is_record(),
     )
@@ -91,15 +90,11 @@ async fn reverse(pool: &PgPool, subject: &Subject) -> (i64, Reversal) {
     }
     let ev = Event::new(EventType::ReverseTakedown, subject.clone(), MOD);
     let w = write_event(&mut tx, &ev).await.unwrap();
-    let rows = write_reversal_rows(
-        &mut tx,
-        crate::model::labeler::PRIMARY,
-        subject.did(),
-        subject.uri().as_deref(),
-    )
-    .await
-    .unwrap();
-    let r = defer_or_negate(&mut tx, &labelers(), &ev, &w, &rows)
+    let e = subject.enforceable().unwrap();
+    let rows = write_reversal_rows(&mut tx, crate::model::labeler::PRIMARY, &e)
+        .await
+        .unwrap();
+    let r = defer_or_negate(&mut tx, &labelers(), &ev, &e, &w, &rows)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -137,7 +132,9 @@ async fn confirm(pool: &PgPool, did: &str) {
 
 async fn note(pool: &PgPool, subject: &Subject) -> Option<PendingNote> {
     let mut c = pool.acquire().await.unwrap();
-    pending_note(&mut c, subject).await.unwrap()
+    pending_note(&mut c, &subject.enforceable().unwrap())
+        .await
+        .unwrap()
 }
 
 /// A reversal that bumps a row defers its negation: the status reads
@@ -408,4 +405,32 @@ async fn a_confirmed_record_held_by_the_suspension_names_the_account(pool: PgPoo
     assert!(release_pass(&pool, &labelers()).await.unwrap().is_empty());
     assert_eq!(note(&pool, &post).await, Some(PendingNote::WaitsForAccount));
     assert_eq!(PendingNote::WaitsForAccount.text(), WAITS_FOR_ACCOUNT);
+}
+
+/// A pending entry about a stored subject no live constructor takes (a
+/// record of an excluded collection on a 1 900-byte `did:web`) is rebuilt
+/// as stored and released, not refused and retried.
+#[crate::testing::cairn_test]
+async fn a_stored_subjects_entry_is_released(pool: PgPool) {
+    let did = format!("did:web:{}", "a".repeat(1900));
+    let s = crate::testing::TestSubject::record(&did, "app.nearhorizon.feed.post", "1");
+    let reversal = crate::testing::EventFixture::new("modEventReverseTakedown", &s)
+        .by(MOD)
+        .insert(&pool)
+        .await;
+    sqlx::query(
+        "INSERT INTO label_negation_pending
+             (kind, subject_did, subject_uri, reversal_event_id, outbox_row_id,
+              generation_at_reversal, created_at, labeler_id)
+         VALUES ('own', $1, $2, $3, 0, 1, clock_timestamp(), 1)",
+    )
+    .bind(&did)
+    .bind(format!("at://{did}/app.nearhorizon.feed.post/1"))
+    .bind(reversal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let out = release(&pool, &labelers(), reversal).await.unwrap();
+    assert!(matches!(out, Released::Negated { .. }), "{out:?}");
+    assert!(pending(&pool).await.is_empty());
 }

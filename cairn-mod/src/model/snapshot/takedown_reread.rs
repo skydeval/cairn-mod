@@ -160,7 +160,7 @@ pub async fn clear_account(conn: &mut PgConnection, did: &str) -> Result<u64, sq
          WHERE s.did = $1 AND s.takedown_reread_next_at <> '-infinity'
            AND NOT EXISTS (
                SELECT 1 FROM moderation_subject_status m
-               WHERE m.did = s.did AND m.takendown AND m.record_path <> ''
+               WHERE m.did = s.did AND m.takendown AND m.record_path <> '' AND m.convo_id = ''
                  AND 'at://' || m.did || '/' || m.record_path = s.uri)",
     )
     .bind(did)
@@ -185,17 +185,20 @@ pub async fn continues(
     uri: &str,
     did: &str,
 ) -> Result<bool, sqlx::Error> {
+    let key = crate::outbox::record_sql("", uri);
     let (record_rows, record_applied, account_rows, account_applied): (bool, bool, bool, bool) =
-        sqlx::query_as(
-            "SELECT coalesce(bool_or(kind = 'record'), false),
-                    coalesce(bool_or(kind = 'record' AND applied), false),
-                    coalesce(bool_or(kind = 'account'), false),
-                    coalesce(bool_or(kind = 'account' AND applied), false)
-             FROM enforcement_outbox
-             WHERE (kind = 'record' AND uri = $1) OR (kind = 'account' AND did = $2)",
+        key.bind(
+            sqlx::query_as(&format!(
+                "SELECT coalesce(bool_or(kind = 'record'), false),
+                        coalesce(bool_or(kind = 'record' AND applied), false),
+                        coalesce(bool_or(kind = 'account'), false),
+                        coalesce(bool_or(kind = 'account' AND applied), false)
+                 FROM enforcement_outbox
+                 WHERE (({}) OR (kind = 'account' AND did = $1)) AND target_kind = 'pds'",
+                key.render(2)
+            ))
+            .bind(did),
         )
-        .bind(uri)
-        .bind(did)
         .fetch_one(&mut *conn)
         .await?;
     if record_applied || account_applied {
@@ -611,15 +614,18 @@ fn relay_time(row: &RelayRow) -> DateTime<Utc> {
 /// row of the URI or an account row of the DID that may still be applied,
 /// at any target.
 async fn pushed(conn: &mut PgConnection, uri: &str, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM enforcement_outbox
-             WHERE ((kind = 'record' AND uri = $1) OR (kind = 'account' AND did = $2))
-               AND (applied OR pushed_applied OR pushed_generation < generation
-                    OR uncertain_until <> '-infinity' OR dead OR reconcile_failed))",
+    let key = crate::outbox::record_sql("", uri);
+    key.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM enforcement_outbox
+                 WHERE (({}) OR (kind = 'account' AND did = $1)) AND target_kind = 'pds'
+                   AND {})",
+            key.render(2),
+            crate::outbox::may_be_applied("")
+        ))
+        .bind(did),
     )
-    .bind(uri)
-    .bind(did)
     .fetch_one(conn)
     .await
 }

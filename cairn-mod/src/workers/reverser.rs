@@ -26,6 +26,8 @@
 //! `clock_timestamp()` in the query, again under the subject's lock before
 //! the write; the event's time is its transaction's one clock read.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -34,7 +36,7 @@ use sqlx::PgPool;
 use crate::db::{OrderedTx, TxError};
 use crate::model::events::{Event, EventError, EventType, write_event};
 use crate::model::labels::{LabelError, Labelers};
-use crate::model::subject::Subject;
+use crate::model::subject::{Enforceable, Pred, StatusKey, Subject, SubjectType, sql};
 use crate::outbox::pusher::PusherHandle;
 use crate::outbox::release::{after_reversal, set_reversal_cids};
 
@@ -144,6 +146,14 @@ impl From<sqlx::Error> for ReverseError {
     }
 }
 
+/// A due status row: its labeler and full key.
+#[derive(Debug, sqlx::FromRow)]
+struct Due {
+    labeler_id: i64,
+    #[sqlx(flatten)]
+    key: StatusKey,
+}
+
 /// The reverser.
 #[derive(Debug, Clone)]
 pub struct Reverser {
@@ -173,29 +183,20 @@ impl Reverser {
         for kind in [Expiry::Suspension, Expiry::Mute] {
             // Each status row is one labeler's: its expiry is
             // reversed in that labeler's case space, by its identity.
-            let due: Vec<(i64, String, String)> = sqlx::query_as(&format!(
-                "SELECT labeler_id, did, record_path FROM moderation_subject_status
+            let due: Vec<Due> = sqlx::query_as(&format!(
+                "SELECT labeler_id, did, record_path, convo_id FROM moderation_subject_status
                  WHERE {} ORDER BY id LIMIT $1",
                 kind.due()
             ))
             .bind(BATCH)
             .fetch_all(&self.pool)
             .await?;
-            for (labeler_id, did, path) in due {
-                let subject = if path.is_empty() {
-                    Subject::account(&did)
-                } else {
-                    Subject::record(&format!("at://{did}/{path}"))
-                };
-                let Ok(subject) = subject else {
-                    tracing::warn!(
-                        event = "scheduled_reversal_failed",
-                        did,
-                        path,
-                        error = "subject"
-                    );
-                    continue;
-                };
+            for Due { labeler_id, key } in due {
+                // Rebuilt from the full key, never refused: a conversation
+                // stays a conversation, and a stored subject a live bound
+                // would refuse is reversed as any other.
+                let subject = key.to_subject();
+                let param = key.to_param();
                 match self.reverse(labeler_id, &subject, kind).await {
                     Ok(None) => {}
                     Ok(Some(orphan)) => {
@@ -207,8 +208,7 @@ impl Reverser {
                     }
                     Err(e) => tracing::warn!(
                         event = "scheduled_reversal_failed",
-                        did,
-                        path,
+                        subject = %param,
                         error = %e
                     ),
                 }
@@ -254,20 +254,24 @@ impl Reverser {
         kind: Expiry,
     ) -> Result<Option<bool>, ReverseError> {
         let mut tx = OrderedTx::begin(&self.pool).await?;
-        let uri = subject.uri();
-        if let Some(u) = &uri {
-            tx.lock_uri(u).await?;
+        let enforceable = subject.enforceable();
+        if let Some(Enforceable::Record { uri, .. }) = &enforceable {
+            tx.lock_uri(uri).await?;
         }
-        let due: bool = sqlx::query_scalar(&format!(
-            "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                            WHERE did = $1 AND record_path = $2 AND labeler_id = $3 AND {})",
-            kind.due()
-        ))
-        .bind(subject.did())
-        .bind(subject.status_path())
-        .bind(labeler_id)
-        .fetch_one(tx.conn())
-        .await?;
+        let key = subject.status_key();
+        let key_pred = key.pred("");
+        let due: bool = key_pred
+            .bind(
+                sqlx::query_scalar(&format!(
+                    "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                                    WHERE labeler_id = $1 AND {} AND {})",
+                    key_pred.render(2),
+                    kind.due()
+                ))
+                .bind(labeler_id),
+            )
+            .fetch_one(tx.conn())
+            .await?;
         if !due {
             tx.rollback().await?;
             return Ok(None);
@@ -277,24 +281,36 @@ impl Reverser {
             Expiry::Suspension => ("modEventTakedown", "AND duration_in_hours > 0"),
             Expiry::Mute => ("modEventMute", ""),
         };
-        let by: Option<String> = sqlx::query_scalar(&format!(
-            "SELECT created_by FROM moderation_event
-             WHERE action = $1 AND subject_did = $2 AND subject_uri IS NOT DISTINCT FROM $3
-               AND labeler_id = $4 {which}
-             ORDER BY id DESC LIMIT 1"
-        ))
-        .bind(action)
-        .bind(subject.did())
-        .bind(&uri)
-        .bind(labeler_id)
-        .fetch_optional(tx.conn())
-        .await?;
+        // The events that fold into this status row: for the account's, its
+        // account events and its conversation events with convo id ''; for
+        // any other, the subject's own.
+        let events = match key.kind() {
+            SubjectType::Account => Pred::sql("subject_did = ")
+                .and_text(subject.did())
+                .and(Pred::sql(sql::account_status_events_sql(""))),
+            SubjectType::Record | SubjectType::Message | SubjectType::Convo => {
+                subject.event_key().pred("")
+            }
+        };
+        let by: Option<String> = events
+            .bind(
+                sqlx::query_scalar(&format!(
+                    "SELECT created_by FROM moderation_event
+                     WHERE action = $1 AND labeler_id = $2 AND {} {which}
+                     ORDER BY id DESC LIMIT 1",
+                    events.render(3)
+                ))
+                .bind(action)
+                .bind(labeler_id),
+            )
+            .fetch_optional(tx.conn())
+            .await?;
         let orphan = by.is_none();
+        let param = subject.to_param();
         if orphan {
             tracing::warn!(
                 event = "scheduled_reversal_orphan",
-                did = subject.did(),
-                uri = uri.as_deref().unwrap_or_default(),
+                subject = %param,
                 action
             );
         }
@@ -314,14 +330,16 @@ impl Reverser {
         // the negations and the re-read flags cleared.
         set_reversal_cids(tx.conn(), &mut ev).await?;
         let written = write_event(&mut tx, &ev).await?;
-        if kind == Expiry::Suspension {
-            after_reversal(&mut tx, &self.labelers, &ev, &written).await?;
+        // A conversation's expiry folds its status only: no push, no label.
+        if kind == Expiry::Suspension
+            && let Some(e) = &enforceable
+        {
+            after_reversal(&mut tx, &self.labelers, &ev, e, &written).await?;
         }
         tx.commit().await?;
         tracing::info!(
             event = "scheduled_reversal",
-            did = subject.did(),
-            uri = uri.as_deref().unwrap_or_default(),
+            subject = %param,
             kind = match kind {
                 Expiry::Suspension => "reverse_takedown",
                 Expiry::Mute => "unmute",

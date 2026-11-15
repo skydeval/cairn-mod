@@ -29,6 +29,7 @@ use crate::error::XrpcError;
 use crate::model::events::{Event, EventType, Written};
 use crate::model::label_values::{SUSPEND, TAKEDOWN};
 use crate::model::labeler::keyring::{Blocked, KeyRing};
+use crate::model::subject::Enforceable;
 
 /// One labeler's signer: its DID (`src`) and `#atproto_label` key. The write
 /// entry points take both labelers and route each label to its subject's
@@ -206,23 +207,26 @@ pub async fn active_rows(
     now: Option<DateTime<Utc>>,
 ) -> Result<Vec<(Option<String>, String)>, sqlx::Error> {
     let vals: Vec<String> = vals.iter().map(|v| (*v).to_owned()).collect();
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT cid, val FROM (
-             SELECT DISTINCT ON (cid, val) cid, val, neg, exp
-             FROM label
-             WHERE src = $1 AND uri = $2 AND (cardinality($3::text[]) = 0 OR val = ANY($3))
-             ORDER BY cid, val, id DESC
-         ) latest
-         WHERE NOT neg
-           AND (exp IS NULL OR exp::timestamptz > coalesce($4, clock_timestamp()))
-         ORDER BY val, cid",
-    )
-    .bind(src)
-    .bind(uri)
-    .bind(&vals)
-    .bind(now)
-    .fetch_all(conn)
-    .await?;
+    let key = super::keys::key_sql("", src, uri);
+    let rows: Vec<(String, String)> = key
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT cid, val FROM (
+                     SELECT DISTINCT ON (cid, val) cid, val, neg, exp
+                     FROM label
+                     WHERE (cardinality($1::text[]) = 0 OR val = ANY($1)) AND {}
+                     ORDER BY cid, val, id DESC
+                 ) latest
+                 WHERE NOT neg
+                   AND (exp IS NULL OR exp::timestamptz > coalesce($2, clock_timestamp()))
+                 ORDER BY val, cid",
+                key.render(3)
+            ))
+            .bind(&vals)
+            .bind(now),
+        )
+        .fetch_all(conn)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(cid, val)| ((!cid.is_empty()).then_some(cid), val))
@@ -258,21 +262,22 @@ pub async fn current_labels(
     src: &str,
     uri: &str,
 ) -> Result<Vec<CurrentLabel>, sqlx::Error> {
-    let rows: Vec<(String, String, bool, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT cid, val, neg, cts, exp,
-                NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
-         FROM (
-             SELECT DISTINCT ON (cid, val) cid, val, neg, cts, exp
-             FROM label
-             WHERE src = $1 AND uri = $2
-             ORDER BY cid, val, id DESC
-         ) latest
-         ORDER BY val, cid",
-    )
-    .bind(src)
-    .bind(uri)
-    .fetch_all(conn)
-    .await?;
+    let key = super::keys::key_sql("", src, uri);
+    let rows: Vec<(String, String, bool, String, Option<String>, bool)> = key
+        .bind(sqlx::query_as(&format!(
+            "SELECT cid, val, neg, cts, exp,
+                    NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+             FROM (
+                 SELECT DISTINCT ON (cid, val) cid, val, neg, cts, exp
+                 FROM label
+                 WHERE {}
+                 ORDER BY cid, val, id DESC
+             ) latest
+             ORDER BY val, cid",
+            key.render(1)
+        )))
+        .fetch_all(conn)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(cid, val, neg, cts, exp, active)| CurrentLabel {
@@ -389,14 +394,18 @@ pub async fn emit_for_event(
     written: &Written,
 ) -> Result<Vec<StoredLabel>, LabelError> {
     tx.after_chain_tip()?;
+    // A message is no label subject (its label events are refused before
+    // here); a conversation labels its DID.
+    let Some(uri) = ev.subject.label_target() else {
+        return Ok(Vec::new());
+    };
     let identity = labelers.route(ev.labeler_id, &ev.subject)?;
     let labeler = identity.labeler();
     let now = written.created_at;
-    let uri = ev.subject.label_uri();
-    let cid = if ev.subject.is_record() {
-        ev.subject_cid.clone()
-    } else {
-        None
+    let enforceable = ev.subject.enforceable();
+    let cid = match &enforceable {
+        Some(Enforceable::Record { .. }) => ev.subject_cid.clone(),
+        Some(Enforceable::Account { .. }) | None => None,
     };
     let id = Some(written.event_id);
     let new = |val: &str, cid: Option<String>, exp: Option<String>| Label {
@@ -412,20 +421,21 @@ pub async fn emit_for_event(
     };
     let mut out = Vec::new();
     match ev.kind {
+        // A conversation's takedown and its reversal write no label.
         EventType::Takedown => {
             // `durationInHours` 0 is permanent: `!takedown`.
-            let val = if !ev.subject.is_record() && ev.timed_hours().is_some() {
-                SUSPEND
-            } else {
-                TAKEDOWN
+            let val = match &enforceable {
+                None => return Ok(out),
+                Some(Enforceable::Account { .. }) if ev.timed_hours().is_some() => SUSPEND,
+                Some(Enforceable::Account { .. } | Enforceable::Record { .. }) => TAKEDOWN,
             };
             out.push(insert(tx, labeler, new(val, cid, None), id).await?);
         }
         EventType::ReverseTakedown => {
-            let vals: &[&str] = if ev.subject.is_record() {
-                &[TAKEDOWN]
-            } else {
-                &[TAKEDOWN, SUSPEND]
+            let vals: &[&str] = match &enforceable {
+                None => return Ok(out),
+                Some(Enforceable::Record { .. }) => &[TAKEDOWN],
+                Some(Enforceable::Account { .. }) => &[TAKEDOWN, SUSPEND],
             };
             out.extend(negate_on(tx, labeler, &uri, vals, now, id).await?);
         }
@@ -598,29 +608,37 @@ pub async fn query_labels(
             }
         }
     }
-    let rows: Vec<LabelRow> = sqlx::query_as(
+    // The URI arms are built only when their list is non-empty; the page is
+    // served by `(src, seq)` in stream order, the arms filtering it.
+    let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
         "SELECT l.id, l.seq, l.src, l.uri, l.cid, l.val, l.neg, l.cts, l.exp, l.sig, l.event_id
          FROM label l
-         WHERE l.src = $1
-           AND l.seq > $2
-           AND (l.uri = ANY($3) OR l.uri LIKE ANY($4))
-           AND (cardinality($5::text[]) = 0 OR l.src = ANY($5))
-           AND NOT EXISTS (
-               SELECT 1 FROM label n
-               WHERE n.src = l.src AND n.uri = l.uri AND n.cid = l.cid AND n.val = l.val
-                 AND n.id > l.id)
-         ORDER BY l.seq
-         LIMIT $6",
-    )
-    .bind(src)
-    .bind(after)
-    .bind(&exact)
-    .bind(&prefixes)
-    .bind(&q.sources)
-    .bind(limit)
-    .fetch_all(conn)
-    .await
-    .map_err(|e| {
+         WHERE l.src = ",
+    );
+    qb.push_bind(src)
+        .push(" AND l.seq > ")
+        .push_bind(after)
+        .push(" AND (");
+    if !exact.is_empty() {
+        qb.push("(");
+        super::keys::push_uri_any(&mut qb, "l", &exact);
+        qb.push(")");
+    }
+    if !prefixes.is_empty() {
+        if !exact.is_empty() {
+            qb.push(" OR ");
+        }
+        qb.push("l.uri LIKE ANY(").push_bind(prefixes).push(")");
+    }
+    qb.push(") AND (cardinality(")
+        .push_bind(q.sources.clone())
+        .push("::text[]) = 0 OR l.src = ANY(")
+        .push_bind(q.sources.clone())
+        .push(")) AND NOT EXISTS (SELECT 1 FROM label n WHERE ")
+        .push(super::keys::LATEST_JOIN_SQL)
+        .push(" AND n.id > l.id) ORDER BY l.seq LIMIT ")
+        .push_bind(limit);
+    let rows: Vec<LabelRow> = qb.build_query_as().fetch_all(conn).await.map_err(|e| {
         tracing::error!(event = "query_labels_failed", error = %crate::error::Error::from(e));
         XrpcError::internal()
     })?;
