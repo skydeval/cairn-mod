@@ -121,11 +121,12 @@ pub async fn account_state(
     labeler_id: i64,
     did: &str,
 ) -> Result<Option<AccountState>, sqlx::Error> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT takendown, suspend_until, mute_until, mute_reporting_until, updated_at
          FROM moderation_subject_status
-         WHERE did = $1 AND record_path = '' AND labeler_id = $2",
-    )
+         WHERE did = $1 AND {} AND labeler_id = $2",
+        crate::model::subject::sql::account_status_sql("")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_optional(conn)

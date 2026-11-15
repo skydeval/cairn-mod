@@ -17,6 +17,8 @@
 //! **Read only.** Nothing here writes a row or calls a record source; a
 //! record view is built from stored versions alone.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use kryphocron_lexicons::Tier;
 use proto_blue::syntax::Nsid;
@@ -25,6 +27,7 @@ use sqlx::PgPool;
 
 use crate::model::record::{ENCODED_CONTENT, decode_block, value_to_json};
 use crate::model::snapshot::{StoredVersion, current_version};
+use crate::model::subject::{StatusKey, Subject, SubjectKind, SubjectType};
 
 /// The fields removed from a private-tier value.
 pub const GATED_FIELDS: [&str; 4] = ["text", "facets", "embed", ENCODED_CONTENT];
@@ -96,17 +99,39 @@ pub fn split_uri(uri: &str) -> Option<(&str, &str, &str)> {
     Some((did, collection, rkey))
 }
 
-/// A subject reference: `repoRef` for an account, `strongRef` for a record.
-pub fn subject_ref(did: &str, record_path: &str, cid: Option<&str>) -> Value {
-    if record_path.is_empty() {
-        json!({"$type": "com.atproto.admin.defs#repoRef", "did": did})
-    } else {
-        json!({
+/// A subject as the lexicon's union carries it: `repoRef` for an account,
+/// `strongRef` for a record (with `cid`, `''` when unknown),
+/// `chat.bsky.convo.defs#messageRef` and `#convoRef` for chat subjects.
+pub fn subject_lex(subject: &Subject, cid: Option<&str>) -> Value {
+    match subject.kind() {
+        SubjectKind::Account => {
+            json!({"$type": "com.atproto.admin.defs#repoRef", "did": subject.did()})
+        }
+        SubjectKind::Record(r) => json!({
             "$type": "com.atproto.repo.strongRef",
-            "uri": format!("at://{did}/{record_path}"),
+            "uri": format!("at://{}/{}", subject.did(), r.path()),
             "cid": cid.unwrap_or_default(),
-        })
+        }),
+        SubjectKind::Message {
+            convo_id,
+            message_id,
+        } => json!({
+            "$type": "chat.bsky.convo.defs#messageRef",
+            "did": subject.did(),
+            "convoId": convo_id,
+            "messageId": message_id,
+        }),
+        SubjectKind::Convo { convo_id } => json!({
+            "$type": "chat.bsky.convo.defs#convoRef",
+            "did": subject.did(),
+            "convoId": convo_id,
+        }),
     }
+}
+
+/// A status row's subject reference, by the kind of its key.
+pub fn subject_ref(key: &StatusKey, cid: Option<&str>) -> Value {
+    subject_lex(&key.to_subject(), cid)
 }
 
 /// The review-state token for a stored state.
@@ -207,14 +232,19 @@ pub const STATUS_FROM: &str = "moderation_subject_status s \
 
 /// `subjectStatusView`.
 pub fn status_view(r: &StatusRow) -> Value {
-    let hosting = if r.record_path.is_empty() {
-        json!({"$type": format!("{DEFS}#accountHosting"), "status": "unknown"})
-    } else {
-        json!({"$type": format!("{DEFS}#recordHosting"), "status": "unknown"})
+    // Ozone's rule: a status whose path is empty (an account or a
+    // conversation) hosts as an account, every other as a record.
+    let hosting = match r.key.kind() {
+        SubjectType::Account | SubjectType::Convo => {
+            json!({"$type": format!("{DEFS}#accountHosting"), "status": "unknown"})
+        }
+        SubjectType::Record | SubjectType::Message => {
+            json!({"$type": format!("{DEFS}#recordHosting"), "status": "unknown"})
+        }
     };
     let mut v = json!({
         "id": r.id,
-        "subject": subject_ref(&r.did, &r.record_path, r.record_cid.as_deref()),
+        "subject": subject_ref(&r.key, r.record_cid.as_deref()),
         "hosting": hosting,
         "subjectBlobCids": r.blob_cids,
         "subjectRepoHandle": r.handle.as_deref().unwrap_or(INVALID_HANDLE),
@@ -258,8 +288,8 @@ pub fn status_view(r: &StatusRow) -> Value {
     v
 }
 
-/// Labeler `labeler_id`'s status row of `(did, record_path)`, if any
-/// (each labeler's own case space).
+/// Labeler `labeler_id`'s status row of `key`, if any (each labeler's own
+/// case space).
 ///
 /// # Errors
 ///
@@ -267,16 +297,17 @@ pub fn status_view(r: &StatusRow) -> Value {
 pub async fn status_row(
     pool: &PgPool,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    key: &StatusKey,
 ) -> Result<Option<StatusRow>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM}
-         WHERE s.did = $1 AND s.record_path = $2 AND s.labeler_id = $3"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
+    let p = key.pred("s");
+    p.bind(
+        sqlx::query_as(&format!(
+            "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM}
+             WHERE s.labeler_id = $1 AND {}",
+            p.render(2)
+        ))
+        .bind(labeler_id),
+    )
     .fetch_optional(pool)
     .await
 }
@@ -322,20 +353,24 @@ pub async fn subject_labels(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let srcs = origin.srcs();
     let service_did = origin.did.as_str();
-    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT cid, val, cts, exp FROM (
-             SELECT DISTINCT ON (src, cid, val) cid, val, neg, cts, exp, id
-             FROM label
-             WHERE uri = $1 AND src = ANY($2)
-             ORDER BY src, cid, val, id DESC
-         ) latest
-         WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
-         ORDER BY id",
-    )
-    .bind(uri)
-    .bind(&srcs)
-    .fetch_all(pool)
-    .await?;
+    let p = crate::model::labels::keys::uri_sql("", uri);
+    let rows: Vec<(String, String, String, Option<String>)> = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT cid, val, cts, exp FROM (
+                     SELECT DISTINCT ON (src, cid, val) cid, val, neg, cts, exp, id
+                     FROM label
+                     WHERE src = ANY($1) AND {}
+                     ORDER BY src, cid, val, id DESC
+                 ) latest
+                 WHERE NOT neg AND (exp IS NULL OR exp::timestamptz > clock_timestamp())
+                 ORDER BY id",
+                p.render(2)
+            ))
+            .bind(&srcs),
+        )
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(cid, val, cts, exp)| {
@@ -367,7 +402,7 @@ pub async fn repo_view(
     handle: Option<&str>,
     indexed_at: DateTime<Utc>,
 ) -> Result<Value, sqlx::Error> {
-    let status = status_row(pool, labeler_id, did, "").await?;
+    let status = status_row(pool, labeler_id, &StatusKey::new(did, "", "")).await?;
     Ok(json!({
         "did": did,
         "handle": handle.unwrap_or(INVALID_HANDLE),
@@ -448,7 +483,12 @@ pub async fn record_view(
     let value = decode_block(&version.value_cbor)
         .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))?;
     let value = compat_value(collection, value_to_json(&value));
-    let status = status_row(pool, labeler_id, did, &format!("{collection}/{rkey}")).await?;
+    let status = status_row(
+        pool,
+        labeler_id,
+        &StatusKey::new(did, &format!("{collection}/{rkey}"), ""),
+    )
+    .await?;
     let identity = stored_identity(pool, did).await?;
     let repo = repo_view(
         pool,

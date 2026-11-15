@@ -33,8 +33,32 @@ pub fn action_type(
     create_label_vals: &[String],
     negate_label_vals: &[String],
 ) -> Option<&'static str> {
+    action_type_with(
+        action,
+        record,
+        record,
+        duration_in_hours,
+        create_label_vals,
+        negate_label_vals,
+    )
+}
+
+/// [`action_type`] with the takedown's and the reversal's tests apart:
+/// `removes_content` (a takedown of anything but an account is
+/// `contentRemoved`) and `restores_content` (a reversal with a subject URI
+/// is `contentRestored`), as Ozone's `publicActionType` and
+/// `latestReportAction` test them.
+pub fn action_type_with(
+    action: &str,
+    removes_content: bool,
+    restores_content: bool,
+    duration_in_hours: Option<i32>,
+    create_label_vals: &[String],
+    negate_label_vals: &[String],
+) -> Option<&'static str> {
+    let record = restores_content;
     Some(match action {
-        "modEventTakedown" if record => "contentRemoved",
+        "modEventTakedown" if removes_content => "contentRemoved",
         "modEventTakedown" if duration_in_hours.is_some_and(|h| h > 0) => "accountSuspended",
         "modEventTakedown" => "accountTakedown",
         "modEventReverseTakedown" if record => "contentRestored",

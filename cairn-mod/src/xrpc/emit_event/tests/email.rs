@@ -197,7 +197,7 @@ async fn refusals_before_the_send_send_nothing(pool: PgPool) {
     assert_eq!(status_of(&err), (400, "InvalidRequest".into()));
 
     let mut b = body(email(json!({})), account(AUTHOR));
-    b["modTool"] = json!({"name": "x", "meta": {"pad": "p".repeat(5000)}});
+    b["modTool"] = json!({"name": "x", "meta": {"pad": "p".repeat(70_000)}});
     assert_eq!(status_of(&emit(&r, &m, &b).await.unwrap_err()).0, 400);
 
     let b = body(email(json!({"comment": "a\u{0}b"})), account(AUTHOR));

@@ -81,9 +81,16 @@ async fn closed_at(pool: &PgPool, id: i64) -> DateTime<Utc> {
 async fn state(pool: &PgPool) -> appeal::AppealState {
     let now = crate::xrpc::compat::db_now(pool).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
-    appeal::derive(&mut c, 1, AUTHOR, PATH, 6, true, now)
-        .await
-        .unwrap()
+    appeal::derive(
+        &mut c,
+        1,
+        &crate::model::subject::StatusKey::new(AUTHOR, PATH, ""),
+        6,
+        true,
+        now,
+    )
+    .await
+    .unwrap()
 }
 
 /// A transaction holding the chain-tip lock until the returned sender fires.

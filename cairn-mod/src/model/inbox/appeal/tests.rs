@@ -87,7 +87,16 @@ async fn now(pool: &PgPool) -> DateTime<Utc> {
 async fn state(pool: &PgPool, listed: bool) -> AppealState {
     let n = now(pool).await;
     let mut c = pool.acquire().await.unwrap();
-    derive(&mut c, 1, AUTHOR, PATH, 6, listed, n).await.unwrap()
+    derive(
+        &mut c,
+        1,
+        &crate::model::subject::StatusKey::new(AUTHOR, PATH, ""),
+        6,
+        listed,
+        n,
+    )
+    .await
+    .unwrap()
 }
 
 /// 31 August + 6 months is the last day of February.
@@ -280,7 +289,14 @@ async fn the_closing_activity_and_its_outcome(pool: PgPool) {
     .await;
     assert_eq!(state(&pool, true).await.outcome, Some(Outcome::Approved));
     let mut c = pool.acquire().await.unwrap();
-    let ticket = ticket(&mut c, 1, AUTHOR, PATH).await.unwrap().unwrap();
+    let ticket = ticket(
+        &mut c,
+        1,
+        &crate::model::subject::ReportKey::record(AUTHOR, PATH),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let out = |meta: serde_json::Value| {
         let pool = pool.clone();
         let ticket = ticket.clone();

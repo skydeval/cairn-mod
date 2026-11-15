@@ -257,7 +257,7 @@ pub async fn reporter_sees(
     use crate::model::inbox::appeal::{closing_activity, outcome_of, ticket};
     if crate::model::reports::is_appeal(&r.report_type) {
         let mut c = pool.acquire().await?;
-        let current = ticket(&mut c, labeler_id, &r.did, &r.record_path).await?;
+        let current = ticket(&mut c, labeler_id, &r.key).await?;
         let mut line = match current {
             Some(t) if t.id == r.id && t.is_closed() => {
                 let outcome = match closing_activity(&mut c, t.id).await? {

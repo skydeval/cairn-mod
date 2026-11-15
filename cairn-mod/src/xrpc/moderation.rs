@@ -35,6 +35,8 @@
 //! **Read-time "now"** (mute hiding) is one read of the database clock per
 //! request.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -43,12 +45,13 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, QueryBuilder};
 
 use super::compat::{
-    self, DEFS, INVALID_HANDLE, RecordForm, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri, time,
+    self, DEFS, INVALID_HANDLE, RecordForm, STATUS_COLUMNS, STATUS_FROM, StatusRow, time,
 };
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
 use crate::clients::did::Freshness;
 use crate::error::{Error, XrpcError};
+use crate::model::subject::{Subject, SubjectKind, sql};
 
 /// `tools.ozone.moderation.getRecord`.
 pub const GET_RECORD: &str = "tools.ozone.moderation.getRecord";
@@ -407,22 +410,12 @@ pub async fn get_profile(
     }
 }
 
-/// A `subject` parameter: a DID, or an at-URI as `(did, record_path)`.
-enum SubjectParam {
-    Did(String),
-    Record(String, String),
-}
-
-fn subject_param(s: &str) -> Result<SubjectParam, XrpcError> {
-    if s.starts_with("did:") {
-        return Ok(SubjectParam::Did(s.to_owned()));
-    }
-    match split_uri(s) {
-        Some((did, c, r)) => Ok(SubjectParam::Record(did.to_owned(), format!("{c}/{r}"))),
-        None => Err(XrpcError::invalid_request(
-            "subject must be a DID or an at-uri",
-        )),
-    }
+/// A `subject` parameter, read leniently (no live bound, so a stored
+/// subject a bound would refuse is still found by its own string): a DID,
+/// a record at-URI, or a synthetic chat URI.
+fn subject_param(s: &str) -> Result<Subject, XrpcError> {
+    Subject::parse_stored(s)
+        .map_err(|_| XrpcError::invalid_request("subject must be a DID or an at-uri"))
 }
 
 /// Status filters the web UI's queue adds to the `queryStatuses`
@@ -484,40 +477,34 @@ pub async fn query_status_rows(
     }
     if !extra.reasons.is_empty() {
         qb.push(
-            " AND EXISTS (SELECT 1 FROM moderation_event r \
-             WHERE r.action = 'modEventReport' AND r.labeler_id = s.labeler_id \
-             AND r.report_type = ANY(",
-        )
-        .push_bind(extra.reasons.clone())
-        .push(") AND r.subject_did = s.did AND r.subject_record_path = s.record_path)");
+            " AND EXISTS (SELECT 1 FROM moderation_event r WHERE r.labeler_id = s.labeler_id AND ",
+        );
+        sql::report_types_sql(&mut qb, "r", &extra.reasons);
+        qb.push(format!(" AND {})", sql::status_event_join("s", "r")));
     }
     let subject = p.one("subject").map(subject_param).transpose()?;
     let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
     match &subject {
-        Some(SubjectParam::Did(did)) => {
-            qb.push(" AND s.did = ").push_bind(did.clone());
-            if !all_records {
-                qb.push(" AND s.record_path = ''");
-            }
+        // With `includeAllUserRecords`, every status of the DID.
+        Some(sub) if all_records => {
+            qb.push(" AND s.did = ").push_bind(sub.did().to_owned());
         }
-        Some(SubjectParam::Record(did, path)) => {
-            qb.push(" AND s.did = ").push_bind(did.clone());
-            if !all_records {
-                qb.push(" AND s.record_path = ").push_bind(path.clone());
-            }
+        Some(sub) => {
+            qb.push(" AND ");
+            sql::statuses_by_param_sql("s", sub).push(&mut qb);
         }
         None => {
-            let subject_type = p.one("subjectType");
-            match subject_type {
+            let wanted = p.one("subjectType");
+            match wanted {
                 Some("account") => {
-                    qb.push(" AND s.record_path = ''");
+                    qb.push(format!(" AND {}", sql::account_status_sql("s")));
                 }
                 Some("record") => {
-                    qb.push(" AND s.record_path <> ''");
+                    qb.push(format!(" AND {}", sql::record_status_sql("s")));
                 }
-                // No conversation subjects exist in cairn.
+                // Ozone's `conversation` takes message statuses too.
                 Some("conversation") => {
-                    qb.push(" AND false");
+                    qb.push(format!(" AND {}", sql::chat_status_sql("s")));
                 }
                 _ => {}
             }
@@ -536,27 +523,10 @@ pub async fn query_status_rows(
     if p.one("subjectType") != Some("account") {
         let collections = p.all("collections");
         if !collections.is_empty() {
-            let patterns: Vec<String> = collections.iter().map(|c| format!("{c}/%")).collect();
-            qb.push(" AND s.record_path LIKE ANY(")
-                .push_bind(patterns)
-                .push(")");
+            sql::status_collections_sql(&mut qb, "s", &collections);
         }
     }
-    for ignored in p.all("ignoreSubjects") {
-        match subject_param(&ignored) {
-            Ok(SubjectParam::Did(did)) => {
-                qb.push(" AND s.did <> ").push_bind(did);
-            }
-            Ok(SubjectParam::Record(did, path)) => {
-                qb.push(" AND NOT (s.did = ")
-                    .push_bind(did)
-                    .push(" AND s.record_path = ")
-                    .push_bind(path)
-                    .push(")");
-            }
-            Err(_) => {}
-        }
-    }
+    sql::status_ignore_subjects_sql(&mut qb, "s", &p.all("ignoreSubjects"));
     if let Some(token) = p.one("reviewState") {
         let state = compat::review_state_of(token)
             .ok_or_else(|| XrpcError::invalid_request("Invalid review state"))?;
@@ -850,14 +820,18 @@ fn strike_fields(ev: &mut Value, r: &EventRow) {
     }
 }
 
-/// The event table with its subject's status row in the event's own
-/// labeler.
-const EVENT_FROM: &str = "moderation_event e \
-     LEFT JOIN moderation_subject_status s \
-       ON s.did = e.subject_did AND s.record_path = e.subject_record_path \
-          AND s.labeler_id = e.labeler_id \
-     LEFT JOIN member m ON m.did = e.created_by \
-     LEFT JOIN stored_did_document d ON d.did = e.subject_did";
+/// The event table with the status row its subject folds into, in the
+/// event's own labeler.
+fn event_from() -> String {
+    format!(
+        "moderation_event e \
+         LEFT JOIN moderation_subject_status s \
+           ON {} AND s.labeler_id = e.labeler_id \
+         LEFT JOIN member m ON m.did = e.created_by \
+         LEFT JOIN stored_did_document d ON d.did = e.subject_did",
+        sql::event_status_join("s", "e")
+    )
+}
 
 /// The `event` object of a `modEventView`.
 pub fn event_object(r: &EventRow) -> Value {
@@ -979,7 +953,7 @@ pub fn event_view(r: &EventRow) -> Value {
     let mut v = json!({
         "id": r.id,
         "event": event_object(r),
-        "subject": compat::subject_ref(&r.subject_did, &r.subject_record_path, r.subject_cid.as_deref()),
+        "subject": compat::subject_lex(&r.key.view_subject(&r.meta), r.subject_cid.as_deref()),
         "subjectBlobCids": r.subject_blob_cids,
         "createdBy": r.created_by,
         "createdAt": time(r.created_at),
@@ -990,10 +964,8 @@ pub fn event_view(r: &EventRow) -> Value {
     if let Some(h) = &r.subject_handle {
         v["subjectHandle"] = h.clone().into();
     }
-    if let Some(t) = r
-        .mod_tool
-        .as_deref()
-        .and_then(crate::model::events::mod_tool::decode)
+    if let Some(t) =
+        crate::model::events::mod_tool::view(r.mod_tool.as_deref(), r.mod_tool_json.as_ref())
     {
         v["modTool"] = t;
     }
@@ -1010,7 +982,8 @@ pub(crate) async fn event_rows_by_ids(
     ids: &[i64],
 ) -> Result<Vec<EventRow>, sqlx::Error> {
     let rows: Vec<EventRow> = sqlx::query_as(&format!(
-        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = ANY($1)"
+        "SELECT {EVENT_COLUMNS} FROM {} WHERE e.id = ANY($1)",
+        event_from()
     ))
     .bind(ids)
     .fetch_all(pool)
@@ -1077,7 +1050,8 @@ pub async fn query_event_rows_with(
 ) -> Result<(Vec<EventRow>, Option<String>), Error> {
     let limit = p.limit(50, 100)?;
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.labeler_id = "
+        "SELECT {EVENT_COLUMNS} FROM {} WHERE e.labeler_id = ",
+        event_from()
     ));
     qb.push_bind(labeler_id);
     if ui.email_not_delivered {
@@ -1088,29 +1062,28 @@ pub async fn query_event_rows_with(
     }
     let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
     match p.one("subject").map(subject_param) {
-        Some(Ok(SubjectParam::Did(did))) => {
-            qb.push(" AND e.subject_did = ").push_bind(did);
-            if !all_records {
-                qb.push(" AND e.subject_record_path = ''");
-            }
+        // With `includeAllUserRecords`, every event of the DID.
+        Some(Ok(sub)) if all_records => {
+            qb.push(" AND e.subject_did = ")
+                .push_bind(sub.did().to_owned());
         }
-        Some(Ok(SubjectParam::Record(did, path))) => {
-            qb.push(" AND e.subject_did = ").push_bind(did);
-            if !all_records {
-                qb.push(" AND e.subject_record_path = ").push_bind(path);
-            }
+        // The account's own events, a record's, or a chat URI's as Ozone
+        // matches it.
+        Some(Ok(sub)) => {
+            qb.push(" AND ");
+            sql::events_by_param_sql("e", &sub).push(&mut qb);
         }
         // As Ozone: a subject that is neither answers no events.
         Some(Err(_)) => return Ok((Vec::new(), None)),
         None => match p.one("subjectType") {
             Some("account") => {
-                qb.push(" AND e.subject_record_path = ''");
+                qb.push(" AND e.subject_type = 'account'");
             }
             Some("record") => {
-                qb.push(" AND e.subject_record_path <> ''");
+                qb.push(format!(" AND {}", sql::record_event_sql("e")));
             }
             Some("conversation") => {
-                qb.push(" AND false");
+                qb.push(" AND e.subject_type = 'convo'");
             }
             _ => {}
         },
@@ -1118,10 +1091,14 @@ pub async fn query_event_rows_with(
     if p.one("subjectType") != Some("account") {
         let collections = p.all("collections");
         if !collections.is_empty() {
+            // Record events only, as Ozone adds `subjectUri IS NOT NULL`.
             let patterns: Vec<String> = collections.iter().map(|c| format!("{c}/%")).collect();
-            qb.push(" AND e.subject_record_path LIKE ANY(")
-                .push_bind(patterns)
-                .push(")");
+            qb.push(format!(
+                " AND {} AND e.subject_record_path LIKE ANY(",
+                sql::record_event_sql("e")
+            ))
+            .push_bind(patterns)
+            .push(")");
         }
     }
     let types = p.all("types");
@@ -1173,9 +1150,8 @@ pub async fn query_event_rows_with(
     }
     let reasons = p.all("reportTypes");
     if !reasons.is_empty() {
-        qb.push(" AND e.report_type = ANY(")
-            .push_bind(reasons)
-            .push(")");
+        qb.push(" AND ");
+        sql::report_types_sql(&mut qb, "e", &reasons);
     }
     // `withStrike` present, whatever its value (Ozone's
     // `false` behaves as `true`), keeps strike events; `policies` keeps
@@ -1196,15 +1172,23 @@ pub async fn query_event_rows_with(
     // `modTool` names and `batchId`, on the columns derived
     // from the stored `modTool` (`->>`, as Ozone's); an empty `batchId`
     // applies no filter (`Params::one` drops it).
+    // A name kept beside a lossless `modTool` is cut in its derived column,
+    // so the full name is compared there too.
     let tools = p.all("modTool");
     if !tools.is_empty() {
+        let cut: Vec<String> = tools
+            .iter()
+            .map(|t| crate::model::events::mod_tool::index_name(t).to_owned())
+            .collect();
         qb.push(" AND e.mod_tool_name = ANY(")
+            .push_bind(cut)
+            .push(") AND (e.mod_tool_json IS NULL OR e.mod_tool_json ->> 'name' = ANY(")
             .push_bind(tools)
-            .push(")");
+            .push("))");
     }
     if let Some(b) = p.one("batchId") {
-        qb.push(" AND e.mod_tool_batch_id = ")
-            .push_bind(b.to_owned());
+        qb.push(" AND ");
+        sql::batch_id_sql("e", b).push(&mut qb);
     }
     let asc = p.one("sortDirection") == Some("asc");
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
@@ -1257,7 +1241,8 @@ pub async fn get_event(
         Err(e) => return e.into_response(),
     };
     let row: Result<Option<EventRow>, _> = sqlx::query_as(&format!(
-        "SELECT {EVENT_COLUMNS} FROM {EVENT_FROM} WHERE e.id = $1 AND e.labeler_id = $2"
+        "SELECT {EVENT_COLUMNS} FROM {} WHERE e.id = $1 AND e.labeler_id = $2",
+        event_from()
     ))
     .bind(id)
     .bind(st.origin.labeler_id)
@@ -1265,7 +1250,9 @@ pub async fn get_event(
     .await;
     let row = match row {
         Ok(Some(r)) => r,
-        Ok(None) => return XrpcError::invalid_request("Could not find event").into_response(),
+        Ok(None) => {
+            return XrpcError::invalid_request("Moderation event not found").into_response();
+        }
         Err(e) => return internal(e),
     };
     let subject = match event_subject(&st, &row).await {
@@ -1278,21 +1265,46 @@ pub async fn get_event(
     axum::Json(v).into_response()
 }
 
+/// `getEvent`'s detail subject, Ozone's `views.subject` over the event's
+/// rendered subject: a conversation's `#convoView`, a message's
+/// `#repoViewNotFound` (no message branch), an account's `#repoView` or
+/// `#repoViewNotFound`, a record's `#recordView`, else
+/// `#recordViewNotFound`, or `#repoViewNotFound` when its status says it is
+/// gone.
 async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
-    let did = &r.subject_did;
-    if r.subject_record_path.is_empty() {
-        return Ok(match compat::stored_identity(&st.pool, did).await? {
-            Some((handle, at)) => {
-                let mut v =
-                    compat::repo_view(&st.pool, st.origin.labeler_id, did, handle.as_deref(), at)
-                        .await?;
-                v["$type"] = format!("{DEFS}#repoView").into();
-                v
-            }
-            None => json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}),
-        });
-    }
-    let uri = format!("at://{did}/{}", r.subject_record_path);
+    let subject = r.key.view_subject(&r.meta);
+    let did = subject.did();
+    let path = match subject.kind() {
+        SubjectKind::Convo { convo_id } => {
+            return Ok(json!({
+                "$type": format!("{DEFS}#convoView"),
+                "did": did,
+                "convoId": convo_id,
+            }));
+        }
+        SubjectKind::Message { .. } => {
+            return Ok(json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}));
+        }
+        SubjectKind::Account => {
+            return Ok(match compat::stored_identity(&st.pool, did).await? {
+                Some((handle, at)) => {
+                    let mut v = compat::repo_view(
+                        &st.pool,
+                        st.origin.labeler_id,
+                        did,
+                        handle.as_deref(),
+                        at,
+                    )
+                    .await?;
+                    v["$type"] = format!("{DEFS}#repoView").into();
+                    v
+                }
+                None => json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did}),
+            });
+        }
+        SubjectKind::Record(rp) => rp.path(),
+    };
+    let uri = format!("at://{did}/{path}");
     let labeler_id = st.origin.labeler_id;
     Ok(
         match compat::record_view(
@@ -1317,8 +1329,56 @@ async fn event_subject(st: &AppState, r: &EventRow) -> Result<Value, Error> {
                     v["$type"] = format!("{DEFS}#recordView").into();
                     v
                 }
+                None if record_gone(&st.pool, labeler_id, &subject, &uri).await? => {
+                    json!({"$type": format!("{DEFS}#repoViewNotFound"), "did": did})
+                }
                 None => json!({"$type": format!("{DEFS}#recordViewNotFound"), "uri": uri}),
             },
         },
     )
+}
+
+/// Whether labeler `labeler_id` knows the record is gone: its status's
+/// `hosting_status` is `deleted`, and nothing newer than the latest
+/// `recordEvent` delete says it is back (a `recordEvent` create or update
+/// from any source, or a relay-log create or update row for its URI).
+async fn record_gone(
+    pool: &sqlx::PgPool,
+    labeler_id: i64,
+    subject: &Subject,
+    uri: &str,
+) -> Result<bool, sqlx::Error> {
+    let status = subject.status_key();
+    let events = subject.event_key();
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "WITH d AS (SELECT max(e.created_at) AS at FROM moderation_event e \
+         WHERE e.action = 'recordEvent' AND e.meta ->> 'op' = 'delete' AND e.labeler_id = ",
+    );
+    qb.push_bind(labeler_id).push(" AND ");
+    events.push_where(&mut qb, "e");
+    qb.push(
+        ") SELECT EXISTS (SELECT 1 FROM moderation_subject_status s \
+         WHERE s.hosting_status = 'deleted' AND s.labeler_id = ",
+    )
+    .push_bind(labeler_id)
+    .push(" AND ");
+    status.push_where(&mut qb, "s");
+    qb.push(
+        ") AND NOT EXISTS (SELECT 1 FROM moderation_event c, d \
+         WHERE c.action = 'recordEvent' AND c.meta ->> 'op' IN ('create', 'update') \
+           AND c.created_at > coalesce(d.at, '-infinity') AND c.labeler_id = ",
+    )
+    .push_bind(labeler_id)
+    .push(" AND ");
+    events.push_where(&mut qb, "c");
+    qb.push(
+        ") AND NOT EXISTS (SELECT 1 FROM hosting_event h, d \
+         WHERE h.kind = 'record' AND h.op IN ('create', 'update') \
+           AND h.received_at > coalesce(d.at, '-infinity') AND h.did = ",
+    )
+    .push_bind(subject.did().to_owned())
+    .push(" AND h.uri = ")
+    .push_bind(uri.to_owned())
+    .push(")");
+    qb.build_query_scalar().fetch_one(pool).await
 }

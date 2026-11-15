@@ -41,6 +41,8 @@
 //! Read-time "now" is one database clock read per request. Nothing
 //! here writes a row or calls out.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::HashMap;
 
 use axum::extract::{RawQuery, State};
@@ -58,8 +60,10 @@ use crate::model::inbox::action::{PUBLIC_EVENTS_SQL, action_type};
 use crate::model::inbox::appeal::{self, APPEAL_REPORT_SQL, AppealState};
 use crate::model::labels::identity::kind_for_uri;
 use crate::model::labels::{LabelerKind, active_rows};
+use crate::model::subject::keys::pre_empty;
+use crate::model::subject::{self as subj, StatusKey, SubjectKind, SubjectType, sql};
 use crate::xrpc::AppState;
-use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow, split_uri};
+use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow};
 use crate::xrpc::moderation::Params;
 
 /// `tools.ozone.inbox.listActionedSubjects`.
@@ -314,7 +318,7 @@ impl Subject {
         let s = &self.status;
         json!({
             "src": src,
-            "subject": compat::subject_ref(&s.did, &s.record_path, cid.or(s.record_cid.as_deref())),
+            "subject": compat::subject_ref(&s.key, cid.or(s.record_cid.as_deref())),
             "enforcement": self.enforcement,
             "appeal": appeal::appeal_view(&self.appeal),
             "availableActions": self.appeal.available_actions(),
@@ -335,6 +339,17 @@ impl Subject {
     }
 }
 
+/// The events of `subject` the inbox reads: its event key, and for a
+/// message only the events that carry a convo id (the column compared as
+/// stored, as Ozone's inbox compares it).
+fn subject_events(subject: &subj::Subject) -> subj::Pred {
+    let p = subject.event_key().pred("");
+    match subject.kind() {
+        SubjectKind::Message { .. } => p.and(subj::Pred::sql("subject_convo_id IS NOT NULL")),
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Convo { .. } => p,
+    }
+}
+
 /// The subject's public events in labeler `labeler_id`'s case space, oldest
 /// first: the newest `limit` of them, or all with `None`.
 ///
@@ -344,24 +359,25 @@ impl Subject {
 pub async fn public_events(
     pool: &PgPool,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    subject: &subj::Subject,
     limit: Option<i64>,
 ) -> Result<Vec<PublicEvent>, sqlx::Error> {
-    let mut events: Vec<PublicEvent> = sqlx::query_as(&format!(
-        "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours,
-                target_services, created_at, policies
-         FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
-           AND labeler_id = $4
-         ORDER BY created_at DESC, id DESC LIMIT $3"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(limit.unwrap_or(i64::MAX))
-    .bind(labeler_id)
-    .fetch_all(pool)
-    .await?;
+    let p = subject_events(subject);
+    let mut events: Vec<PublicEvent> = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT id, action, create_label_vals, negate_label_vals, duration_in_hours,
+                        target_services, created_at, policies
+                 FROM moderation_event
+                 WHERE labeler_id = $1 AND action IN {PUBLIC_EVENTS_SQL} AND {}
+                 ORDER BY created_at DESC, id DESC LIMIT $2",
+                p.render(3)
+            ))
+            .bind(labeler_id)
+            .bind(limit.unwrap_or(i64::MAX)),
+        )
+        .fetch_all(pool)
+        .await?;
     events.reverse();
     Ok(events)
 }
@@ -371,21 +387,22 @@ pub async fn public_events(
 async fn action_count(
     pool: &PgPool,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    subject: &subj::Subject,
 ) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT count(*) FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND action IN {PUBLIC_EVENTS_SQL}
-           AND labeler_id = $3
-           AND action <> 'modEventReverseTakedown'
-           AND (action <> 'modEventLabel'
-                OR EXISTS (SELECT 1 FROM unnest(create_label_vals || negate_label_vals) v
-                           WHERE btrim(v) <> '' AND v NOT IN ('!takedown', '!suspend')))"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
+    let p = subject_events(subject);
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM moderation_event
+             WHERE labeler_id = $1 AND action IN {PUBLIC_EVENTS_SQL}
+               AND action <> 'modEventReverseTakedown'
+               AND (action <> 'modEventLabel'
+                    OR EXISTS (SELECT 1 FROM unnest(create_label_vals || negate_label_vals) v
+                               WHERE btrim(v) <> '' AND v NOT IN ('!takedown', '!suspend')))
+               AND {}",
+            p.render(2)
+        ))
+        .bind(labeler_id),
+    )
     .fetch_one(pool)
     .await
 }
@@ -397,12 +414,14 @@ async fn enforcement(
     status: &StatusRow,
     acts: &[Action],
 ) -> Result<Value, sqlx::Error> {
-    let account = status.record_path.is_empty();
-    let label_uri = if account {
-        status.did.clone()
-    } else {
-        format!("at://{}/{}", status.did, status.record_path)
+    // An account's labels are on its DID; a record's, and a message's, on
+    // its URI (a message's synthetic one). The list holds no conversation.
+    let subject = status.key.to_subject();
+    let account = match subject.kind() {
+        SubjectKind::Account | SubjectKind::Convo { .. } => true,
+        SubjectKind::Record(_) | SubjectKind::Message { .. } => false,
     };
+    let label_uri = subject.to_param();
     // The labeler's own rows for the subject: a private
     // post's labels are its twin's. Values only.
     let src = match kind_for_uri(&label_uri) {
@@ -468,7 +487,7 @@ pub async fn load_subject(
     status: StatusRow,
     events: &[PublicEvent],
 ) -> Result<Option<Subject>, sqlx::Error> {
-    let mut acts = actions(events, status.record_path.is_empty());
+    let mut acts = actions(events, status.key.kind() == SubjectType::Account);
     // A takedown's policies, resolved against the
     // instance list; strings that resolve to nothing are not served.
     if acts.iter().any(|a| a.policies_joined.is_some()) {
@@ -493,8 +512,7 @@ pub async fn load_subject(
     let appeal = appeal::derive(
         &mut conn,
         ctx.labeler.id,
-        &status.did,
-        &status.record_path,
+        &status.key,
         ctx.window_months,
         ctx.labeler.reason_listed,
         ctx.now,
@@ -516,6 +534,9 @@ pub async fn load_subject(
 /// row read in its own labeler's case space. It ends at the
 /// labeler filter, `= ANY(`.
 fn listed_sql() -> String {
+    // Account and record statuses only, each paired with its own account
+    // and record events (an empty-convo conversation's events fold into the
+    // account's status but do not list it), and with its appeal ticket.
     format!(
         "SELECT s.id, s.labeler_id, x.created,
                 GREATEST(x.newest, s.updated_at, t.updated_at,
@@ -527,19 +548,22 @@ fn listed_sql() -> String {
              SELECT min(e.created_at) FILTER (WHERE e.action <> 'modEventReverseTakedown') AS created,
                     max(e.created_at) AS newest
              FROM moderation_event e
-             WHERE e.subject_did = s.did AND e.subject_record_path = s.record_path
+             WHERE {} AND e.subject_type IN ('account', 'record')
                AND e.labeler_id = s.labeler_id
                AND e.action IN {PUBLIC_EVENTS_SQL}
          ) x ON x.created IS NOT NULL
          LEFT JOIN LATERAL (
              SELECT r.id, r.status, r.created_at, r.updated_at, r.closed_at FROM report r
-             WHERE r.did = s.did AND r.record_path = s.record_path AND r.{APPEAL_REPORT_SQL}
-               AND r.labeler_id = s.labeler_id
+             WHERE {} AND r.labeler_id = s.labeler_id
              ORDER BY (r.status = 'closed'), CASE WHEN r.status <> 'closed' THEN r.id END DESC,
                       r.closed_at DESC NULLS FIRST, r.id DESC
              LIMIT 1
          ) t ON true
-         WHERE s.labeler_id = ANY("
+         WHERE {} AND s.record_path NOT LIKE 'chat.bsky.convo.message/%'
+           AND s.labeler_id = ANY(",
+        sql::status_event_join("s", "e"),
+        sql::inbox_ticket_join("s", "r"),
+        pre_empty("s.convo_id", 64)
     )
 }
 
@@ -636,20 +660,13 @@ pub async fn list_page(
         .bind(r.id)
         .fetch_one(pool)
         .await?;
-        let events = public_events(
-            pool,
-            l.id,
-            &status.did,
-            &status.record_path,
-            Some(LIST_EVENTS),
-        )
-        .await?;
-        let (did, path) = (status.did.clone(), status.record_path.clone());
+        let subject = status.key.to_subject();
+        let events = public_events(pool, l.id, &subject, Some(LIST_EVENTS)).await?;
         if let Some(mut s) = load_subject(pool, &ctx, status, &events).await? {
             // The list's own values: the first action over the whole history.
             s.created_at = r.created;
             let mut v = s.list_view(&l.public, w);
-            v["actionCount"] = action_count(pool, l.id, &did, &path).await?.into();
+            v["actionCount"] = action_count(pool, l.id, &subject).await?.into();
             v["updatedAt"] = serve(r.updated).into();
             v["isRead"] = is_read(r.updated, w).into();
             subjects.push(v);
@@ -697,26 +714,28 @@ pub fn not_found() -> XrpcError {
     )
 }
 
-/// Parse `getActionedSubject`'s `subject` for `viewer`: `(did, record_path)`.
+/// Parse `getActionedSubject`'s `subject` for `viewer`: the status key
+/// `(did, path, '')` of the viewer's DID or of an at-URI of the viewer's (a
+/// message's synthetic URI names a message status with convo id `''`).
 ///
 /// # Errors
 ///
 /// `400 NotFound` (another account's subject, a malformed one).
-pub fn parse_own_subject(subject: &str, viewer: &str) -> Result<(String, String), XrpcError> {
+pub fn parse_own_subject(subject: &str, viewer: &str) -> Result<StatusKey, XrpcError> {
     let (did, path) = if subject.starts_with("did:") {
         (subject.to_owned(), String::new())
     } else {
-        let (d, c, r) = split_uri(subject).ok_or_else(not_found)?;
+        let (d, c, r) = compat::split_uri(subject).ok_or_else(not_found)?;
         (d.to_owned(), format!("{c}/{r}"))
     };
     if did != viewer {
         return Err(not_found());
     }
-    Ok((did, path))
+    Ok(StatusKey::new(&did, &path, ""))
 }
 
-/// The whole history of `(did, path)`'s subject in `ctx`'s labeler,
-/// computed; `None` when it has no status row there or no listed action.
+/// The whole history of `key`'s subject in `ctx`'s labeler, computed;
+/// `None` when it has no status row there or no listed action.
 ///
 /// # Errors
 ///
@@ -724,13 +743,12 @@ pub fn parse_own_subject(subject: &str, viewer: &str) -> Result<(String, String)
 pub async fn full_subject(
     pool: &PgPool,
     ctx: &Ctx<'_>,
-    did: &str,
-    path: &str,
+    key: &StatusKey,
 ) -> Result<Option<Subject>, sqlx::Error> {
-    let Some(status) = compat::status_row(pool, ctx.labeler.id, did, path).await? else {
+    let Some(status) = compat::status_row(pool, ctx.labeler.id, key).await? else {
         return Ok(None);
     };
-    let events = public_events(pool, ctx.labeler.id, did, path, None).await?;
+    let events = public_events(pool, ctx.labeler.id, &status.key.to_subject(), None).await?;
     load_subject(pool, ctx, status, &events).await
 }
 
@@ -749,10 +767,9 @@ pub async fn detail(
     let subject = p
         .one("subject")
         .ok_or_else(|| XrpcError::invalid_request("subject is required"))?;
-    let (did, path) = parse_own_subject(subject, viewer)?;
-    let s = full_subject(pool, ctx, &did, &path)
-        .await?
-        .ok_or_else(not_found)?;
+    let key = parse_own_subject(subject, viewer)?;
+    let s = full_subject(pool, ctx, &key).await?.ok_or_else(not_found)?;
+    let core = s.status.key.to_subject();
     let w = watermarks(pool, viewer).await?.get(Section::Subjects);
     // Newest first; the cursor is `<createdAt>::<id>` of the last one sent.
     let mut page: Vec<&Action> = s.actions.iter().rev().collect();
@@ -767,13 +784,14 @@ pub async fn detail(
     if more && let Some(last) = page.last() {
         v["cursor"] = cursor::encode(last.created_at, last.id).into();
     }
-    if !path.is_empty() {
-        let uri = format!("at://{did}/{path}");
+    // Only a record subject carries its record.
+    if let SubjectKind::Record(_) = core.kind() {
+        let uri = core.to_param();
         if let Some(r) = super::record::record(pool, &uri, s.status.record_cid.as_deref()).await? {
             v["record"] = r;
         }
     }
-    if let Some(r) = reports_summary(pool, ctx.labeler.id, &did, &path).await? {
+    if let Some(r) = reports_summary(pool, ctx.labeler.id, &core.report_key()).await? {
         v["reports"] = r;
     }
     Ok(v)
@@ -790,26 +808,27 @@ pub async fn detail(
 pub async fn reports_summary(
     pool: &PgPool,
     labeler_id: i64,
-    did: &str,
-    path: &str,
+    key: &subj::ReportKey,
 ) -> Result<Option<Value>, sqlx::Error> {
     type Row = (
         Option<Vec<String>>,
         Option<DateTime<Utc>>,
         Option<DateTime<Utc>>,
     );
-    let (types, first, last): Row = sqlx::query_as(&format!(
-        "SELECT array_agg(DISTINCT report_type ORDER BY report_type),
-                date_trunc('day', min(created_at), 'UTC'),
-                date_trunc('day', max(created_at), 'UTC')
-         FROM report WHERE did = $1 AND record_path = $2 AND NOT ({APPEAL_REPORT_SQL})
-           AND labeler_id = $3"
-    ))
-    .bind(did)
-    .bind(path)
-    .bind(labeler_id)
-    .fetch_one(pool)
-    .await?;
+    let p = key.pred("");
+    let (types, first, last): Row = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT array_agg(DISTINCT report_type ORDER BY report_type),
+                        date_trunc('day', min(created_at), 'UTC'),
+                        date_trunc('day', max(created_at), 'UTC')
+                 FROM report WHERE labeler_id = $1 AND NOT ({APPEAL_REPORT_SQL}) AND {}",
+                p.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_one(pool)
+        .await?;
     Ok(match (types, first, last) {
         (Some(t), Some(f), Some(l)) => Some(json!({
             "reasonTypes": t,

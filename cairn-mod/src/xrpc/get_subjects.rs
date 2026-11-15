@@ -14,13 +14,13 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use super::compat::split_uri;
+use super::compat::{STATUS_COLUMNS, STATUS_FROM, StatusRow};
 use super::moderation::Params;
-use super::report::views::subject_view;
+use super::report::views::subject_view_with;
 use super::{AppState, caller};
 use crate::auth::roles::{Permission, require};
-use crate::config::Did;
 use crate::error::{Error, XrpcError};
+use crate::model::subject::{Subject, sql};
 
 /// The method's NSID.
 pub const GET_SUBJECTS: &str = "tools.ozone.moderation.getSubjects";
@@ -28,22 +28,37 @@ pub const GET_SUBJECTS: &str = "tools.ozone.moderation.getSubjects";
 /// The most subjects one call answers.
 pub const MAX_SUBJECTS: usize = 100;
 
-/// A subject's `(did, record_path)`.
+/// A subject string read leniently: a DID, a record AT-URI or a synthetic
+/// chat URI that round-trips.
 ///
 /// # Errors
 ///
 /// `400 InvalidRequest` ("Invalid subject: …").
-pub fn parse(s: &str) -> Result<(String, String), XrpcError> {
+pub fn parse(s: &str) -> Result<Subject, XrpcError> {
     let bad = || XrpcError::invalid_request(format!("Invalid subject: {s}"));
-    if s.starts_with("did:") {
-        let d = Did::parse(s).ok_or_else(bad)?;
-        return Ok((d.as_str().to_owned(), String::new()));
-    }
-    let (did, c, r) = split_uri(s).ok_or_else(bad)?;
-    if Did::parse(did).is_none() || format!("at://{did}/{c}/{r}") != s {
+    let subject = Subject::parse_stored(s).map_err(|_| bad())?;
+    if subject.to_param() != s {
         return Err(bad());
     }
-    Ok((did.to_owned(), format!("{c}/{r}")))
+    Ok(subject)
+}
+
+/// The status a subject string names, as `queryStatuses` matches it: a
+/// message URI by its path alone, under any convo id. A key that matches
+/// more than one row (a message reported in two conversations) names none.
+async fn status_of(st: &AppState, subject: &Subject) -> Result<Option<StatusRow>, sqlx::Error> {
+    let p = sql::statuses_by_param_sql("s", subject);
+    let mut rows: Vec<StatusRow> = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT {STATUS_COLUMNS} FROM {STATUS_FROM} WHERE s.labeler_id = $1 AND {} LIMIT 2",
+                p.render(2)
+            ))
+            .bind(st.origin.labeler_id),
+        )
+        .fetch_all(&st.pool)
+        .await?;
+    Ok(if rows.len() == 1 { rows.pop() } else { None })
 }
 
 /// The answer for `subjects`.
@@ -63,8 +78,9 @@ pub async fn answer(st: &AppState, subjects: &[String]) -> Result<serde_json::Va
         .map(|s| parse(s))
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = Vec::with_capacity(parsed.len());
-    for (did, path) in &parsed {
-        out.push(subject_view(st, did, path).await?);
+    for subject in &parsed {
+        let status = status_of(st, subject).await?;
+        out.push(subject_view_with(st, subject, status.as_ref()).await?);
     }
     Ok(json!({"subjects": out}))
 }
@@ -96,15 +112,26 @@ mod tests {
     #[test]
     fn subjects_parse_or_are_refused() {
         assert_eq!(
-            parse("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
-            ("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(), String::new())
+            parse("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+                .unwrap()
+                .status_key(),
+            crate::model::subject::StatusKey::new("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "", "")
         );
         assert_eq!(
-            parse("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").unwrap(),
-            (
-                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
-                "app.bsky.feed.post/1".into()
+            parse("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1")
+                .unwrap()
+                .status_key(),
+            crate::model::subject::StatusKey::new(
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                "app.bsky.feed.post/1",
+                ""
             )
+        );
+        assert_eq!(
+            parse("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/chat.bsky.convo/c1")
+                .unwrap()
+                .status_key(),
+            crate::model::subject::StatusKey::new("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "", "c1")
         );
         for bad in [
             "at://alice.example/app.bsky.feed.post/1",

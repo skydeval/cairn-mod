@@ -4,8 +4,10 @@
 //!
 //! 1. the service JWT for this method and a team member;
 //! 2. the body's shape: `event` (one of the eleven core `$type`s, else
-//!    `400 UnsupportedEvent`), `subject` (a `repoRef` or `strongRef` of a
-//!    moderable collection), `subjectBlobCids`, `externalId`, `modTool`; a
+//!    `400 UnsupportedEvent`), `subject` (a `repoRef`, a `strongRef` of a
+//!    moderable collection, a `messageRef` or a `convoRef`; a chat subject
+//!    answers `503 ContractPending` until the contract step has run),
+//!    `subjectBlobCids`, `externalId`, `modTool`; a
 //!    `durationInHours` that is negative or too large is `400
 //!    InvalidRequest`. `createdBy` is the verified caller, never the body's;
 //!    `targetServices` is ignored (cairn sets it from the target match);
@@ -31,6 +33,8 @@
 //! After a commit whose outbox rows changed, the pusher is kicked. The
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
 //! present, `[]` when it has none).
+
+#![deny(clippy::wildcard_enum_match_arm)]
 
 #[cfg(test)]
 mod report_action_tests;
@@ -69,6 +73,7 @@ use crate::model::reports::{check_no_nul, check_no_nul_all};
 use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
+use crate::model::subject::SubjectKind;
 use crate::outbox::pusher::PusherHandle;
 use crate::outbox::rows::{TargetResolver, caller_blob_cids};
 
@@ -247,6 +252,8 @@ fn required<T>(v: Option<T>, msg: &'static str) -> Result<T, XrpcError> {
 
 /// Step 2: the event as cairn writes it, with `created_by` the caller and
 /// the caller's raw `subjectBlobCids` left for step 4.
+// Event types outside the arms carry no extra fields.
+#[allow(clippy::wildcard_enum_match_arm)]
 fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<Value>), XrpcError> {
     let kind = EventType::from_lexicon_type(&input.event.kind)?;
     let (subject, cid) = parse_subject(&input.subject)?;
@@ -388,11 +395,48 @@ fn check_values(
     if ev.kind == EventType::Label {
         labels.check_event(&ev.create_label_vals, &ev.negate_label_vals)?;
     }
-    // A reporter mute's subject is a repo ().
-    if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter)
-        && ev.subject.is_record()
-    {
+    // A reporter mute's subject is a repo, judged by the input's kind (a
+    // message with an empty id, stored as the account, is still a message).
+    let account = matches!(ev.subject.kind(), SubjectKind::Account);
+    if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter) && !account {
         return Err(invalid("Subject must be a repo when muting reporter"));
+    }
+    // A message takes no takedown, reversal or label.
+    if matches!(ev.subject.kind(), SubjectKind::Message { .. }) {
+        match ev.kind {
+            EventType::Takedown | EventType::ReverseTakedown => {
+                return Err(invalid(
+                    "Message takedowns are not supported; apply the action to the account instead",
+                ));
+            }
+            EventType::Label => {
+                return Err(invalid(
+                    "Message labels are not supported; apply labels to the account instead",
+                ));
+            }
+            EventType::RevokeAccountCredentials => return Err(invalid("Invalid subject type")),
+            EventType::Report
+            | EventType::Acknowledge
+            | EventType::Escalate
+            | EventType::Comment
+            | EventType::Tag
+            | EventType::Mute
+            | EventType::Unmute
+            | EventType::MuteReporter
+            | EventType::UnmuteReporter
+            | EventType::PriorityScore
+            | EventType::ResolveAppeal
+            | EventType::ScheduleTakedown
+            | EventType::CancelScheduledTakedown
+            | EventType::Email
+            | EventType::Divert
+            | EventType::AgeAssurance
+            | EventType::AgeAssuranceOverride
+            | EventType::AgeAssurancePurge
+            | EventType::Account
+            | EventType::Identity
+            | EventType::Record => {}
+        }
     }
     ev.validate()?;
     if let Some(r) = &ev.report_type {
@@ -410,9 +454,13 @@ fn check_values(
     check_no_nul_all("add", &ev.add_tags)?;
     check_no_nul_all("remove", &ev.remove_tags)?;
     check_no_nul_all("policies", &ev.policies)?;
-    ev.blob_cids = caller_blob_cids(ev.kind, ev.subject.is_record(), raw_cids)?;
+    let record = matches!(ev.subject.kind(), SubjectKind::Record(_));
+    ev.blob_cids = caller_blob_cids(ev.kind, record, raw_cids)?;
+    // What the data model refuses is kept as sent.
     if let Some(t) = mod_tool {
-        ev.mod_tool = Some(mod_tool::parse(t)?.into_bytes());
+        let (bytes, json) = mod_tool::parse_wire(t)?.into_columns();
+        ev.mod_tool = bytes;
+        ev.mod_tool_json = json;
     }
     Ok(())
 }
@@ -431,6 +479,7 @@ pub async fn admit_event<M, I, R, A, D>(
     let input: Input = read_json(body, EMIT_JSON_LIMIT)?;
     let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
+    st.app.chat_gate.check(&ev.subject)?;
     let role = authorize(caller.role, &ev)?;
     check_values(
         &mut ev,
@@ -463,6 +512,7 @@ pub fn admit_parsed<M, I, R, A, D>(
     ev: &mut Event,
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
+    st.app.chat_gate.check(&ev.subject)?;
     authorize(role, ev)?;
     // A UI event acts for its selected labeler, so its
     // values are that labeler's active definitions and reasons.

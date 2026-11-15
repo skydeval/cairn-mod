@@ -431,10 +431,10 @@ async fn batches_and_repeats(pool: PgPool) {
     );
 }
 
-/// The skip rule: a stored subject that no longer parses is skipped and
-/// counted, the rest of the batch is materialized and the cursor passes it.
+/// A stored subject is read as stored: one the live parser would refuse
+/// (a URI edited out of shape) still becomes a report, by its stored path.
 #[crate::testing::cairn_test]
-async fn an_unbuildable_row_is_skipped(pool: PgPool) {
+async fn a_stored_subject_is_routed_as_stored(pool: PgPool) {
     let post = TestSubject::private_post(PLAIN, "1");
     let a = report_on(&pool, &post, SPAM).await;
     let bad = report_on(&pool, &post, SPAM).await;
@@ -445,7 +445,7 @@ async fn an_unbuildable_row_is_skipped(pool: PgPool) {
         .await
         .unwrap();
     let out = run_batch(&pool, SERVICE).await.unwrap();
-    assert_eq!((out.processed, out.inserted, out.skipped), (3, 2, 1));
+    assert_eq!((out.processed, out.inserted, out.skipped), (3, 3, 0));
     assert_eq!(out.cursor, c);
     assert_eq!(cursor(&pool).await, c);
     row(&pool, a).await;
@@ -455,7 +455,7 @@ async fn an_unbuildable_row_is_skipped(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(n, 0, "no ticket for the skipped event");
+    assert_eq!(n, 1, "the edited event has its ticket");
 }
 
 /// Any other error rolls the whole batch back, cursor included; the next

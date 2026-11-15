@@ -957,6 +957,28 @@ where
         }
     };
     let doc_check = Arc::new(DocCheck::default());
+    // The chat gate: read at start and, while closed, once a minute, so it
+    // opens after the contract step with no restart.
+    let chat_gate = xrpc::ChatGate::closed();
+    if !chat_gate.read(&pool).await.unwrap_or(false) {
+        tracing::info!(event = "chat_gate_closed");
+        let (gate, pool) = (chat_gate.clone(), pool.clone());
+        // It ends itself once the gate opens.
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                match gate.read(&pool).await {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(event = "chat_gate_read_failed", error = %crate::error::Error::from(e));
+                    }
+                }
+            }
+        });
+    }
     let state = AppState {
         pool: pool.clone(),
         config: Arc::new(loaded.config.clone()),
@@ -978,6 +1000,7 @@ where
         sequencer,
         doc_check: doc_check.clone(),
         reasons: reasons.clone(),
+        chat_gate,
     };
 
     let listener = match tokio::net::TcpListener::bind(listen).await {

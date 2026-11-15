@@ -413,10 +413,11 @@ struct RouteRow {
     id: i64,
     status: String,
     report_type: String,
-    did: String,
-    record_path: String,
+    #[sqlx(flatten)]
+    key: crate::model::subject::ReportKey,
     reporter_did: String,
     mod_tool: Option<Vec<u8>>,
+    mod_tool_json: Option<serde_json::Value>,
 }
 
 /// What `routeReports` did.
@@ -453,8 +454,8 @@ async fn route_batch(
         };
         tx.lock_report_rows(&ids).await.map_err(tx_error)?;
         let rows: Vec<RouteRow> = sqlx::query_as(
-            "SELECT r.id, r.status, r.report_type, r.did, r.record_path, r.reporter_did,
-                    e.mod_tool
+            "SELECT r.id, r.status, r.report_type, r.did, r.record_path, r.convo_id,
+                    r.subject_message_id, r.reporter_did, e.mod_tool, e.mod_tool_json
              FROM report r JOIN moderation_event e ON e.id = r.event_id
              WHERE r.id = ANY($1) AND r.status <> 'closed' AND r.queue_id = -1
              ORDER BY r.id",
@@ -467,7 +468,7 @@ async fn route_batch(
         let queues = enabled_queues(tx.conn(), labeler_id).await.map_err(db)?;
         let dids: Vec<&str> = rows
             .iter()
-            .flat_map(|r| [r.did.as_str(), r.reporter_did.as_str()])
+            .flat_map(|r| [r.key.did(), r.reporter_did.as_str()])
             .collect();
         let tags = load_account_tags(tx.conn(), labeler_id, &queues, &dids)
             .await
@@ -493,22 +494,19 @@ async fn route_batch(
             .execute(tx.conn())
             .await
             .map_err(db)?;
-            let collection = r.record_path.split_once('/').map(|(c, _)| c);
-            let subject_type = if r.record_path.is_empty() {
-                "account"
-            } else {
-                "record"
-            };
-            let tool = r.mod_tool.as_deref().and_then(mod_tool::decode);
+            // The kind of the stored report, in Ozone's router order.
+            let subject = r.key.to_subject();
+            let collection = crate::model::subject::sql::record_collection(&subject);
+            let tool = mod_tool::view(r.mod_tool.as_deref(), r.mod_tool_json.as_ref());
             let routing = parse_mod_tool(tool.as_ref());
             let a = resolve_assignment(
-                subject_type,
+                r.key.kind().queue_name(),
                 collection,
                 &r.report_type,
                 &queues,
                 routing.queue_id,
                 tags.get(&r.reporter_did).unwrap_or(&none),
-                tags.get(&r.did).unwrap_or(&none),
+                tags.get(r.key.did()).unwrap_or(&none),
             );
             if a.queued() {
                 let status = if r.status == "open" {

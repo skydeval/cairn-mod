@@ -119,8 +119,7 @@ async fn close_reports_writes_one_each(pool: PgPool) {
         report(&pool, &post(), &crate::testing::plc(&format!("r{n}")), None).await;
     }
     let req = CloseRequest {
-        did: AUTHOR.into(),
-        record_path: Some("app.bsky.feed.post/1".into()),
+        key: crate::model::subject::ReportKey::record(AUTHOR, "app.bsky.feed.post/1"),
         include_all_owned: false,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
@@ -159,8 +158,7 @@ async fn batched_closes_and_a_failed_batch(pool: PgPool) {
         report(&pool, &post(), by, None).await;
     }
     let req = CloseRequest {
-        did: AUTHOR.into(),
-        record_path: Some("app.bsky.feed.post/1".into()),
+        key: crate::model::subject::ReportKey::record(AUTHOR, "app.bsky.feed.post/1"),
         include_all_owned: false,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),
@@ -267,9 +265,16 @@ async fn report_action_closes_and_the_appeal_outcome(pool: PgPool) {
     assert_eq!(mine[1].2["appealOutcome"], "approved");
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
     let mut c = pool.acquire().await.unwrap();
-    let s = appeal::derive(&mut c, 1, AUTHOR, "app.bsky.feed.post/1", 6, true, now)
-        .await
-        .unwrap();
+    let s = appeal::derive(
+        &mut c,
+        1,
+        &crate::model::subject::StatusKey::new(AUTHOR, "app.bsky.feed.post/1", ""),
+        6,
+        true,
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(s.outcome, Some(Outcome::Approved));
     assert!(!serde_json::to_string(&got).unwrap().contains("MARKER"));
 }

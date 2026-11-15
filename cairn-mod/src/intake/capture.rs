@@ -198,6 +198,8 @@ fn is_rate_limited(r: &Read<RecordAnswer>) -> bool {
 }
 
 /// The CIDs E5 served for the URI: its version's, and `live`'s.
+// Every other answer serves no version.
+#[allow(clippy::wildcard_enum_match_arm)]
 fn e5_served(answer: &IndexAnswer) -> Vec<&str> {
     match answer {
         IndexAnswer::Versions { versions, live, .. } => versions
@@ -210,6 +212,8 @@ fn e5_served(answer: &IndexAnswer) -> Vec<&str> {
 }
 
 /// The PDS's version CID, when it passes the CID check.
+// Every other answer holds no CID.
+#[allow(clippy::wildcard_enum_match_arm)]
 fn pds_cid(r: &Read<RecordAnswer>) -> Option<String> {
     match &r.outcome {
         RecordAnswer::Version(v) => check_version(&v.value.0, v.cid.as_deref())
@@ -357,6 +361,8 @@ where
     /// with `index` as the E5 client (its call class), the DID's account
     /// check `account` when already made, and `gate` bounding the PDS host.
     #[allow(clippy::too_many_arguments)]
+    // Every other answer is not the one looked for.
+    #[allow(clippy::wildcard_enum_match_arm)]
     async fn capture_read_with(
         &self,
         uri: &str,
@@ -526,20 +532,25 @@ where
     /// A database error.
     pub async fn account_capture_uris(&self, did: &str) -> Result<Vec<String>, sqlx::Error> {
         let profile = profile_uri(did);
-        let rest: Vec<String> = sqlx::query_scalar(
+        // Record events only (a record event's URI is set); each paired
+        // with the status it folds into.
+        let rest: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT e.subject_uri
              FROM moderation_event e
-             LEFT JOIN moderation_subject_status s
-                    ON s.did = e.subject_did AND s.record_path = e.subject_record_path
+             LEFT JOIN moderation_subject_status s ON {}
              WHERE e.subject_did = $1 AND e.subject_uri IS NOT NULL AND e.subject_uri <> $2
              GROUP BY e.subject_uri
              ORDER BY bool_or(coalesce(s.review_state IN ('open', 'escalated'), false)) DESC,
                       max(e.id) DESC",
-        )
+            crate::model::subject::sql::event_status_join("s", "e")
+        ))
         .bind(did)
         .bind(&profile)
         .fetch_all(&self.pool)
         .await?;
+        // A URI outside the syntax bounds (an imported one) is not captured:
+        // no PDS can serve it, and its snapshot key would not fit.
+        let rest = rest.into_iter().filter(|u| within_bounds(u));
         Ok(std::iter::once(profile).chain(rest).collect())
     }
 
@@ -677,23 +688,37 @@ fn failed(uri: &str) -> Captured {
 }
 
 /// Whether a takedown of the URI's record stands, or (with `account`) one of
-/// its account.
+/// its account (the account's own status row, never a conversation's).
 async fn takedown_stands(
     conn: &mut PgConnection,
     did: &str,
     path: &str,
     account: bool,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND takendown
-                          AND (record_path = $2 OR ($3 AND record_path = '')))",
+    let key = crate::model::subject::StatusKey::new(did, path, "");
+    let p = key.pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                            WHERE takendown AND (({}) OR ($1 AND did = $2 AND {})))",
+            p.render(3),
+            crate::model::subject::sql::account_status_sql("")
+        ))
+        .bind(account)
+        .bind(did),
     )
-    .bind(did)
-    .bind(path)
-    .bind(account)
     .fetch_one(conn)
     .await
+}
+
+/// Whether a record URI is within the live syntax bounds: an AT-URI whose
+/// authority atproto resolves, with a valid collection and record key.
+fn within_bounds(uri: &str) -> bool {
+    proto_blue::syntax::AtUri::new(uri).is_ok_and(|u| {
+        u.collection().is_some()
+            && u.rkey().is_some()
+            && crate::model::subject::did_in_subject_bound(u.authority())
+    })
 }
 
 /// The record path (`collection/rkey`) of an `at://` URI.
@@ -830,6 +855,8 @@ pub async fn record_outcome(
 /// # Errors
 ///
 /// A database error.
+// Every other answer is not the one looked for.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub async fn apply_capture_reads<O: OwnTakedownCheck>(
     conn: &mut PgConnection,
     reads: &Reads,

@@ -98,7 +98,12 @@ async fn filing_labelers<M, I, R, A, D>(
 ) -> Result<Vec<InboxLabeler>, sqlx::Error> {
     let origin = InboxLabeler::origin(&st.app);
     let account = match (&input.action, &input.subject) {
-        (Some(ActionRef::Takedown), Some((s, _))) if !s.is_record() => s,
+        // An account's takedown: its enforcement subject has no record.
+        (Some(ActionRef::Takedown), Some((s, _)))
+            if s.enforceable().is_some_and(|e| e.uri().is_none()) =>
+        {
+            s
+        }
         _ => return Ok(vec![origin]),
     };
     if st.app.origin.labeler_id != PRIMARY {
@@ -107,7 +112,7 @@ async fn filing_labelers<M, I, R, A, D>(
     let mut conn = st.app.pool.acquire().await?;
     let mut out = Vec::new();
     for l in moderation_labelers(&st.app) {
-        if resolve(&mut conn, l.id, &ActionRef::Takedown, account.did(), "")
+        if resolve(&mut conn, l.id, &ActionRef::Takedown, account)
             .await?
             .is_some()
         {
@@ -196,7 +201,7 @@ where
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
     let ctx = Ctx::of(&st.app, now).with(&l);
     let did = plan.subject.did();
-    let s = full_subject(pool, &ctx, did, &plan.subject.status_path())
+    let s = full_subject(pool, &ctx, &plan.subject.status_key())
         .await
         .map_err(db)?
         .ok_or_else(XrpcError::internal)?;

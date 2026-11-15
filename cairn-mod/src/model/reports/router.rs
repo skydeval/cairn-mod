@@ -48,6 +48,8 @@
 //! `noteActivity` by the service DID, automated, with no previous status and
 //! null `meta`, stamped with the batch's report time.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 #[cfg(test)]
 mod tests;
 
@@ -60,7 +62,8 @@ use sqlx::{PgConnection, PgPool};
 use crate::db::{OrderedTx, TxError};
 use crate::model::events::mod_tool;
 use crate::model::settings::PriorityPair;
-use crate::model::subject::Subject;
+use crate::model::subject::keys::event_key_columns;
+use crate::model::subject::{EventKey, SubjectKind, sql};
 use crate::xrpc::report::views::{QUEUE_COLUMNS, QueueRow};
 
 /// The most events one batch reads (`queue-router.ts`'s batch).
@@ -137,7 +140,7 @@ pub(crate) fn routing_note(
 /// applies to record reports only.
 pub(crate) fn find_matching_queue<'a>(
     queues: &'a [QueueRow],
-    subject_type: &str,
+    queue_kind: &str,
     collection: Option<&str>,
     report_type: Option<&str>,
     reporter_tags: &[String],
@@ -148,8 +151,8 @@ pub(crate) fn find_matching_queue<'a>(
         if !q.enabled || q.deleted_at.is_some() {
             continue;
         }
-        let subject_type_match = q.subject_types.iter().any(|t| t == subject_type);
-        let collection_match = match (&q.collection, subject_type == "record") {
+        let subject_type_match = q.subject_types.iter().any(|t| t == queue_kind);
+        let collection_match = match (&q.collection, queue_kind == "record") {
             (Some(c), true) => collection == Some(c.as_str()),
             _ => true,
         };
@@ -199,7 +202,7 @@ impl Assignment {
 /// `queues` (enabled, live), else the report is unmatched with no fallback
 /// to matching; otherwise [`find_matching_queue`].
 pub(crate) fn resolve_assignment(
-    subject_type: &str,
+    queue_kind: &str,
     collection: Option<&str>,
     report_type: &str,
     queues: &[QueueRow],
@@ -218,7 +221,7 @@ pub(crate) fn resolve_assignment(
     }
     match find_matching_queue(
         queues,
-        subject_type,
+        queue_kind,
         collection,
         Some(report_type),
         reporter_tags,
@@ -244,18 +247,15 @@ pub(crate) struct ReportEvent {
     pub labeler_id: i64,
     /// The reporter.
     pub created_by: String,
-    /// `account` or `record`.
-    pub subject_type: String,
-    /// The subject DID.
-    pub subject_did: String,
-    /// `''` or `collection/rkey`.
-    pub subject_record_path: String,
-    /// A record subject's URI.
-    pub subject_uri: Option<String>,
+    /// The event's subject.
+    #[sqlx(flatten)]
+    pub key: EventKey,
     /// The reason.
     pub report_type: Option<String>,
     /// The stored `modTool`.
     pub mod_tool: Option<Vec<u8>>,
+    /// A `modTool` kept as sent.
+    pub mod_tool_json: Option<Value>,
     /// The event's time.
     pub created_at: DateTime<Utc>,
     /// `isMuted` at the event.
@@ -279,8 +279,13 @@ pub(crate) struct NewReport {
     pub is_muted: bool,
     /// The subject DID.
     pub did: String,
-    /// `''` or `collection/rkey`.
+    /// A record's `collection/rkey`; `''` for every other kind.
     pub record_path: String,
+    /// A message's or conversation's convo id as the event holds it; null
+    /// for an account or a record.
+    pub convo_id: Option<String>,
+    /// A message's id.
+    pub subject_message_id: Option<String>,
     /// The reporter.
     pub reporter_did: String,
     /// The event's time.
@@ -293,48 +298,42 @@ pub(crate) struct NewReport {
 /// The tags of an account status row, by DID.
 pub(crate) type AccountTags = HashMap<String, Vec<String>>;
 
-/// The row for `ev`, routed against `queues`; `None` when its stored
-/// subject no longer parses (the skip rule).
+/// The row for `ev`, routed against `queues`. A stored subject is read as
+/// stored, so no report is skipped. The routing type is Ozone's
+/// `subjectTypeFromEvent`: a message `message`, a conversation
+/// `conversation` (one with convo id `''`, whose status is the account's,
+/// `account`), a record `record`, else `account`.
 pub(crate) fn build_row(
     ev: &ReportEvent,
     queues: &[QueueRow],
     tags: &AccountTags,
 ) -> Option<NewReport> {
-    let (subject_type, collection) = match ev.subject_type.as_str() {
-        "record" => {
-            let uri = ev.subject_uri.as_deref()?;
-            let subject = Subject::record(uri).ok()?;
-            let path = subject.record_path()?;
-            if subject.did() != ev.subject_did
-                || format!("{}/{}", path.collection(), path.rkey()) != ev.subject_record_path
-            {
-                return None;
-            }
-            ("record", Some(path.collection().to_owned()))
-        }
-        "account" => {
-            Subject::account(&ev.subject_did).ok()?;
-            ("account", None)
-        }
-        _ => return None,
+    let subject = ev.key.to_subject();
+    let (queue_kind, collection) = match subject.kind() {
+        SubjectKind::Record(r) => ("record", Some(r.collection().to_owned())),
+        SubjectKind::Message { .. } => ("message", None),
+        SubjectKind::Convo { convo_id } if convo_id.is_empty() => ("account", None),
+        SubjectKind::Convo { .. } => ("conversation", None),
+        SubjectKind::Account => ("account", None),
     };
+    let (record_path, convo_id, subject_message_id) = ev.key.report_storage();
     let report_type = ev
         .report_type
         .clone()
         .unwrap_or_else(|| REASON_OTHER.to_owned());
     // An undecodable stored modTool (an edited row, which the chain
     // reports) routes as if there were none.
-    let tool = ev.mod_tool.as_deref().and_then(mod_tool::decode);
+    let tool = mod_tool::view(ev.mod_tool.as_deref(), ev.mod_tool_json.as_ref());
     let routing = parse_mod_tool(tool.as_ref());
     let none = Vec::new();
     let assignment = resolve_assignment(
-        subject_type,
+        queue_kind,
         collection.as_deref(),
         &report_type,
         queues,
         routing.queue_id,
         tags.get(&ev.created_by).unwrap_or(&none),
-        tags.get(&ev.subject_did).unwrap_or(&none),
+        tags.get(ev.key.did()).unwrap_or(&none),
     );
     Some(NewReport {
         event_id: ev.id,
@@ -343,8 +342,10 @@ pub(crate) fn build_row(
         report_type,
         is_automated: routing.is_automated,
         is_muted: ev.is_muted,
-        did: ev.subject_did.clone(),
-        record_path: ev.subject_record_path.clone(),
+        did: ev.key.did().to_owned(),
+        record_path,
+        convo_id,
+        subject_message_id,
         reporter_did: ev.created_by.clone(),
         created_at: ev.created_at,
         priority: None,
@@ -392,10 +393,11 @@ pub(crate) async fn load_account_tags(
     let mut list: Vec<&str> = dids.to_vec();
     list.sort_unstable();
     list.dedup();
-    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(&format!(
         "SELECT did, tags FROM moderation_subject_status
-         WHERE did = ANY($1) AND record_path = '' AND labeler_id = $2",
-    )
+         WHERE did = ANY($1) AND {} AND labeler_id = $2",
+        sql::account_status_sql("")
+    ))
     .bind(&list)
     .bind(labeler_id)
     .fetch_all(conn)
@@ -421,8 +423,8 @@ pub(crate) async fn insert_row(
         "INSERT INTO report
              (event_id, queue_id, queued_at, is_muted, is_automated, status, report_type,
               did, record_path, reporter_did, created_at, updated_at, priority_level,
-              priority_score, priority_target_minutes, labeler_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+              priority_score, priority_target_minutes, labeler_id, convo_id, subject_message_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (event_id) DO NOTHING
          RETURNING id",
     )
@@ -442,6 +444,8 @@ pub(crate) async fn insert_row(
     .bind(row.priority.as_ref().map(|p| p.score))
     .bind(row.priority.as_ref().map(|p| p.target_minutes))
     .bind(row.labeler_id)
+    .bind(&row.convo_id)
+    .bind(&row.subject_message_id)
     .fetch_optional(&mut *conn)
     .await?;
     if let (Some(id), Some(note)) = (id, &row.assignment.routing_note) {
@@ -499,9 +503,12 @@ async fn read_events(
     conn: &mut PgConnection,
     cursor: i64,
 ) -> Result<Vec<ReportEvent>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT e.id, e.labeler_id, e.created_by, e.subject_type, e.subject_did,
-                e.subject_record_path, e.subject_uri, e.report_type, e.mod_tool, e.created_at,
+    // The subject mute is the account status's: the last mute or unmute
+    // among the events that fold into it (the account's own, and a
+    // conversation's with convo id '').
+    sqlx::query_as(&format!(
+        "SELECT e.id, e.labeler_id, e.created_by, {}, e.report_type, e.mod_tool,
+                e.mod_tool_json, e.created_at,
                 -- A muted reporter's report, from the
                 -- event's own flag, or the subject-mute derivation.
                 coalesce(e.reporter_muted, false) OR coalesce((
@@ -510,7 +517,7 @@ async fn read_events(
                                + make_interval(hours => coalesce(m.duration_in_hours, 0))
                                > e.created_at
                     FROM moderation_event m
-                    WHERE m.subject_did = e.subject_did AND m.subject_record_path = ''
+                    WHERE m.subject_did = e.subject_did AND {}
                       AND m.labeler_id = e.labeler_id
                       AND m.action IN ('modEventMute', 'modEventUnmute') AND m.id < e.id
                     ORDER BY m.id DESC LIMIT 1
@@ -518,7 +525,9 @@ async fn read_events(
          FROM moderation_event e
          WHERE e.action = 'modEventReport' AND e.id > $1
          ORDER BY e.id LIMIT $2",
-    )
+        event_key_columns("e"),
+        sql::account_status_events_sql("m")
+    ))
     .bind(cursor)
     .bind(BATCH_SIZE)
     .fetch_all(conn)
@@ -559,7 +568,7 @@ pub async fn materialize_batch(
         let dids: Vec<&str> = events
             .iter()
             .filter(|e| e.labeler_id == l)
-            .flat_map(|e| [e.created_by.as_str(), e.subject_did.as_str()])
+            .flat_map(|e| [e.created_by.as_str(), e.key.did()])
             .collect();
         let tags = load_account_tags(tx.conn(), l, &queues, &dids).await?;
         // The priority settings.

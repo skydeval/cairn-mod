@@ -34,7 +34,7 @@ use super::views::{REPORT_COLUMNS, REPORT_FROM, ReportRow, report_by_id, report_
 use crate::auth::roles::{Grants, Permission, require};
 use crate::error::{Error, XrpcError};
 use crate::model::queues::QueueAccess;
-use crate::xrpc::compat::split_uri;
+use crate::model::subject::{ReportKey, sql};
 use crate::xrpc::moderation::{Params, cursor, parse_cursor};
 use crate::xrpc::{AppState, caller};
 
@@ -111,35 +111,36 @@ pub async fn query_report_rows(
         let q = i32::try_from(q).unwrap_or(i32::MIN);
         qb.push(" AND r.queue_id = ").push_bind(q);
     }
+    // The subject's reports by its kind: a DID the account filter, a
+    // record URI its path, the synthetic chat URIs as Ozone matches them.
     if let Some(s) = p.one("subject") {
-        if s.starts_with("at://") {
-            let (did, c, r) = split_uri(s)
-                .ok_or_else(|| XrpcError::invalid_request("subject is not an at-uri"))?;
-            qb.push(" AND r.did = ")
-                .push_bind(did.to_owned())
-                .push(" AND r.record_path = ")
-                .push_bind(format!("{c}/{r}"));
+        let key = if s.starts_with("at://") {
+            ReportKey::from_param(s)
+                .map_err(|_| XrpcError::invalid_request("subject is not an at-uri"))?
         } else if s.starts_with("did:") {
-            qb.push(" AND r.did = ")
-                .push_bind(s.to_owned())
-                .push(" AND r.record_path = ''");
+            ReportKey::from_param(s)
+                .map_err(|_| XrpcError::invalid_request("Subject must be a DID or an AT-URI"))?
         } else {
             return Err(XrpcError::invalid_request("Subject must be a DID or an AT-URI").into());
-        }
+        };
+        qb.push(" AND ");
+        key.push_where(&mut qb, "r");
     }
     if let Some(did) = p.one("did") {
         qb.push(" AND r.did = ").push_bind(did.to_owned());
     }
     match p.one("subjectType") {
         Some("account") => {
-            qb.push(" AND r.record_path = ''");
+            qb.push(format!(" AND {}", sql::account_report_sql("r")));
         }
         Some("record") => {
-            qb.push(" AND r.record_path <> ''");
+            qb.push(format!(" AND {}", sql::record_report_sql("r")));
         }
-        // cairn has no chat subjects.
-        Some("message" | "conversation") => {
-            qb.push(" AND false");
+        Some("message") => {
+            qb.push(format!(" AND {}", sql::message_report_sql("r")));
+        }
+        Some("conversation") => {
+            qb.push(format!(" AND {}", sql::convo_report_sql("r")));
         }
         _ => {}
     }
@@ -148,13 +149,8 @@ pub async fn query_report_rows(
         return Err(XrpcError::invalid_request("collections takes at most 20 values").into());
     }
     if !collections.is_empty() {
-        let patterns: Vec<String> = collections
-            .iter()
-            .map(|c| format!("{}/%", like_escape(c)))
-            .collect();
-        qb.push(" AND r.record_path LIKE ANY(")
-            .push_bind(patterns)
-            .push(")");
+        let escaped: Vec<String> = collections.iter().map(|c| like_escape(c)).collect();
+        sql::report_collections_sql(&mut qb, "r", &escaped);
     }
     let types = p.all("reportTypes");
     if !types.is_empty() {

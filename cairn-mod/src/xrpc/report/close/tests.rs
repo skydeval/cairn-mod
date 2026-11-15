@@ -190,8 +190,7 @@ async fn bulk_reports(pool: &PgPool, did: &str, n: i64) -> Vec<i64> {
 async fn batches_commit_separately(pool: PgPool) {
     let all = bulk_reports(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", 1200).await;
     let req = CloseRequest {
-        did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
-        record_path: None,
+        key: crate::model::subject::ReportKey::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
         include_all_owned: false,
         report_types: Vec::new(),
         excluded_report_types: Vec::new(),

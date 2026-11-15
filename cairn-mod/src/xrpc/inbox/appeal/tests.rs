@@ -296,10 +296,14 @@ async fn without_the_reason_nothing_is_appealable(pool: PgPool) {
     assert_eq!(code(&err), (403, "NotAppealable".into()));
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
     let ctx = Ctx::of(&app, now);
-    let s = full_subject(&pool, &ctx, AUTHOR, "")
-        .await
-        .unwrap()
-        .unwrap();
+    let s = full_subject(
+        &pool,
+        &ctx,
+        &crate::model::subject::StatusKey::new(AUTHOR, "", ""),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(s.appeal.available_actions(), Vec::<&str>::new());
 }
 
@@ -493,6 +497,7 @@ fn create_report_appeal(subject: Subject) -> crate::intake::Report {
         created_by: AUTHOR.into(),
         path: crate::model::scope::Path::CreateReport { appeal: true },
         mod_tool: None,
+        mod_tool_json: None,
         labeler_id: crate::model::labeler::PRIMARY,
     }
 }
@@ -612,10 +617,14 @@ async fn offered_is_accepted(pool: PgPool) {
     let offered = |pool: PgPool, app: AppState| async move {
         let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
         let ctx = Ctx::of(&app, now);
-        let s = full_subject(&pool, &ctx, AUTHOR, "")
-            .await
-            .unwrap()
-            .unwrap();
+        let s = full_subject(
+            &pool,
+            &ctx,
+            &crate::model::subject::StatusKey::new(AUTHOR, "", ""),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         s.appeal.available_actions()
     };
     crate::xrpc::compat_tests::label_event(&e, AUTHOR, None, &["spam"], &[]).await;

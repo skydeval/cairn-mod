@@ -355,10 +355,10 @@ async fn bad_bodies_and_unlisted_reasons_write_no_rows(pool: PgPool) {
             "InvalidRequest",
         ),
         (
-            "a modTool with a float",
+            "a modTool with U+0000",
             serde_json::to_vec(&json!({
                 "reasonType": REASON, "subject": post_subject(&cid),
-                "modTool": {"name": "t", "meta": {"x": 1.5}}
+                "modTool": {"name": "t\u{0}", "meta": {"x": 1.5}}
             }))
             .unwrap(),
             400,

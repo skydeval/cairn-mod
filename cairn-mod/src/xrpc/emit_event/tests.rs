@@ -621,19 +621,19 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
             (400, "InvalidRequest"),
         ),
         (
-            "a modTool with a float",
+            "a modTool whose meta is not an object",
             &m,
             json!({"event": event("modEventTakedown", json!({})),
                    "subject": record(&pub_uri(), &fg_cid),
-                   "modTool": {"name": "t", "meta": {"x": 1e2}}}),
+                   "modTool": {"name": "t", "meta": [1e2]}}),
             (400, "InvalidRequest"),
         ),
         (
-            "a modTool over 4 KiB",
+            "a modTool over 64 KiB",
             &t,
             json!({"event": event("modEventReport", json!({"reportType": SPAM})),
                    "subject": record(&pub_uri(), &fg_cid),
-                   "modTool": {"name": "t", "meta": {"x": "y".repeat(5 * 1024)}}}),
+                   "modTool": {"name": "t", "meta": {"x": "y".repeat(65 * 1024)}}}),
             (400, "InvalidRequest"),
         ),
     ];

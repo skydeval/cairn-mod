@@ -64,8 +64,8 @@ use tokio::time::Instant;
 
 use super::capture::{self, CaptureOutcome, Captured, apply_capture};
 use super::{
-    AuthorResolver, Filed, Intake, Reads, SnapshotStatus, db_error, event_error, is_tracked,
-    tx_error,
+    AuthorResolver, Filed, Intake, Reads, SnapshotStatus, db_error, event_error, is_chat,
+    is_tracked, record_uri, tx_error,
 };
 use crate::clients::did;
 use crate::clients::pds::RecordSource;
@@ -185,6 +185,15 @@ pub fn writes_labels(kind: EventType) -> bool {
     )
 }
 
+/// Whether `ev` writes labels: [`writes_labels`], except that a
+/// conversation's takedown or reversal writes none (a label event on a
+/// conversation labels the account's DID, so it does).
+pub fn event_writes_labels(ev: &Event) -> bool {
+    writes_labels(ev.kind)
+        && !(is_chat(&ev.subject)
+            && matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown))
+}
+
 /// How many times a caller-sent event's transaction runs when it fails in a
 /// way a new run can clear ([`crate::error::retryable_sqlstate`]).
 pub const TX_ATTEMPTS: u32 = 6;
@@ -295,6 +304,8 @@ where
     /// Every refusal of the module docs, `503 SubjectBusy`, or `500`; none
     /// writes a row (an
     /// account takedown's captures, committed before its event, excepted).
+    // Event types outside the arms take the common path.
+    #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
         // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
@@ -304,7 +315,7 @@ where
             .route(ev.labeler_id, &ev.subject)
             .map_err(crate::model::labels::RouteError::to_xrpc)?;
         // 1. The label hold, before any read or lock.
-        if writes_labels(ev.kind) {
+        if event_writes_labels(ev) {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
             if restore::labels_held(&mut c).await.map_err(db_error)? {
                 return Err(restore::held_error());
@@ -318,7 +329,7 @@ where
         }
         // 2. Scope, with the mode read once.
         let mode = self.scope.current().mode;
-        let tracked = is_tracked(&self.pool, &ev.subject)
+        let tracked = is_tracked(&self.pool, ev.labeler_id, &ev.subject)
             .await
             .map_err(db_error)?;
         // A reporter mute is also
@@ -363,8 +374,10 @@ where
         }
 
         // 4 and 5.
+        // A conversation's takedown writes the event and its fold only: no
+        // capture, label or outbox row (the transaction is the common one).
         match ev.kind {
-            EventType::Takedown => self.emit_takedown(ev, opts).await,
+            EventType::Takedown if !is_chat(&ev.subject) => self.emit_takedown(ev, opts).await,
             EventType::Report => self.emit_report(ev, opts).await,
             EventType::Email => self.emit_email(ev, opts, tracked, scoped_at).await,
             _ => self.emit_other(ev, opts, tracked).await,
@@ -375,17 +388,21 @@ where
     async fn precheck(&self, ev: &Event) -> Result<(), XrpcError> {
         let mut c = self.pool.acquire().await.map_err(db_error)?;
         if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
-            let taken: bool = sqlx::query_scalar(
-                "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                                  WHERE did = $1 AND record_path = $2 AND labeler_id = $3),
-                                 false)",
-            )
-            .bind(ev.subject.did())
-            .bind(ev.subject.status_path())
-            .bind(ev.labeler_id)
-            .fetch_one(&mut *c)
-            .await
-            .map_err(db_error)?;
+            let key = ev.subject.status_key();
+            let p = key.pred("");
+            let taken: bool = p
+                .bind(
+                    sqlx::query_scalar(&format!(
+                        "SELECT coalesce((SELECT takendown FROM moderation_subject_status
+                                          WHERE labeler_id = $1 AND {}),
+                                         false)",
+                        p.render(2)
+                    ))
+                    .bind(ev.labeler_id),
+                )
+                .fetch_one(&mut *c)
+                .await
+                .map_err(db_error)?;
             check_taken_down(ev.kind, taken)?;
         }
         // `reportAction`'s lock-free `ids` check, after
@@ -491,7 +508,7 @@ where
         let mut ev = ev.clone();
         ev.target_services = target_services(&target);
         let ev = &ev;
-        let wrote = match ev.subject.uri() {
+        let wrote = match record_uri(&ev.subject) {
             Some(uri) => {
                 let (reads, pre) = self
                     .capture_read(&uri, did, opts.deadline)
@@ -725,14 +742,14 @@ where
         ev: &Event,
         opts: &EmitOptions<'_, I>,
     ) -> Result<Emitted, XrpcError> {
-        let uri = ev.subject.uri();
+        let uri = record_uri(&ev.subject);
         let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
         let reads = self
-            .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+            .reads_for(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
             .await
             .map_err(db_error)?;
         let feed = self.feed_for(ev).await?;
-        let (reads, feed) = (&reads, &feed);
+        let (reads, feed) = (reads.as_ref(), &feed);
         let wrote = self
             .run_tx(opts, vec![pre], |mut tx| async move {
                 let r = self
@@ -768,13 +785,13 @@ where
         let (reads, pre) = if tracked {
             (None, Vec::new())
         } else {
-            let uri = ev.subject.uri();
+            let uri = record_uri(&ev.subject);
             let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
             let reads = self
-                .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+                .reads_for(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
                 .await
                 .map_err(db_error)?;
-            (Some(reads), vec![pre])
+            (reads, vec![pre])
         };
         let feed = self.feed_for(ev).await?;
         let (reads, feed) = (reads.as_ref(), &feed);
@@ -809,13 +826,13 @@ where
         let (reads, pre) = if tracked {
             (None, Vec::new())
         } else {
-            let uri = ev.subject.uri();
+            let uri = record_uri(&ev.subject);
             let pre = self.tracked.pre_add(uri.as_deref(), ev.subject.did());
             let reads = self
-                .read(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
+                .reads_for(&ev.subject, ev.subject_cid.as_deref(), opts.deadline)
                 .await
                 .map_err(db_error)?;
-            (Some(reads), vec![pre])
+            (reads, vec![pre])
         };
         let mut ev = ev.clone();
         let mut sent = None;
@@ -916,6 +933,8 @@ where
         }
     }
 
+    // Event types outside the arms write nothing more.
+    #[allow(clippy::wildcard_enum_match_arm)]
     async fn other_tx(
         &self,
         tx: &mut OrderedTx,
@@ -924,7 +943,7 @@ where
         opts: &EmitOptions<'_, I>,
         feed: &Feed,
     ) -> Result<Wrote, XrpcError> {
-        let uri = ev.subject.uri();
+        let uri = record_uri(&ev.subject);
         let mut ev = ev.clone();
         // The per-URI lock: the URI read (a record, or an account's
         // profile), else a record subject's.
@@ -995,7 +1014,9 @@ where
                     outbox_changed = !reversed.changed.is_empty();
                 }
             }
-            EventType::Acknowledge
+            // The cascade for any subject that is not a record, and for a
+            // conversation's takedown, which takes this path.
+            EventType::Acknowledge | EventType::Takedown
                 if ev.acknowledge_account_subjects && opts.cascade && uri.is_none() =>
             {
                 appeal::acknowledge_account_subjects(tx, &ev, written.event_id)

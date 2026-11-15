@@ -37,6 +37,8 @@
 //! scope check runs before any read, and the transaction rolls back as a
 //! whole.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 pub mod capture;
 pub mod emit;
 pub mod reveal_fetch;
@@ -65,7 +67,7 @@ use crate::model::snapshot::chain::{
 };
 use crate::model::snapshot::e5::{InstanceClock, e5_cap, fallback_open};
 use crate::model::snapshot::{deletion_stands, insert_report_row};
-use crate::model::subject::Subject;
+use crate::model::subject::{Subject, SubjectKind};
 use crate::outbox::own_takedown::OwnTakedownRule;
 use crate::relay::TrackedSet;
 
@@ -145,6 +147,8 @@ pub struct Report {
     /// `modTool`, checked before any read: its canonical
     /// DAG-CBOR, stored on the report event.
     pub mod_tool: Option<Vec<u8>>,
+    /// A `modTool` the data model refuses, kept as sent.
+    pub mod_tool_json: Option<serde_json::Value>,
     /// The moderation labeler reported to: the report goes
     /// into its case space. The caller has routed the subject for it
     /// ([`crate::model::labels::Labelers::route`]) before any read.
@@ -231,18 +235,48 @@ fn event_error(e: EventError) -> XrpcError {
     }
 }
 
-/// Whether `subject` is tracked: it has a status row.
+/// A record subject's URI; `None` for every other kind.
+pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
+    match subject.kind() {
+        SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+    }
+}
+
+/// Whether `subject` is a message or a conversation.
+pub(crate) fn is_chat(subject: &Subject) -> bool {
+    match subject.kind() {
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
+        SubjectKind::Account | SubjectKind::Record(_) => false,
+    }
+}
+
+/// Whether `subject` is tracked: labeler `labeler_id` has a status row for
+/// it. A message or a conversation is tracked as its account, so it tests
+/// the account's row.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn is_tracked(pool: &PgPool, subject: &Subject) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND record_path = $2)",
+pub async fn is_tracked(
+    pool: &PgPool,
+    labeler_id: i64,
+    subject: &Subject,
+) -> Result<bool, sqlx::Error> {
+    let key = if is_chat(subject) {
+        crate::model::subject::StatusKey::new(subject.did(), "", "")
+    } else {
+        subject.status_key()
+    };
+    let p = key.pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                            WHERE labeler_id = $1 AND {})",
+            p.render(2)
+        ))
+        .bind(labeler_id),
     )
-    .bind(subject.did())
-    .bind(subject.status_path())
     .fetch_one(pool)
     .await
 }
@@ -270,16 +304,16 @@ where
     ) -> Result<Filed, XrpcError> {
         let mode = self.scope.current().mode;
         self.check_scope(&mode, report).await?;
-        let uri = report.subject.uri();
+        let uri = record_uri(&report.subject);
         let pre = self.tracked.pre_add(uri.as_deref(), report.subject.did());
         let reads = self
-            .read(&report.subject, report.cid.as_deref(), deadline)
+            .reads_for(&report.subject, report.cid.as_deref(), deadline)
             .await
             .map_err(db_error)?;
         let feed = self
             .prefetch_feed(report.labeler_id, &report.subject, false)
             .await?;
-        let filed = self.commit_report(report, &reads, &feed).await?;
+        let filed = self.commit_report(report, reads.as_ref(), &feed).await?;
         pre.committed();
         Ok(filed)
     }
@@ -302,23 +336,31 @@ where
         removes_lang: bool,
     ) -> Result<crate::model::autotag::Feed, XrpcError> {
         use crate::model::autotag::LANG;
-        let feed_subject = subject
-            .uri()
-            .is_none_or(|u| u == profile_uri(subject.did()));
+        // The account and its profile only: a chat subject gets no
+        // author-feed read.
+        let feed_subject = match subject.kind() {
+            SubjectKind::Account => true,
+            SubjectKind::Record(_) => record_uri(subject) == Some(profile_uri(subject.did())),
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+        };
         if !feed_subject {
             return Ok(None);
         }
         if !removes_lang {
-            let tags: Option<Vec<String>> = sqlx::query_scalar(
-                "SELECT tags FROM moderation_subject_status
-                 WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
-            )
-            .bind(subject.did())
-            .bind(subject.status_path())
-            .bind(labeler_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db_error)?;
+            let key = subject.status_key();
+            let p = key.pred("");
+            let tags: Option<Vec<String>> = p
+                .bind(
+                    sqlx::query_scalar(&format!(
+                        "SELECT tags FROM moderation_subject_status
+                         WHERE labeler_id = $1 AND {}",
+                        p.render(2)
+                    ))
+                    .bind(labeler_id),
+                )
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_error)?;
             if tags.is_some_and(|t| t.iter().any(|t| t.starts_with(LANG))) {
                 return Ok(None);
             }
@@ -344,7 +386,7 @@ where
     ///
     /// As [`scope::enforce`], or `500`.
     pub async fn check_scope(&self, mode: &ModeView, report: &Report) -> Result<(), XrpcError> {
-        let tracked = is_tracked(&self.pool, &report.subject)
+        let tracked = is_tracked(&self.pool, report.labeler_id, &report.subject)
             .await
             .map_err(db_error)?;
         scope::enforce(
@@ -372,6 +414,25 @@ where
         self.read_as(subject, reported_cid, deadline, true).await
     }
 
+    /// [`Self::read`] for an account or a record; a message or a
+    /// conversation is not read (no chat content is fetched or stored),
+    /// so `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub async fn reads_for(
+        &self,
+        subject: &Subject,
+        reported_cid: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Option<Reads>, sqlx::Error> {
+        if is_chat(subject) {
+            return Ok(None);
+        }
+        self.read(subject, reported_cid, deadline).await.map(Some)
+    }
+
     /// The read of [`Self::read`], as a capture read (`capture`) or as
     /// an ordinary one (the subject-screen refresh): then the fallback is
     /// open only as the clocks say, E5 has the
@@ -385,7 +446,9 @@ where
         capture: bool,
     ) -> Result<Reads, sqlx::Error> {
         let did = subject.did();
-        let (uri, private) = match subject.uri() {
+        // A record's own URI, else the account's profile (a chat subject
+        // never comes here: `reads_for`).
+        let (uri, private) = match record_uri(subject) {
             Some(u) => (u, subject.is_private_post()),
             None => (profile_uri(did), false),
         };
@@ -443,7 +506,7 @@ where
             .await;
             outcome.e5_sent_at = Some(e5_sent_at);
             if capture
-                && subject.is_record()
+                && matches!(subject.kind(), SubjectKind::Record(_))
                 && let Some(cid) = reported_cid
             {
                 self.read_lacking_version(&input, &mut outcome, cid).await;
@@ -525,15 +588,17 @@ where
     ///
     /// `500` on a database error; nothing is written.
     pub async fn refresh(&self, subject: &Subject, deadline: Instant) -> Result<bool, XrpcError> {
-        if crate::purge::marked(&self.pool, subject.did())
-            .await
-            .map_err(db_error)?
+        // A chat subject's refresh reads no PDS record and no profile.
+        if is_chat(subject)
+            || crate::purge::marked(&self.pool, subject.did())
+                .await
+                .map_err(db_error)?
         {
             return Ok(false);
         }
         let pre = self
             .tracked
-            .pre_add(subject.uri().as_deref(), subject.did());
+            .pre_add(record_uri(subject).as_deref(), subject.did());
         let reads = self
             .read_as(subject, None, deadline, false)
             .await
@@ -621,7 +686,7 @@ where
     pub async fn commit_report(
         &self,
         report: &Report,
-        reads: &Reads,
+        reads: Option<&Reads>,
         feed: &crate::model::autotag::Feed,
     ) -> Result<Filed, XrpcError> {
         let mut tx = OrderedTx::begin(&self.pool).await.map_err(db_error)?;
@@ -680,12 +745,13 @@ where
                 Path::CreateReport { appeal: true }
             },
             mod_tool,
+            mod_tool_json: None,
             // The labeler the checks filed it in.
             labeler_id: plan.labeler_id,
         };
         let mode = self.scope.current().mode;
         self.check_scope(&mode, &report).await?;
-        let uri = report.subject.uri();
+        let uri = record_uri(&report.subject);
         let pre = self.tracked.pre_add(uri.as_deref(), report.subject.did());
         let reads = self
             .read(&report.subject, report.cid.as_deref(), deadline)
@@ -730,7 +796,7 @@ where
                     .await
                     .map_err(db_error)?;
             }
-            let snapshot = match ev.subject.uri() {
+            let snapshot = match record_uri(&ev.subject) {
                 Some(uri) => {
                     let s = insert_report_row(
                         conn,
@@ -772,7 +838,7 @@ where
         &self,
         tx: &mut OrderedTx,
         report: &Report,
-        reads: &Reads,
+        reads: Option<&Reads>,
         feed: &crate::model::autotag::Feed,
     ) -> Result<Filed, XrpcError> {
         // `createReport` parses `modTool` before any read; it is stored
@@ -783,6 +849,7 @@ where
             &report.created_by,
         );
         ev.mod_tool = report.mod_tool.clone();
+        ev.mod_tool_json = report.mod_tool_json.clone();
         ev.subject_cid = report.cid.clone();
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = report.reason.clone();
@@ -796,20 +863,23 @@ where
     /// `emitEvent` for a moderator's report): the URI's lock, the reads
     /// applied, for an author's appeal (`author_appeal`) the appeal check
     /// under the chain-tip lock, the event, the DID document, the
-    /// `report_snapshot` row of a record, and the URI's joins.
+    /// `report_snapshot` row of a record, and the URI's joins. A chat
+    /// subject has no reads: only the event is written.
     pub(crate) async fn write_report_event(
         &self,
         tx: &mut OrderedTx,
         ev: &Event,
-        reads: &Reads,
+        reads: Option<&Reads>,
         author_appeal: bool,
         feed: &crate::model::autotag::Feed,
     ) -> Result<Filed, XrpcError> {
-        tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
-        let input = reads.input(&self.config.snapshot.public_sources);
-        chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
-            .await
-            .map_err(db_error)?;
+        if let Some(reads) = reads {
+            tx.lock_uri(&reads.uri).await.map_err(tx_error)?;
+            let input = reads.input(&self.config.snapshot.public_sources);
+            chain::apply_read(tx.conn(), &input, &reads.outcome, true, &*self.own)
+                .await
+                .map_err(db_error)?;
+        }
         // An author's appeal: the appeal check under the chain-tip lock,
         // so two concurrent appeals of one subject cannot both pass.
         if author_appeal {
@@ -828,12 +898,12 @@ where
         // report (an inbox appeal does not run it).
         emit::autotag(tx, ev, &self.config, feed).await?;
         let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
-        if let Some(doc) = &reads.doc {
+        if let Some(doc) = reads.and_then(|r| r.doc.as_ref()) {
             did::store_with_snapshot(conn, doc)
                 .await
                 .map_err(db_error)?;
         }
-        let snapshot = match ev.subject.uri() {
+        let snapshot = match record_uri(&ev.subject) {
             Some(uri) => {
                 let s = insert_report_row(
                     conn,
@@ -850,9 +920,11 @@ where
         };
         // A version stored while a takedown of the URI is in force joins its
         // blobs; on this event path after the chain-tip lock.
-        crate::outbox::rows::join_uri(tx, &reads.uri, &reads.did)
-            .await
-            .map_err(tx_error)?;
+        if let Some(reads) = reads {
+            crate::outbox::rows::join_uri(tx, &reads.uri, &reads.did)
+                .await
+                .map_err(tx_error)?;
+        }
         Ok(Filed {
             event_id: written.event_id,
             created_at: written.created_at,

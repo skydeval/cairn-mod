@@ -39,7 +39,6 @@ use crate::model::reports::{
     manual_activity_meta, transition,
 };
 use crate::xrpc::AppState;
-use crate::xrpc::compat::split_uri;
 use crate::xrpc::input::{DEFAULT_JSON_LIMIT, read_json};
 
 /// `tools.ozone.report.closeReports`.
@@ -69,10 +68,10 @@ struct Input {
 /// A checked `closeReports` request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CloseRequest {
-    /// The subject DID.
-    pub did: String,
-    /// The record's `collection/rkey`; `None` for the account's reports.
-    pub record_path: Option<String>,
+    /// The subject's reports: Ozone's `findReportsForSubject` by kind (a
+    /// message URI by its id alone, a conversation URI by its convo id with
+    /// no message, a DID the account key).
+    pub key: crate::model::subject::ReportKey,
     /// Every report on the DID (a DID subject only).
     pub include_all_owned: bool,
     /// Only these reasons, when non-empty.
@@ -94,19 +93,21 @@ pub struct CloseRequest {
 /// `400 InvalidRequest`.
 pub fn parse_request(body: &[u8]) -> Result<CloseRequest, XrpcError> {
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
-    let (did, record_path) = if input.subject.starts_with("at://") {
-        let (did, c, r) = split_uri(&input.subject)
-            .ok_or_else(|| XrpcError::invalid_request("Invalid AT-URI"))?;
-        (did.to_owned(), Some(format!("{c}/{r}")))
+    let key = if input.subject.starts_with("at://") {
+        crate::model::subject::ReportKey::from_param(&input.subject)
+            .map_err(|_| XrpcError::invalid_request("Invalid AT-URI"))?
     } else if input.subject.starts_with("did:") {
-        (input.subject.clone(), None)
+        crate::model::subject::ReportKey::from_param(&input.subject)
+            .map_err(|_| XrpcError::invalid_request("Subject must be a DID or an AT-URI"))?
     } else {
         return Err(XrpcError::invalid_request(
             "Subject must be a DID or an AT-URI",
         ));
     };
     let include_all_owned = input.include_all_owned.unwrap_or(false);
-    if include_all_owned && record_path.is_some() {
+    let account = key.kind() == crate::model::subject::SubjectType::Account
+        && !input.subject.starts_with("at://");
+    if include_all_owned && !account {
         return Err(XrpcError::invalid_request(
             "includeAllOwned is only valid for account subjects",
         ));
@@ -120,8 +121,7 @@ pub fn parse_request(body: &[u8]) -> Result<CloseRequest, XrpcError> {
         .map(|m| check_caller_meta(m).cloned())
         .transpose()?;
     Ok(CloseRequest {
-        did,
-        record_path,
+        key,
         include_all_owned,
         report_types: input.report_types.unwrap_or_default(),
         excluded_report_types: input.excluded_report_types.unwrap_or_default(),
@@ -131,20 +131,21 @@ pub fn parse_request(body: &[u8]) -> Result<CloseRequest, XrpcError> {
     })
 }
 
-/// The SQL scope of `req` on `report r` in labeler `labeler_id`'s case space,
-/// with its binds: the labeler, the DID, then the record path (`''` for the
-/// account) unless `includeAllOwned`.
+/// The SQL scope of `req` on `report r` in labeler `labeler_id`'s case space:
+/// the subject's report key, or every report of the DID with
+/// `includeAllOwned`.
 fn candidates(
     labeler_id: i64,
     req: &CloseRequest,
     after: i64,
 ) -> sqlx::QueryBuilder<'static, sqlx::Postgres> {
     let mut qb = sqlx::QueryBuilder::new("SELECT r.id FROM report r WHERE r.labeler_id = ");
-    qb.push_bind(labeler_id).push(" AND r.did = ");
-    qb.push_bind(req.did.clone());
-    if !req.include_all_owned {
-        qb.push(" AND r.record_path = ")
-            .push_bind(req.record_path.clone().unwrap_or_default());
+    qb.push_bind(labeler_id);
+    if req.include_all_owned {
+        qb.push(" AND r.did = ").push_bind(req.key.did().to_owned());
+    } else {
+        qb.push(" AND ");
+        req.key.push_where(&mut qb, "r");
     }
     qb.push(format!(" AND {BULK_ELIGIBLE}"));
     if !req.report_types.is_empty() {

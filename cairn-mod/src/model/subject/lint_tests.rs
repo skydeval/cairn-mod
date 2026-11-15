@@ -304,6 +304,11 @@ fn normalize(s: &str) -> String {
 fn literals(ts: TokenStream, out: &mut Vec<String>) {
     for t in ts {
         match t {
+            // A doc comment (`#[doc = "…"]`) is prose, not SQL.
+            TokenTree::Group(g)
+                if g.delimiter() == proc_macro2::Delimiter::Bracket
+                    && matches!(g.stream().into_iter().next(),
+                        Some(TokenTree::Ident(i)) if i == "doc") => {}
             TokenTree::Group(g) => literals(g.stream(), out),
             TokenTree::Literal(l) => {
                 if let Ok(s) = syn::parse_str::<syn::LitStr>(&l.to_string()) {

@@ -30,9 +30,14 @@
 //! connection on the read path, the event transaction's under its
 //! chain-tip lock for step 9.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use chrono::{DateTime, Months, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
+
+use crate::model::subject::sql::account_status_sql;
+use crate::model::subject::{EventMatch, ReportKey, StatusKey, SubjectType};
 
 /// The token an inbox appeal files, and the one `availableActions` needs in
 /// the reason list.
@@ -125,31 +130,33 @@ const TICKET_COLUMNS: &str =
 pub async fn candidates(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    key: &ReportKey,
 ) -> Result<(Option<Ticket>, Option<Ticket>), sqlx::Error> {
-    let open: Option<Ticket> = sqlx::query_as(&format!(
-        "SELECT {TICKET_COLUMNS} FROM report
-         WHERE did = $1 AND record_path = $2 AND {APPEAL_REPORT_SQL} AND status <> 'closed'
-           AND labeler_id = $3
-         ORDER BY id DESC LIMIT 1"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let closed: Option<Ticket> = sqlx::query_as(&format!(
-        "SELECT {TICKET_COLUMNS} FROM report
-         WHERE did = $1 AND record_path = $2 AND {APPEAL_REPORT_SQL} AND status = 'closed'
-           AND labeler_id = $3
-         ORDER BY closed_at DESC NULLS FIRST, id DESC LIMIT 1"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let p = key.pred("");
+    let open: Option<Ticket> = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT {TICKET_COLUMNS} FROM report
+                 WHERE labeler_id = $1 AND {APPEAL_REPORT_SQL} AND status <> 'closed' AND {}
+                 ORDER BY id DESC LIMIT 1",
+                p.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+    let closed: Option<Ticket> = p
+        .bind(
+            sqlx::query_as(&format!(
+                "SELECT {TICKET_COLUMNS} FROM report
+                 WHERE labeler_id = $1 AND {APPEAL_REPORT_SQL} AND status = 'closed' AND {}
+                 ORDER BY closed_at DESC NULLS FIRST, id DESC LIMIT 1",
+                p.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
     Ok((open, closed))
 }
 
@@ -170,10 +177,9 @@ pub fn eligibility(open: Option<&Ticket>, closed: Option<&Ticket>) -> Eligibilit
 pub async fn ticket(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    key: &ReportKey,
 ) -> Result<Option<Ticket>, sqlx::Error> {
-    let (open, closed) = candidates(conn, labeler_id, did, record_path).await?;
+    let (open, closed) = candidates(conn, labeler_id, key).await?;
     Ok(open.or(closed))
 }
 
@@ -196,17 +202,17 @@ pub fn window_open(t: DateTime<Utc>, months: u32, now: DateTime<Utc>) -> bool {
 pub async fn latest_appealable_at(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    subject: &EventMatch,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT max(created_at) FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
-           AND labeler_id = $3"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
+    let p = subject.pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT max(created_at) FROM moderation_event
+             WHERE labeler_id = $1 AND {APPEALABLE_SQL} AND {}",
+            p.render(2)
+        ))
+        .bind(labeler_id),
+    )
     .fetch_one(conn)
     .await
 }
@@ -220,19 +226,19 @@ pub async fn latest_appealable_at(
 pub async fn latest_appealable_after(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    subject: &EventMatch,
     after: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT max(created_at) FROM moderation_event
-         WHERE subject_did = $1 AND subject_record_path = $2 AND {APPEALABLE_SQL}
-           AND created_at > $3 AND labeler_id = $4"
-    ))
-    .bind(did)
-    .bind(record_path)
-    .bind(after)
-    .bind(labeler_id)
+    let p = subject.pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT max(created_at) FROM moderation_event
+             WHERE labeler_id = $1 AND created_at > $2 AND {APPEALABLE_SQL} AND {}",
+            p.render(3)
+        ))
+        .bind(labeler_id)
+        .bind(after),
+    )
     .fetch_one(conn)
     .await
 }
@@ -286,11 +292,15 @@ pub async fn outcome_of(
         return Ok(None);
     }
     type Row = (String, Vec<String>);
+    // The two events are of one subject: its type, path and convo id.
     let row: Option<Row> = sqlx::query_as(
         "SELECT e.action, e.negate_label_vals FROM moderation_event e
          JOIN moderation_event r ON r.id = $2
-         WHERE e.id = $1 AND e.subject_did = r.subject_did
-           AND e.subject_record_path = r.subject_record_path",
+         WHERE e.id = $1 AND e.subject_did = r.subject_did AND e.subject_type = r.subject_type
+           AND left(e.subject_record_path, 64) = left(r.subject_record_path, 64)
+           AND cairn_key_digest(e.subject_record_path) = cairn_key_digest(r.subject_record_path)
+           AND e.subject_record_path = r.subject_record_path
+           AND coalesce(e.subject_convo_id, '') = coalesce(r.subject_convo_id, '')",
     )
     .bind(id)
     .bind(t.event_id)
@@ -316,17 +326,20 @@ pub async fn outcome_of(
 pub async fn flag_pending(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    key: &StatusKey,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
-                        WHERE did = $1 AND appealed IS TRUE AND labeler_id = $3
-                          AND (record_path = '' OR record_path = $2))",
+    let p = key.pred("");
+    p.bind(
+        sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM moderation_subject_status
+                            WHERE labeler_id = $1 AND appealed IS TRUE
+                              AND ((did = $2 AND {}) OR ({})))",
+            account_status_sql(""),
+            p.render(3)
+        ))
+        .bind(labeler_id)
+        .bind(key.did()),
     )
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
     .fetch_one(conn)
     .await
 }
@@ -400,7 +413,8 @@ impl AppealState {
 }
 
 /// Derive the subject's appeal state in labeler `labeler_id`'s case space
-/// at `now`.
+/// at `now`. A message or conversation is never offered an appeal (the
+/// inbox appeal refuses chat subjects), whatever its window.
 ///
 /// # Errors
 ///
@@ -408,28 +422,36 @@ impl AppealState {
 pub async fn derive(
     conn: &mut PgConnection,
     labeler_id: i64,
-    did: &str,
-    record_path: &str,
+    key: &StatusKey,
     window_months: u32,
     reason_listed: bool,
     now: DateTime<Utc>,
 ) -> Result<AppealState, sqlx::Error> {
-    let (open, closed) = candidates(conn, labeler_id, did, record_path).await?;
+    let subject = key.to_subject();
+    let (open, closed) = candidates(conn, labeler_id, &subject.report_key()).await?;
     let elig = eligibility(open.as_ref(), closed.as_ref());
     let ticket = open.or(closed);
-    let latest = latest_appealable_at(conn, labeler_id, did, record_path).await?;
+    let latest = latest_appealable_at(conn, labeler_id, &subject.event_key()).await?;
     let until = latest.map(|t| window_end(t, window_months));
-    let flag = flag_pending(conn, labeler_id, did, record_path).await?;
-    let last_appealed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT last_appealed_at FROM moderation_subject_status
-         WHERE did = $1 AND record_path = $2 AND labeler_id = $3",
-    )
-    .bind(did)
-    .bind(record_path)
-    .bind(labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten();
+    let flag = flag_pending(conn, labeler_id, key).await?;
+    let chat = match key.kind() {
+        SubjectType::Message | SubjectType::Convo => true,
+        SubjectType::Account | SubjectType::Record => false,
+    };
+    let reason_listed = reason_listed && !chat;
+    let p = key.pred("");
+    let last_appealed_at: Option<DateTime<Utc>> = p
+        .bind(
+            sqlx::query_scalar(&format!(
+                "SELECT last_appealed_at FROM moderation_subject_status
+                 WHERE labeler_id = $1 AND {}",
+                p.render(2)
+            ))
+            .bind(labeler_id),
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
     let outcome = match ticket.as_ref().filter(|t| t.is_closed()) {
         Some(t) => match closing_activity(conn, t.id).await? {
             Some((_, meta)) => outcome_of(conn, t, meta.as_ref()).await?,

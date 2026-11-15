@@ -346,3 +346,38 @@ pub fn report_collections_sql(
         .push_bind(patterns)
         .push(")");
 }
+
+/// Report events of the listed reason types: `alias.action =
+/// 'modEventReport'` (which proves the reason key's partial predicate),
+/// the 128-character prefixes bound as an array cut here, and the exact
+/// types.
+pub fn report_types_sql(qb: &mut QueryBuilder<'_, Postgres>, alias: &str, types: &[String]) {
+    let a = dot(alias);
+    let cuts: Vec<String> = types.iter().map(|t| super::cut(t, 128)).collect();
+    qb.push(format!(
+        "{a}action = 'modEventReport' AND left({a}report_type, 128) = ANY("
+    ))
+    .push_bind(cuts)
+    .push(format!(") AND {a}report_type = ANY("))
+    .push_bind(types.to_vec())
+    .push(")");
+}
+
+/// `alias.mod_tool_batch_id = $b` with its 128-character prefix (the
+/// batch-id key carries no digest).
+pub fn batch_id_sql(alias: &str, batch_id: &str) -> Pred {
+    let a = dot(alias);
+    Pred::sql(format!("left({a}mod_tool_batch_id, 128) = left("))
+        .and_text(batch_id)
+        .and_sql(&format!(", 128) AND {a}mod_tool_batch_id = "))
+        .and_text(batch_id)
+}
+
+/// A record subject's collection, for the queues' collection test; `None`
+/// for every other kind.
+pub fn record_collection(subject: &Subject) -> Option<&str> {
+    match subject.kind() {
+        SubjectKind::Record(r) => Some(r.collection()),
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+    }
+}

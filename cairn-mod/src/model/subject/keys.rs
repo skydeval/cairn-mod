@@ -150,6 +150,13 @@ impl Pred {
         self
     }
 
+    /// This predicate followed by more SQL text, with no `AND` between.
+    #[must_use]
+    pub fn and_sql(mut self, sql: &str) -> Self {
+        self.push_sql(sql);
+        self
+    }
+
     /// `left(col, n) = left($v, n) AND cairn_key_digest(col) =
     /// cairn_key_digest($v) AND col = $v`, the comparison a digest-carrying
     /// prefix key serves.
@@ -571,6 +578,23 @@ impl EventKey {
                 &self.record_path,
                 self.convo_id.as_deref().unwrap_or(""),
             ),
+        }
+    }
+
+    /// The columns a report on this event stores, `(record_path, convo_id,
+    /// subject_message_id)`, by the storage rule: a record's path and `''`
+    /// for every other kind; a message's id; the convo id as the event holds
+    /// it (null included) for a message or a conversation.
+    pub fn report_storage(&self) -> (String, Option<String>, Option<String>) {
+        match self.subject_type {
+            SubjectType::Record => (self.record_path.clone(), None, None),
+            SubjectType::Account => (String::new(), None, None),
+            SubjectType::Message => (
+                String::new(),
+                self.convo_id.clone(),
+                self.message_id.clone(),
+            ),
+            SubjectType::Convo => (String::new(), self.convo_id.clone(), None),
         }
     }
 

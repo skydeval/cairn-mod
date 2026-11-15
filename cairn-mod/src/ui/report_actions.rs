@@ -585,10 +585,8 @@ pub async fn no_action(
             run.close_this(note.clone()).await?;
             return Ok::<_, Failed>(None);
         }
-        let path = subject.status_path();
         let req = CloseRequest {
-            did: subject.did().to_owned(),
-            record_path: (!path.is_empty()).then_some(path),
+            key: subject.report_key(),
             include_all_owned: false,
             report_types: if scope == "types" {
                 types.clone()

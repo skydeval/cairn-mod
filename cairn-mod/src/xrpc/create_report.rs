@@ -9,10 +9,12 @@
 //!    an accepted community claim, else `403 CommunityOnly`
 //!    ([`crate::model::labeler::reporting`]);
 //! 2. the body: `reasonType`, an optional `reason` (at most 20,000 bytes,
-//!    no NUL), and a `com.atproto.admin.defs#repoRef` or
-//!    `com.atproto.repo.strongRef` subject (a moderable collection, a record
-//!    CID), and an optional `modTool` (checked by
-//!    [`crate::model::events::mod_tool::parse`], stored on the event);
+//!    no NUL), a `com.atproto.admin.defs#repoRef`,
+//!    `com.atproto.repo.strongRef` (a moderable collection, a record CID),
+//!    `chat.bsky.convo.defs#messageRef` or `#convoRef` subject (a chat
+//!    subject answers `503 ContractPending` until the contract step has
+//!    run), and an optional `modTool` (kept losslessly by
+//!    [`crate::model::events::mod_tool::parse_wire`], stored on the event);
 //! 3. for an appeal reason, the reporter is the subject's DID (`403
 //!    Forbidden`); then the reason against the configured
 //!    list, not via an appview lookup: `400 InvalidReasonType`. An
@@ -25,6 +27,8 @@
 //!
 //! The answer is Ozone's: `{id, reasonType, reason, subject, reportedBy,
 //! createdAt}`, `id` the event's.
+
+#![deny(clippy::wildcard_enum_match_arm)]
 
 #[cfg(test)]
 mod tests;
@@ -56,7 +60,8 @@ use crate::model::reports::check_no_nul;
 use crate::model::scope::{MembershipSource, Path};
 use crate::model::snapshot::chain::{AppviewSource, IndexSource};
 use crate::model::snapshot::e5::RequestBudget;
-use crate::model::subject::Subject;
+use crate::model::subject::sql::account_status_sql;
+use crate::model::subject::{EventKey, Subject, SubjectKind};
 
 /// The method's NSID.
 pub const CREATE_REPORT: &str = "com.atproto.moderation.createReport";
@@ -70,6 +75,8 @@ pub const MAX_REASON_BYTES: usize = 20_000;
 
 const STRONG_REF: &str = "com.atproto.repo.strongRef";
 const REPO_REF: &str = "com.atproto.admin.defs#repoRef";
+const MESSAGE_REF: &str = "chat.bsky.convo.defs#messageRef";
+const CONVO_REF: &str = "chat.bsky.convo.defs#convoRef";
 
 /// The route's state.
 #[derive(Debug)]
@@ -125,34 +132,70 @@ fn invalid(msg: &'static str) -> XrpcError {
 }
 
 /// The subject and, for a record, its canonical CID (`createReport` and
-/// `emitEvent` share it).
+/// `emitEvent` share it): a `repoRef`, a `strongRef`, a
+/// `chat.bsky.convo.defs#messageRef` or a `#convoRef`, each with the live
+/// bounds. A message reference with an empty `messageId` is a message whose
+/// storage is the account's when its convo id is empty or absent, and is
+/// refused when it is not.
 pub(crate) fn parse_subject(v: &Value) -> Result<(Subject, Option<String>), XrpcError> {
     let field = |k: &str| v.get(k).and_then(Value::as_str);
-    let record = match field("$type") {
-        Some(STRONG_REF) => true,
-        Some(REPO_REF) => false,
-        Some(_) => return Err(invalid("subject must be a repoRef or a strongRef")),
-        None => v.get("uri").is_some(),
+    let kind = match field("$type") {
+        Some(t @ (STRONG_REF | REPO_REF | MESSAGE_REF | CONVO_REF)) => t,
+        Some(_) => {
+            return Err(invalid(
+                "subject must be a repoRef, a strongRef, a messageRef or a convoRef",
+            ));
+        }
+        None if v.get("uri").is_some() => STRONG_REF,
+        None => REPO_REF,
     };
-    if record {
-        let uri = field("uri").ok_or_else(|| invalid("subject.uri is required"))?;
-        let cid = field("cid").ok_or_else(|| invalid("subject.cid is required"))?;
-        let subject = Subject::record(uri)?;
-        let cid = RecordCid::parse(cid)
-            .map_err(|_| invalid("subject.cid is not a record CID"))?
-            .canonical();
-        Ok((subject, Some(cid)))
-    } else {
-        let did = field("did").ok_or_else(|| invalid("subject.did is required"))?;
-        Ok((Subject::account(did)?, None))
+    match kind {
+        STRONG_REF => {
+            let uri = field("uri").ok_or_else(|| invalid("subject.uri is required"))?;
+            let cid = field("cid").ok_or_else(|| invalid("subject.cid is required"))?;
+            let subject = Subject::record(uri)?;
+            let cid = RecordCid::parse(cid)
+                .map_err(|_| invalid("subject.cid is not a record CID"))?
+                .canonical();
+            Ok((subject, Some(cid)))
+        }
+        MESSAGE_REF => {
+            let did = field("did").ok_or_else(|| invalid("subject.did is required"))?;
+            let message =
+                field("messageId").ok_or_else(|| invalid("subject.messageId is required"))?;
+            let convo = field("convoId").unwrap_or("");
+            Ok((Subject::message(did, convo, message)?, None))
+        }
+        CONVO_REF => {
+            let did = field("did").ok_or_else(|| invalid("subject.did is required"))?;
+            let convo = field("convoId").ok_or_else(|| invalid("subject.convoId is required"))?;
+            Ok((Subject::convo(did, convo)?, None))
+        }
+        _ => {
+            let did = field("did").ok_or_else(|| invalid("subject.did is required"))?;
+            Ok((Subject::account(did)?, None))
+        }
     }
 }
 
+/// The report's subject as Ozone echoes it: the event's subject as an event
+/// view renders it (a conversation with convo id `''`, and a message stored
+/// as the account, as a `repoRef`).
 fn subject_json(subject: &Subject, cid: Option<&str>) -> Value {
-    match subject.uri() {
-        Some(uri) => json!({"$type": STRONG_REF, "uri": uri, "cid": cid}),
-        None => json!({"$type": REPO_REF, "did": subject.did()}),
+    let stored = subject.storage();
+    let mut meta = serde_json::Map::new();
+    if let Some(c) = stored.convo_id.as_deref().filter(|c| !c.is_empty()) {
+        meta.insert("convoId".into(), Value::String(c.to_owned()));
     }
+    let key = EventKey::new(
+        &stored.did,
+        stored.subject_type,
+        &stored.record_path,
+        stored.uri.as_deref(),
+        stored.message_id.as_deref(),
+        stored.convo_id.as_deref(),
+    );
+    super::compat::subject_lex(&key.view_subject(&Value::Object(meta)), cid)
 }
 
 /// Whether `did`'s account status row in labeler `labeler_id`'s case space
@@ -166,10 +209,11 @@ pub async fn reporter_taken_down(
     labeler_id: i64,
     did: &str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT coalesce((SELECT takendown FROM moderation_subject_status
-                          WHERE did = $1 AND record_path = '' AND labeler_id = $2), false)",
-    )
+                          WHERE did = $1 AND {} AND labeler_id = $2), false)",
+        account_status_sql("")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_one(pool)
@@ -246,6 +290,7 @@ where
     }
     let input: Input = read_json(body, DEFAULT_JSON_LIMIT)?;
     let (subject, cid) = parse_subject(&input.subject)?;
+    st.app.chat_gate.check(&subject)?;
     // The labeler reported to, and its identity for
     // the subject, before any read or lock; a private post on a labeler
     // with no twin is `400 SubjectOutOfScope`.
@@ -260,12 +305,12 @@ where
         check_no_nul("reason", r)?;
     }
     // `modTool` is checked with the body, before any read.
-    let mod_tool = input
+    let (mod_tool, mod_tool_json) = input
         .mod_tool
         .as_ref()
-        .map(mod_tool::parse)
+        .map(mod_tool::parse_wire)
         .transpose()?
-        .map(mod_tool::ModTool::into_bytes);
+        .map_or((None, None), mod_tool::Wire::into_columns);
     // The order for an appeal: the reporter is the subject's DID, then
     // the reason is listed, then (in the transaction) none is pending.
     let appeal = APPEAL_REASONS.contains(&input.reason_type.as_str());
@@ -288,13 +333,15 @@ where
         created_by: caller.did,
         path: Path::CreateReport { appeal },
         mod_tool,
+        mod_tool_json,
         labeler_id,
     };
     let filed = st.intake.file_report(&report, budget.deadline()).await?;
     // The thread above a reported post, for the report screen: read once
     // the report has committed, within what is left of the request's budget
     // and at most ANCESTOR_WAIT; a failure leaves the report as filed.
-    if let Some(uri) = report.subject.uri() {
+    if let SubjectKind::Record(r) = report.subject.kind() {
+        let uri = format!("at://{}/{}", report.subject.did(), r.path());
         let until = budget
             .deadline()
             .min(tokio::time::Instant::now() + ANCESTOR_WAIT);

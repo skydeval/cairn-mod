@@ -25,6 +25,8 @@
 //! stored `created_at` and `closed_at` alone, as Ozone computes them
 //! ().
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -32,6 +34,7 @@ use sqlx::PgPool;
 use crate::error::Error;
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::reports::{ACTIVITY_TYPE_PREFIX, ActivityType};
+use crate::model::subject::{Subject, SubjectKind, SubjectType};
 use crate::xrpc::compat::{self, INVALID_HANDLE, time};
 use crate::xrpc::{AppState, moderation, team};
 
@@ -315,38 +318,55 @@ pub async fn profile_view(pool: &PgPool, did: &str) -> Result<Option<Value>, Err
     Ok(Some(v))
 }
 
-/// `tools.ozone.moderation.defs#subjectView` of `(did, record_path)`:
-/// `repo` from the `getRepo` builder, `record` (a record subject's current
-/// version) from the `getRecord` builder, `profile` from stored data, and
-/// `status` from the `queryStatuses` builder.
+/// `tools.ozone.moderation.defs#subjectView` of `subject`: its kind, its
+/// subject string (a chat subject's synthetic URI), `repo` from the
+/// `getRepo` builder, `record` (a record subject's current version) from the
+/// `getRecord` builder, `profile` from stored data, and `status` from the
+/// `queryStatuses` builder, the row of the subject's status key.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn subject_view(st: &AppState, did: &str, record_path: &str) -> Result<Value, Error> {
-    let is_record = !record_path.is_empty();
-    let subject = if is_record {
-        format!("at://{did}/{record_path}")
-    } else {
-        did.to_owned()
+pub async fn subject_view(st: &AppState, subject: &Subject) -> Result<Value, Error> {
+    let status = compat::status_row(&st.pool, st.origin.labeler_id, &subject.status_key()).await?;
+    subject_view_with(st, subject, status.as_ref()).await
+}
+
+/// [`subject_view`] with the status row already read.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn subject_view_with(
+    st: &AppState,
+    subject: &Subject,
+    status: Option<&compat::StatusRow>,
+) -> Result<Value, Error> {
+    let did = subject.did();
+    let kind = match subject.kind() {
+        SubjectKind::Account => SubjectType::Account,
+        SubjectKind::Record(_) => SubjectType::Record,
+        SubjectKind::Message { .. } => SubjectType::Message,
+        SubjectKind::Convo { .. } => SubjectType::Convo,
     };
+    let param = subject.to_param();
     let mut v = json!({
-        "type": if is_record { "record" } else { "account" },
-        "subject": subject,
+        "type": kind.queue_name(),
+        "subject": param,
     });
     if let Some(repo) = moderation::repo_detail(st, did).await? {
         v["repo"] = repo;
     }
-    if is_record && let Some(record) = moderation::record_detail(st, &subject, None).await? {
+    if kind == SubjectType::Record
+        && let Some(record) = moderation::record_detail(st, &param, None).await?
+    {
         v["record"] = record;
     }
     if let Some(profile) = profile_view(&st.pool, did).await? {
         v["profile"] = profile;
     }
-    if let Some(status) =
-        compat::status_row(&st.pool, st.origin.labeler_id, did, record_path).await?
-    {
-        v["status"] = compat::status_view(&status);
+    if let Some(status) = status {
+        v["status"] = compat::status_view(status);
     }
     Ok(v)
 }
@@ -381,10 +401,14 @@ pub async fn report_view(st: &AppState, r: &ReportRow, with_actions: bool) -> Re
         "id": r.id,
         "eventId": r.event_id,
         "status": r.status,
-        "subject": subject_view(st, &r.did, &r.record_path).await?,
+        "subject": subject_view(st, &r.key.to_subject()).await?,
         "reportType": r.report_type,
         "reportedBy": r.reporter_did,
-        "reporter": subject_view(st, &r.reporter_did, "").await?,
+        "reporter": subject_view(
+            st,
+            &Subject::from_stored(SubjectType::Account, &r.reporter_did, "", None, None, None),
+        )
+        .await?,
         "createdAt": time(r.created_at),
         "updatedAt": time(r.updated_at),
         "isMuted": r.is_muted,

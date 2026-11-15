@@ -96,11 +96,11 @@ async fn matching(
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT r.id, r.status, r.report_type FROM report r WHERE r.labeler_id = ",
     );
-    qb.push_bind(ev.labeler_id).push(" AND r.did = ");
-    qb.push_bind(ev.subject.did().to_owned())
-        .push(" AND r.record_path = ")
-        .push_bind(ev.subject.status_path())
-        .push(" AND r.status <> 'closed'");
+    // The subject's reports by its kind (a message's under its convo id,
+    // a conversation's without a message, the account's by the account key).
+    qb.push_bind(ev.labeler_id).push(" AND ");
+    ev.subject.report_key().push_where(&mut qb, "r");
+    qb.push(" AND r.status <> 'closed'");
     if closes(ev) {
         qb.push(" AND (false");
         if !spec.ids.is_empty() {
@@ -284,7 +284,7 @@ pub async fn precheck(pool: &sqlx::PgPool, ev: &Event) -> Result<(), XrpcError> 
 
 /// The event's `modTool`, decoded, as the meta builder reads it.
 fn tool_json(ev: &Event) -> Option<Value> {
-    ev.mod_tool.as_deref().and_then(mod_tool::decode)
+    mod_tool::view(ev.mod_tool.as_deref(), ev.mod_tool_json.as_ref())
 }
 
 /// [`apply`]'s work on `ev` (written as `event_id`) in `tx`, which holds

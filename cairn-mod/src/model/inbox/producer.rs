@@ -25,6 +25,8 @@
 //! `closeActivity` and `reopenActivity` the report layer writes, in the same transaction.
 //! Escalation, routing, claims, queue moves and notes write none.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -35,7 +37,7 @@ use super::standing::{Standing, standing};
 use super::store::{NewNotification, insert_notification};
 use crate::model::events::{Event, EventType};
 use crate::model::reports::is_appeal;
-use crate::model::subject::Subject;
+use crate::model::subject::{Enforceable, SubjectKind, SubjectType};
 use crate::xrpc::inbox::seen::Section;
 use crate::xrpc::report::views::ActivityRow;
 
@@ -47,8 +49,8 @@ pub const STANDING_REF: &str = "tools.ozone.inbox.defs#standingRef";
 pub const REPORT_REF: &str = "tools.ozone.inbox.defs#reportRef";
 
 /// A subject as a notification target's nested union member: `strongRef`
-/// with `cid`, or `repoRef`.
-pub fn subject_union(subject: &Subject, cid: Option<&str>) -> Value {
+/// with `cid`, or `repoRef`. Only an account or a record is notified.
+pub fn subject_union(subject: &Enforceable, cid: Option<&str>) -> Value {
     match subject.uri() {
         Some(uri) => json!({
             "$type": "com.atproto.repo.strongRef",
@@ -59,7 +61,16 @@ pub fn subject_union(subject: &Subject, cid: Option<&str>) -> Value {
     }
 }
 
+/// The notified subject of `ev`: its account or record; `None` for a
+/// message or a conversation, judged by the input's kind, for which the
+/// inbox writes nothing.
+fn notified(ev: &Event) -> Option<Enforceable> {
+    ev.subject.enforceable()
+}
+
 /// Whether the event's type reads standing before and after (step 1).
+// Every other event type leaves standing alone.
+#[allow(clippy::wildcard_enum_match_arm)]
 pub fn standing_applies(ev: &Event) -> bool {
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => true,
@@ -67,7 +78,7 @@ pub fn standing_applies(ev: &Event) -> bool {
         EventType::Mute
         | EventType::Unmute
         | EventType::MuteReporter
-        | EventType::UnmuteReporter => !ev.subject.is_record(),
+        | EventType::UnmuteReporter => matches!(ev.subject.kind(), SubjectKind::Account),
         // An email that carries a
         // strike count.
         EventType::Email => ev.strike_count.is_some(),
@@ -85,7 +96,7 @@ pub async fn standing_before(
     ev: &Event,
     now: DateTime<Utc>,
 ) -> Result<Option<Standing>, sqlx::Error> {
-    if !standing_applies(ev) {
+    if notified(ev).is_none() || !standing_applies(ev) {
         return Ok(None);
     }
     Ok(Some(
@@ -111,9 +122,12 @@ pub async fn after_event(
 ) -> Result<usize, sqlx::Error> {
     let did = ev.subject.did();
     let mut written = 0;
+    let Some(subject) = notified(ev) else {
+        return Ok(0);
+    };
     if let Some(t) = action_type(
         ev.kind.action(),
-        ev.subject.is_record(),
+        subject.uri().is_some(),
         ev.duration_in_hours,
         &ev.create_label_vals,
         &ev.negate_label_vals,
@@ -125,7 +139,7 @@ pub async fn after_event(
             section: Section::Subjects,
             target: json!({
                 "$type": SUBJECT_REF,
-                "subject": subject_union(&ev.subject, ev.subject_cid.as_deref().or(status_cid)),
+                "subject": subject_union(&subject, ev.subject_cid.as_deref().or(status_cid)),
                 "actionType": t,
                 "actionId": event_id,
             }),
@@ -171,6 +185,7 @@ struct ActivityReport {
     action: String,
     created_by: String,
     subject_did: String,
+    subject_type: SubjectType,
     subject_uri: Option<String>,
     subject_cid: Option<String>,
 }
@@ -210,7 +225,7 @@ pub async fn after_activity(
     let r: Option<ActivityReport> = sqlx::query_as(
         "SELECT r.id, r.labeler_id, r.event_id, r.status, r.report_type, r.created_at, r.updated_at,
                 r.closed_at, r.action_event_ids, e.action, e.created_by, e.subject_did,
-                e.subject_uri, e.subject_cid
+                e.subject_type, e.subject_uri, e.subject_cid
          FROM report r JOIN moderation_event e ON e.id = r.event_id
          WHERE r.id = $1",
     )
@@ -220,6 +235,12 @@ pub async fn after_activity(
     let Some(r) = r.filter(|r| r.action == "modEventReport") else {
         return Ok(0);
     };
+    // A chat report notifies nothing, as Ozone's report-activity producer
+    // takes account and record subjects only.
+    match r.subject_type {
+        SubjectType::Account | SubjectType::Record => {}
+        SubjectType::Message | SubjectType::Convo => return Ok(0),
+    }
     let subject = match &r.subject_uri {
         Some(uri) => json!({
             "$type": "com.atproto.repo.strongRef",

@@ -76,7 +76,7 @@ where
     for d in &req.subjects {
         let subject =
             Subject::account(d).map_err(|_| XrpcError::invalid_request("subjects must be DIDs"))?;
-        let t = is_tracked(&intake.pool, &subject).await.map_err(|e| {
+        let t = is_tracked(&intake.pool, labeler_id, &subject).await.map_err(|e| {
             tracing::error!(event = "schedule_action_failed", error = %crate::error::Error::from(e));
             XrpcError::internal()
         })?;

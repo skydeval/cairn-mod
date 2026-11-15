@@ -38,8 +38,10 @@ use super::{
     GET_REPORT, InboxLabeler, LIST_REPORTS, access, cursor, ids, internal, list_scope, record,
 };
 use crate::error::{Error, XrpcError};
-use crate::model::inbox::action::action_type;
+use crate::model::inbox::action::action_type_with;
 use crate::model::inbox::appeal::{APPEAL_REPORT_SQL, action_event_id, closing_activity};
+use crate::model::subject::keys::event_key_columns;
+use crate::model::subject::{EventKey, SubjectType};
 use crate::xrpc::AppState;
 use crate::xrpc::moderation::Params;
 
@@ -53,13 +55,19 @@ struct Row {
     updated_at: DateTime<Utc>,
     closed_at: Option<DateTime<Utc>>,
     comment: Option<String>,
-    subject_did: String,
-    subject_uri: Option<String>,
+    #[sqlx(flatten)]
+    key: EventKey,
+    meta: Value,
     subject_cid: Option<String>,
 }
 
-const COLUMNS: &str = "r.id, r.labeler_id, r.status, r.report_type, r.created_at, r.updated_at, \
-     r.closed_at, e.comment, e.subject_did, e.subject_uri, e.subject_cid";
+fn columns() -> String {
+    format!(
+        "r.id, r.labeler_id, r.status, r.report_type, r.created_at, r.updated_at, \
+         r.closed_at, e.comment, {}, e.meta, e.subject_cid",
+        event_key_columns("e")
+    )
+}
 
 fn whose() -> String {
     format!(
@@ -97,44 +105,47 @@ async fn link(pool: &PgPool, r: &Row) -> Result<Link, sqlx::Error> {
     };
     type Ev = (
         String,
-        String,
+        SubjectType,
+        Option<String>,
+        Option<String>,
         Option<i32>,
         Vec<String>,
         Vec<String>,
         Option<String>,
     );
     let ev: Option<Ev> = sqlx::query_as(
-        "SELECT action, subject_record_path, duration_in_hours, create_label_vals,
-                negate_label_vals, target_services
+        "SELECT action, subject_type, subject_uri, meta ->> 'ozoneSubjectType',
+                duration_in_hours, create_label_vals, negate_label_vals, target_services
          FROM moderation_event WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&mut *c)
     .await?;
-    let Some((action, path, duration, create, negate, targets)) = ev else {
+    let Some((action, ty, uri, ozone_type, duration, create, negate, targets)) = ev else {
         return Ok(Link::Missing);
     };
-    let record = !path.is_empty();
-    let public = action_type(&action, record, duration, &create, &negate).map(|t| {
-        let scope = match action.as_str() {
-            "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
-            "modEventLabel" => Some("app"),
-            _ => None,
-        };
-        (t, scope)
-    });
+    // Ozone's `publicActionType`: a takedown removes content on every
+    // subject but the account (an imported chat subject stored as the
+    // account included); a reversal restores content when it has a URI.
+    let removes = match ty {
+        SubjectType::Account => ozone_type.is_some(),
+        SubjectType::Record | SubjectType::Message | SubjectType::Convo => true,
+    };
+    let restores = uri.is_some();
+    let public =
+        action_type_with(&action, removes, restores, duration, &create, &negate).map(|t| {
+            let scope = match action.as_str() {
+                "modEventTakedown" => Some(takedown_scope(targets.as_deref())),
+                "modEventLabel" => Some("app"),
+                _ => None,
+            };
+            (t, scope)
+        });
     Ok(Link::Event { action, public })
 }
 
 fn subject(r: &Row) -> Value {
-    match &r.subject_uri {
-        Some(uri) => json!({
-            "$type": "com.atproto.repo.strongRef",
-            "uri": uri,
-            "cid": r.subject_cid.clone().unwrap_or_default(),
-        }),
-        None => json!({"$type": "com.atproto.admin.defs#repoRef", "did": r.subject_did}),
-    }
+    crate::xrpc::compat::subject_lex(&r.key.view_subject(&r.meta), r.subject_cid.as_deref())
 }
 
 fn base(src: &str, r: &Row) -> Value {
@@ -184,9 +195,10 @@ pub async fn list(
     let after = p.one("cursor").map(cursor::decode_in).transpose()?;
     let w = watermarks(pool, did).await?.get(Section::Reports);
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {COLUMNS} FROM report r JOIN moderation_event e ON e.id = r.event_id
+        "SELECT {} FROM report r JOIN moderation_event e ON e.id = r.event_id
          WHERE NOT (r.{APPEAL_REPORT_SQL}) AND e.created_by = r.reporter_did
-           AND r.labeler_id = ANY("
+           AND r.labeler_id = ANY(",
+        columns()
     ));
     qb.push_bind(ids(scope))
         .push(") AND r.reporter_did = ")
@@ -281,15 +293,16 @@ pub async fn get(
     let id = p
         .int("id")?
         .ok_or_else(|| XrpcError::invalid_request("id is required"))?;
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} {} AND r.id = $2", whose()))
-        .bind(did)
-        .bind(id)
-        .bind(labeler_id)
-        .fetch_optional(pool)
-        .await?;
+    let row: Option<Row> =
+        sqlx::query_as(&format!("SELECT {} {} AND r.id = $2", columns(), whose()))
+            .bind(did)
+            .bind(id)
+            .bind(labeler_id)
+            .fetch_optional(pool)
+            .await?;
     let r = row.ok_or_else(not_found)?;
     let mut report = base(src, &r);
-    if let Some(uri) = &r.subject_uri
+    if let Some(uri) = r.key.record_uri()
         && let Some(rec) = record::record(pool, uri, r.subject_cid.as_deref()).await?
     {
         report["record"] = rec;

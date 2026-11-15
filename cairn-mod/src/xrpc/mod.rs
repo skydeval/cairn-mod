@@ -63,6 +63,7 @@
 //! writes nothing.
 
 pub mod cairn_team;
+pub mod chat_gate;
 pub mod communication;
 pub mod compat;
 pub mod create_report;
@@ -86,6 +87,8 @@ pub mod server;
 pub mod set;
 pub mod setting;
 pub mod team;
+
+pub use self::chat_gate::ChatGate;
 
 use std::sync::Arc;
 
@@ -181,6 +184,8 @@ pub struct AppState {
     /// while `tools.ozone.report.defs#reasonAppeal` is one.
     /// The primary's, live.
     pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
+    /// Whether chat subjects may be written ([`ChatGate`]).
+    pub chat_gate: ChatGate,
 }
 
 /// A verified caller of one method.
