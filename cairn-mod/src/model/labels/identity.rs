@@ -18,8 +18,8 @@
 //! `tools.kryphocron.*` record goes to the labeler's private twin, anything
 //! else (every DID included) to its public identity; a labeler with no twin
 //! is refused a private subject before any read or lock
-//! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`). A record inside a
-//! permissioned space (`at://<did>/space/…`) routes to no identity on any
+//! ([`RouteError::NoTwin`], `400 SubjectOutOfScope`). A record inside an
+//! Umbrae (`at://<did>/space/…`) routes to no identity on any
 //! labeler ([`RouteError::OutOfScope`], `400 SubjectOutOfScope`).
 
 use std::collections::BTreeMap;
@@ -42,8 +42,8 @@ pub const LABELER_DIDS_KEY: &str = "labeler_dids";
 /// prism's source binding).
 pub const PRIVATE_COLLECTION_PREFIX: &str = "tools.kryphocron.";
 
-/// The first path segment of an AT-URI that names a record inside a
-/// permissioned space (`at://<did>/space/…`). Such a URI is not a public
+/// The first path segment of an AT-URI that names a record inside an
+/// Umbrae (`at://<did>/space/…`). Such a URI is not a public
 /// record, and no labeler identity serves it.
 pub const SPACE_SEGMENT: &str = "space";
 
@@ -51,7 +51,7 @@ pub const SPACE_SEGMENT: &str = "space";
 /// starts with `tools.kryphocron.` goes to the private labeler; any other
 /// record and every account (DID) to the public one. By subject, never by
 /// value. A [`Subject`]'s collection is always a moderable NSID, so it is
-/// never a space URI.
+/// never an Umbrae URI.
 pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
     match subject.record_path() {
         Some(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => LabelerKind::Private,
@@ -167,8 +167,8 @@ pub enum RouteError {
     /// The labeler's keys are not loaded: it cannot sign now.
     #[error("this labeler cannot sign labels now")]
     Unavailable,
-    /// A subject no labeler identity serves (a record in a permissioned
-    /// space).
+    /// A subject no labeler identity serves (a record in an
+    /// Umbrae).
     #[error("this subject is not labeled here")]
     OutOfScope,
 }
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(l.did_for_uri(did), Ok("did:web:a"));
     }
 
-    /// A record in a permissioned space is refused by every routing
+    /// A record in an Umbrae is refused by every routing
     /// function, on every labeler, rather than routed to a public identity.
     #[test]
     fn space_uris_route_nowhere() {
