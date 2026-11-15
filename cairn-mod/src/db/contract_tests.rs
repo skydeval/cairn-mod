@@ -70,7 +70,10 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
     let done = contract(&pool).await.unwrap();
     assert_eq!(done.dropped.len(), CONTRACT_DROPS.len());
     assert!(done.parent_uris_dropped);
-    assert_eq!(done.validated.len(), NOT_VALID_FOREIGN_KEYS.len());
+    assert_eq!(
+        done.validated.len(),
+        NOT_VALID_FOREIGN_KEYS.len() + NOT_VALID_CHECKS.len()
+    );
     for d in CONTRACT_DROPS {
         if d.kind == OldUniqueness::PrimaryKey {
             let pk: String = sqlx::query_scalar(
@@ -86,7 +89,11 @@ async fn the_contract_step_waits_for_its_preconditions_and_is_idempotent(pool: P
             assert!(!exists(&pool, d.old).await, "{} dropped", d.old);
         }
     }
-    let names: Vec<&str> = NOT_VALID_FOREIGN_KEYS.iter().map(|(_, c)| *c).collect();
+    let names: Vec<&str> = NOT_VALID_FOREIGN_KEYS
+        .iter()
+        .chain(NOT_VALID_CHECKS)
+        .map(|(_, c)| *c)
+        .collect();
     let unvalidated: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND conname = ANY($1)",
     )

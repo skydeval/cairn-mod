@@ -55,9 +55,17 @@ fn row(state: ReviewState, appealed: Option<bool>) -> Status {
 
 #[test]
 fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
+    assert_eq!(EventType::ALL.len(), 25, "the emitEvent union's count");
     for k in EventType::ALL {
-        assert_eq!(EventType::from_lexicon_type(&k.lexicon_type()).unwrap(), k);
+        // Every stored type reads back; only the types cairn writes parse
+        // from the wire.
         assert_eq!(EventType::from_action(k.action()), Some(k));
+        if k.written_live() {
+            assert_eq!(EventType::from_lexicon_type(&k.lexicon_type()).unwrap(), k);
+        } else {
+            let e = EventType::from_lexicon_type(&k.lexicon_type()).unwrap_err();
+            assert_eq!(e.body().error, "UnsupportedEvent", "{}", k.action());
+        }
     }
     for k in [
         "modEventPriorityScore",

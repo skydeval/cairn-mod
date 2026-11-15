@@ -170,7 +170,16 @@ pub fn fold(current: Option<&Status>, ev: &Event, now: DateTime<Utc>) -> Status 
         | EventType::CancelScheduledTakedown
         // An email changes no status column but
         // `updated_at`; a new row is `none`.
-        | EventType::Email => s.review_state,
+        | EventType::Email
+        // None of these changes the review state in Ozone's fold.
+        | EventType::Divert
+        | EventType::AgeAssurance
+        | EventType::AgeAssuranceOverride
+        | EventType::AgeAssurancePurge
+        | EventType::RevokeAccountCredentials
+        | EventType::Account
+        | EventType::Identity
+        | EventType::Record => s.review_state,
     };
 
     // appealed: true-only clears on the answering events.

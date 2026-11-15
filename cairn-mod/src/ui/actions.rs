@@ -828,7 +828,7 @@ pub(crate) fn pick_duration<'a>(select: &'a str, custom: &'a str) -> &'a str {
 /// message for a `400`.
 pub(crate) fn build(f: &Fields, created_by: &str) -> Result<(Event, Vec<String>), &'static str> {
     let kind = EventType::from_action(f.get("action"))
-        .filter(|k| *k != EventType::Report)
+        .filter(|k| *k != EventType::Report && k.written_live())
         .ok_or("Unknown action.")?;
     let subject = parse_subject(f.get("subject")).ok_or("Not a DID or a record at-URI.")?;
     let is_record = subject.is_record();

@@ -197,7 +197,16 @@ pub fn event_target(event: EventType) -> Option<(ReportStatus, ActivityType)> {
         | EventType::CancelScheduledTakedown
         // An email only links report ids, never changes a
         // status ([`action`]'s email branch).
-        | EventType::Email => None,
+        | EventType::Email
+        // None of these closes or escalates a report in Ozone.
+        | EventType::Divert
+        | EventType::AgeAssurance
+        | EventType::AgeAssuranceOverride
+        | EventType::AgeAssurancePurge
+        | EventType::RevokeAccountCredentials
+        | EventType::Account
+        | EventType::Identity
+        | EventType::Record => None,
     }
 }
 

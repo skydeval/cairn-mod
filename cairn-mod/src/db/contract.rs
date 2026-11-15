@@ -13,7 +13,8 @@
 //!   still find it);
 //! - `enforcement_outbox.parent_uris`, no longer read or written, is
 //!   dropped;
-//! - every foreign key of [`NOT_VALID_FOREIGN_KEYS`] is validated.
+//! - every foreign key of [`NOT_VALID_FOREIGN_KEYS`] and every CHECK of
+//!   [`NOT_VALID_CHECKS`] is validated.
 //!
 //! Each `ACCESS EXCLUSIVE` statement runs in its own short transaction with
 //! `SET LOCAL lock_timeout = '5s'`, retried a few times when the lock is not
@@ -29,7 +30,9 @@ use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool};
 
-use super::indexes::{CONTRACT_DROPS, NOT_VALID_FOREIGN_KEYS, OldUniqueness, not_ready};
+use super::indexes::{
+    CONTRACT_DROPS, NOT_VALID_CHECKS, NOT_VALID_FOREIGN_KEYS, OldUniqueness, not_ready,
+};
 use crate::model::labeler::BACKFILLED_KEY;
 
 /// The `service_state` key the contract step sets when it has finished.
@@ -72,7 +75,7 @@ pub struct Contracted {
     pub parent_uris_dropped: bool,
     /// Whether `member.role` was dropped now.
     pub member_role_dropped: bool,
-    /// The foreign keys validated now.
+    /// The foreign keys and CHECKs validated now.
     pub validated: Vec<&'static str>,
 }
 
@@ -260,7 +263,7 @@ pub async fn contract(pool: &PgPool) -> Result<Contracted, ContractError> {
             .map_err(step_err("member.role"))?;
         out.member_role_dropped = true;
     }
-    for (table, fk) in NOT_VALID_FOREIGN_KEYS {
+    for (table, fk) in NOT_VALID_FOREIGN_KEYS.iter().chain(NOT_VALID_CHECKS) {
         let valid: Option<bool> = sqlx::query_scalar(
             "SELECT convalidated FROM pg_constraint
              WHERE conrelid = to_regclass($1) AND conname = $2",

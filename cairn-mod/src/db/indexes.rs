@@ -251,6 +251,45 @@ pub const NOT_VALID_FOREIGN_KEYS: &[(&str, &str)] = &[
     ("label", "label_signed_by_key_fkey"),
 ];
 
+/// The CHECKs migration 0030 added `NOT VALID`, which the contract step
+/// validates: `(table, constraint)`.
+pub const NOT_VALID_CHECKS: &[(&str, &str)] = &[
+    ("moderation_event", "moderation_event_action_check"),
+    ("moderation_event", "moderation_event_subject_type_check"),
+    ("moderation_event", "moderation_event_kind_path_check"),
+    ("moderation_event", "moderation_event_kind_uri_check"),
+    ("moderation_event", "moderation_event_kind_message_check"),
+    (
+        "moderation_event",
+        "moderation_event_convo_id_required_check",
+    ),
+    (
+        "moderation_event",
+        "moderation_event_convo_id_chat_only_check",
+    ),
+    (
+        "moderation_event",
+        "moderation_event_detail_commitment_check",
+    ),
+    (
+        "moderation_subject_status",
+        "moderation_subject_status_hosting_status_check",
+    ),
+    (
+        "moderation_subject_status",
+        "moderation_subject_status_age_assurance_state_check",
+    ),
+    (
+        "moderation_subject_status",
+        "moderation_subject_status_age_assurance_updated_by_check",
+    ),
+    ("labeler", "labeler_undefined_values_check"),
+    ("enforcement_outbox", "enforcement_outbox_target_kind_check"),
+    ("role", "role_ozone_token_check"),
+    ("role", "role_built_in_check"),
+    ("ozone_wire_default", "ozone_wire_default_token_check"),
+];
+
 /// A failed index step: the index it stopped at, and why.
 #[derive(Debug, thiserror::Error)]
 #[error("index step at {index}: {source}")]
