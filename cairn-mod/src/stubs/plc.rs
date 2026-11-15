@@ -1,6 +1,6 @@
-//! The PLC stub: DID documents from the state `{"docs": {"did:plc:a":
+//! The PLC stub: DID documents from the state `{"docs": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa":
 //! {…}}}` at `GET /<did>` (a missing DID is `404`), and audit logs from
-//! `{"audit": {"did:plc:a": [<entry>, …]}}` at `GET /<did>/log/audit` (a
+//! `{"audit": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": [<entry>, …]}}` at `GET /<did>/log/audit` (a
 //! missing DID is `404`), each answered after `auditDelayMs` (default 0; set
 //! it above 5000 to exercise the timeline's 5 s bound). Documents are
 //! answered after `resolveDelayMs` (default 0), to stall DID resolution.

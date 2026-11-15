@@ -203,7 +203,7 @@ async fn the_overview_and_its_tabs(pool: PgPool) {
     let r = e.http.get(e.url(ANALYTICS_PATH)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 303);
     R::new(
-        &TestSubject::account("did:plc:s"),
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
         "tools.ozone.report.defs#reasonOther",
         db_now(&pool).await,
     )
@@ -387,7 +387,7 @@ async fn the_queues_screen_shows_live_figures(pool: PgPool) {
     let e = env(&pool, false).await;
     let q1 = queue(&pool, "With stats", false).await;
     R::new(
-        &TestSubject::account("did:plc:s"),
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
         "tools.ozone.report.defs#reasonMisleadingSpam",
         db_now(&pool).await,
     )
@@ -417,14 +417,14 @@ async fn the_queues_screen_shows_live_figures(pool: PgPool) {
 async fn the_account_screen_panels(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let me = "did:plc:accountpanels";
+    let me = "did:plc:accountpanelszaaaaaaaaaa";
     let path = |did: &str| format!("/ui/subject?subject={did}");
     let (s, html) = e.get(&path(me), &t).await;
     assert_eq!(s, 200);
     assert!(html.contains("No reports in the last 180 days."), "{html}");
     assert!(html.contains("PLC history unavailable."));
     assert!(html.contains("No events."));
-    let target = TestSubject::account("did:plc:target");
+    let target = TestSubject::account("did:plc:targetzaaaaaaaaaaaaaaaaa");
     R::new(
         &target,
         "tools.ozone.report.defs#reasonMisleadingSpam",
@@ -454,7 +454,10 @@ async fn the_account_screen_panels(pool: PgPool) {
     assert!(!panels.contains("KNOWN-NOTE-TEXT"));
     // A record screen has no account panels.
     let (_, html) = e
-        .get(&path("at://did:plc:accountpanels/app.bsky.feed.post/1"), &t)
+        .get(
+            &path("at://did:plc:accountpanelszaaaaaaaaaa/app.bsky.feed.post/1"),
+            &t,
+        )
         .await;
     assert!(!html.contains("Reporter stats"));
 }

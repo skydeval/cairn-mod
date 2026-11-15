@@ -7,7 +7,7 @@ use crate::db::OrderedTx;
 use crate::model::events::{Event, EventType, write_event};
 use crate::model::subject::Subject;
 
-const AUTHOR: &str = "did:plc:appealauthor";
+const AUTHOR: &str = "did:plc:appealauthorzaaaaaaaaaaa";
 const PATH: &str = "app.bsky.feed.post/1";
 const LEGACY: &str = "com.atproto.moderation.defs#reasonAppeal";
 
@@ -26,7 +26,7 @@ async fn write(pool: &PgPool, ev: &Event) -> i64 {
 }
 
 async fn label(pool: &PgPool, create: &[&str], negate: &[&str]) -> i64 {
-    let mut ev = Event::new(EventType::Label, post(), "did:plc:mod");
+    let mut ev = Event::new(EventType::Label, post(), "did:plc:modzaaaaaaaaaaaaaaaaaaaa");
     ev.create_label_vals = create.iter().map(|s| (*s).to_owned()).collect();
     ev.negate_label_vals = negate.iter().map(|s| (*s).to_owned()).collect();
     write(pool, &ev).await
@@ -70,7 +70,7 @@ async fn close_activity(
     sqlx::query_scalar(
         "INSERT INTO report_activity (report_id, activity_type, previous_status, meta,
                                       is_automated, created_by, created_at)
-         VALUES ($1, 'closeActivity', 'open', $2, false, 'did:plc:mod', $3) RETURNING id",
+         VALUES ($1, 'closeActivity', 'open', $2, false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', $3) RETURNING id",
     )
     .bind(report)
     .bind(meta)

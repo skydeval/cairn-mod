@@ -8,8 +8,8 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clock::ManualClock;
 use crate::testing::{Reply, StubServer};
 
-const DID: &str = "did:plc:abc";
-const PATH: &str = "/did:plc:abc/log/audit";
+const DID: &str = "did:plc:abczaaaaaaaaaaaaaaaaaaaa";
+const PATH: &str = "/did:plc:abczaaaaaaaaaaaaaaaaaaaa/log/audit";
 
 async fn setup() -> (StubServer, DidResolver) {
     let stub = StubServer::start().await;

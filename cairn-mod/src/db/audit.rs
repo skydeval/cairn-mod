@@ -1539,30 +1539,42 @@ mod tests {
     async fn appeal_and_target_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{AppealColumns, Event, EventType, TARGET_APPVIEW};
         use crate::model::subject::Subject;
-        let account = Subject::account("did:plc:author").unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         let plain = write(
             &pool,
-            &Event::new(EventType::Takedown, account.clone(), "did:plc:mod"),
+            &Event::new(
+                EventType::Takedown,
+                account.clone(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            ),
         )
         .await;
         let mut label_only = Event::new(
             EventType::Takedown,
-            Subject::record("at://did:plc:author/app.bsky.feed.post/1").unwrap(),
-            "did:plc:mod",
+            Subject::record("at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").unwrap(),
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
         );
         label_only.target_services = Some(TARGET_APPVIEW.to_owned());
         let label_only = write(&pool, &label_only).await;
-        let mut appeal = Event::new(EventType::Report, account.clone(), "did:plc:author");
+        let mut appeal = Event::new(
+            EventType::Report,
+            account.clone(),
+            "did:plc:authorzaaaaaaaaaaaaaaaaa",
+        );
         appeal.report_type = Some("tools.ozone.report.defs#reasonAppeal".into());
         appeal.appeal = Some(AppealColumns {
             action_type: Some("tools.ozone.inbox.appealActionedSubject#actionRef".into()),
             action_id: Some(plain),
             label: None,
-            submitted_by: Some("did:plc:member".into()),
+            submitted_by: Some("did:plc:memberzaaaaaaaaaaaaaaaaa".into()),
         });
         let appeal = write(&pool, &appeal).await;
         // A non-takedown never stores target_services, whatever it carries.
-        let mut ack = Event::new(EventType::Acknowledge, account, "did:plc:mod");
+        let mut ack = Event::new(
+            EventType::Acknowledge,
+            account,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         ack.target_services = Some(TARGET_APPVIEW.to_owned());
         let ack = write(&pool, &ack).await;
         let stored: Option<String> =
@@ -1592,7 +1604,7 @@ mod tests {
             e["appealActionType"],
             "tools.ozone.inbox.appealActionedSubject#actionRef"
         );
-        assert_eq!(e["appealSubmittedBy"], "did:plc:member");
+        assert_eq!(e["appealSubmittedBy"], "did:plc:memberzaaaaaaaaaaaaaaaaa");
         assert!(e.get("appealLabel").is_none());
 
         for (sql, id) in [
@@ -1625,13 +1637,21 @@ mod tests {
     async fn email_columns_chain_and_view(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
-        let account = Subject::account("did:plc:author").unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         let older = write(
             &pool,
-            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+            &Event::new(
+                EventType::Comment,
+                account.clone(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            ),
         )
         .await;
-        let mut sent = Event::new(EventType::Email, account.clone(), "did:plc:mod");
+        let mut sent = Event::new(
+            EventType::Email,
+            account.clone(),
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         sent.email_subject_line = Some("Hello".into());
         sent.email_content = Some("<p>Body</p>".into());
         sent.email_is_delivered = true;
@@ -1641,7 +1661,11 @@ mod tests {
         sent.strike_count = Some(1);
         let sent = write(&pool, &sent).await;
         // Logged only: empty subject line, no content stored.
-        let mut logged = Event::new(EventType::Email, account, "did:plc:mod");
+        let mut logged = Event::new(
+            EventType::Email,
+            account,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         logged.email_subject_line = Some(String::new());
         logged.email_content = Some(String::new());
         let logged = write(&pool, &logged).await;
@@ -1765,17 +1789,29 @@ mod tests {
     async fn schedule_and_email_rows_chain_together(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
-        let account = Subject::account("did:plc:author").unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         let older = write(
             &pool,
-            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+            &Event::new(
+                EventType::Comment,
+                account.clone(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            ),
         )
         .await;
-        let mut sched = Event::new(EventType::ScheduleTakedown, account.clone(), "did:plc:mod");
+        let mut sched = Event::new(
+            EventType::ScheduleTakedown,
+            account.clone(),
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         sched.schedule.execute_after = DateTime::from_timestamp_millis(1_790_000_000_000);
         sched.schedule.execute_until = DateTime::from_timestamp_millis(1_790_000_360_000);
         let sched = write(&pool, &sched).await;
-        let mut email = Event::new(EventType::Email, account, "did:plc:mod");
+        let mut email = Event::new(
+            EventType::Email,
+            account,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         email.email_subject_line = Some("Hi".into());
         email.email_content = Some("Body".into());
         email.email_is_delivered = true;
@@ -1826,7 +1862,7 @@ mod tests {
             ("appeal_action_id", |e| e.appeal_action_id = Some(7)),
             ("appeal_label", |e| e.appeal_label = Some("spam".into())),
             ("appeal_submitted_by", |e| {
-                e.appeal_submitted_by = Some("did:plc:member".into());
+                e.appeal_submitted_by = Some("did:plc:memberzaaaaaaaaaaaaaaaaa".into());
             }),
             ("target_services", |e| {
                 e.target_services = Some("appview".into());
@@ -1935,15 +1971,15 @@ mod tests {
             &pool,
             &Event::new(
                 EventType::Comment,
-                Subject::account("did:plc:a").unwrap(),
-                "did:plc:mod",
+                Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
             ),
         )
         .await;
         let mut other = Event::new(
             EventType::Comment,
-            Subject::account("did:plc:b").unwrap(),
-            "did:plc:mod",
+            Subject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
         );
         other.labeler_id = 2;
         let second = write(&pool, &other).await;
@@ -2005,10 +2041,14 @@ mod tests {
     async fn link_tables_join_the_one_chain(pool: PgPool) {
         use crate::model::events::{Event, EventType};
         use crate::model::subject::Subject;
-        let account = Subject::account("did:plc:author").unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         let older = write(
             &pool,
-            &Event::new(EventType::Comment, account.clone(), "did:plc:mod"),
+            &Event::new(
+                EventType::Comment,
+                account.clone(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            ),
         )
         .await;
         let change = append_change(
@@ -2025,7 +2065,7 @@ mod tests {
             &pool,
             &NewConfigChange {
                 labeler_id: None,
-                actor: "did:plc:owner".into(),
+                actor: "did:plc:ownerzaaaaaaaaaaaaaaaaaa".into(),
                 kind: "role_created".into(),
                 body: serde_json::Value::Null,
             },
@@ -2035,20 +2075,24 @@ mod tests {
             &pool,
             &NewLabelAction {
                 labeler_id: 1,
-                subject_did: "did:plc:author".into(),
+                subject_did: "did:plc:authorzaaaaaaaaaaaaaaaaa".into(),
                 subject_uri: None,
                 identifier: "she-her".into(),
                 neg: false,
                 exp: None,
                 source: "manual".into(),
-                actor: "did:plc:mod".into(),
+                actor: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                 label_id: 7,
             },
         )
         .await;
         let after = write(
             &pool,
-            &Event::new(EventType::Comment, account, "did:plc:mod"),
+            &Event::new(
+                EventType::Comment,
+                account,
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            ),
         )
         .await;
         assert_eq!(
@@ -2125,10 +2169,10 @@ mod tests {
                     &pool,
                     &NewLabelAction {
                         labeler_id: 1,
-                        subject_did: "did:plc:a".into(),
+                        subject_did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
                         identifier: "x".into(),
                         source: "manual".into(),
-                        actor: "did:plc:mod".into(),
+                        actor: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                         label_id: i,
                         ..NewLabelAction::default()
                     },
@@ -2162,14 +2206,14 @@ mod tests {
                 // One subject per labeler: before the contract step a status
                 // row is unique per subject across labelers.
                 let subject = if labeler == 1 {
-                    "did:plc:a"
+                    "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"
                 } else {
-                    "did:plc:b"
+                    "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"
                 };
                 let mut e = Event::new(
                     EventType::Comment,
                     Subject::account(subject).unwrap(),
-                    "did:plc:mod",
+                    "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
                 );
                 e.labeler_id = labeler;
                 write(pool, &e).await;
@@ -2187,10 +2231,10 @@ mod tests {
                     pool,
                     &NewLabelAction {
                         labeler_id: labeler,
-                        subject_did: "did:plc:a".into(),
+                        subject_did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
                         identifier: "x".into(),
                         source: "manual".into(),
-                        actor: "did:plc:mod".into(),
+                        actor: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                         label_id: i,
                         ..NewLabelAction::default()
                     },
@@ -2212,8 +2256,10 @@ mod tests {
             append_private_view(
                 &mut tx,
                 &NewPrivateView {
-                    moderator_did: "did:plc:mod".into(),
-                    subject_uri: format!("at://did:plc:a/app.bsky.feed.post/{i}"),
+                    moderator_did: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
+                    subject_uri: format!(
+                        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/{i}"
+                    ),
                     cid: "bafyreicid".into(),
                     basis: "record".into(),
                     rationale: "why".into(),

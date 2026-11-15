@@ -19,8 +19,8 @@ use crate::ui::session;
 use crate::ui::status::StatusSources;
 use crate::ui::{Flows, router};
 
-const ADMIN: &str = "did:plc:wizardadmin";
-const MODERATOR: &str = "did:plc:wizardmoderator";
+const ADMIN: &str = "did:plc:wizardadminzaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:wizardmoderatorzaaaaaaaa";
 const REPO_KEY: &str = "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme";
 
 struct Env {

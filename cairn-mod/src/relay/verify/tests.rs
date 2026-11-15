@@ -10,7 +10,7 @@ use proto_blue::lex_data::{Cid, LexValue};
 use super::*;
 use crate::relay::frame::{car, encode_frame};
 
-const DID: &str = "did:plc:verifytestaaaaaaaaaaaaaaa";
+const DID: &str = "did:plc:verifytestaaaaaaaaaaaaaa";
 const REV: &str = "3l3qo2vutsw2b";
 const COLL: &str = "app.bsky.feed.post";
 
@@ -592,7 +592,7 @@ fn commit_missing_frame_mismatch_and_commit_invalid() {
             &good,
             FrameKind::Commit {
                 commit: Some(&commit.0),
-                repo: "did:plc:someoneelse",
+                repo: "did:plc:someoneelsezaaaaaaaaaaaa",
                 rev: REV
             }
         ),
@@ -727,7 +727,12 @@ fn sync_and_proof_reads_take_the_root_as_the_commit() {
     assert!(check_commit(&mut index, FrameKind::Proof { did: DID }).is_ok());
     let mut index = CarIndex::new(&only);
     assert_eq!(
-        check_commit(&mut index, FrameKind::Proof { did: "did:plc:x" }),
+        check_commit(
+            &mut index,
+            FrameKind::Proof {
+                did: "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        ),
         Err(Class::FrameMismatch)
     );
 }

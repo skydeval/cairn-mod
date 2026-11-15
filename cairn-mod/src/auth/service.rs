@@ -564,11 +564,14 @@ pub(crate) mod tests {
     async fn setup() -> (StubServer, ServiceAuth, Issuer, ManualClock) {
         let clock = ManualClock::at(Utc::now());
         let (stub, auth) = verifier(clock.clone()).await;
-        let (issuer, mb) = Issuer::k256("did:plc:alice");
+        let (issuer, mb) = Issuer::k256("did:plc:alicezaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:alice",
-            [Reply::json(200, &doc("did:plc:alice", &mb))],
+            "/did:plc:alicezaaaaaaaaaaaaaaaaaa",
+            [Reply::json(
+                200,
+                &doc("did:plc:alicezaaaaaaaaaaaaaaaaaa", &mb),
+            )],
         );
         (stub, auth, issuer, clock)
     }
@@ -577,7 +580,7 @@ pub(crate) mod tests {
     async fn a_good_token_passes_with_either_aud_form() {
         let (_stub, auth, alice, _) = setup().await;
         let v = auth.verify(&alice.token(|_, _| {}), NSID).await.unwrap();
-        assert_eq!(v.iss, "did:plc:alice");
+        assert_eq!(v.iss, "did:plc:alicezaaaaaaaaaaaaaaaaaa");
         assert_eq!(v.aud_form, AudForm::Bare);
         let t = alice.token(|_, c| c.aud = format!("{SERVICE}#atproto_labeler"));
         assert_eq!(
@@ -609,11 +612,14 @@ pub(crate) mod tests {
     async fn an_es256_token_passes() {
         let clock = ManualClock::at(Utc::now());
         let (stub, auth) = verifier(clock).await;
-        let (bob, mb) = Issuer::p256("did:plc:bob");
+        let (bob, mb) = Issuer::p256("did:plc:bobzaaaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:bob",
-            [Reply::json(200, &doc("did:plc:bob", &mb))],
+            "/did:plc:bobzaaaaaaaaaaaaaaaaaaaa",
+            [Reply::json(
+                200,
+                &doc("did:plc:bobzaaaaaaaaaaaaaaaaaaaa", &mb),
+            )],
         );
         auth.verify(&bob.token(|_, _| {}), NSID).await.unwrap();
     }
@@ -630,12 +636,12 @@ pub(crate) mod tests {
             ),
             (
                 "iss fragment",
-                alice.token(|_, c| c.iss = "did:plc:alice#atproto".into()),
+                alice.token(|_, c| c.iss = "did:plc:alicezaaaaaaaaaaaaaaaaaa#atproto".into()),
             ),
             ("iss not a DID", alice.token(|_, c| c.iss = "alice".into())),
             (
                 "unknown issuer",
-                alice.token(|_, c| c.iss = "did:plc:nobody".into()),
+                alice.token(|_, c| c.iss = "did:plc:nobodyzaaaaaaaaaaaaaaaaa".into()),
             ),
             (
                 "expired",
@@ -737,14 +743,14 @@ pub(crate) mod tests {
     async fn a_rotated_key_is_picked_up_by_one_fresh_resolution() {
         let clock = ManualClock::at(Utc::now());
         let (stub, auth) = verifier(clock).await;
-        let (old, old_mb) = Issuer::k256("did:plc:carol");
-        let (new, new_mb) = Issuer::k256("did:plc:carol");
+        let (old, old_mb) = Issuer::k256("did:plc:carolzaaaaaaaaaaaaaaaaaa");
+        let (new, new_mb) = Issuer::k256("did:plc:carolzaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:carol",
+            "/did:plc:carolzaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc("did:plc:carol", &old_mb)),
-                Reply::json(200, &doc("did:plc:carol", &new_mb)),
+                Reply::json(200, &doc("did:plc:carolzaaaaaaaaaaaaaaaaaa", &old_mb)),
+                Reply::json(200, &doc("did:plc:carolzaaaaaaaaaaaaaaaaaa", &new_mb)),
             ],
         );
         auth.verify(&old.token(|_, _| {}), NSID).await.unwrap();
@@ -757,7 +763,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------------
 
     pub(crate) const PRIVATE: &str = "did:web:labels-private.mod.example";
-    pub(crate) const PRISM: &str = "did:plc:prismstub";
+    pub(crate) const PRISM: &str = "did:plc:prismstubzaaaaaaaaaaaaaa";
     const SUBSCRIBE: &str = "com.atproto.label.subscribeLabels";
     const QUERY: &str = "com.atproto.label.queryLabels";
 
@@ -779,11 +785,14 @@ pub(crate) mod tests {
             &format!("/{PRISM}"),
             [Reply::json(200, &doc(PRISM, &mb))],
         );
-        let (other, mb2) = Issuer::k256("did:plc:alice");
+        let (other, mb2) = Issuer::k256("did:plc:alicezaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:alice",
-            [Reply::json(200, &doc("did:plc:alice", &mb2))],
+            "/did:plc:alicezaaaaaaaaaaaaaaaaaa",
+            [Reply::json(
+                200,
+                &doc("did:plc:alicezaaaaaaaaaaaaaaaaaa", &mb2),
+            )],
         );
         (stub, auth, prism, other, clock)
     }
@@ -911,7 +920,7 @@ pub(crate) mod tests {
         let fetched_alice = stub
             .requests()
             .iter()
-            .any(|r| r.path.contains("did:plc:alice"));
+            .any(|r| r.path.contains("did:plc:alicezaaaaaaaaaaaaaaaaaa"));
         assert!(!fetched_alice, "no resolution for a non-prism issuer");
 
         // A replayed jti, and a tampered signature.

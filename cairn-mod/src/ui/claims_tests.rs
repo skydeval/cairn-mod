@@ -9,7 +9,7 @@ use super::reports_tests::{MODERATOR, TRIAGE, env, queue, signed_in_as};
 use crate::auth::roles::{Role, add_member};
 use crate::testing::fixtures::{ReportFixture, TestSubject};
 
-const LEAVER: &str = "did:plc:claimsleaver";
+const LEAVER: &str = "did:plc:claimsleaverzaaaaaaaaaaa";
 
 async fn open_status(pool: &PgPool, s: &TestSubject) {
     sqlx::query(
@@ -60,9 +60,9 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let a = TestSubject::public_post("did:plc:a", "1");
-    let b = TestSubject::account("did:plc:b");
-    let c = TestSubject::account("did:plc:c");
+    let a = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let b = TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
+    let c = TestSubject::account("did:plc:czaaaaaaaaaaaaaaaaaaaaaa");
     for s in [&a, &b, &c] {
         open_status(&pool, s).await;
     }
@@ -70,7 +70,7 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
     // someone else (left out), an open unclaimed one.
     assigned(&pool, &a, "assigned", MODERATOR).await;
     assigned(&pool, &a, "escalated", LEAVER).await;
-    assigned(&pool, &a, "closed", "did:plc:closedclaim").await;
+    assigned(&pool, &a, "closed", "did:plc:closedclaimzaaaaaaaaaaaa").await;
     ReportFixture::new(&a).insert(&pool).await;
     // b: a queued ticket claimed by the moderator, twice: listed once.
     assigned(&pool, &b, "queued", MODERATOR).await;
@@ -79,7 +79,7 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
     ReportFixture::new(&c).insert(&pool).await;
     assigned(
         &pool,
-        &TestSubject::public_post("did:plc:c", "9"),
+        &TestSubject::public_post("did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "9"),
         "assigned",
         MODERATOR,
     )
@@ -96,8 +96,11 @@ async fn the_queue_lists_who_claimed_each_subjects_open_tickets(pool: PgPool) {
                 a.uri_or_did(),
                 format!("{LEAVER} (former member), {MODERATOR}")
             ),
-            ("did:plc:b".to_owned(), MODERATOR.to_owned()),
-            ("did:plc:c".to_owned(), String::new()),
+            (
+                "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                MODERATOR.to_owned()
+            ),
+            ("did:plc:czaaaaaaaaaaaaaaaaaaaaaa".to_owned(), String::new()),
         ]
     );
 }
@@ -113,7 +116,7 @@ async fn the_subject_screen_shows_each_reports_ticket(pool: PgPool) {
         .await
         .unwrap();
     let q = queue(&pool, "Spam queue", false).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (open, _) = ReportFixture::new(&post).insert(&pool).await;
     let (queued, _) = ReportFixture::new(&post)
         .status("queued")

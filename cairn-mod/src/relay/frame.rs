@@ -524,7 +524,7 @@ mod tests {
         use crate::relay::signed_repo::{Repo, assert_genuine};
 
         let (cid, bytes) = block("hello");
-        let repo = Repo::for_did("did:plc:a");
+        let repo = Repo::for_did("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
         repo.sync("3kaaaaaaaaaa1");
         let signed = repo.commit(
             "3kaaaaaaaaaa2",
@@ -544,15 +544,15 @@ mod tests {
             panic!("a commit");
         };
         assert_eq!(c.seq, 42);
-        assert_eq!(c.repo, "did:plc:a");
+        assert_eq!(c.repo, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(c.since.as_deref(), Some("3kaaaaaaaaaa1"));
         assert_eq!(c.commit.as_ref(), Some(&signed.cid));
         assert!(c.prev_data.is_some());
         assert_eq!(c.prev_data, signed.prev_data);
         assert_eq!(c.ops.len(), 2);
         assert_eq!(
-            c.ops[0].uri("did:plc:a"),
-            "at://did:plc:a/app.bsky.feed.post/3kp"
+            c.ops[0].uri("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kp"
         );
         assert_eq!(c.ops[1].action, Action::Delete);
         assert_eq!(c.ops[1].cid, None);
@@ -571,7 +571,7 @@ mod tests {
             "#account",
             &m(vec![
                 ("seq", LexValue::Integer(1)),
-                ("did", s("did:plc:a")),
+                ("did", s("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")),
                 ("active", LexValue::Bool(false)),
                 ("status", s("deleted")),
                 ("time", s("2026-11-02T00:00:00Z")),
@@ -585,7 +585,7 @@ mod tests {
             "#identity",
             &m(vec![
                 ("seq", LexValue::Integer(2)),
-                ("did", s("did:plc:a")),
+                ("did", s("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")),
                 ("handle", s("a.example")),
             ]),
         );
@@ -596,7 +596,7 @@ mod tests {
             "#sync",
             &m(vec![
                 ("seq", LexValue::Integer(3)),
-                ("did", s("did:plc:a")),
+                ("did", s("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")),
                 ("rev", s("3kzz")),
                 ("blocks", LexValue::Bytes(vec![])),
             ]),
@@ -642,7 +642,10 @@ mod tests {
         let body = |extra: Vec<(&str, LexValue)>, prev: Option<LexValue>| {
             let mut m = BTreeMap::from([
                 ("seq".to_owned(), LexValue::Integer(1)),
-                ("repo".to_owned(), LexValue::String("did:plc:a".into())),
+                (
+                    "repo".to_owned(),
+                    LexValue::String("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into()),
+                ),
                 ("rev".to_owned(), LexValue::String("3kaaaaaaaaaa2".into())),
                 ("ops".to_owned(), LexValue::Array(vec![op(prev)])),
             ]);
@@ -692,7 +695,10 @@ mod tests {
         let sync = |blocks: Option<LexValue>| {
             let mut m = BTreeMap::from([
                 ("seq".to_owned(), LexValue::Integer(3)),
-                ("did".to_owned(), LexValue::String("did:plc:a".into())),
+                (
+                    "did".to_owned(),
+                    LexValue::String("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into()),
+                ),
                 ("rev".to_owned(), LexValue::String("3kaaaaaaaaaa2".into())),
             ]);
             if let Some(b) = blocks {
@@ -718,13 +724,16 @@ mod tests {
         // A commit body naming its repo but missing its rev.
         let body = LexValue::Map(BTreeMap::from([
             ("seq".to_owned(), LexValue::Integer(1)),
-            ("repo".to_owned(), LexValue::String("did:plc:a".into())),
+            (
+                "repo".to_owned(),
+                LexValue::String("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into()),
+            ),
             ("ops".to_owned(), LexValue::Array(vec![])),
         ]));
         assert_eq!(
             decode(&encode_frame("#commit", &body)),
             Err(FrameError::Undecodable {
-                did: Some("did:plc:a".into())
+                did: Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into())
             })
         );
         let big = vec![0u8; MAX_FRAME_BYTES + 1];

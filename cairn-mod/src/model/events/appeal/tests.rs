@@ -15,7 +15,7 @@ use crate::intake::tests::{
 use crate::model::scope::Path;
 use crate::model::subject::POST_PRIVATE;
 
-const MODERATOR: &str = "did:plc:moderator";
+const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
 fn post(rkey: &str) -> String {
@@ -239,7 +239,7 @@ async fn the_cascade_closes_open_and_escalated_records_only(pool: PgPool) {
     let closed = Subject::record(&post("c")).unwrap();
     // a: open from a report; b: escalated and appealed; c: closed.
     let mut r = report(&post("a"), Some(cid_of(&value(POST_PRIVATE, 1))));
-    r.created_by = "did:plc:someone".into();
+    r.created_by = "did:plc:someonezaaaaaaaaaaaaaaaa".into();
     h.file_report(&r, deadline()).await.unwrap();
     h.file_report(&record_appeal(&post("b")), deadline())
         .await
@@ -324,7 +324,7 @@ async fn the_pending_predicate_reads_the_account_row_for_a_record(pool: PgPool) 
     assert!(appeal_pending_now(&pool, 1, &record).await.unwrap());
     assert!(appeal_pending_now(&pool, 1, &account).await.unwrap());
     // A record's pending appeal is not the account's.
-    let other = "did:plc:other";
+    let other = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
     let mut ev = Event::new(
         EventType::Report,
         Subject::record(&format!("at://{other}/{POST_PRIVATE}/x")).unwrap(),
@@ -340,6 +340,6 @@ async fn the_pending_predicate_reads_the_account_row_for_a_record(pool: PgPool) 
             .unwrap()
     );
     assert!(check_reporter(AUTHOR, &record).is_ok());
-    let e = check_reporter("did:plc:x", &record).unwrap_err();
+    let e = check_reporter("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", &record).unwrap_err();
     assert_eq!((e.status().as_u16(), &*e.body().error), (403, "Forbidden"));
 }

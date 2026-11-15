@@ -198,7 +198,10 @@ async fn a_reports_mod_tool_is_stored_on_its_event(pool: PgPool) {
     assert!(meta.get("modTool").is_none(), "never in meta: {meta}");
     assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let (_, v) = e
         .get(
@@ -464,7 +467,7 @@ async fn a_community_only_labeler_takes_reports_only_with_an_accepted_claim(pool
 
     reporting::save(
         &pool,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         1,
         &Reporting {
             community_only: true,

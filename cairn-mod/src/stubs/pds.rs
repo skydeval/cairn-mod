@@ -4,7 +4,7 @@
 //!
 //! ```json
 //! {"records": {"at://…": {"cid": "…", "value": {…}, "answerUri": "at://…"}},
-//!  "repos": {"did:plc:a": {"active": true, "status": null, "rev": "…",
+//!  "repos": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": {"active": true, "status": null, "rev": "…",
 //!                          "commit": "<cid>", "deleted": false}},
 //!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
 //!  "takedownAnswer": {"record": "RecordNotFound", "account": null},

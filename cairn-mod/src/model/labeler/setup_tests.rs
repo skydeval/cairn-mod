@@ -9,7 +9,7 @@ use crate::model::labeler::keys::Sidecar;
 use crate::testing::config_with;
 use crate::testing::labelers::{contract_uniqueness, import_primary};
 
-const ADMIN: &str = "did:plc:setupadmin";
+const ADMIN: &str = "did:plc:setupadminzaaaaaaaaaaaaa";
 const MEMBER_A: &str = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER_B: &str = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
 const FREE: &str = "did:plc:cccccccccccccccccccccccc";

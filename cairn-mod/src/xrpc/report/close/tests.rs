@@ -38,10 +38,12 @@ fn ids(v: &Value) -> Vec<i64> {
 #[crate::testing::cairn_test]
 async fn scope_and_eligibility(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let acct = TestSubject::account("did:plc:a");
-    let post = TestSubject::private_post("did:plc:a", "1");
-    let other = TestSubject::account("did:plc:b");
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let post = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let other = TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
     let (open, _) = ReportFixture::new(&acct).insert(&pool).await;
     let (queued, _) = ReportFixture::new(&acct)
         .status("queued")
@@ -60,7 +62,7 @@ async fn scope_and_eligibility(pool: PgPool) {
     let (claimed, _) = ReportFixture::new(&acct).insert(&pool).await;
     sqlx::query(
         "INSERT INTO moderator_assignment (did, report_id, start_at, end_at)
-         VALUES ('did:plc:m', $1, clock_timestamp(), NULL)",
+         VALUES ('did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', $1, clock_timestamp(), NULL)",
     )
     .bind(claimed)
     .execute(&pool)
@@ -75,14 +77,16 @@ async fn scope_and_eligibility(pool: PgPool) {
         async move { e.post(CLOSE_REPORTS, &body, Some(t)).await }
     };
     // Types only.
-    let (s, v) = close(json!({"subject": "did:plc:a", "reportTypes": [RUDE]})).await;
+    let (s, v) =
+        close(json!({"subject": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "reportTypes": [RUDE]})).await;
     assert_eq!((s, ids(&v)), (200, vec![rude]));
     // Exclusions, then everything eligible on the account.
-    let (_, v) = close(json!({"subject": "did:plc:a",
+    let (_, v) = close(json!({"subject": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
                               "excludedReportTypes": ["tools.ozone.report.defs#reasonMisleadingSpam"]}))
     .await;
     assert_eq!(ids(&v), Vec::<i64>::new());
-    let (s, v) = close(json!({"subject": "did:plc:a", "internalNote": "bulk"})).await;
+    let (s, v) =
+        close(json!({"subject": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "internalNote": "bulk"})).await;
     assert_eq!((s, v["closedCount"].as_i64()), (200, Some(2)));
     assert_eq!(ids(&v), vec![open, queued]);
     for (id, want) in [
@@ -100,11 +104,16 @@ async fn scope_and_eligibility(pool: PgPool) {
     assert_eq!((s, v["error"].as_str()), (400, Some("InvalidRequest")));
     let (s, v) = close(json!({"subject": uri})).await;
     assert_eq!((s, ids(&v)), (200, vec![on_post]));
-    let (_, r) = ReportFixture::new(&TestSubject::public_post("did:plc:a", "9"))
-        .insert(&pool)
-        .await;
+    let (_, r) = ReportFixture::new(&TestSubject::public_post(
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "9",
+    ))
+    .insert(&pool)
+    .await;
     let _ = r;
-    let (_, v) = close(json!({"subject": "did:plc:a", "includeAllOwned": true})).await;
+    let (_, v) =
+        close(json!({"subject": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "includeAllOwned": true}))
+            .await;
     assert_eq!(v["closedCount"], 1, "the DID's record report");
     // Each close wrote one activity with the note and noAction.
     let rows: Vec<(Option<String>, Value, bool, String)> = sqlx::query_as(
@@ -143,8 +152,10 @@ async fn scope_and_eligibility(pool: PgPool) {
         .reason(APPEAL)
         .insert(&pool)
         .await;
-    let (_, v) = close(json!({"subject": "did:plc:b", "reportTypes": [APPEAL],
-                              "isAutomated": true, "meta": {"k": 1, "status": "x"}}))
+    let (_, v) = close(
+        json!({"subject": "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "reportTypes": [APPEAL],
+                              "isAutomated": true, "meta": {"k": 1, "status": "x"}}),
+    )
     .await;
     assert_eq!(ids(&v), vec![appeal]);
     let (meta, auto): (Value, bool) =
@@ -177,9 +188,9 @@ async fn bulk_reports(pool: &PgPool, did: &str, n: i64) -> Vec<i64> {
 /// failure in batch 2 leaves batch 1 closed, and a retry closes the rest.
 #[crate::testing::cairn_test]
 async fn batches_commit_separately(pool: PgPool) {
-    let all = bulk_reports(&pool, "did:plc:a", 1200).await;
+    let all = bulk_reports(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", 1200).await;
     let req = CloseRequest {
-        did: "did:plc:a".into(),
+        did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         record_path: None,
         include_all_owned: false,
         report_types: Vec::new(),
@@ -205,7 +216,11 @@ async fn batches_commit_separately(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert!(close_reports_as(&pool, 1, &req, "did:plc:m").await.is_err());
+    assert!(
+        close_reports_as(&pool, 1, &req, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .is_err()
+    );
     assert_eq!(
         count(&pool, "SELECT count(*) FROM report WHERE status = 'closed'").await,
         500,
@@ -219,7 +234,9 @@ async fn batches_commit_separately(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let rest = close_reports_as(&pool, 1, &req, "did:plc:m").await.unwrap();
+    let rest = close_reports_as(&pool, 1, &req, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     assert_eq!(rest, all[500..].to_vec());
     assert_eq!(
         count(&pool, "SELECT count(*) FROM report WHERE status = 'closed'").await,
@@ -233,7 +250,7 @@ async fn batches_commit_separately(pool: PgPool) {
     .await;
     assert_eq!(times, 3, "batch 1, and the retry's two");
     assert!(
-        close_reports_as(&pool, 1, &req, "did:plc:m")
+        close_reports_as(&pool, 1, &req, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
             .await
             .unwrap()
             .is_empty()

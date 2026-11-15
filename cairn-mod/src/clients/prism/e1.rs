@@ -183,18 +183,30 @@ mod tests {
         let m = parse_answer(&answer(
             200,
             &json!({"publicScope": "community", "memberships": [
-                {"did": "did:plc:a", "status": "member"},
-                {"did": "did:plc:b", "status": "indexing"},
-                {"did": "did:plc:c", "status": "reindexing"},
-                {"did": "did:plc:d", "status": "notMember"}
+                {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "status": "member"},
+                {"did": "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "status": "indexing"},
+                {"did": "did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "status": "reindexing"},
+                {"did": "did:plc:dzaaaaaaaaaaaaaaaaaaaaaa", "status": "notMember"}
             ]}),
         ))
         .unwrap();
         assert_eq!(m.scope, Mode::Community);
-        assert_eq!(m.statuses["did:plc:a"], MemberStatus::Member);
-        assert_eq!(m.statuses["did:plc:b"], MemberStatus::Indexing);
-        assert_eq!(m.statuses["did:plc:c"], MemberStatus::Reindexing);
-        assert_eq!(m.statuses["did:plc:d"], MemberStatus::NotMember);
+        assert_eq!(
+            m.statuses["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"],
+            MemberStatus::Member
+        );
+        assert_eq!(
+            m.statuses["did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"],
+            MemberStatus::Indexing
+        );
+        assert_eq!(
+            m.statuses["did:plc:czaaaaaaaaaaaaaaaaaaaaaa"],
+            MemberStatus::Reindexing
+        );
+        assert_eq!(
+            m.statuses["did:plc:dzaaaaaaaaaaaaaaaaaaaaaa"],
+            MemberStatus::NotMember
+        );
         for scope in ["kryphocron_only", "community", "full"] {
             let m = parse_answer(&answer(
                 200,
@@ -215,7 +227,7 @@ mod tests {
             (
                 answer(
                     200,
-                    &json!({"publicScope": "full", "memberships": [{"did": "did:plc:a", "status": "pending"}]}),
+                    &json!({"publicScope": "full", "memberships": [{"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "status": "pending"}]}),
                 ),
                 E1ParseError::UnknownStatus,
             ),
@@ -262,7 +274,9 @@ mod tests {
     #[tokio::test]
     async fn a_150_did_set_makes_two_calls_of_at_most_100() {
         let (stub, prism) = stub_prism().await;
-        let dids: Vec<String> = (0..150).map(|i| format!("did:plc:m{i:03}")).collect();
+        let dids: Vec<String> = (0..150)
+            .map(|i| crate::testing::plc(&format!("m{i:03}")))
+            .collect();
         stub.script(
             "GET",
             &format!("/xrpc/{NSID}"),
@@ -320,7 +334,9 @@ mod tests {
     #[tokio::test]
     async fn a_failed_second_call_fails_the_whole_read() {
         let (stub, prism) = stub_prism().await;
-        let dids: Vec<String> = (0..101).map(|i| format!("did:plc:f{i:03}")).collect();
+        let dids: Vec<String> = (0..101)
+            .map(|i| crate::testing::plc(&format!("f{i:03}")))
+            .collect();
         stub.script(
             "GET",
             &format!("/xrpc/{NSID}"),
@@ -347,7 +363,10 @@ mod tests {
             stub.script("GET", &format!("/xrpc/{NSID}"), [reply]);
             assert_eq!(
                 E1Client::new(prism)
-                    .memberships(&["did:plc:a".to_owned()], E1Caller::Request)
+                    .memberships(
+                        &["did:plc:azaaaaaaaaaaaaaaaaaaaaaa".to_owned()],
+                        E1Caller::Request
+                    )
                     .await,
                 Err(E1Failed)
             );

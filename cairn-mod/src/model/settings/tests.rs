@@ -14,7 +14,7 @@ async fn put_in(pool: &PgPool, labeler_id: i64, key: &str, value: Value) {
         pool,
         labeler_id,
         SVC,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         Role::Admin,
         &Upsert {
             key: key.into(),
@@ -68,7 +68,7 @@ async fn the_typed_readers(pool: PgPool) {
     put(
         &pool,
         PROTECTED_TAGS,
-        json!({"vip": {"roles": [ROLE_ADMIN]}, "m": {"moderators": ["did:plc:m"]}}),
+        json!({"vip": {"roles": [ROLE_ADMIN]}, "m": {"moderators": ["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"]}}),
     )
     .await;
     put(
@@ -86,7 +86,10 @@ async fn the_typed_readers(pool: PgPool) {
     let tags = protected_tags(&mut c, 1, SVC).await.unwrap();
     assert_eq!(tags["vip"].roles, Some(vec![ROLE_ADMIN.to_owned()]));
     assert_eq!(tags["vip"].moderators, None);
-    assert_eq!(tags["m"].moderators, Some(vec!["did:plc:m".to_owned()]));
+    assert_eq!(
+        tags["m"].moderators,
+        Some(vec!["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa".to_owned()])
+    );
     let pair = priority_pair(&mut c, 1, SVC).await.unwrap();
     let l = pair
         .resolve("com.atproto.moderation.defs#reasonSpam")
@@ -102,7 +105,7 @@ async fn the_typed_readers(pool: PgPool) {
         &pool,
         1,
         SVC,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         Role::Admin,
         &Upsert {
             key: PRIORITY_LEVELS.into(),
@@ -136,7 +139,7 @@ async fn each_labeler_has_its_own_settings(pool: PgPool) {
         &pool,
         l2,
         PROTECTED_TAGS,
-        json!({"eu": {"moderators": ["did:plc:m"]}}),
+        json!({"eu": {"moderators": ["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"]}}),
     )
     .await;
     // The second upsert of the same key on labeler 2 updates its own row.
@@ -144,7 +147,7 @@ async fn each_labeler_has_its_own_settings(pool: PgPool) {
         &pool,
         l2,
         PROTECTED_TAGS,
-        json!({"eu2": {"moderators": ["did:plc:m"]}}),
+        json!({"eu2": {"moderators": ["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"]}}),
     )
     .await;
     let mut c = pool.acquire().await.unwrap();
@@ -167,10 +170,17 @@ async fn each_labeler_has_its_own_settings(pool: PgPool) {
         prefix: None,
         keys: Vec::new(),
     };
-    let (rows, _) = list(&pool, l2, SVC, "did:plc:admin", &q).await.unwrap();
+    let (rows, _) = list(&pool, l2, SVC, "did:plc:adminzaaaaaaaaaaaaaaaaaa", &q)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].value, json!({"eu2": {"moderators": ["did:plc:m"]}}));
-    let (rows, _) = list(&pool, 1, SVC, "did:plc:admin", &q).await.unwrap();
+    assert_eq!(
+        rows[0].value,
+        json!({"eu2": {"moderators": ["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"]}})
+    );
+    let (rows, _) = list(&pool, 1, SVC, "did:plc:adminzaaaaaaaaaaaaaaaaaa", &q)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].value, json!({"vip": {"roles": [ROLE_ADMIN]}}));
     // A removal on labeler 2 leaves the primary's key.
@@ -178,7 +188,7 @@ async fn each_labeler_has_its_own_settings(pool: PgPool) {
         &pool,
         l2,
         SVC,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         Role::Admin,
         &[PROTECTED_TAGS.to_owned()],
         Scope::Instance,

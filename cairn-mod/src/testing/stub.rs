@@ -234,7 +234,7 @@ mod tests {
 
         let resp = reqwest::Client::new()
             .get(format!(
-                "{}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1",
+                "{}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1",
                 stub.url()
             ))
             .header("authorization", "Bearer t")
@@ -250,7 +250,10 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].method, Method::GET);
         assert_eq!(log[0].path, "/xrpc/com.atproto.repo.getRecord");
-        assert_eq!(log[0].query_param("repo").as_deref(), Some("did:plc:a"));
+        assert_eq!(
+            log[0].query_param("repo").as_deref(),
+            Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        );
         assert_eq!(log[0].query_param("rkey").as_deref(), Some("1"));
         assert_eq!(log[0].headers["authorization"], "Bearer t");
     }

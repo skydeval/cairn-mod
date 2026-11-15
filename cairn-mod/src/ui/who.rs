@@ -177,7 +177,7 @@ mod tests {
         use crate::clients::http::{FetchPolicy, HttpClient};
         use crate::testing::{Reply, StubServer};
         use crate::ui::oauth::{Client, EcKey};
-        let did = "did:plc:sidebarmember";
+        let did = "did:plc:sidebarmemberzaaaaaaaaaa";
         let stub = StubServer::start().await;
         let base = url::Url::parse(&stub.url()).unwrap();
         let http = HttpClient::with_policy(FetchPolicy {
@@ -237,8 +237,8 @@ mod tests {
         assert_eq!(name("a-session", did), "me.test");
         assert_eq!(badge("a-session", "admin"), "owner");
         assert_eq!(
-            name("a-session", "did:plc:someoneelse"),
-            "did:plc:someoneelse"
+            name("a-session", "did:plc:someoneelsezaaaaaaaaaaaa"),
+            "did:plc:someoneelsezaaaaaaaaaaaa"
         );
     }
 }

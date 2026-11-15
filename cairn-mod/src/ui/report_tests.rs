@@ -44,7 +44,7 @@ async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let q = queue(&pool, "Rude queue", false).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (id, ev) = ReportFixture {
         is_muted: true,
         ..ReportFixture::new(&post)
@@ -68,7 +68,7 @@ async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
         "class=\"badge priority\">priority <",
         "class=\"badge muted\">muted<",
         "class=\"badge queue\">Rude queue<",
-        "Reported by did:plc:reporter",
+        "Reported by did:plc:reporterzaaaaaaaaaaaaaaa",
         "<blockquote class=\"reporter-comment\">this is rude</blockquote>",
         "id=\"subject-panel\"",
         "No activity.",
@@ -134,7 +134,7 @@ async fn the_detail_shows_the_report_and_its_timeline(pool: PgPool) {
 async fn escalate_and_reopen_follow_the_state_machine(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (id, _) = ReportFixture::new(&post).insert(&pool).await;
     let (_, html) = e.get(&path(id, ""), &t).await;
     assert!(!form(&html, "escalate-form").is_empty(), "open: Escalate");
@@ -202,7 +202,7 @@ async fn claims_from_the_detail(pool: PgPool) {
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (id, _) = ReportFixture::new(&post).insert(&pool).await;
     // No member select below admin.
     let (_, html) = e.get(&path(id, ""), &t).await;
@@ -295,7 +295,7 @@ async fn the_viewer_claim_is_a_post_after_load_and_fails_silently(pool: PgPool) 
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (id, _) = ReportFixture::new(&post).insert(&pool).await;
     // The GET makes no claim; the page asks for one by htmx after load.
     let (_, html) = e.get(&path(id, ""), &t).await;
@@ -371,7 +371,7 @@ async fn reassign_and_previous_next(pool: PgPool) {
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let q = queue(&pool, "Spam queue", false).await;
     let strict = queue(&pool, "Strict queue", true).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(3);
     let mut ids = Vec::new();
     for h in 0..3 {

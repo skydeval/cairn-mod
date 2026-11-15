@@ -184,7 +184,7 @@ pub enum ProbeCommand {
         #[arg(long)]
         key_hex: String,
         /// The issuer.
-        #[arg(long, default_value = "did:plc:prismstub")]
+        #[arg(long, default_value = "did:plc:prismstubzaaaaaaaaaaaaaa")]
         iss: String,
         /// The audience (the private labeler's DID for its stream).
         #[arg(long)]
@@ -1246,10 +1246,17 @@ mod tests {
     #[test]
     fn prism_token_mints_the_claims_asked_and_refuses_a_bad_key() {
         let key = hex::encode([0x42u8; 32]);
-        let t = mint_token(&key, "did:plc:prismstub", "did:web:p.example", "x.y.z", 60).unwrap();
+        let t = mint_token(
+            &key,
+            "did:plc:prismstubzaaaaaaaaaaaaaa",
+            "did:web:p.example",
+            "x.y.z",
+            60,
+        )
+        .unwrap();
         let parsed = jwt::parse(&t).unwrap();
         assert_eq!(parsed.header.alg, "ES256K");
-        assert_eq!(parsed.claims.iss, "did:plc:prismstub");
+        assert_eq!(parsed.claims.iss, "did:plc:prismstubzaaaaaaaaaaaaaa");
         assert_eq!(parsed.claims.aud, "did:web:p.example");
         assert_eq!(parsed.claims.lxm, "x.y.z");
         assert_eq!(parsed.claims.exp - parsed.claims.iat, 60);
@@ -1284,11 +1291,14 @@ mod tests {
     async fn the_inbound_route_verifies_reports_and_answers_501() {
         let clock = ManualClock::at(Utc::now());
         let (stub, auth) = verifier(clock).await;
-        let (alice, mb) = Issuer::k256("did:plc:alice");
+        let (alice, mb) = Issuer::k256("did:plc:alicezaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:alice",
-            [Reply::json(200, &issuer_doc("did:plc:alice", &mb))],
+            "/did:plc:alicezaaaaaaaaaaaaaaaaaa",
+            [Reply::json(
+                200,
+                &issuer_doc("did:plc:alicezaaaaaaaaaaaaaaaaaa", &mb),
+            )],
         );
         let key = SigningKey::from_bytes([0x42; 32]);
         let doc = did_document(SERVICE, &Url::parse("https://mod.example").unwrap(), &key);
@@ -1330,11 +1340,14 @@ mod tests {
     async fn the_report_names_the_aud_form_or_the_refusal() {
         let clock = ManualClock::at(Utc::now());
         let (stub, auth) = verifier(clock).await;
-        let (alice, mb) = Issuer::k256("did:plc:alice");
+        let (alice, mb) = Issuer::k256("did:plc:alicezaaaaaaaaaaaaaaaaaa");
         stub.script(
             "GET",
-            "/did:plc:alice",
-            [Reply::json(200, &issuer_doc("did:plc:alice", &mb))],
+            "/did:plc:alicezaaaaaaaaaaaaaaaaaa",
+            [Reply::json(
+                200,
+                &issuer_doc("did:plc:alicezaaaaaaaaaaaaaaaaaa", &mb),
+            )],
         );
         let nsid = "com.atproto.moderation.createReport";
         let headers = |token: String| {
@@ -1399,7 +1412,7 @@ mod tests {
                 Reply::json(
                     200,
                     &serde_json::json!({
-                        "uri": "at://did:plc:a/app.bsky.feed.post/3k", "cid": "bafyrei",
+                        "uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k", "cid": "bafyrei",
                         "value": {"$type": "app.bsky.feed.post"}
                     }),
                 ),
@@ -1411,11 +1424,11 @@ mod tests {
             [
                 Reply::json(
                     200,
-                    &serde_json::json!({"did": "did:plc:a", "active": false}),
+                    &serde_json::json!({"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "active": false}),
                 ),
                 Reply::json(
                     200,
-                    &serde_json::json!({"did": "did:plc:a", "active": true}),
+                    &serde_json::json!({"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "active": true}),
                 ),
             ],
         );
@@ -1429,7 +1442,7 @@ mod tests {
             key: crate::testing::key_file(),
         };
         let subject = SubjectArgs {
-            account: Some("did:plc:a".into()),
+            account: Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into()),
             record: None,
             cid: None,
             blob: None,
@@ -1440,7 +1453,7 @@ mod tests {
             &pds,
             &signing,
             &subject,
-            "at://did:plc:a/app.bsky.feed.post/3k",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k",
             None,
             Duration::from_millis(10),
             Duration::from_secs(5),
@@ -1467,10 +1480,17 @@ mod tests {
     #[test]
     fn record_uris_split() {
         assert_eq!(
-            parse_record_uri("at://did:plc:a/app.bsky.feed.post/3k"),
-            Some(("did:plc:a".into(), "app.bsky.feed.post".into(), "3k".into()))
+            parse_record_uri("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k"),
+            Some((
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
+                "app.bsky.feed.post".into(),
+                "3k".into()
+            ))
         );
-        assert_eq!(parse_record_uri("at://did:plc:a/app.bsky.feed.post"), None);
+        assert_eq!(
+            parse_record_uri("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post"),
+            None
+        );
         assert_eq!(parse_record_uri("https://x"), None);
     }
 
@@ -1487,7 +1507,7 @@ mod tests {
             "/xrpc/com.atproto.sync.getRepoStatus",
             [Reply::json(
                 200,
-                &serde_json::json!({"did": "did:plc:a", "active": false, "status": "takendown"}),
+                &serde_json::json!({"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "active": false, "status": "takendown"}),
             )],
         );
         stub.script(
@@ -1506,7 +1526,7 @@ mod tests {
             [Reply::json(
                 200,
                 &serde_json::json!({"records": [{
-                    "uri": "at://did:plc:a/app.bsky.feed.post/3k", "cid": "bafyrei",
+                    "uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k", "cid": "bafyrei",
                     "value": {"$type": "app.bsky.feed.post", "text": "SECRET-VALUE"}}]}),
             )],
         );
@@ -1522,7 +1542,7 @@ mod tests {
         };
         let v = pds_read_json(
             &pds,
-            "at://did:plc:a/app.bsky.feed.post/3k",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k",
             Some("bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
             "account takedown",
         )

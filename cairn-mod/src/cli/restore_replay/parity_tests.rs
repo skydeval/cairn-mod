@@ -15,7 +15,7 @@ use super::scheduled::{ScheduleRecord, Times};
 use super::strikes::{Counted, Origin, StrikeRecord};
 use super::*;
 
-const ACCT: &str = "did:plc:strikeaccount";
+const ACCT: &str = "did:plc:strikeaccountzaaaaaaaaaa";
 
 fn t0() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-11-08T12:00:00Z")
@@ -74,7 +74,7 @@ fn strike(did: &str, count: i32, exp: Option<DateTime<Utc>>) -> StrikeRecord {
 /// reported lost; the ends pass's re-takedown never carries any.
 #[test]
 fn strikes_attach_only_to_new_actions_one_expiry_each() {
-    let c = "did:plc:carrier";
+    let c = "did:plc:carrierzaaaaaaaaaaaaaaaa";
     let down = TeamRecord {
         taken_down: true,
         permanent: true,
@@ -156,7 +156,7 @@ fn strikes_attach_only_to_new_actions_one_expiry_each() {
         "the ends pass carries none: {report}"
     );
     // The body carries the fields.
-    let b = emit_body(takedown, None, "did:plc:mod").unwrap();
+    let b = emit_body(takedown, None, "did:plc:modzaaaaaaaaaaaaaaaaaaaa").unwrap();
     assert_eq!(b["event"]["strikeCount"], json!(2));
     assert_eq!(
         b["event"]["strikeExpiresAt"],
@@ -171,7 +171,7 @@ fn strikes_attach_only_to_new_actions_one_expiry_each() {
 /// the history now, so it is not attached again.
 #[test]
 fn a_rerun_does_not_attach_strikes_again() {
-    let c = "did:plc:carrier";
+    let c = "did:plc:carrierzaaaaaaaaaaaaaaaa";
     let down = TeamRecord {
         taken_down: true,
         permanent: true,
@@ -200,7 +200,7 @@ fn a_rerun_does_not_attach_strikes_again() {
 /// another event made since the restore is named as such.
 #[test]
 fn a_strike_an_earlier_run_sent_is_not_reported_as_in_the_backup() {
-    let c = "did:plc:carrier";
+    let c = "did:plc:carrierzaaaaaaaaaaaaaaaa";
     let down = TeamRecord {
         taken_down: true,
         permanent: true,
@@ -259,17 +259,20 @@ fn a_reissued_suspension_keeps_its_original_start() {
         suspension_start: Some(s),
         ..Current::default()
     };
-    let post = "at://did:plc:x/app.bsky.feed.post/1";
+    let post = "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     let fresh = TeamRecord {
         suspension_start: Some(rfc(at(-5))),
-        ..timed("did:plc:fresh")
+        ..timed("did:plc:freshzaaaaaaaaaaaaaaaaaa")
     };
     let p = plan(
         &[
             facts(timed(ACCT), current.clone()),
             facts(timed(post), current),
             facts(fresh, Current::default()),
-            facts(timed("did:plc:nostart"), Current::default()),
+            facts(
+                timed("did:plc:nostartzaaaaaaaaaaaaaaaa"),
+                Current::default(),
+            ),
         ],
         t0(),
     )
@@ -286,17 +289,17 @@ fn a_reissued_suspension_keeps_its_original_start() {
     };
     let re = find(ACCT, Stage::Ends);
     assert_eq!(re.suspension_start, Some(s));
-    let b = emit_body(re, None, "did:plc:mod").unwrap();
+    let b = emit_body(re, None, "did:plc:modzaaaaaaaaaaaaaaaaaaaa").unwrap();
     assert_eq!(
         b["modTool"],
         json!({"name": "cairn-ui", "meta": {"suspensionStart": "2026-11-04T08:00:00.000Z"}})
     );
     assert_eq!(find(post, Stage::Ends).suspension_start, None);
     assert_eq!(
-        find("did:plc:fresh", Stage::Takedowns).suspension_start,
+        find("did:plc:freshzaaaaaaaaaaaaaaaaaa", Stage::Takedowns).suspension_start,
         Some(at(-5))
     );
-    let none = find("did:plc:nostart", Stage::Takedowns);
+    let none = find("did:plc:nostartzaaaaaaaaaaaaaaaa", Stage::Takedowns);
     assert_eq!(none.suspension_start, None);
     assert!(
         emit_body(none, None, "d").unwrap().get("modTool").is_none(),
@@ -341,21 +344,27 @@ fn the_scheduled_step_brings_each_account_to_its_schedule() {
         execute_at: None,
         execute_after: Some(rfc(at(1))),
         execute_until: Some(rfc(at(5))),
-        ..sched("did:plc:window", true, None)
+        ..sched("did:plc:windowzaaaaaaaaaaaaaaaaa", true, None)
     };
     let input = Input {
         scheduled: vec![
-            (sched("did:plc:ended", false, None), Some(times(at(3)))),
-            (sched("did:plc:new", true, Some(at(6))), None),
             (
-                sched("did:plc:moved", true, Some(at(9))),
+                sched("did:plc:endedzaaaaaaaaaaaaaaaaaa", false, None),
+                Some(times(at(3))),
+            ),
+            (
+                sched("did:plc:newzaaaaaaaaaaaaaaaaaaaa", true, Some(at(6))),
+                None,
+            ),
+            (
+                sched("did:plc:movedzaaaaaaaaaaaaaaaaaa", true, Some(at(9))),
                 Some(times(at(2))),
             ),
             (
-                sched("did:plc:same", true, Some(at(4))),
+                sched("did:plc:samezaaaaaaaaaaaaaaaaaaa", true, Some(at(4))),
                 Some(times(at(4) + TimeDelta::milliseconds(300))),
             ),
-            (sched("did:plc:gone", false, None), None),
+            (sched("did:plc:gonezaaaaaaaaaaaaaaaaaaa", false, None), None),
             (window, None),
         ],
         ..Input::default()
@@ -369,18 +378,33 @@ fn the_scheduled_step_brings_each_account_to_its_schedule() {
     assert_eq!(a.len(), 5, "{a:?}");
     assert!(matches!(
         a[0],
-        ("did:plc:ended", Action::CancelSchedule { .. })
+        (
+            "did:plc:endedzaaaaaaaaaaaaaaaaaa",
+            Action::CancelSchedule { .. }
+        )
     ));
-    assert!(matches!(a[1], ("did:plc:new", Action::Schedule(_))));
+    assert!(matches!(
+        a[1],
+        ("did:plc:newzaaaaaaaaaaaaaaaaaaaa", Action::Schedule(_))
+    ));
     assert!(matches!(
         a[2],
-        ("did:plc:moved", Action::CancelSchedule { .. })
+        (
+            "did:plc:movedzaaaaaaaaaaaaaaaaaa",
+            Action::CancelSchedule { .. }
+        )
     ));
-    assert!(matches!(a[3], ("did:plc:moved", Action::Schedule(_))));
+    assert!(matches!(
+        a[3],
+        ("did:plc:movedzaaaaaaaaaaaaaaaaaa", Action::Schedule(_))
+    ));
     let Action::Schedule(w) = a[4].1 else {
         panic!("{a:?}")
     };
-    let body = w.body("did:plc:window", "did:plc:mod");
+    let body = w.body(
+        "did:plc:windowzaaaaaaaaaaaaaaaaa",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+    );
     assert_eq!(
         body["scheduling"],
         json!({"executeAfter": crate::xrpc::compat::time(at(1)),
@@ -388,17 +412,20 @@ fn the_scheduled_step_brings_each_account_to_its_schedule() {
     );
     assert_eq!(body["action"]["$type"], json!(scheduled::TAKEDOWN_TYPE));
     assert_eq!(body["action"]["durationInHours"], json!(24));
-    assert_eq!(body["createdBy"], json!("did:plc:mod"));
+    assert_eq!(body["createdBy"], json!("did:plc:modzaaaaaaaaaaaaaaaaaaaa"));
     assert!(body["action"].get("emailSubject").is_none());
     assert!(p.steps.iter().all(|s| s.stage == Stage::Scheduled));
 
     // A pending schedule with no time, a record subject, a duplicate: refused.
     for bad in [
-        vec![(sched("did:plc:x", true, None), None)],
-        vec![(sched("at://did:plc:x/a.b/1", false, None), None)],
+        vec![(sched("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", true, None), None)],
+        vec![(
+            sched("at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/a.b/1", false, None),
+            None,
+        )],
         vec![
-            (sched("did:plc:x", false, None), None),
-            (sched("did:plc:x", false, None), None),
+            (sched("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", false, None), None),
+            (sched("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", false, None), None),
         ],
     ] {
         let input = Input {
@@ -415,7 +442,7 @@ fn the_scheduled_step_brings_each_account_to_its_schedule() {
 fn a_schedule_record_takes_no_email_fields() {
     let r: Result<TeamRecords, _> = serde_json::from_value(json!({
         "subjects": [],
-        "scheduled": [{"subject": "did:plc:x", "pending": true, "execute_at": "2026-12-01T00:00:00Z",
+        "scheduled": [{"subject": "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", "pending": true, "execute_at": "2026-12-01T00:00:00Z",
                        "email_subject": "hi"}]
     }));
     assert!(r.is_err());
@@ -524,7 +551,7 @@ fn ev(id: i64, ty: &str, url: &str, pattern: &str, action: &str, mins: i64) -> E
         action: action.into(),
         reason: "spam".into(),
         source: "ozone/default".into(),
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         created_at: t0() + TimeDelta::minutes(mins),
         comment: None,
     }
@@ -689,7 +716,7 @@ fn the_guard_and_a_rerun() {
     let mut li = input(vec![service(p_rows(), Some("6"))]);
     li.feeds = vec![Feed {
         name: Some("f".into()),
-        accounts: vec!["did:plc:feed".into()],
+        accounts: vec!["did:plc:feedzaaaaaaaaaaaaaaaaaaa".into()],
         listed: Vec::new(),
         lists_now: Vec::new(),
         synced: true,
@@ -703,7 +730,7 @@ fn the_guard_and_a_rerun() {
         created_by: by.into(),
     };
     let mut facts = LinkFacts {
-        events: vec![e(4, "did:plc:other")],
+        events: vec![e(4, "did:plc:otherzaaaaaaaaaaaaaaaaaa")],
         ..LinkFacts::default()
     };
     let p = link_safety::plan(&li, &facts);
@@ -711,7 +738,10 @@ fn the_guard_and_a_rerun() {
     assert!(p.report.join("\n").contains("added.example/x"));
     assert!(p.report.join("\n").contains("(guard)"));
     // A feed's event and the script's own write are not guards.
-    facts.events = vec![e(4, "did:plc:feed"), e(5, "did:plc:mod")];
+    facts.events = vec![
+        e(4, "did:plc:feedzaaaaaaaaaaaaaaaaaaa"),
+        e(5, "did:plc:modzaaaaaaaaaaaaaaaaaaaa"),
+    ];
     facts.own = BTreeSet::from([5]);
     let p = link_safety::plan(&li, &facts);
     assert!(items(&p).iter().any(|(k, _)| k == "url added.example/x"));
@@ -746,7 +776,7 @@ fn feeds_ties_and_decisions() {
     let mut li = input(vec![service(p_rows(), Some("6"))]);
     li.feeds = vec![Feed {
         name: Some("f".into()),
-        accounts: vec!["did:plc:feed".into()],
+        accounts: vec!["did:plc:feedzaaaaaaaaaaaaaaaaaaa".into()],
         listed: Vec::new(),
         lists_now: Vec::new(),
         synced: true,
@@ -757,7 +787,7 @@ fn feeds_ties_and_decisions() {
         pattern: "url".into(),
         action: "block".into(),
         created_at: t0() + TimeDelta::minutes(6),
-        created_by: "did:plc:feed".into(),
+        created_by: "did:plc:feedzaaaaaaaaaaaaaaaaaaa".into(),
     }];
     let p = link_safety::plan(&li, &LinkFacts::default());
     assert!(!items(&p).iter().any(|(k, _)| k == "url added.example/x"));

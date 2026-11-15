@@ -50,7 +50,7 @@ async fn an_untouched_ticket_holds_nothing(pool: PgPool) {
     sqlx::query(
         "INSERT INTO report_activity (report_id, activity_type, is_automated, created_by,
                                       created_at)
-         VALUES ($1, 'noteActivity', false, 'did:plc:m', clock_timestamp())",
+         VALUES ($1, 'noteActivity', false, 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp())",
     )
     .bind(t)
     .execute(&pool)
@@ -88,20 +88,25 @@ async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
         purge_pass(&pool, &fake, 1).await.unwrap(),
         [(DID.to_owned(), Purge::Held)]
     );
-    create_activity_as(&pool, 1, &act(esc, ActivityType::Close), "did:plc:m")
-        .await
-        .unwrap();
+    create_activity_as(
+        &pool,
+        1,
+        &act(esc, ActivityType::Close),
+        "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await
+    .unwrap();
     // A permanently claimed open ticket holds too.
     let claimed = ticket(&pool, "queued").await;
     claim_as(
         &pool,
         &Claim {
             report_id: claimed,
-            did: "did:plc:m".into(),
+            did: "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa".into(),
             queue_id: None,
             permanent: true,
         },
-        "did:plc:m",
+        "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
         5,
     )
     .await
@@ -112,7 +117,9 @@ async fn a_worked_ticket_holds_until_it_is_done(pool: PgPool) {
         [(DID.to_owned(), Purge::Held)]
     );
     // Unclaiming releases the hold (the ticket goes back to open).
-    unclaim_as(&pool, 1, claimed, "did:plc:m").await.unwrap();
+    unclaim_as(&pool, 1, claimed, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     due_now(&pool).await;
     assert_eq!(
         purge_pass(&pool, &fake, 1).await.unwrap(),
@@ -133,7 +140,7 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
     let closed_claimed = ticket(&pool, "closed").await;
     sqlx::query(
         "INSERT INTO moderator_assignment (did, report_id, start_at)
-         VALUES ('did:plc:m', $1, clock_timestamp())",
+         VALUES ('did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', $1, clock_timestamp())",
     )
     .bind(closed_claimed)
     .execute(&pool)
@@ -150,21 +157,31 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
         let p = pool.clone();
         let path = tokio::spawn(async move {
             match case {
-                0 => create_activity_as(&p, 1, &act(open, ActivityType::Escalation), "did:plc:m")
-                    .await
-                    .map(|_| ()),
-                1 => create_activity_as(&p, 1, &act(open, ActivityType::Assignment), "did:plc:m")
-                    .await
-                    .map(|_| ()),
+                0 => create_activity_as(
+                    &p,
+                    1,
+                    &act(open, ActivityType::Escalation),
+                    "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                )
+                .await
+                .map(|_| ()),
+                1 => create_activity_as(
+                    &p,
+                    1,
+                    &act(open, ActivityType::Assignment),
+                    "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                )
+                .await
+                .map(|_| ()),
                 2 => claim_as(
                     &p,
                     &Claim {
                         report_id: open,
-                        did: "did:plc:m".into(),
+                        did: "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa".into(),
                         queue_id: None,
                         permanent: true,
                     },
-                    "did:plc:m",
+                    "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
                     5,
                 )
                 .await
@@ -173,7 +190,7 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
                     &p,
                     1,
                     &act(closed_claimed, ActivityType::Reopen),
-                    "did:plc:m",
+                    "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
                 )
                 .await
                 .map(|_| ()),
@@ -192,8 +209,13 @@ async fn making_a_hold_stops_a_running_purge(pool: PgPool) {
             // Back to closed for the next round (none follows).
             break;
         }
-        create_activity_as(&pool, 1, &act(open, ActivityType::Close), "did:plc:m")
-            .await
-            .unwrap();
+        create_activity_as(
+            &pool,
+            1,
+            &act(open, ActivityType::Close),
+            "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .await
+        .unwrap();
     }
 }

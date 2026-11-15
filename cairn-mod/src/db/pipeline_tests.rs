@@ -8,7 +8,7 @@ use super::audit::{self, ChainTable, LinkFault, NewEvent, NewPrivateView};
 use super::locks;
 use super::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError};
 
-const URI: &str = "at://did:plc:a/app.bsky.feed.post/1";
+const URI: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
 
 fn order_err(r: Result<impl std::fmt::Debug, TxError>) -> LockOrderError {
     match r {
@@ -58,13 +58,13 @@ async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
     // Any earlier step after the chain tip.
     assert!(matches!(
         order_err(
-            tx.lock_tracked_account("did:plc:a", RowLock::Update, false)
+            tx.lock_tracked_account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", RowLock::Update, false)
                 .await
         ),
         LockOrderError::OutOfOrder { .. }
     ));
     assert!(matches!(
-        order_err(tx.lock_relay_gap("did:plc:a").await),
+        order_err(tx.lock_relay_gap("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await),
         LockOrderError::OutOfOrder { .. }
     ));
     assert!(matches!(
@@ -77,7 +77,7 @@ async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
     assert!(!free(&pool, locks::URI_CLASS, locks::uri_key(URI)).await);
-    let other = "at://did:plc:a/app.bsky.feed.post/2";
+    let other = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2";
     assert_eq!(
         order_err(tx.lock_uri(other).await),
         LockOrderError::SecondUriLock
@@ -88,9 +88,14 @@ async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
 
     // relay_gap before relay_chain / tracked_account.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    tx.lock_relay_gap("did:plc:a").await.unwrap();
+    tx.lock_relay_gap("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     assert!(matches!(
-        order_err(tx.lock_relay_chain("wss://r", "did:plc:a").await),
+        order_err(
+            tx.lock_relay_chain("wss://r", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+                .await
+        ),
         LockOrderError::OutOfOrder { .. }
     ));
     tx.rollback().await.unwrap();
@@ -99,35 +104,61 @@ async fn out_of_order_steps_are_refused_and_take_nothing(pool: PgPool) {
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
     assert!(
-        tx.lock_tracked_account("did:plc:a", RowLock::Update, true)
+        tx.lock_tracked_account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", RowLock::Update, true)
             .await
             .unwrap()
     );
-    tx.lock_relay_chain("wss://r1", "did:plc:a").await.unwrap();
-    tx.lock_relay_chain("wss://r2", "did:plc:a").await.unwrap();
-    tx.lock_relay_gap("did:plc:a").await.unwrap();
+    tx.lock_relay_chain("wss://r1", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
+    tx.lock_relay_chain("wss://r2", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
+    tx.lock_relay_gap("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     tx.lock_chain_tip().await.unwrap();
     tx.outbox_row(&OutboxKey::Account).unwrap();
     tx.outbox_row(&OutboxKey::Record).unwrap();
-    tx.outbox_row(&blob("did:web:t", "did:plc:a", "bafka"))
-        .unwrap();
-    tx.outbox_row(&blob("did:web:t", "did:plc:a", "bafkb"))
-        .unwrap();
-    tx.outbox_row(&blob("did:web:t", "did:plc:b", "bafka"))
-        .unwrap();
+    tx.outbox_row(&blob(
+        "did:web:t",
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "bafka",
+    ))
+    .unwrap();
+    tx.outbox_row(&blob(
+        "did:web:t",
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "bafkb",
+    ))
+    .unwrap();
+    tx.outbox_row(&blob(
+        "did:web:t",
+        "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa",
+        "bafka",
+    ))
+    .unwrap();
     // Out of the row order.
     assert_eq!(
         tx.outbox_row(&OutboxKey::Account).unwrap_err(),
         LockOrderError::OutboxOrder
     );
     assert_eq!(
-        tx.outbox_row(&blob("did:web:t", "did:plc:a", "bafkz"))
-            .unwrap_err(),
+        tx.outbox_row(&blob(
+            "did:web:t",
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "bafkz"
+        ))
+        .unwrap_err(),
         LockOrderError::OutboxOrder
     );
     assert_eq!(
-        tx.outbox_row(&blob("did:web:t", "did:plc:b", "bafka"))
-            .unwrap_err(),
+        tx.outbox_row(&blob(
+            "did:web:t",
+            "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa",
+            "bafka"
+        ))
+        .unwrap_err(),
         LockOrderError::OutboxOrder,
         "the same blob row twice"
     );
@@ -188,20 +219,24 @@ fn event(i: i64) -> NewEvent {
     NewEvent {
         action: "modEventComment".into(),
         subject_type: "record".into(),
-        subject_did: "did:plc:a".into(),
+        subject_did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         subject_record_path: format!("app.bsky.feed.post/{i}"),
-        subject_uri: Some(format!("at://did:plc:a/app.bsky.feed.post/{i}")),
+        subject_uri: Some(format!(
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/{i}"
+        )),
         comment: Some(format!("comment {i}")),
         meta: serde_json::json!({"sticky": i % 2 == 0, "n": i}),
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         ..NewEvent::default()
     }
 }
 
 fn view(i: i64) -> NewPrivateView {
     NewPrivateView {
-        moderator_did: "did:plc:mod".into(),
-        subject_uri: format!("at://did:plc:a/tools.kryphocron.feed.postPrivate/{i}"),
+        moderator_did: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
+        subject_uri: format!(
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/{i}"
+        ),
         cid: "bafyreicfhjw57i7cubyg53qqqvgfa3seip23omadrwb7v4zkbwwmtano3u".into(),
         basis: "record".into(),
         rationale: format!("reason {i}"),

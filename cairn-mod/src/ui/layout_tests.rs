@@ -42,7 +42,7 @@ async fn a_members_layout_is_saved_reset_and_refused(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (id, _) = ReportFixture::new(&post).insert(&pool).await;
     let (s, html) = e.get(&path(id, ""), &t).await;
     assert_eq!(s, 200, "{html}");
@@ -174,7 +174,7 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
     use super::private_tests::stored;
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let did = "did:plc:author";
+    let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
     let post = TestSubject::public_post(did, "1");
     let uri = post.uri().unwrap();
     let text = "hi @bob see https://ex.example <b>x</b>";
@@ -186,7 +186,7 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
         "createdAt": "2026-01-02T00:00:00.000Z",
         "facets": [
             {"index": {"byteStart": 3, "byteEnd": 7},
-             "features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:bob"}]},
+             "features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:bobzaaaaaaaaaaaaaaaaaaaa"}]},
             {"index": {"byteStart": 12, "byteEnd": 30},
              "features": [{"$type": "app.bsky.richtext.facet#link", "uri": "https://ex.example"}]}
         ],
@@ -233,7 +233,7 @@ async fn the_report_screen_shows_the_post_and_closed_drawers(pool: PgPool) {
     let preview = &html[html.find("id=\"post-preview\"").unwrap()..];
     let preview = &preview[..preview.find("</section>").unwrap()];
     for want in [
-        "class=\"facet-mention\" href=\"/ui/subject?subject=did%3Aplc%3Abob\">@bob</a>",
+        "class=\"facet-mention\" href=\"/ui/subject?subject=did%3Aplc%3Abobzaaaaaaaaaaaaaaaaaaaa\">@bob</a>",
         "class=\"facet-link\" href=\"https://ex.example/\"",
         &format!("src=\"/ui/media/public/{did}/{IMAGE}\" alt=\"a cat on a mat\""),
         "2026-01-02T00:00:00.000Z",
@@ -278,7 +278,7 @@ async fn a_captured_private_post_renders_decoded_on_the_report_page(pool: PgPool
     let e = super::private_tests::env(&pool).await;
     let author = crate::intake::tests::AUTHOR;
     let parent = format!("at://{author}/app.bsky.feed.post/3kparent");
-    let grand = "at://did:plc:elder/app.bsky.feed.post/3kgrand".to_owned();
+    let grand = "at://did:plc:elderzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kgrand".to_owned();
     let reply = |u: &str| {
         json!({"reply": {"parent": {"uri": u, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"},
                                            "root": {"uri": u, "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}})

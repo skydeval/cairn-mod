@@ -506,7 +506,7 @@ public_url = "https://mod.example"
 signing_key_path = "/k"
 {private}
 [prism]
-did = "did:plc:prismstub"
+did = "did:plc:prismstubzaaaaaaaaaaaaaa"
 url = "http://127.0.0.1:7100"
 [ui]
 oauth_key_path = "/o"
@@ -581,7 +581,7 @@ did = "did:web:pds.example"
         // `[service] public_url` is cairn's own address, never relaxed.
         let text = format!(
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"http://127.0.0.1:7100\"\n\
-             signing_key_path = \"/k\"\n[prism]\ndid = \"did:plc:prismstub\"\n\
+             signing_key_path = \"/k\"\n[prism]\ndid = \"did:plc:prismstubzaaaaaaaaaaaaaa\"\n\
              [ui]\noauth_key_path = \"/o\"\n{DEV}"
         );
         let err = crate::config::load(&text, &|n| {
@@ -594,7 +594,7 @@ did = "did:web:pds.example"
             "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n\
              signing_key_path = \"/k\"\n[private_labeler]\ndid = \"did:web:p.example\"\n\
              public_url = \"http://127.0.0.1:7100\"\nsigning_key_path = \"/pk\"\n\
-             [prism]\ndid = \"did:plc:prismstub\"\n[ui]\noauth_key_path = \"/o\"\n{DEV}"
+             [prism]\ndid = \"did:plc:prismstubzaaaaaaaaaaaaaa\"\n[ui]\noauth_key_path = \"/o\"\n{DEV}"
         );
         let err = crate::config::load(&text, &|n| {
             (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned())
@@ -610,7 +610,7 @@ did = "did:web:pds.example"
     async fn serves_clients_resolve_and_fetch_through_the_configured_stubs() {
         let plc = StubServer::start().await;
         let pds = StubServer::start().await;
-        let did = "did:plc:authorstub";
+        let did = "did:plc:authorstubzaaaaaaaaaaaaa";
         plc.script(
             "GET",
             &format!("/{did}"),
@@ -656,7 +656,7 @@ did = "did:web:pds.example"
 
     // The TLS media source and `[dev] media_root_ca`.
 
-    const TLS_KEY: &str = "did:plc:tlsstub/bafytlsblob";
+    const TLS_KEY: &str = "did:plc:tlsstubzaaaaaaaaaaaaaaaa/bafytlsblob";
 
     fn tls_blob() -> Vec<u8> {
         (0..200_000u32)

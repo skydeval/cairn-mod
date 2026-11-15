@@ -164,9 +164,9 @@ async fn the_labels_page_applies_removes_and_restores(pool: PgPool) {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let (cookie, csrf) = sign_in(&pool, "did:plc:mod", Role::Moderator).await;
+    let (cookie, csrf) = sign_in(&pool, "did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator).await;
     let page = format!("{base}/ui/labelers/{id}/labels");
-    let subject = "did:plc:anyone";
+    let subject = "did:plc:anyonezaaaaaaaaaaaaaaaaa";
     let get = |cookie: String| {
         let http = http.clone();
         let url = format!("{page}?subject={subject}");
@@ -221,7 +221,7 @@ async fn the_labels_page_applies_removes_and_restores(pool: PgPool) {
     assert_eq!(labels, [false, true]);
 
     // A triage member sees the page but has no forms and cannot write.
-    let (tcookie, tcsrf) = sign_in(&pool, "did:plc:triage", Role::Triage).await;
+    let (tcookie, tcsrf) = sign_in(&pool, "did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage).await;
     let (status, body) = get(tcookie.clone()).await;
     assert_eq!(status, 200);
     assert!(!body.contains("apply-form") && !body.contains("restore-form"));

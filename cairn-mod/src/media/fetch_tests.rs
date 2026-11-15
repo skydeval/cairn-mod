@@ -28,7 +28,7 @@ use crate::model::cid::BlobCid;
 use crate::model::record::Declared;
 use crate::testing::log_capture::Capture;
 
-pub(crate) const DID: &str = "did:plc:mediaauthor";
+pub(crate) const DID: &str = "did:plc:mediaauthorzaaaaaaaaaaaa";
 
 /// How the blob source behaves.
 #[derive(Debug, Clone)]

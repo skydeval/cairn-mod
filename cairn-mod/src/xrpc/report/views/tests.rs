@@ -10,8 +10,8 @@ use crate::testing::{TestSubject, VersionFixture};
 use crate::xrpc::compat_tests::{AUTHOR, label_event, needles, seed};
 use crate::xrpc::tests::{Env, env};
 
-const MOD: &str = "did:plc:mod";
-const REPORTER: &str = "did:plc:reporter";
+const MOD: &str = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+const REPORTER: &str = "did:plc:reporterzaaaaaaaaaaaaaaa";
 
 async fn queue(pool: &PgPool, name: &str) -> i32 {
     sqlx::query_scalar(
@@ -19,7 +19,7 @@ async fn queue(pool: &PgPool, name: &str) -> i32 {
                                    recommended_labels, created_by, created_at, updated_at,
                                    enabled, description)
          VALUES ($1, '{record}', '{com.atproto.moderation.defs#reasonSpam}', '{}', '{spam}',
-                 'did:plc:mod', clock_timestamp(), clock_timestamp(), true, 'about')
+                 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), clock_timestamp(), true, 'about')
          RETURNING id",
     )
     .bind(name)
@@ -56,7 +56,7 @@ async fn activity(pool: &PgPool, report_id: i64, kind: &str, meta: Option<Value>
     sqlx::query_scalar(
         "INSERT INTO report_activity (report_id, activity_type, previous_status, internal_note,
                                       public_note, meta, is_automated, created_by, created_at)
-         VALUES ($1, $2, 'open', 'internal words', 'public words', $3, false, 'did:plc:mod',
+         VALUES ($1, $2, 'open', 'internal words', 'public words', $3, false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa',
                  clock_timestamp())
          RETURNING id",
     )
@@ -71,7 +71,7 @@ async fn activity(pool: &PgPool, report_id: i64, kind: &str, meta: Option<Value>
 async fn assignment(pool: &PgPool, report_id: Option<i64>, queue_id: Option<i32>) -> AssignmentRow {
     sqlx::query_as(&format!(
         "INSERT INTO moderator_assignment (did, report_id, queue_id, start_at)
-         VALUES ('did:plc:mod', $1, $2, clock_timestamp()) RETURNING {ASSIGNMENT_COLUMNS}"
+         VALUES ('did:plc:modzaaaaaaaaaaaaaaaaaaaa', $1, $2, clock_timestamp()) RETURNING {ASSIGNMENT_COLUMNS}"
     ))
     .bind(report_id)
     .bind(queue_id)
@@ -133,7 +133,7 @@ async fn no_report_view_carries_private_content(pool: PgPool) {
     // The encoded post's report was actioned by the takedown.
     sqlx::query(
         "UPDATE report SET action_event_ids = ARRAY[$2::bigint], status = 'closed',
-                closed_at = clock_timestamp(), assigned_to = 'did:plc:mod',
+                closed_at = clock_timestamp(), assigned_to = 'did:plc:modzaaaaaaaaaaaaaaaaaaaa',
                 assigned_at = clock_timestamp()
          WHERE id = $1",
     )
@@ -305,7 +305,7 @@ async fn report_view_fields(pool: PgPool) {
         &pool,
         "UPDATE report SET status = 'closed', closed_at = created_at + interval '90.5 seconds',
                 priority_target_minutes = 1, priority_level = 'high', priority_score = 7,
-                assigned_to = 'did:plc:mod', assigned_at = created_at, action_note = 'thanks',
+                assigned_to = 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', assigned_at = created_at, action_note = 'thanks',
                 action_event_ids = '{}'
          WHERE id = $1",
         id,

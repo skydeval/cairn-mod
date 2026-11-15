@@ -155,8 +155,8 @@ mod tests {
     fn label() -> Label {
         Label {
             ver: 1,
-            src: "did:plc:test".to_owned(),
-            uri: "at://did:plc:subject/app.bsky.feed.post/abc123".to_owned(),
+            src: "did:plc:testzaaaaaaaaaaaaaaaaaaa".to_owned(),
+            uri: "at://did:plc:subjectzaaaaaaaaaaaaaaaa/app.bsky.feed.post/abc123".to_owned(),
             cid: None,
             val: "spam".to_owned(),
             neg: false,

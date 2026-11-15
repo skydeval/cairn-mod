@@ -19,7 +19,7 @@ async fn insert_event(tx: &mut SafelinkTx, url: &str) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO safelink_event (event_type, url, pattern, action, reason, created_by,
                                      created_at)
-         VALUES ('addRule', $1, 'url', 'block', 'spam', 'did:plc:mod', $2)
+         VALUES ('addRule', $1, 'url', 'block', 'spam', 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', $2)
          RETURNING id",
     )
     .bind(url)

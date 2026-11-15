@@ -6,8 +6,8 @@ use sqlx::PgPool;
 use super::*;
 use crate::db::LockOrderError;
 
-const DID: &str = "did:plc:author";
-const MOD: &str = "did:plc:moderator";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 
 fn raw(v: Value) -> RawAction {
     serde_json::from_value(v).unwrap()
@@ -467,11 +467,17 @@ async fn the_lock_step(pool: PgPool) {
 /// with one extra empty page.
 #[crate::testing::cairn_test]
 async fn list_predicates_and_paging(pool: PgPool) {
-    let exact = insert(&pool, "did:plc:a", "pending", "2030-01-10T00:00:00Z").await;
+    let exact = insert(
+        &pool,
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "pending",
+        "2030-01-10T00:00:00Z",
+    )
+    .await;
     let window: i64 = sqlx::query_scalar(
         "INSERT INTO scheduled_action (action, did, execute_after, execute_until,
                                        randomize_execution, created_by, created_at, updated_at)
-         VALUES ('takedown', 'did:plc:b', '2030-01-05T00:00:00Z', '2030-01-20T00:00:00Z', true,
+         VALUES ('takedown', 'did:plc:bzaaaaaaaaaaaaaaaaaaaaaa', '2030-01-05T00:00:00Z', '2030-01-20T00:00:00Z', true,
                  $1, clock_timestamp(), clock_timestamp()) RETURNING id",
     )
     .bind(MOD)
@@ -481,7 +487,7 @@ async fn list_predicates_and_paging(pool: PgPool) {
     let open: i64 = sqlx::query_scalar(
         "INSERT INTO scheduled_action (action, did, execute_after, randomize_execution,
                                        created_by, created_at, updated_at)
-         VALUES ('takedown', 'did:plc:c', '2030-01-15T00:00:00Z', true,
+         VALUES ('takedown', 'did:plc:czaaaaaaaaaaaaaaaaaaaaaa', '2030-01-15T00:00:00Z', true,
                  $1, clock_timestamp(), clock_timestamp()) RETURNING id",
     )
     .bind(MOD)
@@ -526,7 +532,7 @@ async fn list_predicates_and_paging(pool: PgPool) {
     };
     assert_eq!(ids(q).await, [open, window, exact]);
     let q = ListQuery {
-        subjects: vec!["did:plc:b".into()],
+        subjects: vec!["did:plc:bzaaaaaaaaaaaaaaaaaaaaaa".into()],
         ..base.clone()
     };
     assert_eq!(ids(q).await, [window]);
@@ -624,7 +630,13 @@ async fn the_failure_mark(pool: PgPool) {
     );
     assert_eq!(last, Some(updated));
     for settled in ["executed", "cancelled"] {
-        let other = insert(&pool, "did:plc:other", settled, "2020-01-01T00:00:00Z").await;
+        let other = insert(
+            &pool,
+            "did:plc:otherzaaaaaaaaaaaaaaaaaa",
+            settled,
+            "2020-01-01T00:00:00Z",
+        )
+        .await;
         assert!(!mark_failed(&pool, other, "x").await.unwrap(), "{settled}");
         let s: String = sqlx::query_scalar("SELECT status FROM scheduled_action WHERE id = $1")
             .bind(other)
@@ -640,7 +652,14 @@ async fn the_failure_mark(pool: PgPool) {
 /// row; nothing pending is `NoPendingActions` with nothing written.
 #[crate::testing::cairn_test]
 async fn cancel_rows_and_events(pool: PgPool) {
-    let out = cancel(&pool, 1, MOD, &["did:plc:never".to_owned()], None).await;
+    let out = cancel(
+        &pool,
+        1,
+        MOD,
+        &["did:plc:neverzaaaaaaaaaaaaaaaaaa".to_owned()],
+        None,
+    )
+    .await;
     assert_eq!(
         out.failed[0].error_code.as_deref(),
         Some("NoPendingActions")

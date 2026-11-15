@@ -36,12 +36,12 @@ async fn get(url: &str, lxm: Option<&str>) -> (u16, Value) {
 const E1: &str = "tools.cairn.appview.getMemberships";
 const E5: &str = "tools.cairn.appview.getRecordVersions";
 const LIST: &str = "tools.cairn.appview.listPrivatePosts";
-const PRIV: &str = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k1";
+const PRIV: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k1";
 
 fn private_value(n: i64) -> Value {
     json!({"$type": "tools.kryphocron.feed.postPrivate", "encodedContent": {"$bytes": "AAE"},
            "createdAt": format!("2026-11-0{n}T00:00:00Z"), "langs": ["en"],
-           "reply": {"parent": {"uri": "at://did:plc:z/tools.kryphocron.feed.postPrivate/p", "cid": "x"}}})
+           "reply": {"parent": {"uri": "at://did:plc:zzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/p", "cid": "x"}}})
 }
 
 #[tokio::test]
@@ -50,8 +50,8 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     let v = private_value(1);
     let cid = check_version(&v, None).unwrap().cid.canonical();
     ctl.update(|s| {
-        s["members"]["did:plc:a"] = json!("member");
-        s["members"]["did:plc:b"] = json!("reindexing");
+        s["members"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!("member");
+        s["members"]["did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"] = json!("reindexing");
         s["records"][PRIV] =
             json!({"cid": cid, "value": v, "indexedAt": "2026-11-01T00:00:00Z", "verified": false});
     });
@@ -59,10 +59,23 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     let e1 = format!("{base}/xrpc/{E1}");
 
     // The method binding: a token for another method is refused.
-    assert_eq!(get(&format!("{e1}?dids=did:plc:a"), Some(E5)).await.0, 401);
-    assert_eq!(get(&format!("{e1}?dids=did:plc:a"), None).await.0, 401);
+    assert_eq!(
+        get(
+            &format!("{e1}?dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+            Some(E5)
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        get(&format!("{e1}?dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"), None)
+            .await
+            .0,
+        401
+    );
     let (s, b) = get(
-        &format!("{e1}?dids=did:plc:a&dids=did:plc:b&dids=did:plc:c&dids=did:plc:a"),
+        &format!("{e1}?dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&dids=did:plc:bzaaaaaaaaaaaaaaaaaaaaaa&dids=did:plc:czaaaaaaaaaaaaaaaaaaaaaa&dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
         Some(E1),
     )
     .await;
@@ -70,17 +83,21 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     assert_eq!(b["publicScope"], "community");
     assert_eq!(
         b["memberships"],
-        json!([{"did": "did:plc:a", "status": "member"}, {"did": "did:plc:b", "status": "reindexing"},
-               {"did": "did:plc:c", "status": "notMember"}])
+        json!([{"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "status": "member"}, {"did": "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "status": "reindexing"},
+               {"did": "did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "status": "notMember"}])
     );
-    let many: String = (0..101).map(|i| format!("dids=did:plc:m{i}&")).collect();
+    let many: String = (0..101)
+        .map(|i| format!("dids=did:plc:mzaaaaaaaaaaaaaaaaaaaaaa{i}&"))
+        .collect();
     assert_eq!(get(&format!("{e1}?{many}"), Some(E1)).await.0, 400);
     ctl.update(|s| s["fail"][E1] = json!(429));
     assert_eq!(get(&e1, Some(E1)).await.0, 429);
 
     let e5 = format!("{base}/xrpc/{E5}");
     let (s, b) = get(
-        &format!("{e5}?uri=at://did:plc:a/tools.kryphocron.feed.postPrivate/none"),
+        &format!(
+            "{e5}?uri=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/none"
+        ),
         Some(E5),
     )
     .await;
@@ -98,7 +115,11 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
     assert_eq!(b["degraded"], true);
 
     let list = format!("{base}/xrpc/{LIST}");
-    let (s, b) = get(&format!("{list}?author=did:plc:a"), Some(LIST)).await;
+    let (s, b) = get(
+        &format!("{list}?author=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        Some(LIST),
+    )
+    .await;
     assert_eq!(s, 200);
     assert_eq!(b["posts"][0]["verified"], false);
     assert!(
@@ -106,15 +127,18 @@ async fn the_prism_stub_answers_e1_and_e5_as_prisms_spec_says() {
         "clear fields only"
     );
     let (_, b) = get(
-        &format!("{list}?replyParent=at://did:plc:z/tools.kryphocron.feed.postPrivate/p"),
+        &format!("{list}?replyParent=at://did:plc:zzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/p"),
         Some(LIST),
     )
     .await;
     assert_eq!(b["posts"].as_array().unwrap().len(), 1);
     assert_eq!(
-        get(&format!("{list}?author=did:plc:a&quoteOf=x"), Some(LIST))
-            .await
-            .0,
+        get(
+            &format!("{list}?author=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&quoteOf=x"),
+            Some(LIST)
+        )
+        .await
+        .0,
         400
     );
     assert_eq!(get(&list, Some(LIST)).await.0, 400);
@@ -129,7 +153,7 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
     ctl.update(|s| s["delayMs"][E5] = json!(1500));
     let base = up(prism::router(ctl.clone())).await;
     let e5 = format!("{base}/xrpc/{E5}?uri={PRIV}");
-    let e1 = format!("{base}/xrpc/{E1}?dids=did:plc:a");
+    let e1 = format!("{base}/xrpc/{E1}?dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
 
     let t = std::time::Instant::now();
     assert_eq!(get(&e1, Some(E1)).await.0, 200);
@@ -154,12 +178,21 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
 
     let plc = Ctl::new(plc::initial());
     plc.update(|s| {
-        s["docs"]["did:plc:a"] = plc::doc("did:plc:a", "http://127.0.0.1:1", None);
+        s["docs"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = plc::doc(
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "http://127.0.0.1:1",
+            None,
+        );
         s["resolveDelayMs"] = json!(1200);
     });
     let base = up(plc::router(plc.clone())).await;
     let t = std::time::Instant::now();
-    assert_eq!(get(&format!("{base}/did:plc:a"), None).await.0, 200);
+    assert_eq!(
+        get(&format!("{base}/did:plc:azaaaaaaaaaaaaaaaaaaaaaa"), None)
+            .await
+            .0,
+        200
+    );
     assert!(
         t.elapsed() >= Duration::from_millis(1200),
         "resolution stalls"
@@ -167,14 +200,14 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
 
     // The PDS stub: one record's getRecord failing, and every read stalling.
     let pds_ctl = Ctl::new(pds::initial());
-    let rec = "at://did:plc:a/app.bsky.feed.post/1";
+    let rec = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     pds_ctl.update(|s| {
         s["records"][rec] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"}});
         s["read"]["fail"][rec] = json!(502);
     });
     let base = up(pds::router(pds_ctl.clone())).await;
     let gr = format!(
-        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1"
     );
     assert_eq!(get(&gr, None).await.0, 502);
     pds_ctl.update(|s| {
@@ -182,7 +215,8 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
     });
     let t = std::time::Instant::now();
     assert_eq!(get(&gr, None).await.0, 200);
-    let rs = format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:a");
+    let rs =
+        format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(get(&rs, None).await.0, 200);
     assert!(
         t.elapsed() >= Duration::from_millis(2400),
@@ -195,7 +229,7 @@ async fn the_prism_and_plc_stubs_stall_a_method_on_demand() {
 /// another URI (a wrong answer).
 #[tokio::test]
 async fn one_uri_stalls_and_a_record_can_be_answered_at_another_uri() {
-    let other = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k2";
+    let other = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k2";
     let v = private_value(1);
     let cid = check_version(&v, None).unwrap().cid.canonical();
     let ctl = Ctl::new(prism::initial());
@@ -229,22 +263,25 @@ async fn one_uri_stalls_and_a_record_can_be_answered_at_another_uri() {
     assert_eq!((s, b["uri"].as_str()), (200, Some(other)), "another URI");
 
     let pds_ctl = Ctl::new(pds::initial());
-    let rec = "at://did:plc:a/app.bsky.feed.post/1";
+    let rec = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     pds_ctl.update(|s| {
         s["records"][rec] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"},
-                                   "answerUri": "at://did:plc:a/app.bsky.feed.post/2"});
+                                   "answerUri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2"});
     });
     let base = up(pds::router(pds_ctl)).await;
     let (s, b) = get(
         &format!(
-            "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+            "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1"
         ),
         None,
     )
     .await;
     assert_eq!(
         (s, b["uri"].as_str()),
-        (200, Some("at://did:plc:a/app.bsky.feed.post/2"))
+        (
+            200,
+            Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2")
+        )
     );
 }
 
@@ -284,7 +321,7 @@ fn e6_url(base: &str, subjects: &[&str]) -> String {
 /// elsewhere, and a wrong `lxm` refused.
 #[tokio::test]
 async fn the_prism_stub_answers_e6_for_both_labelers() {
-    const POST: &str = "at://did:plc:a/app.bsky.feed.post/1";
+    const POST: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     let ctl = Ctl::new(prism::initial());
     ctl.update(|s| {
         s["publicLabeler"] = json!(PUBLIC_LABELER);
@@ -293,7 +330,7 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
             "lastAnswer": "takedown", "changedAt": "2026-11-03T00:00:00.123Z",
             "updatedAt": "2026-11-03T00:02:00Z", "waitingSince": "2026-11-03T00:01:00Z",
             "nextAttemptAt": "2026-11-03T00:10:00Z"});
-        s["restoreStates"][PUBLIC_LABELER]["did:plc:a"] = json!({"state": "active",
+        s["restoreStates"][PUBLIC_LABELER]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"state": "active",
             "changedAt": "2026-11-03T00:00:00Z", "updatedAt": "2026-11-03T00:00:00Z"});
         s["restoreStates"][PRIVATE_LABELER][PRIV] = json!({"state": "restored",
             "lastAnswer": "found", "changedAt": "2026-11-03T01:00:00Z",
@@ -307,7 +344,16 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     // The public labeler: its own public subjects; the private post, an
     // unscripted subject and a repeat read none / once.
     let (s, b) = get_as(
-        &e6_url(&base, &[POST, "did:plc:a", PRIV, "did:plc:x", POST]),
+        &e6_url(
+            &base,
+            &[
+                POST,
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                PRIV,
+                "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa",
+                POST,
+            ],
+        ),
         E6,
         PUBLIC_LABELER,
     )
@@ -332,7 +378,7 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
     );
     assert_eq!(
         states[3],
-        json!({"subject": "did:plc:x", "state": "none"}),
+        json!({"subject": "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", "state": "none"}),
         "unscripted"
     );
 
@@ -364,7 +410,9 @@ async fn the_prism_stub_answers_e6_for_both_labelers() {
         401
     );
     // Over 100 subjects.
-    let many: Vec<String> = (0..101).map(|i| format!("did:plc:m{i}")).collect();
+    let many: Vec<String> = (0..101)
+        .map(|i| crate::testing::plc(&format!("m{i}")))
+        .collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     assert_eq!(
         get_as(&e6_url(&base, &many), E6, PUBLIC_LABELER).await.0,
@@ -416,7 +464,7 @@ fn a_stub_answer_for_a_stale_nsid_fails_validation() {
 #[tokio::test]
 async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     let ctl = Ctl::new(pds::initial());
-    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     ctl.update(|s| {
         s["records"][uri] =
             json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
@@ -426,7 +474,7 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     });
     let base = up(pds::router(ctl.clone())).await;
     let rec = format!(
-        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1"
     );
     assert_eq!(get(&rec, None).await.1["cid"], "bafyx");
     let push = |body: Value| {
@@ -461,14 +509,14 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
     assert_eq!(get(&rec, None).await.1["error"], "RepoTakendown");
 
     let (_, status) = get(
-        &format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:a"),
+        &format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
         None,
     )
     .await;
     assert_eq!(status["active"], true);
     let started = std::time::Instant::now();
     let blob = reqwest::get(format!(
-        "{base}/xrpc/com.atproto.sync.getBlob?did=did:plc:a&cid=bafkblob"
+        "{base}/xrpc/com.atproto.sync.getBlob?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&cid=bafkblob"
     ))
     .await
     .unwrap()
@@ -484,7 +532,7 @@ async fn the_pds_stub_serves_records_and_applies_pushes_with_its_controls() {
 #[tokio::test]
 async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
     let ctl = Ctl::new(pds::initial());
-    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     ctl.update(|s| {
         s["records"][uri] =
             json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
@@ -493,7 +541,7 @@ async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
     });
     let base = up(pds::router(ctl.clone())).await;
     let rec = format!(
-        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1"
     );
     let status = format!("{base}/xrpc/com.atproto.admin.getSubjectStatus?uri={uri}");
     let tok = |lxm: &str, aud: &str| {
@@ -575,44 +623,46 @@ async fn the_pds_stub_ignores_pushes_lags_lifts_and_checks_aud() {
 async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
     let ctl = Ctl::new(pds::initial());
     ctl.update(|s| {
-        s["repos"]["did:plc:on"] =
+        s["repos"]["did:plc:onzaaaaaaaaaaaaaaaaaaaaa"] =
             json!({"active": true, "rev": "3kaaaaaaaaa43", "commit": "bafyc"});
-        s["repos"]["did:plc:off"] = json!({"active": false, "status": "deactivated"});
-        s["repos"]["did:plc:gone"] = json!({"deleted": true});
-        s["takedowns"]["did:plc:td"] = json!({"applied": true});
+        s["repos"]["did:plc:offzaaaaaaaaaaaaaaaaaaaa"] =
+            json!({"active": false, "status": "deactivated"});
+        s["repos"]["did:plc:gonezaaaaaaaaaaaaaaaaaaa"] = json!({"deleted": true});
+        s["takedowns"]["did:plc:tdzaaaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true});
         // A takedown wins over a deactivation.
-        s["repos"]["did:plc:both"] = json!({"active": false, "status": "deactivated"});
-        s["takedowns"]["did:plc:both"] = json!({"applied": true});
+        s["repos"]["did:plc:bothzaaaaaaaaaaaaaaaaaaa"] =
+            json!({"active": false, "status": "deactivated"});
+        s["takedowns"]["did:plc:bothzaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true});
     });
     let base = up(pds::router(ctl.clone())).await;
     let commit = |d: &str| format!("{base}/xrpc/com.atproto.sync.getLatestCommit?did={d}");
     let status = |d: &str| format!("{base}/xrpc/com.atproto.sync.getRepoStatus?did={d}");
 
-    let (s, b) = get(&commit("did:plc:on"), None).await;
+    let (s, b) = get(&commit("did:plc:onzaaaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!(
         (s, b["cid"].as_str(), b["rev"].as_str()),
         (200, Some("bafyc"), Some("3kaaaaaaaaa43"))
     );
     for (did, error) in [
-        ("did:plc:td", "RepoTakendown"),
-        ("did:plc:both", "RepoTakendown"),
-        ("did:plc:off", "RepoDeactivated"),
-        ("did:plc:gone", "RepoNotFound"),
+        ("did:plc:tdzaaaaaaaaaaaaaaaaaaaaa", "RepoTakendown"),
+        ("did:plc:bothzaaaaaaaaaaaaaaaaaaa", "RepoTakendown"),
+        ("did:plc:offzaaaaaaaaaaaaaaaaaaaa", "RepoDeactivated"),
+        ("did:plc:gonezaaaaaaaaaaaaaaaaaaa", "RepoNotFound"),
     ] {
         let (s, b) = get(&commit(did), None).await;
         assert_eq!((s, b["error"].as_str()), (400, Some(error)), "{did}");
     }
 
-    let (_, b) = get(&status("did:plc:off"), None).await;
+    let (_, b) = get(&status("did:plc:offzaaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!(
         (b["active"].as_bool(), b["status"].as_str()),
         (Some(false), Some("deactivated"))
     );
-    let (_, b) = get(&status("did:plc:both"), None).await;
+    let (_, b) = get(&status("did:plc:bothzaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!(b["status"], "takendown");
-    let (s, b) = get(&status("did:plc:gone"), None).await;
+    let (s, b) = get(&status("did:plc:gonezaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!((s, b["error"].as_str()), (400, Some("RepoNotFound")));
-    let (_, b) = get(&status("did:plc:on"), None).await;
+    let (_, b) = get(&status("did:plc:onzaaaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!(b["active"], true);
     // Five getLatestCommit and four getRepoStatus reads.
     assert_eq!(ctl.log().len(), 9, "every sync read is logged");
@@ -625,19 +675,19 @@ async fn the_pds_stub_answers_every_account_state_on_the_sync_reads() {
 #[tokio::test]
 async fn the_pds_stub_passes_an_inactive_accounts_record_reads_through_to_its_appview() {
     let ctl = Ctl::new(pds::initial());
-    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     ctl.update(|s| {
         s["records"][uri] = json!({"cid": "bafyown", "value": {"$type": "app.bsky.feed.post", "text": "pds"}});
         s["appview"]["records"][uri] =
             json!({"cid": "bafyappview", "value": {"$type": "app.bsky.feed.post", "text": "appview"}});
-        s["takedowns"]["did:plc:a"] = json!({"applied": true});
+        s["takedowns"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true});
     });
     let base = up(pds::router(ctl.clone())).await;
     let rec = format!(
-        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:a&collection=app.bsky.feed.post&rkey=1"
+        "{base}/xrpc/com.atproto.repo.getRecord?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post&rkey=1"
     );
     let list = format!(
-        "{base}/xrpc/com.atproto.repo.listRecords?repo=did:plc:a&collection=app.bsky.feed.post"
+        "{base}/xrpc/com.atproto.repo.listRecords?repo=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&collection=app.bsky.feed.post"
     );
     let (s, b) = get(&rec, None).await;
     assert_eq!(
@@ -655,18 +705,19 @@ async fn the_pds_stub_passes_an_inactive_accounts_record_reads_through_to_its_ap
     // A deactivation and a deletion pass through too (the override is the
     // takedown's).
     ctl.update(|s| {
-        s["takedowns"]["did:plc:a"] = json!({"applied": false});
-        s["repos"]["did:plc:a"] = json!({"active": false, "status": "deactivated"});
+        s["takedowns"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"applied": false});
+        s["repos"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] =
+            json!({"active": false, "status": "deactivated"});
     });
     assert_eq!(get(&rec, None).await.1["cid"], "bafyappview");
-    ctl.update(|s| s["repos"]["did:plc:a"] = json!({"deleted": true}));
+    ctl.update(|s| s["repos"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"deleted": true}));
     assert_eq!(get(&rec, None).await.1["cid"], "bafyappview");
     ctl.update(|s| s["appview"]["configured"] = json!(false));
     assert_eq!(get(&rec, None).await.1["error"], "InvalidRequest");
     assert_eq!(get(&list, None).await.1["error"], "InvalidRequest");
 
     // Active again: the PDS's own record.
-    ctl.update(|s| s["repos"]["did:plc:a"] = json!({"active": true}));
+    ctl.update(|s| s["repos"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"active": true}));
     assert_eq!(get(&rec, None).await.1["cid"], "bafyown");
 }
 
@@ -685,7 +736,7 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
     use crate::model::snapshot::chain::{account_check, read_after_check};
 
     let ctl = Ctl::new(pds::initial());
-    let uri = "at://did:plc:a/app.bsky.feed.post/1";
+    let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     ctl.update(|s| {
         s["records"][uri] =
             json!({"cid": "bafyown", "value": {"$type": "app.bsky.feed.post", "text": "t"}});
@@ -707,7 +758,7 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
         Arc::new(SystemClock),
     );
     let record = RecordRef {
-        did: "did:plc:a",
+        did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
         collection: "app.bsky.feed.post",
         rkey: "1",
     };
@@ -739,7 +790,7 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
 
     // Taken down: step 1 ends the read; the appview version is never asked
     // for, so never seen.
-    ctl.update(|s| s["takedowns"]["did:plc:a"] = json!({"applied": true}));
+    ctl.update(|s| s["takedowns"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true}));
     let before = ctl.log().len();
     let r = read(&client).await;
     assert!(matches!(r.outcome, RecordAnswer::Failed(_)));
@@ -754,21 +805,34 @@ async fn the_pds_stub_log_shows_cairns_read_order() {
 #[tokio::test]
 async fn the_plc_and_media_stubs_serve_their_state() {
     let plc_ctl = Ctl::new(plc::initial());
-    plc_ctl.update(|s| s["docs"]["did:plc:a"] = plc::doc("did:plc:a", "https://pds.example", None));
+    plc_ctl.update(|s| {
+        s["docs"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = plc::doc(
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "https://pds.example",
+            None,
+        )
+    });
     let plc = up(plc::router(plc_ctl)).await;
-    let (s, d) = get(&format!("{plc}/did:plc:a"), None).await;
+    let (s, d) = get(&format!("{plc}/did:plc:azaaaaaaaaaaaaaaaaaaaaaa"), None).await;
     assert_eq!(s, 200);
     assert_eq!(d["service"][0]["serviceEndpoint"], "https://pds.example");
-    assert_eq!(get(&format!("{plc}/did:plc:b"), None).await.0, 404);
+    assert_eq!(
+        get(&format!("{plc}/did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"), None)
+            .await
+            .0,
+        404
+    );
 
     let media_ctl = Ctl::new(media::initial());
-    media_ctl.update(|s| s["blobs"]["did:plc:a/bafk1"] = json!(STANDARD.encode(b"bytes")));
+    media_ctl.update(|s| {
+        s["blobs"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafk1"] = json!(STANDARD.encode(b"bytes"))
+    });
     let media = up(media::router(media_ctl)).await;
-    let b = reqwest::get(format!("{media}/did:plc:a/bafk1"))
+    let b = reqwest::get(format!("{media}/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafk1"))
         .await
         .unwrap();
     assert_eq!(b.bytes().await.unwrap().as_ref(), b"bytes");
-    let missing = reqwest::get(format!("{media}/did:plc:a/bafk2"))
+    let missing = reqwest::get(format!("{media}/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafk2"))
         .await
         .unwrap();
     assert_eq!(missing.status(), 404);
@@ -789,8 +853,8 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
     let ctl = Ctl::new(media::initial());
     let base = up(media::router(ctl.clone())).await;
     // A state body over axum's 2 MiB default is taken.
-    let big = json!({"blobs": {"did:plc:a/b64": STANDARD.encode(vec![1u8; 3 * 1024 * 1024])},
-                     "blobFiles": {"did:plc:a/f": file.to_str().unwrap()}});
+    let big = json!({"blobs": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa/b64": STANDARD.encode(vec![1u8; 3 * 1024 * 1024])},
+                     "blobFiles": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f": file.to_str().unwrap()}});
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -802,7 +866,7 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
         .await
         .unwrap();
     assert_eq!(r.status(), 204);
-    let url = format!("{base}/did:plc:a/f");
+    let url = format!("{base}/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f");
     let fetch = |range: Option<&'static str>| {
         let mut r = http.get(&url);
         if let Some(v) = range {
@@ -830,7 +894,7 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
 
     // A true Content-Length; scripted answers taken in order by `when`.
     ctl.update(|s| {
-        s["blobCtl"]["did:plc:a/f"] = json!({"contentLength": true, "answers": [
+        s["blobCtl"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f"] = json!({"contentLength": true, "answers": [
             {"when": "bytes=0-", "status": 206, "start": 0, "end": 1023},
             {"status": 206, "start": 0, "end": 3, "total": "*"},
             {"status": 200, "corrupt": true},
@@ -863,14 +927,16 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
     );
 
     // A declared length short of the body: at most that many bytes are sent.
-    ctl.update(|s| s["blobCtl"]["did:plc:a/f"] = json!({"contentLength": 5000}));
+    ctl.update(|s| {
+        s["blobCtl"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f"] = json!({"contentLength": 5000})
+    });
     assert_eq!(
         fetch(None).await.unwrap().bytes().await.unwrap().len(),
         5000
     );
     // A cut after N bytes, a first-byte delay and a stall.
     ctl.update(|s| {
-        s["blobCtl"]["did:plc:a/f"] = json!({"closeAfterBytes": 100_000, "chunkBytes": 30_000,
+        s["blobCtl"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f"] = json!({"closeAfterBytes": 100_000, "chunkBytes": 30_000,
                                               "firstByteDelayMs": 100, "stalls": [{"at": 60_000, "ms": 150}]});
     });
     let started = std::time::Instant::now();
@@ -879,7 +945,7 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
     assert!(started.elapsed() >= Duration::from_millis(250));
     // Per-blob pacing segments.
     ctl.update(|s| {
-        s["blobCtl"]["did:plc:a/f"] =
+        s["blobCtl"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa/f"] =
             json!({"pace": [{"until": 4096, "chunkBytes": 4096, "delayMs": 0}],
                    "chunkBytes": 100_000, "delayMs": 50, "ignoreRange": true});
     });
@@ -906,7 +972,7 @@ async fn the_blob_stubs_answer_ranges_scripts_and_large_bodies() {
     let pds = up(pds::router(pctl)).await;
     let r = http
         .get(format!(
-            "{pds}/xrpc/com.atproto.sync.getBlob?did=did:plc:a&cid=bafkf"
+            "{pds}/xrpc/com.atproto.sync.getBlob?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&cid=bafkf"
         ))
         .header("range", "bytes=0-1")
         .send()
@@ -924,9 +990,17 @@ async fn the_plc_stub_serves_audit_logs_to_cairns_reader() {
 
     let ctl = Ctl::new(plc::initial());
     ctl.update(|s| {
-        s["audit"]["did:plc:a"] = json!([
-            plc::audit_entry("did:plc:a", "create", "2024-01-02T03:04:05.000Z"),
-            plc::audit_entry("did:plc:a", "plc_operation", "2025-01-02T03:04:05.000Z"),
+        s["audit"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] = json!([
+            plc::audit_entry(
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                "create",
+                "2024-01-02T03:04:05.000Z"
+            ),
+            plc::audit_entry(
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                "plc_operation",
+                "2025-01-02T03:04:05.000Z"
+            ),
         ]);
     });
     let base = up(plc::router(ctl.clone())).await;
@@ -938,15 +1012,27 @@ async fn the_plc_stub_serves_audit_logs_to_cairns_reader() {
         url::Url::parse(&base).unwrap(),
         std::sync::Arc::new(crate::clock::SystemClock),
     );
-    let log = resolver.plc_audit_log("did:plc:a").await.unwrap();
+    let log = resolver
+        .plc_audit_log("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     let kinds: Vec<&str> = log.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["create", "plc_operation"]);
-    assert!(resolver.plc_audit_log("did:plc:b").await.is_err(), "404");
+    assert!(
+        resolver
+            .plc_audit_log("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .is_err(),
+        "404"
+    );
 
     ctl.update(|s| s["auditDelayMs"] = json!(6000));
     let started = std::time::Instant::now();
     assert!(
-        resolver.plc_audit_log("did:plc:a").await.is_err(),
+        resolver
+            .plc_audit_log("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .is_err(),
         "5 s bound"
     );
     assert!(started.elapsed() < Duration::from_millis(5900));
@@ -955,9 +1041,9 @@ async fn the_plc_stub_serves_audit_logs_to_cairns_reader() {
     assert_eq!(
         paths,
         [
-            json!("/did:plc:a/log/audit"),
-            json!("/did:plc:b/log/audit"),
-            json!("/did:plc:a/log/audit")
+            json!("/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/log/audit"),
+            json!("/did:plc:bzaaaaaaaaaaaaaaaaaaaaaa/log/audit"),
+            json!("/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/log/audit")
         ]
     );
 }
@@ -971,10 +1057,10 @@ async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     let forged = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
     ctl.update(|s| {
         s["frames"] = json!([
-            {"seq": 1, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa21", "ops": [{"action": "create", "path": "app.bsky.feed.post/1", "value": value}]}},
-            {"seq": 2, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa22", "since": "3kaaaaaaaaa21", "stripBlocks": true, "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value}]}},
-            {"seq": 3, "commit": {"repo": "did:plc:a", "rev": "3kaaaaaaaaa23", "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value, "cid": forged}]}},
-            {"seq": 4, "sync": {"did": "did:plc:a", "rev": "3kaaaaaaaaa29"}}
+            {"seq": 1, "commit": {"repo": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "rev": "3kaaaaaaaaa21", "ops": [{"action": "create", "path": "app.bsky.feed.post/1", "value": value}]}},
+            {"seq": 2, "commit": {"repo": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "rev": "3kaaaaaaaaa22", "since": "3kaaaaaaaaa21", "stripBlocks": true, "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value}]}},
+            {"seq": 3, "commit": {"repo": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "rev": "3kaaaaaaaaa23", "ops": [{"action": "update", "path": "app.bsky.feed.post/1", "value": value, "cid": forged}]}},
+            {"seq": 4, "sync": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "rev": "3kaaaaaaaaa29"}}
         ]);
         s["outdatedCursor"] = json!(true);
     });
@@ -1022,7 +1108,7 @@ async fn the_relay_stub_replays_strips_forges_and_answers_outdated_cursors() {
     // A frame added later reaches the open connection; the first commit
     // carries its genuine block.
     ctl.update(|s| {
-        s["frames"].as_array_mut().unwrap().push(json!({"seq": 5, "account": {"did": "did:plc:a", "active": false, "status": "deleted"}}));
+        s["frames"].as_array_mut().unwrap().push(json!({"seq": 5, "account": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "active": false, "status": "deleted"}}));
     });
     let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
@@ -1070,16 +1156,16 @@ async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
     };
     ctl.update(|s| {
         s["signed"] = json!(true);
-        s["keys"] = json!({"did:plc:b": "p256"});
+        s["keys"] = json!({"did:plc:bzaaaaaaaaaaaaaaaaaaaaaa": "p256"});
         s["frames"] = json!([
-            commit(1, "did:plc:a", "3kaaaaaaaaa2a", json!({})),
-            commit(2, "did:plc:b", "3kaaaaaaaaa22", json!({})),
-            commit(3, "did:plc:a", "3kaaaaaaaaa23", json!({"stripBlocks": true})),
-            {"seq": 4, "sync": {"did": "did:plc:a", "rev": "3kaaaaaaaaa24"}},
-            commit(5, "did:plc:a", "3kaaaaaaaaa25", json!({"badSig": true})),
-            commit(6, "did:plc:a", "3kaaaaaaaaa26", json!({"omitNodes": true})),
-            commit(7, "did:plc:a", "3kaaaaaaaaa27", json!({"forgeCommit": true})),
-            {"seq": 8, "account": {"did": "did:plc:a", "active": true}}
+            commit(1, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa2a", json!({})),
+            commit(2, "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa22", json!({})),
+            commit(3, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa23", json!({"stripBlocks": true})),
+            {"seq": 4, "sync": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "rev": "3kaaaaaaaaa24"}},
+            commit(5, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa25", json!({"badSig": true})),
+            commit(6, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa26", json!({"omitNodes": true})),
+            commit(7, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3kaaaaaaaaa27", json!({"forgeCommit": true})),
+            {"seq": 8, "account": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "active": true}}
         ]);
     });
     let base = up(relay::router(ctl.clone())).await;
@@ -1091,10 +1177,10 @@ async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(authors["did:plc:b"]["curve"], "p256");
+    assert_eq!(authors["did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"]["curve"], "p256");
     assert_eq!(
-        authors["did:plc:a"]["document"]["verificationMethod"][0]["publicKeyMultibase"],
-        json!(key("did:plc:a"))
+        authors["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"]["document"]["verificationMethod"][0]["publicKeyMultibase"],
+        json!(key("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
     );
 
     let url = format!(
@@ -1111,7 +1197,10 @@ async fn the_relay_stubs_signed_mode_sends_genuine_and_tampered_frames() {
             .unwrap();
         frames.push(m.into_data().to_vec());
     }
-    let (a, b) = (key("did:plc:a"), key("did:plc:b"));
+    let (a, b) = (
+        key("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        key("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"),
+    );
     assert!(is_genuine(&frames[0], &a));
     assert!(is_genuine(&frames[1], &b) && !is_genuine(&frames[1], &a));
     // Stripped: verified without the record block.
@@ -1156,7 +1245,7 @@ fn the_relay_stubs_signed_mode_sends_no_since_bad_cid_forms_and_keyless_bad_sigs
     use crate::relay::signed_repo::{AuthorKey, Curve, Verdict, check_frame, is_genuine};
     use crate::relay::verify::{Class, KeyCheck};
 
-    let did = "did:plc:a";
+    let did = "did:plc:azaaaaaaaaaaaaaaaaaaaaaa";
     let p = "app.bsky.feed.post/1";
     // Revs 3kaaaaaaaaa2b … 3kaaaaaaaaa2h, in seq order.
     let rev = |seq: i64| {
@@ -1236,15 +1325,15 @@ const PRIV_DID: &str = "did:web:labels-private.mod.example";
 /// prism's source binding, as the stub applies it.
 #[test]
 fn the_source_binding_drops_misrouted_labels() {
-    let post = "at://did:plc:a/app.bsky.feed.post/1";
-    let private = "at://did:plc:a/tools.kryphocron.feed.postPrivate/1";
+    let post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
+    let private = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
     let cases = [
         (PUB_DID, post, false),
-        (PUB_DID, "did:plc:a", false),
+        (PUB_DID, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", false),
         (PUB_DID, private, true),
         (PRIV_DID, private, false),
         (PRIV_DID, post, true),
-        (PRIV_DID, "did:plc:a", true),
+        (PRIV_DID, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", true),
         ("did:web:else.example", private, false),
         ("", private, false),
     ];
@@ -1311,7 +1400,7 @@ async fn the_stubs_private_token_passes_cairns_private_verifier() {
     let token = labels::prism_token(&c.state()).unwrap();
     let parsed = crate::auth::jwt::parse(&token).unwrap();
     assert_eq!(parsed.header.alg, "ES256K");
-    assert_eq!(parsed.claims.iss, "did:plc:prismstub");
+    assert_eq!(parsed.claims.iss, "did:plc:prismstubzaaaaaaaaaaaaaa");
     assert_eq!(parsed.claims.aud, PRIV_DID);
     assert_eq!(parsed.claims.lxm, "com.atproto.label.subscribeLabels");
     assert_eq!(parsed.claims.exp - parsed.claims.iat, 60);
@@ -1347,13 +1436,13 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     let plc = crate::testing::StubServer::start().await;
     let other = crate::auth::key::SigningKey::from_bytes([5; 32]).public_multibase();
     let doc = |mb: &str| {
-        json!({"id": "did:plc:prismstub", "verificationMethod": [{
-            "id": "did:plc:prismstub#atproto", "type": "Multikey",
-            "controller": "did:plc:prismstub", "publicKeyMultibase": mb}]})
+        json!({"id": "did:plc:prismstubzaaaaaaaaaaaaaa", "verificationMethod": [{
+            "id": "did:plc:prismstubzaaaaaaaaaaaaaa#atproto", "type": "Multikey",
+            "controller": "did:plc:prismstubzaaaaaaaaaaaaaa", "publicKeyMultibase": mb}]})
     };
     plc.script(
         "GET",
-        "/did:plc:prismstub",
+        "/did:plc:prismstubzaaaaaaaaaaaaaa",
         [
             crate::testing::Reply::json(200, &doc(&other)),
             crate::testing::Reply::json(200, &doc(&other)),
@@ -1370,7 +1459,7 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     );
     let auth = Arc::new(ServiceAuth::private_labels(
         PRIV_DID,
-        "did:plc:prismstub",
+        "did:plc:prismstubzaaaaaaaaaaaaaa",
         resolver,
         Arc::new(crate::clock::SystemClock),
     ));
@@ -1407,15 +1496,15 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
         PRIV_DID,
         Arc::new(crate::auth::key::SigningKey::from_bytes([9; 32])),
     );
-    let private_post = "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k";
+    let private_post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k";
     for subject in [
-        crate::model::subject::Subject::account("did:plc:a").unwrap(),
+        crate::model::subject::Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
         crate::model::subject::Subject::record(private_post).unwrap(),
     ] {
         let mut ev = crate::model::events::Event::new(
             crate::model::events::EventType::Takedown,
             subject,
-            "did:plc:mod",
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
         );
         let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
         if let Some(uri) = ev.subject.uri() {
@@ -1439,7 +1528,11 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     let mut done = false;
     for _ in 0..100 {
         let st = c.state();
-        if st["subjects"].get(private_post).is_some() && st["subjects"].get("did:plc:a").is_some() {
+        if st["subjects"].get(private_post).is_some()
+            && st["subjects"]
+                .get("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+                .is_some()
+        {
             done = true;
             break;
         }
@@ -1449,7 +1542,10 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
     let st = c.state();
     assert!(done, "both labels arrived: {st}");
     assert_eq!(st["subjects"][private_post]["hidden"], true);
-    assert_eq!(st["subjects"]["did:plc:a"]["hidden"], true);
+    assert_eq!(
+        st["subjects"]["did:plc:azaaaaaaaaaaaaaaaaaaaaaa"]["hidden"],
+        true
+    );
     assert_eq!(st["received"], 2);
     assert_eq!(st["dropped"], 0);
     assert!(
@@ -1463,10 +1559,10 @@ async fn the_consumer_reads_both_labelers(pool: sqlx::PgPool) {
 /// each while applying the correctly routed ones.
 #[tokio::test]
 async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
-    let post = "at://did:plc:a/app.bsky.feed.post/1";
-    let private = "at://did:plc:a/tools.kryphocron.feed.postPrivate/1";
-    let post2 = "at://did:plc:a/app.bsky.feed.post/2";
-    let private2 = "at://did:plc:a/tools.kryphocron.feed.postPrivate/2";
+    let post = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
+    let private = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    let post2 = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2";
+    let private2 = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/2";
     let lab = Ctl::new(labeler::initial());
     lab.update(|s| {
         s["publicDid"] = json!(PUB_DID);
@@ -1474,7 +1570,7 @@ async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
         s["labels"] = json!([
             {"stream": "public", "src": "public", "uri": private, "val": "!hide"},
             {"stream": "private", "src": "private", "uri": post, "val": "!hide"},
-            {"stream": "private", "src": "private", "uri": "did:plc:a", "val": "!hide"},
+            {"stream": "private", "src": "private", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide"},
             {"stream": "public", "src": "public", "uri": post2, "val": "!hide"},
             {"stream": "private", "src": "private", "uri": private2, "val": "!hide"},
         ]);
@@ -1532,7 +1628,7 @@ async fn the_test_labeler_feeds_misrouted_labels_that_the_consumer_drops() {
         (json!(5), json!(3)),
         "{st}"
     );
-    for u in [private, post, "did:plc:a"] {
+    for u in [private, post, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"] {
         assert!(st["subjects"].get(u).is_none(), "{u} dropped, not applied");
     }
     assert_eq!(st["subjects"][post2]["hidden"], true);
@@ -1573,10 +1669,10 @@ fn labels_frame(labels: &[(&str, &str, bool)]) -> Vec<u8> {
 #[tokio::test]
 async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
     let pds_ctl = Ctl::new(pds::initial());
-    let present = "at://did:plc:a/app.bsky.feed.post/1";
+    let present = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     pds_ctl.update(|s| {
         s["records"][present] = json!({"cid": "bafyx", "value": {"$type": "app.bsky.feed.post"}});
-        s["takedowns"]["did:plc:held"] = json!({"applied": true});
+        s["takedowns"]["did:plc:heldzaaaaaaaaaaaaaaaaaaa"] = json!({"applied": true});
     });
     let pds = up(pds::router(pds_ctl)).await;
     let c = Ctl::new(labels::initial());
@@ -1587,12 +1683,12 @@ async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
         s["restoreWaitMs"] = json!(100);
         s["notFoundWaitMs"] = json!(100);
     });
-    let gone = "at://did:plc:a/app.bsky.feed.post/2";
+    let gone = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2";
     let frame = labels_frame(&[
         (present, "!takedown", false),
         (gone, "!takedown", false),
-        ("did:plc:held", "!takedown", false),
-        ("did:plc:s", "!suspend", false),
+        ("did:plc:heldzaaaaaaaaaaaaaaaaaaa", "!takedown", false),
+        ("did:plc:szaaaaaaaaaaaaaaaaaaaaaa", "!suspend", false),
     ]);
     for (_src, uri, val, neg) in labels::labels_of(&frame) {
         labels::apply(&c, &uri, &val, neg);
@@ -1603,10 +1699,10 @@ async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
         json!({"hidden": true, "removed": true, "restore": "none"})
     );
     assert_eq!(
-        st["subjects"]["did:plc:s"]["removed"], false,
+        st["subjects"]["did:plc:szaaaaaaaaaaaaaaaaaaaaaa"]["removed"], false,
         "a suspension only hides"
     );
-    let tasks: Vec<_> = [present, gone, "did:plc:held"]
+    let tasks: Vec<_> = [present, gone, "did:plc:heldzaaaaaaaaaaaaaaaaaaa"]
         .into_iter()
         .filter_map(|u| labels::apply(&c, u, "!takedown", true))
         .collect();
@@ -1621,6 +1717,12 @@ async fn the_label_consumer_hides_removes_and_restores_per_prisms_table() {
     assert_eq!(st["subjects"][present]["restore"], "restored");
     assert_eq!(st["subjects"][present]["removed"], false);
     assert_eq!(st["subjects"][gone]["restore"], "deleted");
-    assert_eq!(st["subjects"]["did:plc:held"]["restore"], "gave_up");
-    assert_eq!(st["subjects"]["did:plc:held"]["hidden"], false);
+    assert_eq!(
+        st["subjects"]["did:plc:heldzaaaaaaaaaaaaaaaaaaa"]["restore"],
+        "gave_up"
+    );
+    assert_eq!(
+        st["subjects"]["did:plc:heldzaaaaaaaaaaaaaaaaaaa"]["hidden"],
+        false
+    );
 }

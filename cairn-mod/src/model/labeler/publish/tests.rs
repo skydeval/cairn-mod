@@ -227,7 +227,7 @@ async fn a_missing_record_and_a_failed_read_are_stored(pool: PgPool) {
     let (pds, url) = pds_with(&[]).await;
     let plc_ctl = Ctl::new(plc::initial());
     let (paddr, _) = spawn(plc::router(plc_ctl.clone()), "127.0.0.1:0".parse().unwrap()).await;
-    let did = "did:plc:eumoderation";
+    let did = "did:plc:eumoderationzaaaaaaaaaaa";
     plc_ctl.update(|s| s["docs"][did] = plc::doc(did, &url, None));
     let key = SigningKey::from_bytes([9; 32]);
     let id = insert_labeler(
@@ -335,7 +335,7 @@ fn hiding_reporting_publishes_empty_report_lists() {
         id: 2,
         uuid: "00000000-0000-0000-0000-000000000002".into(),
         side: Side::Public,
-        did: "did:plc:mod2".into(),
+        did: "did:plc:mod2zaaaaaaaaaaaaaaaaaaa".into(),
         origin: "https://mod2.example".into(),
         host: "mod2.example".into(),
         doc_mode: DocMode::Plc,
@@ -403,7 +403,7 @@ fn the_hash_follows_what_would_be_written() {
         id: 2,
         uuid: "00000000-0000-0000-0000-000000000002".into(),
         side: Side::Public,
-        did: "did:plc:eu".into(),
+        did: "did:plc:euzaaaaaaaaaaaaaaaaaaaaa".into(),
         origin: "https://eu.example".into(),
         host: "eu.example".into(),
         doc_mode: DocMode::Plc,

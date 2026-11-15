@@ -72,7 +72,7 @@ mod tests {
         drop(listener);
         reqwest::Client::new()
             .get(format!(
-                "http://127.0.0.1:{port}/xrpc/com.atproto.sync.getBlob?did=did:plc:x&cid={MARKER}"
+                "http://127.0.0.1:{port}/xrpc/com.atproto.sync.getBlob?did=did:plc:xzaaaaaaaaaaaaaaaaaaaaaa&cid={MARKER}"
             ))
             .send()
             .await
@@ -117,7 +117,7 @@ mod tests {
             value: Redacted<String>,
         }
         let row = Row {
-            uri: "at://did:plc:x/app.bsky.feed.post/1",
+            uri: "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
             value: Redacted(MARKER.to_owned()),
         };
         assert!(!format!("{row:?}").contains(MARKER));

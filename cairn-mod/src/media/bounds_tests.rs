@@ -695,9 +695,15 @@ fn a_private_posts_gated_embed_is_not_a_clear_field() {
         "embed": {"$type": "app.bsky.embed.images", "images": [{"alt": "", "image": bref(&b)}]}
     }))
     .unwrap();
-    let private = clear_refs("at://did:plc:x/tools.kryphocron.feed.postPrivate/1", &value);
+    let private = clear_refs(
+        "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1",
+        &value,
+    );
     assert!(private.contains_key(&a) && !private.contains_key(&b));
-    let public = clear_refs("at://did:plc:x/app.bsky.feed.post/1", &value);
+    let public = clear_refs(
+        "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
+        &value,
+    );
     assert!(public.contains_key(&a) && public.contains_key(&b));
     // A tail-sized constant check (the drain test relies on it).
     assert_eq!(TAIL, 65536);

@@ -27,8 +27,8 @@ use crate::model::subject::Subject;
 use crate::testing::config_with;
 use crate::testing::fixtures::{EventFixture, LabelFixture, TestSubject, VersionFixture};
 
-const AUTHOR: &str = "did:plc:subjectauthor";
-const MEMBER: &str = "did:plc:triageviewer";
+const AUTHOR: &str = "did:plc:subjectauthorzaaaaaaaaaa";
+const MEMBER: &str = "did:plc:triageviewerzaaaaaaaaaaa";
 const CID_A: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 const CID_B: &str = "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq";
 const SECRET_TEXT: &str = "SECRET-WORDS-IN-TEXT";
@@ -208,7 +208,7 @@ async fn a_private_posts_versions_show_clear_fields_only(pool: PgPool) {
         "$type": "tools.kryphocron.feed.postPrivate",
         "text": SECRET_TEXT,
         "embed": {"$type": "app.bsky.embed.external", "external": {"uri": "https://x.example", "title": SECRET_TEXT, "description": ""}},
-        "audienceList": "at://did:plc:subjectauthor/tools.kryphocron.graph.list/3kaud",
+        "audienceList": "at://did:plc:subjectauthorzaaaaaaaaaa/tools.kryphocron.graph.list/3kaud",
         "createdAt": "2026-01-02T00:00:00Z"
     });
     VersionFixture::new(&post, CID_A)
@@ -688,20 +688,20 @@ async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool)
         .unwrap();
     }
     EventFixture::new("modEventComment", &account)
-        .by("did:plc:primarymoderator")
+        .by("did:plc:primarymoderatorzaaaaaaa")
         .insert(&pool)
         .await;
     EventFixture::new("modEventComment", &account)
-        .by("did:plc:eumoderator")
+        .by("did:plc:eumoderatorzaaaaaaaaaaaa")
         .labeler(l2)
         .insert(&pool)
         .await;
     let (status, _, body) = e.get("/ui/subject", AUTHOR).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("sticky comment: PRIMARY-STICKY"), "{body}");
-    assert!(body.contains("did:plc:primarymoderator"));
+    assert!(body.contains("did:plc:primarymoderatorzaaaaaaa"));
     assert!(!body.contains("EU-STICKY"));
-    assert!(!body.contains("did:plc:eumoderator"));
+    assert!(!body.contains("did:plc:eumoderatorzaaaaaaaaaaaa"));
     // The viewer holds its role on L2 too.
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
@@ -721,7 +721,7 @@ async fn the_subject_screen_shows_the_selected_labelers_case_space(pool: PgPool)
     let (status, _, body) = e.get("/ui/subject", AUTHOR).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("sticky comment: EU-STICKY"), "{body}");
-    assert!(body.contains("did:plc:eumoderator"));
+    assert!(body.contains("did:plc:eumoderatorzaaaaaaaaaaaa"));
     assert!(!body.contains("PRIMARY-STICKY"));
-    assert!(!body.contains("did:plc:primarymoderator"));
+    assert!(!body.contains("did:plc:primarymoderatorzaaaaaaa"));
 }

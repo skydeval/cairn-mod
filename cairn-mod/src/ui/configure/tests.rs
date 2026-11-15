@@ -106,7 +106,10 @@ async fn tags_severity_and_thresholds(pool: PgPool) {
                 ("csrf", a.csrf.as_str()),
                 ("tag", "vip"),
                 ("roles", ROLE_ADMIN),
-                ("moderators", "did:plc:m1, did:plc:m2"),
+                (
+                    "moderators",
+                    "did:plc:mlzaaaaaaaaaaaaaaaaaaaaa, did:plc:m2zaaaaaaaaaaaaaaaaaaaaa",
+                ),
             ],
         )
         .await;
@@ -114,7 +117,7 @@ async fn tags_severity_and_thresholds(pool: PgPool) {
     let (v, _) = option(&pool, settings::PROTECTED_TAGS).await.unwrap();
     assert_eq!(
         v,
-        json!({"vip": {"roles": [ROLE_ADMIN], "moderators": ["did:plc:m1", "did:plc:m2"]}})
+        json!({"vip": {"roles": [ROLE_ADMIN], "moderators": ["did:plc:mlzaaaaaaaaaaaaaaaaaaaaa", "did:plc:m2zaaaaaaaaaaaaaaaaaaaaa"]}})
     );
     let (s, _, _) = e
         .post(

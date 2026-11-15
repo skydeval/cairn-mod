@@ -1298,7 +1298,7 @@ mod tests {
         }
         assert_eq!(parse_lookup("found:"), None);
         assert_eq!(
-            collection_of("at://did:plc:x/app.bsky.feed.post/a"),
+            collection_of("at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/a"),
             "app.bsky.feed.post"
         );
     }

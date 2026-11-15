@@ -13,7 +13,7 @@ use crate::auth::roles::Role;
 use crate::intake::tests::{AUTHOR, e5_version};
 use crate::testing::fixtures::{ReportFixture, TestSubject};
 
-const REPORTER: &str = "did:plc:reporter";
+const REPORTER: &str = "did:plc:reporterzaaaaaaaaaaaaaaa";
 
 async fn status_of(pool: &PgPool, id: i64) -> String {
     sqlx::query_scalar("SELECT status FROM report WHERE id = $1")

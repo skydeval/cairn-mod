@@ -16,9 +16,9 @@ use crate::testing::skew;
 const PUB: &str = "did:web:mod.example";
 const PRIV: &str = "did:web:labels-private.mod.example";
 const SERVICE: &str = "did:web:mod.example";
-const AUTHOR: &str = "did:plc:author";
-const MOD: &str = "did:plc:moderator";
-const MUTER: &str = "did:plc:muter";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+const MUTER: &str = "did:plc:muterzaaaaaaaaaaaaaaaaaa";
 
 fn labelers() -> Labelers {
     Labelers::new(
@@ -329,7 +329,7 @@ async fn a_suspension_at_a_target_reverses_its_account_row(pool: PgPool) {
     assert_eq!(active(&pool).await, ["!suspend"]);
 }
 
-const POST: &str = "at://did:plc:author/app.bsky.feed.post/3kreverse2222";
+const POST: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kreverse2222";
 const CID: &str = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 
 fn matched() -> TargetMatch {

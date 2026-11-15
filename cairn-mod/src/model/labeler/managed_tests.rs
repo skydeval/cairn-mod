@@ -44,7 +44,7 @@ async fn a_write_cairn_made_matches_and_one_it_did_not_raises_the_alarm(pool: Pg
     // cairn asked that PDS for an account, and wrote a profile through it.
     setup::record_account_request(
         &pool,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         1,
         Side::Public,
         DID,

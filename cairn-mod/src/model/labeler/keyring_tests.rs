@@ -26,7 +26,7 @@ use crate::xrpc::hosts::{Target, target};
 const PUB: &str = "did:web:mod.example";
 const PRIV: &str = "did:web:labels-private.mod.example";
 const L2: &str = "did:web:eu.mod.example";
-const AUTHOR: &str = "did:plc:author";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn toml() -> TomlKeys {
     TomlKeys {
@@ -76,7 +76,11 @@ async fn takedown(
     labelers: &Labelers,
     subject: Subject,
 ) -> Result<Vec<StoredLabel>, LabelError> {
-    let mut ev = Event::new(EventType::Takedown, subject, "did:plc:moderator");
+    let mut ev = Event::new(
+        EventType::Takedown,
+        subject,
+        "did:plc:moderatorzaaaaaaaaaaaaaa",
+    );
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(uri) = ev.subject.uri() {
         ev.subject_cid = Some("bafyv1".into());
@@ -232,7 +236,7 @@ async fn further_labelers_route_and_sign_through_the_ring(pool: PgPool) {
     let mut ev = Event::new(
         EventType::Takedown,
         Subject::account(AUTHOR).unwrap(),
-        "did:plc:moderator",
+        "did:plc:moderatorzaaaaaaaaaaaaaa",
     );
     ev.labeler_id = l2.labeler_id;
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -432,7 +436,7 @@ async fn a_primary_without_its_key_refuses_unless_a_newer_key_exists(pool: PgPoo
 #[crate::testing::cairn_test]
 async fn a_document_naming_a_retired_key_blocks_and_an_unknown_one_does_not(pool: PgPool) {
     primary(&pool).await;
-    let plc = "did:plc:eulabelerxxxxxxxxxxxxxx";
+    let plc = "did:plc:eulabelerxxxxxxxxxxxxxxz";
     let active = SigningKey::generate();
     insert_labeler(
         &pool,

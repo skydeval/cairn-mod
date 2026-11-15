@@ -15,7 +15,7 @@ use crate::testing::skew;
 
 const HARASS: &str = "tools.ozone.report.defs#reasonHarassmentTargeted";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
-const MOD_A: &str = "did:plc:moda";
+const MOD_A: &str = "did:plc:modazaaaaaaaaaaaaaaaaaaa";
 
 fn find<'a>(rows: &'a [StatRow], g: &Group) -> &'a StatRow {
     rows.iter()
@@ -61,7 +61,7 @@ async fn a_fixture_day_gives_every_count_and_sum(pool: PgPool) {
         .unwrap();
     let d = day();
     let qid = queue(&pool, "Q").await;
-    let s = |n: &str| TestSubject::account(&format!("did:plc:{n}"));
+    let s = |n: &str| TestSubject::account(&crate::testing::plc(n));
     // r1: queue Q, harassment, assigned to A at 01:30, label close at 02:00,
     // target 120 min (met).
     let r1 = R::new(&s("a"), HARASS, at(d, 1, 0))
@@ -161,7 +161,7 @@ async fn a_fixture_day_gives_every_count_and_sum(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn an_unassigned_close_has_no_handling_sample(pool: PgPool) {
     let d = day();
-    let s = TestSubject::account("did:plc:u");
+    let s = TestSubject::account("did:plc:uzaaaaaaaaaaaaaaaaaaaaaa");
     let r = R::new(&s, SPAM, at(d, 1, 0)).insert(&pool).await;
     close(&pool, r, at(d, 2, 0), &[], "noAction").await;
     let a = refresh_rows(&pool, d).await;
@@ -177,7 +177,7 @@ async fn an_unassigned_close_has_no_handling_sample(pool: PgPool) {
 async fn a_past_days_pending_is_rebuilt_from_later_transitions(pool: PgPool) {
     let d = day();
     let next = d + TimeDelta::days(1);
-    let s = |n: &str| TestSubject::account(&format!("did:plc:{n}"));
+    let s = |n: &str| TestSubject::account(&crate::testing::plc(n));
     let a = R::new(&s("a"), SPAM, at(d, 1, 0)).insert(&pool).await;
     close(&pool, a, at(next, 3, 0), &[], "noAction").await;
     let b = R::new(&s("b"), SPAM, at(d, 1, 0)).insert(&pool).await;
@@ -196,7 +196,7 @@ async fn a_past_days_pending_is_rebuilt_from_later_transitions(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn today_counts_open_unmuted_reports_at_the_snapshot(pool: PgPool) {
     let now = db_now(&pool).await;
-    let s = |n: &str| TestSubject::account(&format!("did:plc:{n}"));
+    let s = |n: &str| TestSubject::account(&crate::testing::plc(n));
     let r = R::new(&s("a"), SPAM, now - minutes(90)).insert(&pool).await;
     target(&pool, r, 60).await;
     R::new(&s("b"), SPAM, now - minutes(90))
@@ -234,7 +234,7 @@ async fn the_queries_run_in_one_snapshot(pool: PgPool) {
             .await
             .unwrap();
     R::new(
-        &TestSubject::account("did:plc:late"),
+        &TestSubject::account("did:plc:latezaaaaaaaaaaaaaaaaaaa"),
         SPAM,
         db_now(&pool).await,
     )
@@ -271,12 +271,16 @@ async fn days_and_durations_ignore_the_session_time_zone(pool: PgPool) {
     assert_eq!(tz, "America/Los_Angeles");
     // 2026-03-08 is the change in Los Angeles (02:00 PST -> 03:00 PDT).
     let d = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
-    let s = TestSubject::account("did:plc:tz");
+    let s = TestSubject::account("did:plc:tzzaaaaaaaaaaaaaaaaaaaaa");
     let r = R::new(&s, SPAM, at(d, 9, 0)).insert(&la).await;
     close(&la, r, at(d, 11, 0), &[], "noAction").await;
-    R::new(&TestSubject::account("did:plc:tz2"), SPAM, at(d, 3, 0))
-        .insert(&la)
-        .await;
+    R::new(
+        &TestSubject::account("did:plc:tz2zaaaaaaaaaaaaaaaaaaaa"),
+        SPAM,
+        at(d, 3, 0),
+    )
+    .insert(&la)
+    .await;
     let rows = refresh_rows(&la, d).await;
     let a = find(&rows, &Group::aggregate());
     assert_eq!(a.inbound_count, Some(2));
@@ -388,12 +392,16 @@ async fn the_newer_computation_wins_per_group(pool: PgPool) {
 async fn each_labeler_has_its_own_stats(pool: PgPool) {
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let d = day();
-    R::new(&TestSubject::account("did:plc:one"), SPAM, at(d, 1, 0))
-        .insert(&pool)
-        .await;
+    R::new(
+        &TestSubject::account("did:plc:onezaaaaaaaaaaaaaaaaaaaa"),
+        SPAM,
+        at(d, 1, 0),
+    )
+    .insert(&pool)
+    .await;
     for n in ["two", "three"] {
         let r = R::new(
-            &TestSubject::account(&format!("did:plc:{n}")),
+            &TestSubject::account(&crate::testing::plc(n)),
             SPAM,
             at(d, 2, 0),
         )
@@ -519,9 +527,13 @@ async fn concurrent_writers_never_deadlock(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_held_stats_write_blocks_no_report_write(pool: PgPool) {
     let d = day();
-    let r = R::new(&TestSubject::account("did:plc:w"), SPAM, at(d, 1, 0))
-        .insert(&pool)
-        .await;
+    let r = R::new(
+        &TestSubject::account("did:plc:wzaaaaaaaaaaaaaaaaaaaaaa"),
+        SPAM,
+        at(d, 1, 0),
+    )
+    .insert(&pool)
+    .await;
     compute_date(&pool, 1, d, &Mode::Refresh { queue_ids: vec![] })
         .await
         .unwrap();

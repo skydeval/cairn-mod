@@ -391,7 +391,7 @@ mod tests {
     fn a_good_e1_answer_passes_and_each_broken_rule_fails() {
         let good = json!({
             "publicScope": "community",
-            "memberships": [{"did": "did:plc:a", "status": "member"}]
+            "memberships": [{"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "status": "member"}]
         });
         set().validate_output(E1, &good).unwrap();
         // An unknown publicScope is a knownValues miss: valid lexicon, and the
@@ -412,7 +412,7 @@ mod tests {
                 "$.memberships[0].did",
             ),
             (
-                json!({"publicScope": "community", "memberships": [{"did": "did:plc:a"}]}),
+                json!({"publicScope": "community", "memberships": [{"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"}]}),
                 "$.memberships[0].status",
             ),
             (json!([]), "$"),
@@ -428,7 +428,7 @@ mod tests {
         let version =
             json!({"cid": CID, "indexedAt": "2026-11-01T00:00:00Z", "value": {"$type": "x"}});
         let live = json!({"cid": CID, "at": "2026-11-01T00:00:00Z"});
-        let good = json!({"uri": "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k",
+        let good = json!({"uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
                           "versions": [version], "live": live, "degraded": false});
         set().validate_output(E5, &good).unwrap();
 
@@ -493,10 +493,16 @@ mod tests {
         };
         set().validate_params(E1, &p(&[])).unwrap();
         set()
-            .validate_params(E1, &p(&[("dids", "did:plc:a"), ("dids", "did:plc:b")]))
+            .validate_params(
+                E1,
+                &p(&[
+                    ("dids", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+                    ("dids", "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"),
+                ]),
+            )
             .unwrap();
         let many: Vec<(String, String)> = (0..101)
-            .map(|i| ("dids".to_owned(), format!("did:plc:a{i}")))
+            .map(|i| ("dids".to_owned(), crate::testing::plc(&format!("a{i}"))))
             .collect();
         assert_eq!(
             set().validate_params(E1, &many).unwrap_err().rule,
@@ -504,7 +510,13 @@ mod tests {
         );
         assert_eq!(set().validate_params(E5, &p(&[])).unwrap_err().path, "?uri");
         set()
-            .validate_params(LIST, &p(&[("author", "did:plc:a"), ("limit", "25")]))
+            .validate_params(
+                LIST,
+                &p(&[
+                    ("author", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+                    ("limit", "25"),
+                ]),
+            )
             .unwrap();
         assert_eq!(
             set()

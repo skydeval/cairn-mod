@@ -19,9 +19,9 @@ use crate::model::scope::ModeView;
 use crate::outbox::pusher::PusherHandle;
 use crate::xrpc::tests::env;
 
-pub(crate) const MODERATOR: &str = "did:plc:moderator";
-pub(crate) const TRIAGE: &str = "did:plc:triage";
-pub(crate) const OTHER: &str = "did:plc:other";
+pub(crate) const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+pub(crate) const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
+pub(crate) const OTHER: &str = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
 
 pub(crate) type Route = EmitRoute<E1, Index, Records, Appview, Resolver>;
 
@@ -53,7 +53,7 @@ pub(crate) fn body(dids: &[&str], action: Value, scheduling: Value) -> Value {
     if a.get("$type").is_none() {
         a["$type"] = TAKEDOWN_TYPE.into();
     }
-    json!({"action": a, "subjects": dids, "createdBy": "did:plc:ignored", "scheduling": scheduling})
+    json!({"action": a, "subjects": dids, "createdBy": "did:plc:ignoredzaaaaaaaaaaaaaaaa", "scheduling": scheduling})
 }
 
 pub(crate) async fn schedule(
@@ -140,7 +140,9 @@ async fn request_refusals_write_nothing(pool: PgPool) {
         assert_eq!(code(&err).0, 400, "{want}");
         assert_eq!(code(&err).2, want);
     }
-    let many: Vec<String> = (0..101).map(|i| format!("did:plc:a{i}")).collect();
+    let many: Vec<String> = (0..101)
+        .map(|i| crate::testing::plc(&format!("a{i}")))
+        .collect();
     let refs: Vec<&str> = many.iter().map(String::as_str).collect();
     let err = schedule(&r, &m, &body(&refs, json!({}), at.clone()))
         .await
@@ -354,14 +356,14 @@ async fn windows_unscoped_and_what_is_not_checked(pool: PgPool) {
         &unscoped,
         &m,
         &body(
-            &[AUTHOR, "did:plc:new"],
+            &[AUTHOR, "did:plc:newzaaaaaaaaaaaaaaaaaaaa"],
             json!({}),
             json!({"executeAt": "2030-01-01T00:00:00Z"}),
         ),
     )
     .await
     .unwrap();
-    assert_eq!(out.succeeded, ["did:plc:new"]);
+    assert_eq!(out.succeeded, ["did:plc:newzaaaaaaaaaaaaaaaaaaaa"]);
     let codes: Vec<Option<String>> = out.failed.iter().map(|f| f.error_code.clone()).collect();
     assert_eq!(codes, [Some("InvalidRequest".to_owned())]);
 }
@@ -414,7 +416,7 @@ async fn list_and_cancel(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MODERATOR, Role::Moderator).await;
     let t = e.member(TRIAGE, Role::Triage).await;
-    let outsider = e.issuer("did:plc:outsider");
+    let outsider = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     let r = route(e.state.clone(), &pool, scoped(Mode::Full));
     let out = schedule(
         &r,
@@ -479,7 +481,7 @@ async fn list_and_cancel(pool: PgPool) {
         "INSERT INTO setting (key, did, value, scope, created_by, last_updated_by, created_at,
                               updated_at)
          VALUES ('tools.ozone.setting.protectedTags', 'did:web:mod.example',
-                 '{\"scheduled-takedown\": {\"moderators\": [\"did:plc:nobody\"]}}', 'instance',
+                 '{\"scheduled-takedown\": {\"moderators\": [\"did:plc:nobodyzaaaaaaaaaaaaaaaaa\"]}}', 'instance',
                  $1, $1, clock_timestamp(), clock_timestamp())",
     )
     .bind(MODERATOR)
@@ -499,7 +501,7 @@ async fn list_and_cancel(pool: PgPool) {
     let (s, v) = e
         .post(
             CANCEL_SCHEDULED_ACTIONS,
-            &json!({"subjects": [AUTHOR, "did:plc:never", OTHER], "comment": "c"}),
+            &json!({"subjects": [AUTHOR, "did:plc:neverzaaaaaaaaaaaaaaaaaa", OTHER], "comment": "c"}),
             Some(&m),
         )
         .await;
@@ -507,7 +509,7 @@ async fn list_and_cancel(pool: PgPool) {
     assert_eq!(v["succeeded"], json!([AUTHOR, OTHER]));
     assert_eq!(
         v["failed"],
-        json!([{"subject": "did:plc:never", "error": scheduled::NOTHING_PENDING,
+        json!([{"subject": "did:plc:neverzaaaaaaaaaaaaaaaaaa", "error": scheduled::NOTHING_PENDING,
                 "errorCode": "NoPendingActions"}])
     );
     assert_eq!(

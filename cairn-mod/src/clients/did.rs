@@ -659,7 +659,7 @@ mod tests {
             "https://localhost:8443/.well-known/did.json"
         );
         for bad in [
-            "did:plc:x",
+            "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa",
             "did:web:",
             "did:web:a::b",
             "did:web:a.example#x",
@@ -670,8 +670,11 @@ mod tests {
 
     #[test]
     fn both_service_id_forms_and_the_handle_are_read() {
-        let doc: DidDocument =
-            serde_json::from_value(doc_json("did:plc:abc", "https://pds.example")).unwrap();
+        let doc: DidDocument = serde_json::from_value(doc_json(
+            "did:plc:abczaaaaaaaaaaaaaaaaaaaa",
+            "https://pds.example",
+        ))
+        .unwrap();
         assert_eq!(doc.pds_endpoint().unwrap().as_str(), "https://pds.example/");
         assert_eq!(
             doc.appview_endpoint().unwrap().as_str(),
@@ -682,7 +685,7 @@ mod tests {
         assert_eq!(doc.handle(), Some("alice.example"));
         // Another DID's prefix does not name this document's entry.
         let mut other = doc.clone();
-        other.service[1].id = "did:plc:zzz#bsky_appview".into();
+        other.service[1].id = "did:plc:zzzzaaaaaaaaaaaaaaaaaaaa#bsky_appview".into();
         assert!(other.appview_endpoint().is_none());
         // `#atproto` does not match `#atproto_pds` or `#atproto_label`.
         assert!(doc.service_endpoint("atproto").is_none());
@@ -693,27 +696,33 @@ mod tests {
         let (stub, resolver, clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:abc", "https://one.example")),
-                Reply::json(200, &doc_json("did:plc:abc", "https://two.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://one.example"),
+                ),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://two.example"),
+                ),
             ],
         );
         let a = resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         assert_eq!(a.pds_endpoint().unwrap().host_str(), Some("one.example"));
         clock.advance(TimeDelta::seconds(299));
         let b = resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         assert_eq!(b.pds_endpoint().unwrap().host_str(), Some("one.example"));
         assert_eq!(stub.requests().len(), 1, "served from the cache");
         clock.advance(TimeDelta::seconds(2));
         let c = resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         assert_eq!(c.pds_endpoint().unwrap().host_str(), Some("two.example"));
@@ -727,32 +736,49 @@ mod tests {
         let (stub, resolver, clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [Reply::json(
                 200,
-                &doc_json("did:plc:abc", "https://one.example"),
+                &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://one.example"),
             )],
         );
-        assert!(resolver.current("did:plc:abc").is_none());
+        assert!(
+            resolver
+                .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_none()
+        );
         assert!(stub.requests().is_empty(), "no fetch on a miss");
         resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         let t0 = clock.now();
-        let c = resolver.current("did:plc:abc").unwrap();
+        let c = resolver
+            .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+            .unwrap();
         assert_eq!(c.started_at, t0);
         clock.advance(TimeDelta::seconds(299));
-        assert!(resolver.current("did:plc:abc").is_some());
-        clock.advance(TimeDelta::seconds(1));
-        assert!(resolver.current("did:plc:abc").is_none(), "past CACHE_TTL");
         assert!(
             resolver
-                .current_for_relay("wss://r1", "did:plc:abc")
+                .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_some()
+        );
+        clock.advance(TimeDelta::seconds(1));
+        assert!(
+            resolver
+                .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_none(),
+            "past CACHE_TTL"
+        );
+        assert!(
+            resolver
+                .current_for_relay("wss://r1", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_none()
         );
         assert!(
-            resolver.cached_any_age("did:plc:abc").is_some(),
+            resolver
+                .cached_any_age("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_some(),
             "still there for callers that take any age"
         );
         assert_eq!(stub.requests().len(), 1, "the accessor never fetched");
@@ -765,23 +791,32 @@ mod tests {
         let (stub, resolver, clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:abc", "https://old.example"))
-                    .delay(Duration::from_millis(400)),
-                Reply::json(200, &doc_json("did:plc:abc", "https://new.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://old.example"),
+                )
+                .delay(Duration::from_millis(400)),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://new.example"),
+                ),
             ],
         );
         let older = {
             let r = resolver.clone();
-            tokio::spawn(async move { r.resolve("did:plc:abc", Freshness::Fresh).await })
+            tokio::spawn(async move {
+                r.resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
+                    .await
+            })
         };
         while stub.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         clock.advance(TimeDelta::seconds(1));
         let newer = resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert_eq!(
@@ -794,7 +829,9 @@ mod tests {
             Some("old.example"),
             "it finished last"
         );
-        let c = resolver.current("did:plc:abc").unwrap();
+        let c = resolver
+            .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+            .unwrap();
         assert_eq!(
             c.doc.pds_endpoint().unwrap().host_str(),
             Some("new.example"),
@@ -811,38 +848,55 @@ mod tests {
         let (stub, resolver, clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:abc", "https://one.example")),
-                Reply::json(200, &doc_json("did:plc:abc", "https://two.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://one.example"),
+                ),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://two.example"),
+                ),
             ],
         );
         resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert!(
-            resolver.current("did:plc:abc").is_some(),
+            resolver
+                .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_some(),
             "the cache is refreshed"
         );
-        assert_eq!(resolver.last_fresh_at("did:plc:abc"), None);
+        assert_eq!(
+            resolver.last_fresh_at("did:plc:abczaaaaaaaaaaaaaaaaaaaa"),
+            None
+        );
 
         clock.advance(TimeDelta::seconds(10));
         let before: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&pool)
             .await
             .unwrap();
-        let w = resolver.worker_fetch(&pool, "did:plc:abc").await.unwrap();
+        let w = resolver
+            .worker_fetch(&pool, "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap();
         let after: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert!(before <= w.db_started_at && w.db_started_at <= after);
         assert_eq!(w.started_at, clock.now());
-        assert_eq!(resolver.last_fresh_at("did:plc:abc"), Some(clock.now()));
+        assert_eq!(
+            resolver.last_fresh_at("did:plc:abczaaaaaaaaaaaaaaaaaaaa"),
+            Some(clock.now())
+        );
         assert_eq!(
             resolver
-                .current("did:plc:abc")
+                .current("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .unwrap()
                 .doc
                 .pds_endpoint()
@@ -851,10 +905,22 @@ mod tests {
             Some("two.example")
         );
         // A failed worker fetch still counts toward its once-per-60-s bound.
-        stub.script("GET", "/did:plc:abc", [Reply::status(500)]);
+        stub.script(
+            "GET",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
+            [Reply::status(500)],
+        );
         clock.advance(TimeDelta::seconds(61));
-        assert!(resolver.worker_fetch(&pool, "did:plc:abc").await.is_err());
-        assert_eq!(resolver.last_fresh_at("did:plc:abc"), Some(clock.now()));
+        assert!(
+            resolver
+                .worker_fetch(&pool, "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            resolver.last_fresh_at("did:plc:abczaaaaaaaaaaaaaaaaaaaa"),
+            Some(clock.now())
+        );
     }
 
     /// Relay A's `#identity` makes no document current for A
@@ -864,51 +930,51 @@ mod tests {
         let (stub, resolver, clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [Reply::json(
                 200,
-                &doc_json("did:plc:abc", "https://one.example"),
+                &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://one.example"),
             )],
         );
         resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert!(
             resolver
-                .current_for_relay("wss://a", "did:plc:abc")
+                .current_for_relay("wss://a", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_some()
         );
         clock.advance(TimeDelta::seconds(1));
-        resolver.note_identity("wss://a", "did:plc:abc");
+        resolver.note_identity("wss://a", "did:plc:abczaaaaaaaaaaaaaaaaaaaa");
         assert!(
             resolver
-                .current_for_relay("wss://a", "did:plc:abc")
+                .current_for_relay("wss://a", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_none()
         );
         assert!(
             resolver
-                .current_for_relay("wss://b", "did:plc:abc")
+                .current_for_relay("wss://b", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_some()
         );
         // A fetch that starts at the same instant is not later.
         resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert!(
             resolver
-                .current_for_relay("wss://a", "did:plc:abc")
+                .current_for_relay("wss://a", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_none()
         );
         clock.advance(TimeDelta::seconds(1));
         resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert!(
             resolver
-                .current_for_relay("wss://a", "did:plc:abc")
+                .current_for_relay("wss://a", "did:plc:abczaaaaaaaaaaaaaaaaaaaa")
                 .is_some()
         );
     }
@@ -918,18 +984,24 @@ mod tests {
         let (stub, resolver, _clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:abc", "https://one.example")),
-                Reply::json(200, &doc_json("did:plc:abc", "https://two.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://one.example"),
+                ),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://two.example"),
+                ),
             ],
         );
         resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         let fresh = resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap();
         assert_eq!(
@@ -938,7 +1010,7 @@ mod tests {
         );
         assert_eq!(stub.requests().len(), 2);
         let cached = resolver
-            .resolve("did:plc:abc", Freshness::Cached)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
             .await
             .unwrap();
         assert_eq!(
@@ -953,16 +1025,19 @@ mod tests {
         let (stub, resolver, _clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:other", "https://x.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:otherzaaaaaaaaaaaaaaaaaa", "https://x.example"),
+                ),
                 Reply::status(404),
                 Reply::status(200).body("not json"),
             ],
         );
         for want in ["id", "status", "parse"] {
             let err = resolver
-                .resolve("did:plc:abc", Freshness::Cached)
+                .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Cached)
                 .await
                 .unwrap_err();
             let ok = match want {
@@ -972,7 +1047,11 @@ mod tests {
             };
             assert!(ok, "{want}: {err}");
         }
-        assert!(resolver.cached_any_age("did:plc:abc").is_none());
+        assert!(
+            resolver
+                .cached_any_age("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+                .is_none()
+        );
         assert!(matches!(
             resolver
                 .resolve("did:key:zabc", Freshness::Cached)
@@ -994,11 +1073,11 @@ mod tests {
         let (stub, resolver, _clock) = setup().await;
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [Reply::status(301).header("location", &format!("{}/elsewhere", stub.url()))],
         );
         let err = resolver
-            .resolve("did:plc:abc", Freshness::Fresh)
+            .resolve("did:plc:abczaaaaaaaaaaaaaaaaaaaa", Freshness::Fresh)
             .await
             .unwrap_err();
         assert!(
@@ -1012,10 +1091,14 @@ mod tests {
     async fn fallback_goes_fresh_then_cached_then_stored(pool: sqlx::PgPool) {
         let (stub, resolver, clock) = setup().await;
         // Nothing anywhere.
-        stub.script("GET", "/did:plc:abc", [Reply::status(500)]);
+        stub.script(
+            "GET",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
+            [Reply::status(500)],
+        );
         assert!(
             resolver
-                .resolve_with_fallback("did:plc:abc", &pool)
+                .resolve_with_fallback("did:plc:abczaaaaaaaaaaaaaaaaaaaa", &pool)
                 .await
                 .unwrap()
                 .is_none()
@@ -1026,13 +1109,16 @@ mod tests {
             "INSERT INTO stored_did_document (did, document, handle, resolved_at)
              VALUES ($1, $2, 'alice.example', clock_timestamp())",
         )
-        .bind("did:plc:abc")
-        .bind(doc_json("did:plc:abc", "https://stored.example"))
+        .bind("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+        .bind(doc_json(
+            "did:plc:abczaaaaaaaaaaaaaaaaaaaa",
+            "https://stored.example",
+        ))
         .execute(&pool)
         .await
         .unwrap();
         let (doc, source) = resolver
-            .resolve_with_fallback("did:plc:abc", &pool)
+            .resolve_with_fallback("did:plc:abczaaaaaaaaaaaaaaaaaaaa", &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1045,14 +1131,17 @@ mod tests {
         // Fresh works: it wins and fills the cache.
         stub.script(
             "GET",
-            "/did:plc:abc",
+            "/did:plc:abczaaaaaaaaaaaaaaaaaaaa",
             [
-                Reply::json(200, &doc_json("did:plc:abc", "https://fresh.example")),
+                Reply::json(
+                    200,
+                    &doc_json("did:plc:abczaaaaaaaaaaaaaaaaaaaa", "https://fresh.example"),
+                ),
                 Reply::status(503),
             ],
         );
         let (doc, source) = resolver
-            .resolve_with_fallback("did:plc:abc", &pool)
+            .resolve_with_fallback("did:plc:abczaaaaaaaaaaaaaaaaaaaa", &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1065,7 +1154,7 @@ mod tests {
         // Fresh fails a day later: the stale cache entry beats the stored one.
         clock.advance(TimeDelta::days(1));
         let (doc, source) = resolver
-            .resolve_with_fallback("did:plc:abc", &pool)
+            .resolve_with_fallback("did:plc:abczaaaaaaaaaaaaaaaaaaaa", &pool)
             .await
             .unwrap()
             .unwrap();

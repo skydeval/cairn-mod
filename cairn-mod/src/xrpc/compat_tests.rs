@@ -14,7 +14,7 @@ use crate::model::record::{encode_block, value_from_json};
 use crate::testing::skew;
 use crate::testing::{EventFixture, Reply, TestSubject, VersionFixture};
 
-pub(crate) const AUTHOR: &str = "did:plc:author";
+pub(crate) const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const PLAINTEXT: &str = "PLAINTEXT-MARKER-7f3a";
 const PAYLOAD: &[u8] = b"\x01ENCODED-PAYLOAD-MARKER-91c2 with more bytes";
 const NOTE: &str = "MODERATOR-NOTE-MARKER-55d0";
@@ -166,7 +166,7 @@ pub(crate) async fn seed(pool: &PgPool) -> Seeded {
         events.push(
             EventFixture::new("modEventReport", s)
                 .cid(&cid)
-                .by("did:plc:reporter")
+                .by("did:plc:reporterzaaaaaaaaaaaaaaa")
                 .report_type("com.atproto.moderation.defs#reasonSpam")
                 .insert(pool)
                 .await,
@@ -202,7 +202,10 @@ async fn no_compat_answer_carries_private_content(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let author = e.issuer(AUTHOR);
     let private_uris = [s.text.uri().unwrap(), s.encoded.uri().unwrap()];
@@ -298,11 +301,14 @@ async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let s = seed(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let author = e.issuer(AUTHOR);
     let before = fingerprint(&pool).await;
-    let never = "at://did:plc:author/app.bsky.feed.post/never";
+    let never = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/never";
     for (nsid, q) in [
         (moderation::GET_RECORD, format!("uri={}", enc(never))),
         (moderation::GET_RECORDS, format!("uris={}", enc(never))),
@@ -357,7 +363,10 @@ async fn which_version_and_batch_shapes(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let p = TestSubject::public_post(AUTHOR, "v");
     let old = version(&pool, &p, &json!({"text": "old", "createdAt": "x"})).await;
@@ -395,7 +404,7 @@ async fn which_version_and_batch_shapes(pool: PgPool) {
         )
         .await;
     assert_eq!((status, v["error"].clone()), (400, json!("RecordNotFound")));
-    let missing = enc("at://did:plc:author/app.bsky.feed.post/none");
+    let missing = enc("at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/none");
     let (_, v) = e
         .get(
             moderation::GET_RECORDS,
@@ -419,9 +428,12 @@ async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
-    let stranger = "did:plc:stranger";
+    let stranger = "did:plc:strangerzaaaaaaaaaaaaaaa";
     e.plc.script(
         "GET",
         &format!("/{stranger}"),
@@ -446,13 +458,17 @@ async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
         "identity only, nothing stored"
     );
     let (status, v) = e
-        .get(moderation::GET_REPO, "did=did:plc:nobodyatall", Some(&t))
+        .get(
+            moderation::GET_REPO,
+            "did=did:plc:nobodyatallzaaaaaaaaaaaa",
+            Some(&t),
+        )
         .await;
     assert_eq!((status, v["error"].clone()), (400, json!("RepoNotFound")));
     let (_, v) = e
         .get(
             moderation::GET_REPOS,
-            &format!("dids={AUTHOR}&dids=did:plc:nobodyatall"),
+            &format!("dids={AUTHOR}&dids=did:plc:nobodyatallzaaaaaaaaaaaa"),
             Some(&t),
         )
         .await;
@@ -483,7 +499,7 @@ async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
     let (status, v) = e
         .get(
             moderation::GET_PROFILE,
-            "actor=did:plc:nobodyatall",
+            "actor=did:plc:nobodyatallzaaaaaaaaaaaa",
             Some(&t),
         )
         .await;
@@ -494,12 +510,15 @@ async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
 async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
-    let a = TestSubject::account("did:plc:a");
-    let r1 = TestSubject::public_post("did:plc:a", "1");
-    let r2 = TestSubject::public_post("did:plc:a", "2");
-    let r3 = TestSubject::public_post("did:plc:b", "3");
+    let a = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let r1 = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let r2 = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let r3 = TestSubject::public_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "3");
     let ids = [
         add_status(&pool, &a, None).await,
         add_status(&pool, &r1, Some("bafyr1")).await,
@@ -541,8 +560,11 @@ async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
         q("reviewState=tools.ozone.moderation.defs%23reviewEscalated").await,
         [ids[2]]
     );
-    assert_eq!(q("subject=did:plc:a").await, [ids[0]]);
-    let mut user = q("subject=did:plc:a&includeAllUserRecords=true").await;
+    assert_eq!(
+        q("subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
+        [ids[0]]
+    );
+    let mut user = q("subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&includeAllUserRecords=true").await;
     user.sort();
     assert_eq!(user, [ids[0], ids[1], ids[2]]);
     assert_eq!(q("tags=lang:en%26%26x").await, [ids[1]]);
@@ -576,14 +598,14 @@ async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
     let (_, v) = e
         .get(
             moderation::QUERY_STATUSES,
-            "subject=at://did:plc:a/app.bsky.feed.post/1",
+            "subject=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
             Some(&t),
         )
         .await;
     let s = &v["subjectStatuses"][0];
     assert_eq!(
         s["subject"],
-        json!({"$type": "com.atproto.repo.strongRef", "uri": "at://did:plc:a/app.bsky.feed.post/1", "cid": "bafyr1"})
+        json!({"$type": "com.atproto.repo.strongRef", "uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1", "cid": "bafyr1"})
     );
     assert_eq!(s["reviewState"], "tools.ozone.moderation.defs#reviewOpen");
     assert_eq!(s["appealed"], true);
@@ -593,7 +615,7 @@ async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
             .0,
         400
     );
-    let outsider = e.issuer("did:plc:outsider");
+    let outsider = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     assert_eq!(
         e.get(moderation::QUERY_STATUSES, "", Some(&outsider))
             .await
@@ -606,10 +628,13 @@ async fn query_statuses_filters_mapping_and_paging(pool: PgPool) {
 async fn query_events_filters_shape_and_paging(pool: PgPool) {
     let e = env(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
-    let a = TestSubject::account("did:plc:a");
-    let r = TestSubject::public_post("did:plc:a", "1");
+    let a = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let r = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let report = EventFixture::new("modEventReport", &r)
         .cid("bafyr")
         .report_type("com.atproto.moderation.defs#reasonSpam")
@@ -658,13 +683,17 @@ async fn query_events_filters_shape_and_paging(pool: PgPool) {
         "com.atproto.admin.defs#repoRef"
     );
     let (_, v) = e
-        .get(moderation::QUERY_EVENTS, "subject=did:plc:a", Some(&t))
+        .get(
+            moderation::QUERY_EVENTS,
+            "subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            Some(&t),
+        )
         .await;
     assert_eq!(ids(&v), [mute, label]);
     let (_, v) = e
         .get(
             moderation::QUERY_EVENTS,
-            "subject=did:plc:a&includeAllUserRecords=true",
+            "subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&includeAllUserRecords=true",
             Some(&t),
         )
         .await;
@@ -756,7 +785,10 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
 
     let e = env(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let append = |tool: Option<Vec<u8>>, n: i32| {
         let pool = pool.clone();
@@ -768,9 +800,9 @@ async fn mod_tool_is_stored_chained_and_shown(pool: PgPool) {
                 &audit::NewEvent {
                     action: "modEventComment".into(),
                     subject_type: "account".into(),
-                    subject_did: format!("did:plc:s{n}"),
+                    subject_did: crate::testing::plc(&format!("s{n}")),
                     comment: Some("c".into()),
-                    created_by: "did:plc:mod".into(),
+                    created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                     mod_tool: tool,
                     ..Default::default()
                 },
@@ -854,7 +886,7 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
         .await
         .unwrap();
     let author = e.issuer(AUTHOR);
-    let other = e.issuer("did:plc:other");
+    let other = e.issuer("did:plc:otherzaaaaaaaaaaaaaaaaaa");
     let (_, v) = e
         .get(inbox::LIST_ACTIONED_SUBJECTS, "", Some(&author))
         .await;
@@ -890,7 +922,7 @@ async fn the_author_inbox_shows_only_the_callers_actioned_subjects(pool: PgPool)
     let (status, _) = e
         .get(
             inbox::LIST_ACTIONED_SUBJECTS,
-            "did=did:plc:other",
+            "did=did:plc:otherzaaaaaaaaaaaaaaaaaa",
             Some(&author),
         )
         .await;
@@ -971,7 +1003,11 @@ pub(crate) async fn label_event(
     } else {
         crate::model::subject::Subject::record(subject).unwrap()
     };
-    let mut ev = Event::new(EventType::Label, subject, "did:plc:moderator");
+    let mut ev = Event::new(
+        EventType::Label,
+        subject,
+        "did:plc:moderatorzaaaaaaaaaaaaaa",
+    );
     ev.subject_cid = cid.map(str::to_owned);
     ev.create_label_vals = create.iter().map(|s| (*s).to_owned()).collect();
     ev.negate_label_vals = negate.iter().map(|s| (*s).to_owned()).collect();
@@ -995,7 +1031,10 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
     let e = env(&pool).await;
     let s = seed(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let private_uri = s.text.uri().unwrap();
     let cid: String = sqlx::query_scalar("SELECT cid FROM subject_snapshot WHERE uri = $1")
@@ -1084,10 +1123,13 @@ async fn compat_views_show_both_labelers_labels_as_the_services_own(pool: PgPool
 /// application-clock reading would flip one of them.
 async fn check_read_time_on_db_clock(e: &Env, pool: &PgPool) {
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
-    let running = TestSubject::account("did:plc:running");
-    let ended = TestSubject::account("did:plc:ended");
+    let running = TestSubject::account("did:plc:runningzaaaaaaaaaaaaaaaa");
+    let ended = TestSubject::account("did:plc:endedzaaaaaaaaaaaaaaaaaa");
     let ids = [
         add_status(pool, &running, None).await,
         add_status(pool, &ended, None).await,
@@ -1157,12 +1199,15 @@ async fn add_status_in(pool: &PgPool, labeler: i64, s: &TestSubject) -> i64 {
 async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
     let e = env(&pool).await;
     let t = e
-        .member("did:plc:triage", crate::auth::roles::Role::Triage)
+        .member(
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Triage,
+        )
         .await;
     let l2 = e.second_labeler().await;
-    let a = TestSubject::account("did:plc:a");
-    let r = TestSubject::public_post("did:plc:a", "1");
-    identity(&pool, "did:plc:a", "a.example").await;
+    let a = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let r = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    identity(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "a.example").await;
     version(
         &pool,
         &r,
@@ -1175,7 +1220,7 @@ async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
     let l2_record = add_status_in(&pool, 2, &r).await;
     sqlx::query(
         "INSERT INTO account_strike (did, active_strike_count, total_strike_count, labeler_id)
-         VALUES ('did:plc:a', 3, 4, 2)",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 3, 4, 2)",
     )
     .execute(&pool)
     .await
@@ -1222,7 +1267,7 @@ async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
     let (_, v) = e
         .get(
             moderation::QUERY_STATUSES,
-            "includeAllUserRecords=true&subject=did:plc:a",
+            "includeAllUserRecords=true&subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
             Some(&t),
         )
         .await;
@@ -1233,17 +1278,31 @@ async fn moderation_reads_answer_from_the_origins_case_space(pool: PgPool) {
     got.sort_unstable();
     assert_eq!(got, [l2_status, l2_record]);
     let (_, v) = l2
-        .get(moderation::QUERY_STATUSES, "subject=did:plc:a", Some(&t))
+        .get(
+            moderation::QUERY_STATUSES,
+            "subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            Some(&t),
+        )
         .await;
     assert_eq!(
         v["subjectStatuses"][0]["accountStrike"]["activeStrikeCount"],
         3
     );
     // getRepo and getRecord: the origin's status row, or none.
-    let (_, v) = e.get(moderation::GET_REPO, "did=did:plc:a", Some(&t)).await;
+    let (_, v) = e
+        .get(
+            moderation::GET_REPO,
+            "did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            Some(&t),
+        )
+        .await;
     assert_eq!(v["moderation"]["subjectStatus"]["id"], p_status);
     let (_, v) = l2
-        .get(moderation::GET_REPO, "did=did:plc:a", Some(&t))
+        .get(
+            moderation::GET_REPO,
+            "did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            Some(&t),
+        )
         .await;
     assert_eq!(v["moderation"]["subjectStatus"]["id"], l2_status);
     let uri = format!("uri={}", enc(&r.uri().unwrap()));

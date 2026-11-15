@@ -89,8 +89,8 @@ mod tests {
 
     #[test]
     fn the_preview_matrix() {
-        let me = "did:plc:me";
-        let other = "did:plc:other";
+        let me = "did:plc:mezaaaaaaaaaaaaaaaaaaaaa";
+        let other = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
         let v = admit(me, None, None).unwrap();
         assert_eq!((v.did.as_str(), v.is_preview()), (me, false));
         assert_eq!(

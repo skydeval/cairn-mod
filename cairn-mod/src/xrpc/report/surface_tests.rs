@@ -38,7 +38,9 @@ const PROCEDURES: [&str; 11] = [
 #[crate::testing::cairn_test]
 async fn every_report_layer_and_stats_nsid_is_routed_and_others_are_501(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     for nsid in QUERIES {
         let (s, v) = e.get(nsid, "", Some(&t)).await;
         assert_ne!(s, 501, "{nsid}: {v}");
@@ -86,11 +88,13 @@ async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
     let e = env(&pool).await;
     let l2 = e.second_labeler().await;
     let l2_id = l2.state.origin.labeler_id;
-    let m = e.member("did:plc:m", Role::Admin).await;
-    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:s1"))
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:slzaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
-    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:s2"))
+    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:s2zaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     for (table, id) in [("report", r2), ("moderation_event", ev2)] {
@@ -215,7 +219,7 @@ async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
     let (s, v) = l2
         .post(
             "tools.ozone.queue.assignModerator",
-            &json!({"queueId": q1, "did": "did:plc:m"}),
+            &json!({"queueId": q1, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
@@ -231,13 +235,20 @@ async fn each_labelers_origin_sees_only_its_own_report_layer(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn online_members_count_manual_activity(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    e.member("did:plc:noter", Role::Triage).await;
-    e.member("did:plc:bot", Role::Triage).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:s"))
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    e.member("did:plc:noterzaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    e.member("did:plc:botzaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
-    for (by, auto) in [("did:plc:noter", false), ("did:plc:bot", true)] {
+    for (by, auto) in [
+        ("did:plc:noterzaaaaaaaaaaaaaaaaaa", false),
+        ("did:plc:botzaaaaaaaaaaaaaaaaaaaa", true),
+    ] {
         sqlx::query(
             "INSERT INTO report_activity
                  (report_id, activity_type, is_automated, created_by, created_at)
@@ -251,11 +262,12 @@ async fn online_members_count_manual_activity(pool: PgPool) {
         .unwrap();
     }
     // An old manual note is outside the window.
-    e.member("did:plc:old", Role::Triage).await;
+    e.member("did:plc:oldzaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     sqlx::query(
         "INSERT INTO report_activity
              (report_id, activity_type, is_automated, created_by, created_at)
-         VALUES ($1, 'noteActivity', false, 'did:plc:old',
+         VALUES ($1, 'noteActivity', false, 'did:plc:oldzaaaaaaaaaaaaaaaaaaaa',
                  clock_timestamp() - interval '1 hour')",
     )
     .bind(r)
@@ -272,5 +284,5 @@ async fn online_members_count_manual_activity(pool: PgPool) {
         .iter()
         .map(|m| m["did"].as_str().unwrap())
         .collect();
-    assert_eq!(dids, ["did:plc:noter"]);
+    assert_eq!(dids, ["did:plc:noterzaaaaaaaaaaaaaaaaaa"]);
 }

@@ -1296,8 +1296,8 @@ mod tests {
             &audit::NewEvent {
                 action: "modEventComment".into(),
                 subject_type: "account".into(),
-                subject_did: "did:plc:a".into(),
-                created_by: "did:plc:mod".into(),
+                subject_did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
+                created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                 comment: Some("hi".into()),
                 ..Default::default()
             },
@@ -1306,7 +1306,7 @@ mod tests {
         .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(audit_verify(&loaded).await, ExitCode::SUCCESS);
-        sqlx::query("UPDATE moderation_event SET created_by = 'did:plc:other' WHERE id = $1")
+        sqlx::query("UPDATE moderation_event SET created_by = 'did:plc:otherzaaaaaaaaaaaaaaaaaa' WHERE id = $1")
             .bind(a.id)
             .execute(&pool)
             .await
@@ -1344,11 +1344,19 @@ mod tests {
         let loaded = crate::cli::tests::config_for(&pool).await;
         let refused = ExitCode::from(MEMBER_REFUSED);
         assert_eq!(
-            member(&loaded, &add("did:plc:alice", "moderator", false, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:alicezaaaaaaaaaaaaaaaaaa", "moderator", false, None)
+            )
+            .await,
             refused
         );
         assert_eq!(
-            member(&loaded, &add("did:plc:alice", "owner", true, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:alicezaaaaaaaaaaaaaaaaaa", "owner", true, None)
+            )
+            .await,
             refused
         );
         assert_eq!(
@@ -1356,15 +1364,21 @@ mod tests {
             0,
             "no rows"
         );
-        roles::add_member(&pool, "did:plc:admin", Role::Admin)
+        roles::add_member(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
             .await
             .unwrap();
         assert_eq!(
-            member(&loaded, &add("did:plc:admin", "owner", true, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:adminzaaaaaaaaaaaaaaaaaa", "owner", true, None)
+            )
+            .await,
             ExitCode::SUCCESS
         );
         assert_eq!(
-            instance_role(&pool, "did:plc:admin").await.as_deref(),
+            instance_role(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa")
+                .await
+                .as_deref(),
             Some("owner")
         );
         assert_eq!(count(&pool, "SELECT count(*) FROM config_change").await, 1);
@@ -1380,17 +1394,33 @@ mod tests {
         let refused = ExitCode::from(MEMBER_REFUSED);
         let ok = ExitCode::SUCCESS;
         assert_eq!(
-            member(&loaded, &add("did:plc:alice", "moderator", false, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:alicezaaaaaaaaaaaaaaaaaa", "moderator", false, None)
+            )
+            .await,
             ok
         );
         assert_eq!(
-            roles::lookup(&pool, "did:plc:alice").await.unwrap(),
+            roles::lookup(&pool, "did:plc:alicezaaaaaaaaaaaaaaaaaa")
+                .await
+                .unwrap(),
             Some(Role::Moderator.into())
         );
         for c in [
             add("not-a-did", "admin", false, None),
-            add("did:plc:bob", "superadmin", false, None),
-            add("did:plc:bob", "admin", false, Some("nowhere")),
+            add(
+                "did:plc:bobzaaaaaaaaaaaaaaaaaaaa",
+                "superadmin",
+                false,
+                None,
+            ),
+            add(
+                "did:plc:bobzaaaaaaaaaaaaaaaaaaaa",
+                "admin",
+                false,
+                Some("nowhere"),
+            ),
             add("did:web:labels-private.mod.example", "triage", false, None),
         ] {
             assert_eq!(member(&loaded, &c).await, bad, "{c:?}");
@@ -1407,7 +1437,11 @@ mod tests {
         );
         // Owners: the last enabled one cannot be disabled or lose owner.
         assert_eq!(
-            member(&loaded, &add("did:plc:o1", "owner", true, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:olzaaaaaaaaaaaaaaaaaaaaa", "owner", true, None)
+            )
+            .await,
             ok
         );
         let disable = |d: &str| MemberCommand::Disable { did: d.into() };
@@ -1416,32 +1450,58 @@ mod tests {
             instance: true,
             labeler: None,
         };
-        assert_eq!(member(&loaded, &disable("did:plc:o1")).await, refused);
-        assert_eq!(member(&loaded, &unown("did:plc:o1")).await, refused);
         assert_eq!(
-            member(&loaded, &add("did:plc:o1", "admin", true, None)).await,
+            member(&loaded, &disable("did:plc:olzaaaaaaaaaaaaaaaaaaaaa")).await,
             refused
         );
         assert_eq!(
-            member(&loaded, &add("did:plc:o2", "owner", true, None)).await,
+            member(&loaded, &unown("did:plc:olzaaaaaaaaaaaaaaaaaaaaa")).await,
+            refused
+        );
+        assert_eq!(
+            member(
+                &loaded,
+                &add("did:plc:olzaaaaaaaaaaaaaaaaaaaaa", "admin", true, None)
+            )
+            .await,
+            refused
+        );
+        assert_eq!(
+            member(
+                &loaded,
+                &add("did:plc:o2zaaaaaaaaaaaaaaaaaaaaa", "owner", true, None)
+            )
+            .await,
             ok
         );
-        assert_eq!(member(&loaded, &disable("did:plc:o1")).await, ok);
-        assert_eq!(member(&loaded, &disable("did:plc:o2")).await, refused);
+        assert_eq!(
+            member(&loaded, &disable("did:plc:olzaaaaaaaaaaaaaaaaaaaaa")).await,
+            ok
+        );
+        assert_eq!(
+            member(&loaded, &disable("did:plc:o2zaaaaaaaaaaaaaaaaaaaaa")).await,
+            refused
+        );
         // A remove-role on a labeler leaves the owner's instance role in
         // force there; only disable cuts an owner off.
         assert_eq!(
-            member(&loaded, &add("did:plc:o2", "moderator", false, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:o2zaaaaaaaaaaaaaaaaaaaaa", "moderator", false, None)
+            )
+            .await,
             ok
         );
         let off_primary = MemberCommand::RemoveRole {
-            did: "did:plc:o2".into(),
+            did: "did:plc:o2zaaaaaaaaaaaaaaaaaaaaa".into(),
             instance: false,
             labeler: None,
         };
         assert_eq!(member(&loaded, &off_primary).await, ok);
         assert_eq!(
-            roles::lookup(&pool, "did:plc:o2").await.unwrap(),
+            roles::lookup(&pool, "did:plc:o2zaaaaaaaaaaaaaaaaaaaaa")
+                .await
+                .unwrap(),
             Some(Grants::owner())
         );
         // Recovery: every owner disabled directly in the database.
@@ -1450,18 +1510,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            member(&loaded, &add("did:plc:o1", "owner", true, None)).await,
+            member(
+                &loaded,
+                &add("did:plc:olzaaaaaaaaaaaaaaaaaaaaa", "owner", true, None)
+            )
+            .await,
             ok
         );
         assert_eq!(
-            roles::lookup(&pool, "did:plc:o1").await.unwrap(),
+            roles::lookup(&pool, "did:plc:olzaaaaaaaaaaaaaaaaaaaaa")
+                .await
+                .unwrap(),
             Some(Grants::owner())
         );
         assert_eq!(
             member(
                 &loaded,
                 &MemberCommand::Enable {
-                    did: "did:plc:o2".into()
+                    did: "did:plc:o2zaaaaaaaaaaaaaaaaaaaaa".into()
                 }
             )
             .await,
@@ -1501,7 +1567,7 @@ mod tests {
                 "admin",
                 "member",
                 "remove-role",
-                "did:plc:a",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
                 "--instance",
             ][..],
             &[
@@ -1509,7 +1575,7 @@ mod tests {
                 "admin",
                 "member",
                 "add",
-                "did:plc:a",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
                 "owner",
                 "--instance",
             ],
@@ -1518,13 +1584,25 @@ mod tests {
                 "admin",
                 "member",
                 "add",
-                "did:plc:a",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
                 "triage",
                 "--labeler",
                 "eu",
             ],
-            &["cairn", "admin", "member", "disable", "did:plc:a"],
-            &["cairn", "admin", "member", "enable", "did:plc:a"],
+            &[
+                "cairn",
+                "admin",
+                "member",
+                "disable",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            ],
+            &[
+                "cairn",
+                "admin",
+                "member",
+                "enable",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            ],
         ] {
             crate::cli::Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }
@@ -1534,7 +1612,7 @@ mod tests {
                 "admin",
                 "member",
                 "add",
-                "did:plc:a",
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
                 "owner",
                 "--instance",
                 "--labeler",
@@ -1552,7 +1630,7 @@ mod tests {
             "admin",
             "member",
             "add",
-            "did:plc:a",
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
             "admin",
         ])
         .unwrap();
@@ -1593,14 +1671,24 @@ mod tests {
     async fn labels_prints_the_state_and_the_labeler_from_the_database(pool: sqlx::PgPool) {
         use crate::model::events::{Event, EventType};
         let loaded = crate::cli::tests::config_for(&pool).await;
-        let private =
-            Subject::record("at://did:plc:author/tools.kryphocron.feed.postPrivate/3k").unwrap();
-        let account = Subject::account("did:plc:author").unwrap();
-        let mut takedown = Event::new(EventType::Takedown, private.clone(), "did:plc:mod");
+        let private = Subject::record(
+            "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
+        )
+        .unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
+        let mut takedown = Event::new(
+            EventType::Takedown,
+            private.clone(),
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        );
         takedown.subject_cid = Some("bafypriv".into());
         act(&pool, &takedown).await;
         let label = |create: &[&str], negate: &[&str], hours: Option<i32>| {
-            let mut e = Event::new(EventType::Label, account.clone(), "did:plc:mod");
+            let mut e = Event::new(
+                EventType::Label,
+                account.clone(),
+                "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            );
             e.create_label_vals = create.iter().map(|s| (*s).to_owned()).collect();
             e.negate_label_vals = negate.iter().map(|s| (*s).to_owned()).collect();
             e.duration_in_hours = hours;
@@ -1624,7 +1712,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[0],
-            "subject at://did:plc:author/tools.kryphocron.feed.postPrivate/3k"
+            "subject at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k"
         );
         assert_eq!(
             lines[1],
@@ -1647,7 +1735,8 @@ mod tests {
         assert!(lines[3].starts_with("spam\t-\tnegated\t"), "{text}");
         assert_eq!(lines.len(), 4);
 
-        let none = Subject::record("at://did:plc:author/app.bsky.feed.post/3k").unwrap();
+        let none =
+            Subject::record("at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k").unwrap();
         let text = labels_report(&pool, &loaded.config, &none).await.unwrap();
         assert!(
             text.contains("labeler public did:web:mod.example\nno labels\n"),
@@ -1661,8 +1750,8 @@ mod tests {
         for bad in [
             "bogus",
             "did:",
-            "at://did:plc:a/com.example.other/3k",
-            "at://did:plc:a",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.feed.post/3k",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
         ] {
             assert_eq!(
                 labels(&loaded, bad).await,
@@ -1671,8 +1760,13 @@ mod tests {
             );
         }
         use clap::Parser;
-        let cli =
-            crate::cli::Cli::try_parse_from(["cairn", "admin", "labels", "did:plc:a"]).unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "cairn",
+            "admin",
+            "labels",
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        ])
+        .unwrap();
         assert!(matches!(
             cli.command,
             crate::cli::Command::Admin {
@@ -1708,7 +1802,7 @@ mod tests {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
                  created_at)
-             VALUES ('did:plc:a', 'prism_abandoned', true, 0, clock_timestamp()) RETURNING id",
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'prism_abandoned', true, 0, clock_timestamp()) RETURNING id",
         )
         .fetch_one(&pool)
         .await
@@ -1840,20 +1934,20 @@ mod tests {
         ));
         let text = backfill_report(&[
             VersionResult {
-                uri: "at://did:plc:a/app.bsky.feed.post/1".into(),
+                uri: "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1".into(),
                 cid: "bafyone".into(),
                 outcome: Outcome::Verified { proof_kept: true },
             },
             VersionResult {
-                uri: "at://did:plc:a/app.bsky.feed.post/2".into(),
+                uri: "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2".into(),
                 cid: "bafytwo".into(),
                 outcome: Outcome::AccountInactive(crate::clients::pds::AccountState::Takendown),
             },
         ]);
         assert_eq!(
             text,
-            "at://did:plc:a/app.bsky.feed.post/1\tbafyone\tverified\n\
-             at://did:plc:a/app.bsky.feed.post/2\tbafytwo\tunproved: account takendown\n\
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1\tbafyone\tverified\n\
+             at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2\tbafytwo\tunproved: account takendown\n\
              2 versions read: 1 verified, 1 unproved\n"
         );
     }

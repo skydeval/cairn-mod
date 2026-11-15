@@ -55,6 +55,34 @@ pub fn own_takedown_rule() -> crate::outbox::own_takedown::OwnTakedownRule {
     )
 }
 
+/// A valid-shaped `did:plc` for a test name: the name lower-cased, each
+/// character outside `[a-z2-7]` replaced (`0` → `o`, `1` → `l`, `8` → `b`,
+/// `9` → `g`, anything else → `x`), then `z` and `a`s up to 24 characters.
+/// Distinct names of at most 23 characters give distinct DIDs.
+///
+/// # Panics
+///
+/// A name longer than 23 characters.
+pub fn plc(name: &str) -> String {
+    let mut id: String = name
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            '0' => 'o',
+            '1' => 'l',
+            '8' => 'b',
+            '9' => 'g',
+            c @ ('a'..='z' | '2'..='7') => c,
+            _ => 'x',
+        })
+        .collect();
+    assert!(id.len() <= 23, "test DID name too long: {name}");
+    id.push('z');
+    while id.len() < 24 {
+        id.push('a');
+    }
+    format!("did:plc:{id}")
+}
+
 /// A fresh path in the system temp directory, unique to this call, whose
 /// file name ends in `name`. Nothing is created.
 pub fn temp_path(name: &str) -> std::path::PathBuf {

@@ -26,7 +26,7 @@ use crate::relay::tests::{Capture, post};
 use crate::testing::own_takedown_rule;
 use crate::testing::{Reply, StubServer};
 
-const DID: &str = "did:plc:backfillauthor";
+const DID: &str = "did:plc:backfillauthorzaaaaaaaaa";
 const COLL: &str = "app.bsky.feed.post";
 const RELAY: &str = "wss://relay-one.example";
 const RS: &str = "/xrpc/com.atproto.sync.getRepoStatus";
@@ -417,7 +417,7 @@ async fn a_car_that_proves_nothing_changes_nothing(pool: PgPool) {
     seed(&pool, "a", &a, &a.0).await;
 
     // Another author's genuine commit holding the same record at the path.
-    let other = Repo::for_did("did:plc:someoneelse");
+    let other = Repo::for_did("did:plc:someoneelsezaaaaaaaaaaaa");
     let wrong_did = other.commit(
         &rev(2),
         &[(Action::Create, path("a"), Some(a.0.clone()))],

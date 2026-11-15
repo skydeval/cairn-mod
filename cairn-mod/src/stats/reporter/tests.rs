@@ -7,7 +7,7 @@ use super::*;
 use crate::stats::testkit::{R, close, db_now, event};
 use crate::testing::fixtures::TestSubject;
 
-const ME: &str = "did:plc:reporter1";
+const ME: &str = "did:plc:reporterlzaaaaaaaaaaaaaa";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 
 /// Three reports on one record (one linked to a takedown), one
@@ -16,8 +16,12 @@ const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 #[crate::testing::cairn_test]
 async fn a_reporters_figures(pool: PgPool) {
     let now = db_now(&pool).await;
-    let post = TestSubject::record("did:plc:author", "app.bsky.feed.post", "1");
-    let account = TestSubject::account("did:plc:other");
+    let post = TestSubject::record(
+        "did:plc:authorzaaaaaaaaaaaaaaaaa",
+        "app.bsky.feed.post",
+        "1",
+    );
+    let account = TestSubject::account("did:plc:otherzaaaaaaaaaaaaaaaaaa");
     let mut first = 0;
     for i in 0..3 {
         let r = R::new(&post, SPAM, now - TimeDelta::hours(1))
@@ -48,7 +52,7 @@ async fn a_reporters_figures(pool: PgPool) {
     }
     // Older than 180 days.
     R::new(
-        &TestSubject::account("did:plc:old"),
+        &TestSubject::account("did:plc:oldzaaaaaaaaaaaaaaaaaaaa"),
         SPAM,
         now - TimeDelta::days(181),
     )
@@ -56,9 +60,14 @@ async fn a_reporters_figures(pool: PgPool) {
     .insert(&pool)
     .await;
 
-    let got = reporter_stats(&pool, 1, &[ME.to_owned(), "did:plc:nobody".to_owned()], 180)
-        .await
-        .unwrap();
+    let got = reporter_stats(
+        &pool,
+        1,
+        &[ME.to_owned(), "did:plc:nobodyzaaaaaaaaaaaaaaaaa".to_owned()],
+        180,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         got,
         [ReporterStats {
@@ -89,7 +98,7 @@ async fn a_reporters_figures(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_reversed_takedown_still_counts(pool: PgPool) {
     let now = db_now(&pool).await;
-    let account = TestSubject::account("did:plc:x");
+    let account = TestSubject::account("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa");
     let r = R::new(&account, SPAM, now).by(ME).insert(&pool).await;
     let takedown = event(&pool, "modEventTakedown", &account).await;
     close(&pool, r, now, &[takedown], "linked").await;

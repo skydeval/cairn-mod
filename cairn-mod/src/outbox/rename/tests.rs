@@ -9,7 +9,7 @@ use crate::config::{Did, PdsIdentity, normalize_url};
 use crate::testing::log_capture::Capture;
 use crate::testing::{OutboxFixture, TestSubject};
 
-const AUTHOR: &str = "did:plc:author";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const A_URL: &str = "https://a.example";
 const A_DID: &str = "did:web:a.example";
 const B_URL: &str = "https://b.example";
@@ -267,7 +267,7 @@ async fn an_all_confirmed_merge_pushes_nothing(pool: PgPool) {
 /// the same DID are rewritten to the new URL.
 #[crate::testing::cairn_test]
 async fn a_url_only_rename_is_rewritten(pool: PgPool) {
-    let plc = "did:plc:pdstarget";
+    let plc = "did:plc:pdstargetzaaaaaaaaaaaaaa";
     let id = OutboxFixture::account(AUTHOR)
         .target(plc, A_URL)
         .insert(&pool)
@@ -291,7 +291,7 @@ async fn a_url_only_rename_is_rewritten(pool: PgPool) {
 async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
     let logs = Capture::default();
     let _g = logs.install();
-    let lifted = OutboxFixture::account("did:plc:l")
+    let lifted = OutboxFixture::account("did:plc:lzaaaaaaaaaaaaaaaaaaaaaa")
         .target(A_DID, A_URL)
         .applied(false)
         .confirmed(1, false)
@@ -303,7 +303,7 @@ async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
         "reconcile_failed = true, reconcile_attempts = 10",
     )
     .await;
-    let down = OutboxFixture::account("did:plc:d")
+    let down = OutboxFixture::account("did:plc:dzaaaaaaaaaaaaaaaaaaaaaa")
         .target(A_DID, A_URL)
         .confirmed(1, true)
         .insert(&pool)
@@ -314,7 +314,7 @@ async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
         "reconcile_failed = true, reconcile_attempts = 10",
     )
     .await;
-    let dead = OutboxFixture::account("did:plc:x")
+    let dead = OutboxFixture::account("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa")
         .target(A_DID, A_URL)
         .insert(&pool)
         .await;
@@ -340,7 +340,7 @@ async fn failure_flags_and_freezing_follow_the_desired_state(pool: PgPool) {
         .target(B_DID, B_URL)
         .insert(&pool)
         .await;
-    OutboxFixture::account("did:plc:elsewhere")
+    OutboxFixture::account("did:plc:elsewherezaaaaaaaaaaaaaa")
         .target("did:web:gone.example", "https://gone.example")
         .insert(&pool)
         .await;

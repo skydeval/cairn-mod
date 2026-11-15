@@ -292,12 +292,12 @@ async fn rotation(pool: PgPool, curve: Curve, did: &str) {
 
 #[crate::testing::cairn_test]
 async fn key_rotation_k256(pool: PgPool) {
-    rotation(pool, Curve::K256, "did:plc:rotationk256").await;
+    rotation(pool, Curve::K256, "did:plc:rotationk256zaaaaaaaaaaa").await;
 }
 
 #[crate::testing::cairn_test]
 async fn key_rotation_p256(pool: PgPool) {
-    rotation(pool, Curve::P256, "did:plc:rotationp256").await;
+    rotation(pool, Curve::P256, "did:plc:rotationp256zaaaaaaaaaaa").await;
 }
 
 // ---------------------------------------------------------------------------
@@ -339,12 +339,12 @@ async fn stale_key(pool: PgPool, curve: Curve, did: &str) {
 
 #[crate::testing::cairn_test]
 async fn stale_key_k256(pool: PgPool) {
-    stale_key(pool, Curve::K256, "did:plc:stalekeyk256").await;
+    stale_key(pool, Curve::K256, "did:plc:stalekeyk256zaaaaaaaaaaa").await;
 }
 
 #[crate::testing::cairn_test]
 async fn stale_key_p256(pool: PgPool) {
-    stale_key(pool, Curve::P256, "did:plc:stalekeyp256").await;
+    stale_key(pool, Curve::P256, "did:plc:stalekeyp256zaaaaaaaaaaa").await;
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +357,7 @@ async fn stale_key_p256(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn resolution_down_retries_then_stores_unverified(pool: PgPool) {
     let env = Env::start().await;
-    let did = "did:plc:resolutiondown";
+    let did = "did:plc:resolutiondownzaaaaaaaaa";
     track_did(&pool, did, &["a"]).await;
     let set = tracked_set(&pool).await;
     let repo = Repo::for_did(did);
@@ -437,7 +437,7 @@ async fn resolution_down_retries_then_stores_unverified(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_document_without_a_key_settles_no_key(pool: PgPool) {
     let env = Env::start().await;
-    let did = "did:plc:keylessauthor";
+    let did = "did:plc:keylessauthorzaaaaaaaaaa";
     track_did(&pool, did, &["a"]).await;
     let set = tracked_set(&pool).await;
     let rev = next_rev();
@@ -537,7 +537,7 @@ async fn a_refused_copy_leaves_a_row_with_a_parked_bundle_pending(pool: PgPool) 
     fill(
         &pool,
         R2,
-        "did:plc:fillerauthor",
+        "did:plc:fillerauthorzaaaaaaaaaaa",
         i32::try_from(RELAY_MAX_BUNDLES).unwrap(),
         10,
         "r2x",
@@ -683,7 +683,7 @@ async fn park_bounds_per_uri_and_per_relay(pool: PgPool) {
     fill(
         &pool,
         R1,
-        "did:plc:fillerauthor",
+        "did:plc:fillerauthorzaaaaaaaaaaa",
         i32::try_from(RELAY_MAX_BUNDLES).unwrap(),
         10,
         "count",
@@ -715,7 +715,7 @@ async fn park_bounds_per_uri_and_per_relay(pool: PgPool) {
     fill(
         &pool,
         R1,
-        "did:plc:fillerauthor",
+        "did:plc:fillerauthorzaaaaaaaaaaa",
         1,
         RELAY_MAX_BYTES,
         "bytes",
@@ -750,7 +750,10 @@ async fn budgets_are_per_relay(pool: PgPool) {
     let set = tracked_set(&pool).await;
     let repo = super::tests::author(DID);
     env.id.serve(&repo);
-    let (a1, a2) = ("did:plc:spenderone", "did:plc:spendertwo");
+    let (a1, a2) = (
+        "did:plc:spenderonezaaaaaaaaaaaaa",
+        "did:plc:spendertwozaaaaaaaaaaaaa",
+    );
     // Relay A's backlog, older than B's bundle: two DIDs whose directory
     // answers 429 (not attempts: they stay due).
     fill(&pool, R1, a1, 1, 10, "a1x", 10, true).await;
@@ -772,9 +775,20 @@ async fn budgets_are_per_relay(pool: PgPool) {
     // A DID whose oldest bundle is on A (budget spent) and another on B:
     // charged to B.
     env.a_minute_later();
-    let both = "did:plc:bothrelays";
-    fill(&pool, R1, "did:plc:spenderthree", 1, 10, "a3x", 30, true).await;
-    env.id.answer("did:plc:spenderthree", [Reply::status(429)]);
+    let both = "did:plc:bothrelayszaaaaaaaaaaaaa";
+    fill(
+        &pool,
+        R1,
+        "did:plc:spenderthreezaaaaaaaaaaa",
+        1,
+        10,
+        "a3x",
+        30,
+        true,
+    )
+    .await;
+    env.id
+        .answer("did:plc:spenderthreezaaaaaaaaaaa", [Reply::status(429)]);
     fill(&pool, R1, both, 1, 10, "bothx", 20, true).await;
     fill(&pool, R2, both, 1, 10, "bothy", 1, true).await;
     env.id.answer(both, [Reply::status(429)]);
@@ -791,7 +805,7 @@ async fn budgets_are_per_relay(pool: PgPool) {
         .map(|f| (f.did.as_str(), f.relay.as_str()))
         .collect();
     assert!(
-        charged.contains(&("did:plc:spenderthree", R1)),
+        charged.contains(&("did:plc:spenderthreezaaaaaaaaaaa", R1)),
         "{charged:?}"
     );
     assert!(charged.contains(&(both, R2)), "{charged:?}");
@@ -1009,7 +1023,7 @@ async fn a_directory_429_evicts_nothing(pool: PgPool) {
     let env = Env::start().await;
     let per_did = i32::try_from(DID_MAX_BUNDLES).unwrap();
     for i in 0..8 {
-        let d = format!("did:plc:ratelimited{i}");
+        let d = crate::testing::plc(&format!("ratelimited{i}"));
         fill(
             &pool,
             R1,
@@ -1210,11 +1224,11 @@ fn the_bound_constants_match_the_design() {
         &crate::clients::did::ResolveError::Status(429)
     ));
     assert!(!deferral::counts_as_attempt(
-        "did:plc:abc",
+        "did:plc:abczaaaaaaaaaaaaaaaaaaaa",
         &crate::clients::did::ResolveError::Status(429)
     ));
     assert!(deferral::counts_as_attempt(
-        "did:plc:abc",
+        "did:plc:abczaaaaaaaaaaaaaaaaaaaa",
         &crate::clients::did::ResolveError::Status(410)
     ));
 }

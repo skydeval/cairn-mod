@@ -362,7 +362,7 @@ mod tests {
         allow_http: true,
         allow_private: true,
     };
-    const DID: &str = "did:plc:dnsverifiedowner";
+    const DID: &str = "did:plc:dnsverifiedownerzaaaaaaa";
 
     fn doc(did: &str, aka: &[&str]) -> serde_json::Value {
         serde_json::json!({"id": did, "alsoKnownAs": aka, "service": []})
@@ -418,11 +418,19 @@ mod tests {
         );
         assert_eq!(did_from_txt::<String>(&[]), None);
         assert_eq!(
-            did_from_txt(&[format!("did={DID}"), "did=did:plc:other".to_owned()]),
+            did_from_txt(&[
+                format!("did={DID}"),
+                "did=did:plc:otherzaaaaaaaaaaaaaaaaaa".to_owned()
+            ]),
             None,
             "two did= values"
         );
-        for bad in ["did=", "did=plc:x", "did= did:plc:x", "did=<html>"] {
+        for bad in [
+            "did=",
+            "did=plc:x",
+            "did= did:plc:xzaaaaaaaaaaaaaaaaaaaaaa",
+            "did=<html>",
+        ] {
             assert_eq!(did_from_txt(&[bad]), None, "{bad}");
         }
     }
@@ -474,7 +482,7 @@ mod tests {
     async fn an_html_homepage_with_a_txt_record_resolves_through_dns() {
         let txt = format!("did={DID}");
         let (stub, handles, dids) = setup(&[("_atproto.mod.example.test", &[txt.as_str()])]).await;
-        let html = "<!doctype html><html><body>did:plc:notthis</body></html>";
+        let html = "<!doctype html><html><body>did:plc:notthiszaaaaaaaaaaaaaaaa</body></html>";
         stub.script(
             "GET",
             "/mod.example.test/.well-known/atproto-did",
@@ -508,14 +516,20 @@ mod tests {
                 .unwrap_err(),
             HandleError::NotFound
         );
-        assert!(stub.requests_to("/did:plc:notthis").is_empty());
+        assert!(
+            stub.requests_to("/did:plc:notthiszaaaaaaaaaaaaaaaa")
+                .is_empty()
+        );
     }
 
     #[tokio::test]
     async fn two_did_values_in_txt_are_refused() {
         let a = format!("did={DID}");
-        let (stub, handles, dids) =
-            setup(&[("_atproto.carol.test", &[a.as_str(), "did=did:plc:other"])]).await;
+        let (stub, handles, dids) = setup(&[(
+            "_atproto.carol.test",
+            &[a.as_str(), "did=did:plc:otherzaaaaaaaaaaaaaaaaaa"],
+        )])
+        .await;
         stub.script(
             "GET",
             &format!("/{DID}"),
@@ -557,7 +571,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_handle_is_refused_before_any_lookup() {
-        let (stub, handles, dids) = setup(&[("_atproto.not a handle", &["did=did:plc:x"])]).await;
+        let (stub, handles, dids) = setup(&[(
+            "_atproto.not a handle",
+            &["did=did:plc:xzaaaaaaaaaaaaaaaaaaaaaa"],
+        )])
+        .await;
         for bad in ["not a handle", "alice.local", "x"] {
             assert_eq!(
                 handles

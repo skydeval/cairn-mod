@@ -28,9 +28,9 @@ mod policy;
 mod strikes;
 
 const PUB: &str = "did:web:mod.example";
-const MODERATOR: &str = "did:plc:moderator";
-const TRIAGE: &str = "did:plc:triage";
-const ADMIN: &str = "did:plc:admin";
+const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
+const ADMIN: &str = "did:plc:adminzaaaaaaaaaaaaaaaaaa";
 const T_URL: &str = "https://pds.example";
 const T_DID: &str = "did:web:pds.example";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
@@ -99,7 +99,7 @@ fn record(uri: &str, cid: &str) -> Value {
 }
 
 fn body(event: Value, subject: Value) -> Value {
-    json!({"event": event, "subject": subject, "createdBy": "did:plc:ignored"})
+    json!({"event": event, "subject": subject, "createdBy": "did:plc:ignoredzaaaaaaaaaaaaaaaa"})
 }
 
 async fn emit(r: &Route, who: &Issuer, b: &Value) -> Result<Value, XrpcError> {
@@ -196,7 +196,7 @@ async fn a_zero_duration_takedown_is_permanent(pool: PgPool) {
     assert_eq!(reference, format!("CAIRN-TAKEDOWN-0-{id}"));
 
     // A timed one on another account, for contrast.
-    let other = "did:plc:other";
+    let other = "did:plc:otherzaaaaaaaaaaaaaaaaaa";
     let out = ok(
         &r,
         &m,
@@ -449,7 +449,7 @@ async fn a_non_members_public_subjects_are_moderated_in_kryphocron_only(pool: Pg
     .await;
     assert_eq!(active(&pool, &list).await, ["!takedown"]);
     *r.intake.pds.answer.lock().unwrap() = Some(crate::clients::pds::RecordAnswer::NotFound);
-    let other = "did:plc:nonmember";
+    let other = "did:plc:nonmemberzaaaaaaaaaaaaaa";
     ok(
         &r,
         &m,
@@ -641,7 +641,7 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
         let err = emit(&r, who, &b).await.unwrap_err();
         assert_eq!(status_of(&err), (want.0, want.1.to_owned()), "{name}");
     }
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     let err = emit(
         &r,
         &stranger,
@@ -935,7 +935,7 @@ async fn holds_prechecks_and_external_ids(pool: PgPool) {
         &m,
         &body(
             event("modEventReverseTakedown", json!({})),
-            account("did:plc:other"),
+            account("did:plc:otherzaaaaaaaaaaaaaaaaaa"),
         ),
     )
     .await
@@ -954,7 +954,7 @@ async fn holds_prechecks_and_external_ids(pool: PgPool) {
     ok(&r, &m, &with_id(AUTHOR)).await;
     let err = emit(&r, &m, &with_id(AUTHOR)).await.unwrap_err();
     assert_eq!(status_of(&err), (400, "DuplicateExternalId".to_owned()));
-    ok(&r, &m, &with_id("did:plc:other")).await;
+    ok(&r, &m, &with_id("did:plc:otherzaaaaaaaaaaaaaaaaaa")).await;
 }
 
 /// A moderator's report on an untracked non-member's private post in

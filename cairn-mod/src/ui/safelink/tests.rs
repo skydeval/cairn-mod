@@ -18,7 +18,7 @@ const M: Option<crate::auth::roles::Grants> =
 async fn seed(pool: &PgPool, url: &str, pattern: &str, source: &str, comment: Option<&str>) {
     add_rule(
         pool,
-        "did:plc:seed",
+        "did:plc:seedzaaaaaaaaaaaaaaaaaaa",
         M,
         &RuleInput {
             url: url.into(),

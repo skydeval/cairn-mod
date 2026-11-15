@@ -708,20 +708,24 @@ oauth_key_path = "/etc/cairn/oauth.key"
     #[crate::testing::cairn_test]
     async fn migrate_owner_on_an_upgrade_names_only_a_roster_did(pool: sqlx::PgPool) {
         let loaded = config_for(&pool).await;
-        crate::auth::roles::add_member(&pool, "did:plc:admin", crate::auth::roles::Role::Admin)
-            .await
-            .unwrap();
+        crate::auth::roles::add_member(
+            &pool,
+            "did:plc:adminzaaaaaaaaaaaaaaaaaa",
+            crate::auth::roles::Role::Admin,
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            migrate_loaded(&loaded, Some("did:plc:stranger")).await,
+            migrate_loaded(&loaded, Some("did:plc:strangerzaaaaaaaaaaaaaaa")).await,
             ExitCode::from(admin::BAD_ARGUMENT)
         );
         assert_eq!(
-            migrate_loaded(&loaded, Some("did:plc:admin")).await,
+            migrate_loaded(&loaded, Some("did:plc:adminzaaaaaaaaaaaaaaaaaa")).await,
             ExitCode::SUCCESS
         );
         let owner: Option<String> = sqlx::query_scalar(
             "SELECT r.built_in FROM member m JOIN role r ON r.id = m.instance_role_id
-             WHERE m.did = 'did:plc:admin'",
+             WHERE m.did = 'did:plc:adminzaaaaaaaaaaaaaaaaaa'",
         )
         .fetch_optional(&pool)
         .await
@@ -772,7 +776,7 @@ oauth_key_path = "/etc/cairn/oauth.key"
         for i in 0..120 {
             last = EventFixture::new(
                 "modEventReport",
-                &TestSubject::private_post("did:plc:a", &i.to_string()),
+                &TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
             )
             .report_type("tools.ozone.report.defs#reasonMisleadingSpam")
             .insert(&pool)

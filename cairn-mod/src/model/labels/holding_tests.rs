@@ -19,7 +19,7 @@ use crate::testing::labelers::{NewIdentity, insert_labeler};
 
 const PRIMARY_DID: &str = "did:web:mod.example";
 const L3: &str = "did:web:pronouns.example";
-const MEMBER: &str = "did:plc:member";
+const MEMBER: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
 
 fn l3_key() -> SigningKey {
     SigningKey::from_bytes([0x57; 32])
@@ -90,10 +90,15 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     // The primary's stream already has a label: the labels-only one starts
     // its own sequence.
-    LabelFixture::new(PRIMARY_DID, "did:plc:a", "rude", chrono::Utc::now())
-        .insert(&pool)
-        .await;
-    let s = subject("did:plc:anyone");
+    LabelFixture::new(
+        PRIMARY_DID,
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "rude",
+        chrono::Utc::now(),
+    )
+    .insert(&pool)
+    .await;
+    let s = subject("did:plc:anyonezaaaaaaaaaaaaaaaaa");
 
     let w = apply(&pool, &labelers, id, &s, "she-her", None, MEMBER)
         .await
@@ -156,7 +161,7 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
     assert!(w.holding.in_force);
 
     // A manual-only holding removed then restored stays out of force.
-    let r = subject("at://did:plc:anyone/app.bsky.feed.post/3k");
+    let r = subject("at://did:plc:anyonezaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k");
     apply(&pool, &labelers, id, &r, "they-them", None, MEMBER)
         .await
         .unwrap();
@@ -217,8 +222,8 @@ async fn manual_apply_remove_restore_with_sources(pool: PgPool) {
 async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     for s in [
-        "did:plc:anyone",
-        "at://did:plc:anyone/app.bsky.feed.post/3k",
+        "did:plc:anyonezaaaaaaaaaaaaaaaaa",
+        "at://did:plc:anyonezaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k",
     ] {
         apply(
             &pool,
@@ -256,10 +261,10 @@ async fn a_labels_only_label_is_not_moderation(pool: PgPool) {
 async fn refusals_write_nothing(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
     for s in [
-        "at://did:plc:a/app.nearhorizon.feed.post/3k",
-        "at://did:plc:a/tools.kryphocron.feed.postPrivate/3k",
-        "at://did:plc:a/tools.kryphocron.feed.postPublic/3k",
-        "at://did:plc:a/com.example.thing/3k",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.feed.post/3k",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPublic/3k",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/com.example.thing/3k",
     ] {
         assert!(
             matches!(HoldSubject::parse(s), Err(HoldError::OutOfScope)),
@@ -270,7 +275,7 @@ async fn refusals_write_nothing(pool: PgPool) {
         "",
         "alice.example",
         "at://alice.example/app.bsky.feed.post/3k",
-        "at://did:plc:a",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
     ] {
         assert!(
             matches!(HoldSubject::parse(s), Err(HoldError::BadSubject)),
@@ -280,14 +285,16 @@ async fn refusals_write_nothing(pool: PgPool) {
     // Even a hand-built private subject is refused by routing, before any
     // read: the labeler has no twin.
     let private = HoldSubject {
-        did: "did:plc:a".into(),
-        uri: Some("at://did:plc:a/tools.kryphocron.feed.postPrivate/3k".into()),
+        did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
+        uri: Some(
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k".into(),
+        ),
     };
     assert!(matches!(
         apply(&pool, &labelers, id, &private, "she-her", None, MEMBER).await,
         Err(HoldError::Route(RouteError::NoTwin))
     ));
-    let s = subject("did:plc:a");
+    let s = subject("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     for v in ["!takedown", "!hide", "spam", ""] {
         assert!(
             matches!(
@@ -332,8 +339,8 @@ async fn refusals_write_nothing(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_manual_expiry_drops_only_manual(pool: PgPool) {
     let (id, labelers) = setup(&pool).await;
-    let a = subject("did:plc:a");
-    let b = subject("did:plc:b");
+    let a = subject("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let b = subject("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
     for s in [&a, &b] {
         let w = apply(&pool, &labelers, id, s, "she-her", Some(2), MEMBER)
             .await
@@ -343,7 +350,7 @@ async fn a_manual_expiry_drops_only_manual(pool: PgPool) {
     }
     assert_eq!(expire_due(&pool, &labelers).await.unwrap(), 0, "not yet");
     sqlx::query(
-        "UPDATE label_holding SET sources = sources || '{rule:7}' WHERE subject_did = 'did:plc:b'",
+        "UPDATE label_holding SET sources = sources || '{rule:7}' WHERE subject_did = 'did:plc:bzaaaaaaaaaaaaaaaaaaaaaa'",
     )
     .execute(&pool)
     .await
@@ -360,14 +367,24 @@ async fn a_manual_expiry_drops_only_manual(pool: PgPool) {
     assert_eq!(hb[0].sources, ["rule:7"]);
     assert!(hb[0].in_force);
     assert!(
-        !crate::model::labels::is_active(&mut conn, L3, "did:plc:a", "she-her")
-            .await
-            .unwrap()
+        !crate::model::labels::is_active(
+            &mut conn,
+            L3,
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "she-her"
+        )
+        .await
+        .unwrap()
     );
     assert!(
-        crate::model::labels::is_active(&mut conn, L3, "did:plc:b", "she-her")
-            .await
-            .unwrap()
+        crate::model::labels::is_active(
+            &mut conn,
+            L3,
+            "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa",
+            "she-her"
+        )
+        .await
+        .unwrap()
     );
     let expiry: (bool, String) =
         sqlx::query_as("SELECT neg, actor FROM label_action ORDER BY id DESC LIMIT 1")

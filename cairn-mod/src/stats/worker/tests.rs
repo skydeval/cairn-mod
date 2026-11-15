@@ -26,10 +26,13 @@ async fn set_cursor(pool: &PgPool, id: i64) {
 
 /// A report event created yesterday that the router has not materialized.
 async fn unrouted_report_event(pool: &PgPool) -> i64 {
-    let id = EventFixture::new("modEventReport", &TestSubject::account("did:plc:late"))
-        .report_type("tools.ozone.report.defs#reasonMisleadingSpam")
-        .insert(pool)
-        .await;
+    let id = EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:latezaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type("tools.ozone.report.defs#reasonMisleadingSpam")
+    .insert(pool)
+    .await;
     sqlx::query(
         "UPDATE moderation_event
          SET created_at = date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC')
@@ -177,9 +180,12 @@ async fn the_router_gate_reads_only_yesterdays_events(pool: PgPool) {
     let (start, _) = day_bounds(today);
     assert!(router_caught_up(&pool, start).await.unwrap());
     // Today's unrouted report event does not hold yesterday.
-    EventFixture::new("modEventReport", &TestSubject::account("did:plc:t"))
-        .insert(&pool)
-        .await;
+    EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .insert(&pool)
+    .await;
     assert!(router_caught_up(&pool, start).await.unwrap());
     let ev = unrouted_report_event(&pool).await;
     assert!(!router_caught_up(&pool, start).await.unwrap());

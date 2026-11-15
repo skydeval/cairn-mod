@@ -51,7 +51,7 @@ async fn rig() -> Rig {
 
 fn email() -> EmailInput<'static> {
     EmailInput {
-        recipient_did: "did:plc:member",
+        recipient_did: "did:plc:memberzaaaaaaaaaaaaaaaaa",
         content: "body",
         subject: "subject",
         sender_did: SENDER,
@@ -116,7 +116,10 @@ async fn send_email_follows_its_script_and_logs_claims_and_body() {
     assert_eq!(last["claims"]["aud"], aud);
     assert_eq!(last["claims"]["lxm"], "com.atproto.admin.sendEmail");
     assert_eq!(last["claims"]["iss"], "did:web:mod.example#atproto_labeler");
-    assert_eq!(last["body"]["recipientDid"], "did:plc:member");
+    assert_eq!(
+        last["body"]["recipientDid"],
+        "did:plc:memberzaaaaaaaaaaaaaaaaa"
+    );
     assert_eq!(last["body"]["senderDid"], SENDER);
     // A token for another method is refused.
     let resp = reqwest::Client::new()
@@ -157,9 +160,13 @@ async fn delays_and_the_concurrency_high_water_mark() {
 async fn a_hold_waits_for_release_and_can_flip_a_member() {
     let r = Arc::new(rig().await);
     r.prism
-        .update(|s| s["members"]["did:plc:member"] = json!("member"));
+        .update(|s| s["members"]["did:plc:memberzaaaaaaaaaaaaaaaaa"] = json!("member"));
     set(&r.pds, "send", json!([{"status": 200, "hold": true}]));
-    set(&r.pds, "holdNotMember", json!("did:plc:member"));
+    set(
+        &r.pds,
+        "holdNotMember",
+        json!("did:plc:memberzaaaaaaaaaaaaaaaaa"),
+    );
     let held = {
         let r = r.clone();
         tokio::spawn(async move {
@@ -169,13 +176,13 @@ async fn a_hold_waits_for_release_and_can_flip_a_member() {
         })
     };
     for _ in 0..100 {
-        if r.prism.state()["members"]["did:plc:member"] == "notMember" {
+        if r.prism.state()["members"]["did:plc:memberzaaaaaaaaaaaaaaaaa"] == "notMember" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
-        r.prism.state()["members"]["did:plc:member"],
+        r.prism.state()["members"]["did:plc:memberzaaaaaaaaaaaaaaaaa"],
         "notMember",
         "flipped while the send holds"
     );

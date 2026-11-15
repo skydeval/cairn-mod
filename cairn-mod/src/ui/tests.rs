@@ -16,7 +16,7 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clock::ManualClock;
 use crate::testing::{Recorded, Reply, StubServer, config_with};
 
-const MOD: &str = "did:plc:moderatorone";
+const MOD: &str = "did:plc:moderatoronezaaaaaaaaaaa";
 
 /// E1 that never answers (the header shows unscoped).
 #[derive(Debug)]
@@ -121,14 +121,14 @@ fn each_banner_renders_from_its_state() {
             StatusView {
                 drift: vec![crate::model::labeler::publish::DriftLine {
                     labeler: "EU moderation".into(),
-                    did: "did:plc:eulabeler".into(),
+                    did: "did:plc:eulabelerzaaaaaaaaaaaaaa".into(),
                     record: "app.bsky.labeler.service",
                     state: "missing",
                 }],
                 ..scoped.clone()
             },
             "banner drift",
-            "Drift (missing): EU moderation's published app.bsky.labeler.service at did:plc:eulabeler",
+            "Drift (missing): EU moderation's published app.bsky.labeler.service at did:plc:eulabelerzaaaaaaaaaaaaaa",
         ),
         (
             StatusView {

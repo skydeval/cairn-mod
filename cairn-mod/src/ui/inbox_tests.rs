@@ -14,8 +14,8 @@ use crate::model::events::{Event, EventType, write_event};
 use crate::model::subject::Subject;
 use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
 
-const AUTHOR: &str = "did:plc:inboxtabauthor";
-const MOD: &str = "did:plc:inboxtabmod";
+const AUTHOR: &str = "did:plc:inboxtabauthorzaaaaaaaaa";
+const MOD: &str = "did:plc:inboxtabmodzaaaaaaaaaaaa";
 const GATED: &str = "INBOX-TAB-GATED-TEXT";
 
 async fn write(pool: &PgPool, ev: &Event) -> i64 {
@@ -66,7 +66,7 @@ async fn the_tab_shows_each_section_and_writes_nothing(pool: PgPool) {
     );
     tp.subject_cid = Some("bafyreitabp".into());
     write(&pool, &tp).await;
-    let other = TestSubject::public_post("did:plc:someoneelse", "9");
+    let other = TestSubject::public_post("did:plc:someoneelsezaaaaaaaaaaaa", "9");
     let mut f = ReportFixture::new(&other).reason("tools.ozone.report.defs#reasonRudeness");
     f.reporter = AUTHOR.into();
     let (rid, _) = f.insert(&pool).await;
@@ -181,7 +181,7 @@ async fn the_appeal_on_behalf(pool: PgPool) {
     // out of the community the member is refused, and told the author can
     // still appeal. (A public post is
     // never refused so.)
-    let post_s = TestSubject::private_post("did:plc:inboxtabother", "2");
+    let post_s = TestSubject::private_post("did:plc:inboxtabotherzaaaaaaaaaa", "2");
     let uri = post_s.uri().unwrap();
     let mut tp = Event::new(EventType::Takedown, Subject::record(&uri).unwrap(), MOD);
     tp.subject_cid = Some("bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm".into());

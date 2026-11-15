@@ -332,7 +332,7 @@ async fn denying_an_appeal_and_no_action_scopes(pool: PgPool) {
     assert_eq!(by, [MODERATOR, MODERATOR], "the moderator's events");
 
     // "all" over three open reports on another subject: closeReports.
-    let other = TestSubject::account("did:plc:otherauthor");
+    let other = TestSubject::account("did:plc:otherauthorzaaaaaaaaaaaa");
     let mut ids = Vec::new();
     for _ in 0..3 {
         ids.push(ReportFixture::new(&other).insert(&pool).await.0);

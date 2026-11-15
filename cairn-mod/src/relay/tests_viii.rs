@@ -144,7 +144,9 @@ fn hostile_cases(feed: &mut Feed) -> Vec<(Case, Probe)> {
             .encode()
     });
     commit_case(o, fd, "an untracked repo field", &|s, q, _| {
-        s.frame(q).with_repo("did:plc:strangerrepo").encode()
+        s.frame(q)
+            .with_repo("did:plc:strangerrepozaaaaaaaaaaa")
+            .encode()
     });
     for len in [0, 63, 65, 128] {
         commit_case(o, fd, &format!("a {len}-byte signature"), &|s, q, _| {

@@ -82,10 +82,10 @@ fn account_event(meta: Value, tool: Option<Value>) -> NewEvent {
     NewEvent {
         action: "modEventComment".into(),
         subject_type: "account".into(),
-        subject_did: "did:plc:jsontest".into(),
+        subject_did: "did:plc:jsontestzaaaaaaaaaaaaaaa".into(),
         subject_record_path: String::new(),
         meta,
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         mod_tool_json: tool,
         ..NewEvent::default()
     }

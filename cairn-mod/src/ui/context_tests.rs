@@ -20,7 +20,7 @@ use crate::telemetry::Redacted;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
 use crate::testing::log_capture::Capture;
 
-const OTHER: &str = "did:plc:contextnonmember";
+const OTHER: &str = "did:plc:contextnonmemberzaaaaaaa";
 const PARENT_TEXT: &str = "zq-context-parent-text";
 
 /// A context capture's fields.

@@ -75,8 +75,14 @@ mod tests {
 
     #[test]
     fn uri_keys_are_stable_and_spread() {
-        let a = uri_key("at://did:plc:a/app.bsky.feed.post/1");
-        assert_eq!(a, uri_key("at://did:plc:a/app.bsky.feed.post/1"));
-        assert_ne!(a, uri_key("at://did:plc:a/app.bsky.feed.post/2"));
+        let a = uri_key("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1");
+        assert_eq!(
+            a,
+            uri_key("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1")
+        );
+        assert_ne!(
+            a,
+            uri_key("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2")
+        );
     }
 }

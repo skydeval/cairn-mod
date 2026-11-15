@@ -912,7 +912,7 @@ mod tests {
     /// the report, through the one predicate.
     #[crate::testing::cairn_test]
     async fn the_not_found_list_holds_relay_evidence_only(pool: sqlx::PgPool) {
-        let uri = "at://did:plc:evidence/app.bsky.feed.post/3kevidence";
+        let uri = "at://did:plc:evidencezaaaaaaaaaaaaaaa/app.bsky.feed.post/3kevidence";
         let report = Utc::now();
         // (op, rev, class, signed_state, after the report)
         type Seed<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, bool);
@@ -931,7 +931,7 @@ mod tests {
             sqlx::query(
                 "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at,
                      verification, signed_state, signed_rev)
-                 VALUES ('did:plc:evidence', $1, 'record', $2, 'bafyop' || $3, $3, 'wss://r.example',
+                 VALUES ('did:plc:evidencezaaaaaaaaaaaaaaa', $1, 'record', $2, 'bafyop' || $3, $3, 'wss://r.example',
                          $4, $5, $6, $7, CASE WHEN $6 = 'verified' THEN $3 END)",
             )
             .bind(uri)

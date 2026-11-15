@@ -192,7 +192,11 @@ async fn refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let r = route(&e.state, Mode::Community, &pool);
     // A reported-only account: nothing actioned.
-    let mut rep = Event::new(EventType::Report, account(), "did:plc:someone");
+    let mut rep = Event::new(
+        EventType::Report,
+        account(),
+        "did:plc:someonezaaaaaaaaaaaaaaaa",
+    );
     rep.report_type = Some("tools.ozone.report.defs#reasonRudeness".into());
     write(&pool, &rep).await;
     let before = state(&pool).await;
@@ -228,7 +232,11 @@ async fn refusals_write_nothing(pool: PgPool) {
     }
     // Another account's subject.
     assert_eq!(
-        refused(body(repo(), Some(action_ref(td)), None), "did:plc:stranger").await,
+        refused(
+            body(repo(), Some(action_ref(td)), None),
+            "did:plc:strangerzaaaaaaaaaaaaaaa"
+        )
+        .await,
         na
     );
     // takedownRef after a reversal: not in force.
@@ -315,7 +323,7 @@ async fn on_behalf(pool: PgPool) {
         .unwrap();
     appeal_as(
         &r,
-        "did:plc:triage",
+        "did:plc:triagezaaaaaaaaaaaaaaaaa",
         true,
         &body(repo(), Some(action_ref(td)), Some("MEMBER-REASON-MARKER")),
     )
@@ -331,7 +339,7 @@ async fn on_behalf(pool: PgPool) {
     .unwrap();
     assert_eq!(
         (by.as_str(), sub.as_deref()),
-        (AUTHOR, Some("did:plc:triage"))
+        (AUTHOR, Some("did:plc:triagezaaaaaaaaaaaaaaaaa"))
     );
     // Its close notifies the author, not the member.
     let ticket: i64 = sqlx::query_scalar("SELECT id FROM report WHERE event_id = $1")
@@ -354,9 +362,14 @@ async fn on_behalf(pool: PgPool) {
     .unwrap();
     assert_eq!(to, vec![AUTHOR.to_owned()]);
     // A non-member cannot appeal for someone else.
-    let err = appeal_as(&r, "did:plc:stranger", false, &body(repo(), None, None))
-        .await
-        .unwrap_err();
+    let err = appeal_as(
+        &r,
+        "did:plc:strangerzaaaaaaaaaaaaaaa",
+        false,
+        &body(repo(), None, None),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(code(&err), (403, "NotAppealable".into()));
     // No author-facing response carries the member's reason or DID.
     let author = e.issuer(AUTHOR);
@@ -368,7 +381,8 @@ async fn on_behalf(pool: PgPool) {
         text.push_str(&e.get(nsid, "", Some(&author)).await.1.to_string());
     }
     assert!(
-        !text.contains("MEMBER-REASON-MARKER") && !text.contains("did:plc:triage"),
+        !text.contains("MEMBER-REASON-MARKER")
+            && !text.contains("did:plc:triagezaaaaaaaaaaaaaaaaa"),
         "{text}"
     );
     let _ = Role::Triage;
@@ -383,7 +397,7 @@ async fn the_appeal_queue(pool: PgPool) {
     let q: i32 = sqlx::query_scalar(
         "INSERT INTO report_queue (name, subject_types, report_types, recommended_policies,
                                    recommended_labels, created_by, created_at, updated_at, enabled)
-         VALUES ('Q', '{account}', '{x}', '{}', '{}', 'did:plc:a', clock_timestamp(),
+         VALUES ('Q', '{account}', '{x}', '{}', '{}', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), true)
          RETURNING id",
     )
@@ -394,7 +408,7 @@ async fn the_appeal_queue(pool: PgPool) {
     let rid = crate::xrpc::inbox::tests::filed(
         &pool,
         &s,
-        "did:plc:r1",
+        "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
         "tools.ozone.report.defs#reasonRudeness",
         None,
     )
@@ -655,7 +669,7 @@ async fn queue(
         "INSERT INTO report_queue (name, subject_types, report_types, recommended_policies,
                                    recommended_labels, account_tags, created_by, created_at,
                                    updated_at, enabled)
-         VALUES ($1, '{account,record}', $2, '{}', $3, $4, 'did:plc:a', clock_timestamp(),
+         VALUES ($1, '{account,record}', $2, '{}', $3, $4, 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), true)
          RETURNING id",
     )
@@ -707,7 +721,14 @@ async fn the_appeal_queue_fallbacks(pool: PgPool) {
         (q1, rude),
         (q2, "tools.ozone.report.defs#reasonMisleadingSpam"),
     ] {
-        let id = crate::xrpc::inbox::tests::filed(&pool, &s, "did:plc:r1", reason, None).await;
+        let id = crate::xrpc::inbox::tests::filed(
+            &pool,
+            &s,
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+            reason,
+            None,
+        )
+        .await;
         sqlx::query("UPDATE report SET queue_id = $2, status = 'queued' WHERE id = $1")
             .bind(id)
             .bind(q)
@@ -757,7 +778,10 @@ async fn the_appeal_queue_fallbacks(pool: PgPool) {
     assert_eq!(ticket_queue(&pool, 3).await.1, m);
     // Tags: the member's tag queue is older (a lower id), so only the
     // author's tags can route to the other.
-    for (did, tag) in [("did:plc:triage", "membertag"), (AUTHOR, "authortag")] {
+    for (did, tag) in [
+        ("did:plc:triagezaaaaaaaaaaaaaaaaa", "membertag"),
+        (AUTHOR, "authortag"),
+    ] {
         let mut t = Event::new(EventType::Tag, Subject::account(did).unwrap(), MOD);
         t.add_tags = vec![tag.into()];
         write(&pool, &t).await;
@@ -767,7 +791,7 @@ async fn the_appeal_queue_fallbacks(pool: PgPool) {
     let p4 = take_down(&pool, 4).await;
     appeal_as(
         &r,
-        "did:plc:triage",
+        "did:plc:triagezaaaaaaaaaaaaaaaaa",
         true,
         &body(strong(4), Some(action_ref(p4)), None),
     )

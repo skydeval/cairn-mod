@@ -5,15 +5,15 @@
 //!
 //! ```json
 //! {"did": "did:web:chat.example",
-//!  "convos": {"<convoId>": {"members": ["did:plc:a", "did:plc:b"],
-//!                           "messages": [{"id": "m1", "sender": "did:plc:a",
+//!  "convos": {"<convoId>": {"members": ["did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"],
+//!                           "messages": [{"id": "m1", "sender": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
 //!                                         "text": "hi", "sentAt": "…"}],
 //!                           "rev": "…"}},
-//!  "actors": {"did:plc:a": {"day": {…}, "month": {…}, "all": {…}}},
+//!  "actors": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": {"day": {…}, "month": {…}, "all": {…}}},
 //!  "answers": {"<nsid>": {…}},
 //!  "fail": {"<nsid>": [502]},
 //!  "delayMs": {"<nsid>": 0},
-//!  "access": {"did:plc:a": {"allowAccess": false, "ref": "…"}}}
+//!  "access": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": {"allowAccess": false, "ref": "…"}}}
 //! ```
 //!
 //! - Every method needs a service token whose `lxm` is the method and,

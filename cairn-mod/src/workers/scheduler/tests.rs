@@ -267,7 +267,7 @@ async fn an_exact_fire(pool: PgPool) {
     let mut rep = crate::model::events::Event::new(
         crate::model::events::EventType::Report,
         post,
-        "did:plc:reporter",
+        "did:plc:reporterzaaaaaaaaaaaaaaa",
     );
     rep.report_type = Some(crate::intake::tests::REASON.to_owned());
     let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
@@ -597,7 +597,13 @@ async fn no_scope_at_the_fire(pool: PgPool) {
         &pool,
         crate::model::scope::ModeView::Unscoped,
     );
-    let third = sched(&un, "did:plc:third", json!({}), json!({"executeAt": PAST})).await;
+    let third = sched(
+        &un,
+        "did:plc:thirdzaaaaaaaaaaaaaaaaaa",
+        json!({}),
+        json!({"executeAt": PAST}),
+    )
+    .await;
     let report = scheduler(&un).pass().await.unwrap();
     assert_eq!(
         report.fired.iter().map(|(id, _)| *id).collect::<Vec<_>>(),

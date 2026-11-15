@@ -135,7 +135,7 @@ mod tests {
 
     fn key(n: usize) -> Key {
         (
-            "did:plc:a".into(),
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
             BlobCid::from_cid(&Cid::for_raw(b"x")).unwrap(),
             n,
         )

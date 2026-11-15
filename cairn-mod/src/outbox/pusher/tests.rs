@@ -18,7 +18,7 @@ use crate::outbox::rows::write_reversal_rows;
 use crate::testing::log_capture::Capture;
 use crate::testing::{EventFixture, OutboxFixture, TestSubject};
 
-const AUTHOR: &str = "did:plc:author";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const T_DID: &str = "did:web:pds.example";
 
 /// One call the PDS saw.
@@ -333,11 +333,11 @@ async fn a_429_defers_the_whole_target_without_counting(pool: PgPool) {
     let b = OutboxFixture::record(&post(), "bafyrecord")
         .insert(&pool)
         .await;
-    let c = OutboxFixture::account("did:plc:other")
+    let c = OutboxFixture::account("did:plc:otherzaaaaaaaaaaaaaaaaaa")
         .target("did:web:else.example", "https://else.example")
         .insert(&pool)
         .await;
-    let due = OutboxFixture::account("did:plc:third")
+    let due = OutboxFixture::account("did:plc:thirdzaaaaaaaaaaaaaaaaaa")
         .confirmed(1, true)
         .insert(&pool)
         .await;
@@ -555,7 +555,7 @@ async fn ten_failed_reads_end_reconcile_failed(pool: PgPool) {
     assert_eq!(statuses(&pds), 11, "retry made it reconcile-due");
 
     // A row mismatching at its limit is not bumped.
-    let m = OutboxFixture::account("did:plc:m")
+    let m = OutboxFixture::account("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
         .confirmed(1, true)
         .insert(&pool)
         .await;
@@ -584,11 +584,13 @@ async fn ten_failed_reads_end_reconcile_failed(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn retry_refuses_frozen_rows_and_lifts_in_the_window(pool: PgPool) {
     let frozen = OutboxFixture::account(AUTHOR).insert(&pool).await;
-    let lift = OutboxFixture::account("did:plc:b")
+    let lift = OutboxFixture::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa")
         .applied(false)
         .insert(&pool)
         .await;
-    let down = OutboxFixture::account("did:plc:c").insert(&pool).await;
+    let down = OutboxFixture::account("did:plc:czaaaaaaaaaaaaaaaaaaaaaa")
+        .insert(&pool)
+        .await;
     sqlx::query("UPDATE enforcement_outbox SET dead = true, attempts = 10")
         .execute(&pool)
         .await

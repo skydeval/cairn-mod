@@ -92,7 +92,7 @@ fn first(repo: &Repo, revs: &[String]) -> CommitFrame {
 async fn rows(pool: &PgPool) -> i64 {
     count(
         pool,
-        "SELECT count(*) FROM hosting_event WHERE kind = 'record' AND did = 'did:plc:trackedauthor'",
+        "SELECT count(*) FROM hosting_event WHERE kind = 'record' AND did = 'did:plc:trackedauthorzaaaaaaaaaa'",
     )
     .await
 }
@@ -128,7 +128,7 @@ async fn settles(pool: &PgPool, id: &Identity, repo: &Repo, revs: &[String]) {
     assert_eq!(
         count(
             pool,
-            "SELECT count(*) FROM relay_pending_verification WHERE did = 'did:plc:trackedauthor'"
+            "SELECT count(*) FROM relay_pending_verification WHERE did = 'did:plc:trackedauthorzaaaaaaaaaa'"
         )
         .await,
         0,
@@ -138,7 +138,7 @@ async fn settles(pool: &PgPool, id: &Identity, repo: &Repo, revs: &[String]) {
         count(
             pool,
             "SELECT count(*) FROM hosting_event
-             WHERE kind = 'record' AND did = 'did:plc:trackedauthor' AND verification = 'verified'"
+             WHERE kind = 'record' AND did = 'did:plc:trackedauthorzaaaaaaaaaa' AND verification = 'verified'"
         )
         .await,
         9
@@ -244,7 +244,7 @@ async fn ops_verified_after_the_first_frame_settles_are_kept(pool: PgPool) {
         count(
             &pool,
             "SELECT count(*) FROM hosting_event
-             WHERE kind = 'record' AND did = 'did:plc:trackedauthor' AND verification = 'verified'"
+             WHERE kind = 'record' AND did = 'did:plc:trackedauthorzaaaaaaaaaa' AND verification = 'verified'"
         )
         .await,
         9
@@ -279,7 +279,7 @@ async fn a_frame_that_cannot_be_applied_gaps_its_did_or_stops_the_cursor(pool: P
     assert_eq!(
         count(
             &pool,
-            "SELECT count(*) FROM relay_gap WHERE did = 'did:plc:trackedauthor'"
+            "SELECT count(*) FROM relay_gap WHERE did = 'did:plc:trackedauthorzaaaaaaaaaa'"
         )
         .await,
         1,

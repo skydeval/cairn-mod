@@ -331,12 +331,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_subject_refreshes_at_most_once_per_five_minutes() {
         let g = RefreshGate::default();
-        assert!(g.take("at://did:plc:a/c/k"));
-        assert!(!g.take("at://did:plc:a/c/k"), "again at once");
-        assert!(g.take("did:plc:a"), "another subject is its own");
+        assert!(g.take("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/c/k"));
+        assert!(
+            !g.take("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/c/k"),
+            "again at once"
+        );
+        assert!(
+            g.take("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+            "another subject is its own"
+        );
         tokio::time::advance(REFRESH_EVERY - Duration::from_secs(1)).await;
-        assert!(!g.take("at://did:plc:a/c/k"));
+        assert!(!g.take("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/c/k"));
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(g.take("at://did:plc:a/c/k"), "five minutes later");
+        assert!(
+            g.take("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/c/k"),
+            "five minutes later"
+        );
     }
 }

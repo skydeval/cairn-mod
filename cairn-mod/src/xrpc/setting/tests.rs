@@ -8,9 +8,9 @@ use crate::testing::log_capture::Capture;
 use crate::xrpc::tests::env;
 
 const SVC: &str = "did:web:mod.example";
-const ADMIN: &str = "did:plc:admin";
-const MODERATOR: &str = "did:plc:moderator";
-const TRIAGE: &str = "did:plc:triage";
+const ADMIN: &str = "did:plc:adminzaaaaaaaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
 
 fn opt(key: &str, scope: &str, value: Value, role: Option<&str>) -> Value {
     let mut b = json!({"key": key, "scope": scope, "value": value});
@@ -345,7 +345,7 @@ async fn the_setting_gates(pool: PgPool) {
         .unwrap();
     assert_eq!(gone, 0);
     // Non-member: 401.
-    let o = e.issuer("did:plc:outsider");
+    let o = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     assert_eq!(e.post(UPSERT_OPTION, &admin_row, Some(&o)).await.0, 401);
 }
 
@@ -557,7 +557,7 @@ async fn the_validators(pool: PgPool) {
     let ok_values = [
         (
             settings::PROTECTED_TAGS,
-            json!({"vip": {"moderators": ["did:plc:m"]}}),
+            json!({"vip": {"moderators": ["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"]}}),
         ),
         (
             settings::POLICY_LIST,

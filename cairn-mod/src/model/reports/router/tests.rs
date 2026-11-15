@@ -12,9 +12,9 @@ const SERVICE: &str = "did:web:mod.example";
 const HARASS: &str = "tools.ozone.report.defs#reasonHarassmentTargeted";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 const POST_PRIVATE: &str = "tools.kryphocron.feed.postPrivate";
-const VIP: &str = "did:plc:vip";
-const PLAIN: &str = "did:plc:plain";
-const REPORTER: &str = "did:plc:reporter";
+const VIP: &str = "did:plc:vipzaaaaaaaaaaaaaaaaaaaa";
+const PLAIN: &str = "did:plc:plainzaaaaaaaaaaaaaaaaaa";
+const REPORTER: &str = "did:plc:reporterzaaaaaaaaaaaaaaa";
 
 /// A queue row; returns its id.
 async fn queue(
@@ -31,7 +31,7 @@ async fn queue(
              (name, subject_types, collection, report_types, account_tags,
               recommended_policies, recommended_labels, created_by, created_at, updated_at,
               enabled)
-         VALUES ($1, $2, $3, $4, $5, '{}', '{}', 'did:plc:admin', clock_timestamp(),
+         VALUES ($1, $2, $3, $4, $5, '{}', '{}', 'did:plc:adminzaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), $6)
          RETURNING id",
     )
@@ -287,7 +287,7 @@ fn matcher_rules() {
         description: None,
         recommended_policies: Vec::new(),
         recommended_labels: Vec::new(),
-        created_by: "did:plc:a".into(),
+        created_by: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
         enabled: true,
@@ -515,7 +515,7 @@ async fn each_event_routes_into_its_own_labelers_queues(pool: PgPool) {
     to_labeler("report_queue", i64::from(t2)).await;
     // VIP is tagged in labeler 1 only, VIP2 in labeler 2.
     tag_account(&pool, VIP, &["vip"]).await;
-    const VIP2: &str = "did:plc:vip2";
+    const VIP2: &str = "did:plc:vip2zaaaaaaaaaaaaaaaaaaa";
     sqlx::query(
         "INSERT INTO moderation_subject_status
              (labeler_id, did, record_path, review_state, tags, created_at, updated_at)
@@ -607,7 +607,7 @@ async fn skewed_child() {
     .await;
     let ev = report_on(
         &pool,
-        &TestSubject::account(&format!("did:plc:s{}", offset.abs())),
+        &TestSubject::account(&crate::testing::plc(&format!("s{}", offset.abs()))),
         SPAM,
     )
     .await;

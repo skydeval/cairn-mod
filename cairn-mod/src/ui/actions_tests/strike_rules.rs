@@ -22,7 +22,7 @@ use crate::ui::strikes::{
     TOOL,
 };
 
-const ADMIN: &str = "did:plc:paneladmin";
+const ADMIN: &str = "did:plc:paneladminzaaaaaaaaaaaaa";
 
 fn panel(thresholds: &str) -> PanelConfig {
     PanelConfig {
@@ -398,7 +398,7 @@ async fn needs_takedown_and_an_unreversed_suspension(pool: PgPool) {
     assert_eq!((acct[0].1.duration, acct[0].1.strikes), (None, None));
 
     // Another author: a 24-hour suspension whose end has passed, unreversed.
-    let other = "did:plc:heldauthor";
+    let other = "did:plc:heldauthorzaaaaaaaaaaaaa";
     struck(&pool, other, "h0", 3, None).await;
     let first = suspended(&pool, other, 24, None).await;
     sqlx::query(
@@ -536,7 +536,7 @@ async fn a_refused_retakedown_is_offered_again(pool: PgPool) {
 async fn time_served_follows_the_marker_chain(pool: PgPool) {
     let (e, _, _) = env_with(&pool, panel("3:24,6:72,9:168")).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
-    let did = "did:plc:chained";
+    let did = "did:plc:chainedzaaaaaaaaaaaaaaaa";
     for rkey in ["a", "c", "b"] {
         struck(&pool, did, rkey, 3, None).await;
     }
@@ -619,7 +619,7 @@ async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
     for (i, n) in [3, 2].into_iter().enumerate() {
         struck(&pool, AUTHOR, &format!("old{i}"), n, None).await;
     }
-    let other = "did:plc:wsquiet";
+    let other = "did:plc:wsquietzaaaaaaaaaaaaaaaa";
     let (p1, p2, q) = (post(AUTHOR, "w1"), post(AUTHOR, "w2"), post(other, "q"));
     script(&intake, "w");
     let before = max_id(&pool).await;
@@ -715,7 +715,7 @@ async fn a_workspace_takedown_applies_the_thresholds(pool: PgPool) {
     assert!(body.contains("The re-applied suspension: event"), "{body}");
 }
 
-const REPORTER_DID: &str = "did:plc:chainreporter";
+const REPORTER_DID: &str = "did:plc:chainreporterzaaaaaaaaaa";
 
 /// The reversal panel on `uri`, then its submit: `(preview lines, page)`.
 async fn reverse(e: &Env, cookie: &str, csrf: &str, uri: &str) -> (String, u16, String) {
@@ -758,10 +758,10 @@ async fn a_reversal_that_drops_a_tier(pool: PgPool) {
     let (e, _, _) = env_with(&pool, panel("3:24,6:72")).await;
     let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
     let cases: [(&str, Option<f64>, &str); 4] = [
-        ("did:plc:served10", Some(10.5), "reapply"),
-        ("did:plc:served30", Some(30.0), "served"),
-        ("did:plc:ended", None, "ended"),
-        ("did:plc:permanent", None, "permanent"),
+        ("did:plc:servedlozaaaaaaaaaaaaaaa", Some(10.5), "reapply"),
+        ("did:plc:served3ozaaaaaaaaaaaaaaa", Some(30.0), "served"),
+        ("did:plc:endedzaaaaaaaaaaaaaaaaaa", None, "ended"),
+        ("did:plc:permanentzaaaaaaaaaaaaaa", None, "permanent"),
     ];
     for (did, served, case) in cases {
         struck(&pool, did, "a", 3, None).await;
@@ -820,7 +820,7 @@ async fn a_reversal_that_drops_a_tier(pool: PgPool) {
 
     // Expired strikes: the reversal carries no strike fields and nothing
     // follows; 90-day strikes: −3 with the takedown's own expiry.
-    let gone = "did:plc:expired";
+    let gone = "did:plc:expiredzaaaaaaaaaaaaaaaa";
     struck(&pool, gone, "a", 3, None).await;
     struck(&pool, gone, "b", 3, Some(TimeDelta::hours(-1))).await;
     suspended(&pool, gone, 24, None).await;
@@ -830,7 +830,7 @@ async fn a_reversal_that_drops_a_tier(pool: PgPool) {
     assert_eq!(status, 303, "{body}");
     assert_eq!(reversal_strikes(&pool, gone).await, (None, None));
     assert!(account_events(&pool, gone, before).await.is_empty());
-    let live = "did:plc:ninetyday";
+    let live = "did:plc:ninetydayzaaaaaaaaaaaaaa";
     struck(&pool, live, "b", 3, Some(TimeDelta::days(90))).await;
     let expires: Option<DateTime<Utc>> = sqlx::query_scalar(
         "SELECT strike_expires_at FROM moderation_event WHERE subject_did = $1 AND strike_count = 3",

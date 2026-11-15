@@ -167,8 +167,8 @@ mod tests {
 
         for (did, status) in [
             ("did:web:busy.example", 429),
-            ("did:plc:busydirectoryaaaaaaaaaa", 429),
-            ("did:plc:downdirectoryaaaaaaaaaa", 502),
+            ("did:plc:busydirectoryaaaaaaaaaaz", 429),
+            ("did:plc:downdirectoryaaaaaaaaaaz", 502),
         ] {
             id.answer(did, [Reply::status(status)]);
             let err = id

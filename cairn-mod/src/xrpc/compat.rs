@@ -526,14 +526,18 @@ mod tests {
     #[test]
     fn uris_and_review_tokens() {
         assert_eq!(
-            split_uri("at://did:plc:a/app.bsky.feed.post/3k"),
-            Some(("did:plc:a", "app.bsky.feed.post", "3k"))
+            split_uri("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k"),
+            Some((
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                "app.bsky.feed.post",
+                "3k"
+            ))
         );
         for bad in [
             "at://alice.example/app.bsky.feed.post/3k",
-            "at://did:plc:a/app.bsky.feed.post",
-            "at://did:plc:a/app.bsky.feed.post/3k/x",
-            "https://did:plc:a/c/r",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k/x",
+            "https://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/c/r",
         ] {
             assert_eq!(split_uri(bad), None, "{bad}");
         }

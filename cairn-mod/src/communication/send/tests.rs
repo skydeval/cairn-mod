@@ -11,7 +11,7 @@ use crate::testing::StubServer;
 
 const SUBJECT: &str = "SUBJECT-MARKER-31a";
 const CONTENT: &str = "CONTENT-MARKER-7be";
-const DID: &str = "did:plc:member";
+const DID: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
 
 /// A scripted PDS pair of calls, recording calls and concurrency.
 #[derive(Default)]
@@ -443,7 +443,7 @@ async fn no_pooled_connection_is_held_across_the_send(
                 action: "modEventComment".into(),
                 subject_type: "account".into(),
                 subject_did: DID.into(),
-                created_by: "did:plc:mod".into(),
+                created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
                 ..Default::default()
             },
         )

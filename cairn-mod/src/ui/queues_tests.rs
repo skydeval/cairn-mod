@@ -35,7 +35,7 @@ fn the_d2_marks_follow_the_moderable_collections() {
     ] {
         assert!(admitted(nsid), "{nsid}");
     }
-    assert!(!admitted("com.example.thing"), "not moderable");
+    assert!(!admitted("app.nearhorizon.feed.post"), "not moderable");
     assert!(collection_options().iter().all(|c| c.mark.is_empty()));
 }
 
@@ -51,7 +51,7 @@ async fn the_screen_marks_only_unmoderable_collections(pool: PgPool) {
         .await
         .unwrap();
     let odd = queue(&pool, "Odd", false).await;
-    sqlx::query("UPDATE report_queue SET collection = 'com.example.thing' WHERE id = $1")
+    sqlx::query("UPDATE report_queue SET collection = 'app.nearhorizon.feed.post' WHERE id = $1")
         .bind(odd)
         .execute(&pool)
         .await
@@ -65,7 +65,7 @@ async fn the_screen_marks_only_unmoderable_collections(pool: PgPool) {
     );
     assert!(
         html.contains(&format!(
-            "<dd class=\"collection\">com.example.thing <span class=\"not-admitted\">({NOT_ADMITTED})</span></dd>"
+            "<dd class=\"collection\">app.nearhorizon.feed.post <span class=\"not-admitted\">({NOT_ADMITTED})</span></dd>"
         )),
         "{html}"
     );
@@ -305,7 +305,7 @@ async fn a_moderator_manages_queues_through_the_service_layer(pool: PgPool) {
         .await;
     assert_eq!(s, 403);
     // Route reports over a range: an unmatched report into the queue.
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (rid, _) = ReportFixture::new(&post).insert(&pool).await;
     let (s, _, body) = e
         .post(

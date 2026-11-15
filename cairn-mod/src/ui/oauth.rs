@@ -987,7 +987,7 @@ mod tests {
     async fn sign_in_resolves_a_dns_verified_handle() {
         use crate::clients::http::FetchPolicy;
         use crate::testing::{Reply, StubServer};
-        let did = "did:plc:dnsverifiedowner";
+        let did = "did:plc:dnsverifiedownerzaaaaaaa";
         let stub = StubServer::start().await;
         let base = Url::parse(&stub.url()).unwrap();
         let http = HttpClient::with_policy(FetchPolicy {

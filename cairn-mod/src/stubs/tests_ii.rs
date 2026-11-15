@@ -38,7 +38,7 @@ async fn post(url: &str, body: &Value) -> u16 {
         .as_u16()
 }
 
-const DID: &str = "did:plc:labelerstub";
+const DID: &str = "did:plc:labelerstubzaaaaaaaaaaaa";
 
 fn op(label_key: &str, prev: Option<&str>) -> Value {
     json!({"type": "plc_operation", "rotationKeys": ["did:key:zQ3shrotation"],
@@ -144,15 +144,23 @@ async fn the_plc_stub_applies_operations_fails_its_log_and_takes_hand_edits() {
     assert_eq!(label_key(&doc).as_deref(), Some("zQ3shagain"));
     assert_eq!(audit_len(&ctl), 2, "a hand edit is not an operation");
     assert_eq!(
-        post(&edit, &json!({"did": "did:plc:unknown", "key": "z"})).await,
+        post(
+            &edit,
+            &json!({"did": "did:plc:unknownzaaaaaaaaaaaaaaaa", "key": "z"})
+        )
+        .await,
         404
     );
 
     // A document scripted the old way (no `data`) is read back as data.
     ctl.update(|s| {
-        s["docs"]["did:plc:old"] = plc::doc("did:plc:old", "https://pds.example", None);
+        s["docs"]["did:plc:oldzaaaaaaaaaaaaaaaaaaaa"] = plc::doc(
+            "did:plc:oldzaaaaaaaaaaaaaaaaaaaa",
+            "https://pds.example",
+            None,
+        );
     });
-    let (s, data) = get(&format!("{base}/did:plc:old/data")).await;
+    let (s, data) = get(&format!("{base}/did:plc:oldzaaaaaaaaaaaaaaaaaaaa/data")).await;
     assert_eq!(s, 200);
     assert_eq!(
         data["services"]["atproto_pds"]["endpoint"],
@@ -170,15 +178,15 @@ fn audit_len(ctl: &Ctl) -> usize {
 async fn the_pds_stub_lists_repos_and_list_items_page_by_page() {
     let ctl = Ctl::new(pds::initial());
     ctl.update(|s| {
-        for d in ["did:plc:c", "did:plc:a", "did:plc:b"] {
+        for d in ["did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"] {
             s["repos"][d] = json!({"active": true, "rev": "3kaaaaaaaaa22", "commit": "bafyc"});
         }
-        s["repos"]["did:plc:b"]["status"] = json!("takendown");
+        s["repos"]["did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"]["status"] = json!("takendown");
         for i in 0..3 {
-            s["records"][format!("at://did:plc:owner/app.bsky.graph.listitem/{i}")] = json!({
+            s["records"][format!("at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/app.bsky.graph.listitem/{i}")] = json!({
                 "cid": format!("bafy{i}"),
-                "value": {"$type": "app.bsky.graph.listitem", "subject": format!("did:plc:m{i}"),
-                          "list": "at://did:plc:owner/app.bsky.graph.list/l"}});
+                "value": {"$type": "app.bsky.graph.listitem", "subject": crate::testing::plc(&format!("m{i}")),
+                          "list": "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/app.bsky.graph.list/l"}});
         }
     });
     let base = up(pds::router(ctl.clone())).await;
@@ -191,20 +199,29 @@ async fn the_pds_stub_lists_repos_and_list_items_page_by_page() {
         .iter()
         .map(|r| r["did"].as_str().unwrap())
         .collect();
-    assert_eq!(dids, ["did:plc:a", "did:plc:b"]);
+    assert_eq!(
+        dids,
+        [
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+    );
     assert_eq!(page["repos"][0]["active"], true);
     assert_eq!(page["repos"][1]["active"], false);
     assert_eq!(page["repos"][1]["status"], "takendown");
-    assert_eq!(page["cursor"], "did:plc:b");
-    let (_, last) = get(&format!("{lr}?limit=2&cursor=did:plc:b")).await;
-    assert_eq!(last["repos"][0]["did"], "did:plc:c");
+    assert_eq!(page["cursor"], "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
+    let (_, last) = get(&format!(
+        "{lr}?limit=2&cursor=did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"
+    ))
+    .await;
+    assert_eq!(last["repos"][0]["did"], "did:plc:czaaaaaaaaaaaaaaaaaaaaaa");
     assert!(last.get("cursor").is_none(), "the last page");
     assert_eq!(get(&format!("{lr}?limit=0")).await.0, 400);
     ctl.update(|s| s["listReposFail"] = json!(502));
     assert_eq!(get(&lr).await.0, 502);
 
     let items = format!(
-        "{base}/xrpc/com.atproto.repo.listRecords?repo=did:plc:owner&collection=app.bsky.graph.listitem&limit=2"
+        "{base}/xrpc/com.atproto.repo.listRecords?repo=did:plc:ownerzaaaaaaaaaaaaaaaaaa&collection=app.bsky.graph.listitem&limit=2"
     );
     let (s, p1) = get(&items).await;
     assert_eq!(s, 200);
@@ -215,7 +232,10 @@ async fn the_pds_stub_lists_repos_and_list_items_page_by_page() {
     ))
     .await;
     assert_eq!(p2["records"].as_array().unwrap().len(), 1);
-    assert_eq!(p2["records"][0]["value"]["subject"], "did:plc:m2");
+    assert_eq!(
+        p2["records"][0]["value"]["subject"],
+        "did:plc:m2zaaaaaaaaaaaaaaaaaaaaa"
+    );
     assert!(p2.get("cursor").is_none());
 }
 
@@ -234,16 +254,16 @@ async fn the_relay_stub_sends_likes_unlikes_and_forged_likes() {
     use crate::relay::signed_repo::{Verdict, check_frame, is_genuine};
     use crate::relay::verify::{Class, KeyCheck};
 
-    let post_uri = "at://did:plc:labeler/app.bsky.feed.post/req";
+    let post_uri = "at://did:plc:labelerzaaaaaaaaaaaaaaaa/app.bsky.feed.post/req";
     let subject = json!({"uri": post_uri, "cid": "bafyreq"});
     let ctl = Ctl::new(relay::initial());
     ctl.update(|s| {
         s["frames"] = json!([
-            {"seq": 1, "like": {"repo": "did:plc:fan", "rkey": "3la", "subject": subject}},
-            {"seq": 2, "unlike": {"repo": "did:plc:fan", "rkey": "3la"}},
-            {"seq": 3, "like": {"repo": "did:plc:fan", "rkey": "3lb", "subject": subject, "forged": true}},
-            {"seq": 4, "identity": {"did": "did:plc:fan", "handle": "fan.example"}},
-            {"seq": 5, "account": {"did": "did:plc:fan", "active": false, "status": "deleted"}},
+            {"seq": 1, "like": {"repo": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa", "rkey": "3la", "subject": subject}},
+            {"seq": 2, "unlike": {"repo": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa", "rkey": "3la"}},
+            {"seq": 3, "like": {"repo": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa", "rkey": "3lb", "subject": subject, "forged": true}},
+            {"seq": 4, "identity": {"did": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa", "handle": "fan.example"}},
+            {"seq": 5, "account": {"did": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa", "active": false, "status": "deleted"}},
         ]);
     });
     let base = up(relay::router(ctl.clone())).await;
@@ -264,7 +284,7 @@ async fn the_relay_stub_sends_likes_unlikes_and_forged_likes() {
     let Frame::Commit(like) = decode(&frames[0]).unwrap() else {
         panic!("a commit")
     };
-    assert_eq!(like.repo, "did:plc:fan");
+    assert_eq!(like.repo, "did:plc:fanzaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(
         (like.ops[0].collection.as_str(), like.ops[0].rkey.as_str()),
         ("app.bsky.feed.like", "3la")
@@ -303,7 +323,7 @@ async fn the_relay_stub_sends_likes_unlikes_and_forged_likes() {
     // forged one does not.
     ctl.update(|s| s["signed"] = json!(true));
     let authors = relay::authors(&ctl.state());
-    let key = authors["did:plc:fan"]["publicKeyMultibase"]
+    let key = authors["did:plc:fanzaaaaaaaaaaaaaaaaaaaa"]["publicKeyMultibase"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -321,7 +341,10 @@ async fn the_relay_stub_sends_likes_unlikes_and_forged_likes() {
     assert_eq!(like_record(&bytes(2))["subject"]["uri"], post_uri);
 
     // `push` adds after the last frame, to open connections too.
-    let seq = relay::push(&ctl, json!({"identity": {"did": "did:plc:fan"}}));
+    let seq = relay::push(
+        &ctl,
+        json!({"identity": {"did": "did:plc:fanzaaaaaaaaaaaaaaaaaaaa"}}),
+    );
     assert_eq!(seq, 6);
 }
 
@@ -371,7 +394,7 @@ async fn the_prism_stub_answers_e6_only_for_the_labelers_it_lists() {
         .encode(json!({"lxm": "tools.cairn.appview.getMemberships", "iss": twin}).to_string());
     let r = reqwest::Client::new()
         .get(format!(
-            "{base}/xrpc/tools.cairn.appview.getMemberships?dids=did:plc:a"
+            "{base}/xrpc/tools.cairn.appview.getMemberships?dids=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"
         ))
         .bearer_auth(format!("e30.{payload}.c2ln"))
         .send()
@@ -391,8 +414,8 @@ async fn the_prism_stub_answers_e6_only_for_the_labelers_it_lists() {
 async fn the_label_consumer_verifies_labels_and_ends_generations_at_the_tip() {
     let pub_did = "did:web:mod.example";
     let lab = Ctl::new(labeler::initial());
-    let a = "at://did:plc:a/app.bsky.feed.post/1";
-    let b = "at://did:plc:a/app.bsky.feed.post/2";
+    let a = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
+    let b = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2";
     lab.update(|s| {
         s["publicDid"] = json!(pub_did);
         s["labels"] = json!([

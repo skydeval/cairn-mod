@@ -187,9 +187,13 @@ async fn the_private_path_serves_a_decoded_posts_media(pool: PgPool) {
     );
     for c in [&f.a, &f.b, &f.d] {
         assert_eq!(
-            get(&e, Some(&x.0), &private_path("did:plc:someoneelse", c))
-                .await
-                .status(),
+            get(
+                &e,
+                Some(&x.0),
+                &private_path("did:plc:someoneelsezaaaaaaaaaaaa", c)
+            )
+            .await
+            .status(),
             404
         );
         assert_eq!(
@@ -290,7 +294,7 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
         get(
             &e,
             Some(&triage.0),
-            &public_path("did:plc:someoneelse", &public)
+            &public_path("did:plc:someoneelsezaaaaaaaaaaaa", &public)
         )
         .await
         .status(),
@@ -351,7 +355,9 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
 }
 
 async fn triage_again(pool: &PgPool) -> String {
-    sign_in(pool, "did:plc:mediatriage2", Role::Triage).await.0
+    sign_in(pool, "did:plc:mediatriage2zaaaaaaaaaaa", Role::Triage)
+        .await
+        .0
 }
 
 #[crate::testing::cairn_test]

@@ -180,7 +180,10 @@ async fn each_failure_kind_at_the_primary_moves_on_to_the_fallback(pool: PgPool)
         Reply::xrpc_error(400, "InvalidRequest", "Profile not found"),
         Reply::xrpc_error(400, "AccountTakedown", "hidden"),
         Reply::xrpc_error(400, "BlockedActor", "blocked"),
-        Reply::json(200, &json!({"did": "did:plc:other", "handle": "x"})),
+        Reply::json(
+            200,
+            &json!({"did": "did:plc:otherzaaaaaaaaaaaaaaaaaa", "handle": "x"}),
+        ),
         Reply::status(500),
     ];
     for (i, failure) in failures.into_iter().enumerate() {
@@ -402,8 +405,8 @@ async fn a_record_chain_ends_at_the_pds_and_never_shows_the_evidence(pool: PgPoo
 #[test]
 fn media_urls_name_their_cid_in_any_url_shape() {
     for url in [
-        "https://cdn.example/img/avatar/plain/did:plc:a/bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka@jpeg",
-        "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:a&cid=bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka",
+        "https://cdn.example/img/avatar/plain/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka@jpeg",
+        "https://pds.example/xrpc/com.atproto.sync.getBlob?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa&cid=bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka",
     ] {
         assert_eq!(
             cid_in_url(url).as_deref(),

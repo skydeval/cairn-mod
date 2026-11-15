@@ -51,8 +51,10 @@ async fn instance(pool: &PgPool, did: &str, built_in: &str) {
 #[crate::testing::cairn_test]
 async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let outsider = e.issuer("did:plc:outsider");
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let outsider = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     let lex = lex();
     for nsid in [LIST_PERMISSIONS, LIST_ROLES, GET_VIEWER] {
         let (s, b) = e.get(nsid, "", Some(&t)).await;
@@ -74,7 +76,10 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
         .await;
     assert_eq!(s, 200, "{b}");
     lex.validate_output(LIST_ASSIGNMENTS, &b).unwrap();
-    assert_eq!(b["assignments"][0]["member"], "did:plc:triage");
+    assert_eq!(
+        b["assignments"][0]["member"],
+        "did:plc:triagezaaaaaaaaaaaaaaaaa"
+    );
     assert_eq!(e.get(LIST_ASSIGNMENTS, "", Some(&t)).await.0, 401);
 }
 
@@ -85,11 +90,16 @@ async fn reads_are_for_members_and_match_the_lexicons(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     let e = env(&pool).await;
-    let owner = e.member("did:plc:owner", Role::Admin).await;
-    instance(&pool, "did:plc:owner", "owner").await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    instance(&pool, "did:plc:admin", "admin").await;
-    e.member("did:plc:target", Role::Triage).await;
+    let owner = e
+        .member("did:plc:ownerzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    instance(&pool, "did:plc:ownerzaaaaaaaaaaaaaaaaaa", "owner").await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    instance(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", "admin").await;
+    e.member("did:plc:targetzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let lex = lex();
     // skydeval's "admin": everything but instance.labelers, instance.roles
     // and the three labeler setup permissions.
@@ -147,7 +157,7 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     let (s, b) = e
         .post(
             SET_ASSIGNMENT,
-            &json!({"member": "did:plc:admin"}),
+            &json!({"member": "did:plc:adminzaaaaaaaaaaaaaaaaaa"}),
             Some(&admin),
         )
         .await;
@@ -160,7 +170,7 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     let (s, b) = e
         .post(
             SET_ASSIGNMENT,
-            &json!({"member": "did:plc:target", "labeler": "did:web:mod.example", "role": admin_role}),
+            &json!({"member": "did:plc:targetzaaaaaaaaaaaaaaaaa", "labeler": "did:web:mod.example", "role": admin_role}),
             Some(&admin),
         )
         .await;
@@ -170,7 +180,7 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
     let (s, b) = e
         .post(
             SET_ASSIGNMENT,
-            &json!({"member": "did:plc:target", "labeler": "did:web:mod.example", "role": fourth["id"]}),
+            &json!({"member": "did:plc:targetzaaaaaaaaaaaaaaaaa", "labeler": "did:web:mod.example", "role": fourth["id"]}),
             Some(&admin),
         )
         .await;
@@ -218,8 +228,10 @@ async fn role_changes_follow_permissions_and_the_hierarchy(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_moderator_token_editor_cannot_make_an_admin_token_role(pool: PgPool) {
     let e = env(&pool).await;
-    let owner = e.member("did:plc:owner", Role::Admin).await;
-    instance(&pool, "did:plc:owner", "owner").await;
+    let owner = e
+        .member("did:plc:ownerzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    instance(&pool, "did:plc:ownerzaaaaaaaaaaaaaaaaaa", "owner").await;
     let (s, editor) = e
         .post(
             CREATE_ROLE,
@@ -229,9 +241,11 @@ async fn a_moderator_token_editor_cannot_make_an_admin_token_role(pool: PgPool) 
         )
         .await;
     assert_eq!(s, 200, "{editor}");
-    let ed = e.member("did:plc:editor", Role::Triage).await;
+    let ed = e
+        .member("did:plc:editorzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     sqlx::query("UPDATE member SET instance_role_id = $2 WHERE did = $1")
-        .bind("did:plc:editor")
+        .bind("did:plc:editorzaaaaaaaaaaaaaaaaa")
         .bind(editor["id"].as_i64().unwrap())
         .execute(&pool)
         .await

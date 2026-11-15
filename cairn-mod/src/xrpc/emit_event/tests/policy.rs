@@ -130,7 +130,10 @@ async fn protected_tags(pool: PgPool) {
     let err = emit(
         &r,
         &t,
-        &body(event("modEventTakedown", json!({})), account("did:plc:x")),
+        &body(
+            event("modEventTakedown", json!({})),
+            account("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa"),
+        ),
     )
     .await
     .unwrap_err();
@@ -227,9 +230,9 @@ async fn expiring_tags_and_filters(pool: PgPool) {
 
     // Filters: (a and b) or c; exclusions keep untagged rows.
     for (did, tags) in [
-        ("did:plc:ab", vec!["a", "b"]),
-        ("did:plc:a", vec!["a"]),
-        ("did:plc:c", vec!["c"]),
+        ("did:plc:abzaaaaaaaaaaaaaaaaaaaaa", vec!["a", "b"]),
+        ("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", vec!["a"]),
+        ("did:plc:czaaaaaaaaaaaaaaaaaaaaaa", vec!["c"]),
     ] {
         ok(&r, &t, &body(tag(&tags, &[], None), account(did))).await;
     }
@@ -238,7 +241,7 @@ async fn expiring_tags_and_filters(pool: PgPool) {
         &t,
         &body(
             event("modEventComment", json!({"comment": "x"})),
-            account("did:plc:none"),
+            account("did:plc:nonezaaaaaaaaaaaaaaaaaaa"),
         ),
     )
     .await;
@@ -263,15 +266,21 @@ async fn expiring_tags_and_filters(pool: PgPool) {
     };
     assert_eq!(
         dids("tags=a%20%26%26%20b&tags=c").await,
-        ["did:plc:ab", "did:plc:c"]
+        [
+            "did:plc:abzaaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:czaaaaaaaaaaaaaaaaaaaaaa"
+        ]
     );
     assert_eq!(
         dids("tags=a%20%26%26%20").await,
-        ["did:plc:a", "did:plc:ab"]
+        [
+            "did:plc:abzaaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"
+        ]
     );
     let excluded = dids("excludeTags=a").await;
-    assert!(excluded.contains(&"did:plc:none".to_owned()));
-    assert!(!excluded.contains(&"did:plc:a".to_owned()));
+    assert!(excluded.contains(&"did:plc:nonezaaaaaaaaaaaaaaaaaaa".to_owned()));
+    assert!(!excluded.contains(&"did:plc:azaaaaaaaaaaaaaaaaaaaaaa".to_owned()));
 }
 
 /// Triage sets a priority score, `review_state` is kept, the
@@ -302,7 +311,7 @@ async fn priority_scores(pool: PgPool) {
         &t,
         &body(
             event("modEventPriorityScore", json!({"score": 10})),
-            account("did:plc:low"),
+            account("did:plc:lowzaaaaaaaaaaaaaaaaaaaa"),
         ),
     )
     .await;
@@ -339,7 +348,10 @@ async fn priority_scores(pool: PgPool) {
             Some(&t),
         )
         .await;
-    assert_eq!(v["subjectStatuses"][0]["subject"]["did"], "did:plc:low");
+    assert_eq!(
+        v["subjectStatuses"][0]["subject"]["did"],
+        "did:plc:lowzaaaaaaaaaaaaaaaaaaaa"
+    );
     let err = emit(
         &r,
         &t,
@@ -470,7 +482,7 @@ async fn reporter_mute(pool: PgPool) {
     let r = route(e.state.clone(), &pool, Mode::Community, true);
     let m = e.member(MODERATOR, Role::Moderator).await;
     let t = e.member(TRIAGE, Role::Triage).await;
-    let reporter = "did:plc:reporter";
+    let reporter = "did:plc:reporterzaaaaaaaaaaaaaaa";
     // The reporter files a report first (a moderator's report as them is
     // not possible; write the log row as createReport would).
     let mut tx = crate::db::OrderedTx::begin(&pool).await.unwrap();
@@ -544,7 +556,7 @@ async fn reporter_mute(pool: PgPool) {
         &m,
         &body(
             event("modEventMuteReporter", json!({})),
-            account("did:plc:never"),
+            account("did:plc:neverzaaaaaaaaaaaaaaaaaa"),
         ),
     )
     .await;
@@ -578,7 +590,11 @@ async fn reporter_mute(pool: PgPool) {
         .find(|s| s["subject"]["did"] == reporter)
         .unwrap_or_else(|| panic!("{v}"));
     assert!(mine["muteReportingUntil"].is_string());
-    assert!(muted.iter().any(|s| s["subject"]["did"] == "did:plc:never"));
+    assert!(
+        muted
+            .iter()
+            .any(|s| s["subject"]["did"] == "did:plc:neverzaaaaaaaaaaaaaaaaaa")
+    );
     // The muted reporter's report: flagged, no status change.
     let state_before: (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
         "SELECT review_state, last_reported_at FROM moderation_subject_status
@@ -816,7 +832,7 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
     assert_eq!(calls(&r).len(), 4);
     // Every appview down: the report commits with no `lang:` tag.
     r.intake.appview.feeds.lock().unwrap().clear();
-    let other = "did:plc:otherauthor";
+    let other = "did:plc:otherauthorzaaaaaaaaaaaa";
     ok(
         &r,
         &m,
@@ -839,14 +855,14 @@ async fn account_lang_from_the_author_feed(pool: PgPool) {
         &m,
         &body(
             event("modEventReport", json!({"reportType": SPAM})),
-            account("did:plc:nonmember"),
+            account("did:plc:nonmemberzaaaaaaaaaaaaaa"),
         ),
     )
     .await;
     assert_eq!(calls(&r).len(), 8);
     // A refused request (a non-member's private post) sends nothing.
     let private = format!(
-        "at://did:plc:nonmember/{}/3kp",
+        "at://did:plc:nonmemberzaaaaaaaaaaaaaa/{}/3kp",
         crate::model::subject::POST_PRIVATE
     );
     let cid = crate::intake::tests::cid_of(&json!({"$type": crate::model::subject::POST_PRIVATE}));

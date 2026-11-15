@@ -39,7 +39,7 @@ pub async fn queue(pool: &PgPool, name: &str) -> i32 {
                                    recommended_labels, created_by, created_at, updated_at,
                                    enabled)
          VALUES ($1, '{account,record}', '{tools.ozone.report.defs#reasonHarassmentTargeted}',
-                 '{}', '{}', 'did:plc:mod', clock_timestamp(), clock_timestamp(), true)
+                 '{}', '{}', 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), clock_timestamp(), true)
          RETURNING id",
     )
     .bind(name)
@@ -129,7 +129,7 @@ pub async fn activity(
     sqlx::query(
         "INSERT INTO report_activity (report_id, activity_type, meta, is_automated, created_by,
                                       created_at)
-         VALUES ($1, $2, $3, false, 'did:plc:mod', $4)",
+         VALUES ($1, $2, $3, false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', $4)",
     )
     .bind(id)
     .bind(kind)

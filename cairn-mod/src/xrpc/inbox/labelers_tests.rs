@@ -24,7 +24,7 @@ use crate::testing::labelers::L2_DID;
 use crate::xrpc::tests::env;
 
 const P_DID: &str = "did:web:mod.example";
-const REPORTER: &str = "did:plc:inboxreporter";
+const REPORTER: &str = "did:plc:inboxreporterzaaaaaaaaaa";
 
 /// A takedown of `subject` by labeler `labeler`, through the event path.
 async fn take_down_in(pool: &PgPool, labeler: i64, subject: Subject) -> i64 {
@@ -128,7 +128,9 @@ async fn the_primary_origin_aggregates_every_labelers_items(pool: PgPool) {
     assert_eq!(c["unreadCounts"]["subjects"], 1);
 
     // A member's preview on the primary's origin reads the primary's only.
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let (_, v) = e
         .get(
             LIST_ACTIONED_SUBJECTS,
@@ -276,7 +278,7 @@ async fn the_taken_down_screens_appeal_is_filed_where_the_takedown_is(pool: PgPo
     assert_eq!(appeals(&pool).await, [(id2, AUTHOR.to_owned())]);
 
     // Both labelers' takedowns in force: filed in both.
-    let other = "did:plc:inboxauthortwo";
+    let other = "did:plc:inboxauthortwozaaaaaaaaa";
     take_down_in(&pool, PRIMARY, Subject::account(other).unwrap()).await;
     take_down_in(&pool, id2, Subject::account(other).unwrap()).await;
     let v = appeal_as(&primary, other, false, &takedown_appeal(other))
@@ -287,14 +289,14 @@ async fn the_taken_down_screens_appeal_is_filed_where_the_takedown_is(pool: PgPo
         appeals(&pool).await,
         [
             (PRIMARY, other.to_owned()),
-            (id2, AUTHOR.to_owned()),
             (id2, other.to_owned()),
+            (id2, AUTHOR.to_owned()),
         ]
     );
 
     // On L2's origin, filed in L2 only: the primary's takedown of a third
     // account is not L2's to take an appeal for.
-    let third = "did:plc:inboxauthorthree";
+    let third = "did:plc:inboxauthorthreezaaaaaaa";
     take_down_in(&pool, PRIMARY, Subject::account(third).unwrap()).await;
     let err = appeal_as(&on_l2, third, false, &takedown_appeal(third))
         .await

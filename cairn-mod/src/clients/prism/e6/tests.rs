@@ -17,7 +17,7 @@ fn answer(status: u16, body: &serde_json::Value) -> Answer {
     }
 }
 
-const POST: &str = "at://did:plc:a/app.bsky.feed.post/1";
+const POST: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
 
 #[test]
 fn every_state_and_last_answer_parses_with_its_times() {
@@ -94,7 +94,7 @@ fn a_malformed_answer_is_a_failed_read() {
             E6ParseError::UnknownAnswer,
         ),
         (
-            json!({"states": [{"subject": "did:plc:other", "state": "none"}]}),
+            json!({"states": [{"subject": "did:plc:otherzaaaaaaaaaaaaaaaaaa", "state": "none"}]}),
             E6ParseError::NotAsked,
         ),
     ];
@@ -156,7 +156,9 @@ fn claims(r: &Recorded) -> crate::auth::jwt::Claims {
 #[tokio::test]
 async fn a_large_set_is_asked_in_batches_of_100_each_subject_once() {
     let (stub, prism) = stub_prism().await;
-    let subjects: Vec<String> = (0..150).map(|i| format!("did:plc:s{i:03}")).collect();
+    let subjects: Vec<String> = (0..150)
+        .map(|i| crate::testing::plc(&format!("s{i:03}")))
+        .collect();
     stub.script(
         "GET",
         &format!("/xrpc/{NSID}"),
@@ -199,7 +201,9 @@ async fn an_empty_set_makes_no_call() {
 #[tokio::test]
 async fn a_414_halves_the_batch() {
     let (stub, prism) = stub_prism().await;
-    let subjects: Vec<String> = (0..100).map(|i| format!("did:plc:h{i:03}")).collect();
+    let subjects: Vec<String> = (0..100)
+        .map(|i| crate::testing::plc(&format!("h{i:03}")))
+        .collect();
     stub.script(
         "GET",
         &format!("/xrpc/{NSID}"),
@@ -288,7 +292,7 @@ async fn a_body_over_one_mib_fails() {
 #[tokio::test]
 async fn the_private_labelers_client_signs_as_itself_with_its_own_bucket() {
     let (stub, public, private) = stub_prism_pair().await;
-    let p = "at://did:plc:a/tools.kryphocron.feed.postPrivate/1".to_owned();
+    let p = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1".to_owned();
     stub.script(
         "GET",
         &format!("/xrpc/{NSID}"),

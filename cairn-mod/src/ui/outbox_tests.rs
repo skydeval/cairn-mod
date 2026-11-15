@@ -22,9 +22,9 @@ use crate::testing::config_with;
 use crate::testing::fixtures::{EventFixture, OutboxFixture, TestSubject};
 use crate::testing::log_capture::Capture;
 
-const AUTHOR: &str = "did:plc:outboxauthor";
-const MODERATOR: &str = "did:plc:outboxmoderator";
-const TRIAGE: &str = "did:plc:outboxtriage";
+const AUTHOR: &str = "did:plc:outboxauthorzaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:outboxmoderatorzaaaaaaaa";
+const TRIAGE: &str = "did:plc:outboxtriagezaaaaaaaaaaa";
 
 #[derive(Debug)]
 struct NoE1;
@@ -188,11 +188,11 @@ async fn the_outbox_groups_rows_by_state(pool: PgPool) {
     let post = TestSubject::public_post(AUTHOR, "3koutboxr");
     let other = TestSubject::public_post(AUTHOR, "3koutboxs");
     let pending = OutboxFixture::account(AUTHOR).insert(&pool).await;
-    let settled = OutboxFixture::account("did:plc:settled")
+    let settled = OutboxFixture::account("did:plc:settledzaaaaaaaaaaaaaaaa")
         .confirmed(1, true)
         .insert(&pool)
         .await;
-    let dead_reversal = OutboxFixture::account("did:plc:deadrev")
+    let dead_reversal = OutboxFixture::account("did:plc:deadrevzaaaaaaaaaaaaaaaa")
         .applied(false)
         .insert(&pool)
         .await;
@@ -259,7 +259,7 @@ async fn the_outbox_groups_rows_by_state(pool: PgPool) {
             "INSERT INTO outbox_note (kind, did, event_id, pds_url, created_at)
              VALUES ('pds_target_unmatched', $1, $2, 'https://bsky.example', clock_timestamp())",
         )
-        .bind(format!("did:plc:offcommunity{n}"))
+        .bind(crate::testing::plc(&format!("offcommunity{n}")))
         .bind(i64::from(n) + 1)
         .execute(&pool)
         .await
@@ -275,7 +275,10 @@ async fn the_outbox_groups_rows_by_state(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    for (did, since) in [("did:plc:failinglong", 2), ("did:plc:failingshort", 0)] {
+    for (did, since) in [
+        ("did:plc:failinglongzaaaaaaaaaaaa", 2),
+        ("did:plc:failingshortzaaaaaaaaaaa", 0),
+    ] {
         sqlx::query(
             "INSERT INTO prism_reindex_check
                  (subject_did, negation_label_id, negated_at, due_at, prism_state,
@@ -329,12 +332,12 @@ async fn the_outbox_groups_rows_by_state(pool: PgPool) {
     assert_eq!(v.unmatched_count, 12);
     assert_eq!(v.unmatched.len(), 10);
     assert!(
-        v.unmatched[0].contains("did:plc:offcommunity11"),
+        v.unmatched[0].contains("did:plc:offcommunityllzaaaaaaaaa"),
         "newest first"
     );
     assert_eq!(v.joined_count, 1);
     assert!(v.joined[0].contains("bafkjoined"));
-    assert_eq!(v.failing, ["did:plc:failinglong"]);
+    assert_eq!(v.failing, ["did:plc:failinglongzaaaaaaaaaaaa"]);
 
     // The page renders the same, for every role.
     let e = env(&pool).await;

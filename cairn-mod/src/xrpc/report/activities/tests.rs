@@ -53,17 +53,19 @@ async fn status_row(pool: &PgPool, did: &str) -> Option<String> {
 #[crate::testing::cairn_test]
 async fn the_activity_sequence(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let subject = TestSubject::account("did:plc:a");
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let subject = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     sqlx::query(
         "INSERT INTO moderation_subject_status
              (did, record_path, review_state, created_at, updated_at)
-         VALUES ('did:plc:a', '', 'open', clock_timestamp(), clock_timestamp())",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', '', 'open', clock_timestamp(), clock_timestamp())",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let before = status_row(&pool, "did:plc:a").await;
+    let before = status_row(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await;
     let (r, _) = ReportFixture::new(&subject).insert(&pool).await;
     let post = |a: Value, extra: Value| {
         let e = &e;
@@ -82,8 +84,8 @@ async fn the_activity_sequence(pool: PgPool) {
     let a = &v["activity"];
     assert_eq!(a["activity"], act("noteActivity"), "no previousStatus");
     assert_eq!(a["internalNote"], "looked");
-    assert_eq!(a["createdBy"], "did:plc:triage");
-    assert_eq!(a["moderator"]["did"], "did:plc:triage");
+    assert_eq!(a["createdBy"], "did:plc:triagezaaaaaaaaaaaaaaaaa");
+    assert_eq!(a["moderator"]["did"], "did:plc:triagezaaaaaaaaaaaaaaaaa");
     assert!(a.get("meta").is_none());
     assert_eq!(state(&pool, r).await.status, "open");
 
@@ -148,7 +150,11 @@ async fn the_activity_sequence(pool: PgPool) {
     .map(|(a, p)| (a.to_owned(), p.map(str::to_owned)))
     .collect();
     assert_eq!(rows, want);
-    assert_eq!(status_row(&pool, "did:plc:a").await, before, "R2");
+    assert_eq!(
+        status_row(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
+        before,
+        "R2"
+    );
     assert_eq!(
         count(
             &pool,
@@ -164,8 +170,10 @@ async fn the_activity_sequence(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn refusals_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let (r, ev) = ReportFixture::new(&TestSubject::account("did:plc:a"))
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, ev) = ReportFixture::new(&TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     for (body, error) in [
@@ -211,7 +219,7 @@ async fn refusals_write_nothing(pool: PgPool) {
         count(&pool, "SELECT count(*) FROM report_activity").await,
         0
     );
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     let (s, _) = e
         .post(
             CREATE_ACTIVITY,
@@ -255,8 +263,10 @@ async fn set_purging(pool: &PgPool, did: &str) {
 #[crate::testing::cairn_test]
 async fn the_purge_step(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let did = "did:plc:gone";
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let did = "did:plc:gonezaaaaaaaaaaaaaaaaaaa";
     let (r, _) = ReportFixture::new(&TestSubject::private_post(did, "1"))
         .insert(&pool)
         .await;
@@ -313,9 +323,11 @@ async fn the_purge_step(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn close_meta_rules(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     for reason in [APPEAL, LEGACY_APPEAL] {
-        let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:a"))
+        let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
             .reason(reason)
             .insert(&pool)
             .await;
@@ -333,7 +345,7 @@ async fn close_meta_rules(pool: PgPool) {
             "{reason}"
         );
     }
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:b"))
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let (_, v) = e
@@ -382,11 +394,13 @@ fn activity_ids(v: &Value) -> Vec<i64> {
 #[crate::testing::cairn_test]
 async fn listing_and_querying(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:a"))
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
-    let (r2, _) = ReportFixture::new(&TestSubject::account("did:plc:b"))
+    let (r2, _) = ReportFixture::new(&TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let mut mine = Vec::new();
@@ -510,7 +524,7 @@ async fn skewed_child() {
     };
     let pool = crate::db::connect(&url).await.unwrap();
     skew::assert_skewed(&pool, offset).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:a"))
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let req = ActivityRequest {
@@ -522,7 +536,7 @@ async fn skewed_child() {
         meta: None,
     };
     let before = skew::db_clock(&pool).await;
-    let row = create_activity_as(&pool, 1, &req, "did:plc:m")
+    let row = create_activity_as(&pool, 1, &req, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
         .await
         .unwrap();
     let after = skew::db_clock(&pool).await;

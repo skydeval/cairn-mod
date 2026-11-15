@@ -469,7 +469,7 @@ async fn a_mixed_frame_steps_once_stores_one_version_and_gaps_once(pool: PgPool)
     assert_eq!(stored(&pool, &uri("b")).await, 0);
     assert_eq!(last_rev(&pool, R1, DID).await, Some(r));
     let ops: i32 = sqlx::query_scalar("SELECT ops_count FROM relay_chain WHERE relay = $1")
-        .bind
+        .bind(R1)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -618,7 +618,7 @@ async fn a_forged_first_copy_then_a_genuine_identity_unavailable_one(pool: PgPoo
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(source_relay.as_deref(), Some);
+    assert_eq!(source_relay.as_deref(), Some(R2));
     // Settled bundles are gone; settling one again settles nothing.
     assert!(
         settle_bundle(&pool, genuine_id, SettleKey::Unavailable)
@@ -828,7 +828,7 @@ async fn verified_without_content_until_a_copy_carries_the_block(pool: PgPool) {
         .bind(uri("t"))
         .bind(DID)
         .bind(format!("bafyfake{i}"))
-        .bind
+        .bind(R1)
         .execute(&pool)
         .await
         .unwrap();
@@ -861,7 +861,7 @@ async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
         "INSERT INTO relay_chain (relay, did, ops_day, ops_count)
          VALUES ($1, $2, (clock_timestamp() AT TIME ZONE 'UTC')::date, 9998)",
     )
-    .bind
+    .bind(R1)
     .bind(DID)
     .execute(&pool)
     .await
@@ -873,7 +873,7 @@ async fn keyless_failure_frames_are_held_to_the_op_cap(pool: PgPool) {
     let a = verified(&pool, R1, &set, &one).await;
     assert_eq!((a.capped, a.written, a.refused), (false, 1, 1));
     let counted: i32 = sqlx::query_scalar("SELECT ops_count FROM relay_chain WHERE relay = $1")
-        .bind
+        .bind(R1)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -953,7 +953,7 @@ async fn a_proof_without_content_is_taken_by_a_later_store(pool: PgPool) {
     assert_eq!(absences, vec![revs[1].clone(), revs[3].clone()]);
 
     // A proof over 64 KiB is not kept; the store takes the hosting row's.
-    const DID2: &str = "did:plc:bigtreeauthoraaaaaaaa";
+    const DID2: &str = "did:plc:bigtreeauthoraaaaaaaazaa";
     let repo = Repo::new(DID2, AuthorKey::for_did(curve(), DID2));
     let id = Identity::start().await;
     id.make_current(&repo).await.unwrap();

@@ -17,7 +17,7 @@ use crate::config::{NormalizedUrl, PublicSource};
 use crate::model::record::check_version;
 use crate::telemetry::Redacted;
 
-const DID: &str = "did:plc:author";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn priv_uri() -> String {
     format!("at://{DID}/tools.kryphocron.feed.postPrivate/3kp")
@@ -649,10 +649,13 @@ async fn the_current_version(pool: PgPool) {
         cid_of(&strong_new)
     );
     assert!(
-        current_version(&mut c, "at://did:plc:none/app.bsky.feed.post/x")
-            .await
-            .unwrap()
-            .is_none()
+        current_version(
+            &mut c,
+            "at://did:plc:nonezaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/x"
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
 }
 

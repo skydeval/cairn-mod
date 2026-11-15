@@ -13,8 +13,8 @@ use sqlx::PgPool;
 use super::*;
 use crate::clients::http::FetchPolicy;
 
-const ACCT: &str = "did:plc:replayaccount";
-const POST: &str = "at://did:plc:replayaccount/app.bsky.feed.post/3kreplay";
+const ACCT: &str = "did:plc:replayaccountzaaaaaaaaaa";
+const POST: &str = "at://did:plc:replayaccountzaaaaaaaaaa/app.bsky.feed.post/3kreplay";
 
 fn t0() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-11-08T12:00:00Z")
@@ -91,7 +91,7 @@ fn the_takedowns_pass_reissues_with_the_remaining_duration() {
     let timed = TeamRecord {
         taken_down: true,
         until: Some(rfc(t0() + TimeDelta::minutes(150))),
-        ..record("did:plc:timed")
+        ..record("did:plc:timedzaaaaaaaaaaaaaaaaaa")
     };
     let permanent = TeamRecord {
         taken_down: true,
@@ -101,7 +101,7 @@ fn the_takedowns_pass_reissues_with_the_remaining_duration() {
     let passed = TeamRecord {
         taken_down: true,
         until: Some(rfc(at(-2))),
-        ..record("did:plc:passed")
+        ..record("did:plc:passedzaaaaaaaaaaaaaaaaa")
     };
     let p = plan(
         &[
@@ -115,9 +115,17 @@ fn the_takedowns_pass_reissues_with_the_remaining_duration() {
     assert_eq!(
         actions(&p),
         vec![
-            (Stage::Takedowns, "did:plc:timed", takedown(Some(3))),
+            (
+                Stage::Takedowns,
+                "did:plc:timedzaaaaaaaaaaaaaaaaaa",
+                takedown(Some(3))
+            ),
             (Stage::Takedowns, POST, takedown(None)),
-            (Stage::Reversals, "did:plc:passed", Action::Reverse),
+            (
+                Stage::Reversals,
+                "did:plc:passedzaaaaaaaaaaaaaaaaa",
+                Action::Reverse
+            ),
         ]
     );
     assert!(p.notes.is_empty());
@@ -158,9 +166,19 @@ fn a_reversed_subject_taken_down_after_the_backup_gets_a_row_then_its_reversal()
     let p = plan(
         &[
             facts(rec(ACCT), Current::default(), true, false),
-            facts(rec("did:plc:removed"), Current::default(), true, true),
+            facts(
+                rec("did:plc:removedzaaaaaaaaaaaaaaaa"),
+                Current::default(),
+                true,
+                true,
+            ),
             facts(rec(POST), Current::default(), true, false),
-            facts(rec("did:plc:elsewhere"), Current::default(), false, false),
+            facts(
+                rec("did:plc:elsewherezaaaaaaaaaaaaaa"),
+                Current::default(),
+                false,
+                false,
+            ),
         ],
         t0(),
     )
@@ -169,10 +187,18 @@ fn a_reversed_subject_taken_down_after_the_backup_gets_a_row_then_its_reversal()
         actions(&p),
         vec![
             (Stage::Takedowns, ACCT, takedown(Some(1))),
-            (Stage::Takedowns, "did:plc:removed", takedown(None)),
+            (
+                Stage::Takedowns,
+                "did:plc:removedzaaaaaaaaaaaaaaaa",
+                takedown(None)
+            ),
             (Stage::Takedowns, POST, takedown(None)),
             (Stage::Reversals, ACCT, Action::Reverse),
-            (Stage::Reversals, "did:plc:removed", Action::Reverse),
+            (
+                Stage::Reversals,
+                "did:plc:removedzaaaaaaaaaaaaaaaa",
+                Action::Reverse
+            ),
             (Stage::Reversals, POST, Action::Reverse),
         ]
     );
@@ -248,7 +274,7 @@ fn the_ends_pass_fixes_a_changed_end_and_keeps_the_account_exception() {
     let made_permanent = TeamRecord {
         taken_down: true,
         permanent: true,
-        ..record("did:plc:madepermanent")
+        ..record("did:plc:madepermanentzaaaaaaaaaa")
     };
     let p = plan(
         &[
@@ -256,7 +282,7 @@ fn the_ends_pass_fixes_a_changed_end_and_keeps_the_account_exception() {
             facts(made_permanent, taken(End::Until(at(30))), false, false),
             facts(timed(ACCT, 6), taken(End::Permanent), true, false),
             facts(
-                timed("did:plc:removed", 6),
+                timed("did:plc:removedzaaaaaaaaaaaaaaaa", 6),
                 taken(End::Until(at(6))),
                 true,
                 true,
@@ -270,13 +296,38 @@ fn the_ends_pass_fixes_a_changed_end_and_keeps_the_account_exception() {
     assert_eq!(a[1], (Stage::Ends, POST, takedown(Some(5))));
     assert_eq!(
         a[2],
-        (Stage::Ends, "did:plc:madepermanent", Action::Reverse)
+        (
+            Stage::Ends,
+            "did:plc:madepermanentzaaaaaaaaaa",
+            Action::Reverse
+        )
     );
-    assert_eq!(a[3], (Stage::Ends, "did:plc:madepermanent", takedown(None)));
+    assert_eq!(
+        a[3],
+        (
+            Stage::Ends,
+            "did:plc:madepermanentzaaaaaaaaaa",
+            takedown(None)
+        )
+    );
     assert_eq!(a[4].1, ACCT);
     assert!(is_comment(&a[4].2), "left permanent: {:?}", a[4]);
-    assert_eq!(a[5], (Stage::Ends, "did:plc:removed", Action::Reverse));
-    assert_eq!(a[6], (Stage::Ends, "did:plc:removed", takedown(None)));
+    assert_eq!(
+        a[5],
+        (
+            Stage::Ends,
+            "did:plc:removedzaaaaaaaaaaaaaaaa",
+            Action::Reverse
+        )
+    );
+    assert_eq!(
+        a[6],
+        (
+            Stage::Ends,
+            "did:plc:removedzaaaaaaaaaaaaaaaa",
+            takedown(None)
+        )
+    );
     assert!(is_comment(&a[7].2));
     assert_eq!(a.len(), 8);
     assert!(
@@ -362,18 +413,18 @@ fn every_takedown_comes_before_any_reversal_and_the_ends_after_both() {
             present: true,
             exp: None,
         }],
-        ..record("did:plc:first")
+        ..record("did:plc:firstzaaaaaaaaaaaaaaaaaa")
     };
-    let reversed = record("did:plc:second");
+    let reversed = record("did:plc:secondzaaaaaaaaaaaaaaaaa");
     let ended = TeamRecord {
         taken_down: true,
         until: Some(rfc(at(2))),
-        ..record("did:plc:third")
+        ..record("did:plc:thirdzaaaaaaaaaaaaaaaaaa")
     };
     let down = TeamRecord {
         taken_down: true,
         permanent: true,
-        ..record("did:plc:fourth")
+        ..record("did:plc:fourthzaaaaaaaaaaaaaaaaa")
     };
     let p = plan(
         &[
@@ -444,7 +495,7 @@ fn the_export_reads_removal_from_the_latest_row_unless_states_are_given() {
     assert!(e.removed(ACCT));
     e.labels.push(row("!takedown", true, 7));
     assert!(!e.removed(ACCT), "negated later");
-    assert!(!e.removed("did:plc:other"));
+    assert!(!e.removed("did:plc:otherzaaaaaaaaaaaaaaaaaa"));
     e.takedown_states = Some(BTreeMap::from([(ACCT.to_owned(), "abandoned".to_owned())]));
     assert!(e.removed(ACCT), "prism's state decides");
     e.takedown_states = Some(BTreeMap::new());
@@ -455,21 +506,38 @@ fn the_export_reads_removal_from_the_latest_row_unless_states_are_given() {
 #[test]
 fn emit_bodies_name_the_subject_and_the_moderator_and_carry_durations() {
     let step = |subject: &str, action| Step::new(Stage::Takedowns, subject, action, "");
-    let b = emit_body(&step(ACCT, takedown(Some(3))), None, "did:plc:mod").unwrap();
+    let b = emit_body(
+        &step(ACCT, takedown(Some(3))),
+        None,
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
     assert_eq!(b["subject"], json!({"$type": REPO_REF, "did": ACCT}));
     assert_eq!(
         b["event"]["$type"],
         json!(format!("{DEFS}#modEventTakedown"))
     );
     assert_eq!(b["event"]["durationInHours"], json!(3));
-    assert_eq!(b["createdBy"], json!("did:plc:mod"));
-    let b = emit_body(&step(POST, takedown(None)), Some("bafycid"), "did:plc:mod").unwrap();
+    assert_eq!(b["createdBy"], json!("did:plc:modzaaaaaaaaaaaaaaaaaaaa"));
+    let b = emit_body(
+        &step(POST, takedown(None)),
+        Some("bafycid"),
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
     assert_eq!(
         b["subject"],
         json!({"$type": STRONG_REF, "uri": POST, "cid": "bafycid"})
     );
     assert!(b["event"].get("durationInHours").is_none());
-    assert!(emit_body(&step(POST, Action::Reverse), None, "did:plc:mod").is_err());
+    assert!(
+        emit_body(
+            &step(POST, Action::Reverse),
+            None,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa"
+        )
+        .is_err()
+    );
     let b = emit_body(
         &step(
             ACCT,
@@ -478,7 +546,7 @@ fn emit_bodies_name_the_subject_and_the_moderator_and_carry_durations() {
             },
         ),
         None,
-        "did:plc:mod",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
     )
     .unwrap();
     assert_eq!(b["event"]["sticky"], json!(true));
@@ -492,7 +560,7 @@ fn emit_bodies_name_the_subject_and_the_moderator_and_carry_durations() {
             },
         ),
         None,
-        "did:plc:mod",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
     )
     .unwrap();
     assert_eq!(b["event"]["createLabelVals"], json!(["spam"]));
@@ -529,7 +597,7 @@ async fn the_replay_runs_only_between_release_labels_and_restore_done(pool: PgPo
 // ---------------------------------------------------------------------------
 
 const CAIRN_DID: &str = "did:web:cairn.test";
-const MOD_DID: &str = "did:plc:moderatoraaaa";
+const MOD_DID: &str = "did:plc:moderatoraaaazaaaaaaaaaa";
 
 #[derive(Default)]
 struct Seen {

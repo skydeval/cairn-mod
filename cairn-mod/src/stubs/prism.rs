@@ -4,7 +4,7 @@
 //!
 //! ```json
 //! {"publicScope": "community",
-//!  "members": {"did:plc:a": "member"},
+//!  "members": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": "member"},
 //!  "records": {"at://…": {"cid": "…", "value": {…}, "indexedAt": "…",
 //!                         "live": {"cid": "…", "at": "…"}, "pending": false,
 //!                         "verified": true, "answerUri": "at://…"}},
@@ -383,7 +383,9 @@ async fn read_trusted_verifier(
     let (Some(url), Some(aud)) = (input["url"].as_str(), input["aud"].as_str()) else {
         return xrpc_error(400, "InvalidRequest");
     };
-    let iss = st["prismDid"].as_str().unwrap_or("did:plc:prismstub");
+    let iss = st["prismDid"]
+        .as_str()
+        .unwrap_or("did:plc:prismstubzaaaaaaaaaaaaaa");
     let key = std::sync::Arc::new(prism_key(&st));
     let key_did = key.did_key();
     let signer = crate::auth::outbound::ServiceSigner::bare(

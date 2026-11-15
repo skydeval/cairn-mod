@@ -22,8 +22,12 @@ fn names(v: &Value) -> Vec<String> {
 #[crate::testing::cairn_test]
 async fn sets_round_trip(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let (s, v) = e
         .post(UPSERT_SET, &json!({"name": "a_set"}), Some(&m))
         .await;
@@ -160,7 +164,9 @@ async fn sets_round_trip(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn equal_times_page_without_skips(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     for n in ["s01", "s02", "s03", "s04", "s05"] {
         e.post(UPSERT_SET, &json!({"name": n}), Some(&m)).await;
     }
@@ -194,13 +200,13 @@ async fn equal_times_page_without_skips(pool: PgPool) {
 async fn delete_and_add_race_cleanly(pool: PgPool) {
     for round in 0..10 {
         let name = format!("race{round}");
-        sets::upsert(&pool, 1, "did:plc:m", &name, None)
+        sets::upsert(&pool, 1, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", &name, None)
             .await
             .unwrap();
         let vals = vec!["v".to_owned()];
         let (a, d) = tokio::join!(
-            sets::add_values(&pool, 1, "did:plc:m", &name, &vals),
-            sets::delete_set(&pool, 1, "did:plc:m", &name),
+            sets::add_values(&pool, 1, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", &name, &vals),
+            sets::delete_set(&pool, 1, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", &name),
         );
         d.unwrap();
         if let Err(e) = a {
@@ -216,7 +222,9 @@ async fn delete_and_add_race_cleanly(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn each_labelers_origin_has_its_own_sets(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let l2 = e.second_labeler().await;
     for (env_post, vals) in [(false, json!(["p1", "p2"])), (true, json!(["e1"]))] {
         let up = json!({"name": "shared"});

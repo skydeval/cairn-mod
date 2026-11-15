@@ -23,11 +23,17 @@ async fn rows(pool: &PgPool) -> i64 {
 #[crate::testing::cairn_test]
 async fn roles(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let a = e.member("did:plc:a", Role::Admin).await;
-    let x = e.issuer("did:plc:x");
-    let q = "moderatorDid=did:plc:m";
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let x = e.issuer("did:plc:xzaaaaaaaaaaaaaaaaaaaaaa");
+    let q = "moderatorDid=did:plc:mzaaaaaaaaaaaaaaaaaaaaaa";
     for who in [&t, &m] {
         for nsid in [GET_LIVE_STATS, GET_HISTORICAL_STATS] {
             let (s, v) = e.get(nsid, q, Some(who)).await;
@@ -68,11 +74,13 @@ async fn roles(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn live_stats(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Admin).await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let (s, v) = e.get(GET_LIVE_STATS, "", Some(&a)).await;
     assert_eq!((s, v), (200, json!({"stats": {}})));
     R::new(
-        &TestSubject::account("did:plc:s"),
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
         SPAM,
         db_now(&pool).await,
     )
@@ -92,7 +100,7 @@ async fn live_stats(pool: PgPool) {
     assert!(st.get("actionRate").is_none(), "null omitted");
     for q in [
         "reportTypes=tools.ozone.report.defs%23reasonMisleadingSpam",
-        "queueId=-1&moderatorDid=did:plc:a",
+        "queueId=-1&moderatorDid=did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
     ] {
         let (s, v) = e.get(GET_LIVE_STATS, q, Some(&a)).await;
         assert_eq!((s, v), (200, json!({"stats": {}})), "{q}");
@@ -106,14 +114,20 @@ async fn live_stats(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Admin).await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let l2 = e.second_labeler().await;
     let now = db_now(&pool).await;
-    R::new(&TestSubject::account("did:plc:s"), SPAM, now)
-        .insert(&pool)
-        .await;
+    R::new(
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
+        SPAM,
+        now,
+    )
+    .insert(&pool)
+    .await;
     for n in ["t", "u"] {
-        let r = R::new(&TestSubject::account(&format!("did:plc:{n}")), SPAM, now)
+        let r = R::new(&TestSubject::account(&crate::testing::plc(n)), SPAM, now)
             .insert(&pool)
             .await;
         sqlx::query("UPDATE report SET labeler_id = 2 WHERE id = $1")
@@ -148,7 +162,9 @@ async fn each_origin_serves_its_labelers_stats(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn historical_paging(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let d = day();
     crate::stats::refresh::refresh(&pool, 1, d, d + TimeDelta::days(2), &[])
         .await
@@ -229,7 +245,9 @@ async fn historical_paging(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn refresh_rules(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let today = db_today(&pool).await;
     let tomorrow = (today + TimeDelta::days(1)).to_string();
     let post = |s: &str, e2: &str| json!({"startDate": s, "endDate": e2});
@@ -282,10 +300,12 @@ async fn refresh_rules(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn list_queues_serves_live_rows(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let q1 = queue(&pool, "Q1").await;
     R::new(
-        &TestSubject::account("did:plc:s"),
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
         "tools.ozone.report.defs#reasonHarassmentTargeted",
         db_now(&pool).await,
     )
@@ -321,10 +341,12 @@ async fn list_queues_serves_live_rows(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn reporter_stats_params(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    let rep = "did:plc:rep";
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let rep = "did:plc:repzaaaaaaaaaaaaaaaaaaaa";
     R::new(
-        &TestSubject::account("did:plc:s"),
+        &TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
         SPAM,
         at(db_today(&pool).await, 0, 0),
     )
@@ -334,7 +356,7 @@ async fn reporter_stats_params(pool: PgPool) {
     let (s, v) = e
         .get(
             GET_REPORTER_STATS,
-            &format!("dids={rep}&dids=did:plc:none"),
+            &format!("dids={rep}&dids=did:plc:nonezaaaaaaaaaaaaaaaaaaa"),
             Some(&t),
         )
         .await;
@@ -343,7 +365,9 @@ async fn reporter_stats_params(pool: PgPool) {
     assert_eq!(v["stats"][0]["accountReportCount"], 1);
     let (s, _) = e.get(GET_REPORTER_STATS, "", Some(&t)).await;
     assert_eq!(s, 400);
-    let many: Vec<String> = (0..101).map(|i| format!("dids=did:plc:r{i}")).collect();
+    let many: Vec<String> = (0..101)
+        .map(|i| format!("dids=did:plc:rzaaaaaaaaaaaaaaaaaaaaaa{i}"))
+        .collect();
     let (s, _) = e.get(GET_REPORTER_STATS, &many.join("&"), Some(&t)).await;
     assert_eq!(s, 400);
     let (s, _) = e.get(GET_REPORTER_STATS, "dids=notadid", Some(&t)).await;
@@ -359,7 +383,9 @@ async fn reporter_stats_params(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn timeline_params(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let (s, _) = e.get(GET_ACCOUNT_TIMELINE, "", Some(&t)).await;
     assert_eq!(s, 400);
     let (s, _) = e.get(GET_ACCOUNT_TIMELINE, "did=nope", Some(&t)).await;

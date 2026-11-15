@@ -494,7 +494,7 @@ mod tests {
     /// is public whatever posts its action concerns.
     #[test]
     fn routing_by_subject() {
-        let did = "did:plc:author";
+        let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
         let private =
             Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap();
         let public = Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap();
@@ -507,14 +507,14 @@ mod tests {
         }
         // Any tools.kryphocron.* collection, as prism binds it; nothing else.
         assert_eq!(
-            kind_for_uri("at://did:plc:a/tools.kryphocron.graph.other/x"),
+            kind_for_uri("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.graph.other/x"),
             LabelerKind::Private
         );
         for uri in [
-            "did:plc:a",
-            "at://did:plc:a",
-            "at://did:plc:a/app.bsky.actor.profile/self",
-            "at://did:plc:a/tools.kryphocronx.feed.post/x",
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.actor.profile/self",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocronx.feed.post/x",
             "at://tools.kryphocron.feed.postPrivate",
             "tools.kryphocron.feed.postPrivate",
         ] {
@@ -533,7 +533,7 @@ mod tests {
     /// whose keys are not loaded is `503 LabelerKeyUnavailable`.
     #[test]
     fn routing_per_labeler() {
-        let did = "did:plc:author";
+        let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
         let private =
             Subject::record(&format!("at://{did}/tools.kryphocron.feed.postPrivate/3k")).unwrap();
         let public = Subject::record(&format!("at://{did}/app.bsky.feed.post/3k")).unwrap();
@@ -580,7 +580,7 @@ mod tests {
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k.clone());
         let held = l.clone();
-        let account = Subject::account("did:plc:author").unwrap();
+        let account = Subject::account("did:plc:authorzaaaaaaaaaaaaaaaaa").unwrap();
         assert_eq!(
             held.route(7, &account).unwrap_err(),
             RouteError::Unavailable
@@ -588,8 +588,10 @@ mod tests {
         l.refresh_others(&[(7, ("did:web:new".into(), k.clone()), None)]);
         assert_eq!(held.route(7, &account).unwrap().did, "did:web:new");
         assert!(held.has_labeler(7));
-        let private =
-            Subject::record("at://did:plc:author/tools.kryphocron.feed.postPrivate/3k").unwrap();
+        let private = Subject::record(
+            "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k",
+        )
+        .unwrap();
         assert_eq!(held.route(7, &private).unwrap_err(), RouteError::NoTwin);
         l.refresh_others(&[]);
         assert!(!held.has_labeler(7));

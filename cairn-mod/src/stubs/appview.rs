@@ -8,7 +8,7 @@
 //!  "takedowns": {"<subject key>": {"applied": true, "ref": "…"}},
 //!  "push": {"delayMs": 0, "fail": [502], "ignore": false},
 //!  "records": {"at://…": {"cid": "…"}},
-//!  "profiles": {"did:plc:a": {"did": "did:plc:a", "handle": "a.test"}},
+//!  "profiles": {"did:plc:azaaaaaaaaaaaaaaaaaaaaaa": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "handle": "a.test"}},
 //!  "answers": {"<nsid>": {…}}}
 //! ```
 //!

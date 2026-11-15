@@ -37,7 +37,7 @@ async fn queue(pool: &PgPool, enabled: bool) -> i32 {
         "INSERT INTO report_queue
              (name, subject_types, report_types, recommended_policies, recommended_labels,
               created_by, created_at, updated_at, enabled)
-         VALUES (gen_random_uuid()::text, '{account}', '{}', '{}', '{}', 'did:plc:admin',
+         VALUES (gen_random_uuid()::text, '{account}', '{}', '{}', '{}', 'did:plc:adminzaaaaaaaaaaaaaaaaaa',
                  clock_timestamp(), clock_timestamp(), $1)
          RETURNING id",
     )
@@ -52,9 +52,13 @@ async fn queue(pool: &PgPool, enabled: bool) -> i32 {
 #[crate::testing::cairn_test]
 async fn simultaneous_temporary_claims(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Triage).await;
-    let b = e.member("did:plc:b", Role::Triage).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:s"))
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let b = e
+        .member("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let body = json!({"reportId": r});
@@ -93,9 +97,13 @@ async fn simultaneous_temporary_claims(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn permanent_claims(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Triage).await;
-    let b = e.member("did:plc:b", Role::Triage).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:s"))
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let b = e
+        .member("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     // b's viewer claim, then a's permanent claim takes it over.
@@ -111,9 +119,9 @@ async fn permanent_claims(pool: PgPool) {
         )
         .await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["did"], "did:plc:a");
+    assert_eq!(v["did"], "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     assert!(v.get("endAt").is_none(), "permanent");
-    assert_eq!(v["moderator"]["did"], "did:plc:a");
+    assert_eq!(v["moderator"]["did"], "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(
         count(&pool, "SELECT count(*) FROM moderator_assignment").await,
         1,
@@ -121,14 +129,17 @@ async fn permanent_claims(pool: PgPool) {
     );
     assert_eq!(
         report(&pool, r).await,
-        ("assigned".to_owned(), Some("did:plc:a".to_owned()))
+        (
+            "assigned".to_owned(),
+            Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".to_owned())
+        )
     );
     assert_eq!(
         activities(&pool, r).await,
         vec![(
             "assignmentActivity".to_owned(),
             Some("open".to_owned()),
-            Some(json!({"assignedTo": "did:plc:a"}))
+            Some(json!({"assignedTo": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"}))
         )]
     );
     // Again: kept, no new activity (already assigned).
@@ -153,7 +164,7 @@ async fn permanent_claims(pool: PgPool) {
         assert_eq!((s, v["error"].as_str()), (400, Some("AlreadyAssigned")));
     }
     // An escalated report: claimed, stays escalated, no activity.
-    let (esc, _) = ReportFixture::new(&TestSubject::account("did:plc:t"))
+    let (esc, _) = ReportFixture::new(&TestSubject::account("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa"))
         .status("escalated")
         .insert(&pool)
         .await;
@@ -167,7 +178,10 @@ async fn permanent_claims(pool: PgPool) {
     assert_eq!(s, 200);
     assert_eq!(
         report(&pool, esc).await,
-        ("escalated".to_owned(), Some("did:plc:b".to_owned()))
+        (
+            "escalated".to_owned(),
+            Some("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa".to_owned())
+        )
     );
     assert!(activities(&pool, esc).await.is_empty());
 }
@@ -178,22 +192,27 @@ async fn permanent_claims(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn claim_refusals(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    e.member("did:plc:other", Role::Triage).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:s"))
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    e.member("did:plc:otherzaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let off = queue(&pool, false).await;
     for (who, body, want) in [
         (
             &m,
-            json!({"reportId": r, "did": "did:plc:other"}),
+            json!({"reportId": r, "did": "did:plc:otherzaaaaaaaaaaaaaaaaaa"}),
             (403, "Forbidden"),
         ),
         (
             &admin,
-            json!({"reportId": r, "did": "did:plc:nobody"}),
+            json!({"reportId": r, "did": "did:plc:nobodyzaaaaaaaaaaaaaaaaa"}),
             (400, "InvalidAssignment"),
         ),
         (&m, json!({"reportId": r + 9}), (400, "InvalidAssignment")),
@@ -213,17 +232,20 @@ async fn claim_refusals(pool: PgPool) {
     let (s, v) = e
         .post(
             ASSIGN_MODERATOR,
-            &json!({"reportId": r, "did": "did:plc:other", "isPermanent": true}),
+            &json!({"reportId": r, "did": "did:plc:otherzaaaaaaaaaaaaaaaaaa", "isPermanent": true}),
             Some(&admin),
         )
         .await;
-    assert_eq!((s, v["did"].as_str()), (200, Some("did:plc:other")));
+    assert_eq!(
+        (s, v["did"].as_str()),
+        (200, Some("did:plc:otherzaaaaaaaaaaaaaaaaaa"))
+    );
     // The activity is the admin's.
     let by: String = sqlx::query_scalar("SELECT created_by FROM report_activity")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(by, "did:plc:admin");
+    assert_eq!(by, "did:plc:adminzaaaaaaaaaaaaaaaaaa");
 }
 
 /// Unclaim of a queue claim requeues it with a `queueActivity`; of one
@@ -232,10 +254,14 @@ async fn claim_refusals(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn unclaiming(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Moderator).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let q = queue(&pool, true).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:s"))
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:szaaaaaaaaaaaaaaaaaaaaaa"))
         .status("queued")
         .queue(q)
         .insert(&pool)
@@ -261,7 +287,7 @@ async fn unclaiming(pool: PgPool) {
     assert_eq!(acts[2].0, "unassignmentActivity");
     assert_eq!(
         acts[2].2,
-        Some(json!({"unassignedFrom": "did:plc:a", "nextStatus": "queued"}))
+        Some(json!({"unassignedFrom": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "nextStatus": "queued"}))
     );
     let note: String = sqlx::query_scalar(
         "SELECT internal_note FROM report_activity WHERE activity_type = 'unassignmentActivity'",
@@ -269,7 +295,10 @@ async fn unclaiming(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(note, "Report unassigned from did:plc:a.");
+    assert_eq!(
+        note,
+        "Report unassigned from did:plc:azaaaaaaaaaaaaaaaaaaaaaa."
+    );
     let (s, v) = e
         .post(UNASSIGN_MODERATOR, &json!({"reportId": r}), Some(&t))
         .await;
@@ -280,7 +309,7 @@ async fn unclaiming(pool: PgPool) {
     assert_eq!((s, v["error"].as_str()), (400, Some("InvalidAssignment")));
 
     // Without a queue on the claim: back to open.
-    let (r2, _) = ReportFixture::new(&TestSubject::account("did:plc:u"))
+    let (r2, _) = ReportFixture::new(&TestSubject::account("did:plc:uzaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     e.post(
@@ -298,12 +327,12 @@ async fn unclaiming(pool: PgPool) {
         ["assignmentActivity", "unassignmentActivity"]
     );
     // An expired temporary claim is not active.
-    let (r3, _) = ReportFixture::new(&TestSubject::account("did:plc:w"))
+    let (r3, _) = ReportFixture::new(&TestSubject::account("did:plc:wzaaaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     sqlx::query(
         "INSERT INTO moderator_assignment (did, report_id, start_at, end_at)
-         VALUES ('did:plc:a', $1, clock_timestamp() - interval '1 hour',
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $1, clock_timestamp() - interval '1 hour',
                  clock_timestamp() - interval '1 minute')",
     )
     .bind(r3)
@@ -324,19 +353,21 @@ async fn unclaiming(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_permanent_claim_stops_a_purge(pool: PgPool) {
     let e = env(&pool).await;
-    let a = e.member("did:plc:a", Role::Triage).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:gone"))
+    let a = e
+        .member("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account("did:plc:gonezaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     sqlx::query(
-        "INSERT INTO tracked_account (did, purging_at) VALUES ('did:plc:gone', clock_timestamp())",
+        "INSERT INTO tracked_account (did, purging_at) VALUES ('did:plc:gonezaaaaaaaaaaaaaaaaaaa', clock_timestamp())",
     )
     .execute(&pool)
     .await
     .unwrap();
     let purging = || async {
         sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-            "SELECT purging_at FROM tracked_account WHERE did = 'did:plc:gone'",
+            "SELECT purging_at FROM tracked_account WHERE did = 'did:plc:gonezaaaaaaaaaaaaaaaaaaa'",
         )
         .fetch_one(&pool)
         .await
@@ -359,14 +390,18 @@ async fn a_permanent_claim_stops_a_purge(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn listing_claims(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let mut reports = Vec::new();
     for i in 0..7 {
         reports.push(
-            ReportFixture::new(&TestSubject::account(&format!("did:plc:s{i}")))
-                .insert(&pool)
-                .await
-                .0,
+            ReportFixture::new(&TestSubject::account(&crate::testing::plc(&format!(
+                "s{i}"
+            ))))
+            .insert(&pool)
+            .await
+            .0,
         );
     }
     for (i, r) in reports.iter().enumerate() {
@@ -379,7 +414,11 @@ async fn listing_claims(pool: PgPool) {
             "INSERT INTO moderator_assignment (did, report_id, start_at, end_at)
              VALUES ($1, $2, clock_timestamp() - interval '1 hour', {end})"
         ))
-        .bind(if i < 4 { "did:plc:x" } else { "did:plc:y" })
+        .bind(if i < 4 {
+            "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa"
+        } else {
+            "did:plc:yzaaaaaaaaaaaaaaaaaaaaaa"
+        })
         .bind(r)
         .execute(&pool)
         .await
@@ -406,7 +445,11 @@ async fn listing_claims(pool: PgPool) {
     let (_, v) = e.get(GET_ASSIGNMENTS, "onlyActive=false", Some(&t)).await;
     assert_eq!(ids(&v).len(), 7);
     let (_, v) = e
-        .get(GET_ASSIGNMENTS, "dids=did:plc:y&onlyActive=false", Some(&t))
+        .get(
+            GET_ASSIGNMENTS,
+            "dids=did:plc:yzaaaaaaaaaaaaaaaaaaaaaa&onlyActive=false",
+            Some(&t),
+        )
         .await;
     assert_eq!(ids(&v).len(), 3);
     let (_, v) = e
@@ -464,17 +507,22 @@ async fn skewed_child() {
     };
     let pool = crate::db::connect(&url).await.unwrap();
     skew::assert_skewed(&pool, offset).await;
-    let (r, _) = ReportFixture::new(&TestSubject::account(&format!("did:plc:k{}", offset.abs())))
-        .insert(&pool)
-        .await;
+    let (r, _) = ReportFixture::new(&TestSubject::account(&crate::testing::plc(&format!(
+        "k{}",
+        offset.abs()
+    ))))
+    .insert(&pool)
+    .await;
     let c = Claim {
         report_id: r,
-        did: "did:plc:a".into(),
+        did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         queue_id: None,
         permanent: false,
     };
     let before = skew::db_clock(&pool).await;
-    let row = claim_as(&pool, &c, "did:plc:a", 5).await.unwrap();
+    let row = claim_as(&pool, &c, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", 5)
+        .await
+        .unwrap();
     let after = skew::db_clock(&pool).await;
     skew::assert_db_time(row.start_at, before, after);
     assert_eq!(row.end_at, Some(row.start_at + Duration::minutes(5)));

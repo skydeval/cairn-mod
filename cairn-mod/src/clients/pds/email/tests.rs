@@ -39,7 +39,7 @@ async fn setup() -> (StubServer, PdsClient, Url) {
 
 fn email() -> EmailInput<'static> {
     EmailInput {
-        recipient_did: "did:plc:member",
+        recipient_did: "did:plc:memberzaaaaaaaaaaaaaaaaa",
         content: "Your post was removed.",
         subject: "A moderation notice",
         sender_did: PUBLIC_DID,
@@ -135,7 +135,7 @@ async fn send_email_token_and_body() {
         assert_eq!(
             body,
             serde_json::json!({
-                "recipientDid": "did:plc:member",
+                "recipientDid": "did:plc:memberzaaaaaaaaaaaaaaaaa",
                 "content": "Your post was removed.",
                 "subject": "A moderation notice",
                 "senderDid": PUBLIC_DID,

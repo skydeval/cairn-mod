@@ -287,17 +287,26 @@ mod tests {
     fn a_pre_added_subject_holds_its_frames_until_commit() {
         let set = TrackedSet::new();
         let mut rx = set.register("wss://r");
-        let uri = "at://did:plc:a/app.bsky.feed.post/1";
+        let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
         assert_eq!(set.uri_class(uri), Class::Untracked);
-        let guard = set.pre_add(Some(uri), "did:plc:a");
+        let guard = set.pre_add(Some(uri), "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(set.uri_class(uri), Class::Pending);
-        assert_eq!(set.did_class("did:plc:a"), Class::Pending);
-        set.hold("wss://r", commit(7, "did:plc:a", "1"));
-        set.hold("wss://r", commit(9, "did:plc:a", "1"));
+        assert_eq!(
+            set.did_class("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+            Class::Pending
+        );
+        set.hold(
+            "wss://r",
+            commit(7, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
+        );
+        set.hold(
+            "wss://r",
+            commit(9, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
+        );
         assert_eq!(set.lowest_held("wss://r"), Some(7));
         assert_eq!(set.lowest_held("wss://other"), None);
         // Another event's commit releases nothing still pending.
-        set.committed(None, "did:plc:b");
+        set.committed(None, "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa");
         assert!(rx.try_recv().is_err());
         guard.committed();
         assert_eq!(set.uri_class(uri), Class::Tracked);
@@ -310,9 +319,12 @@ mod tests {
     fn a_failed_event_drops_its_entries_and_held_frames() {
         let set = TrackedSet::new();
         let mut rx = set.register("wss://r");
-        let uri = "at://did:plc:a/app.bsky.feed.post/1";
-        let guard = set.pre_add(Some(uri), "did:plc:a");
-        set.hold("wss://r", commit(7, "did:plc:a", "1"));
+        let uri = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
+        let guard = set.pre_add(Some(uri), "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+        set.hold(
+            "wss://r",
+            commit(7, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
+        );
         drop(guard);
         assert_eq!(set.uri_class(uri), Class::Untracked);
         assert!(rx.try_recv().is_err(), "discarded");
@@ -323,9 +335,18 @@ mod tests {
     fn two_pre_adds_hold_until_both_settle() {
         let set = TrackedSet::new();
         let mut rx = set.register("wss://r");
-        let a = set.pre_add(Some("at://did:plc:a/app.bsky.feed.post/1"), "did:plc:a");
-        let b = set.pre_add(Some("at://did:plc:a/app.bsky.feed.post/2"), "did:plc:a");
-        set.hold("wss://r", commit(5, "did:plc:a", "1"));
+        let a = set.pre_add(
+            Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1"),
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        let b = set.pre_add(
+            Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2"),
+            "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        );
+        set.hold(
+            "wss://r",
+            commit(5, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
+        );
         a.committed();
         assert!(rx.try_recv().is_err(), "the DID is still pending for b");
         drop(b);

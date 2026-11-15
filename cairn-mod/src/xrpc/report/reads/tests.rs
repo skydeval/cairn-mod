@@ -44,14 +44,14 @@ impl R {
     async fn insert(&self, pool: &PgPool) -> i64 {
         let ev = EventFixture::new("modEventReport", &self.subject)
             .report_type(self.report_type)
-            .by("did:plc:reporter")
+            .by("did:plc:reporterzaaaaaaaaaaaaaaa")
             .insert(pool)
             .await;
         sqlx::query_scalar(
             "INSERT INTO report
                  (event_id, queue_id, is_muted, status, report_type, did, record_path,
                   reporter_did, created_at, updated_at, assigned_to, assigned_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'did:plc:reporter', $8, $9, $10,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'did:plc:reporterzaaaaaaaaaaaaaaa', $8, $9, $10,
                      CASE WHEN $10::text IS NULL THEN NULL ELSE $9 END)
              RETURNING id",
         )
@@ -76,7 +76,7 @@ async fn strict_queue(pool: &PgPool, name: &str) -> i32 {
         "INSERT INTO report_queue
              (name, subject_types, report_types, recommended_policies, recommended_labels,
               created_by, created_at, updated_at, enabled, strict_access)
-         VALUES ($1, '{record}', $2, '{}', '{}', 'did:plc:admin', clock_timestamp(),
+         VALUES ($1, '{record}', $2, '{}', '{}', 'did:plc:adminzaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), true, true)
          RETURNING id",
     )
@@ -105,13 +105,15 @@ fn sorted(mut v: Vec<i64>) -> Vec<i64> {
 #[crate::testing::cairn_test]
 async fn each_filter_matches_what_it_should(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     // Whole seconds, so the stored (microsecond) times equal these.
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(10);
-    let a_post = TestSubject::private_post("did:plc:a", "1");
-    let a_pub = TestSubject::public_post("did:plc:a", "2");
-    let a_acct = TestSubject::account("did:plc:a");
-    let b_post = TestSubject::private_post("did:plc:b", "1");
+    let a_post = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let a_pub = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let a_acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let b_post = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "1");
     let post = R::new(a_post.clone(), base).insert(&pool).await;
     let public = R::new(a_pub.clone(), base + Duration::hours(1))
         .insert(&pool)
@@ -140,7 +142,7 @@ async fn each_filter_matches_what_it_should(pool: PgPool) {
     .await;
     let claimed = R {
         status: "assigned",
-        assigned_to: Some("did:plc:mod"),
+        assigned_to: Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa"),
         ..R::new(b_post.clone(), base + Duration::hours(6))
     }
     .insert(&pool)
@@ -167,9 +169,12 @@ async fn each_filter_matches_what_it_should(pool: PgPool) {
         ),
         ("status=open&queueId=7".to_owned(), vec![]),
         (format!("status=open&subject={a_uri}"), vec![post]),
-        ("status=open&subject=did:plc:a".to_owned(), vec![acct]),
         (
-            "status=open&did=did:plc:a".to_owned(),
+            "status=open&subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            vec![acct],
+        ),
+        (
+            "status=open&did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             vec![post, public, acct],
         ),
         ("status=open&subjectType=account".to_owned(), vec![acct]),
@@ -199,13 +204,17 @@ async fn each_filter_matches_what_it_should(pool: PgPool) {
             vec![public, acct],
         ),
         (
-            "status=assigned&assignedTo=did:plc:mod".to_owned(),
+            "status=assigned&assignedTo=did:plc:modzaaaaaaaaaaaaaaaaaaaa".to_owned(),
             vec![claimed],
         ),
-        ("status=assigned&assignedTo=did:plc:else".to_owned(), vec![]),
+        (
+            "status=assigned&assignedTo=did:plc:elsezaaaaaaaaaaaaaaaaaaa".to_owned(),
+            vec![],
+        ),
         // An undefined parameter is ignored.
         (
-            "status=open&reviewedBy=did:plc:x&subjectType=account".to_owned(),
+            "status=open&reviewedBy=did:plc:xzaaaaaaaaaaaaaaaaaaaaaa&subjectType=account"
+                .to_owned(),
             vec![acct],
         ),
     ] {
@@ -229,7 +238,7 @@ async fn each_filter_matches_what_it_should(pool: PgPool) {
     assert_eq!(s, 400, "21 collections");
 
     // A non-member is refused.
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     let (s, _) = e.get(QUERY_REPORTS, "status=open", Some(&stranger)).await;
     assert_eq!(s, 401);
     let (s, _) = e.get(GET_LATEST_REPORT, "", Some(&stranger)).await;
@@ -245,7 +254,9 @@ fn urlencoding(s: String) -> String {
 #[crate::testing::cairn_test]
 async fn paging_loses_and_repeats_nothing(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let base = Utc::now().trunc_subsecs(0) - Duration::days(1);
     let mut rows: Vec<(i64, DateTime<Utc>, DateTime<Utc>)> = Vec::new();
     for i in 0..130i64 {
@@ -254,7 +265,7 @@ async fn paging_loses_and_repeats_nothing(pool: PgPool) {
         let r = R {
             updated_at: updated,
             ..R::new(
-                TestSubject::private_post("did:plc:a", &i.to_string()),
+                TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string()),
                 created,
             )
         };
@@ -295,14 +306,25 @@ async fn paging_loses_and_repeats_nothing(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn strict_access_hides_listings_only(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
-    let m = e.member("did:plc:member", Role::Triage).await;
-    let x = e.member("did:plc:expired", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let m = e
+        .member("did:plc:memberzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let x = e
+        .member("did:plc:expiredzaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let s = strict_queue(&pool, "Strict").await;
     for (did, end) in [
-        ("did:plc:member", "NULL"),
-        ("did:plc:expired", "clock_timestamp() - interval '1 minute'"),
+        ("did:plc:memberzaaaaaaaaaaaaaaaaa", "NULL"),
+        (
+            "did:plc:expiredzaaaaaaaaaaaaaaaa",
+            "clock_timestamp() - interval '1 minute'",
+        ),
     ] {
         sqlx::query(&format!(
             "INSERT INTO moderator_assignment (did, queue_id, start_at, end_at)
@@ -318,7 +340,7 @@ async fn strict_access_hides_listings_only(pool: PgPool) {
         status: "queued",
         queue_id: s,
         ..R::new(
-            TestSubject::private_post("did:plc:a", "1"),
+            TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1"),
             Utc::now() - Duration::hours(1),
         )
     }
@@ -354,25 +376,36 @@ async fn strict_access_hides_listings_only(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn not_found_latest_and_actions(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let (s, v) = e.get(GET_LATEST_REPORT, "", Some(&t)).await;
     assert_eq!((s, v["error"].as_str()), (400, Some("NotFound")));
     let (s, v) = e.get(GET_REPORT, "id=99", Some(&t)).await;
     assert_eq!((s, v["error"].as_str()), (400, Some("NotFound")));
     let now = Utc::now();
-    let first = R::new(TestSubject::account("did:plc:a"), now)
-        .insert(&pool)
-        .await;
+    let first = R::new(
+        TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        now,
+    )
+    .insert(&pool)
+    .await;
     // An older report with a higher id is still the latest.
-    let second = R::new(TestSubject::account("did:plc:b"), now - Duration::days(1))
-        .insert(&pool)
-        .await;
+    let second = R::new(
+        TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"),
+        now - Duration::days(1),
+    )
+    .insert(&pool)
+    .await;
     let (s, v) = e.get(GET_LATEST_REPORT, "", Some(&t)).await;
     assert_eq!((s, v["report"]["id"].as_i64()), (200, Some(second)));
     assert!(v["report"].get("actions").is_none());
-    let action = EventFixture::new("modEventAcknowledge", &TestSubject::account("did:plc:a"))
-        .insert(&pool)
-        .await;
+    let action = EventFixture::new(
+        "modEventAcknowledge",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .insert(&pool)
+    .await;
     sqlx::query("UPDATE report SET action_event_ids = ARRAY[$2::bigint] WHERE id = $1")
         .bind(first)
         .bind(action)

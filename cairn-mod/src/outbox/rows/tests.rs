@@ -27,8 +27,8 @@ use crate::testing::OutboxFixture;
 use crate::testing::TestSubject;
 use crate::testing::log_capture::Capture;
 
-const AUTHOR: &str = "did:plc:author";
-const MODERATOR: &str = "did:plc:moderator";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const T_URL: &str = "https://pds.example";
 const T_DID: &str = "did:web:pds.example";
 const POST: &str = "app.bsky.feed.post";

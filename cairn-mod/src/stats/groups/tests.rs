@@ -50,10 +50,10 @@ fn other_keys() {
     };
     assert_eq!(unqueued.key(), "-1|null|null");
     let m = Group {
-        moderator_did: Some("did:plc:mod".into()),
+        moderator_did: Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
         ..Group::aggregate()
     };
-    assert_eq!(m.key(), "null|did:plc:mod|null");
+    assert_eq!(m.key(), "null|did:plc:modzaaaaaaaaaaaaaaaaaaaa|null");
     // JSON escaping as JSON.stringify.
     let odd = Group {
         report_types: Some(vec!["a\"b\\c\n".into()]),
@@ -72,7 +72,7 @@ fn a_request_selects_a_group_only_by_its_exact_form() {
                 ..Group::aggregate()
             },
             Group {
-                moderator_did: Some("did:plc:mod".into()),
+                moderator_did: Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
                 ..Group::aggregate()
             },
         ];
@@ -82,7 +82,11 @@ fn a_request_selects_a_group_only_by_its_exact_form() {
     let is_group = |g: Group| all.contains(&g.key());
     assert!(is_group(Group::of_request(None, None, &[])));
     assert!(is_group(Group::of_request(Some(3), None, &[])));
-    assert!(is_group(Group::of_request(None, Some("did:plc:mod"), &[])));
+    assert!(is_group(Group::of_request(
+        None,
+        Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa"),
+        &[]
+    )));
     let appeal = vec!["tools.ozone.report.defs#reasonAppeal".to_owned()];
     assert!(is_group(Group::of_request(None, None, &appeal)));
     // A reordered or unlisted array, or queue and moderator together.
@@ -94,7 +98,7 @@ fn a_request_selects_a_group_only_by_its_exact_form() {
     assert!(!is_group(Group::of_request(None, None, &unlisted)));
     assert!(!is_group(Group::of_request(
         Some(3),
-        Some("did:plc:mod"),
+        Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa"),
         &[]
     )));
 }
@@ -108,7 +112,7 @@ async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgP
                 "INSERT INTO report_queue (name, subject_types, report_types, recommended_policies,
                      recommended_labels, created_by, created_at, updated_at, enabled,
                      strict_access, deleted_at)
-                 VALUES ($1, '{account}', '{x}', '{}', '{}', 'did:plc:m', clock_timestamp(),
+                 VALUES ($1, '{account}', '{x}', '{}', '{}', 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                          clock_timestamp(), $2, $4, CASE WHEN $3 THEN clock_timestamp() END)
                  RETURNING id",
             )
@@ -126,10 +130,10 @@ async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgP
     queue("off", false, false, false).await;
     queue("gone", true, true, false).await;
     for (did, role, disabled) in [
-        ("did:plc:b-mod", "moderator", false),
-        ("did:plc:a-admin", "admin", false),
-        ("did:plc:c-triage", "triage", false),
-        ("did:plc:d-off", "moderator", true),
+        ("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa-mod", "moderator", false),
+        ("did:plc:azaaaaaaaaaaaaaaaaaaaaaa-admin", "admin", false),
+        ("did:plc:czaaaaaaaaaaaaaaaaaaaaaa-triage", "triage", false),
+        ("did:plc:dzaaaaaaaaaaaaaaaaaaaaaa-off", "moderator", true),
     ] {
         let role = crate::auth::roles::Role::parse(role).unwrap();
         crate::auth::roles::add_member(&pool, did, role)
@@ -153,9 +157,9 @@ async fn enumeration_skips_disabled_and_deleted_queues_and_non_members(pool: PgP
         format!("{live}|null|null"),
         format!("{strict}|null|null"),
         "-1|null|null".to_owned(),
-        "null|did:plc:a-admin|null".to_owned(),
-        "null|did:plc:b-mod|null".to_owned(),
-        "null|did:plc:c-triage|null".to_owned(),
+        "null|did:plc:azaaaaaaaaaaaaaaaaaaaaaa-admin|null".to_owned(),
+        "null|did:plc:bzaaaaaaaaaaaaaaaaaaaaaa-mod|null".to_owned(),
+        "null|did:plc:czaaaaaaaaaaaaaaaaaaaaaa-triage|null".to_owned(),
     ];
     expected.extend(OZONE_KEYS.iter().map(|k| (*k).to_owned()));
     assert_eq!(keys, expected);

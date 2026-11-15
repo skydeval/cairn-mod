@@ -12,7 +12,7 @@ fn return_to_admits_only_a_same_site_ui_path() {
         "/ui/queue",
         "/ui/queue?tag=a&cursor=2",
         "/ui/subject?subject=at%3A%2F%2Fdid%3Aplc%3Aa%2Fapp.bsky.feed.post%2F1",
-        "/ui/subject?subject=at://did:plc:a/app.bsky.feed.post/1",
+        "/ui/subject?subject=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
         "/ui/configure/policies#add-policy",
         "/ui?x=1",
     ] {
@@ -76,13 +76,22 @@ fn back_links_name_the_screen() {
     assert_eq!(label_of("/ui/configure/roles"), "Roles");
     assert_eq!(label_of("/ui/configure/sets"), "Configure");
     assert_eq!(label_of("/ui/teamx"), "Back");
-    assert_eq!(label_of("/ui/subject/standing?did=did:plc:a"), "Standing");
-    assert_eq!(label_of("/ui/subject?subject=did:plc:a"), "Subject");
     assert_eq!(
-        account_of("at://did:plc:a/app.bsky.feed.post/1"),
-        "did:plc:a"
+        label_of("/ui/subject/standing?did=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        "Standing"
     );
-    assert_eq!(account_of("did:plc:a"), "did:plc:a");
+    assert_eq!(
+        label_of("/ui/subject?subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        "Subject"
+    );
+    assert_eq!(
+        account_of("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1"),
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_eq!(
+        account_of("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"
+    );
     // Outside a request: no outcome, and the default way back.
     assert_eq!(outcome(), "");
     assert_eq!(

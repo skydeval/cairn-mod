@@ -24,8 +24,8 @@ use crate::model::snapshot::chain::{AppviewAnswer, IndexAnswer, IndexLive, Index
 use crate::relay::tracked::Class;
 use crate::telemetry::Redacted;
 
-pub(crate) const AUTHOR: &str = "did:plc:author";
-pub(crate) const REPORTER: &str = "did:plc:reporter";
+pub(crate) const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+pub(crate) const REPORTER: &str = "did:plc:reporterzaaaaaaaaaaaaaaa";
 pub(crate) const PDS: &str = "https://pds.example";
 pub(crate) const REASON: &str = "tools.ozone.report.defs#reasonOther";
 

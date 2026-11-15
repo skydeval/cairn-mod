@@ -24,7 +24,7 @@ use crate::testing::{LabelFixture, OutboxFixture, TestSubject};
 
 const PUBLIC: &str = "did:web:mod.example";
 const PRIVATE: &str = "did:web:labels-private.mod.example";
-const AUTHOR: &str = "did:plc:author";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 fn labelers() -> Labelers {
     Labelers::new(
@@ -85,7 +85,11 @@ async fn import_defaults(pool: &PgPool) -> Imported {
 /// Take `subject` down through today's event path: one `!takedown` label,
 /// signed and sequenced by the subject's labeler. Returns its `seq`.
 async fn takedown(pool: &PgPool, subject: Subject) -> i64 {
-    let mut ev = Event::new(EventType::Takedown, subject, "did:plc:moderator");
+    let mut ev = Event::new(
+        EventType::Takedown,
+        subject,
+        "did:plc:moderatorzaaaaaaaaaaaaaa",
+    );
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(uri) = ev.subject.uri() {
         ev.subject_cid = Some("bafyv1".into());
@@ -174,12 +178,16 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
     MIGRATOR.run(&pool).await.unwrap();
     indexes::build(&pool).await.unwrap();
     // The old binary keeps writing, in the old shapes.
-    let after_expand = OutboxFixture::account("did:plc:other")
+    let after_expand = OutboxFixture::account("did:plc:otherzaaaaaaaaaaaaaaaaaa")
         .legacy()
         .insert(&pool)
         .await;
     let account_check = reindex_check(&pool, None).await;
-    takedown(&pool, Subject::account("did:plc:taken").unwrap()).await;
+    takedown(
+        &pool,
+        Subject::account("did:plc:takenzaaaaaaaaaaaaaaaaaa").unwrap(),
+    )
+    .await;
     takedown(
         &pool,
         Subject::record(&TestSubject::private_post(AUTHOR, "4").uri().unwrap()).unwrap(),
@@ -364,7 +372,11 @@ async fn the_upgrade_changes_nothing_published(pool: PgPool) {
 
     // Each sequence continues: the next label of each identity is head + 1.
     assert_eq!(
-        takedown(&pool, Subject::account("did:plc:next").unwrap()).await,
+        takedown(
+            &pool,
+            Subject::account("did:plc:nextzaaaaaaaaaaaaaaaaaaa").unwrap()
+        )
+        .await,
         public_head + 1
     );
     assert_eq!(
@@ -412,7 +424,7 @@ async fn a_fresh_install_imports_and_backfills_nothing(pool: PgPool) {
 async fn the_backfill_resumes_and_is_idempotent(pool: PgPool) {
     import_defaults(&pool).await;
     let a = OutboxFixture::account(AUTHOR).legacy().insert(&pool).await;
-    let b = OutboxFixture::account("did:plc:b")
+    let b = OutboxFixture::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa")
         .legacy()
         .insert(&pool)
         .await;
@@ -548,7 +560,7 @@ async fn the_cache_reloads_on_notify_without_a_restart(pool: PgPool) {
                      default_setting, locales, position, state, updated_at, updated_by)
                  VALUES (1, $1, 'inform', 'none', 'warn',
                          '[{\"lang\": \"en\", \"name\": \"x\", \"description\": \"x\"}]',
-                         100, 'active', clock_timestamp(), 'did:plc:admin')",
+                         100, 'active', clock_timestamp(), 'did:plc:adminzaaaaaaaaaaaaaaaaaa')",
             )
             .bind(identifier)
             .execute(&mut *tx)
@@ -696,7 +708,7 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     // `member.role` may be null now; its CHECK still holds.
     sqlx::query(
         "INSERT INTO member (did, role, created_at, updated_at)
-         VALUES ('did:plc:owner', NULL, clock_timestamp(), clock_timestamp())",
+         VALUES ('did:plc:ownerzaaaaaaaaaaaaaaaaaa', NULL, clock_timestamp(), clock_timestamp())",
     )
     .execute(&pool)
     .await
@@ -704,7 +716,7 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
     assert!(
         sqlx::query(
             "INSERT INTO member (did, role, created_at, updated_at)
-             VALUES ('did:plc:x', 'owner', clock_timestamp(), clock_timestamp())",
+             VALUES ('did:plc:xzaaaaaaaaaaaaaaaaaaaaaa', 'owner', clock_timestamp(), clock_timestamp())",
         )
         .execute(&pool)
         .await

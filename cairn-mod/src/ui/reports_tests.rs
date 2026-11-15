@@ -27,9 +27,9 @@ use crate::testing::config_with;
 use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
 use crate::xrpc::emit_event::EmitRoute;
 
-pub(super) const ADMIN: &str = "did:plc:reportsadmin";
-pub(super) const MODERATOR: &str = "did:plc:reportsmoderator";
-pub(super) const TRIAGE: &str = "did:plc:reportstriage";
+pub(super) const ADMIN: &str = "did:plc:reportsadminzaaaaaaaaaaa";
+pub(super) const MODERATOR: &str = "did:plc:reportsmoderatorzaaaaaaa";
+pub(super) const TRIAGE: &str = "did:plc:reportstriagezaaaaaaaaaa";
 pub(super) const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 pub(super) const RUDE: &str = "tools.ozone.report.defs#reasonRude";
 pub(super) const SECRET_TEXT: &str = "SECRET-REPORT-WORDS";
@@ -286,7 +286,7 @@ pub(super) async fn queue(pool: &PgPool, name: &str, strict: bool) -> i32 {
         "INSERT INTO report_queue
              (name, subject_types, report_types, recommended_policies, recommended_labels,
               created_by, created_at, updated_at, enabled, strict_access)
-         VALUES ($1, '{account,record}', $2, '{}', '{}', 'did:plc:admin', clock_timestamp(),
+         VALUES ($1, '{account,record}', $2, '{}', '{}', 'did:plc:adminzaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), true, $3)
          RETURNING id",
     )
@@ -305,9 +305,9 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let q = queue(&pool, "Spam queue", false).await;
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(10);
     let at = |h: i64| Some(base + Duration::hours(h));
-    let post = TestSubject::public_post("did:plc:a", "1");
-    let private = TestSubject::private_post("did:plc:b", "2");
-    let acct = TestSubject::account("did:plc:c");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let private = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let acct = TestSubject::account("did:plc:czaaaaaaaaaaaaaaaaaaaaaa");
     let (p1, _) = ReportFixture {
         created_at: at(0),
         ..ReportFixture::new(&post)
@@ -417,7 +417,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
     let (_, html) = e.get("/ui/reports?status=queued", &t).await;
     assert_eq!(column(&html, 1), [post.uri_or_did()]);
     assert_eq!(column(&html, 2), [SPAM]);
-    assert_eq!(column(&html, 3), ["did:plc:reporter"]);
+    assert_eq!(column(&html, 3), ["did:plc:reporterzaaaaaaaaaaaaaaa"]);
     assert_eq!(column(&html, 4), ["queued"]);
     assert_eq!(column(&html, 5), ["Spam queue"]);
     assert_eq!(column(&html, 7), ["7h"]);
@@ -450,7 +450,7 @@ async fn each_filter_and_tab_lists_what_it_should(pool: PgPool) {
 async fn the_list_pages_and_swaps_its_results(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let post = TestSubject::public_post("did:plc:bulk", "1");
+    let post = TestSubject::public_post("did:plc:bulkzaaaaaaaaaaaaaaaaaaa", "1");
     let base = Utc::now().trunc_subsecs(0) - Duration::hours(2);
     let mut made = Vec::new();
     for i in 0..53 {
@@ -504,10 +504,10 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
     let e = env(&pool, false).await;
     let l2 = crate::testing::labelers::second_moderation_labeler(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:one"))
+    let (r1, _) = ReportFixture::new(&TestSubject::account("did:plc:onezaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
-    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:two"))
+    let (r2, ev2) = ReportFixture::new(&TestSubject::account("did:plc:twozaaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     for (table, id) in [("report", r2), ("moderation_event", ev2)] {
@@ -552,8 +552,8 @@ async fn the_list_and_detail_show_the_selected_labelers_reports(pool: PgPool) {
 async fn no_gated_field_reaches_the_list(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let private = TestSubject::private_post("did:plc:author", "3kpriv");
-    let public = TestSubject::public_post("did:plc:author", "3kpub");
+    let private = TestSubject::private_post("did:plc:authorzaaaaaaaaaaaaaaaaa", "3kpriv");
+    let public = TestSubject::public_post("did:plc:authorzaaaaaaaaaaaaaaaaa", "3kpub");
     VersionFixture::new(&private, CID_A)
         .value(cbor(json!({
             "$type": "tools.kryphocron.feed.postPrivate",
@@ -596,7 +596,7 @@ async fn strict_queues_are_hidden_from_the_selector(pool: PgPool) {
     let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
     let open = queue(&pool, "Open queue", false).await;
     let strict = queue(&pool, "Strict queue", true).await;
-    let post = TestSubject::public_post("did:plc:a", "1");
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
     let (in_strict, _) = ReportFixture::new(&post)
         .status("queued")
         .queue(strict)
@@ -644,11 +644,15 @@ async fn a_former_members_claim_is_marked(pool: PgPool) {
     let e = env(&pool, false).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
-    add_member(&pool, "did:plc:leaver", Role::Moderator)
+    add_member(&pool, "did:plc:leaverzaaaaaaaaaaaaaaaaa", Role::Moderator)
         .await
         .unwrap();
-    let post = TestSubject::public_post("did:plc:a", "1");
-    for who in [MODERATOR, "did:plc:leaver", "did:plc:nevermember"] {
+    let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    for who in [
+        MODERATOR,
+        "did:plc:leaverzaaaaaaaaaaaaaaaaa",
+        "did:plc:nevermemberzaaaaaaaaaaaa",
+    ] {
         ReportFixture {
             assigned_to: Some(who.to_owned()),
             ..ReportFixture::new(&post).status("assigned")
@@ -656,7 +660,7 @@ async fn a_former_members_claim_is_marked(pool: PgPool) {
         .insert(&pool)
         .await;
     }
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:leaver'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:leaverzaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
@@ -666,8 +670,8 @@ async fn a_former_members_claim_is_marked(pool: PgPool) {
     assert_eq!(
         claimed,
         [
-            "did:plc:leaver (former member)",
-            "did:plc:nevermember (former member)",
+            "did:plc:leaverzaaaaaaaaaaaaaaaaa (former member)",
+            "did:plc:nevermemberzaaaaaaaaaaaa (former member)",
             MODERATOR,
         ]
     );

@@ -8,8 +8,8 @@ use crate::model::safelink::primary::{add_rule, remove_rule, replace_rule, updat
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 
-const MOD: &str = "did:plc:mod";
-const MOD2: &str = "did:plc:mod2";
+const MOD: &str = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+const MOD2: &str = "did:plc:mod2zaaaaaaaaaaaaaaaaaaa";
 const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
 const MARKER: &str = "MARKERx9q";
 
@@ -495,7 +495,13 @@ async fn value_checks_refuse_before_any_write(pool: PgPool) {
 
 #[test]
 fn lexicon_bounds_name_the_field_only() {
-    assert!(lexicon_bounds(Some(&"s".repeat(128)), Some("did:plc:abc")).is_ok());
+    assert!(
+        lexicon_bounds(
+            Some(&"s".repeat(128)),
+            Some("did:plc:abczaaaaaaaaaaaaaaaaaaaa")
+        )
+        .is_ok()
+    );
     assert!(lexicon_bounds(None, None).is_ok());
     let e = lexicon_bounds(Some(&format!("{MARKER}{}", "s".repeat(128))), None).unwrap_err();
     assert_eq!(e.status().as_u16(), 400);
@@ -514,7 +520,7 @@ async fn the_caller_is_the_author_whatever_created_by_says(pool: PgPool) {
         MOD,
         M,
         &RuleInput {
-            created_by: Some("did:plc:someoneelse".into()),
+            created_by: Some("did:plc:someoneelsezaaaaaaaaaaaa".into()),
             ..rule("a.example", "domain", "block", "spam")
         },
     )

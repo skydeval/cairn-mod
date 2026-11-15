@@ -28,9 +28,9 @@ use crate::ui::session;
 use crate::ui::status::StatusSources;
 use crate::ui::{Flows, router};
 
-const ADMIN: &str = "did:plc:publishadmin";
-const OTHER_ADMIN: &str = "did:plc:otheradmin";
-const DID: &str = "did:plc:eulabeler";
+const ADMIN: &str = "did:plc:publishadminzaaaaaaaaaaa";
+const OTHER_ADMIN: &str = "did:plc:otheradminzaaaaaaaaaaaaa";
+const DID: &str = "did:plc:eulabelerzaaaaaaaaaaaaaa";
 const ORIGIN: &str = "https://eu.example";
 const OLD_KEY: &str = "did:key:zQ3sholdlabelkey";
 
@@ -682,10 +682,12 @@ async fn a_continue_without_the_starting_session_is_refused_and_exchanges_nothin
     assert!(e.record("app.bsky.labeler.service").is_null());
 
     // A member who is not an admin cannot start one.
-    crate::auth::roles::add_member(&pool, "did:plc:amoderator", Role::Moderator)
+    crate::auth::roles::add_member(&pool, "did:plc:amoderatorzaaaaaaaaaaaaa", Role::Moderator)
         .await
         .unwrap();
-    let t = session::create(&pool, "did:plc:amoderator").await.unwrap();
+    let t = session::create(&pool, "did:plc:amoderatorzaaaaaaaaaaaaa")
+        .await
+        .unwrap();
     let r = e
         .post(
             &format!("/ui/labelers/{}/publish", e.labeler),
@@ -1328,7 +1330,7 @@ async fn a_managed_account_publishes_its_profile_and_unpublish_restores_the_orig
         "description": "kept: cairn sets none",
         "avatar": {"$type": "blob", "ref": {"$link": white_cid}, "mimeType": "image/png",
                    "size": white.len()},
-        "pinnedPost": {"uri": "at://did:plc:eulabeler/app.bsky.feed.post/3k", "cid": "bafyreipinned"},
+        "pinnedPost": {"uri": "at://did:plc:eulabelerzaaaaaaaaaaaaaa/app.bsky.feed.post/3k", "cid": "bafyreipinned"},
         "createdAt": "2024-01-01T00:00:00.000Z"});
     let ocid = crate::model::record::check_version(&original, None)
         .unwrap()

@@ -13,7 +13,7 @@ use crate::testing::labelers::{
     NewIdentity, import_primary, insert_labeler, second_moderation_labeler,
 };
 
-const ADMIN: &str = "did:plc:lifecycleadmin";
+const ADMIN: &str = "did:plc:lifecycleadminzaaaaaaaaa";
 
 async fn n(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
@@ -326,7 +326,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
     let mut e = Event::new(
         EventType::Comment,
         Subject::account(subject).unwrap(),
-        "did:plc:mod",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
     );
     e.labeler_id = id;
     let mut tx = OrderedTx::begin(pool).await.unwrap();
@@ -338,7 +338,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
     let report: i64 = sqlx::query_scalar(
         "INSERT INTO report (event_id, queue_id, is_muted, status, report_type, did,
                              record_path, reporter_did, created_at, updated_at, labeler_id)
-         VALUES ($1, -1, false, 'open', 'x', $2, '', 'did:plc:r', clock_timestamp(),
+         VALUES ($1, -1, false, 'open', 'x', $2, '', 'did:plc:rzaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), $3)
          RETURNING id",
     )
@@ -351,7 +351,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
     sqlx::query(
         "INSERT INTO report_activity (report_id, activity_type, is_automated, created_by,
                                       created_at, labeler_id)
-         VALUES ($1, 'noteActivity', false, 'did:plc:mod', clock_timestamp(), $2)",
+         VALUES ($1, 'noteActivity', false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), $2)",
     )
     .bind(report)
     .bind(id)
@@ -378,7 +378,7 @@ async fn populate(pool: &PgPool, id: i64, did: &str, subject: &str) {
             subject_did: subject.into(),
             identifier: "x".into(),
             source: "manual".into(),
-            actor: "did:plc:mod".into(),
+            actor: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
             label_id: 1,
             ..NewLabelAction::default()
         },
@@ -467,10 +467,22 @@ async fn deleting_a_labeler_leaves_nothing_of_it_and_nothing_else_changes(pool: 
         None,
     )
     .await;
-    populate(&pool, x, L2_DID, "did:plc:x").await;
-    populate(&pool, x, L2_TWIN_DID, "did:plc:x2").await;
-    populate(&pool, y, "did:web:tags.example", "did:plc:y").await;
-    populate(&pool, 1, "did:web:mod.example", "did:plc:p").await;
+    populate(&pool, x, L2_DID, "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa").await;
+    populate(&pool, x, L2_TWIN_DID, "did:plc:x2zaaaaaaaaaaaaaaaaaaaaa").await;
+    populate(
+        &pool,
+        y,
+        "did:web:tags.example",
+        "did:plc:yzaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await;
+    populate(
+        &pool,
+        1,
+        "did:web:mod.example",
+        "did:plc:pzaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await;
     // cairn asked the trust link for X's public account.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();

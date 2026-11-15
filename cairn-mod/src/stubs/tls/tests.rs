@@ -15,8 +15,8 @@ use tokio::net::TcpStream;
 use super::{RECORD_BYTES, TestTls, spawn};
 use crate::stubs::{Ctl, media};
 
-const KEY: &str = "did:plc:tlsstub/bafytlsblob";
-const PATH: &str = "/did:plc:tlsstub/bafytlsblob";
+const KEY: &str = "did:plc:tlsstubzaaaaaaaaaaaaaaaa/bafytlsblob";
+const PATH: &str = "/did:plc:tlsstubzaaaaaaaaaaaaaaaa/bafytlsblob";
 
 /// Every byte read from the socket, kept.
 struct Tee {

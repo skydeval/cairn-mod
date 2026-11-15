@@ -5,7 +5,7 @@
 use super::*;
 
 const COLL: &str = "app.bsky.feed.post";
-const DID: &str = "did:plc:signedrepotestaaaaaaaaa";
+const DID: &str = "did:plc:signedrepotestaaaaaaaaaz";
 const REV1: &str = "3l3qo2vutsw2b";
 const REV2: &str = "3l3qo2vutsx2b";
 const REV3: &str = "3l3qo2vutsy2b";
@@ -192,7 +192,7 @@ fn field_block_and_cid_forgeries_get_their_classes() {
 
         // One field.
         assert_eq!(
-            refused(g().with_repo("did:plc:someoneelse")),
+            refused(g().with_repo("did:plc:someoneelsezaaaaaaaaaaaa")),
             Verdict::Refused(Class::FrameMismatch)
         );
         assert_eq!(
@@ -282,7 +282,7 @@ fn signature_forgeries_get_their_classes() {
             );
         }
         // Another key.
-        let other = AuthorKey::for_did(key.curve(), "did:plc:notthisauthor");
+        let other = AuthorKey::for_did(key.curve(), "did:plc:notthisauthorzaaaaaaaaaa");
         let by_other = signed.clone().signed_by(&other);
         assert_eq!(at(by_other.clone(), true), vec![Class::BadSignature; 3]);
         assert!(is_genuine(&by_other.frame(1).encode(), &other.multibase()));

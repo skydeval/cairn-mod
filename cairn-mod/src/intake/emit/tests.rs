@@ -75,7 +75,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
         },
         previous: Vec::new(),
     };
-    let account = |n: u32| Subject::account(&format!("did:plc:author{n}")).unwrap();
+    let account = |n: u32| Subject::account(&crate::testing::plc(&format!("author{n}"))).unwrap();
     for (n, mode, targets, want) in [
         (1, Mode::Community, vec![], Some("appview")),
         (
@@ -104,7 +104,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
         assert_eq!(stored(done.event_id).await.as_deref(), want, "case {n}");
         let rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM enforcement_outbox WHERE did = $1")
-                .bind(format!("did:plc:author{n}"))
+                .bind(crate::testing::plc(&format!("author{n}")))
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -134,7 +134,7 @@ async fn a_background_account_takedown(pool: PgPool) {
     };
     // An open record of the author, to show the cascade does not run.
     let post = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1")).unwrap();
-    let mut report = Event::new(EventType::Report, post, "did:plc:reporter");
+    let mut report = Event::new(EventType::Report, post, "did:plc:reporterzaaaaaaaaaaaaaaa");
     report.subject_cid = Some(crate::intake::tests::cid_of(&crate::intake::tests::value(
         "app.bsky.feed.post",
         1,
@@ -209,7 +209,7 @@ async fn a_labeler_without_a_twin_refuses_a_private_post(pool: PgPool) {
     ))
     .unwrap();
     for kind in [EventType::Takedown, EventType::Label, EventType::Comment] {
-        let mut ev = Event::new(kind, private.clone(), "did:plc:moderator");
+        let mut ev = Event::new(kind, private.clone(), "did:plc:moderatorzaaaaaaaaaaaaaa");
         ev.labeler_id = 3;
         if kind == EventType::Label {
             ev.create_label_vals = vec!["spam".to_owned()];
@@ -268,7 +268,7 @@ async fn reported_post(
     let mut report = Event::new(
         EventType::Report,
         Subject::record(&uri).unwrap(),
-        "did:plc:reporter",
+        "did:plc:reporterzaaaaaaaaaaaaaaa",
     );
     report.subject_cid = Some(crate::intake::tests::cid_of(&crate::intake::tests::value(
         "app.bsky.feed.post",

@@ -11,8 +11,8 @@ use crate::db::OrderedTx;
 use crate::db::audit;
 use crate::testing::skew;
 
-const DID: &str = "did:plc:author";
-const MOD: &str = "did:plc:moderator";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const SPAM: &str = "tools.ozone.report.defs#reasonSpam";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
@@ -358,7 +358,10 @@ fn fold_a_zero_duration_takedown_is_permanent() {
 /// positive duration) with no `expires_at`; a positive one gets its end.
 #[crate::testing::cairn_test]
 async fn a_zero_duration_is_stored_as_permanent(pool: PgPool) {
-    for (hours, did) in [(0, "did:plc:zero"), (6, "did:plc:six")] {
+    for (hours, did) in [
+        (0, "did:plc:zerozaaaaaaaaaaaaaaaaaaa"),
+        (6, "did:plc:sixzaaaaaaaaaaaaaaaaaaaa"),
+    ] {
         let mut e = Event::new(EventType::Takedown, Subject::account(did).unwrap(), MOD);
         e.duration_in_hours = Some(hours);
         let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -644,7 +647,7 @@ async fn the_write_stores_event_fold_tracking_and_chain(pool: PgPool) {
     let report = with(EventType::Report, |e| {
         e.report_type = Some(SPAM.into());
         e.comment = Some("spammy".into());
-        e.created_by = "did:plc:reporter".into();
+        e.created_by = "did:plc:reporterzaaaaaaaaaaaaaaa".into();
     });
     let w1 = write(&pool, &report).await.unwrap();
     let w2 = write(
@@ -682,7 +685,7 @@ async fn the_write_stores_event_fold_tracking_and_chain(pool: PgPool) {
     assert_eq!(uri, post().uri());
     assert_eq!(cid.as_deref(), Some("bafyreicid1"));
     assert_eq!(report_type.as_deref(), Some(SPAM));
-    assert_eq!(by, "did:plc:reporter");
+    assert_eq!(by, "did:plc:reporterzaaaaaaaaaaaaaaa");
     assert_eq!(created_at, w1.created_at);
 
     let tracked: Vec<String> = sqlx::query_scalar("SELECT did FROM tracked_account")
@@ -699,7 +702,7 @@ async fn an_event_clears_the_purge_marks(pool: PgPool) {
     sqlx::query(
         "INSERT INTO tracked_account (did, deleted_seen_at, deleted_confirmed_at, purging_at)
          VALUES ($1, clock_timestamp(), clock_timestamp(), clock_timestamp()),
-                ('did:plc:other', NULL, NULL, clock_timestamp())",
+                ('did:plc:otherzaaaaaaaaaaaaaaaaaa', NULL, NULL, clock_timestamp())",
     )
     .bind(DID)
     .execute(&pool)
@@ -738,11 +741,12 @@ async fn an_event_clears_the_purge_marks(pool: PgPool) {
             .unwrap();
     assert_eq!(purged, None);
     // Another DID's marks are untouched.
-    let other: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT purging_at FROM tracked_account WHERE did = 'did:plc:other'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let other: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT purging_at FROM tracked_account WHERE did = 'did:plc:otherzaaaaaaaaaaaaaaaaaa'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(other.is_some());
 }
 
@@ -822,7 +826,7 @@ async fn external_id_is_unique_per_type_and_did(pool: PgPool) {
         &pool,
         &tagged(
             EventType::Tag,
-            Subject::account("did:plc:someoneelse").unwrap(),
+            Subject::account("did:plc:someoneelsezaaaaaaaaaaaa").unwrap(),
         ),
     )
     .await
@@ -1040,7 +1044,7 @@ async fn the_moderation_event_producer(pool: PgPool) {
 /// event, its fold, the tracked row and the chain.
 #[crate::testing::cairn_test]
 async fn a_failed_notification_fails_the_event(pool: PgPool) {
-    let did = "did:plc:failnotify";
+    let did = "did:plc:failnotifyzaaaaaaaaaaaaa";
     crate::model::inbox::store::fail_for(did);
     let e = Event::new(EventType::Takedown, Subject::account(did).unwrap(), MOD);
     let err = write(&pool, &e).await.unwrap_err();
@@ -1088,7 +1092,7 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
 
         // A new DID too, so the tracked_account insert is part of what must
         // roll back.
-        let other = Subject::account("did:plc:fresh").unwrap();
+        let other = Subject::account("did:plc:freshzaaaaaaaaaaaaaaaaaa").unwrap();
         for e in [ev(kind), Event::new(kind, other, MOD)] {
             let err = write(&pool, &e).await.unwrap_err();
             assert!(matches!(err, EventError::Tx(_)), "{err:?}");
@@ -1102,11 +1106,12 @@ async fn the_whole_write_is_one_transaction(pool: PgPool) {
             "{table}"
         );
         assert_eq!(count(&pool, "inbox_notification").await, 0);
-        let fresh: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM tracked_account WHERE did = 'did:plc:fresh'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let fresh: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM tracked_account WHERE did = 'did:plc:freshzaaaaaaaaaaaaaaaaaa'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(fresh, 0, "{table}");
         let report = audit::verify(&pool).await.unwrap();
         assert!(report.is_clean() && report.rows == 1, "{report:?}");
@@ -1133,7 +1138,7 @@ async fn two_events_in_one_transaction_share_the_clock_and_steps(pool: PgPool) {
     // Another DID's tracked_account row cannot be taken after the chain tip.
     let other = Event::new(
         EventType::Comment,
-        Subject::account("did:plc:other").unwrap(),
+        Subject::account("did:plc:otherzaaaaaaaaaaaaaaaaaa").unwrap(),
         MOD,
     );
     assert!(matches!(
@@ -1232,7 +1237,8 @@ async fn an_event_waiting_on_the_chain_tip_is_stamped_after_that_commit(pool: Pg
 
     let pool2 = pool.clone();
     // Another DID and URI, so the only lock T2 waits on is the chain tip.
-    let other = Subject::record("at://did:plc:second/app.bsky.feed.post/3kother").unwrap();
+    let other = Subject::record("at://did:plc:secondzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kother")
+        .unwrap();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel::<DateTime<Utc>>();
     let t2 = tokio::spawn(async move {
         let mut t2 = OrderedTx::begin(&pool2).await.unwrap();

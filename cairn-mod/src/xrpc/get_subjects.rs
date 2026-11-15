@@ -96,17 +96,20 @@ mod tests {
     #[test]
     fn subjects_parse_or_are_refused() {
         assert_eq!(
-            parse("did:plc:a").unwrap(),
-            ("did:plc:a".into(), String::new())
+            parse("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+            ("did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(), String::new())
         );
         assert_eq!(
-            parse("at://did:plc:a/app.bsky.feed.post/1").unwrap(),
-            ("did:plc:a".into(), "app.bsky.feed.post/1".into())
+            parse("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").unwrap(),
+            (
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
+                "app.bsky.feed.post/1".into()
+            )
         );
         for bad in [
             "at://alice.example/app.bsky.feed.post/1",
-            "at://did:plc:a/app.bsky.feed.post",
-            "at://did:plc:a/app.bsky.feed.post/1/x",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post",
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1/x",
             "did:",
             "https://example.com",
             "",

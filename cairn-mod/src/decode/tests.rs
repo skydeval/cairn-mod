@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::model::record::{encode_block, value_from_json};
 
-const DID: &str = "did:plc:author";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const PP: &str = "tools.kryphocron.feed.postPrivate";
 const MARKER: &str = "zq-secret-marker-text";
 const BLOB_A: &str = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
@@ -95,7 +95,7 @@ async fn a_text_form_payload_takes_facets_and_embed_from_the_record() {
 async fn content_form_merges_per_field() {
     let payload = content_payload(json!({
         "text": "decoded",
-        "facets": [{"features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:m1"}]}],
+        "facets": [{"features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:mlzaaaaaaaaaaaaaaaaaaaaa"}]}],
         "embed": images(BLOB_B),
     }));
     let block = encoded(
@@ -104,7 +104,7 @@ async fn content_form_merges_per_field() {
         json!({
             "embed": images(BLOB_A),
             "embedBlobs": [blob(BLOB_B)],
-            "mentionDids": ["did:plc:m1"],
+            "mentionDids": ["did:plc:mlzaaaaaaaaaaaaaaaaaaaaa"],
             "mediaKinds": ["image"],
         }),
     );
@@ -163,9 +163,9 @@ async fn a_wrong_typed_field_is_dropped_and_flagged() {
 #[tokio::test]
 async fn clear_field_mismatch_is_flagged() {
     // The payload's embed hides a different record-level quote.
-    let r_target = "at://did:plc:q/app.bsky.feed.post/1";
+    let r_target = "at://did:plc:qzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     let payload = content_payload(
-        json!({"text": "t", "embed": quote_embed("at://did:plc:other/app.bsky.feed.post/9")}),
+        json!({"text": "t", "embed": quote_embed("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/9")}),
     );
     let block = encoded("3k1", &payload, json!({"embed": quote_embed(r_target)}));
     let r = open("3k1", &block).await.unwrap();
@@ -177,7 +177,7 @@ async fn clear_field_mismatch_is_flagged() {
     );
     assert_eq!(
         r.payload_quote.as_deref(),
-        Some("at://did:plc:other/app.bsky.feed.post/9")
+        Some("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/9")
     );
     // A payload without embed and a record-level quote: no mismatch.
     let block = encoded(
@@ -193,7 +193,7 @@ async fn clear_field_mismatch_is_flagged() {
         "3k3",
         &content_payload(json!({"text": "t", "embed": quote_embed(r_target)})),
         json!({"quote": {"uri": r_target, "cid": "bafyreiquotedcid"},
-               "embed": quote_embed("at://did:plc:x/app.bsky.feed.post/2")}),
+               "embed": quote_embed("at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/2")}),
     );
     let r = open("3k3", &block).await.unwrap();
     assert_eq!(r.quote_ref.as_deref(), Some(r_target));

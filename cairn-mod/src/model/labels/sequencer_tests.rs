@@ -21,7 +21,7 @@ use crate::xrpc::label::{LabelQuery, LabelStream, routes};
 
 const SRC: &str = "did:web:mod.example";
 const PRIV: &str = "did:web:labels-private.mod.example";
-const PRISM: &str = "did:plc:prismstub";
+const PRISM: &str = "did:plc:prismstubzaaaaaaaaaaaaaa";
 
 const PUBLIC_OF: StreamOf<'static> = StreamOf {
     src: SRC,
@@ -45,7 +45,11 @@ async fn start(pool: &PgPool) -> Sequencer {
 /// open `hold` after its label insert before it commits. Returns the
 /// label's `seq`.
 async fn takedown_of(pool: &PgPool, subject: Subject, hold: Duration) -> i64 {
-    let mut ev = Event::new(EventType::Takedown, subject, "did:plc:moderator");
+    let mut ev = Event::new(
+        EventType::Takedown,
+        subject,
+        "did:plc:moderatorzaaaaaaaaaaaaaa",
+    );
     let mut tx = OrderedTx::begin(pool).await.unwrap();
     if let Some(uri) = ev.subject.uri() {
         ev.subject_cid = Some("bafyv1".into());
@@ -62,7 +66,7 @@ async fn takedown_of(pool: &PgPool, subject: Subject, hold: Duration) -> i64 {
 async fn takedown(pool: &PgPool, n: usize, hold: Duration) -> i64 {
     takedown_of(
         pool,
-        Subject::account(&format!("did:plc:acct{n}")).unwrap(),
+        Subject::account(&crate::testing::plc(&format!("acct{n}"))).unwrap(),
         hold,
     )
     .await
@@ -73,7 +77,7 @@ async fn private_takedown(pool: &PgPool, n: usize) -> i64 {
     takedown_of(
         pool,
         Subject::record(&format!(
-            "at://did:plc:author/tools.kryphocron.feed.postPrivate/p{n}"
+            "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/p{n}"
         ))
         .unwrap(),
         Duration::ZERO,

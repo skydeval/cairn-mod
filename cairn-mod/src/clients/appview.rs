@@ -287,8 +287,8 @@ mod tests {
     use crate::clients::http::FetchPolicy;
     use crate::testing::{Reply, StubServer};
 
-    const POST: &str = "at://did:plc:a/app.bsky.feed.post/3kp";
-    const PACK: &str = "at://did:plc:a/app.bsky.graph.starterpack/3ks";
+    const POST: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kp";
+    const PACK: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.starterpack/3ks";
     const CID: &str = "bafyreicnt42y6vo6pfpvyro234ac4o6ijug6adwwrh7awflgrqlt4zibxq";
 
     fn answer(status: u16, body: &Value) -> Answer {
@@ -300,7 +300,7 @@ mod tests {
     }
 
     fn post_view(uri: &str, ty: &str) -> Value {
-        json!({"uri": uri, "cid": CID, "author": {"did": "did:plc:a"},
+        json!({"uri": uri, "cid": CID, "author": {"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"},
                "record": {"$type": ty, "text": "hi", "createdAt": "2026-11-01T00:00:00Z"}})
     }
 
@@ -339,7 +339,7 @@ mod tests {
                 POST,
                 answer(
                     200,
-                    &json!({"posts": [post_view("at://did:plc:b/app.bsky.feed.post/1", "app.bsky.feed.post")]}),
+                    &json!({"posts": [post_view("at://did:plc:bzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1", "app.bsky.feed.post")]}),
                 ),
             ),
             // Another $type for the asked URI: discarded whole.
@@ -359,7 +359,7 @@ mod tests {
                 PACK,
                 answer(
                     200,
-                    &json!({"starterPack": post_view("at://did:plc:a/app.bsky.graph.starterpack/x", "app.bsky.graph.starterpack")}),
+                    &json!({"starterPack": post_view("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.starterpack/x", "app.bsky.graph.starterpack")}),
                 ),
             ),
             // A 400 NotFound is not a parsed 200: a failed read.
@@ -428,7 +428,10 @@ mod tests {
         );
         assert!(matches!(
             client
-                .get_record(&host, "at://did:plc:a/app.bsky.graph.list/3kl")
+                .get_record(
+                    &host,
+                    "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.list/3kl"
+                )
                 .await,
             AppviewAnswer::Failed(_)
         ));
@@ -464,7 +467,10 @@ mod tests {
             allow_private: true,
         }));
         let host = Url::parse(&stub.url()).unwrap();
-        let feed = client.author_feed_langs(&host, "did:plc:a").await.unwrap();
+        let feed = client
+            .author_feed_langs(&host, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap();
         assert_eq!(
             feed,
             vec![
@@ -474,23 +480,40 @@ mod tests {
             ]
         );
         let calls = stub.requests_to(&path);
-        assert_eq!(calls[0].query_param("actor").as_deref(), Some("did:plc:a"));
+        assert_eq!(
+            calls[0].query_param("actor").as_deref(),
+            Some("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+        );
         assert_eq!(calls[0].query_param("limit"), None, "the default page");
         assert!(!calls[0].headers.contains_key("authorization"));
-        assert_eq!(client.author_feed_langs(&host, "did:plc:a").await, None);
-        assert_eq!(client.author_feed_langs(&host, "did:plc:a").await, None);
+        assert_eq!(
+            client
+                .author_feed_langs(&host, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+                .await,
+            None
+        );
+        assert_eq!(
+            client
+                .author_feed_langs(&host, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+                .await,
+            None
+        );
     }
 
     #[test]
     fn view_answers() {
-        let profile = json!({"did": "did:plc:a", "handle": "a.example",
-                             "avatar": "https://cdn.example/img/avatar/plain/did:plc:a/bafkrei@jpeg"});
+        let profile = json!({"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "handle": "a.example",
+                             "avatar": "https://cdn.example/img/avatar/plain/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/bafkrei@jpeg"});
         assert!(matches!(
-            parse_view(GET_PROFILE, "did:plc:a", &answer(200, &profile)),
+            parse_view(
+                GET_PROFILE,
+                "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                &answer(200, &profile)
+            ),
             ViewAnswer::View(_)
         ));
         for (status, body) in [
-            (200, json!({"did": "did:plc:other"})),
+            (200, json!({"did": "did:plc:otherzaaaaaaaaaaaaaaaaaa"})),
             (400, json!({"error": "AccountTakedown"})),
             (
                 400,
@@ -500,7 +523,11 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_view(GET_PROFILE, "did:plc:a", &answer(status, &body)),
+                    parse_view(
+                        GET_PROFILE,
+                        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+                        &answer(status, &body)
+                    ),
                     ViewAnswer::NoAnswer(_)
                 ),
                 "{status}"
@@ -514,10 +541,10 @@ mod tests {
         assert!(matches!(
             parse_view(
                 GET_LIST,
-                "at://did:plc:a/app.bsky.graph.list/3kl",
+                "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.list/3kl",
                 &answer(
                     200,
-                    &json!({"list": {"uri": "at://did:plc:a/app.bsky.graph.list/3kl"}, "items": []})
+                    &json!({"list": {"uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.graph.list/3kl"}, "items": []})
                 )
             ),
             ViewAnswer::View(_)

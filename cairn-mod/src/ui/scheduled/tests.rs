@@ -6,7 +6,7 @@ use super::*;
 use crate::auth::roles::Role;
 use crate::ui::reports_tests::{MODERATOR, TRIAGE, env, signed_in_as};
 
-const DID: &str = "did:plc:scheduledauthor";
+const DID: &str = "did:plc:scheduledauthorzaaaaaaaa";
 
 async fn row(pool: &PgPool, did: &str, at: &str, status: &str) -> i64 {
     sqlx::query("INSERT INTO tracked_account (did) VALUES ($1) ON CONFLICT DO NOTHING")
@@ -56,8 +56,20 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     row(&pool, DID, "2099-01-01T00:00:00Z", "pending").await;
-    row(&pool, "did:plc:other", "2020-01-01T00:00:00Z", "failed").await;
-    row(&pool, "did:plc:third", "2020-01-01T00:00:00Z", "executed").await;
+    row(
+        &pool,
+        "did:plc:otherzaaaaaaaaaaaaaaaaaa",
+        "2020-01-01T00:00:00Z",
+        "failed",
+    )
+    .await;
+    row(
+        &pool,
+        "did:plc:thirdzaaaaaaaaaaaaaaaaaa",
+        "2020-01-01T00:00:00Z",
+        "executed",
+    )
+    .await;
     let (s, body) = e.get(SCHEDULED_PATH, &m).await;
     assert_eq!(s, 200);
     for want in [
@@ -76,7 +88,7 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
     let (_, body) = e.get(SCHEDULED_PATH, &t).await;
     assert!(!body.contains("Cancel selected"));
     let (_, body) = e.get(&format!("{SCHEDULED_PATH}?status=failed"), &m).await;
-    assert!(body.contains("did:plc:other") && !body.contains(DID));
+    assert!(body.contains("did:plc:otherzaaaaaaaaaaaaaaaaaa") && !body.contains(DID));
     let (s, _, _) = e
         .post(CANCEL_PATH, &t, &[("csrf", t.csrf.as_str()), ("did", DID)])
         .await;
@@ -90,13 +102,16 @@ async fn the_screen_and_its_cancel(pool: PgPool) {
             &[
                 ("csrf", m.csrf.as_str()),
                 ("did", DID),
-                ("did", "did:plc:other"),
+                ("did", "did:plc:otherzaaaaaaaaaaaaaaaaaa"),
             ],
         )
         .await;
     assert_eq!(s, 200);
     assert!(body.contains("Cancelled 1"), "{body}");
-    assert!(body.contains("did:plc:other"), "the failure is listed");
+    assert!(
+        body.contains("did:plc:otherzaaaaaaaaaaaaaaaaaa"),
+        "the failure is listed"
+    );
     let status: String = sqlx::query_scalar("SELECT status FROM scheduled_action WHERE did = $1")
         .bind(DID)
         .fetch_one(&pool)

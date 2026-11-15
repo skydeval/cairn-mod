@@ -26,7 +26,7 @@ fn row(id: i32, name: &str, st: &[&str], coll: Option<&str>, rt: &[&str]) -> Que
         description: None,
         recommended_policies: Vec::new(),
         recommended_labels: Vec::new(),
-        created_by: "did:plc:a".into(),
+        created_by: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         created_at: Utc::now(),
         updated_at: Utc::now(),
         enabled: true,
@@ -137,9 +137,15 @@ async fn create(
 #[crate::testing::cairn_test]
 async fn create_list_and_roles(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let base = json!({"name": "A", "subjectTypes": ["record"], "collection": PP,
                       "reportTypes": [SPAM]});
     for (who, body, want) in [
@@ -185,7 +191,7 @@ async fn create_list_and_roles(pool: PgPool) {
     let q = &v["queue"];
     assert_eq!(q["enabled"], true);
     assert_eq!(q["strictAccess"], false);
-    assert_eq!(q["createdBy"], "did:plc:m");
+    assert_eq!(q["createdBy"], "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(q["stats"]["pendingCount"], 0, "Ozone's placeholder");
     // A collection outside the mode is accepted; chat types too.
     let (s, _) = create(
@@ -276,8 +282,20 @@ async fn concurrent_creates_conflict(pool: PgPool) {
             ..a.clone()
         };
         let (ra, rb) = tokio::join!(
-            create_queue_as(&pool, 1, &a, "did:plc:m", Role::Moderator),
-            create_queue_as(&pool, 1, &b, "did:plc:m", Role::Moderator)
+            create_queue_as(
+                &pool,
+                1,
+                &a,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                Role::Moderator
+            ),
+            create_queue_as(
+                &pool,
+                1,
+                &b,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                Role::Moderator
+            )
         );
         assert!(ra.is_ok() != rb.is_ok(), "{ra:?} {rb:?}");
         let err = ra.err().or(rb.err()).unwrap();
@@ -291,9 +309,15 @@ async fn concurrent_creates_conflict(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn updating(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let (_, v) = create(
         &e,
         &m,
@@ -399,7 +423,9 @@ async fn updating(pool: PgPool) {
 async fn recommended_policies_are_policy_list_keys(pool: PgPool) {
     use crate::model::settings::{self, Scope, Upsert};
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     // No list: an empty list is accepted.
     let (s, v) = create(
         &e,
@@ -412,7 +438,7 @@ async fn recommended_policies_are_policy_list_keys(pool: PgPool) {
         &pool,
         crate::model::labeler::PRIMARY,
         "did:web:mod.example",
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         Role::Admin,
         &Upsert {
             key: settings::POLICY_LIST.into(),

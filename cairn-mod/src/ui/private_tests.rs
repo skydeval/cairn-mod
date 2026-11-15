@@ -38,8 +38,8 @@ use crate::testing::log_capture::Capture;
 use crate::xrpc::emit_event::EmitRoute;
 
 pub(super) const PP: &str = "tools.kryphocron.feed.postPrivate";
-pub(super) const TRIAGE: &str = "did:plc:revealtriage";
-pub(super) const MODERATOR: &str = "did:plc:revealmoderator";
+pub(super) const TRIAGE: &str = "did:plc:revealtriagezaaaaaaaaaaa";
+pub(super) const MODERATOR: &str = "did:plc:revealmoderatorzaaaaaaaa";
 pub(super) const MARK_TEXT: &str = "zq-reveal-marker-text";
 pub(super) const MARK_FACET: &str = "zq-reveal-marker-facet";
 pub(super) const MARK_EMBED: &str = "zq-reveal-marker-embed";
@@ -134,7 +134,7 @@ pub(super) async fn event_on(pool: &PgPool, did: &str, path: &str) {
             subject_record_path: path.into(),
             subject_uri: (!path.is_empty()).then(|| format!("at://{did}/{path}")),
             report_type: Some("tools.ozone.report.defs#reasonOther".into()),
-            created_by: "did:plc:reporter".into(),
+            created_by: "did:plc:reporterzaaaaaaaaaaaaaaa".into(),
             ..NewEvent::default()
         },
     )
@@ -634,7 +634,7 @@ async fn a_labels_only_member_captures_nothing(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    const ONLY: &str = "did:plc:labelsonly";
+    const ONLY: &str = "did:plc:labelsonlyzaaaaaaaaaaaaa";
     sqlx::query(
         "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ($1, false, clock_timestamp(), clock_timestamp())",
     )

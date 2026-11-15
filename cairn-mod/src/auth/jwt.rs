@@ -133,8 +133,7 @@ mod tests {
         )
     }
 
-    const CLAIMS: &str =
-        r#"{"iss":"did:plc:a","aud":"did:plc:b","exp":100,"iat":50,"jti":"j","lxm":"m","x":1}"#;
+    const CLAIMS: &str = r#"{"iss":"did:plc:azaaaaaaaaaaaaaaaaaaaaaa","aud":"did:plc:bzaaaaaaaaaaaaaaaaaaaaaa","exp":100,"iat":50,"jti":"j","lxm":"m","x":1}"#;
 
     #[test]
     fn parses_and_keeps_the_encoded_signing_input() {
@@ -142,7 +141,7 @@ mod tests {
         let token = enc(header, CLAIMS, &[0x42; 64]);
         let p = parse(&token).unwrap();
         assert_eq!(p.header.alg, "ES256K");
-        assert_eq!(p.claims.iss, "did:plc:a");
+        assert_eq!(p.claims.iss, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(p.claims.lxm, "m");
         assert_eq!(p.signature.len(), 64);
         assert_eq!(

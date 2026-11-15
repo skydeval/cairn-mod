@@ -34,9 +34,9 @@ use crate::testing::config_with;
 use crate::testing::fixtures::{TestSubject, VersionFixture};
 use crate::xrpc::emit_event::EmitRoute;
 
-const MODERATOR: &str = "did:plc:panelmoderator";
-const OTHER_MOD: &str = "did:plc:panelother";
-const TRIAGE: &str = "did:plc:paneltriage";
+const MODERATOR: &str = "did:plc:panelmoderatorzaaaaaaaaa";
+const OTHER_MOD: &str = "did:plc:panelotherzaaaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:paneltriagezaaaaaaaaaaaa";
 const T_DID: &str = "did:web:pds.example";
 
 fn target(url: &str) -> PdsTarget {

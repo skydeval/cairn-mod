@@ -37,9 +37,9 @@ const P_PRIV: &str = "did:web:labels-private.mod.example";
 const L2_PUB: &str = "did:web:eu.mod.example";
 const L2_PRIV: &str = "did:web:eu-private.mod.example";
 const L3_PUB: &str = "did:web:notwin.mod.example";
-const AUTHOR: &str = "did:plc:author";
-const MOD: &str = "did:plc:moderator";
-const PRISM: &str = "did:plc:prism";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 const P: i64 = 1;
 const L2: i64 = 2;
 

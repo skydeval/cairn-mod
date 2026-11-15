@@ -180,7 +180,7 @@ async fn refusals_before_the_send_send_nothing(pool: PgPool) {
     let e = env(&pool).await;
     let (r, mailer) = email_route(e.state.clone(), &pool, Mode::Community);
     let m = e.member(MODERATOR, Role::Moderator).await;
-    let (other, _) = ReportFixture::new(&TestSubject::account("did:plc:other"))
+    let (other, _) = ReportFixture::new(&TestSubject::account("did:plc:otherzaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let mut b = body(email(json!({})), account(AUTHOR));
@@ -236,7 +236,15 @@ async fn the_scope_does_not_follow_the_strike_count(pool: PgPool) {
     ok(&r, &m, &body(email(json!({})), account(AUTHOR))).await;
     assert_eq!(mailer.sends().len(), 4);
     // Untracked non-member.
-    ok(&r, &m, &body(email(json!({})), account("did:plc:stranger"))).await;
+    ok(
+        &r,
+        &m,
+        &body(
+            email(json!({})),
+            account("did:plc:strangerzaaaaaaaaaaaaaaa"),
+        ),
+    )
+    .await;
     assert_eq!(mailer.sends().len(), 5);
     // E1 down.
     *r.intake.membership.fail.lock().unwrap() = true;

@@ -18,7 +18,7 @@ use crate::stubs::pds::{Links, plc_ops, router_linked};
 use crate::stubs::{Ctl, plc, relay, spawn};
 use crate::ui::oauth::{Client, EcKey, Flows, OAuthError, pkce};
 
-const DID: &str = "did:plc:labelerstub";
+const DID: &str = "did:plc:labelerstubzaaaaaaaaaaaa";
 const PUBLISH_SCOPE: &str =
     "atproto repo:app.bsky.labeler.service repo:tools.cairn.report.reasonSet identity:*";
 
@@ -183,7 +183,7 @@ async fn a_token_for_another_account_is_refused_and_still_revoked() {
     let env = env().await;
     let flows = flows(&env);
     env.pds
-        .update(|s| s["oauth"]["signInAs"] = json!("did:plc:someoneelse"));
+        .update(|s| s["oauth"]["signInAs"] = json!("did:plc:someoneelsezaaaaaaaaaaaa"));
     let to = flows.start(DID).await.unwrap();
     let back = authorize(to.as_str()).await;
     let err = flows

@@ -10,7 +10,7 @@
 //! {"publicDid": "did:web:mod.example", "privateDid": "did:web:private.mod.example",
 //!  "publicKeyHex": "…", "privateKeyHex": "…", "publicKey": "z…", "privateKey": "z…",
 //!  "labels": [{"stream": "public", "src": "public", "uri": "at://…", "val": "!hide"},
-//!             {"stream": "private", "src": "private", "uri": "did:plc:a", "val": "!hide",
+//!             {"stream": "private", "src": "private", "uri": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "val": "!hide",
 //!              "neg": false, "cid": null}]}
 //! ```
 //!

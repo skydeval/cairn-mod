@@ -217,7 +217,7 @@ async fn an_honest_identity_frame_defers_only_its_relay_then_verifies(pool: PgPo
     use crate::clients::did::Freshness;
     use crate::testing::identity::Identity;
 
-    const P_DID: &str = "did:plc:p256author";
+    const P_DID: &str = "did:plc:p256authorzaaaaaaaaaaaaa";
     let p_uri = |rkey: &str| format!("at://{P_DID}/app.bsky.feed.post/{rkey}");
     for rkey in ["a", "b"] {
         crate::testing::EventFixture::new(
@@ -321,7 +321,7 @@ async fn a_takedown_fetch_refreshes_the_relay_logs_cache_newest_start_wins(pool:
     use crate::testing::Reply;
     use crate::testing::identity::Identity;
 
-    const P_DID: &str = "did:plc:rotatedauthor";
+    const P_DID: &str = "did:plc:rotatedauthorzaaaaaaaaaa";
     let p_uri = |rkey: &str| format!("at://{P_DID}/app.bsky.feed.post/{rkey}");
     for rkey in ["a", "b"] {
         crate::testing::EventFixture::new(
@@ -472,7 +472,7 @@ async fn a_pre_verification_delete_still_drives_the_note(pool: PgPool) {
     .bind(DID)
     .bind(&u)
     .bind(&r)
-    .bind
+    .bind(R1)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -496,7 +496,7 @@ async fn a_pre_verification_delete_still_drives_the_note(pool: PgPool) {
     apply(&pool, R2, &set, &verifying_resolver(&pool).await, &forged).await;
     if let Ok(id) =
         sqlx::query_scalar::<_, i64>("SELECT id FROM relay_pending_verification WHERE relay = $1")
-            .bind
+            .bind(R2)
             .fetch_one(&pool)
             .await
     {
@@ -580,7 +580,7 @@ async fn a_late_settle_is_dated_by_arrival(pool: PgPool) {
          WHERE kind = 'record' AND uri = $1 AND relay = $2",
     )
     .bind(&u)
-    .bind
+    .bind(R2)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -643,7 +643,7 @@ async fn the_latest_relay_op_is_by_arrival(pool: PgPool) {
         .bind(DID)
         .bind(&u)
         .bind(rev)
-        .bind
+        .bind(R1)
         .bind(class)
         .execute(&pool)
         .await

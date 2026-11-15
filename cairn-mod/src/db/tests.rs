@@ -166,7 +166,7 @@ async fn the_inbox_schema(pool: PgPool) {
             sqlx::query(
                 "INSERT INTO inbox_notification
                      (recipient_did, reason, section, target, source_key, created_at)
-                 VALUES ('did:plc:a', $1, $2, '{}', $3, clock_timestamp())",
+                 VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $1, $2, '{}', $3, clock_timestamp())",
             )
             .bind(reason)
             .bind(section)
@@ -192,7 +192,7 @@ async fn the_inbox_schema(pool: PgPool) {
     let n = sqlx::query(
         "INSERT INTO inbox_notification
              (recipient_did, reason, section, target, source_key, created_at)
-         VALUES ('did:plc:a', 'actionTaken', 'subjects', '{}', 'moderation-event:1:action',
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'actionTaken', 'subjects', '{}', 'moderation-event:1:action',
                  clock_timestamp())
          ON CONFLICT (source_key) DO NOTHING",
     )
@@ -218,22 +218,22 @@ async fn the_inbox_schema(pool: PgPool) {
             .unwrap_or_else(|e| panic!("{reason}: {e}"));
     }
 
-    sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'reports', clock_timestamp())")
+    sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'reports', clock_timestamp())")
         .execute(&pool)
         .await
         .unwrap();
-    let dup = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'reports', clock_timestamp())")
+    let dup = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'reports', clock_timestamp())")
         .execute(&pool)
         .await
         .unwrap_err();
     assert_eq!(violation(dup).0, UNIQUE_VIOLATION);
-    let bad = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:a', 'x', clock_timestamp())")
+    let bad = sqlx::query("INSERT INTO inbox_seen (did, section, seen_at) VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'x', clock_timestamp())")
         .execute(&pool)
         .await
         .unwrap_err();
     assert_eq!(violation(bad).0, CHECK_VIOLATION);
     sqlx::query(
-        "INSERT INTO inbox_notification_preference (did, labels) VALUES ('did:plc:a', false)",
+        "INSERT INTO inbox_notification_preference (did, labels) VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', false)",
     )
     .execute(&pool)
     .await
@@ -390,7 +390,7 @@ async fn the_settings_sets_and_strikes_schema(pool: PgPool) {
             "INSERT INTO moderation_event
                  (action, subject_type, subject_did, created_by, created_at, chain_seq,
                   prev_hash, hash)
-             VALUES ($1, 'account', 'did:plc:a', 'did:plc:m', clock_timestamp(), $2,
+             VALUES ($1, 'account', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), $2,
                      decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
         )
         .bind(action)
@@ -403,7 +403,7 @@ async fn the_settings_sets_and_strikes_schema(pool: PgPool) {
         "INSERT INTO moderation_event
              (action, subject_type, subject_did, created_by, created_at, chain_seq,
               prev_hash, hash)
-         VALUES ('modEventNope', 'account', 'did:plc:a', 'did:plc:m', clock_timestamp(), 9,
+         VALUES ('modEventNope', 'account', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), 9,
                  decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'))",
     )
     .execute(&pool)
@@ -451,7 +451,7 @@ async fn the_0015_migration_applies_over_earlier_rows(pool: PgPool) {
     sqlx::query(
         "INSERT INTO moderation_subject_status (did, record_path, review_state, created_at,
                                                updated_at)
-         VALUES ('did:plc:a', '', 'open', clock_timestamp(), clock_timestamp())",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', '', 'open', clock_timestamp(), clock_timestamp())",
     )
     .execute(&pool)
     .await
@@ -897,9 +897,9 @@ async fn insert_report_event(pool: &PgPool, seq: i64) -> i64 {
         "INSERT INTO moderation_event
              (action, subject_type, subject_did, subject_record_path, subject_uri,
               report_type, created_by, created_at, chain_seq, prev_hash, hash)
-         VALUES ('modEventReport', 'record', 'did:plc:a', 'app.bsky.feed.post/1',
-                 'at://did:plc:a/app.bsky.feed.post/1',
-                 'com.atproto.moderation.defs#reasonSpam', 'did:plc:reporter',
+         VALUES ('modEventReport', 'record', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'app.bsky.feed.post/1',
+                 'at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1',
+                 'com.atproto.moderation.defs#reasonSpam', 'did:plc:reporterzaaaaaaaaaaaaaaa',
                  clock_timestamp(), $1, decode(repeat('00', 32), 'hex'),
                  decode(repeat('00', 32), 'hex'))
          RETURNING id",
@@ -977,8 +977,8 @@ async fn insert_report(
         "INSERT INTO report
              (event_id, queue_id, is_muted, status, report_type, did, record_path,
               reporter_did, created_at, updated_at)
-         VALUES ($1, $2, false, $3, 'com.atproto.moderation.defs#reasonSpam', 'did:plc:a',
-                 'app.bsky.feed.post/1', 'did:plc:reporter', clock_timestamp(),
+         VALUES ($1, $2, false, $3, 'com.atproto.moderation.defs#reasonSpam', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa',
+                 'app.bsky.feed.post/1', 'did:plc:reporterzaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp())
          RETURNING id",
     )
@@ -1042,7 +1042,7 @@ async fn activity_types_are_the_seven_and_rows_reference_a_report(pool: PgPool) 
         sqlx::query(
             "INSERT INTO report_activity
                  (report_id, activity_type, is_automated, created_by, created_at)
-             VALUES ($1, $2, false, 'did:plc:mod', clock_timestamp())",
+             VALUES ($1, $2, false, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp())",
         )
         .bind(report)
         .bind(kind)
@@ -1073,7 +1073,7 @@ async fn activity_types_are_the_seven_and_rows_reference_a_report(pool: PgPool) 
     let claim = |report: Option<i64>| {
         sqlx::query(
             "INSERT INTO moderator_assignment (did, report_id, queue_id, start_at)
-             VALUES ('did:plc:mod', $1, NULL, clock_timestamp())",
+             VALUES ('did:plc:modzaaaaaaaaaaaaaaaaaaaa', $1, NULL, clock_timestamp())",
         )
         .bind(report)
         .execute(&pool)
@@ -1094,7 +1094,7 @@ async fn a_queue_name_is_unique_among_live_queues(pool: PgPool) {
                  (name, subject_types, report_types, recommended_policies,
                   recommended_labels, created_by, created_at, updated_at, enabled)
              VALUES ($1, '{record}', '{com.atproto.moderation.defs#reasonSpam}', '{}', '{}',
-                     'did:plc:mod', clock_timestamp(), clock_timestamp(), true)
+                     'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), clock_timestamp(), true)
              RETURNING id",
         )
         .bind(name)
@@ -1187,7 +1187,7 @@ async fn insert_safelink_rule(
     sqlx::query(
         "INSERT INTO safelink_rule
              (url, pattern, action, reason, source, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, COALESCE($5, 'ozone/default'), 'did:plc:mod',
+         VALUES ($1, $2, $3, $4, COALESCE($5, 'ozone/default'), 'did:plc:modzaaaaaaaaaaaaaaaaaaaa',
                  clock_timestamp(), clock_timestamp())",
     )
     .bind(url)
@@ -1212,7 +1212,7 @@ async fn insert_safelink_event(
     sqlx::query_scalar(
         "INSERT INTO safelink_event
              (event_type, url, pattern, action, reason, source, created_by, created_at)
-         VALUES ($1, 'a.example', $2, $3, $4, $5, 'did:plc:mod', clock_timestamp())
+         VALUES ($1, 'a.example', $2, $3, $4, $5, 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp())
          RETURNING id",
     )
     .bind(event_type)
@@ -1409,8 +1409,8 @@ async fn insert_outbox(
 
 #[crate::testing::cairn_test]
 async fn outbox_rows_are_unique_per_kind(pool: PgPool) {
-    let did = "did:plc:author";
-    let uri = "at://did:plc:author/app.bsky.feed.post/1";
+    let did = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+    let uri = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
     let blob = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
     // Account rows: the same (target_did, did) twice conflicts.
@@ -1459,9 +1459,16 @@ async fn outbox_rows_are_unique_per_kind(pool: PgPool) {
             "enforcement_outbox_blob_idx".into()
         )
     );
-    insert_outbox(&pool, "blob", "did:plc:other", None, Some(blob), None)
-        .await
-        .expect("the same blob of another DID is another row");
+    insert_outbox(
+        &pool,
+        "blob",
+        "did:plc:otherzaaaaaaaaaaaaaaaaaa",
+        None,
+        Some(blob),
+        None,
+    )
+    .await
+    .expect("the same blob of another DID is another row");
 
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM enforcement_outbox")
         .fetch_one(&pool)
@@ -1478,9 +1485,16 @@ async fn outbox_rows_are_unique_per_kind(pool: PgPool) {
 
 #[crate::testing::cairn_test]
 async fn outbox_time_columns_default_to_minus_infinity(pool: PgPool) {
-    let id = insert_outbox(&pool, "account", "did:plc:a", None, None, None)
-        .await
-        .unwrap();
+    let id = insert_outbox(
+        &pool,
+        "account",
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let all_minus_infinity: bool = sqlx::query_scalar(
         "SELECT pushed_confirmed_at = '-infinity'
             AND claimed_until = '-infinity'
@@ -1502,7 +1516,7 @@ async fn subject_status_is_unique_per_did_and_record_path(pool: PgPool) {
         sqlx::query(
             "INSERT INTO moderation_subject_status
                  (did, record_path, review_state, created_at, updated_at)
-             VALUES ('did:plc:a', $1, 'open', clock_timestamp(), clock_timestamp())",
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $1, 'open', clock_timestamp(), clock_timestamp())",
         )
         .bind(path)
         .execute(&pool)
@@ -1524,7 +1538,7 @@ async fn hosting_event_record_ops_are_unique_and_account_rows_are_not(pool: PgPo
     let record = || {
         sqlx::query(
             "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at)
-             VALUES ('did:plc:a', 'at://did:plc:a/app.bsky.feed.post/1', 'record', 'delete', '',
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1', 'record', 'delete', '',
                      '3l2', 'wss://relay.example', 1, clock_timestamp())",
         )
         .execute(&pool)
@@ -1541,7 +1555,7 @@ async fn hosting_event_record_ops_are_unique_and_account_rows_are_not(pool: PgPo
     for _ in 0..2 {
         sqlx::query(
             "INSERT INTO hosting_event (did, kind, status, active, relay, seq, received_at)
-             VALUES ('did:plc:a', 'account', 'deleted', false, 'wss://relay.example', 2,
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'account', 'deleted', false, 'wss://relay.example', 2,
                      clock_timestamp())",
         )
         .execute(&pool)
@@ -1557,8 +1571,8 @@ async fn external_id_is_unique_per_type_and_subject(pool: PgPool) {
             "INSERT INTO moderation_event
                  (action, subject_type, subject_did, subject_record_path, subject_uri,
                   external_id, created_by, created_at, chain_seq, prev_hash, hash)
-             VALUES ($1, 'record', 'did:plc:a', $2, 'at://did:plc:a/' || $2, 'ext-1',
-                     'did:plc:mod', clock_timestamp(), $3, decode(repeat('00', 32), 'hex'),
+             VALUES ($1, 'record', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $2, 'at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/' || $2, 'ext-1',
+                     'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), $3, decode(repeat('00', 32), 'hex'),
                      decode(repeat('00', 32), 'hex'))",
         )
         .bind(action)
@@ -1606,7 +1620,7 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
     }
     sqlx::query(
         "INSERT INTO label (src, uri, val, cts, sig)
-         VALUES ('did:web:mod.example', 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+         VALUES ('did:web:mod.example', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
     )
     .execute(&pool)
     .await
@@ -1637,7 +1651,7 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
     let insert = |src: &'static str, seq: i64| {
         sqlx::query(
             "INSERT INTO label (src, seq, uri, val, cts, sig)
-             VALUES ($1, $2, 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+             VALUES ($1, $2, 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
         )
         .bind(src)
         .bind(seq)
@@ -1656,7 +1670,7 @@ async fn the_labeler_seq_migration_refuses_a_non_empty_label_table(pool: PgPool)
     );
     let e = sqlx::query(
         "INSERT INTO label (src, uri, val, cts, sig)
-         VALUES ('did:web:mod.example', 'did:plc:a', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
+         VALUES ('did:web:mod.example', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'spam', '2026-01-01T00:00:00.000Z', '\\x00')",
     )
     .execute(&pool)
     .await
@@ -1682,7 +1696,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
     for (op, cid, seq) in [("update", "bafyrelay", 1i64), ("delete", "", 2)] {
         sqlx::query(
             "INSERT INTO hosting_event (did, uri, kind, op, cid, rev, relay, seq, received_at)
-             VALUES ('did:plc:a', 'at://did:plc:a/app.bsky.feed.post/1', 'record', $1, $2,
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1', 'record', $1, $2,
                      '3kaaaaaaaaa43', 'wss://relay.example', $3, $4::timestamptz)",
         )
         .bind(op)
@@ -1695,7 +1709,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
     }
     sqlx::query(
         "INSERT INTO hosting_event (did, kind, rev, relay, seq, received_at)
-         VALUES ('did:plc:a', 'sync', '3kaaaaaaaaa44', 'wss://relay.example', 3, $1::timestamptz)",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'sync', '3kaaaaaaaaa44', 'wss://relay.example', 3, $1::timestamptz)",
     )
     .bind(at)
     .execute(&pool)
@@ -1703,7 +1717,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
     .unwrap();
     sqlx::query(
         "INSERT INTO hosting_event (did, kind, status, active, relay, seq, received_at)
-         VALUES ('did:plc:a', 'account', 'deactivated', false, 'wss://relay.example', 4,
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'account', 'deactivated', false, 'wss://relay.example', 4,
                  $1::timestamptz)",
     )
     .bind(at)
@@ -1717,7 +1731,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
         sqlx::query(
             "INSERT INTO subject_snapshot (uri, did, cid, value_cbor, source, cid_source,
                  provenance, source_relay, fetched_at, observed_at)
-             VALUES ('at://did:plc:a/app.bsky.feed.post/1', 'did:plc:a', $1, '\\xa0', $2,
+             VALUES ('at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $1, '\\xa0', $2,
                      'given', 'source_asserted', $3, clock_timestamp(), clock_timestamp())",
         )
         .bind(cid)
@@ -1814,7 +1828,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
         sqlx::query(
             "INSERT INTO relay_proof (uri, cid, did, commit_cid, rev, key, proof_source,
                  proof_host, blocks, created_at)
-             VALUES ('at://did:plc:a/app.bsky.feed.post/1', $1, 'did:plc:a', 'bafycommit', $2,
+             VALUES ('at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1', $1, 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'bafycommit', $2,
                      'zQ3s', 'relay', 'wss://relay.example', '\\x00', clock_timestamp())",
         )
         .bind(cid)
@@ -1862,7 +1876,7 @@ async fn the_relay_verification_migration_applies_over_earlier_relay_rows(pool: 
         sqlx::query(
             "INSERT INTO relay_pending_verification (relay, did, uri, op, cid, rev, seq,
                  commit_cid, hosting_event_id, bundle, bundle_bytes, lookup, created_at)
-             VALUES ('wss://relay.example', 'did:plc:a', 'at://did:plc:a/app.bsky.feed.post/1',
+             VALUES ('wss://relay.example', 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1',
                      'update', 'bafyrelay', '3kaaaaaaaaa43', 1, $1, $2, '\\x00', 1, $3,
                      clock_timestamp())",
         )
@@ -1938,14 +1952,21 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
             .await
             .unwrap();
     }
-    insert_outbox(&pool, "account", "did:plc:a", None, None, None)
-        .await
-        .unwrap();
+    insert_outbox(
+        &pool,
+        "account",
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     for cause in ["prism_not_reindexed", "reversal_confirmed_after_release"] {
         sqlx::query(
             "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
                                              created_at, concerns_account)
-             VALUES ('did:plc:a', $1, true, 1, clock_timestamp(), true)",
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', $1, true, 1, clock_timestamp(), true)",
         )
         .bind(cause)
         .execute(&pool)
@@ -2035,14 +2056,14 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
             .await
         }
     };
-    let post = Some("at://did:plc:a/app.bsky.feed.post/1");
-    check("did:plc:a", None, "")
+    let post = Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1");
+    check("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", None, "")
         .await
         .expect("an account's check");
-    check("did:plc:a", post, "")
+    check("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", post, "")
         .await
         .expect("a record's check");
-    let e = check("did:plc:a", None, "")
+    let e = check("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", None, "")
         .await
         .expect_err("one check per account");
     assert_eq!(
@@ -2052,18 +2073,24 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
             "prism_reindex_check_subject_idx".into()
         )
     );
-    let e = check("did:plc:a", post, "")
+    let e = check("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", post, "")
         .await
         .expect_err("one per record");
     assert_eq!(violation(e).0, UNIQUE_VIOLATION);
     for (did, extra) in [
-        ("did:plc:b", "prism_state='pending'"),
-        ("did:plc:c", "prism_last_answer='maybe'"),
-        ("did:plc:d", "ended_by='operator'"),
-        ("did:plc:e", "outcome='lost'"),
-        ("did:plc:f", "ended_at=clock_timestamp()"),
-        ("did:plc:g", "prism_state='active'"),
-        ("did:plc:h", "follows_did=true"),
+        ("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "prism_state='pending'"),
+        (
+            "did:plc:czaaaaaaaaaaaaaaaaaaaaaa",
+            "prism_last_answer='maybe'",
+        ),
+        ("did:plc:dzaaaaaaaaaaaaaaaaaaaaaa", "ended_by='operator'"),
+        ("did:plc:ezaaaaaaaaaaaaaaaaaaaaaa", "outcome='lost'"),
+        (
+            "did:plc:fzaaaaaaaaaaaaaaaaaaaaaa",
+            "ended_at=clock_timestamp()",
+        ),
+        ("did:plc:gzaaaaaaaaaaaaaaaaaaaaaa", "prism_state='active'"),
+        ("did:plc:hzaaaaaaaaaaaaaaaaaaaaaa", "follows_did=true"),
     ] {
         let e = check(did, None, extra).await.expect_err(extra);
         assert_eq!(violation(e).0, CHECK_VIOLATION, "{extra}");
@@ -2080,7 +2107,7 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
     .expect("an ended check with prism's answer");
     let e = sqlx::query(
         "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write, created_at)
-         VALUES ('did:plc:a', 'reversal_confirmed_after_release', true, 1, clock_timestamp())",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'reversal_confirmed_after_release', true, 1, clock_timestamp())",
     )
     .execute(&pool)
     .await
@@ -2089,7 +2116,7 @@ async fn the_restore_state_migration_applies_over_the_previous_head(pool: PgPool
     sqlx::query(
         "INSERT INTO prism_reindex_note (subject_did, cause, verified, prism_last_answer,
                                          event_id_at_write, created_at)
-         VALUES ('did:plc:a', 'prism_abandoned', true, 'takedown', 1, clock_timestamp())",
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'prism_abandoned', true, 'takedown', 1, clock_timestamp())",
     )
     .execute(&pool)
     .await

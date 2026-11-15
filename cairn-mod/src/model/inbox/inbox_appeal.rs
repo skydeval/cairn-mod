@@ -727,7 +727,7 @@ mod tests {
     #[test]
     fn input_checks() {
         use serde_json::json;
-        let subject = json!({"$type": "com.atproto.admin.defs#repoRef", "did": "did:plc:a"});
+        let subject = json!({"$type": "com.atproto.admin.defs#repoRef", "did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"});
         let ok = AppealInput::parse(&json!({
             "subject": subject,
             "action": {"$type": format!("{NSID}#actionRef"), "id": 7},
@@ -757,7 +757,7 @@ mod tests {
         // A collection outside the moderable set reaches step 2's refusal.
         let other = AppealInput::parse(&json!({"subject": {
             "$type": "com.atproto.repo.strongRef",
-            "uri": "at://did:plc:a/com.example.thing/1",
+            "uri": "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.nearhorizon.feed.post/1",
             "cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm"}}))
         .unwrap();
         assert!(other.subject.is_none());

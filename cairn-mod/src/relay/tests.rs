@@ -15,7 +15,7 @@ use crate::testing::identity::Identity;
 use crate::testing::relay_stub::RelayStub;
 use crate::testing::{EventFixture, TestSubject};
 
-pub(super) const DID: &str = "did:plc:trackedauthor";
+pub(super) const DID: &str = "did:plc:trackedauthorzaaaaaaaaaa";
 pub(super) const R1: &str = "wss://relay-one.example";
 pub(super) const R2: &str = "wss://relay-two.example";
 const MARKER: &str = "RELAYMARKER7f3a";
@@ -277,7 +277,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     let (cid_x, block_x) = post("x");
     c1.handle(&commit(C {
         seq: 3,
-        did: "did:plc:stranger",
+        did: "did:plc:strangerzaaaaaaaaaaaaaaa",
         rev: "3kaaaaaaaaa4d",
         ops: vec![(
             Action::Create,
@@ -303,7 +303,7 @@ async fn only_tracked_subjects_write_rows_and_an_untracked_record_moves_the_chai
     assert_eq!(
         count(
             &pool,
-            "SELECT count(*) FROM relay_chain WHERE did = 'did:plc:stranger'"
+            "SELECT count(*) FROM relay_chain WHERE did = 'did:plc:strangerzaaaaaaaaaaaaaaa'"
         )
         .await,
         0
@@ -526,7 +526,7 @@ async fn account_and_identity_frames_of_tracked_dids_only(pool: PgPool) {
         LexValue::Map(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     };
     let s = |v: &str| LexValue::String(v.to_owned());
-    for (seq, did) in [(1, DID), (2, "did:plc:stranger")] {
+    for (seq, did) in [(1, DID), (2, "did:plc:strangerzaaaaaaaaaaaaaaa")] {
         c1.handle(&encode_frame(
             "#account",
             &m(vec![
@@ -595,20 +595,20 @@ async fn an_identity_frame_defers_only_its_relay_and_the_consumer_never_fetches(
     plc.script("GET", &format!("/{DID}"), [Reply::json(200, &doc(DID))]);
     plc.script(
         "GET",
-        "/did:plc:stranger",
-        [Reply::json(200, &doc("did:plc:stranger"))],
+        "/did:plc:strangerzaaaaaaaaaaaaaaa",
+        [Reply::json(200, &doc("did:plc:strangerzaaaaaaaaaaaaaaa"))],
     );
     let resolver = DidResolver::with(
         crate::clients::http::HttpClient::with_policy(STUB),
         Url::parse(&plc.url()).unwrap(),
         Arc::new(crate::clock::SystemClock),
     );
-    for did in [DID, "did:plc:stranger"] {
+    for did in [DID, "did:plc:strangerzaaaaaaaaaaaaaaa"] {
         resolver.resolve(did, Freshness::Fresh).await.unwrap();
     }
     let fetches = plc.requests().len();
     let mut c1 = consumer_with(&pool, R1, &set, resolver.clone());
-    for (seq, did) in [(1, DID), (2, "did:plc:stranger")] {
+    for (seq, did) in [(1, DID), (2, "did:plc:strangerzaaaaaaaaaaaaaaa")] {
         c1.handle(&encode_frame(
             "#identity",
             &LexValue::Map(BTreeMap::from([
@@ -628,7 +628,9 @@ async fn an_identity_frame_defers_only_its_relay_and_the_consumer_never_fetches(
         "R2 unaffected"
     );
     assert!(
-        resolver.current_for_relay(R1, "did:plc:stranger").is_some(),
+        resolver
+            .current_for_relay(R1, "did:plc:strangerzaaaaaaaaaaaaaaa")
+            .is_some(),
         "an untracked DID's #identity records nothing"
     );
     assert_eq!(
@@ -673,10 +675,10 @@ async fn a_commit_between_the_intake_read_and_the_commit_is_kept(pool: PgPool) {
 
     // A failed event's held frames are dropped.
     let other = uri("failed");
-    let guard = set.pre_add(Some(&other), "did:plc:failing");
+    let guard = set.pre_add(Some(&other), "did:plc:failingzaaaaaaaaaaaaaaaa");
     c1.handle(&commit(C {
         seq: 41,
-        did: "did:plc:failing",
+        did: "did:plc:failingzaaaaaaaaaaaaaaaa",
         rev: "3kaaaaaaaad24",
         ops: vec![(Action::Delete, "app.bsky.feed.post/failed".into(), None)],
         blocks: vec![],

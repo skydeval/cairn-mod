@@ -180,7 +180,13 @@ mod tests {
     fn tag_events() {
         let add = vec!["w".to_owned()];
         let t = |tags: &BTreeMap<String, TagRule>, role| {
-            msg(assert_tag_auth(tags, role, "did:plc:m", &add, &[]))
+            msg(assert_tag_auth(
+                tags,
+                role,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                &add,
+                &[],
+            ))
         };
         let only_mod = one("w", rule(Some(&[ROLE_MODERATOR]), None));
         assert_eq!(
@@ -197,14 +203,32 @@ mod tests {
         assert_eq!(t(&triage, Role::Triage), None);
         let admin = one("w", rule(Some(&[ROLE_ADMIN]), None));
         assert_eq!(t(&admin, Role::Admin), None, "admins are exempt");
-        let mods = one("w", rule(None, Some(&["did:plc:other"])));
+        let mods = one("w", rule(None, Some(&["did:plc:otherzaaaaaaaaaaaaaaaaaa"])));
         assert_eq!(
             t(&mods, Role::Moderator).as_deref(),
             Some("Not allowed to manage tag: w")
         );
         // A removal counts; an untouched protected tag does not.
-        assert!(assert_tag_auth(&mods, Role::Triage, "did:plc:m", &[], &add).is_err());
-        assert!(assert_tag_auth(&mods, Role::Triage, "did:plc:m", &["x".into()], &[]).is_ok());
+        assert!(
+            assert_tag_auth(
+                &mods,
+                Role::Triage,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                &[],
+                &add
+            )
+            .is_err()
+        );
+        assert!(
+            assert_tag_auth(
+                &mods,
+                Role::Triage,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
+                &["x".into()],
+                &[]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -215,18 +239,34 @@ mod tests {
         };
         let admin_only = one("vip", rule(Some(&[ROLE_ADMIN]), None));
         let refused = Some("Not allowed to action on protected tag: vip".to_owned());
-        assert_eq!(a(&admin_only, Role::Moderator, "did:plc:m"), refused);
-        assert_eq!(a(&admin_only, Role::Admin, "did:plc:a"), None);
-        let m_only = one("vip", rule(None, Some(&["did:plc:m"])));
         assert_eq!(
-            a(&m_only, Role::Admin, "did:plc:a"),
+            a(
+                &admin_only,
+                Role::Moderator,
+                "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"
+            ),
+            refused
+        );
+        assert_eq!(
+            a(&admin_only, Role::Admin, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+            None
+        );
+        let m_only = one(
+            "vip",
+            rule(None, Some(&["did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"])),
+        );
+        assert_eq!(
+            a(&m_only, Role::Admin, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
             refused,
             "admins are not exempt"
         );
-        assert_eq!(a(&m_only, Role::Moderator, "did:plc:m"), None);
+        assert_eq!(
+            a(&m_only, Role::Moderator, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"),
+            None
+        );
         let mod_role = one("vip", rule(Some(&[ROLE_MODERATOR]), None));
         assert_eq!(
-            a(&mod_role, Role::Admin, "did:plc:a"),
+            a(&mod_role, Role::Admin, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
             refused,
             "the highest role must be listed"
         );

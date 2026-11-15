@@ -11,7 +11,7 @@ use super::txn::{LockOrderError, OrderedTx, OutboxKey, RowLock, Step, TxError, T
 use crate::testing::fixtures::{EventFixture, TestSubject};
 use crate::testing::skew;
 
-const URI: &str = "at://did:plc:a/app.bsky.feed.post/1";
+const URI: &str = "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1";
 
 fn order_err(r: Result<impl std::fmt::Debug, TxError>) -> LockOrderError {
     match r {
@@ -95,15 +95,18 @@ async fn tracked_free(pool: &PgPool, did: &str) -> bool {
 }
 
 async fn report(pool: &PgPool) -> i64 {
-    let event = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
-        .report_type("com.atproto.moderation.defs#reasonSpam")
-        .insert(pool)
-        .await;
+    let event = EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type("com.atproto.moderation.defs#reasonSpam")
+    .insert(pool)
+    .await;
     sqlx::query_scalar(
         "INSERT INTO report (event_id, queue_id, is_muted, status, report_type, did,
                              record_path, reporter_did, created_at, updated_at)
          VALUES ($1, -1, false, 'open', 'com.atproto.moderation.defs#reasonSpam',
-                 'did:plc:a', '', 'did:plc:reporter', clock_timestamp(), clock_timestamp())
+                 'did:plc:azaaaaaaaaaaaaaaaaaaaaaa', '', 'did:plc:reporterzaaaaaaaaaaaaaaa', clock_timestamp(), clock_timestamp())
          RETURNING id",
     )
     .bind(event)
@@ -118,7 +121,7 @@ async fn queue(pool: &PgPool, name: &str) -> i32 {
                                    recommended_labels, created_by, created_at, updated_at,
                                    enabled)
          VALUES ($1, '{account}', '{com.atproto.moderation.defs#reasonSpam}', '{}', '{}',
-                 'did:plc:mod', clock_timestamp(), clock_timestamp(), true)
+                 'did:plc:modzaaaaaaaaaaaaaaaaaaaa', clock_timestamp(), clock_timestamp(), true)
          RETURNING id",
     )
     .bind(name)
@@ -130,7 +133,7 @@ async fn queue(pool: &PgPool, name: &str) -> i32 {
 async fn assignment(pool: &PgPool, report_id: i64) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO moderator_assignment (did, report_id, start_at)
-         VALUES ('did:plc:mod', $1, clock_timestamp()) RETURNING id",
+         VALUES ('did:plc:modzaaaaaaaaaaaaaaaaaaaa', $1, clock_timestamp()) RETURNING id",
     )
     .bind(report_id)
     .fetch_one(pool)
@@ -167,9 +170,9 @@ fn event() -> NewEvent {
     NewEvent {
         action: "modEventAcknowledge".into(),
         subject_type: "account".into(),
-        subject_did: "did:plc:a".into(),
+        subject_did: "did:plc:azaaaaaaaaaaaaaaaaaaaaaa".into(),
         meta: serde_json::json!({}),
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         ..NewEvent::default()
     }
 }
@@ -179,7 +182,7 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     let r1 = report(&pool).await;
     let q1 = queue(&pool, "q1").await;
     let a1 = assignment(&pool, r1).await;
-    purging(&pool, "did:plc:a", true, false).await;
+    purging(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", true, false).await;
 
     // A queue row after a report row.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
@@ -199,11 +202,14 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     );
     // The purge step after a report row.
     assert!(matches!(
-        order_err(tx.clear_purging("did:plc:a").await),
+        order_err(tx.clear_purging("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await),
         LockOrderError::OutOfOrder { .. }
     ));
-    assert!(tracked_free(&pool, "did:plc:a").await);
-    assert_eq!(purge_state(&pool, "did:plc:a").await, Some((true, false)));
+    assert!(tracked_free(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await);
+    assert_eq!(
+        purge_state(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
+        Some((true, false))
+    );
     // The queue-config lock after a report row.
     assert!(matches!(
         order_err(tx.lock_queue_config().await),
@@ -233,10 +239,13 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     assert!(cursor_free(&pool).await);
     // The purge step after the queue-config lock.
     assert!(matches!(
-        order_err(tx.clear_purging("did:plc:a").await),
+        order_err(tx.clear_purging("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await),
         LockOrderError::OutOfOrder { .. }
     ));
-    assert_eq!(purge_state(&pool, "did:plc:a").await, Some((true, false)));
+    assert_eq!(
+        purge_state(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
+        Some((true, false))
+    );
     tx.rollback().await.unwrap();
 
     // A report row after an assignment row.
@@ -273,12 +282,12 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     ));
     assert!(matches!(
         order_err(
-            tx.lock_tracked_account("did:plc:a", RowLock::Update, false)
+            tx.lock_tracked_account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", RowLock::Update, false)
                 .await
         ),
         LockOrderError::WrongKind { .. }
     ));
-    assert!(tracked_free(&pool, "did:plc:a").await);
+    assert!(tracked_free(&pool, "did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await);
     tx.rollback().await.unwrap();
 
     // The full report-layer order is accepted; queue, report and assignment
@@ -288,7 +297,11 @@ async fn report_layer_steps_out_of_order_are_refused_and_take_nothing(pool: PgPo
     let a2 = assignment(&pool, r2).await;
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     assert_eq!(tx.lock_router_cursor().await.unwrap(), 0);
-    assert!(tx.clear_purging("did:plc:a").await.unwrap());
+    assert!(
+        tx.clear_purging("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
     tx.lock_queue_config().await.unwrap();
     assert_eq!(tx.lock_queue_rows(&[q1]).await.unwrap(), vec![q1]);
     assert_eq!(tx.lock_queue_rows(&[q2]).await.unwrap(), vec![q2]);
@@ -311,7 +324,7 @@ async fn event_transactions_take_report_rows_after_the_chain_tip_only(pool: PgPo
     // Before the chain tip.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
-    tx.lock_tracked_account("did:plc:a", RowLock::Update, true)
+    tx.lock_tracked_account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", RowLock::Update, true)
         .await
         .unwrap();
     assert_eq!(
@@ -337,7 +350,7 @@ async fn event_transactions_take_report_rows_after_the_chain_tip_only(pool: PgPo
     ));
     assert!(queue_free(&pool, q1).await);
     assert!(matches!(
-        order_err(tx.clear_purging("did:plc:a").await),
+        order_err(tx.clear_purging("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await),
         LockOrderError::WrongKind { .. }
     ));
     tx.rollback().await.unwrap();
@@ -371,7 +384,7 @@ async fn event_transactions_take_report_rows_after_the_chain_tip_only(pool: PgPo
     // clock, report rows, the report clock, outbox rows.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_uri(URI).await.unwrap();
-    tx.lock_tracked_account("did:plc:a", RowLock::Update, true)
+    tx.lock_tracked_account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", RowLock::Update, true)
         .await
         .unwrap();
     tx.lock_chain_tip().await.unwrap();
@@ -570,37 +583,52 @@ async fn an_event_waiting_on_a_report_row_is_stamped_after_the_commit_it_waited_
 #[crate::testing::cairn_test]
 async fn clear_purging_stops_a_purge_and_nothing_else(pool: PgPool) {
     // No purge running: no row changed, no row lock taken.
-    purging(&pool, "did:plc:idle", false, true).await;
+    purging(&pool, "did:plc:idlezaaaaaaaaaaaaaaaaaaa", false, true).await;
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    assert!(!tx.clear_purging("did:plc:idle").await.unwrap());
     assert!(
-        tracked_free(&pool, "did:plc:idle").await,
+        !tx.clear_purging("did:plc:idlezaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    assert!(
+        tracked_free(&pool, "did:plc:idlezaaaaaaaaaaaaaaaaaaa").await,
         "no lock on a row it did not change"
     );
     tx.commit().await.unwrap();
     assert_eq!(
-        purge_state(&pool, "did:plc:idle").await,
+        purge_state(&pool, "did:plc:idlezaaaaaaaaaaaaaaaaaaa").await,
         Some((false, true)),
         "purged_at kept"
     );
 
     // A running purge on an already purged account: purging_at cleared,
     // purged_at kept; the row stays locked until commit.
-    purging(&pool, "did:plc:busy", true, true).await;
+    purging(&pool, "did:plc:busyzaaaaaaaaaaaaaaaaaaa", true, true).await;
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    assert!(tx.clear_purging("did:plc:busy").await.unwrap());
-    assert!(!tracked_free(&pool, "did:plc:busy").await);
+    assert!(
+        tx.clear_purging("did:plc:busyzaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    assert!(!tracked_free(&pool, "did:plc:busyzaaaaaaaaaaaaaaaaaaa").await);
     tx.commit().await.unwrap();
     assert_eq!(
-        purge_state(&pool, "did:plc:busy").await,
+        purge_state(&pool, "did:plc:busyzaaaaaaaaaaaaaaaaaaa").await,
         Some((false, true))
     );
 
     // No row: none created.
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
-    assert!(!tx.clear_purging("did:plc:none").await.unwrap());
+    assert!(
+        !tx.clear_purging("did:plc:nonezaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
-    assert_eq!(purge_state(&pool, "did:plc:none").await, None);
+    assert_eq!(
+        purge_state(&pool, "did:plc:nonezaaaaaaaaaaaaaaaaaaa").await,
+        None
+    );
 }
 
 /// The report clock on a host whose clock is 5 minutes ahead, then behind,

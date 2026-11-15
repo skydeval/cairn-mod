@@ -7,7 +7,7 @@ use crate::model::events::{Event, EventType, write_event};
 use crate::model::strikes::{Thresholds, store_thresholds};
 use crate::model::subject::Subject;
 
-const DID: &str = "did:plc:author";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 async fn takedown(pool: &PgPool, rkey: &str, strikes: i32, expires_in: Option<i64>) -> i64 {
     takedown_by(pool, 1, rkey, strikes, expires_in).await
@@ -26,7 +26,7 @@ async fn takedown_by(
     let mut ev = Event::new(
         EventType::Takedown,
         Subject::record(&uri).unwrap(),
-        "did:plc:mod",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
     );
     ev.labeler_id = labeler_id;
     ev.strike_count = Some(strikes);

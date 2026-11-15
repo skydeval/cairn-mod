@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const R: &str = "at://did:plc:x/tools.kryphocron.feed.postPrivate/r";
+    const R: &str = "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/r";
 
     fn embed_record(uri: &str) -> Value {
         json!({"$type": "app.bsky.embed.record", "record": {"uri": uri, "cid": "bafyreiquoted"}})

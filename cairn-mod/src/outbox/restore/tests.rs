@@ -15,7 +15,7 @@ use crate::outbox::own_takedown::{Covered, OwnTakedownCheck};
 use crate::outbox::release::{Released, release};
 use crate::testing::{EventFixture, LabelFixture, OutboxFixture, TestSubject};
 
-const AUTHOR: &str = "did:plc:author";
+const AUTHOR: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 
 async fn value(pool: &PgPool, key: &str) -> Option<Value> {
     sqlx::query_scalar("SELECT value FROM service_state WHERE key = $1")
@@ -139,7 +139,7 @@ async fn restored_holds_marks_and_freezes(pool: PgPool) {
 /// stored target in the 7 days after it falls under the rule.
 #[crate::testing::cairn_test]
 async fn the_restore_window_is_read_back_by_the_own_takedown_rule(pool: PgPool) {
-    OutboxFixture::account("did:plc:someone-else")
+    OutboxFixture::account("did:plc:someonezaaaaaaaaaaaaaaaa-else")
         .applied(false)
         .confirmed(1, false)
         .insert(&pool)

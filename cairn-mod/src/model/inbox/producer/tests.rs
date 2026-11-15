@@ -16,9 +16,9 @@ use crate::testing::fixtures::ReportFixture;
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::close::{BATCH, CloseRequest, close_reports_as};
 
-const AUTHOR: &str = "did:plc:rpauthor";
-const REPORTER: &str = "did:plc:rpreporter";
-const MOD: &str = "did:plc:rpmod";
+const AUTHOR: &str = "did:plc:rpauthorzaaaaaaaaaaaaaaa";
+const REPORTER: &str = "did:plc:rpreporterzaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:rpmodzaaaaaaaaaaaaaaaaaa";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
 fn post() -> TestSubject {
@@ -116,7 +116,7 @@ async fn an_appeal_close_and_reopen(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn close_reports_writes_one_each(pool: PgPool) {
     for n in 0..3 {
-        report(&pool, &post(), &format!("did:plc:r{n}"), None).await;
+        report(&pool, &post(), &crate::testing::plc(&format!("r{n}")), None).await;
     }
     let req = CloseRequest {
         did: AUTHOR.into(),
@@ -136,7 +136,14 @@ async fn close_reports_writes_one_each(pool: PgPool) {
     assert_eq!(got.len(), 3);
     let mut to: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
     to.sort_unstable();
-    assert_eq!(to, ["did:plc:r0", "did:plc:r1", "did:plc:r2"]);
+    assert_eq!(
+        to,
+        [
+            "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:rozaaaaaaaaaaaaaaaaaaaaa"
+        ]
+    );
     assert!(got.iter().all(|g| g.1 == "reportResolved" && g.4));
 }
 
@@ -145,7 +152,7 @@ async fn close_reports_writes_one_each(pool: PgPool) {
 /// and activities, leaving the earlier batch's committed.
 #[crate::testing::cairn_test]
 async fn batched_closes_and_a_failed_batch(pool: PgPool) {
-    let failing = "did:plc:rpfails";
+    let failing = "did:plc:rpfailszaaaaaaaaaaaaaaaa";
     crate::model::inbox::store::fail_for(failing);
     for i in 0..(BATCH + 100) {
         let by = if i < BATCH { REPORTER } else { failing };
@@ -187,7 +194,7 @@ async fn batched_closes_and_a_failed_batch(pool: PgPool) {
 /// status change.
 #[crate::testing::cairn_test]
 async fn a_failed_notification_fails_the_activity(pool: PgPool) {
-    let failing = "did:plc:rpfails2";
+    let failing = "did:plc:rpfails2zaaaaaaaaaaaaaaa";
     crate::model::inbox::store::fail_for(failing);
     let (r, _) = report(&pool, &post(), failing, None).await;
     let req = ActivityRequest {

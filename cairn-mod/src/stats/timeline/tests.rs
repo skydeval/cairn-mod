@@ -14,7 +14,7 @@ use crate::clock::ManualClock;
 use crate::testing::fixtures::{EventFixture, TestSubject};
 use crate::testing::{Reply, StubServer};
 
-const DID: &str = "did:plc:timeline";
+const DID: &str = "did:plc:timelinezaaaaaaaaaaaaaaa";
 
 async fn resolver() -> (StubServer, DidResolver) {
     let stub = StubServer::start().await;
@@ -89,7 +89,7 @@ async fn events_and_plc_history(pool: PgPool) {
     event_at(
         &pool,
         "modEventLabel",
-        &TestSubject::account("did:plc:else"),
+        &TestSubject::account("did:plc:elsezaaaaaaaaaaaaaaaaaaa"),
         "2026-01-02T12:00:00Z",
     )
     .await;
@@ -98,7 +98,7 @@ async fn events_and_plc_history(pool: PgPool) {
     hosting(
         &pool,
         "record",
-        Some("at://did:plc:timeline/app.bsky.feed.post/1"),
+        Some("at://did:plc:timelinezaaaaaaaaaaaaaaa/app.bsky.feed.post/1"),
         "wss://a",
         2,
         "2026-01-01T08:30:00Z",

@@ -86,7 +86,7 @@ pub fn initial() -> Value {
            "subjects": {}, "received": 0,
            "cairnPrivate": null, "privateHost": null,
            "publicDid": null, "privateDid": null,
-           "prismDid": "did:plc:prismstub", "prismKeyHex": key_hex, "prismKey": multikey,
+           "prismDid": "did:plc:prismstubzaaaaaaaaaaaaaa", "prismKeyHex": key_hex, "prismKey": multikey,
            "dropped": 0, "authRefused": 0,
            "labelKeys": {}, "verified": 0, "badSig": 0, "unverifiable": 0, "badSigs": [],
            "endAtTip": false, "tipIdleMs": 2000, "tipSeq": {"public": null, "private": null},

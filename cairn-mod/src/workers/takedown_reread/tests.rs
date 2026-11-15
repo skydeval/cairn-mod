@@ -441,7 +441,7 @@ async fn a_second_flag_keeps_the_schedule_and_an_account_reversal_clears(pool: P
         &pool,
         "INSERT INTO moderation_subject_status
              (did, record_path, review_state, takendown, created_at, updated_at)
-         VALUES ('did:plc:author', 'app.bsky.feed.post/3kb', 'none', true,
+         VALUES ('did:plc:authorzaaaaaaaaaaaaaaaaa', 'app.bsky.feed.post/3kb', 'none', true,
                  clock_timestamp(), clock_timestamp())",
     )
     .await;

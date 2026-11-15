@@ -954,7 +954,7 @@ mod tests {
     use crate::clock::ManualClock;
     use crate::testing::{Reply, StubServer};
 
-    const DID: &str = "did:plc:author";
+    const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
     const TARGET: &str = "did:web:pds.example";
     const POST: RecordRef<'static> = RecordRef {
         did: DID,
@@ -1010,7 +1010,7 @@ mod tests {
                 Reply::json(
                     200,
                     &record_json(
-                        "at://did:plc:author/app.bsky.feed.post/other",
+                        "at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/other",
                         "app.bsky.feed.post",
                     ),
                 ),
@@ -1181,7 +1181,7 @@ mod tests {
                 Reply::json(
                     200,
                     &serde_json::json!({
-                        "records": [record_json("at://did:plc:other/app.bsky.feed.post/1", "app.bsky.feed.post")]
+                        "records": [record_json("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1", "app.bsky.feed.post")]
                     }),
                 ),
                 Reply::xrpc_error(400, "RepoTakendown", "x"),
@@ -1224,7 +1224,7 @@ mod tests {
                 ),
                 Reply::json(
                     200,
-                    &serde_json::json!({"did": "did:plc:x", "active": true}),
+                    &serde_json::json!({"did": "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", "active": true}),
                 ),
                 Reply::xrpc_error(400, "RepoNotFound", "x"),
             ],

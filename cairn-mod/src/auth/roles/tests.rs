@@ -1,11 +1,11 @@
 use super::*;
 
 fn post() -> Subject {
-    Subject::record("at://did:plc:a/app.bsky.feed.post/1").unwrap()
+    Subject::record("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").unwrap()
 }
 
 fn feedgen() -> Subject {
-    Subject::record("at://did:plc:a/app.bsky.feed.generator/hot").unwrap()
+    Subject::record("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.generator/hot").unwrap()
 }
 
 fn status(r: Result<Grants, XrpcError>) -> u16 {
@@ -195,7 +195,7 @@ fn feed_generator_takedowns_need_takedowns_feedgen() {
         status(authorize_takedown(Some(Role::Triage.into()), &post())),
         401
     );
-    let account = Subject::account("did:plc:a").unwrap();
+    let account = Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap();
     assert_eq!(status(authorize_takedown(m, &account)), 200);
     // A custom role with takedowns.feedgen but not takedowns: neither.
     let only_feedgen = Grants {
@@ -304,28 +304,54 @@ async fn labels_only(pool: &sqlx::PgPool) -> i64 {
 
 #[crate::testing::cairn_test]
 async fn member_lookup_and_add(pool: sqlx::PgPool) {
-    assert_eq!(lookup(&pool, "did:plc:m").await.unwrap(), None);
-    add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
     assert_eq!(
-        lookup(&pool, "did:plc:m").await.unwrap(),
-        Some(Role::Triage.into())
+        lookup(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
+        None
     );
-    add_member(&pool, "did:plc:m", Role::Moderator)
+    add_member(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
         .await
         .unwrap();
     assert_eq!(
-        lookup(&pool, "did:plc:m").await.unwrap(),
+        lookup(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
+        Some(Role::Triage.into())
+    );
+    add_member(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await
+        .unwrap();
+    assert_eq!(
+        lookup(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
         Some(Role::Moderator.into())
     );
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:m'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(lookup(&pool, "did:plc:m").await.unwrap(), None, "disabled");
-    assert!(!can_sign_in(&pool, "did:plc:m").await.unwrap());
-    add_member(&pool, "did:plc:m", Role::Admin).await.unwrap();
+    assert_eq!(
+        lookup(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
+        None,
+        "disabled"
+    );
+    assert!(
+        !can_sign_in(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    add_member(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await
+        .unwrap();
     // A labeler role alone carries no instance-scope permission.
-    let g = lookup(&pool, "did:plc:m").await.unwrap().unwrap();
+    let g = lookup(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(g.perms, ADMIN_PERMS.labeler_scope(), "add re-enables");
     assert!(!g.has(Permission::InstanceMembers));
     let (rows, role): (i64, Option<String>) =
@@ -341,55 +367,79 @@ async fn member_lookup_and_add(pool: sqlx::PgPool) {
 #[crate::testing::cairn_test]
 async fn effective_permissions_are_the_union_and_flags_stop_them(pool: sqlx::PgPool) {
     let tags = labels_only(&pool).await;
-    add_member(&pool, "did:plc:m", Role::Triage).await.unwrap();
-    let admin = role_id(&pool, "admin").await;
-    sqlx::query("UPDATE member SET instance_role_id = $1 WHERE did = 'did:plc:m'")
-        .bind(admin)
-        .execute(&pool)
+    add_member(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
         .await
         .unwrap();
+    let admin = role_id(&pool, "admin").await;
+    sqlx::query(
+        "UPDATE member SET instance_role_id = $1 WHERE did = 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa'",
+    )
+    .bind(admin)
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    let g = grants_on(&mut conn, "did:plc:m", PRIMARY)
+    let g = grants_on(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", PRIMARY)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(g, Grants::from(Role::Admin));
     // The instance role is effective on every labeler.
-    let g = grants_on(&mut conn, "did:plc:m", tags)
+    let g = grants_on(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", tags)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(g, Grants::from(Role::Admin));
     // L's flag: nothing on L, the instance role included; still elsewhere.
-    sqlx::query("UPDATE member_role SET disabled = true WHERE member_did = 'did:plc:m'")
+    sqlx::query("UPDATE member_role SET disabled = true WHERE member_did = 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
     assert_eq!(
-        grants_on(&mut conn, "did:plc:m", PRIMARY).await.unwrap(),
+        grants_on(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", PRIMARY)
+            .await
+            .unwrap(),
         None
     );
     assert!(
-        grants_on(&mut conn, "did:plc:m", tags)
+        grants_on(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", tags)
             .await
             .unwrap()
             .is_some()
     );
-    assert!(can_sign_in(&pool, "did:plc:m").await.unwrap());
     assert!(
-        instance_grants(&mut conn, "did:plc:m")
+        can_sign_in(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    assert!(
+        instance_grants(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
             .await
             .unwrap()
             .is_some()
     );
     // The roster-wide flag: nothing anywhere, no sign-in, no instance role.
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:m'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(grants_on(&mut conn, "did:plc:m", tags).await.unwrap(), None);
-    assert!(!can_sign_in(&pool, "did:plc:m").await.unwrap());
-    assert_eq!(instance_grants(&mut conn, "did:plc:m").await.unwrap(), None);
+    assert_eq!(
+        grants_on(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", tags)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        !can_sign_in(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        instance_grants(&mut conn, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 /// A member whose only role is on a labels-only labeler may sign in
@@ -399,58 +449,98 @@ async fn a_labels_only_role_is_not_the_moderation_team(pool: sqlx::PgPool) {
     let tags = labels_only(&pool).await;
     let triage = role_id(&pool, "triage").await;
     sqlx::query(
-        "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ('did:plc:t', false, clock_timestamp(), clock_timestamp())",
+        "INSERT INTO member (did, disabled, created_at, updated_at) VALUES ('did:plc:tzaaaaaaaaaaaaaaaaaaaaaa', false, clock_timestamp(), clock_timestamp())",
     )
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, granted_by, granted_at)
-         VALUES ('did:plc:t', $1, $2, 'operator', clock_timestamp())",
+         VALUES ('did:plc:tzaaaaaaaaaaaaaaaaaaaaaa', $1, $2, 'operator', clock_timestamp())",
     )
     .bind(tags)
     .bind(triage)
     .execute(&pool)
     .await
     .unwrap();
-    assert!(can_sign_in(&pool, "did:plc:t").await.unwrap());
-    assert!(!on_moderation_team(&pool, "did:plc:t").await.unwrap());
-    assert_eq!(lookup(&pool, "did:plc:t").await.unwrap(), None);
-    let e = admit(&pool, "did:plc:t", "tools.ozone.moderation.getRecord")
-        .await
-        .unwrap_err();
-    assert_eq!(e.status().as_u16(), 401);
-    // Admission is per origin's labeler: a member there, not on the primary.
-    assert_eq!(
-        admit_on(&pool, "did:plc:t", "tools.ozone.moderation.getRecord", tags)
+    assert!(
+        can_sign_in(&pool, "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa")
             .await
-            .unwrap(),
-        Some(Role::Triage.into())
+            .unwrap()
     );
-    add_member(&pool, "did:plc:t", Role::Triage).await.unwrap();
-    assert!(on_moderation_team(&pool, "did:plc:t").await.unwrap());
-}
-
-#[crate::testing::cairn_test]
-async fn admit_lets_non_members_report_only(pool: sqlx::PgPool) {
-    add_member(&pool, "did:plc:mod", Role::Moderator)
-        .await
-        .unwrap();
-    assert_eq!(
-        admit(&pool, "did:plc:mod", "tools.ozone.moderation.emitEvent")
+    assert!(
+        !on_moderation_team(&pool, "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa")
             .await
-            .unwrap(),
-        Some(Role::Moderator.into())
+            .unwrap()
     );
     assert_eq!(
-        admit(&pool, "did:plc:x", "com.atproto.moderation.createReport")
+        lookup(&pool, "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa")
             .await
             .unwrap(),
         None
     );
-    let e = admit(&pool, "did:plc:x", "tools.ozone.moderation.emitEvent")
+    let e = admit(
+        &pool,
+        "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa",
+        "tools.ozone.moderation.getRecord",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.status().as_u16(), 401);
+    // Admission is per origin's labeler: a member there, not on the primary.
+    assert_eq!(
+        admit_on(
+            &pool,
+            "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa",
+            "tools.ozone.moderation.getRecord",
+            tags
+        )
         .await
-        .unwrap_err();
+        .unwrap(),
+        Some(Role::Triage.into())
+    );
+    add_member(&pool, "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await
+        .unwrap();
+    assert!(
+        on_moderation_team(&pool, "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+}
+
+#[crate::testing::cairn_test]
+async fn admit_lets_non_members_report_only(pool: sqlx::PgPool) {
+    add_member(&pool, "did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await
+        .unwrap();
+    assert_eq!(
+        admit(
+            &pool,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+            "tools.ozone.moderation.emitEvent"
+        )
+        .await
+        .unwrap(),
+        Some(Role::Moderator.into())
+    );
+    assert_eq!(
+        admit(
+            &pool,
+            "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa",
+            "com.atproto.moderation.createReport"
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    let e = admit(
+        &pool,
+        "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa",
+        "tools.ozone.moderation.emitEvent",
+    )
+    .await
+    .unwrap_err();
     assert_eq!(e.status().as_u16(), 401);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM member")
         .fetch_one(&pool)

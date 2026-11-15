@@ -88,7 +88,7 @@ impl EventFixture {
             action: action.to_owned(),
             subject: subject.clone(),
             subject_cid: None,
-            created_by: "did:plc:testmoderator".to_owned(),
+            created_by: "did:plc:testmoderatorzaaaaaaaaaa".to_owned(),
             comment: None,
             report_type: None,
             duration_in_hours: None,
@@ -203,7 +203,7 @@ impl ReportFixture {
             report_type: "tools.ozone.report.defs#reasonMisleadingSpam".to_owned(),
             is_muted: false,
             assigned_to: None,
-            reporter: "did:plc:reporter".to_owned(),
+            reporter: "did:plc:reporterzaaaaaaaaaaaaaaa".to_owned(),
             created_at: None,
             updated_at: None,
         }
@@ -571,30 +571,33 @@ mod tests {
 
     #[test]
     fn subjects() {
-        let a = TestSubject::account("did:plc:a");
+        let a = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
         assert!(!a.is_record());
         assert_eq!(a.uri(), None);
-        assert_eq!(a.uri_or_did(), "did:plc:a");
-        let r = TestSubject::private_post("did:plc:a", "3k");
+        assert_eq!(a.uri_or_did(), "did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+        let r = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "3k");
         assert_eq!(r.record_path, "tools.kryphocron.feed.postPrivate/3k");
         assert_eq!(
             r.uri().as_deref(),
-            Some("at://did:plc:a/tools.kryphocron.feed.postPrivate/3k")
+            Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k")
         );
     }
 
     #[crate::testing::cairn_test]
     async fn builders_insert_rows(pool: PgPool) {
-        let post = TestSubject::public_post("did:plc:a", "1");
+        let post = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
         let e1 = EventFixture::new("modEventReport", &post)
             .cid("bafyv1")
             .report_type("tools.ozone.report.defs#reasonSpam")
             .insert(&pool)
             .await;
-        let e2 = EventFixture::new("modEventComment", &TestSubject::account("did:plc:a"))
-            .comment("note")
-            .insert(&pool)
-            .await;
+        let e2 = EventFixture::new(
+            "modEventComment",
+            &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+        )
+        .comment("note")
+        .insert(&pool)
+        .await;
         let rows: Vec<(i64, String, String, Option<String>, i64)> = sqlx::query_as(
             "SELECT id, action, subject_record_path, subject_uri, chain_seq
              FROM moderation_event ORDER BY id",
@@ -607,7 +610,7 @@ mod tests {
         assert_eq!(rows[0].2, "app.bsky.feed.post/1");
         assert_eq!(
             rows[0].3.as_deref(),
-            Some("at://did:plc:a/app.bsky.feed.post/1")
+            Some("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1")
         );
         assert_eq!(rows[1].0, e2);
         assert_eq!(rows[1].2, "");
@@ -633,7 +636,9 @@ mod tests {
             ]
         );
 
-        OutboxFixture::account("did:plc:a").insert(&pool).await;
+        OutboxFixture::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa")
+            .insert(&pool)
+            .await;
         OutboxFixture::record(&post, "bafyv1")
             .confirmed(1, true)
             .insert(&pool)
@@ -653,7 +658,7 @@ mod tests {
             kinds[2],
             (
                 "blob".to_owned(),
-                vec!["1 at://did:plc:a/app.bsky.feed.post/1".to_owned()],
+                vec!["1 at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1".to_owned()],
                 0
             )
         );

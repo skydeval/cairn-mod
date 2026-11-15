@@ -241,7 +241,7 @@ async fn the_capture_is_stored_before_the_takedown_label(pool: PgPool) {
     let mut ev = Event::new(
         EventType::Takedown,
         Subject::record(&uri).unwrap(),
-        "did:plc:m",
+        "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
     );
     ev.subject_cid = Some(cid_of(&x));
     let w = write_event(&mut tx, &ev).await.unwrap();
@@ -422,7 +422,7 @@ async fn a_standing_takedown_is_never_given_a_worse_outcome(pool: PgPool) {
         &Event::new(
             EventType::Takedown,
             Subject::record(&uri).unwrap(),
-            "did:plc:m",
+            "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa",
         ),
     )
     .await

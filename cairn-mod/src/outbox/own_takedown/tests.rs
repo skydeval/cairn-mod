@@ -16,7 +16,7 @@ use crate::testing::{
     own_takedown_rule,
 };
 
-const DID: &str = "did:plc:author";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const PDS: &str = "https://pds.example";
 
 fn post() -> TestSubject {
@@ -224,7 +224,7 @@ async fn rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool) {
     // A target that moved hostname but kept its DID (did:plc).
     let c = TestSubject::public_post(DID, "c");
     OutboxFixture::record(&c, "bafyc")
-        .target("did:plc:target", "https://before.example")
+        .target("did:plc:targetzaaaaaaaaaaaaaaaaa", "https://before.example")
         .insert(&pool)
         .await;
     let rule = rule_with(vec![
@@ -233,7 +233,7 @@ async fn rows_match_by_stored_url_target_did_or_any_identity(pool: PgPool) {
             previous: vec![ident("https://old.example", "did:web:old.example")],
         },
         PdsTarget {
-            current: ident("https://moved.example", "did:plc:target"),
+            current: ident("https://moved.example", "did:plc:targetzaaaaaaaaaaaaaaaaa"),
             previous: Vec::new(),
         },
     ]);
@@ -381,7 +381,7 @@ async fn the_restore_window_covers_the_restore_target_set_for_seven_days(pool: P
     )
     .await;
     // A row's stored target joins the set.
-    let other = TestSubject::public_post("did:plc:someone", "x");
+    let other = TestSubject::public_post("did:plc:someonezaaaaaaaaaaaaaaaa", "x");
     OutboxFixture::record(&other, "bafyx")
         .target("did:web:row.example", "https://row.example")
         .applied(false)
@@ -910,7 +910,7 @@ async fn the_pause_is_computed_from_label_rows(pool: PgPool) {
     let p = paused(&pool, &v, since).await;
     assert!((p - d(41)).num_seconds().abs() < 60, "{p}");
     // An expired grace: the account's interval ends at the negation + 25 h.
-    let w = TestSubject::public_post("did:plc:other", "w")
+    let w = TestSubject::public_post("did:plc:otherzaaaaaaaaaaaaaaaaaa", "w")
         .uri()
         .unwrap();
     let mut c = pool.acquire().await.unwrap();
@@ -921,7 +921,7 @@ async fn the_pause_is_computed_from_label_rows(pool: PgPool) {
         label(&pool, TEST_PUBLIC_LABELER, subject, TAKEDOWN, neg, at).await;
     }
     let p = rule
-        .paused_time(&mut c, &w, "did:plc:other", since)
+        .paused_time(&mut c, &w, "did:plc:otherzaaaaaaaaaaaaaaaaaa", since)
         .await
         .unwrap();
     assert!(

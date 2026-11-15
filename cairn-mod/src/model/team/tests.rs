@@ -1,11 +1,11 @@
 use super::*;
 use crate::auth::roles::{ADMIN_PERMS, add_member, lookup};
 
-const OWNER_DID: &str = "did:plc:owner";
-const ADMIN: &str = "did:plc:admin";
-const ADMIN2: &str = "did:plc:admin2";
-const MODERATOR: &str = "did:plc:mod";
-const TRIAGE: &str = "did:plc:triage";
+const OWNER_DID: &str = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
+const ADMIN: &str = "did:plc:adminzaaaaaaaaaaaaaaaaaa";
+const ADMIN2: &str = "did:plc:admin2zaaaaaaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
 
 async fn id_of(pool: &PgPool, built_in: &str) -> i64 {
     sqlx::query_scalar("SELECT id FROM role WHERE built_in = $1")
@@ -703,23 +703,32 @@ async fn try_create(pool: &PgPool, me: &str, token: Option<Role>) -> Result<Role
 #[crate::testing::cairn_test]
 async fn only_an_admin_token_hands_out_the_verifier_token(pool: PgPool) {
     team(&pool).await;
-    editor_with_token(&pool, "did:plc:moded", Role::Moderator).await;
-    editor_with_token(&pool, "did:plc:vered", Role::Verifier).await;
+    editor_with_token(&pool, "did:plc:modedzaaaaaaaaaaaaaaaaaa", Role::Moderator).await;
+    editor_with_token(&pool, "did:plc:veredzaaaaaaaaaaaaaaaaaa", Role::Verifier).await;
     let before = snapshot(&pool).await;
     assert_eq!(
-        error_of(try_create(&pool, "did:plc:moded", Some(Role::Verifier)).await),
+        error_of(
+            try_create(
+                &pool,
+                "did:plc:modedzaaaaaaaaaaaaaaaaaa",
+                Some(Role::Verifier)
+            )
+            .await
+        ),
         "TokenNotHeld"
     );
     for token in [None, Some(Role::Triage), Some(Role::Verifier)] {
         assert_eq!(
-            error_of(try_create(&pool, "did:plc:vered", token).await),
+            error_of(try_create(&pool, "did:plc:veredzaaaaaaaaaaaaaaaaaa", token).await),
             "TokenNotHeld",
             "{token:?}"
         );
     }
     assert_eq!(snapshot(&pool).await, before, "no rows on refusal");
     // The moderator-token editor's suggestion is still one it covers.
-    let made = try_create(&pool, "did:plc:moded", None).await.unwrap();
+    let made = try_create(&pool, "did:plc:modedzaaaaaaaaaaaaaaaaaa", None)
+        .await
+        .unwrap();
     assert_eq!(made.token, Role::Triage);
     // The operator (an admin token) may create a verifier-token role.
     let mut tx = begin(&pool).await.unwrap();

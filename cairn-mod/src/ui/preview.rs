@@ -875,7 +875,7 @@ mod tests {
         let text = "hi @al see https://x.example #tag é";
         let facets = json!([
             {"index": {"byteStart": 3, "byteEnd": 6},
-             "features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:al"}]},
+             "features": [{"$type": "app.bsky.richtext.facet#mention", "did": "did:plc:alzaaaaaaaaaaaaaaaaaaaaa"}]},
             {"index": {"byteStart": 11, "byteEnd": 28},
              "features": [{"$type": "app.bsky.richtext.facet#link", "uri": "https://x.example"}]},
             {"index": {"byteStart": 29, "byteEnd": 33},
@@ -907,7 +907,10 @@ mod tests {
                 ("", " é"),
             ]
         );
-        assert_eq!(s[1].href, "/ui/subject?subject=did%3Aplc%3Aal");
+        assert_eq!(
+            s[1].href,
+            "/ui/subject?subject=did%3Aplc%3Aalzaaaaaaaaaaaaaaaaaaaaa"
+        );
         assert_eq!(s[3].href, "https://x.example/");
         assert!(segments("plain", None).iter().all(|x| x.href.is_empty()));
     }
@@ -931,20 +934,24 @@ mod tests {
 
     #[test]
     fn the_horizon_link_names_post_or_ppost() {
-        let public = Subject::record("at://did:plc:a/app.bsky.feed.post/3kx").unwrap();
-        let private =
-            Subject::record("at://did:plc:a/tools.kryphocron.feed.postPrivate/3ky").unwrap();
+        let public =
+            Subject::record("at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3kx")
+                .unwrap();
+        let private = Subject::record(
+            "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3ky",
+        )
+        .unwrap();
         let base = Some("https://horizon.example.com/");
         assert_eq!(
             horizon_link(base, &public),
-            "https://horizon.example.com/profile/did:plc:a/post/3kx"
+            "https://horizon.example.com/profile/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/post/3kx"
         );
         assert_eq!(
             horizon_link(base, &private),
-            "https://horizon.example.com/profile/did:plc:a/ppost/3ky"
+            "https://horizon.example.com/profile/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/ppost/3ky"
         );
         assert_eq!(horizon_link(None, &public), "");
-        let account = Subject::account("did:plc:a").unwrap();
+        let account = Subject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa").unwrap();
         assert_eq!(horizon_link(base, &account), "");
     }
 }

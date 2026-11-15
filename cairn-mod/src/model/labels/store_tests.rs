@@ -14,8 +14,8 @@ use crate::testing::skew;
 
 const SRC: &str = "did:web:mod.example";
 const PRIV: &str = "did:web:labels-private.mod.example";
-const DID: &str = "did:plc:author";
-const MOD: &str = "did:plc:moderator";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 
 fn key() -> SigningKey {
     SigningKey::from_bytes([7; 32])
@@ -582,7 +582,8 @@ fn urlenc(s: &str) -> String {
 async fn query_labels_patterns(pool: PgPool) {
     let a = Subject::record(&format!("at://{DID}/app.bsky.feed.post/a")).unwrap();
     let b = Subject::record(&format!("at://{DID}/app.bsky.feed.post/b")).unwrap();
-    let other = Subject::record("at://did:plc:other/app.bsky.feed.post/a").unwrap();
+    let other =
+        Subject::record("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/a").unwrap();
     for s in [a.clone(), b, other] {
         let mut ev = on(EventType::Label, s, Some("bafyv1"));
         ev.create_label_vals = vec!["spam".into()];
@@ -628,7 +629,10 @@ async fn query_labels_patterns(pool: PgPool) {
     // `_` and `%` are literal, not LIKE wildcards.
     let page = q(
         &pool,
-        &format!("uriPatterns={}", urlenc("at://did:plc:auth_r/*")),
+        &format!(
+            "uriPatterns={}",
+            urlenc("at://did:plc:authzaaaaaaaaaaaaaaaaaaa_r/*")
+        ),
     )
     .await
     .unwrap();

@@ -127,7 +127,7 @@ async fn an_account_reversal_takes_its_strikes_off_and_cancels_the_schedule(pool
     );
 
     // Unticked: the schedule stays.
-    let other = "did:plc:keepschedule";
+    let other = "did:plc:keepschedulezaaaaaaaaaaa";
     suspension(&pool, other, None).await;
     pending_row(&pool, other).await;
     let (status, _, body) = e

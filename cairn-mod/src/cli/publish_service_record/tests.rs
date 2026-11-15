@@ -201,8 +201,8 @@ fn the_labeler_argument_takes_the_pair_or_a_did() {
     assert_eq!(Which::parse("private"), Ok(Which::Private));
     assert_eq!(Which::parse("both"), Ok(Which::Both));
     assert_eq!(
-        Which::parse("did:plc:eulabeler"),
-        Ok(Which::Did("did:plc:eulabeler".into()))
+        Which::parse("did:plc:eulabelerzaaaaaaaaaaaaaa"),
+        Ok(Which::Did("did:plc:eulabelerzaaaaaaaaaaaaaa".into()))
     );
     for bad in ["", "did:", "eu", "Public"] {
         assert!(Which::parse(bad).is_err(), "{bad}");
@@ -376,7 +376,7 @@ async fn a_session_for_another_account_or_a_failed_read_writes_nothing(pool: PgP
     let l = loaded("");
     let t = targets(&l, &pool, &Which::Public).await.unwrap().remove(0);
     let stub = StubServer::start().await;
-    empty_pds(&stub, &["did:plc:someoneelse"], 2);
+    empty_pds(&stub, &["did:plc:someoneelsezaaaaaaaaaaaa"], 2);
     let pds = Url::parse(&stub.url()).unwrap();
     let err = write_identity(&pool, &stub_http(), &pds, "pw", &t, Some(Mode::Community))
         .await
@@ -497,7 +497,7 @@ async fn refusals_come_before_any_network_call(pool: PgPool) {
         &FakeE1(None),
         &HttpClient::new(),
         both,
-        &Which::Did("did:plc:eulabeler".into()),
+        &Which::Did("did:plc:eulabelerzaaaaaaaaaaaaaa".into()),
     )
     .await
     .unwrap_err();
@@ -682,7 +682,7 @@ async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
     let l = loaded("");
     import_primary(&pool, &l.config).await;
     let key = crate::auth::key::SigningKey::from_bytes([7; 32]);
-    let eu = "did:plc:eulabelsonly";
+    let eu = "did:plc:eulabelsonlyzaaaaaaaaaaa";
     let id = insert_labeler(
         &pool,
         "eu",
@@ -786,7 +786,7 @@ async fn a_did_names_any_identity_and_the_publish_is_recorded(pool: PgPool) {
             public: &pw,
             private: &pw,
         },
-        &Which::Did("did:plc:nobody".into()),
+        &Which::Did("did:plc:nobodyzaaaaaaaaaaaaaaaaa".into()),
     )
     .await
     .unwrap_err();

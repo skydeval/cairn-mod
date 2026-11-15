@@ -128,7 +128,7 @@ fn views_match_the_lexicon_shapes() {
         action: "block".into(),
         reason: "phishing".into(),
         source: "ozone/default".into(),
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         created_at: t,
         updated_at: t,
         comment: Some(String::new()),
@@ -142,7 +142,7 @@ fn views_match_the_lexicon_shapes() {
             "action": "block",
             "reason": "phishing",
             "source": "ozone/default",
-            "createdBy": "did:plc:mod",
+            "createdBy": "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
             "createdAt": "2026-09-21T14:13:20.005Z",
             "updatedAt": "2026-09-21T14:13:20.005Z",
         })
@@ -165,7 +165,7 @@ fn views_match_the_lexicon_shapes() {
         action: "warn".into(),
         reason: "none".into(),
         source: "feed/x".into(),
-        created_by: "did:plc:mod".into(),
+        created_by: "did:plc:modzaaaaaaaaaaaaaaaaaaaa".into(),
         created_at: DateTime::from_timestamp(1_790_000_000, 0).unwrap(),
         comment: None,
     };
@@ -179,7 +179,7 @@ fn views_match_the_lexicon_shapes() {
             "action": "warn",
             "reason": "none",
             "source": "feed/x",
-            "createdBy": "did:plc:mod",
+            "createdBy": "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
             "createdAt": "2026-09-21T14:13:20.000Z",
         })
     );

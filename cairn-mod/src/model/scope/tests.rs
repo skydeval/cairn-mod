@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::telemetry::metrics::Metrics;
 
-const MEMBER: &str = "did:plc:member";
-const REINDEXING: &str = "did:plc:reindexing";
-const INDEXING: &str = "did:plc:indexing";
-const OUTSIDER: &str = "did:plc:outsider";
+const MEMBER: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
+const REINDEXING: &str = "did:plc:reindexingzaaaaaaaaaaaaa";
+const INDEXING: &str = "did:plc:indexingzaaaaaaaaaaaaaaa";
+const OUTSIDER: &str = "did:plc:outsiderzaaaaaaaaaaaaaaa";
 
 /// A scripted E1.
 struct FakeE1 {
@@ -129,7 +129,7 @@ fn the_table() {
 fn event_paths() {
     let s = account(MEMBER);
     let path = |kind, f: fn(&mut Event)| {
-        let mut e = Event::new(kind, s.clone(), "did:plc:m");
+        let mut e = Event::new(kind, s.clone(), "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa");
         f(&mut e);
         emit_path(&e)
     };
@@ -707,12 +707,14 @@ async fn a_disabled_labelers_drift_leaves_without_a_restart(pool: PgPool) {
     };
 
     // Disabled: gone.
-    lifecycle::disable(&pool, "did:plc:admin", id)
+    lifecycle::disable(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
         .await
         .unwrap();
     assert!(lines(0).await, "{:?}", h.current().drift);
     // Re-enabled: back.
-    lifecycle::enable(&pool, "did:plc:admin", id).await.unwrap();
+    lifecycle::enable(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
+        .await
+        .unwrap();
     assert!(lines(1).await, "{:?}", h.current().drift);
     // Unpublished, from another connection (the CLI's or the UI's): a
     // missing record cairn deleted is not drift.
@@ -735,11 +737,11 @@ async fn a_disabled_labelers_drift_leaves_without_a_restart(pool: PgPool) {
     drop(c);
     assert!(lines(1).await, "{:?}", h.current().drift);
     // Disabled and deleted: gone, and stays gone.
-    lifecycle::disable(&pool, "did:plc:admin", id)
+    lifecycle::disable(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
         .await
         .unwrap();
     let dir = crate::model::labeler::keys::KeyDir::open(None);
-    lifecycle::delete(&pool, &dir, "did:plc:admin", id)
+    lifecycle::delete(&pool, &dir, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
         .await
         .unwrap();
     assert!(lines(0).await, "{:?}", h.current().drift);

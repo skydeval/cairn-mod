@@ -361,7 +361,7 @@ mod tests {
 
     #[tokio::test]
     async fn internal_errors_reach_the_caller_as_fixed_text() {
-        let secret = "at://did:plc:secretmarker/app.bsky.feed.post/1";
+        let secret = "at://did:plc:secretmarkerzaaaaaaaaaaa/app.bsky.feed.post/1";
         let err = Error::Config(format!("detail {secret}"));
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);

@@ -67,7 +67,10 @@ async fn ozone_env() -> Vec<(&'static str, String)> {
         ("OZONE_PORT", OZONE_PORT.to_string()),
         ("OZONE_PUBLIC_URL", ozone_url()),
         ("OZONE_SERVER_DID", SERVER_DID.to_owned()),
-        ("OZONE_ADMIN_DIDS", "did:plc:sandboxadmin".to_owned()),
+        (
+            "OZONE_ADMIN_DIDS",
+            "did:plc:sandboxadminzaaaaaaaaaaa".to_owned(),
+        ),
         ("OZONE_ADMIN_PASSWORD", ADMIN_PASSWORD.to_owned()),
         ("OZONE_SIGNING_KEY_HEX", SIGNING_KEY_HEX.to_owned()),
         ("OZONE_DB_POSTGRES_URL", pg),
@@ -158,7 +161,7 @@ async fn the_stub_ozone_starts_is_seeded_and_read_through_its_api() {
     assert_eq!(status["targets"]["daemon"]["state"], "running", "{status}");
 
     let client = reqwest::Client::new();
-    let subject = "did:plc:sandboxsubject";
+    let subject = "did:plc:sandboxsubjectzaaaaaaaaa";
     let r = client
         .post(format!(
             "{}/xrpc/tools.ozone.moderation.emitEvent",

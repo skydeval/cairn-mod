@@ -20,9 +20,9 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clock::ManualClock;
 use crate::testing::{EventFixture, TestSubject, config_with, skew};
 
-const ADMIN: &str = "did:plc:adminone";
-const MODERATOR: &str = "did:plc:moderatorone";
-const TRIAGE: &str = "did:plc:triageone";
+const ADMIN: &str = "did:plc:adminonezaaaaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:moderatoronezaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:triageonezaaaaaaaaaaaaaa";
 const SERVICE: &str = "did:web:mod.example";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 const OTHER: &str = "tools.cairn.report.defs#reasonOther";
@@ -219,7 +219,7 @@ async fn exec(pool: &PgPool, sql: &str, id: i64) {
 
 async fn report(pool: &PgPool, s: &TestSubject, reason: &str) -> i64 {
     EventFixture::new("modEventReport", s)
-        .by("did:plc:reporter")
+        .by("did:plc:reporterzaaaaaaaaaaaaaaa")
         .report_type(reason)
         .insert(pool)
         .await
@@ -229,12 +229,12 @@ async fn report(pool: &PgPool, s: &TestSubject, reason: &str) -> i64 {
 async fn the_queue_filters_by_collection_reason_and_tag_and_hides_muted(pool: PgPool) {
     let e = env(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let acct = TestSubject::account("did:plc:a");
-    let p1 = TestSubject::public_post("did:plc:a", "1");
-    let p2 = TestSubject::private_post("did:plc:b", "2");
-    let closed = TestSubject::public_post("did:plc:c", "3");
-    let muted = TestSubject::public_post("did:plc:d", "4");
-    let unreviewed = TestSubject::public_post("did:plc:e", "5");
+    let acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let p1 = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let p2 = TestSubject::private_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let closed = TestSubject::public_post("did:plc:czaaaaaaaaaaaaaaaaaaaaaa", "3");
+    let muted = TestSubject::public_post("did:plc:dzaaaaaaaaaaaaaaaaaaaaaa", "4");
+    let unreviewed = TestSubject::public_post("did:plc:ezaaaaaaaaaaaaaaaaaaaaaa", "5");
     add_status(&pool, &acct, "open", 30).await;
     let p1_id = add_status(&pool, &p1, "open", 20).await;
     add_status(&pool, &p2, "escalated", 10).await;
@@ -326,7 +326,7 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     sqlx::query(
         "INSERT INTO moderation_subject_status
              (did, record_path, review_state, last_reported_at, tags, created_at, updated_at)
-         SELECT 'did:plc:bulk' || g, '', 'open', clock_timestamp() - g * interval '1 minute',
+         SELECT 'did:plc:bulk' || translate(lpad(g::text, 2, '0'), '0189', 'olbg') || 'zaaaaaaaaaaaaaaaaa', '', 'open', clock_timestamp() - g * interval '1 minute',
                 '{bulk}', clock_timestamp(), clock_timestamp()
          FROM generate_series(1, 53) g",
     )
@@ -334,13 +334,22 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     .await
     .unwrap();
     // An untagged open subject the tag filter must keep off both pages.
-    add_status(&pool, &TestSubject::account("did:plc:untagged"), "open", 0).await;
+    add_status(
+        &pool,
+        &TestSubject::account("did:plc:untaggedzaaaaaaaaaaaaaaa"),
+        "open",
+        0,
+    )
+    .await;
     let (status, page1) = e.get("/ui/queue?tag=bulk", &t).await;
     assert_eq!(status, 200);
     assert!(page1.contains("<header"), "a full page carries the header");
     let first = column(&page1, "subject", 0);
     assert_eq!(first.len(), 50);
-    assert_eq!(first[0], "did:plc:bulk1", "last reported first");
+    assert_eq!(
+        first[0], "did:plc:bulkolzaaaaaaaaaaaaaaaaa",
+        "last reported first"
+    );
     let next = next_link(&page1).expect("a next link on a full page");
     assert!(
         next.starts_with("/ui/queue?tag=bulk&cursor="),
@@ -361,7 +370,7 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
     all.sort();
     all.dedup();
     assert_eq!(all.len(), 53, "no row twice, none lost");
-    assert!(!all.contains(&"did:plc:untagged".to_owned()));
+    assert!(!all.contains(&"did:plc:untaggedzaaaaaaaaaaaaaaa".to_owned()));
     // A history restore wants the whole page.
     let r = e
         .http
@@ -379,10 +388,10 @@ async fn the_queue_pages_and_swaps_its_results(pool: PgPool) {
 async fn the_event_log_filters_and_pages(pool: PgPool) {
     let e = env(&pool).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let acct = TestSubject::account("did:plc:a");
-    let p1 = TestSubject::public_post("did:plc:a", "1");
-    let p2 = TestSubject::public_post("did:plc:b", "2");
-    let other = TestSubject::account("did:plc:z");
+    let acct = TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa");
+    let p1 = TestSubject::public_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "1");
+    let p2 = TestSubject::public_post("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "2");
+    let other = TestSubject::account("did:plc:zzaaaaaaaaaaaaaaaaaaaaaa");
     let e1 = report(&pool, &p1, SPAM).await;
     let e2 = EventFixture::new("modEventTakedown", &acct)
         .by(MODERATOR)
@@ -429,15 +438,15 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     assert_eq!(ids("").await, [e5, e4, e3, e2, e1], "newest first");
     assert_eq!(ids("?type=modEventTakedown").await, [e2]);
     assert_eq!(
-        ids("?subject=did:plc:a").await,
+        ids("?subject=did:plc:azaaaaaaaaaaaaaaaaaaaaaa").await,
         [e4, e2, e1],
         "a DID matches its account and its records"
     );
     assert_eq!(
-        ids("?subject=at://did:plc:a/app.bsky.feed.post/1").await,
+        ids("?subject=at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1").await,
         [e4, e1]
     );
-    assert_eq!(ids("?by=did:plc:moderatorone").await, [e3, e2]);
+    assert_eq!(ids("?by=did:plc:moderatoronezaaaaaaaaaaa").await, [e3, e2]);
     assert_eq!(
         ids("?reason=tools.ozone.report.defs%23reasonMisleadingSpam").await,
         [e1]
@@ -447,7 +456,7 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
     assert_eq!(ids("?comment=bad").await, [e2]);
     assert_eq!(ids("?comment=bad%7C%7Cnote").await, [e5, e2]);
     assert!(
-        ids("?type=modEventTag&by=did:plc:moderatorone")
+        ids("?type=modEventTag&by=did:plc:moderatoronezaaaaaaaaaaa")
             .await
             .is_empty()
     );
@@ -467,7 +476,9 @@ async fn the_event_log_filters_and_pages(pool: PgPool) {
             .insert(&pool)
             .await;
     }
-    let (_, page1) = e.get("/ui/events?subject=did:plc:z", &t).await;
+    let (_, page1) = e
+        .get("/ui/events?subject=did:plc:zzaaaaaaaaaaaaaaaaaaaaaa", &t)
+        .await;
     assert_eq!(column(&page1, "event", 0).len(), 50);
     let next = next_link(&page1).expect("next link");
     assert!(next.contains("subject=did%3Aplc%3Az"), "{next}");
@@ -561,7 +572,7 @@ async fn only_an_admin_changes_roles(pool: PgPool) {
         e.post_role(
             &admin,
             Some(admin.csrf.as_str()),
-            "did:plc:nobody",
+            "did:plc:nobodyzaaaaaaaaaaaaaaaaa",
             "triage"
         )
         .await,
@@ -663,8 +674,8 @@ async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
 /// shows one that ended 2 minutes before it.
 async fn check_queue_mute_on_db_clock(e: &Env, pool: &PgPool) {
     let t = signed_in_as(pool, TRIAGE, Role::Triage).await;
-    let running = TestSubject::account("did:plc:running");
-    let ended = TestSubject::account("did:plc:ended");
+    let running = TestSubject::account("did:plc:runningzaaaaaaaaaaaaaaaa");
+    let ended = TestSubject::account("did:plc:endedzaaaaaaaaaaaaaaaaaa");
     let ids = [
         add_status(pool, &running, "open", 1).await,
         add_status(pool, &ended, "open", 1).await,
@@ -672,7 +683,10 @@ async fn check_queue_mute_on_db_clock(e: &Env, pool: &PgPool) {
     exec(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() + interval '2 minutes' WHERE id = $1", ids[0]).await;
     exec(pool, "UPDATE moderation_subject_status SET mute_until = clock_timestamp() - interval '2 minutes' WHERE id = $1", ids[1]).await;
     let (_, html) = e.get("/ui/queue", &t).await;
-    assert_eq!(column(&html, "subject", 0), ["did:plc:ended"]);
+    assert_eq!(
+        column(&html, "subject", 0),
+        ["did:plc:endedzaaaaaaaaaaaaaaaaaa"]
+    );
 }
 
 #[crate::testing::cairn_test]

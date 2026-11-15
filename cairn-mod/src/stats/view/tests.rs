@@ -72,7 +72,7 @@ fn resolving_each_kind_of_group() {
         },
     );
     batched.insert(
-        StatKey::Moderator("did:plc:mod".into()),
+        StatKey::Moderator("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
         Counts {
             pending: 9,
             closure_target_overdue: 2,
@@ -112,7 +112,7 @@ fn resolving_each_kind_of_group() {
     );
     // A moderator group: its row, with no pending fields.
     let m = Group {
-        moderator_did: Some("did:plc:mod".into()),
+        moderator_did: Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
         ..Group::aggregate()
     };
     let s = resolve_group(&m, &batched);
@@ -149,11 +149,14 @@ fn views_omit_nulls_and_compute_the_met_rate() {
 
     // A moderator group's row: no pending fields, no met rate (0 + 0).
     let m = Group {
-        moderator_did: Some("did:plc:mod".into()),
+        moderator_did: Some("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
         ..Group::aggregate()
     };
     let mut batched = Batched::new();
-    batched.insert(StatKey::Moderator("did:plc:mod".into()), closures(3, 1));
+    batched.insert(
+        StatKey::Moderator("did:plc:modzaaaaaaaaaaaaaaaaaaaa".into()),
+        closures(3, 1),
+    );
     let row = StatRow::new(day(), m.clone(), &resolve_group(&m, &batched), t());
     let v = live_stats(Some(&row));
     for absent in [

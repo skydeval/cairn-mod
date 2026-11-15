@@ -151,27 +151,34 @@ async fn team(pool: &PgPool, l2: i64) -> i64 {
     let rev = revealer(pool).await;
     add(
         pool,
-        "did:plc:owner",
+        "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
         false,
         Some(role_id(pool, "owner").await),
     )
     .await;
-    add(pool, "did:plc:inst", false, Some(rev)).await;
+    add(pool, "did:plc:instzaaaaaaaaaaaaaaaaaaa", false, Some(rev)).await;
     for (did, disabled) in [
-        ("did:plc:r1", false),
-        ("did:plc:r2", false),
-        ("did:plc:mod", false),
-        ("did:plc:admin", false),
-        ("did:plc:dis", true),
-        ("did:plc:flag", false),
+        ("did:plc:rlzaaaaaaaaaaaaaaaaaaaaa", false),
+        ("did:plc:r2zaaaaaaaaaaaaaaaaaaaaa", false),
+        ("did:plc:modzaaaaaaaaaaaaaaaaaaaa", false),
+        ("did:plc:adminzaaaaaaaaaaaaaaaaaa", false),
+        ("did:plc:diszaaaaaaaaaaaaaaaaaaaa", true),
+        ("did:plc:flagzaaaaaaaaaaaaaaaaaaa", false),
     ] {
         add(pool, did, disabled, None).await;
     }
-    assign(pool, "did:plc:r1", PRIMARY, rev, false).await;
-    assign(pool, "did:plc:r2", l2, rev, false).await;
     assign(
         pool,
-        "did:plc:mod",
+        "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+        PRIMARY,
+        rev,
+        false,
+    )
+    .await;
+    assign(pool, "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa", l2, rev, false).await;
+    assign(
+        pool,
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
         PRIMARY,
         role_id(pool, "moderator").await,
         false,
@@ -179,14 +186,21 @@ async fn team(pool: &PgPool, l2: i64) -> i64 {
     .await;
     assign(
         pool,
-        "did:plc:admin",
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
         PRIMARY,
         role_id(pool, "admin").await,
         false,
     )
     .await;
-    assign(pool, "did:plc:dis", PRIMARY, rev, false).await;
-    assign(pool, "did:plc:flag", PRIMARY, rev, true).await;
+    assign(
+        pool,
+        "did:plc:diszaaaaaaaaaaaaaaaaaaaa",
+        PRIMARY,
+        rev,
+        false,
+    )
+    .await;
+    assign(pool, "did:plc:flagzaaaaaaaaaaaaaaaaaaa", PRIMARY, rev, true).await;
     rev
 }
 
@@ -210,8 +224,8 @@ async fn only_prism_is_answered_on_each_labelers_origin(pool: PgPool) {
     let l2 = e.labeler_env(l2_id).await;
     team(&pool, l2_id).await;
     let prism = e.issuer(PRISM);
-    let stranger = e.issuer("did:plc:stranger");
-    let owner = e.issuer("did:plc:owner");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
+    let owner = e.issuer("did:plc:ownerzaaaaaaaaaaaaaaaaaa");
     let base = e.url("");
     let now = chrono::Utc::now().timestamp();
     let refused = [
@@ -357,7 +371,11 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
     .await;
     assert_eq!(
         a.body["holders"],
-        serde_json::json!(["did:plc:inst", "did:plc:owner", "did:plc:r1"])
+        serde_json::json!([
+            "did:plc:instzaaaaaaaaaaaaaaaaaaa",
+            "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa"
+        ])
     );
     let a = call(
         holders_url(&l2.url(""), None),
@@ -368,19 +386,23 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
     .await;
     assert_eq!(
         a.body["holders"],
-        serde_json::json!(["did:plc:inst", "did:plc:owner", "did:plc:r2"])
+        serde_json::json!([
+            "did:plc:instzaaaaaaaaaaaaaaaaaaa",
+            "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
+            "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa"
+        ])
     );
 
     // getMyPermissions: the same resolution, per origin.
     let lex = lex();
     let who: std::collections::HashMap<&str, Issuer> = [
-        "did:plc:owner",
-        "did:plc:r1",
-        "did:plc:r2",
-        "did:plc:mod",
-        "did:plc:dis",
-        "did:plc:flag",
-        "did:plc:stranger",
+        "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
+        "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+        "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa",
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        "did:plc:diszaaaaaaaaaaaaaaaaaaaa",
+        "did:plc:flagzaaaaaaaaaaaaaaaaaaa",
+        "did:plc:strangerzaaaaaaaaaaaaaaa",
     ]
     .into_iter()
     .map(|d| (d, e.issuer(d)))
@@ -396,47 +418,65 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
         (
             primary,
             PRIMARY_DID,
-            "did:plc:owner",
+            "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
             true,
             serde_json::json!(all),
         ),
-        (primary, PRIMARY_DID, "did:plc:r1", true, revealer.clone()),
         (
             primary,
             PRIMARY_DID,
-            "did:plc:mod",
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+            true,
+            revealer.clone(),
+        ),
+        (
+            primary,
+            PRIMARY_DID,
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
             true,
             serde_json::json!(moderator),
         ),
-        (second, L2_DID, "did:plc:r2", true, revealer.clone()),
+        (
+            second,
+            L2_DID,
+            "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa",
+            true,
+            revealer.clone(),
+        ),
         // Not a member there: another labeler's role, a disabled member, a
         // set flag, and someone off the roster.
-        (second, L2_DID, "did:plc:r1", false, serde_json::json!([])),
         (
-            primary,
-            PRIMARY_DID,
-            "did:plc:r2",
+            second,
+            L2_DID,
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
             false,
             serde_json::json!([]),
         ),
         (
             primary,
             PRIMARY_DID,
-            "did:plc:dis",
+            "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa",
             false,
             serde_json::json!([]),
         ),
         (
             primary,
             PRIMARY_DID,
-            "did:plc:flag",
+            "did:plc:diszaaaaaaaaaaaaaaaaaaaa",
             false,
             serde_json::json!([]),
         ),
         (
             primary,
             PRIMARY_DID,
-            "did:plc:stranger",
+            "did:plc:flagzaaaaaaaaaaaaaaaaaaa",
+            false,
+            serde_json::json!([]),
+        ),
+        (
+            primary,
+            PRIMARY_DID,
+            "did:plc:strangerzaaaaaaaaaaaaaaa",
             false,
             serde_json::json!([]),
         ),
@@ -458,7 +498,7 @@ async fn holders_and_my_permissions_follow_the_resolved_grants(pool: PgPool) {
         assert_eq!(a.body["permissions"], perms, "{did} on {aud}");
     }
     // A bad token: 401.
-    let r1 = &who["did:plc:r1"];
+    let r1 = &who["did:plc:rlzaaaaaaaaaaaaaaaaaaaaa"];
     for t in [
         None,
         Some(tok(r1, L2_DID, GET_MY_PERMISSIONS)),
@@ -514,11 +554,13 @@ async fn the_etag_answers_304_and_updated_at_moves_only_with_the_list(pool: PgPo
     assert_eq!(get(None).await.body["updatedAt"], back.body["updatedAt"]);
 
     // The list changes: a new time, a new tag, the old tag no longer 304.
-    sqlx::query("UPDATE member_role SET role_id = $1 WHERE member_did = 'did:plc:mod'")
-        .bind(rev)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE member_role SET role_id = $1 WHERE member_did = 'did:plc:modzaaaaaaaaaaaaaaaaaaaa'",
+    )
+    .bind(rev)
+    .execute(&pool)
+    .await
+    .unwrap();
     let changed = get(Some(etag.clone())).await;
     assert_eq!(changed.status, 200);
     assert_ne!(changed.etag.as_deref(), Some(etag.as_str()));
@@ -526,7 +568,7 @@ async fn the_etag_answers_304_and_updated_at_moves_only_with_the_list(pool: PgPo
         changed.body["holders"]
             .as_array()
             .unwrap()
-            .contains(&"did:plc:mod".into())
+            .contains(&"did:plc:modzaaaaaaaaaaaaaaaaaaaa".into())
     );
     let (b, c) = (
         back.body["updatedAt"].as_str().unwrap(),

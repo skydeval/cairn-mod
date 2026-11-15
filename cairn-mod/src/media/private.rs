@@ -200,8 +200,8 @@ mod tests {
     fn the_private_path_names_the_did_and_canonical_cid() {
         let cid = BlobCid::parse(B).unwrap();
         assert_eq!(
-            private_path("did:plc:a", &cid),
-            format!("/ui/media/private/did:plc:a/{B}")
+            private_path("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &cid),
+            format!("/ui/media/private/did:plc:azaaaaaaaaaaaaaaaaaaaaaa/{B}")
         );
     }
 }

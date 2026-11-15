@@ -14,7 +14,7 @@ use crate::xrpc::communication::{
 };
 use crate::xrpc::tests::env;
 
-const MOD: &str = "did:plc:moderator";
+const MOD: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
 const TEXT: &str = "TEMPLATE-TEXT-c41";
 
 fn body(name: &str) -> Value {
@@ -43,7 +43,7 @@ async fn the_unique_key_is_name_and_disabled(pool: PgPool) {
             sqlx::query(
                 "INSERT INTO communication_template
                      (name, content_markdown, disabled, created_at, updated_at, last_updated_by)
-                 VALUES ($1, 'x', $2, clock_timestamp(), clock_timestamp(), 'did:plc:m')",
+                 VALUES ($1, 'x', $2, clock_timestamp(), clock_timestamp(), 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa')",
             )
             .bind(name)
             .bind(disabled)
@@ -143,7 +143,9 @@ fn language_tags() {
 async fn the_four_calls(pool: PgPool) {
     let e = env(&pool).await;
     let m = e.member(MOD, Role::Moderator).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     // Triage: 401 everywhere, nothing written.
     assert_eq!(e.get(LIST_TEMPLATES, "", Some(&t)).await.0, 401);
     let (s, v) = e.post(CREATE_TEMPLATE, &body("t1"), Some(&t)).await;
@@ -175,7 +177,7 @@ async fn the_four_calls(pool: PgPool) {
 
     // Create: the caller is recorded, `createdBy` ignored; `lang ""` null.
     let mut b = body("t1");
-    b["createdBy"] = "did:plc:someone-else".into();
+    b["createdBy"] = "did:plc:someonezaaaaaaaaaaaaaaaa-else".into();
     let (s, v) = e.post(CREATE_TEMPLATE, &b, Some(&m)).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["lastUpdatedBy"], MOD);
@@ -212,7 +214,7 @@ async fn the_four_calls(pool: PgPool) {
     let (s, v) = e
         .post(
             UPDATE_TEMPLATE,
-            &json!({"id": id1, "updatedBy": "did:plc:x", "disabled": true, "lang": "pt-BR"}),
+            &json!({"id": id1, "updatedBy": "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa", "disabled": true, "lang": "pt-BR"}),
             Some(&m),
         )
         .await;

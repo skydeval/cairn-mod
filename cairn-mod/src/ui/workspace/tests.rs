@@ -6,8 +6,8 @@ use super::*;
 use crate::auth::roles::Role;
 use crate::ui::reports_tests::{ADMIN, MODERATOR, TRIAGE, env, signed_in_as};
 
-const A: &str = "did:plc:workspacea";
-const B: &str = "did:plc:workspaceb";
+const A: &str = "did:plc:workspaceazaaaaaaaaaaaaa";
+const B: &str = "did:plc:workspacebzaaaaaaaaaaaaa";
 
 async fn list(pool: &PgPool, member: &str) -> Vec<String> {
     items(pool, member, 0)
@@ -50,7 +50,10 @@ fn an_enforcing_chunk_with_follow_ups_fits_the_budget() {
     let limit = crate::ui::LONG_READ_TIMEOUT_SECS - BUDGET_MARGIN_SECS;
     let records = |dids: usize, n: usize| -> Vec<String> {
         (0..n)
-            .map(|i| format!("at://did:plc:fit{:02}/app.bsky.feed.post/{i}", i % dids))
+            .map(|i| {
+                let did = crate::testing::plc(&format!("fit{:02}", i % dids));
+                format!("at://{did}/app.bsky.feed.post/{i}")
+            })
             .collect()
     };
     let cases = [
@@ -202,8 +205,8 @@ async fn the_list_and_the_batch_id(pool: PgPool) {
 async fn a_label_batch(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
-    let private = "at://did:plc:workspacea/tools.kryphocron.feed.postPrivate/1";
-    let public = "at://did:plc:workspacea/app.bsky.feed.post/1";
+    let private = "at://did:plc:workspaceazaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1";
+    let public = "at://did:plc:workspaceazaaaaaaaaaaaaa/app.bsky.feed.post/1";
     set_batch_id(&pool, MODERATOR, "batch-1").await.unwrap();
     let (code, _, body) = e
         .post(
@@ -277,7 +280,9 @@ async fn chunks_and_scheduled(pool: PgPool) {
     let e = env(&pool, true).await;
     let m = signed_in_as(&pool, ADMIN, Role::Admin).await;
     let t = signed_in_as(&pool, TRIAGE, Role::Triage).await;
-    let dids: Vec<String> = (0..52).map(|i| format!("did:plc:chunk{i:02}")).collect();
+    let dids: Vec<String> = (0..52)
+        .map(|i| crate::testing::plc(&format!("chunk{i:02}")))
+        .collect();
     let mut form: Vec<(&str, &str)> = vec![
         ("csrf", m.csrf.as_str()),
         ("action", "modEventComment"),
@@ -328,7 +333,10 @@ async fn chunks_and_scheduled(pool: PgPool) {
             ("subject".to_owned(), subject.to_owned()),
         ]
     };
-    let f = sched(&m.csrf, "at://did:plc:chunk00/app.bsky.feed.post/1");
+    let f = sched(
+        &m.csrf,
+        "at://did:plc:chunkoozaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
+    );
     let refs: Vec<(&str, &str)> = f.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (code, _, _) = e.post(SUBMIT_PATH, &m, &refs).await;
     assert_eq!(code, 400);
@@ -393,7 +401,7 @@ async fn the_screen_offers(pool: PgPool) {
     add(
         &pool,
         MODERATOR,
-        "at://did:plc:workspaceb/app.bsky.feed.post/1",
+        "at://did:plc:workspacebzaaaaaaaaaaaaa/app.bsky.feed.post/1",
     )
     .await
     .unwrap();
@@ -402,7 +410,7 @@ async fn the_screen_offers(pool: PgPool) {
     sqlx::query(
         "INSERT INTO private_view (moderator_did, subject_uri, cid, basis, rationale, created_at,
                                    chain_seq, prev_hash, hash)
-         VALUES ($1, 'at://did:plc:workspacea/tools.kryphocron.feed.postPrivate/1', 'c',
+         VALUES ($1, 'at://did:plc:workspaceazaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1', 'c',
                  'record', 'r', clock_timestamp(), 1, decode(repeat('00', 32), 'hex'),
                  decode(repeat('00', 32), 'hex'))",
     )

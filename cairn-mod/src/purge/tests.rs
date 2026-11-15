@@ -19,7 +19,7 @@ use crate::relay::chain::{GapKind, gap_alone};
 use crate::testing::log_capture::Capture;
 use crate::testing::{Reply, StubServer};
 
-const DID: &str = "did:plc:purgeauthor";
+const DID: &str = "did:plc:purgeauthorzaaaaaaaaaaaa";
 const RELAY: &str = "wss://relay-one.example";
 
 fn uri(rkey: &str) -> String {
@@ -127,7 +127,7 @@ async fn seed(pool: &PgPool) {
         "INSERT INTO stored_did_document (did, document, resolved_at)
          VALUES ($1, '{}', clock_timestamp())",
         "INSERT INTO prism_reindex_check (subject_did, subject_uri, negation_label_id, negated_at, due_at)
-         VALUES ($1, 'at://did:plc:purgeauthor/app.bsky.feed.post/a', 1, clock_timestamp(), clock_timestamp())",
+         VALUES ($1, 'at://did:plc:purgeauthorzaaaaaaaaaaaa/app.bsky.feed.post/a', 1, clock_timestamp(), clock_timestamp())",
         "INSERT INTO prism_reindex_check (subject_did, negation_label_id, negated_at, due_at)
          VALUES ($1, 2, clock_timestamp(), clock_timestamp())",
         "INSERT INTO prism_reindex_note (subject_did, cause, verified, event_id_at_write,
@@ -708,7 +708,7 @@ async fn after_the_purge_non_event_writers_write_nothing(pool: PgPool) {
     );
 }
 
-const OTHER: &str = "did:plc:purgeother";
+const OTHER: &str = "did:plc:purgeotherzaaaaaaaaaaaaa";
 
 /// A proof row (a presence) and a parked bundle (with its pending hosting
 /// row) of `did`'s record `rkey`. Returns the bundle's id.

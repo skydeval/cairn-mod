@@ -12,7 +12,7 @@ async fn queue(pool: &PgPool, name: &str, strict: bool, enabled: bool) -> i32 {
         "INSERT INTO report_queue
              (name, subject_types, report_types, recommended_policies, recommended_labels,
               created_by, created_at, updated_at, enabled, strict_access)
-         VALUES ($1, '{account}', '{}', '{}', '{}', 'did:plc:admin', clock_timestamp(),
+         VALUES ($1, '{account}', '{}', '{}', '{}', 'did:plc:adminzaaaaaaaaaaaaaaaaaa', clock_timestamp(),
                  clock_timestamp(), $2, $3)
          RETURNING id",
     )
@@ -35,9 +35,15 @@ async fn memberships(pool: &PgPool) -> i64 {
 #[crate::testing::cairn_test]
 async fn refusals(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:t", Role::Triage).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let t = e
+        .member("did:plc:tzaaaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let open = queue(&pool, "Open", false, true).await;
     let strict = queue(&pool, "Strict", true, true).await;
     let off = queue(&pool, "Off", false, false).await;
@@ -49,32 +55,32 @@ async fn refusals(pool: PgPool) {
         ),
         (
             &t,
-            json!({"queueId": open, "did": "did:plc:t"}),
+            json!({"queueId": open, "did": "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa"}),
             (403, "Forbidden"),
         ),
         (
             &m,
-            json!({"queueId": open, "did": "did:plc:t"}),
+            json!({"queueId": open, "did": "did:plc:tzaaaaaaaaaaaaaaaaaaaaaa"}),
             (403, "Forbidden"),
         ),
         (
             &m,
-            json!({"queueId": strict, "did": "did:plc:m"}),
+            json!({"queueId": strict, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             (403, "Forbidden"),
         ),
         (
             &m,
-            json!({"queueId": off, "did": "did:plc:m"}),
+            json!({"queueId": off, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             (400, "InvalidAssignment"),
         ),
         (
             &m,
-            json!({"queueId": 999, "did": "did:plc:m"}),
+            json!({"queueId": 999, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             (400, "InvalidAssignment"),
         ),
         (
             &admin,
-            json!({"queueId": open, "did": "did:plc:nobody"}),
+            json!({"queueId": open, "did": "did:plc:nobodyzaaaaaaaaaaaaaaaaa"}),
             (400, "InvalidAssignment"),
         ),
     ] {
@@ -85,7 +91,7 @@ async fn refusals(pool: PgPool) {
     let (s, v) = e
         .post(
             QUEUE_UNASSIGN_MODERATOR,
-            &json!({"queueId": open, "did": "did:plc:m"}),
+            &json!({"queueId": open, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
@@ -93,7 +99,7 @@ async fn refusals(pool: PgPool) {
     let (s, _) = e
         .post(
             QUEUE_UNASSIGN_MODERATOR,
-            &json!({"queueId": open, "did": "did:plc:m"}),
+            &json!({"queueId": open, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&t),
         )
         .await;
@@ -106,26 +112,30 @@ async fn refusals(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn joining_and_leaving(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let open = queue(&pool, "Open", false, true).await;
     let strict = queue(&pool, "Strict", true, true).await;
     let (s, v) = e
         .post(
             QUEUE_ASSIGN_MODERATOR,
-            &json!({"queueId": open, "did": "did:plc:m"}),
+            &json!({"queueId": open, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["queue"]["id"], open);
-    assert_eq!(v["moderator"]["did"], "did:plc:m");
+    assert_eq!(v["moderator"]["did"], "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa");
     assert!(v.get("endAt").is_none());
     let first = v["id"].clone();
     let (_, v) = e
         .post(
             QUEUE_ASSIGN_MODERATOR,
-            &json!({"queueId": open, "did": "did:plc:m"}),
+            &json!({"queueId": open, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
@@ -137,7 +147,7 @@ async fn joining_and_leaving(pool: PgPool) {
     let (_, v) = e
         .post(
             QUEUE_ASSIGN_MODERATOR,
-            &json!({"queueId": open, "did": "did:plc:m"}),
+            &json!({"queueId": open, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
@@ -146,7 +156,7 @@ async fn joining_and_leaving(pool: PgPool) {
     assert_eq!(memberships(&pool).await, 1);
 
     assert!(
-        !QueueAccess::for_caller(&pool, "did:plc:m", Role::Moderator)
+        !QueueAccess::for_caller(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
             .await
             .unwrap()
             .can_access(strict)
@@ -154,13 +164,13 @@ async fn joining_and_leaving(pool: PgPool) {
     let (s, _) = e
         .post(
             QUEUE_ASSIGN_MODERATOR,
-            &json!({"queueId": strict, "did": "did:plc:m"}),
+            &json!({"queueId": strict, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&admin),
         )
         .await;
     assert_eq!(s, 200);
     assert!(
-        QueueAccess::for_caller(&pool, "did:plc:m", Role::Moderator)
+        QueueAccess::for_caller(&pool, "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
             .await
             .unwrap()
             .can_access(strict),
@@ -183,7 +193,7 @@ async fn joining_and_leaving(pool: PgPool) {
     let (s, v) = e
         .post(
             QUEUE_UNASSIGN_MODERATOR,
-            &json!({"queueId": strict, "did": "did:plc:m"}),
+            &json!({"queueId": strict, "did": "did:plc:mzaaaaaaaaaaaaaaaaaaaaaa"}),
             Some(&m),
         )
         .await;
@@ -203,7 +213,11 @@ async fn joining_and_leaving(pool: PgPool) {
         .await;
     assert_eq!(ids(&v), vec![i64::from(strict)]);
     let (_, v) = e
-        .get(QUEUE_GET_ASSIGNMENTS, "dids=did:plc:other", Some(&m))
+        .get(
+            QUEUE_GET_ASSIGNMENTS,
+            "dids=did:plc:otherzaaaaaaaaaaaaaaaaaa",
+            Some(&m),
+        )
         .await;
     assert!(ids(&v).is_empty());
 }

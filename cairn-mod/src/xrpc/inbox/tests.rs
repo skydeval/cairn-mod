@@ -11,8 +11,8 @@ use crate::model::subject::Subject;
 use crate::xrpc::compat_tests::fingerprint;
 use crate::xrpc::tests::{Env, env};
 
-pub(crate) const AUTHOR: &str = "did:plc:inboxauthor";
-pub(crate) const MOD: &str = "did:plc:inboxmod";
+pub(crate) const AUTHOR: &str = "did:plc:inboxauthorzaaaaaaaaaaaa";
+pub(crate) const MOD: &str = "did:plc:inboxmodzaaaaaaaaaaaaaaa";
 
 pub(crate) fn post(n: u32) -> Subject {
     Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/{n}")).unwrap()
@@ -63,10 +63,14 @@ async fn the_preview_rule(pool: PgPool) {
     let e = env(&pool).await;
     take_down(&pool, 1).await;
     let author = e.issuer(AUTHOR);
-    let stranger = e.issuer("did:plc:stranger");
-    let triage = e.member("did:plc:triage", Role::Triage).await;
-    let gone = e.member("did:plc:gone", Role::Admin).await;
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:gone'")
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let gone = e
+        .member("did:plc:gonezaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:gonezaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
@@ -124,7 +128,9 @@ async fn reads_write_nothing(pool: PgPool) {
     let e = env(&pool).await;
     take_down(&pool, 1).await;
     let author = e.issuer(AUTHOR);
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let before = fingerprint(&pool).await;
     for (nsid, q) in reads() {
         assert_eq!(status_of(&e, nsid, &q, &author).await, 200, "{nsid}");
@@ -231,23 +237,35 @@ async fn standing_child() {
         "INSERT INTO moderation_subject_status
              (did, record_path, review_state, takendown, suspend_until, mute_until,
               created_at, updated_at)
-         VALUES ('did:plc:susp', '', 'none', false, clock_timestamp() + interval '2 minutes',
+         VALUES ('did:plc:suspzaaaaaaaaaaaaaaaaaaa', '', 'none', false, clock_timestamp() + interval '2 minutes',
                  NULL, clock_timestamp(), clock_timestamp()),
-                ('did:plc:muted', '', 'none', false, NULL,
+                ('did:plc:mutedzaaaaaaaaaaaaaaaaaa', '', 'none', false, NULL,
                  clock_timestamp() - interval '2 minutes', clock_timestamp(), clock_timestamp())",
     )
     .execute(&pool)
     .await
     .unwrap();
     let now = crate::xrpc::compat::db_now(&pool).await.unwrap();
-    let v = status::account_status(&pool, 1, "did:web:x", "did:plc:susp", now)
-        .await
-        .unwrap();
+    let v = status::account_status(
+        &pool,
+        1,
+        "did:web:x",
+        "did:plc:suspzaaaaaaaaaaaaaaaaaaa",
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(v["standing"], "atRisk");
     assert!(v.get("expiresAt").is_some());
-    let v = status::account_status(&pool, 1, "did:web:x", "did:plc:muted", now)
-        .await
-        .unwrap();
+    let v = status::account_status(
+        &pool,
+        1,
+        "did:web:x",
+        "did:plc:mutedzaaaaaaaaaaaaaaaaaa",
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(v["standing"], "good");
     skew::ok();
 }
@@ -421,7 +439,9 @@ async fn previews_and_preferences(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     take_down(&pool, 1).await;
     let (_, v) = e.get(GET_NOTIFICATION_PREFERENCES, "", Some(&author)).await;
     assert_eq!(
@@ -487,7 +507,12 @@ async fn previews_and_preferences(pool: PgPool) {
     )
     .await;
     assert!(seen_rows(&pool, AUTHOR).await.is_empty());
-    assert_eq!(seen_rows(&pool, "did:plc:triage").await.len(), 1);
+    assert_eq!(
+        seen_rows(&pool, "did:plc:triagezaaaaaaaaaaaaaaaaa")
+            .await
+            .len(),
+        1
+    );
     assert_eq!(
         e.get(GET_NOTIFICATION_PREFERENCES, "", Some(&author))
             .await
@@ -602,7 +627,11 @@ async fn the_author_inbox(pool: PgPool) {
     suspend.duration_in_hours = Some(48);
     suspend.target_services = Some("appview".into());
     write(&pool, &suspend).await;
-    let mut report = Event::new(EventType::Report, post(3), "did:plc:someone");
+    let mut report = Event::new(
+        EventType::Report,
+        post(3),
+        "did:plc:someonezaaaaaaaaaaaaaaaa",
+    );
     report.report_type = Some("tools.ozone.report.defs#reasonMisleadingSpam".into());
     write(&pool, &report).await;
     let (_, v) = e.get(LIST_ACTIONED_SUBJECTS, "", Some(&author)).await;
@@ -814,7 +843,9 @@ async fn the_record_field(pool: PgPool) {
     use serde_json::json;
     let e = env(&pool).await;
     let author = e.issuer(AUTHOR);
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let public = post(1).uri().unwrap();
     let v1 = json!({"$type": "app.bsky.feed.post", "text": "PUBLIC-TEXT", "createdAt": "2026-01-01T00:00:00Z"});
     let cid = stored(&pool, &public, &v1, true).await;
@@ -903,9 +934,18 @@ async fn reports_summary_and_history_paging(pool: PgPool) {
     assert!(v.get("reports").is_none(), "never reported");
     let s = crate::testing::TestSubject::public_post(AUTHOR, "1");
     for (reason, by) in [
-        ("tools.ozone.report.defs#reasonMisleadingSpam", "did:plc:r1"),
-        ("tools.ozone.report.defs#reasonMisleadingSpam", "did:plc:r2"),
-        ("tools.ozone.report.defs#reasonRudeness", "did:plc:r3"),
+        (
+            "tools.ozone.report.defs#reasonMisleadingSpam",
+            "did:plc:rlzaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        (
+            "tools.ozone.report.defs#reasonMisleadingSpam",
+            "did:plc:r2zaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        (
+            "tools.ozone.report.defs#reasonRudeness",
+            "did:plc:r3zaaaaaaaaaaaaaaaaaaaaa",
+        ),
         ("tools.ozone.report.defs#reasonAppeal", AUTHOR),
     ] {
         let mut f = crate::testing::fixtures::ReportFixture::new(&s).reason(reason);
@@ -940,7 +980,7 @@ async fn reports_summary_and_history_paging(pool: PgPool) {
         3,
         "no ids, counts or reporters: {r}"
     );
-    assert!(!v.to_string().contains("did:plc:r1"));
+    assert!(!v.to_string().contains("did:plc:rlzaaaaaaaaaaaaaaaaaaaaa"));
     // History: 29 more reversal/takedown pairs after the first takedown.
     let mut rev = Event::new(EventType::ReverseTakedown, post(1), MOD);
     rev.subject_cid = Some("bafyreipost1".into());
@@ -972,7 +1012,7 @@ async fn reports_summary_and_history_paging(pool: PgPool) {
     );
 }
 
-const REPORTER: &str = "did:plc:inboxreporter";
+const REPORTER: &str = "did:plc:inboxreporterzaaaaaaaaaa";
 const SPAM: &str = "tools.ozone.report.defs#reasonMisleadingSpam";
 
 /// A report by `by` on `s`, with the reporter's comment `comment`.
@@ -1131,7 +1171,7 @@ async fn reporter_privacy(pool: PgPool) {
     filed(
         &pool,
         &s,
-        "did:plc:secondreporter",
+        "did:plc:secondreporterzaaaaaaaaa",
         SPAM,
         Some("SECOND-REPORTER-MARKER"),
     )
@@ -1162,7 +1202,12 @@ async fn reporter_privacy(pool: PgPool) {
         assert_eq!(s, 200, "{nsid} {v}");
         text.push_str(&v.to_string());
     }
-    for marker in ["MARKER", "did:plc:secondreporter", "PRIVLABELVALUE", MOD] {
+    for marker in [
+        "MARKER",
+        "did:plc:secondreporterzaaaaaaaaa",
+        "PRIVLABELVALUE",
+        MOD,
+    ] {
         assert!(!text.contains(marker), "{marker} in {text}");
     }
     let (_, v) = e.get(LIST_REPORTS, "", Some(&r)).await;
@@ -1236,7 +1281,9 @@ async fn a_claim_makes_the_report_unread_without_a_notification(pool: PgPool) {
 async fn get_subjects(pool: PgPool) {
     use crate::xrpc::get_subjects::GET_SUBJECTS;
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let private = format!("at://{AUTHOR}/tools.kryphocron.feed.postPrivate/p");
     stored(
         &pool,
@@ -1252,7 +1299,7 @@ async fn get_subjects(pool: PgPool) {
     let q = format!(
         "subjects={}&subjects={}&subjects={}",
         enc(&private),
-        enc("did:plc:nobody"),
+        enc("did:plc:nobodyzaaaaaaaaaaaaaaaaa"),
         enc(&post(1).uri().unwrap())
     );
     let (s, v) = e.get(GET_SUBJECTS, &q, Some(&t)).await;
@@ -1261,12 +1308,14 @@ async fn get_subjects(pool: PgPool) {
     assert_eq!(items.len(), 3);
     assert_eq!(items[0]["subject"], private.as_str());
     assert_eq!(items[0]["type"], "record");
-    assert_eq!(items[1]["subject"], "did:plc:nobody");
+    assert_eq!(items[1]["subject"], "did:plc:nobodyzaaaaaaaaaaaaaaaaa");
     assert_eq!(items[1]["type"], "account");
     assert_eq!(items[2]["status"]["takendown"], true);
     let text = v.to_string();
     assert!(!text.contains("GETSUBJECTS-PRIVATE-TEXT"), "{text}");
-    let many: Vec<String> = (0..101).map(|i| format!("subjects=did:plc:x{i}")).collect();
+    let many: Vec<String> = (0..101)
+        .map(|i| format!("subjects=did:plc:xzaaaaaaaaaaaaaaaaaaaaaa{i}"))
+        .collect();
     assert_eq!(e.get(GET_SUBJECTS, &many.join("&"), Some(&t)).await.0, 400);
     let (s, v) = e
         .get(
@@ -1277,6 +1326,6 @@ async fn get_subjects(pool: PgPool) {
         .await;
     assert_eq!((s, v["error"].as_str()), (400, Some("InvalidRequest")));
     assert_eq!(e.get(GET_SUBJECTS, "", Some(&t)).await.0, 400);
-    let outsider = e.issuer("did:plc:outsider");
+    let outsider = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     assert_eq!(e.get(GET_SUBJECTS, &q, Some(&outsider)).await.0, 401);
 }

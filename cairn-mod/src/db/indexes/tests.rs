@@ -87,7 +87,10 @@ async fn an_invalid_index_is_dropped_and_rebuilt(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    for did in ["did:plc:a", "did:plc:b"] {
+    for did in [
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
         sqlx::query(
             "INSERT INTO moderation_subject_status (did, review_state, created_at, updated_at)
              VALUES ($1, 'open', clock_timestamp(), clock_timestamp())",
@@ -264,7 +267,7 @@ async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {
     let insert = || {
         sqlx::query(
             "INSERT INTO moderation_subject_status (did, review_state, created_at, updated_at)
-             VALUES ('did:plc:a', 'open', clock_timestamp(), clock_timestamp())",
+             VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'open', clock_timestamp(), clock_timestamp())",
         )
         .execute(&pool)
     };
@@ -282,7 +285,7 @@ async fn an_old_binary_write_gets_labeler_1_under_both_keys(pool: PgPool) {
     // The old binary's own upsert target still exists.
     sqlx::query(
         "INSERT INTO moderation_subject_status (did, review_state, created_at, updated_at)
-         VALUES ('did:plc:a', 'closed', clock_timestamp(), clock_timestamp())
+         VALUES ('did:plc:azaaaaaaaaaaaaaaaaaaaaaa', 'closed', clock_timestamp(), clock_timestamp())
          ON CONFLICT (did, record_path) DO UPDATE SET review_state = EXCLUDED.review_state",
     )
     .execute(&pool)

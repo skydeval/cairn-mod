@@ -14,7 +14,7 @@ use crate::model::snapshot::live_state;
 use crate::telemetry::Redacted;
 use crate::testing::skew;
 
-const DID: &str = "did:plc:author";
+const DID: &str = "did:plc:authorzaaaaaaaaaaaaaaaaa";
 const SERVICE: &str = "did:web:mod.example";
 const PDS: &str = "https://pds.example";
 
@@ -191,7 +191,7 @@ async fn the_uri_clock(pool: PgPool) {
     // A parsed answer for a URI with no row creates none.
     record_uri_clock_alone(
         &pool,
-        "at://did:plc:x/tools.kryphocron.feed.postPrivate/y",
+        "at://did:plc:xzaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/y",
         DID,
         true,
     )

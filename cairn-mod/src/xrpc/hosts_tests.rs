@@ -289,7 +289,9 @@ async fn a_second_labeler_serves_its_own_documents_on_its_host(pool: PgPool) {
 async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
     let e = env(&pool).await;
     add_l2(&e).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let nsid = server::GET_CONFIG;
     let path = format!("/xrpc/{nsid}");
     for (host, ok, refused) in [
@@ -339,7 +341,7 @@ async fn a_token_for_one_labeler_is_refused_on_anothers_origin(pool: PgPool) {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["pds"]["url"], "https://eu.mod.example");
     // A non-member is refused on L2's member-only methods too.
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     let (status, _) = call(
         &e,
         Method::GET,
@@ -363,7 +365,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let host = "eu-private.mod.example";
     LabelFixture::new(
         L2_TWIN,
-        "at://did:plc:a/tools.kryphocron.feed.postPrivate/1",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/1",
         "!hide",
         chrono::Utc::now(),
     )
@@ -371,7 +373,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     .await;
     LabelFixture::new(
         L2,
-        "at://did:plc:a/app.bsky.feed.post/1",
+        "at://did:plc:azaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/1",
         "spam",
         chrono::Utc::now(),
     )
@@ -406,7 +408,7 @@ async fn a_second_labelers_twin_keeps_every_private_labeler_rule(pool: PgPool) {
     let lxm = label::QUERY_LABELS;
     // No token, a token for another identity, and a non-prism issuer: the
     // one 401, before any read.
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     for t in [
         None,
         Some(token(&prism, PRIMARY_TWIN, lxm)),
@@ -482,7 +484,9 @@ async fn compat_views_list_only_the_origins_labelers_labels(pool: PgPool) {
             .insert(&pool)
             .await;
     }
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let nsid = moderation::GET_REPO;
     let path = format!("/xrpc/{nsid}?did={subject}");
     for (host, aud, want) in [
@@ -521,12 +525,22 @@ async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool)
     let e = env(&pool).await;
     add_l3(&e).await;
     let host = "pronouns.example";
-    LabelFixture::new(L3, "did:plc:a", "she-her", chrono::Utc::now())
-        .insert(&pool)
-        .await;
-    LabelFixture::new(PRIMARY_DID, "did:plc:a", "rude", chrono::Utc::now())
-        .insert(&pool)
-        .await;
+    LabelFixture::new(
+        L3,
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "she-her",
+        chrono::Utc::now(),
+    )
+    .insert(&pool)
+    .await;
+    LabelFixture::new(
+        PRIMARY_DID,
+        "did:plc:azaaaaaaaaaaaaaaaaaaaaaa",
+        "rude",
+        chrono::Utc::now(),
+    )
+    .insert(&pool)
+    .await;
     let (status, body) = get(&e, host, "/.well-known/did.json").await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -544,7 +558,7 @@ async fn a_labels_only_origin_serves_its_documents_and_labels_only(pool: PgPool)
     assert_eq!(v["labels"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["labels"][0]["src"], L3);
 
-    let reporter = e.issuer("did:plc:reporter");
+    let reporter = e.issuer("did:plc:reporterzaaaaaaaaaaaaaaa");
     let nsid = create_report::CREATE_REPORT;
     let events = || async {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_event")
@@ -595,7 +609,9 @@ async fn a_lost_host_answers_404_on_every_path(pool: PgPool) {
         ]),
         key_dir_unreadable: false,
     }));
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     for path in [
         "/.well-known/did.json",
         "/.well-known/ozone-metadata.json",
@@ -712,15 +728,17 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     use crate::model::labels::{Label, label_time, sign_label, verify_label};
     let e = env(&pool).await;
     let id = add_l2(&e).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    let reporter = e.issuer("did:plc:reporter");
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let reporter = e.issuer("did:plc:reporterzaaaaaaaaaaaaaaa");
     // A label L2 signed with its key (the fixture's row, given its real
     // signature).
     let now = chrono::Utc::now();
     let mut label = Label {
         ver: 1,
         src: L2.into(),
-        uri: "did:plc:subject".into(),
+        uri: "did:plc:subjectzaaaaaaaaaaaaaaaa".into(),
         cid: None,
         val: "spam".into(),
         neg: false,
@@ -778,7 +796,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     .await;
     assert!(!body.contains("LabelerRetired"), "{status} {body}");
 
-    crate::model::labeler::lifecycle::disable(&pool, "did:plc:admin", id)
+    crate::model::labeler::lifecycle::disable(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
         .await
         .unwrap();
     e.state.registry.reload(id).await.unwrap();
@@ -859,7 +877,7 @@ async fn a_disabled_labeler_refuses_intake_and_its_labels_stay_verifiable(pool: 
     // A disabled labeler's records are not drift.
     assert_eq!(drifting().await, 0);
 
-    crate::model::labeler::lifecycle::enable(&pool, "did:plc:admin", id)
+    crate::model::labeler::lifecycle::enable(&pool, "did:plc:adminzaaaaaaaaaaaaaaaaaa", id)
         .await
         .unwrap();
     e.state.registry.reload(id).await.unwrap();
@@ -922,7 +940,7 @@ async fn a_twins_profile_is_served_to_prism_on_its_host_only(pool: PgPool) {
     let path = format!("/xrpc/{nsid}");
     let host = "eu-private.mod.example";
     // Refused without prism's token for this twin.
-    let stranger = e.issuer("did:plc:stranger");
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
     for t in [
         None,
         Some(token(&prism, L2, nsid)),

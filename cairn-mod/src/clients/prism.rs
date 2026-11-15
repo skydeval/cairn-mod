@@ -384,7 +384,7 @@ pub(crate) mod test_support {
     use crate::testing::{Reply, StubServer};
 
     /// prism's DID in the tests.
-    pub const PRISM: &str = "did:plc:prism";
+    pub const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 
     /// The private labeler's DID in the tests.
     pub const PRIVATE: &str = "did:web:private.mod.example";
@@ -459,7 +459,7 @@ mod tests {
     use crate::clock::ManualClock;
     use crate::testing::{Reply, StubServer};
 
-    const PRISM: &str = "did:plc:prism";
+    const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
     const E1: &str = "tools.cairn.appview.getMemberships";
     const LIMITS: Limits = Limits {
         timeout: Duration::from_secs(5),
@@ -480,7 +480,7 @@ mod tests {
         );
         stub.script(
             "GET",
-            "/did:plc:prism",
+            "/did:plc:prismzaaaaaaaaaaaaaaaaaa",
             [Reply::json(
                 200,
                 &serde_json::json!({
@@ -516,7 +516,10 @@ mod tests {
         let answer = prism
             .query(
                 E1,
-                &[("dids", "did:plc:a"), ("dids", "did:plc:b")],
+                &[
+                    ("dids", "did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+                    ("dids", "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"),
+                ],
                 CallClass::Interactive,
                 LIMITS,
             )
@@ -526,7 +529,9 @@ mod tests {
         let req = &stub.requests_to(&format!("/xrpc/{E1}"))[0];
         assert_eq!(
             req.query.as_deref(),
-            Some("dids=did%3Aplc%3Aa&dids=did%3Aplc%3Ab")
+            Some(
+                "dids=did%3Aplc%3Aazaaaaaaaaaaaaaaaaaaaaaa&dids=did%3Aplc%3Abzaaaaaaaaaaaaaaaaaaaaaa"
+            )
         );
         let bearer = req.headers["authorization"].to_str().unwrap();
         let token = jwt::parse(bearer.strip_prefix("Bearer ").unwrap()).unwrap();
@@ -591,7 +596,11 @@ mod tests {
     #[tokio::test]
     async fn no_document_or_no_endpoint_is_a_failed_read() {
         let (stub, prism) = setup(None).await;
-        stub.script("GET", "/did:plc:prism", [Reply::status(500)]);
+        stub.script(
+            "GET",
+            "/did:plc:prismzaaaaaaaaaaaaaaaaaa",
+            [Reply::status(500)],
+        );
         // The first setup script was replaced before any resolution.
         assert!(matches!(
             prism.endpoint().await.unwrap_err(),
@@ -599,7 +608,7 @@ mod tests {
         ));
         stub.script(
             "GET",
-            "/did:plc:prism",
+            "/did:plc:prismzaaaaaaaaaaaaaaaaaa",
             [Reply::json(200, &serde_json::json!({"id": PRISM}))],
         );
         assert!(matches!(

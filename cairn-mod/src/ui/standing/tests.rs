@@ -8,7 +8,7 @@ use crate::model::events::{Event, EventType, write_event};
 use crate::model::subject::Subject;
 use crate::ui::reports_tests::{MODERATOR, TRIAGE, env, signed_in_as};
 
-const DID: &str = "did:plc:standingauthor";
+const DID: &str = "did:plc:standingauthorzaaaaaaaaa";
 
 async fn strike(pool: &PgPool, uri: Option<&str>, n: i32) {
     let mut tx = crate::db::OrderedTx::begin(pool).await.unwrap();
@@ -19,7 +19,11 @@ async fn strike(pool: &PgPool, uri: Option<&str>, n: i32) {
         }
         None => Subject::account(DID).unwrap(),
     };
-    let mut ev = Event::new(EventType::Takedown, subject, "did:plc:mod");
+    let mut ev = Event::new(
+        EventType::Takedown,
+        subject,
+        "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+    );
     ev.strike_count = Some(n);
     ev.severity_level = Some("sev-1".into());
     ev.policies = vec!["spam".into()];

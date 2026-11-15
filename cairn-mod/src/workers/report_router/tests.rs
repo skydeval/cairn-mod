@@ -57,10 +57,13 @@ async fn one_ticket_per_event(pool: &PgPool) {
 /// `queue_id = -1` when no queue exists.
 #[crate::testing::cairn_test]
 async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
-    let ev = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
-        .report_type(SPAM)
-        .insert(&pool)
-        .await;
+    let ev = EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type(SPAM)
+    .insert(&pool)
+    .await;
     let out = router(&pool).tick().await.unwrap();
     assert_eq!((out.inserted, out.cursor), (1, ev));
     let (status, queue): (String, i32) =
@@ -82,7 +85,7 @@ async fn a_report_is_materialized_by_one_tick(pool: PgPool) {
 async fn drain_materializes_a_backlog(pool: PgPool) {
     let mut last = 0;
     for i in 0..250 {
-        let subject = TestSubject::private_post("did:plc:a", &i.to_string());
+        let subject = TestSubject::private_post("did:plc:azaaaaaaaaaaaaaaaaaaaaaa", &i.to_string());
         last = EventFixture::new("modEventReport", &subject)
             .report_type(SPAM)
             .insert(&pool)
@@ -100,9 +103,12 @@ async fn drain_materializes_a_backlog(pool: PgPool) {
         .unwrap();
     }
     // A later non-report event is not a report.
-    EventFixture::new("modEventComment", &TestSubject::account("did:plc:a"))
-        .insert(&pool)
-        .await;
+    EventFixture::new(
+        "modEventComment",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .insert(&pool)
+    .await;
     let d = drain(&pool, SERVICE).await.unwrap();
     assert_eq!(
         d,
@@ -148,9 +154,9 @@ async fn concurrent_writers_and_the_router_miss_nothing(pool: PgPool) {
                     &NewEvent {
                         action: "modEventReport".into(),
                         subject_type: "account".into(),
-                        subject_did: format!("did:plc:w{w}"),
+                        subject_did: crate::testing::plc(&format!("w{w}")),
                         report_type: Some(SPAM.into()),
-                        created_by: "did:plc:reporter".into(),
+                        created_by: "did:plc:reporterzaaaaaaaaaaaaaaa".into(),
                         meta: serde_json::json!({}),
                         ..Default::default()
                     },
@@ -186,10 +192,13 @@ async fn concurrent_writers_and_the_router_miss_nothing(pool: PgPool) {
 /// transaction holds it, a batch waits.
 #[crate::testing::cairn_test]
 async fn batches_serialize_on_the_cursor_row(pool: PgPool) {
-    EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
-        .report_type(SPAM)
-        .insert(&pool)
-        .await;
+    EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type(SPAM)
+    .insert(&pool)
+    .await;
     let mut held = OrderedTx::begin(&pool).await.unwrap();
     held.lock_router_cursor().await.unwrap();
     let p = pool.clone();
@@ -229,7 +238,7 @@ async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
                 &pool,
                 crate::model::labeler::PRIMARY,
                 SERVICE,
-                "did:plc:admin",
+                "did:plc:adminzaaaaaaaaaaaaaaaaaa",
                 Role::Admin,
                 &Upsert {
                     key: key.into(),
@@ -255,14 +264,20 @@ async fn report_priority_is_stamped_and_restamped(pool: PgPool) {
         serde_json::json!({SPAM: "high"}),
     )
     .await;
-    let spam = EventFixture::new("modEventReport", &TestSubject::account("did:plc:a"))
-        .report_type(SPAM)
-        .insert(&pool)
-        .await;
-    let other = EventFixture::new("modEventReport", &TestSubject::account("did:plc:b"))
-        .report_type("tools.ozone.report.defs#reasonRude")
-        .insert(&pool)
-        .await;
+    let spam = EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:azaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type(SPAM)
+    .insert(&pool)
+    .await;
+    let other = EventFixture::new(
+        "modEventReport",
+        &TestSubject::account("did:plc:bzaaaaaaaaaaaaaaaaaaaaaa"),
+    )
+    .report_type("tools.ozone.report.defs#reasonRude")
+    .insert(&pool)
+    .await;
     router(&pool).tick().await.unwrap();
     type P = (Option<String>, Option<i32>, Option<i32>);
     let stamp = |ev: i64| {

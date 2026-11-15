@@ -10,7 +10,7 @@ use crate::model::labeler::registry::Kind;
 use crate::model::labeler::setup::{self, SetupError};
 use crate::model::subject::Subject;
 
-const AUTHOR: &str = "did:plc:contractauthor";
+const AUTHOR: &str = "did:plc:contractauthorzaaaaaaaaa";
 
 async fn exists(pool: &PgPool, name: &str) -> bool {
     sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
@@ -35,7 +35,7 @@ async fn acknowledge(pool: &PgPool, labeler_id: i64) {
     let mut ev = Event::new(
         EventType::Acknowledge,
         Subject::account(AUTHOR).unwrap(),
-        "did:plc:contractmod",
+        "did:plc:contractmodzaaaaaaaaaaaa",
     );
     ev.labeler_id = labeler_id;
     let mut tx = OrderedTx::begin(pool).await.unwrap();
@@ -186,11 +186,15 @@ async fn member_role_is_dropped_after_the_role_import(pool: PgPool) {
     assert!(done.member_role_dropped);
     assert!(!column(pool.clone()).await);
     assert!(contract(&pool).await.unwrap().is_noop());
-    crate::auth::roles::add_member(&pool, "did:plc:after", crate::auth::roles::Role::Moderator)
-        .await
-        .unwrap();
+    crate::auth::roles::add_member(
+        &pool,
+        "did:plc:afterzaaaaaaaaaaaaaaaaaa",
+        crate::auth::roles::Role::Moderator,
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        crate::auth::roles::lookup(&pool, "did:plc:after")
+        crate::auth::roles::lookup(&pool, "did:plc:afterzaaaaaaaaaaaaaaaaaa")
             .await
             .unwrap(),
         Some(crate::auth::roles::Role::Moderator.into())
@@ -201,7 +205,14 @@ async fn member_role_is_dropped_after_the_role_import(pool: PgPool) {
 /// and the two labelers' cases on one subject stay separate.
 #[crate::testing::cairn_test]
 async fn after_it_a_second_moderation_labelers_cases_are_its_own(pool: PgPool) {
-    let refused = setup::create(&pool, "did:plc:admin", Kind::Moderation, "eu", "EU").await;
+    let refused = setup::create(
+        &pool,
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
+        Kind::Moderation,
+        "eu",
+        "EU",
+    )
+    .await;
     assert!(
         matches!(&refused, Err(SetupError::Refused(m)) if m == setup::CONTRACT_NEEDED),
         "{refused:?}"
@@ -209,9 +220,15 @@ async fn after_it_a_second_moderation_labelers_cases_are_its_own(pool: PgPool) {
     backfilled(&pool).await;
     build(&pool).await.unwrap();
     contract(&pool).await.unwrap();
-    let eu = setup::create(&pool, "did:plc:admin", Kind::Moderation, "eu", "EU")
-        .await
-        .unwrap();
+    let eu = setup::create(
+        &pool,
+        "did:plc:adminzaaaaaaaaaaaaaaaaaa",
+        Kind::Moderation,
+        "eu",
+        "EU",
+    )
+    .await
+    .unwrap();
     acknowledge(&pool, 1).await;
     acknowledge(&pool, eu).await;
     acknowledge(&pool, eu).await;

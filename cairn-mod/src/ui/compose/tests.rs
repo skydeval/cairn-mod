@@ -27,8 +27,8 @@ use crate::ui::status::StatusSources;
 use crate::ui::{Flows, LONG_READ_ROUTES, router, session};
 use crate::xrpc::emit_event::EmitRoute;
 
-const MODERATOR: &str = "did:plc:mailmoderator";
-const TRIAGE: &str = "did:plc:mailtriage";
+const MODERATOR: &str = "did:plc:mailmoderatorzaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:mailtriagezaaaaaaaaaaaaa";
 
 struct Env {
     _xrpc: crate::xrpc::tests::Env,
@@ -551,7 +551,7 @@ async fn configure_policies(pool: &PgPool) {
             pool,
             crate::model::labeler::PRIMARY,
             &svc,
-            "did:plc:configadmin",
+            "did:plc:configadminzaaaaaaaaaaaa",
             Role::Admin,
             &Upsert {
                 key: key.into(),
@@ -701,7 +701,7 @@ async fn the_automated_strike_email(pool: PgPool) {
 
     // An unlisted PDS: the form says the account cannot be emailed.
     let other = env_with(&pool, panel("pds-host.example")).await;
-    let fresh = "did:plc:freshauthor";
+    let fresh = "did:plc:freshauthorzaaaaaaaaaaaa";
     let mut c = pool.acquire().await.unwrap();
     did::store_with_snapshot(&mut c, &author_doc(fresh))
         .await
@@ -787,17 +787,17 @@ async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
     set_batch_id(&pool, MODERATOR, "mail-batch").await.unwrap();
     let mut subjects: Vec<String> = Vec::new();
     for i in 0..24 {
-        let did = format!("did:plc:wsmail{i:02}");
+        let did = crate::testing::plc(&format!("wsmail{i:02}"));
         stored(&pool, &did, &format!("h{i}.example")).await;
         subjects.push(did);
     }
-    resolvable(&e, "did:plc:wsresolved", "resolved.example");
-    subjects.push("did:plc:wsresolved".to_owned());
+    resolvable(&e, "did:plc:wsresolvedzaaaaaaaaaaaaa", "resolved.example");
+    subjects.push("did:plc:wsresolvedzaaaaaaaaaaaaa".to_owned());
     // The second chunk.
-    subjects.push("did:plc:wsnohandle".to_owned());
-    subjects.push("at://did:plc:wsmail00/app.bsky.feed.post/1".to_owned());
-    stored(&pool, "did:plc:wsmail24", "h24.example").await;
-    subjects.push("did:plc:wsmail24".to_owned());
+    subjects.push("did:plc:wsnohandlezaaaaaaaaaaaaa".to_owned());
+    subjects.push("at://did:plc:wsmailoozaaaaaaaaaaaaaaa/app.bsky.feed.post/1".to_owned());
+    stored(&pool, "did:plc:wsmail24zaaaaaaaaaaaaaaa", "h24.example").await;
+    subjects.push("did:plc:wsmail24zaaaaaaaaaaaaaaa".to_owned());
 
     let (s, body) = ws_post(&e, &m, &ws_form(&csrf, "Hi {{HANDLE}}!", &subjects)).await;
     assert_eq!(s, 200, "{body}");
@@ -810,10 +810,16 @@ async fn the_workspace_emails_in_chunks_of_25(pool: PgPool) {
     assert_eq!(sends.len(), 25, "no post exceeds one chunk");
     for send in &sends {
         let want = match send.did.as_str() {
-            "did:plc:wsresolved" => "resolved.example".to_owned(),
+            "did:plc:wsresolvedzaaaaaaaaaaaaa" => "resolved.example".to_owned(),
             d => format!(
                 "h{}.example",
                 d.trim_start_matches("did:plc:wsmail")
+                    .trim_end_matches('a')
+                    .trim_end_matches('z')
+                    .replace('o', "0")
+                    .replace('l', "1")
+                    .replace('b', "8")
+                    .replace('g', "9")
                     .parse::<u32>()
                     .unwrap()
             ),
@@ -925,7 +931,7 @@ async fn the_workspace_email_refusals_and_send_again(pool: PgPool) {
 async fn the_handle_lookup_writes_no_rows(pool: PgPool) {
     use crate::ui::workspace::recipient_handle;
     let e = env(&pool, &["pds.example"]).await;
-    resolvable(&e, "did:plc:wslookup", "lookup.example");
+    resolvable(&e, "did:plc:wslookupzaaaaaaaaaaaaaaa", "lookup.example");
     let rows = |pool: PgPool| async move {
         let n: (i64, i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM stored_did_document),
@@ -939,7 +945,7 @@ async fn the_handle_lookup_writes_no_rows(pool: PgPool) {
     };
     let before = rows(pool.clone()).await;
     assert_eq!(
-        recipient_handle(&e.ui, "did:plc:wslookup")
+        recipient_handle(&e.ui, "did:plc:wslookupzaaaaaaaaaaaaaaa")
             .await
             .unwrap()
             .as_deref(),
@@ -951,7 +957,9 @@ async fn the_handle_lookup_writes_no_rows(pool: PgPool) {
         "the stored identity"
     );
     assert_eq!(
-        recipient_handle(&e.ui, "did:plc:wsnobody").await.unwrap(),
+        recipient_handle(&e.ui, "did:plc:wsnobodyzaaaaaaaaaaaaaaa")
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(rows(pool.clone()).await, before);

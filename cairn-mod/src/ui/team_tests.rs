@@ -17,10 +17,10 @@ use crate::clients::http::{FetchPolicy, HttpClient};
 use crate::clock::ManualClock;
 use crate::testing::config_with;
 
-const OWNER: &str = "did:plc:teamowner";
-const ADMIN: &str = "did:plc:teamadmin";
-const MODERATOR: &str = "did:plc:teammoderator";
-const NEWCOMER: &str = "did:plc:teamnewcomer";
+const OWNER: &str = "did:plc:teamownerzaaaaaaaaaaaaaa";
+const ADMIN: &str = "did:plc:teamadminzaaaaaaaaaaaaaa";
+const MODERATOR: &str = "did:plc:teammoderatorzaaaaaaaaaa";
+const NEWCOMER: &str = "did:plc:teamnewcomerzaaaaaaaaaaa";
 
 struct Env {
     addr: SocketAddr,

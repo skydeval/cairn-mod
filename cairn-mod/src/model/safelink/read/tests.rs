@@ -9,8 +9,8 @@ use crate::model::safelink::primary::{
 };
 use crate::model::safelink::write::{RemoveInput, RuleInput};
 
-const MOD: &str = "did:plc:mod";
-const MOD2: &str = "did:plc:mod2";
+const MOD: &str = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+const MOD2: &str = "did:plc:mod2zaaaaaaaaaaaaaaaaaaa";
 const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
 const T: Option<Grants> = Some(Grants::built_in(Role::Triage));
 

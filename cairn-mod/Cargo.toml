@@ -105,6 +105,12 @@ zeroize = { version = "=1.9.1", features = ["derive"] }
 # migrated template (`src/testing/db.rs`).
 cairn-test-macros = { path = "test-macros" }
 multibase = "=0.9.3"
+# The subject source test (`model::subject::lint_tests`): it parses the
+# crate's own sources, so it needs syn's full syntax tree and visitor.
+proc-macro2 = "=1.0.107"
+quote = "=1.0.47"
+regex = "=1.13.1"
+syn = { version = "=2.0.119", features = ["full", "visit", "parsing", "printing"] }
 tokio = { version = "=1.53.1", features = ["test-util"] }
 
 # No process memory on disk: a panic aborts, raising SIGABRT, which the

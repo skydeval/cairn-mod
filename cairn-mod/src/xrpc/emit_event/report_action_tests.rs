@@ -16,8 +16,8 @@ use crate::xrpc::tests::env;
 
 type Route = EmitRoute<E1, Index, Records, Appview, Resolver>;
 
-const MODERATOR: &str = "did:plc:moderator";
-const TRIAGE: &str = "did:plc:triage";
+const MODERATOR: &str = "did:plc:moderatorzaaaaaaaaaaaaaa";
+const TRIAGE: &str = "did:plc:triagezaaaaaaaaaaaaaaaaa";
 
 fn route(app: AppState, pool: &PgPool) -> Route {
     EmitRoute {
@@ -120,7 +120,7 @@ async fn an_acknowledge_closes_linked_reports(pool: PgPool) {
     let (claimed, _) = ReportFixture::new(&subject).insert(&pool).await;
     sqlx::query(
         "INSERT INTO moderator_assignment (did, report_id, start_at)
-         VALUES ('did:plc:m', $1, clock_timestamp())",
+         VALUES ('did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', $1, clock_timestamp())",
     )
     .bind(claimed)
     .execute(&pool)
@@ -214,7 +214,7 @@ async fn a_bad_ids_rolls_the_whole_event_back(pool: PgPool) {
         .status("closed")
         .insert(&pool)
         .await;
-    let (other, _) = ReportFixture::new(&TestSubject::account("did:plc:else"))
+    let (other, _) = ReportFixture::new(&TestSubject::account("did:plc:elsezaaaaaaaaaaaaaaaaaaa"))
         .insert(&pool)
         .await;
     let before = chain_tip(&pool).await;

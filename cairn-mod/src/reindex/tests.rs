@@ -29,7 +29,7 @@ use crate::testing::{
     TEST_PUBLIC_LABELER, TestSubject,
 };
 
-const PRISM: &str = "did:plc:prism";
+const PRISM: &str = "did:plc:prismzaaaaaaaaaaaaaaaaaa";
 const E6: &str = "tools.cairn.appview.getRestoreStates";
 
 fn private_post() -> String {
@@ -282,8 +282,8 @@ async fn takedown_negations_open_one_row_per_subject_and_takedowns_delete_them(p
         stored(1, AUTHOR, "!takedown", true),
         stored(2, &private_post(), "!takedown", true),
         stored(3, &public_post(), "!takedown", true),
-        stored(4, "did:plc:other", "!suspend", true),
-        stored(5, "did:plc:other", "!takedown", false),
+        stored(4, "did:plc:otherzaaaaaaaaaaaaaaaaaa", "!suspend", true),
+        stored(5, "did:plc:otherzaaaaaaaaaaaaaaaaaa", "!takedown", false),
     ];
     let mut tx = OrderedTx::begin(&pool).await.unwrap();
     tx.lock_chain_tip().await.unwrap();
@@ -654,7 +654,12 @@ async fn asking_stops_at_seven_days(pool: PgPool) {
     let _g = cap.install();
     let h = h(&pool);
     let unanswered = check(&pool, &public_post(), TimeDelta::days(8)).await;
-    let active = check(&pool, "did:plc:other", TimeDelta::days(8)).await;
+    let active = check(
+        &pool,
+        "did:plc:otherzaaaaaaaaaaaaaaaaaa",
+        TimeDelta::days(8),
+    )
+    .await;
     exec(
         &pool,
         &format!(
@@ -1027,7 +1032,7 @@ async fn notes_are_hidden_resolved_and_skipped_for_a_purged_did(pool: PgPool) {
     );
     assert!(cap.text().contains("reindex_note_resolved"));
     assert_eq!(
-        resolve_note(&pool, id, "did:plc:mod", "again")
+        resolve_note(&pool, id, "did:plc:modzaaaaaaaaaaaaaaaaaaaa", "again")
             .await
             .unwrap(),
         Resolve::AlreadyResolved

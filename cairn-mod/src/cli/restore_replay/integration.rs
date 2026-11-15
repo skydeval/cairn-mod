@@ -40,16 +40,16 @@ use crate::outbox::pusher::PusherHandle;
 use crate::xrpc::emit_event::EmitRoute;
 
 const SERVICE: &str = "did:web:mod.example";
-const MOD: &str = "did:plc:replaymoderator";
-const OTHER: &str = "did:plc:othermoderator";
+const MOD: &str = "did:plc:replaymoderatorzaaaaaaaa";
+const OTHER: &str = "did:plc:othermoderatorzaaaaaaaaa";
 /// A suspension made before the backup, lengthened after it.
-const A: &str = "did:plc:replaya";
+const A: &str = "did:plc:replayazaaaaaaaaaaaaaaaa";
 /// Taken down after the backup (permanent), with strikes.
-const C: &str = "did:plc:replayc";
+const C: &str = "did:plc:replayczaaaaaaaaaaaaaaaa";
 /// Scheduled before the backup, cancelled after it.
-const B: &str = "did:plc:replayb";
+const B: &str = "did:plc:replaybzaaaaaaaaaaaaaaaa";
 /// Scheduled after the backup, still pending at the restore.
-const E: &str = "did:plc:replaye";
+const E: &str = "did:plc:replayezaaaaaaaaaaaaaaaa";
 
 fn target() -> PdsTarget {
     PdsTarget {
@@ -362,11 +362,11 @@ async fn the_parity_steps_replay_a_restored_database(pool: PgPool) {
         .unwrap();
     let text = render(&plan);
     for want in [
-        "[takedowns] did:plc:replayc: takedown, no duration (!takedown), carrying 2 strike(s)",
-        "[ends] did:plc:replaya: reverse takedown",
-        "[ends] did:plc:replaya: takedown for 72 h, suspensionStart",
-        "[scheduled] did:plc:replayb: cancel the pending scheduled takedown",
-        "[scheduled] did:plc:replaye: schedule a takedown at",
+        "[takedowns] did:plc:replayczaaaaaaaaaaaaaaaa: takedown, no duration (!takedown), carrying 2 strike(s)",
+        "[ends] did:plc:replayazaaaaaaaaaaaaaaaa: reverse takedown",
+        "[ends] did:plc:replayazaaaaaaaaaaaaaaaa: takedown for 72 h, suspensionStart",
+        "[scheduled] did:plc:replaybzaaaaaaaaaaaaaaaa: cancel the pending scheduled takedown",
+        "[scheduled] did:plc:replayezaaaaaaaaaaaaaaaa: schedule a takedown at",
         "[link-safety] domain gone.example: removeRule gone.example",
         "[link-safety] url added.example/x: addRule https://added.example/x block",
         "[link-safety] url changed.example: updateRule https://changed.example to block",
@@ -610,10 +610,10 @@ async fn plan_now(api: &CairnApi, pool: &PgPool, files: &Files) -> Plan {
 /// nothing. Each subject ends with one takedown and one reversal.
 #[crate::testing::cairn_test]
 async fn a_subject_reversed_after_the_backup_is_taken_down_once_across_runs(pool: PgPool) {
-    const ZF: &str = "did:plc:replayzfull";
-    const ZP: &str = "did:plc:replayzpart";
-    const RF: &str = "at://did:plc:replayrfull/app.bsky.feed.post/3kfull";
-    const RP: &str = "at://did:plc:replayrpart/app.bsky.feed.post/3kpart";
+    const ZF: &str = "did:plc:replayzfullzaaaaaaaaaaaa";
+    const ZP: &str = "did:plc:replayzpartzaaaaaaaaaaaa";
+    const RF: &str = "at://did:plc:replayrfullzaaaaaaaaaaaa/app.bsky.feed.post/3kfull";
+    const RP: &str = "at://did:plc:replayrpartzaaaaaaaaaaaa/app.bsky.feed.post/3kpart";
     let (_e, _base, api, _) = with_moderator(&pool).await;
     restore(&pool).await;
     let cid = |n| cid_of(&value("app.bsky.feed.post", n));

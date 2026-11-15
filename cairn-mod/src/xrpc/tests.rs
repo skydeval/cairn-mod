@@ -301,7 +301,7 @@ async fn set_primary_did(e: &Env, side: &str, did: &str) {
 #[crate::testing::cairn_test]
 async fn did_json_is_served_only_for_a_did_web(pool: PgPool) {
     let e = env(&pool).await;
-    set_primary_did(&e, "public", "did:plc:abcdefghijklmnop").await;
+    set_primary_did(&e, "public", "did:plc:abcdefghijklmnopzaaaaaaa").await;
     let resp = reqwest::get(e.url("/.well-known/did.json")).await.unwrap();
     assert_eq!(resp.status(), 404);
 }
@@ -436,7 +436,9 @@ async fn did_json_is_served_only_for_the_origins_own_did_web(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_private_labeler_cannot_be_a_member(pool: PgPool) {
     let e = env(&pool).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let (status, body) = e
         .post(
             team::ADD_MEMBER,
@@ -466,17 +468,17 @@ async fn get_config_reports_the_role_and_refuses_everyone_else(pool: PgPool) {
     let e = env(&pool).await;
     for (did, role, token) in [
         (
-            "did:plc:admin",
+            "did:plc:adminzaaaaaaaaaaaaaaaaaa",
             Role::Admin,
             "tools.ozone.team.defs#roleAdmin",
         ),
         (
-            "did:plc:mod",
+            "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
             Role::Moderator,
             "tools.ozone.team.defs#roleModerator",
         ),
         (
-            "did:plc:triage",
+            "did:plc:triagezaaaaaaaaaaaaaaaaa",
             Role::Triage,
             "tools.ozone.team.defs#roleTriage",
         ),
@@ -489,10 +491,12 @@ async fn get_config_reports_the_role_and_refuses_everyone_else(pool: PgPool) {
         assert_eq!(body["appview"]["url"], "https://api.bsky.app");
     }
     // A non-member, no token, a token for another method, a disabled member.
-    let outsider = e.issuer("did:plc:outsider");
+    let outsider = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     assert_eq!(e.get(server::GET_CONFIG, "", Some(&outsider)).await.0, 401);
     assert_eq!(e.get(server::GET_CONFIG, "", None).await.0, 401);
-    let admin = e.member("did:plc:admin2", Role::Admin).await;
+    let admin = e
+        .member("did:plc:admin2zaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
     let other_lxm = admin.token(|_, c| c.lxm = "tools.ozone.team.listMembers".into());
     let resp = reqwest::Client::new()
         .get(e.url(&format!("/xrpc/{}", server::GET_CONFIG)))
@@ -501,7 +505,7 @@ async fn get_config_reports_the_role_and_refuses_everyone_else(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), 401);
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:admin2'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:admin2zaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
@@ -565,26 +569,32 @@ async fn unlisted_methods_answer_501(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn list_options_with_none_stored_is_empty_for_triage(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:triage", Role::Triage).await;
+    let t = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     assert_eq!(
         e.get(setting::LIST_OPTIONS, "", Some(&t)).await,
         (200, json!({"options": []}))
     );
-    let o = e.issuer("did:plc:outsider");
+    let o = e.issuer("did:plc:outsiderzaaaaaaaaaaaaaaa");
     assert_eq!(e.get(setting::LIST_OPTIONS, "", Some(&o)).await.0, 401);
 }
 
 #[crate::testing::cairn_test]
 async fn list_members_filters_and_pages(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:aaa", Role::Triage).await;
-    e.member("did:plc:bbb", Role::Moderator).await;
-    e.member("did:plc:ccc", Role::Admin).await;
-    sqlx::query("UPDATE member SET handle = 'carol.example', display_name = 'Carol' WHERE did = 'did:plc:ccc'")
+    let t = e
+        .member("did:plc:aaazaaaaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    e.member("did:plc:bbbzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    e.member("did:plc:ccczaaaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    sqlx::query("UPDATE member SET handle = 'carol.example', display_name = 'Carol' WHERE did = 'did:plc:ccczaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:bbb'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:bbbzaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
@@ -598,14 +608,21 @@ async fn list_members_filters_and_pages(pool: PgPool) {
     };
     let (s, all) = e.get(team::LIST_MEMBERS, "", Some(&t)).await;
     assert_eq!(s, 200);
-    assert_eq!(dids(&all), ["did:plc:aaa", "did:plc:bbb", "did:plc:ccc"]);
+    assert_eq!(
+        dids(&all),
+        [
+            "did:plc:aaazaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:bbbzaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:ccczaaaaaaaaaaaaaaaaaaaa"
+        ]
+    );
     let carol = &all["members"][2];
     assert_eq!(carol["role"], "tools.ozone.team.defs#roleAdmin");
     assert_eq!(carol["profile"]["handle"], "carol.example");
     assert_eq!(carol["lastUpdatedBy"], "operator");
     assert!(carol["createdAt"].as_str().unwrap().ends_with('Z'));
     let (_, q) = e.get(team::LIST_MEMBERS, "q=CAROL", Some(&t)).await;
-    assert_eq!(dids(&q), ["did:plc:ccc"]);
+    assert_eq!(dids(&q), ["did:plc:ccczaaaaaaaaaaaaaaaaaaaa"]);
     let (_, r) = e
         .get(
             team::LIST_MEMBERS,
@@ -613,11 +630,23 @@ async fn list_members_filters_and_pages(pool: PgPool) {
             Some(&t),
         )
         .await;
-    assert_eq!(dids(&r), ["did:plc:bbb", "did:plc:ccc"]);
+    assert_eq!(
+        dids(&r),
+        [
+            "did:plc:bbbzaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:ccczaaaaaaaaaaaaaaaaaaaa"
+        ]
+    );
     let (_, d) = e.get(team::LIST_MEMBERS, "disabled=true", Some(&t)).await;
-    assert_eq!(dids(&d), ["did:plc:bbb"]);
+    assert_eq!(dids(&d), ["did:plc:bbbzaaaaaaaaaaaaaaaaaaaa"]);
     let (_, p1) = e.get(team::LIST_MEMBERS, "limit=2", Some(&t)).await;
-    assert_eq!(dids(&p1), ["did:plc:aaa", "did:plc:bbb"]);
+    assert_eq!(
+        dids(&p1),
+        [
+            "did:plc:aaazaaaaaaaaaaaaaaaaaaaa",
+            "did:plc:bbbzaaaaaaaaaaaaaaaaaaaa"
+        ]
+    );
     let cursor = p1["cursor"].as_str().unwrap().to_owned();
     let (_, p2) = e
         .get(
@@ -626,7 +655,7 @@ async fn list_members_filters_and_pages(pool: PgPool) {
             Some(&t),
         )
         .await;
-    assert_eq!(dids(&p2), ["did:plc:ccc"]);
+    assert_eq!(dids(&p2), ["did:plc:ccczaaaaaaaaaaaaaaaaaaaa"]);
     assert!(p2.get("cursor").is_none());
     assert_eq!(
         e.get(team::LIST_MEMBERS, "limit=101", Some(&t)).await.0,
@@ -637,15 +666,19 @@ async fn list_members_filters_and_pages(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
     let e = env(&pool).await;
-    let t = e.member("did:plc:recent", Role::Triage).await;
-    e.member("did:plc:stale", Role::Moderator).await;
-    e.member("did:plc:off", Role::Moderator).await;
+    let t = e
+        .member("did:plc:recentzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    e.member("did:plc:stalezaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    e.member("did:plc:offzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     e.member("did:web:mod.example", Role::Admin).await;
-    let subject = TestSubject::account("did:plc:subject");
+    let subject = TestSubject::account("did:plc:subjectzaaaaaaaaaaaaaaaa");
     for by in [
-        "did:plc:recent",
-        "did:plc:stale",
-        "did:plc:off",
+        "did:plc:recentzaaaaaaaaaaaaaaaaa",
+        "did:plc:stalezaaaaaaaaaaaaaaaaaa",
+        "did:plc:offzaaaaaaaaaaaaaaaaaaaa",
         "did:web:mod.example",
     ] {
         EventFixture::new("modEventComment", &subject)
@@ -655,12 +688,12 @@ async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
     }
     sqlx::query(
         "UPDATE moderation_event SET created_at = clock_timestamp() - interval '10 minutes'
-         WHERE created_by = 'did:plc:stale'",
+         WHERE created_by = 'did:plc:stalezaaaaaaaaaaaaaaaaaa'",
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:off'")
+    sqlx::query("UPDATE member SET disabled = true WHERE did = 'did:plc:offzaaaaaaaaaaaaaaaaaaaa'")
         .execute(&pool)
         .await
         .unwrap();
@@ -668,7 +701,7 @@ async fn online_members_are_those_active_in_the_last_5_minutes(pool: PgPool) {
     assert_eq!(s, 200);
     let members = b["members"].as_array().unwrap();
     assert_eq!(members.len(), 1, "{b}");
-    assert_eq!(members[0]["did"], "did:plc:recent");
+    assert_eq!(members[0]["did"], "did:plc:recentzaaaaaaaaaaaaaaaaa");
     assert!(members[0]["lastActive"].as_str().is_some());
 }
 
@@ -693,46 +726,73 @@ async fn member_row(pool: &PgPool, did: &str) -> Option<(String, bool, Option<St
 #[crate::testing::cairn_test]
 async fn only_an_admin_adds_members(pool: PgPool) {
     let e = env(&pool).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    let moderator = e.member("did:plc:mod", Role::Moderator).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let moderator = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let add = |did: &str, role: &str| json!({"did": did, "role": role});
     let (s, b) = e
         .post(
             team::ADD_MEMBER,
-            &add("did:plc:new", "tools.ozone.team.defs#roleTriage"),
+            &add(
+                "did:plc:newzaaaaaaaaaaaaaaaaaaaa",
+                "tools.ozone.team.defs#roleTriage",
+            ),
             Some(&admin),
         )
         .await;
     assert_eq!(s, 200);
-    assert_eq!(b["did"], "did:plc:new");
+    assert_eq!(b["did"], "did:plc:newzaaaaaaaaaaaaaaaaaaaa");
     assert_eq!(b["role"], "tools.ozone.team.defs#roleTriage");
-    assert_eq!(b["lastUpdatedBy"], "did:plc:admin");
+    assert_eq!(b["lastUpdatedBy"], "did:plc:adminzaaaaaaaaaaaaaaaaaa");
     assert_eq!(
-        member_row(&pool, "did:plc:new").await,
-        Some(("triage".into(), false, Some("did:plc:admin".into())))
+        member_row(&pool, "did:plc:newzaaaaaaaaaaaaaaaaaaaa").await,
+        Some((
+            "triage".into(),
+            false,
+            Some("did:plc:adminzaaaaaaaaaaaaaaaaaa".into())
+        ))
     );
     let (s, b) = e
         .post(
             team::ADD_MEMBER,
-            &add("did:plc:new", "tools.ozone.team.defs#roleAdmin"),
+            &add(
+                "did:plc:newzaaaaaaaaaaaaaaaaaaaa",
+                "tools.ozone.team.defs#roleAdmin",
+            ),
             Some(&admin),
         )
         .await;
     assert_eq!((s, b["error"].as_str()), (400, Some("MemberAlreadyExists")));
-    assert_eq!(member_row(&pool, "did:plc:new").await.unwrap().0, "triage");
+    assert_eq!(
+        member_row(&pool, "did:plc:newzaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+            .0,
+        "triage"
+    );
 
     let (s, _) = e
         .post(
             team::ADD_MEMBER,
-            &add("did:plc:sneaky", "tools.ozone.team.defs#roleAdmin"),
+            &add(
+                "did:plc:sneakyzaaaaaaaaaaaaaaaaa",
+                "tools.ozone.team.defs#roleAdmin",
+            ),
             Some(&moderator),
         )
         .await;
     assert_eq!(s, 401);
-    assert_eq!(member_row(&pool, "did:plc:sneaky").await, None, "no row");
+    assert_eq!(
+        member_row(&pool, "did:plc:sneakyzaaaaaaaaaaaaaaaaa").await,
+        None,
+        "no row"
+    );
     for body in [
         add("not-a-did", "tools.ozone.team.defs#roleTriage"),
-        json!({"did": "did:plc:x"}),
+        json!({"did": "did:plc:xzaaaaaaaaaaaaaaaaaaaaaa"}),
     ] {
         assert_eq!(e.post(team::ADD_MEMBER, &body, Some(&admin)).await.0, 400);
     }
@@ -741,13 +801,22 @@ async fn only_an_admin_adds_members(pool: PgPool) {
     let (s, b) = e
         .post(
             team::ADD_MEMBER,
-            &add("did:plc:v", "tools.ozone.team.defs#roleVerifier"),
+            &add(
+                "did:plc:vzaaaaaaaaaaaaaaaaaaaaaa",
+                "tools.ozone.team.defs#roleVerifier",
+            ),
             Some(&admin),
         )
         .await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(b["role"], "tools.ozone.team.defs#roleVerifier");
-    assert_eq!(member_row(&pool, "did:plc:v").await.unwrap().0, "verifier");
+    assert_eq!(
+        member_row(&pool, "did:plc:vzaaaaaaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+            .0,
+        "verifier"
+    );
     let (s, b) = e
         .get(
             team::LIST_MEMBERS,
@@ -762,19 +831,24 @@ async fn only_an_admin_adds_members(pool: PgPool) {
         .iter()
         .filter_map(|m| m["did"].as_str())
         .collect();
-    assert_eq!(dids, ["did:plc:v"]);
+    assert_eq!(dids, ["did:plc:vzaaaaaaaaaaaaaaaaaaaaaa"]);
 }
 
 #[crate::testing::cairn_test]
 async fn only_an_admin_updates_members(pool: PgPool) {
     let e = env(&pool).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    let moderator = e.member("did:plc:mod", Role::Moderator).await;
-    e.member("did:plc:target", Role::Triage).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let moderator = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
+    e.member("did:plc:targetzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let (s, b) = e
         .post(
             team::UPDATE_MEMBER,
-            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleModerator", "disabled": true}),
+            &json!({"did": "did:plc:targetzaaaaaaaaaaaaaaaaa", "role": "tools.ozone.team.defs#roleModerator", "disabled": true}),
             Some(&admin),
         )
         .await;
@@ -782,13 +856,17 @@ async fn only_an_admin_updates_members(pool: PgPool) {
     assert_eq!(b["role"], "tools.ozone.team.defs#roleModerator");
     assert_eq!(b["disabled"], true);
     assert_eq!(
-        member_row(&pool, "did:plc:target").await,
-        Some(("moderator".into(), true, Some("did:plc:admin".into())))
+        member_row(&pool, "did:plc:targetzaaaaaaaaaaaaaaaaa").await,
+        Some((
+            "moderator".into(),
+            true,
+            Some("did:plc:adminzaaaaaaaaaaaaaaaaaa".into())
+        ))
     );
     let (s, b) = e
         .post(
             team::UPDATE_MEMBER,
-            &json!({"did": "did:plc:ghost"}),
+            &json!({"did": "did:plc:ghostzaaaaaaaaaaaaaaaaaa"}),
             Some(&admin),
         )
         .await;
@@ -806,13 +884,16 @@ async fn only_an_admin_updates_members(pool: PgPool) {
     let (s, _) = e
         .post(
             team::UPDATE_MEMBER,
-            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleAdmin"}),
+            &json!({"did": "did:plc:targetzaaaaaaaaaaaaaaaaa", "role": "tools.ozone.team.defs#roleAdmin"}),
             Some(&moderator),
         )
         .await;
     assert_eq!(s, 401);
     assert_eq!(
-        member_row(&pool, "did:plc:target").await.unwrap().0,
+        member_row(&pool, "did:plc:targetzaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+            .0,
         "moderator"
     );
 }
@@ -822,9 +903,14 @@ async fn only_an_admin_updates_members(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
     let e = env(&pool).await;
-    let admin = e.member("did:plc:admin", Role::Admin).await;
-    e.member("did:plc:admin2", Role::Admin).await;
-    let target = e.member("did:plc:target", Role::Triage).await;
+    let admin = e
+        .member("did:plc:adminzaaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    e.member("did:plc:admin2zaaaaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    let target = e
+        .member("did:plc:targetzaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     let changes = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM config_change")
             .fetch_one(&pool)
@@ -833,9 +919,9 @@ async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
     };
     let before = changes().await;
     for body in [
-        json!({"did": "did:plc:admin2", "disabled": true}),
-        json!({"did": "did:plc:admin", "role": "tools.ozone.team.defs#roleTriage"}),
-        json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleAdmin"}),
+        json!({"did": "did:plc:admin2zaaaaaaaaaaaaaaaaa", "disabled": true}),
+        json!({"did": "did:plc:adminzaaaaaaaaaaaaaaaaaa", "role": "tools.ozone.team.defs#roleTriage"}),
+        json!({"did": "did:plc:targetzaaaaaaaaaaaaaaaaa", "role": "tools.ozone.team.defs#roleAdmin"}),
     ] {
         let (s, b) = e.post(team::UPDATE_MEMBER, &body, Some(&admin)).await;
         assert_eq!(
@@ -845,15 +931,23 @@ async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
         );
     }
     assert_eq!(
-        member_row(&pool, "did:plc:admin2").await.unwrap().0,
+        member_row(&pool, "did:plc:admin2zaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+            .0,
         "admin"
     );
-    assert!(!member_row(&pool, "did:plc:admin2").await.unwrap().1);
+    assert!(
+        !member_row(&pool, "did:plc:admin2zaaaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+            .1
+    );
     assert_eq!(changes().await, before, "no rows on refusal");
     let (s, _) = e
         .post(
             team::UPDATE_MEMBER,
-            &json!({"did": "did:plc:target", "disabled": true}),
+            &json!({"did": "did:plc:targetzaaaaaaaaaaaaaaaaa", "disabled": true}),
             Some(&admin),
         )
         .await;
@@ -863,14 +957,20 @@ async fn the_team_api_follows_the_hierarchy(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(row, ("did:plc:admin".into(), "assignment_disabled".into()));
+    assert_eq!(
+        row,
+        (
+            "did:plc:adminzaaaaaaaaaaaaaaaaaa".into(),
+            "assignment_disabled".into()
+        )
+    );
     // Disabled on the primary: refused there.
     assert_eq!(e.get(server::GET_CONFIG, "", Some(&target)).await.0, 401);
     // It still holds its role on the primary, so addMember finds it.
     let (s, b) = e
         .post(
             team::ADD_MEMBER,
-            &json!({"did": "did:plc:target", "role": "tools.ozone.team.defs#roleTriage"}),
+            &json!({"did": "did:plc:targetzaaaaaaaaaaaaaaaaa", "role": "tools.ozone.team.defs#roleTriage"}),
             Some(&admin),
         )
         .await;
@@ -907,10 +1007,10 @@ async fn a_trusted_pdss_account_notice_is_checked_against_what_cairn_asked(pool:
     const NSID: &str = labeler_notify::NOTIFY_ACCOUNT_CREATED;
     let e = env(&pool).await;
     let locus = e.issuer(LOCUS);
-    let stranger = e.issuer("did:plc:strangerstrangerstrangers");
+    let stranger = e.issuer("did:plc:strangerstrangerstranger");
     setup::record_account_request(
         &pool,
-        "did:plc:owner",
+        "did:plc:ownerzaaaaaaaaaaaaaaaaaa",
         PRIMARY,
         Side::Public,
         "did:web:cairn2.example",

@@ -6,7 +6,7 @@ use crate::clients::prism::test_support::{PRISM, stub_prism};
 use crate::model::record::check_version;
 use crate::testing::Reply;
 
-const URI: &str = "at://did:plc:author/tools.kryphocron.feed.postPrivate/3kpost";
+const URI: &str = "at://did:plc:authorzaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3kpost";
 const AT: &str = "2026-11-01T10:00:00Z";
 
 fn answer(status: u16, body: &serde_json::Value) -> Answer {
@@ -125,7 +125,7 @@ fn every_answer_class_of_section_10() {
         // About another record.
         answer(
             200,
-            &json!({"uri": "at://did:plc:other/tools.kryphocron.feed.postPrivate/3kx",
+            &json!({"uri": "at://did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3kx",
                     "versions": [], "live": {"cid": cid, "at": AT}, "degraded": false}),
         ),
         // A version whose value's $type is not the URI's collection (its CID
@@ -252,7 +252,11 @@ async fn a_listing_sends_exactly_one_selector_with_limit_and_cursor() {
         cursor,
         degraded,
     } = e5
-        .list_private_posts(&ListBy::Author("did:plc:author".into()), 100, Some("c1"))
+        .list_private_posts(
+            &ListBy::Author("did:plc:authorzaaaaaaaaaaaaaaaaa".into()),
+            100,
+            Some("c1"),
+        )
         .await
     else {
         panic!("a page");
@@ -269,7 +273,7 @@ async fn a_listing_sends_exactly_one_selector_with_limit_and_cursor() {
     let calls = stub.requests_to(&format!("/xrpc/{LIST_NSID}"));
     assert_eq!(
         calls[0].query_param("author").as_deref(),
-        Some("did:plc:author")
+        Some("did:plc:authorzaaaaaaaaaaaaaaaaa")
     );
     assert_eq!(
         calls[0].query_param("limit").as_deref(),
@@ -298,7 +302,7 @@ async fn a_listing_sends_exactly_one_selector_with_limit_and_cursor() {
 
 #[test]
 fn listing_answers_parse_or_fail_whole() {
-    let by = ListBy::Author("did:plc:author".into());
+    let by = ListBy::Author("did:plc:authorzaaaaaaaaaaaaaaaaa".into());
     // Gated fields, if prism ever sent them, are dropped.
     let mut gated = item(URI, true);
     gated["value"]["text"] = json!("secret");
@@ -319,11 +323,11 @@ fn listing_answers_parse_or_fail_whole() {
         answer(200, &json!({"posts": []})),
         answer(
             200,
-            &json!({"posts": [item("at://did:plc:author/app.bsky.feed.post/3k", true)], "degraded": false}),
+            &json!({"posts": [item("at://did:plc:authorzaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k", true)], "degraded": false}),
         ),
         answer(
             200,
-            &json!({"posts": [item("at://did:plc:other/tools.kryphocron.feed.postPrivate/3k", true)], "degraded": false}),
+            &json!({"posts": [item("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k", true)], "degraded": false}),
         ),
     ];
     for (i, a) in failed.iter().enumerate() {
@@ -338,7 +342,7 @@ fn listing_answers_parse_or_fail_whole() {
             &ListBy::ReplyParent(URI.into()),
             &answer(
                 200,
-                &json!({"posts": [item("at://did:plc:other/tools.kryphocron.feed.postPrivate/3k", false)], "degraded": false})
+                &json!({"posts": [item("at://did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.kryphocron.feed.postPrivate/3k", false)], "degraded": false})
             )
         ),
         ListAnswer::Page { .. }

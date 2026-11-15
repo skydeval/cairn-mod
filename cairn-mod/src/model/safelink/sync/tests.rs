@@ -9,8 +9,8 @@ use crate::model::safelink::write::{RULE_COLUMNS, RuleInput};
 use crate::testing::log_capture::Capture;
 use crate::testing::skew;
 
-const MOD: &str = "did:plc:mod";
-const FEED: &str = "did:plc:feed";
+const MOD: &str = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+const FEED: &str = "did:plc:feedzaaaaaaaaaaaaaaaaaaa";
 const M: Option<Grants> = Some(Grants::built_in(Role::Moderator));
 
 fn sr(url: &str, pattern: &str, action: &str, reason: &str) -> SourceRule {
@@ -207,7 +207,12 @@ async fn update_add_remove_in_step_order(pool: PgPool) {
         .collect();
     assert_eq!(changed_lines, 3, "{text}");
     assert_eq!(summary.len(), 1, "line count = events + 1");
-    for want in ["added=1", "updated=1", "removed=1", "did=did:plc:feed"] {
+    for want in [
+        "added=1",
+        "updated=1",
+        "removed=1",
+        "did=did:plc:feedzaaaaaaaaaaaaaaaaaaa",
+    ] {
         assert!(summary[0].contains(want), "{want}: {}", summary[0]);
     }
     assert!(!text.contains(".example"), "no URL in a line: {text}");

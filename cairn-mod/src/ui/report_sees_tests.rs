@@ -14,8 +14,8 @@ use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::views::{ReportRow, report_by_id};
 
 const SRC: &str = "did:web:mod.example";
-const AUTHOR: &str = "did:plc:seesauthor";
-const MOD: &str = "did:plc:seesmod";
+const AUTHOR: &str = "did:plc:seesauthorzaaaaaaaaaaaaa";
+const MOD: &str = "did:plc:seesmodzaaaaaaaaaaaaaaaa";
 const APPEAL: &str = "tools.ozone.report.defs#reasonAppeal";
 
 async fn row(pool: &PgPool, id: i64) -> ReportRow {
@@ -57,7 +57,7 @@ async fn a_report_pending_then_resolved_by_a_takedown(pool: PgPool) {
     let id = filed(
         &pool,
         &post,
-        "did:plc:seesreporter",
+        "did:plc:seesreporterzaaaaaaaaaaa",
         "tools.ozone.report.defs#reasonRudeness",
     )
     .await;

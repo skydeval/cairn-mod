@@ -46,7 +46,9 @@ async fn raw(e: &Env, nsid: &str, body: Vec<u8>, who: &Issuer, aud: &str) -> (u1
 #[crate::testing::cairn_test]
 async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:m", Role::Moderator).await;
+    let m = e
+        .member("did:plc:mzaaaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let l2 = e.second_labeler().await;
     let (s, b) = e.post(ADD_RULE, &add_body("a.example"), Some(&m)).await;
     assert_eq!(s, 200, "{b}");
@@ -81,9 +83,13 @@ async fn each_labeler_has_its_own_rules_and_events(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn who_can_read_and_write(pool: PgPool) {
     let e = env(&pool).await;
-    let stranger = e.issuer("did:plc:stranger");
-    let triage = e.member("did:plc:triage", Role::Triage).await;
-    let moderator = e.member("did:plc:mod", Role::Moderator).await;
+    let stranger = e.issuer("did:plc:strangerzaaaaaaaaaaaaaaa");
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
+    let moderator = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let (s, _) = e
         .post(ADD_RULE, &add_body("a.example"), Some(&moderator))
         .await;
@@ -180,7 +186,9 @@ async fn who_can_read_and_write(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn the_public_labelers_did_is_the_audience(pool: PgPool) {
     let e = env(&pool).await;
-    let triage = e.member("did:plc:triage", Role::Triage).await;
+    let triage = e
+        .member("did:plc:triagezaaaaaaaaaaaaaaaaa", Role::Triage)
+        .await;
     for aud in [
         PUBLIC_DID.to_owned(),
         format!("{PUBLIC_DID}#atproto_labeler"),
@@ -200,12 +208,14 @@ async fn the_public_labelers_did_is_the_audience(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn a_round_trip_in_the_lexicon_shapes(pool: PgPool) {
     let e = env(&pool).await;
-    let moderator = e.member("did:plc:mod", Role::Moderator).await;
+    let moderator = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     let (s, ev) = e
         .post(
             ADD_RULE,
             &json!({"url": "https://a.example/P?q=1", "pattern": "url", "action": "warn",
-                    "reason": "phishing", "comment": "c", "createdBy": "did:plc:other"}),
+                    "reason": "phishing", "comment": "c", "createdBy": "did:plc:otherzaaaaaaaaaaaaaaaaaa"}),
             Some(&moderator),
         )
         .await;
@@ -229,7 +239,10 @@ async fn a_round_trip_in_the_lexicon_shapes(pool: PgPool) {
     );
     assert!(ev["id"].is_i64());
     assert_eq!(ev["eventType"], "addRule");
-    assert_eq!(ev["createdBy"], "did:plc:mod", "createdBy input is ignored");
+    assert_eq!(
+        ev["createdBy"], "did:plc:modzaaaaaaaaaaaaaaaaaaaa",
+        "createdBy input is ignored"
+    );
     assert_eq!(ev["source"], "ozone/default");
     assert_eq!(ev["url"], "https://a.example/P?q=1", "stored as sent");
     let at = ev["createdAt"].as_str().unwrap();
@@ -329,7 +342,9 @@ async fn a_round_trip_in_the_lexicon_shapes(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn body_limits(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:mod", Role::Moderator).await;
+    let m = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     // A JSON object of exactly `len` bytes; the padding is an unknown field.
     let sized = |prefix: &str, len: usize| {
         let head = format!("{{{prefix}\"pad\":\"");
@@ -370,7 +385,9 @@ async fn body_limits(pool: PgPool) {
 #[crate::testing::cairn_test]
 async fn malformed_bodies_never_quote_the_value(pool: PgPool) {
     let e = env(&pool).await;
-    let m = e.member("did:plc:mod", Role::Moderator).await;
+    let m = e
+        .member("did:plc:modzaaaaaaaaaaaaaaaaaaaa", Role::Moderator)
+        .await;
     for (nsid, body) in [
         (
             ADD_RULE,

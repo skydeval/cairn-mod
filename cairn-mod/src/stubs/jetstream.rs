@@ -4,11 +4,11 @@
 //! State:
 //!
 //! ```json
-//! {"events": [{"did": "did:plc:a", "time_us": 1700000000000000, "kind": "commit",
+//! {"events": [{"did": "did:plc:azaaaaaaaaaaaaaaaaaaaaaa", "time_us": 1700000000000000, "kind": "commit",
 //!              "commit": {"rev": "…", "operation": "create",
 //!                         "collection": "app.bsky.graph.verification",
 //!                         "rkey": "3k…", "record": {…}, "cid": "bafy…"}},
-//!             {"did": "did:plc:b", "time_us": 1700000000000001, "kind": "identity",
+//!             {"did": "did:plc:bzaaaaaaaaaaaaaaaaaaaaaa", "time_us": 1700000000000001, "kind": "identity",
 //!              "identity": {…}}],
 //!  "generation": 0,
 //!  "refuse": null}
