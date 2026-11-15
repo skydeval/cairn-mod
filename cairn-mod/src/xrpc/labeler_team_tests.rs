@@ -101,7 +101,7 @@ async fn revealer(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO role (name, rank, permissions, ozone_token, built_in, created_at, updated_at,
                            updated_by)
-         VALUES ('revealer', 4, ARRAY['cases.view', 'horizon.reveal'],
+         VALUES ('revealer', (SELECT max(rank) + 1 FROM role), ARRAY['cases.view', 'horizon.reveal'],
                  'tools.ozone.team.defs#roleTriage', NULL, clock_timestamp(), clock_timestamp(),
                  'operator')
          RETURNING id",
