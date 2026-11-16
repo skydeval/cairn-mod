@@ -334,22 +334,41 @@ fn is_env_name(v: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// The variable a config file's `[database] url_env` names, under the
+/// loader's rule (the default when absent), reading nothing else of it: for
+/// a command that needs the database before the rest of the config is
+/// read.
+///
+/// # Errors
+///
+/// The text does not parse as TOML, or `url_env` is not a variable name.
+pub fn database_url_env(text: &str) -> Result<String, ConfigError> {
+    let mut root: toml::Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| ConfigError::Parse(e.message().to_owned()))?;
+    let mut out = Vec::new();
+    url_env(&mut Section::take(&mut root, "database", &mut out))
+}
+
+fn url_env(s: &mut Section) -> Result<String, ConfigError> {
+    // A bad `url_env` is not set aside: the default would silently read
+    // another variable.
+    Ok(s.strict_opt("url_env", |v| {
+        if is_env_name(v) {
+            Ok(v.to_owned())
+        } else {
+            Err("not an environment variable name".to_owned())
+        }
+    })?
+    .unwrap_or_else(|| DEFAULT_DATABASE_URL_ENV.to_owned()))
+}
+
 fn load_database(
     mut s: Section,
     env: &dyn Fn(&str) -> Option<String>,
     out: &mut Vec<SetAside>,
 ) -> Result<DatabaseConfig, ConfigError> {
-    // A bad `url_env` is not set aside: the default would silently read
-    // another variable.
-    let url_env = s
-        .strict_opt("url_env", |v| {
-            if is_env_name(v) {
-                Ok(v.to_owned())
-            } else {
-                Err("not an environment variable name".to_owned())
-            }
-        })?
-        .unwrap_or_else(|| DEFAULT_DATABASE_URL_ENV.to_owned());
+    let url_env = url_env(&mut s)?;
     s.finish(out);
     let url = env(&url_env)
         .filter(|v| !v.is_empty())
