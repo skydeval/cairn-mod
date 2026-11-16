@@ -1105,7 +1105,7 @@ pub fn needs_handle(content: &str) -> bool {
 ///
 /// A database error.
 pub async fn recipient_handle(st: &UiState, did: &str) -> Result<Option<String>, Error> {
-    if let Some((handle, _)) = crate::xrpc::compat::stored_identity(&st.pool, did).await? {
+    if let Some((handle, _)) = crate::xrpc::compat::stored_identity_any(&st.pool, did).await? {
         return Ok(handle.filter(|h| !h.is_empty()));
     }
     Ok(match &st.service {

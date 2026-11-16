@@ -61,6 +61,153 @@ pub async fn umbrae_id_of(
     )
 }
 
+/// A new Umbrae id for a labeler on cairn host `host` (`[service]
+/// public_url`'s authority): `did:web:<host>:labeler:<r>`, the host's port
+/// written `%3A`, and `<r>` 26 lowercase base32 characters from 128 random
+/// bits, unrelated to the labeler's row, so it shows neither how many
+/// labelers exist nor their order.
+pub fn new_umbrae_id(host: &str) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let bytes = proto_blue::crypto::random_bytes(16);
+    let mut r = String::with_capacity(26);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in bytes {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            r.push(char::from(ALPHABET[((acc >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        r.push(char::from(ALPHABET[((acc << (5 - bits)) & 31) as usize]));
+    }
+    format!("did:web:{}:labeler:{r}", host.replace(':', "%3A"))
+}
+
+/// Whether `did` has the shape of an Umbrae id (`did:web:…:labeler:…`),
+/// which no public identity may take, so a public `src` never equals one.
+pub fn umbrae_shaped(did: &str) -> bool {
+    did.strip_prefix("did:web:")
+        .and_then(|rest| rest.split_once(":labeler:"))
+        .is_some()
+}
+
+/// The SQL test that labeler `alias` (a `labeler` row) is one this build
+/// treats as absent: an Umbrae labeler in a build without Umbrae support,
+/// nothing in a build with it.
+pub fn unloadable_sql(alias: &str) -> String {
+    if SUPPORTED {
+        "false".to_owned()
+    } else {
+        format!("{alias}.umbrae_id IS NOT NULL")
+    }
+}
+
+/// The visibility rule as SQL, for list queries: labeler `alias` (a
+/// `labeler` row) is seen by the member whose DID is the parameter `did`
+/// (such as `$1`). A public labeler is seen by everyone. An Umbrae labeler
+/// is seen only by an enabled member with an instance role, or with an
+/// enabled assignment on it; a retired one stays seen, so its history does.
+/// In a build without Umbrae support nobody sees one.
+pub fn sees_sql(alias: &str, did: &str) -> String {
+    if SUPPORTED {
+        format!(
+            "({alias}.umbrae_id IS NULL OR EXISTS (
+                 SELECT 1 FROM member sees_m
+                 WHERE sees_m.did = {did} AND NOT sees_m.disabled
+                   AND (sees_m.instance_role_id IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM member_role sees_mr
+                                   WHERE sees_mr.member_did = sees_m.did
+                                     AND sees_mr.labeler_id = {alias}.id
+                                     AND sees_mr.role_id IS NOT NULL
+                                     AND NOT sees_mr.disabled))))"
+        )
+    } else {
+        format!("({alias}.umbrae_id IS NULL)")
+    }
+}
+
+/// Whether the member `did` sees labeler `labeler_id` ([`sees_sql`]): always
+/// for a public labeler, and for an id no labeler has (which every surface
+/// already answers as unknown).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn sees(
+    conn: &mut PgConnection,
+    did: &str,
+    labeler_id: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM labeler l WHERE l.id = $2 AND NOT {})",
+        sees_sql("l", "$1")
+    ))
+    .bind(did)
+    .bind(labeler_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// The ids of every labeler the member `did` sees ([`sees_sql`]).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn seen_ids(
+    conn: &mut PgConnection,
+    did: &str,
+) -> Result<std::collections::HashSet<i64>, sqlx::Error> {
+    let ids: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT l.id FROM labeler l WHERE {}",
+        sees_sql("l", "$1")
+    ))
+    .bind(did)
+    .fetch_all(conn)
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// The level of a log line about labeler work: `DEBUG` for an Umbrae
+/// labeler's, `normal` otherwise. An Umbrae line names the labeler by its
+/// numeric id only: never its Umbrae id, a record value, an audience's
+/// members or a hidden post's URI.
+pub fn level(umbrae: bool, normal: tracing::Level) -> tracing::Level {
+    if umbrae {
+        tracing::Level::DEBUG
+    } else {
+        normal
+    }
+}
+
+/// Whether labeler `labeler_id` is an Umbrae labeler, for a log line's
+/// level ([`level`]); `false` when the lookup fails, which logs it as a
+/// public labeler's line would be (the line itself carries no Umbrae data).
+pub async fn is_umbrae_id(pool: &sqlx::PgPool, labeler_id: i64) -> bool {
+    match pool.acquire().await {
+        Ok(mut c) => umbrae_id_of(&mut c, labeler_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some(),
+        Err(_) => false,
+    }
+}
+
+/// A log line at [`level`]: `labeler_log!(umbrae, INFO, field = …, …)`
+/// writes the fields at `DEBUG` when `umbrae` holds, at `INFO` otherwise.
+#[macro_export]
+macro_rules! labeler_log {
+    ($umbrae:expr, $normal:ident, $($fields:tt)+) => {
+        if $umbrae {
+            ::tracing::event!(::tracing::Level::DEBUG, $($fields)+)
+        } else {
+            ::tracing::event!(::tracing::Level::$normal, $($fields)+)
+        }
+    };
+}
+
 /// `400 UmbraeLabelerCannotTakeDown`.
 pub fn cannot_take_down() -> XrpcError {
     XrpcError::bad_request(
@@ -413,6 +560,52 @@ pub async fn profile_image(
     }
 }
 
+/// At an Umbrae labeler's creation, in its transaction under the chain-tip
+/// lock: its first profile record, its display name `name` (left out when
+/// it is longer than a profile's display name may be).
+///
+/// # Errors
+///
+/// A record that fails Umbrae's rules, refused; a database error; in a
+/// build without Umbrae support, always refused.
+pub async fn create_profile(
+    tx: &mut OrderedTx,
+    labeler_id: i64,
+    umbrae_id: &str,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<(), super::setup::SetupError> {
+    #[cfg(feature = "umbrae")]
+    {
+        use crate::private_labeler::store::{self, ProfileEdit, StoreError};
+        let display_name =
+            super::profile::checked("display name", name, super::profile::MAX_DISPLAY_NAME)
+                .ok()
+                .flatten();
+        store::save_profile(
+            tx,
+            labeler_id,
+            umbrae_id,
+            ProfileEdit::Text {
+                display_name: display_name.as_deref(),
+                description: None,
+            },
+            now,
+        )
+        .await
+        .map_err(|e| match e {
+            StoreError::Db(e) => super::setup::SetupError::from(e),
+            StoreError::Order(e) => super::setup::SetupError::from(e),
+            other => super::setup::refused(other.to_string()),
+        })
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (tx, labeler_id, umbrae_id, name, now);
+        Err(super::setup::refused("This build has no Umbrae support."))
+    }
+}
+
 /// Save the Umbrae labeler `labeler_id`'s display name and description.
 ///
 /// # Errors
@@ -484,6 +677,27 @@ mod tests {
             )),
             cfg!(feature = "umbrae")
         );
+    }
+
+    /// An Umbrae id names the host (its port as `%3A`) and 26 random base32
+    /// characters, a new one each time; its shape is what a public `did:web`
+    /// may not take.
+    #[test]
+    fn umbrae_ids_are_random_and_reserved_in_shape() {
+        let a = new_umbrae_id("cairn.example:8443");
+        let r = a
+            .strip_prefix("did:web:cairn.example%3A8443:labeler:")
+            .unwrap();
+        assert_eq!(r.len(), 26);
+        assert!(
+            r.bytes()
+                .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        );
+        assert_ne!(a, new_umbrae_id("cairn.example:8443"));
+        assert!(umbrae_shaped(&a));
+        assert!(umbrae_shaped("did:web:other.example:labeler:x"));
+        assert!(!umbrae_shaped("did:web:labeler.example"));
+        assert!(!umbrae_shaped("did:plc:labelerzaaaaaaaaaaaaaaaa"));
     }
 
     /// A build without Umbrae support, on a database where an active

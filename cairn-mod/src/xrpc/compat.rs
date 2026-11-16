@@ -318,13 +318,15 @@ fn moderation(status: Option<&StatusRow>) -> Value {
     }
 }
 
-/// The identity cairn keeps for `did`: its stored handle and when it was
-/// resolved. `None` when cairn keeps no DID document for it.
+/// The identity cairn keeps for `did`, whoever's work stored it: its stored
+/// handle and when it was resolved. `None` when cairn keeps no DID document
+/// for it. Only cairn's own UI reads it this way; the PDS-proxied methods
+/// read [`stored_identity`].
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn stored_identity(
+pub async fn stored_identity_any(
     pool: &PgPool,
     did: &str,
 ) -> Result<Option<(Option<String>, DateTime<Utc>)>, sqlx::Error> {
@@ -332,6 +334,93 @@ pub async fn stored_identity(
         .bind(did)
         .fetch_optional(pool)
         .await
+}
+
+/// The identity cairn keeps for `did`, as labeler `labeler_id`'s origin
+/// answers it: only once that labeler has acted on the account (an event
+/// whose subject is the DID or one of its records, or the case its events
+/// opened) or the account has acted with it (an event it created there,
+/// such as its report), with the time no earlier than the first of them. So an
+/// identity another labeler's work stored (an Umbrae labeler's included)
+/// changes no answer on this origin.
+///
+/// # Errors
+///
+/// A database error.
+pub async fn stored_identity(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+) -> Result<Option<(Option<String>, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT d.handle, greatest(d.resolved_at, f.first) FROM stored_did_document d
+         CROSS JOIN LATERAL (SELECT least(
+             (SELECT min(e.created_at) FROM moderation_event e
+              WHERE e.labeler_id = $2 AND e.subject_did = d.did),
+             (SELECT min(e.created_at) FROM moderation_event e
+              WHERE e.labeler_id = $2 AND e.created_by = d.did),
+             (SELECT min(s.created_at) FROM moderation_subject_status s
+              WHERE s.labeler_id = $2 AND s.did = d.did)) AS first) f
+         WHERE d.did = $1 AND f.first IS NOT NULL",
+    )
+    .bind(did)
+    .bind(labeler_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// When labeler `labeler_id` first acted on the record `uri` or on its
+/// account `did` (an event on either, or the case its events opened), if
+/// it has.
+async fn first_act_on_record(
+    pool: &PgPool,
+    labeler_id: i64,
+    did: &str,
+    uri: &str,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    use crate::model::subject::{Subject, sql};
+    let account_events = sql::account_event_sql("e");
+    let account_status = sql::account_status_sql("s");
+    let Ok(record) = Subject::parse_stored(uri) else {
+        return sqlx::query_scalar(&format!(
+            "SELECT least(
+                 (SELECT min(e.created_at) FROM moderation_event e
+                  WHERE e.labeler_id = $1 AND e.subject_did = $2 AND {account_events}),
+                 (SELECT min(s.created_at) FROM moderation_subject_status s
+                  WHERE s.labeler_id = $1 AND s.did = $2 AND {account_status}))"
+        ))
+        .bind(labeler_id)
+        .bind(did)
+        .fetch_one(pool)
+        .await;
+    };
+    let events = record.event_key();
+    let ev = events.pred("e");
+    let status = record.status_key();
+    let st = status.pred("s");
+    let ev_at = 3;
+    let st_at = ev_at + ev.params();
+    st.bind(
+        ev.bind(
+            sqlx::query_scalar(&format!(
+                "SELECT least(
+                     (SELECT min(e.created_at) FROM moderation_event e
+                      WHERE e.labeler_id = $1 AND e.subject_did = $2 AND {account_events}),
+                     (SELECT min(s.created_at) FROM moderation_subject_status s
+                      WHERE s.labeler_id = $1 AND s.did = $2 AND {account_status}),
+                     (SELECT min(e.created_at) FROM moderation_event e
+                      WHERE e.labeler_id = $1 AND {}),
+                     (SELECT min(s.created_at) FROM moderation_subject_status s
+                      WHERE s.labeler_id = $1 AND {}))",
+                ev.render(ev_at),
+                st.render(st_at)
+            ))
+            .bind(labeler_id)
+            .bind(did),
+        ),
+    )
+    .fetch_one(pool)
+    .await
 }
 
 /// The `labels` of a moderation view: the current labels on the subject `uri` of the
@@ -476,9 +565,16 @@ pub async fn record_view(
     let Some((did, collection, rkey)) = split_uri(uri) else {
         return Ok(None);
     };
-    let Some(version) = stored_version(pool, uri, cid).await? else {
+    // A stored version is this origin's to answer only once its labeler has
+    // acted on the record or its account, and then as of that first act:
+    // another labeler's work (an Umbrae labeler's included) stored it.
+    let Some(first) = first_act_on_record(pool, labeler_id, did, uri).await? else {
         return Ok(None);
     };
+    let Some(mut version) = stored_version(pool, uri, cid).await? else {
+        return Ok(None);
+    };
+    version.observed_at = version.observed_at.max(first);
     let value = decode_block(&version.value_cbor)
         .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))?;
     let value = compat_value(collection, value_to_json(&value));
@@ -488,7 +584,7 @@ pub async fn record_view(
         &StatusKey::new(did, &format!("{collection}/{rkey}"), ""),
     )
     .await?;
-    let identity = stored_identity(pool, did).await?;
+    let identity = stored_identity(pool, labeler_id, did).await?;
     let repo = repo_view(
         pool,
         labeler_id,

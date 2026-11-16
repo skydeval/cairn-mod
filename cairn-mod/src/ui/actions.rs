@@ -1087,9 +1087,11 @@ pub(crate) async fn emit_panel(
     let action = ev.kind.action();
     // The label form's audience field (an Umbrae labeler's only).
     let audience = f.text("audience").filter(|_| ev.kind == EventType::Label);
-    match svc.emit_to(s.role, ev.clone(), blobs, audience).await {
+    let result = svc.emit_to(s.role, ev.clone(), blobs, audience).await;
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
+    match result {
         Ok(id) => {
-            tracing::info!(event = "ui_event_emitted", id, action, by = %s.did);
+            crate::labeler_log!(umbrae, INFO, event = "ui_event_emitted", id, action, by = %s.did);
             if let Some(c) = &after
                 && let Err(e) = crate::model::reports::action::close_linked(
                     &st.pool,
@@ -1142,7 +1144,7 @@ pub(crate) async fn emit_panel(
             }
         }
         Err(e) => {
-            tracing::info!(event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
+            crate::labeler_log!(umbrae, INFO, event = "ui_event_refused", action, by = %s.did, status = e.status().as_u16(), error = %e.body().error);
             refusal(&e)
         }
     }

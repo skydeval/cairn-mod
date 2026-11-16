@@ -39,7 +39,9 @@
 //! - [`live`]: live editing, a saved change updating its section in place;
 //! - [`nav`]: the trail and back link on every screen, where each action
 //!   lands, and the check on every return path;
-//! - [`appearance`]: the Appearance screen and the theme on every page.
+//! - [`appearance`]: the Appearance screen and the theme on every page;
+//! - [`visibility`]: the labeler gate, which answers a member who does not
+//!   see a labeler as for an unknown id.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -120,6 +122,7 @@ pub mod subject;
 pub mod team;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
+pub mod visibility;
 pub mod who;
 pub mod workspace;
 
@@ -510,8 +513,20 @@ async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Respon
     }
 }
 
-/// The UI routes.
+/// The UI routes, behind the labeler gate ([`visibility`]).
 pub fn router(state: UiState) -> Router {
+    let pool = state.pool.clone();
+    let inner = routes(state);
+    let ungated = inner.clone();
+    inner.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            visibility::gate(pool.clone(), ungated.clone(), req, next)
+        },
+    ))
+}
+
+/// The UI routes themselves.
+fn routes(state: UiState) -> Router {
     let base = compose::routes(Router::new());
     // An Umbrae labeler's Audiences page, in a build with Umbrae support.
     #[cfg(feature = "umbrae")]

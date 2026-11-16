@@ -1118,12 +1118,14 @@ where
     };
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
-    let publisher = Arc::new(
-        ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
-            .with_key_dir(loaded.config.labelers.key_dir.clone())
-            .with_labelers(labelers.clone())
-            .with_signer(trust.clone()),
-    );
+    let mut publisher = ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
+        .with_key_dir(loaded.config.labelers.key_dir.clone())
+        .with_labelers(labelers.clone())
+        .with_signer(trust.clone());
+    if loaded.config.umbrae.enabled {
+        publisher = publisher.with_umbrae(loaded.config.service.public_url.authority());
+    }
+    let publisher = Arc::new(publisher);
     let flows = Flows::new(
         Arc::new(Client::new(&loaded.config, oauth_key)),
         ui_http.clone(),

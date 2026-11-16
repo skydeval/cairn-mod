@@ -20,6 +20,8 @@
 <label><input type="radio" name="kind" value="moderation" required> Moderation labeler: reports, cases, takedowns and labels, as its own Ozone instance</label>
 {% if !contract_needed.is_empty() %}<p class="muted contract-needed">{{ contract_needed }}</p>{% endif %}
 <label><input type="radio" name="kind" value="labels_only"> Labels-only labeler: publishes labels only, no reports</label></fieldset>
+{% if umbrae_offered %}<fieldset><legend>Visibility (fixed once created)</legend>
+<label><input type="checkbox" name="umbrae" value="1"> Private (Umbrae): no account, DID document or host; its labels and its existence reach Horizon members only, and inside cairn only members with a role on it see it</label></fieldset>{% endif %}
 <label>Display name <input name="name" required></label>
 <label>Slug (lowercase letters, digits and dashes) <input name="slug" required></label>
 <button>Save and continue</button></form>

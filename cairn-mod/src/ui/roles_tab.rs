@@ -193,12 +193,17 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let me = editor(&st, &s).await?;
         let mut conn = st.pool.acquire().await?;
         let all = service::roles(&mut conn).await?;
-        let counts: Vec<(i64, i64)> = sqlx::query_as(
+        // Assignments count on the labelers the member sees only.
+        let counts: Vec<(i64, i64)> = sqlx::query_as(&format!(
             "SELECT r.id, (SELECT count(DISTINCT d) FROM (
                  SELECT m.did AS d FROM member m WHERE m.instance_role_id = r.id
-                 UNION SELECT mr.member_did FROM member_role mr WHERE mr.role_id = r.id) x)
+                 UNION SELECT mr.member_did FROM member_role mr
+                       JOIN labeler l ON l.id = mr.labeler_id
+                       WHERE mr.role_id = r.id AND {}) x)
              FROM role r",
-        )
+            crate::model::labeler::umbrae_gate::sees_sql("l", "$1")
+        ))
+        .bind(&s.did)
         .fetch_all(&mut *conn)
         .await?;
         let wire: Vec<(String, Option<i64>)> =

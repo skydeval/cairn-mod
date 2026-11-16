@@ -523,14 +523,15 @@ pub(crate) async fn perform(
         Ok::<_, Failed>(event_id)
     }
     .await;
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
     let event_id = match result {
         Ok(event_id) => event_id,
         Err(fail) => {
-            tracing::info!(event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
+            crate::labeler_log!(umbrae, INFO, event = "ui_report_action_failed", report = id, step = fail.step, by = %s.did);
             return step_refusal(&fail, &run.done);
         }
     };
-    tracing::info!(event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
+    crate::labeler_log!(umbrae, INFO, event = "ui_report_action", report = id, action = kind.action(), by = %s.did);
     let emitter = super::strikes::UiEmitter {
         svc: svc.as_ref(),
         role: s.role,
@@ -626,14 +627,15 @@ pub async fn no_action(
         Ok(Some(closed))
     }
     .await;
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
     let closed = match result {
         Ok(c) => c,
         Err(fail) => {
-            tracing::info!(event = "ui_report_no_action_failed", report = id, step = fail.step, by = %s.did);
+            crate::labeler_log!(umbrae, INFO, event = "ui_report_no_action_failed", report = id, step = fail.step, by = %s.did);
             return step_refusal(&fail, &run.done);
         }
     };
-    tracing::info!(event = "ui_report_no_action", report = id, by = %s.did);
+    crate::labeler_log!(umbrae, INFO, event = "ui_report_no_action", report = id, by = %s.did);
     let back = f.get("back");
     match closed {
         None => back_with(id, back, None, None),

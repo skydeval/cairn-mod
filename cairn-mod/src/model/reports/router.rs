@@ -583,11 +583,27 @@ pub async fn materialize_batch(
         let priorities = crate::model::settings::priority_pair(tx.conn(), l, service_did).await?;
         by_labeler.insert(l, (queues, tags, priorities));
     }
+    // `/metrics` is on the public origin: a skip on an Umbrae labeler is
+    // logged at DEBUG and not counted.
+    let umbrae: std::collections::HashSet<i64> =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM labeler WHERE umbrae_id IS NOT NULL")
+            .fetch_all(tx.conn())
+            .await?
+            .into_iter()
+            .collect();
     for ev in &events {
         let (queues, tags, priorities) = &by_labeler[&ev.labeler_id];
         let Some(mut row) = build_row(ev, queues, tags) else {
-            tracing::warn!(event = "report_router_skipped", event_id = ev.id);
-            metrics::counter!(SKIPPED_METRIC).increment(1);
+            if umbrae.contains(&ev.labeler_id) {
+                tracing::debug!(
+                    event = "report_router_skipped",
+                    event_id = ev.id,
+                    labeler_id = ev.labeler_id
+                );
+            } else {
+                tracing::warn!(event = "report_router_skipped", event_id = ev.id);
+                metrics::counter!(SKIPPED_METRIC).increment(1);
+            }
             out.skipped += 1;
             continue;
         };

@@ -153,6 +153,16 @@ pub async fn moderation_labelers(pool: &PgPool) -> Result<Vec<i64>, sqlx::Error>
         .await
 }
 
+/// The Umbrae labelers' ids: their stats are computed like any labeler's,
+/// but `/metrics` (on the public origin) counts public work only and their
+/// lines go at `DEBUG`.
+async fn umbrae_ids(pool: &PgPool) -> Result<HashSet<i64>, sqlx::Error> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM labeler WHERE umbrae_id IS NOT NULL")
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.into_iter().collect())
+}
+
 fn set_gauge(name: &'static str, v: f64) {
     metrics::gauge!(name).set(v);
 }
@@ -179,9 +189,14 @@ impl StatsComputer {
     pub async fn finalize_yesterday(&self, t0: DateTime<Utc>) -> Result<Finalization, sqlx::Error> {
         let mut first = None;
         let mut warned_any = false;
+        let umbrae = umbrae_ids(&self.pool).await?;
         for l in moderation_labelers(&self.pool).await? {
-            let f = self.finalize_yesterday_of(l, t0).await?;
-            warned_any |= matches!(f, Finalization::RouterBehind { warned: true });
+            let f = self
+                .finalize_yesterday_of(l, t0, umbrae.contains(&l))
+                .await?;
+            // The gauge counts public labelers only.
+            warned_any |=
+                !umbrae.contains(&l) && matches!(f, Finalization::RouterBehind { warned: true });
             first.get_or_insert(f);
         }
         set_gauge(PENDING_GAUGE, if warned_any { 1.0 } else { 0.0 });
@@ -193,6 +208,7 @@ impl StatsComputer {
         &self,
         labeler_id: i64,
         t0: DateTime<Utc>,
+        umbrae: bool,
     ) -> Result<Finalization, sqlx::Error> {
         let today = t0.date_naive();
         let yesterday = today - TimeDelta::days(1);
@@ -209,7 +225,9 @@ impl StatsComputer {
             let warned = t0 - open_at > WAITING_AFTER;
             if warned {
                 let cursor = router_cursor(&self.pool).await?;
-                tracing::warn!(
+                crate::labeler_log!(
+                    umbrae,
+                    WARN,
                     event = "stats_finalization_waiting",
                     date = %yesterday,
                     labeler_id,
@@ -231,11 +249,14 @@ impl StatsComputer {
     /// and date.
     async fn note_abandoned(&self, today: NaiveDate) -> Result<(), sqlx::Error> {
         let day = today - TimeDelta::days(2);
+        let umbrae = umbrae_ids(&self.pool).await?;
         for l in moderation_labelers(&self.pool).await? {
             if aggregate_final(&self.pool, l, day).await? == Some(false) {
                 let first = self.abandoned.lock().expect("lock").insert((l, day));
                 if first {
-                    tracing::warn!(
+                    crate::labeler_log!(
+                        umbrae.contains(&l),
+                        WARN,
                         event = "stats_finalization_abandoned",
                         date = %day,
                         labeler_id = l,

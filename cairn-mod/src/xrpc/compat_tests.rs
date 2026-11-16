@@ -362,6 +362,11 @@ async fn read_endpoints_write_nothing_and_admit_nothing(pool: PgPool) {
 async fn which_version_and_batch_shapes(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
+    // The origin's labeler has acted on the account: its stored rows are
+    // this origin's to answer.
+    EventFixture::new("modEventComment", &TestSubject::account(AUTHOR))
+        .insert(&pool)
+        .await;
     let t = e
         .member(
             "did:plc:triagezaaaaaaaaaaaaaaaaa",
@@ -427,6 +432,10 @@ async fn which_version_and_batch_shapes(pool: PgPool) {
 async fn repos_from_stored_identity_or_resolution_only(pool: PgPool) {
     let e = env(&pool).await;
     identity(&pool, AUTHOR, "author.example").await;
+    // The origin's labeler has acted on the account.
+    EventFixture::new("modEventComment", &TestSubject::account(AUTHOR))
+        .insert(&pool)
+        .await;
     let t = e
         .member(
             "did:plc:triagezaaaaaaaaaaaaaaaaa",

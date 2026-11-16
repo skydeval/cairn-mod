@@ -55,6 +55,7 @@ use super::{UiState, no_store, page, render, signed_in};
 use crate::config::PublicSource;
 use crate::error::Error;
 use crate::intake::wording::{Facts, SnapshotStatus, status_text};
+use crate::model::labeler::umbrae_gate;
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::snapshot::takedown_reread;
 use crate::model::subject::{Enforceable, Pred, Subject, SubjectKind, SubjectType, sql};
@@ -529,6 +530,8 @@ impl SubjectView {
         self::status(conn, ctx.labeler_id, subject, &mut v).await?;
         if let Some(target) = subject.label_target() {
             v.labels = labels(conn, &target, ctx.private_labeler).await?;
+            v.labels
+                .extend(umbrae_labels(conn, &target, ctx.viewer).await?);
         }
         // The other labelers with a case on the subject
         // where the viewer holds a role, each opening the subject there
@@ -543,8 +546,10 @@ impl SubjectView {
                          WHERE s.labeler_id = l.id AND {})
                        AND EXISTS (SELECT 1 FROM member_effective e
                                    WHERE e.did = $2 AND e.labeler_id = l.id)
+                       AND {}
                      ORDER BY l.id",
-                    k.render(3)
+                    k.render(3),
+                    umbrae_gate::sees_sql("l", "$2")
                 ))
                 .bind(ctx.labeler_id)
                 .bind(ctx.viewer),
@@ -697,6 +702,41 @@ async fn labels(
             }
         })
         .collect())
+}
+
+/// The labels in force on `uri` of each Umbrae labeler the member `viewer`
+/// sees, after every public labeler's, by labeler. A member who sees none
+/// gets none, so the panel is the same as on a subject with no Umbrae
+/// label (none in a build without Umbrae support).
+async fn umbrae_labels(
+    conn: &mut PgConnection,
+    uri: &str,
+    viewer: &str,
+) -> Result<Vec<LabelLine>, sqlx::Error> {
+    let seen: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+        "SELECT l.id, l.display_name, l.umbrae_id FROM labeler l
+         WHERE l.umbrae_id IS NOT NULL AND l.state <> 'deleted' AND {}
+         ORDER BY l.id",
+        umbrae_gate::sees_sql("l", "$1")
+    ))
+    .bind(viewer)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = Vec::new();
+    for (id, name, umbrae_id) in seen {
+        let values = umbrae_gate::values_in_force(conn, id, &umbrae_id, uri).await?;
+        for (n, val) in values.into_iter().enumerate() {
+            out.push(LabelLine {
+                val,
+                labeler: "Umbrae",
+                cid: String::new(),
+                exp: String::new(),
+                source: format!("{name} · Umbrae"),
+                group_start: n == 0,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The subject's rows at its PDS targets (the account's for an account,

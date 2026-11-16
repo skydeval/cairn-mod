@@ -52,6 +52,7 @@ use crate::model::labeler::reporting::{self, Reporting};
 use crate::model::labeler::setup::{
     self, CONTRACT_NEEDED, DocCheck, IdentityInput, List, ListSource, SetupError,
 };
+use crate::model::labeler::umbrae_gate;
 use crate::model::labeler::{PRIMARY, publish as model_publish};
 use crate::model::reasons::{Locale, Reason};
 use crate::xrpc::proxy::{HostKind, blocks};
@@ -128,6 +129,10 @@ fn unavailable() -> Response {
 fn not_found() -> Response {
     no_store(page(StatusCode::NOT_FOUND, "labelers", "No such labeler."))
 }
+
+/// A private (Umbrae) labeler's wizard has steps 1, 7 and 10 only.
+const UMBRAE_NO_STEP: &str =
+    "A private (Umbrae) labeler has no identity, account, key, proxy, twin or publish step.";
 
 fn forbidden(perm: Perm) -> Response {
     no_store(page(
@@ -274,19 +279,21 @@ pub async fn list(State(st): State<UiState>, headers: HeaderMap) -> Response {
         let drift = model_publish::drift(&st.pool, p.registry()).await?;
         let can = may(&st.pool, &s.did, Perm::InstanceLabelers, PRIMARY).await?;
         let linked = crate::model::labeler::linked_locus::url(&st.pool).await?;
-        Ok::<_, sqlx::Error>((status, extra, drift, can, linked))
+        let mut conn = st.pool.acquire().await?;
+        let seen = umbrae_gate::seen_ids(&mut conn, &s.did).await?;
+        Ok::<_, sqlx::Error>((status, extra, drift, can, linked, seen))
     };
-    let (status, extra, drift, can_create, linked) = match gathered.await {
+    let (status, extra, drift, can_create, linked, seen) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
     // A deleted labeler is left out (a deleted draft is not in the
-    // registry at all).
+    // registry at all), and so is one the member does not see.
     let rows = p
         .registry()
         .labelers()
         .iter()
-        .filter(|l| !l.hidden)
+        .filter(|l| !l.hidden && seen.contains(&l.id))
         .map(|l| {
             let public = l.identity(Side::Public);
             let ex = |i: &Identity| extra.get(&i.id).cloned().unwrap_or_default();
@@ -1693,12 +1700,18 @@ pub async fn progress(pool: &PgPool, l: &Labeler) -> Result<Progress, sqlx::Erro
     let lists = setup::lists_started(pool, l.id).await?;
     let public = side_steps(l, Side::Public, &marked);
     let m = |n: u8| marked.contains(&(n, "public".to_owned()));
+    // A private (Umbrae) labeler has no identity, twin or publish step.
+    let umbrae = umbrae_gate::is_umbrae(l);
     let mut done = [false; 10];
     done[0] = true;
-    done[1..6].copy_from_slice(&public);
+    if umbrae {
+        done[1..6].copy_from_slice(&[true; 5]);
+    } else {
+        done[1..6].copy_from_slice(&public);
+    }
     done[6] = lists;
-    done[7] = l.kind == Kind::LabelsOnly || m(8);
-    done[8] = m(9);
+    done[7] = umbrae || l.kind == Kind::LabelsOnly || m(8);
+    done[8] = umbrae || m(9);
     done[9] = l.state != "draft";
     Ok(Progress(done))
 }
@@ -1819,6 +1832,8 @@ struct SetupTemplate<'a> {
     facts: StepFacts,
     /// Step 7's optional "Who can report".
     reporting: ReportingView,
+    /// Step 1 offers a private (Umbrae) labeler.
+    umbrae_offered: bool,
 }
 
 fn action_of(id: i64, step: u8, side: Side) -> String {
@@ -1861,6 +1876,9 @@ async fn new_response(st: &UiState, s: &Session, code: StatusCode, notice: &str)
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
+    // Only with `[umbrae] enabled`, to an `instance.labelers` holder.
+    let umbrae_offered = setup_ctx(st).is_some_and(|p| p.umbrae_host().is_some())
+        && !missing.contains(&Perm::InstanceLabelers.name());
     no_store(render(
         code,
         &SetupTemplate {
@@ -1884,6 +1902,7 @@ async fn new_response(st: &UiState, s: &Session, code: StatusCode, notice: &str)
             },
             facts: StepFacts::default(),
             reporting: ReportingView::default(),
+            umbrae_offered,
         },
     ))
 }
@@ -1942,13 +1961,26 @@ pub async fn new_post(State(st): State<UiState>, headers: HeaderMap, body: Bytes
             ));
         }
     };
-    match setup::create(&st.pool, &s.did, kind, f.get("slug"), f.get("name")).await {
+    // A private (Umbrae) labeler only with `[umbrae] enabled`; it skips every
+    // identity, account, key, publish and proxy step.
+    let umbrae = f.on("umbrae");
+    let created = match (umbrae, p.umbrae_host()) {
+        (false, _) => setup::create(&st.pool, &s.did, kind, f.get("slug"), f.get("name")).await,
+        (true, Some(host)) => {
+            setup::create_umbrae(&st.pool, &s.did, kind, f.get("slug"), f.get("name"), host).await
+        }
+        (true, None) => Err(SetupError::Refused(
+            "Private (Umbrae) labelers are not enabled on this instance.".into(),
+        )),
+    };
+    match created {
         Ok(id) => {
             if let Err(e) = p.registry().reload(id).await {
                 return Error::from(e).into_response();
             }
-            tracing::info!(event = "ui_labeler_created", did = %s.did, labeler = id);
-            no_store(see_other(&format!("/ui/labelers/{id}/setup/2")))
+            crate::labeler_log!(umbrae, INFO, event = "ui_labeler_created", did = %s.did, labeler = id);
+            let next = if umbrae { 7 } else { 2 };
+            no_store(see_other(&format!("/ui/labelers/{id}/setup/{next}")))
         }
         Err(SetupError::Refused(m)) => new_response(&st, &s, StatusCode::BAD_REQUEST, &m).await,
         Err(e) => setup_refusal(e),
@@ -2021,6 +2053,9 @@ async fn step_response(
     if !(2..=10).contains(&step) {
         return no_store(page(StatusCode::NOT_FOUND, "labelers", "No such step."));
     }
+    if umbrae_gate::is_umbrae(&l) && !matches!(step, 7 | 10) {
+        return no_store(page(StatusCode::NOT_FOUND, "labelers", UMBRAE_NO_STEP));
+    }
     let r = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let pr = progress(&st.pool, &l).await?;
@@ -2087,11 +2122,13 @@ async fn step_response(
             }
         }
         if step == 7 {
+            let mut conn = st.pool.acquire().await?;
+            let seen = umbrae_gate::seen_ids(&mut conn, &s.did).await?;
             facts.others = p
                 .registry()
                 .labelers()
                 .iter()
-                .filter(|o| o.id != id)
+                .filter(|o| o.id != id && seen.contains(&o.id))
                 .map(|o| (o.id, o.display_name.clone()))
                 .collect();
         }
@@ -2159,6 +2196,7 @@ async fn step_response(
             contract_needed: String::new(),
             facts,
             reporting: ReportingView::of(&l.reporting),
+            umbrae_offered: false,
         },
     ))
 }
@@ -2246,6 +2284,10 @@ pub async fn step_post(
             "Only a moderation labeler's steps 2 to 6 have a twin form.",
         ));
     }
+    let umbrae = umbrae_gate::is_umbrae(&l);
+    if umbrae && !matches!(step, 7 | 10) {
+        return no_store(page(StatusCode::BAD_REQUEST, "refused", UMBRAE_NO_STEP));
+    }
     if step == 3 && matches!(f.get("op"), "create" | "finish") {
         return account_post(&st, &s, p, id, side, &f, password).await;
     }
@@ -2311,11 +2353,15 @@ pub async fn step_post(
             let source = match f.get("source") {
                 "default" => Ok(ListSource::Default),
                 "empty" => Ok(ListSource::Empty),
-                "copy" => f
-                    .get("from")
-                    .parse::<i64>()
-                    .map(ListSource::Copy)
-                    .map_err(|_| SetupError::Refused("Choose a labeler to copy.".into())),
+                "copy" => match f.get("from").parse::<i64>() {
+                    // A labeler the member does not see is copied as an
+                    // unknown one would be.
+                    Ok(from) => match super::visibility::as_seen(&st.pool, &s.did, from).await {
+                        Ok(from) => Ok(ListSource::Copy(from)),
+                        Err(e) => return Error::from(e).into_response(),
+                    },
+                    Err(_) => Err(SetupError::Refused("Choose a labeler to copy.".into())),
+                },
                 _ => Err(SetupError::Refused(
                     "Choose default, a copy, or empty.".into(),
                 )),
@@ -2423,9 +2469,11 @@ pub async fn step_post(
             if let Err(e) = p.registry().reload(id).await {
                 return Error::from(e).into_response();
             }
-            tracing::info!(event = "ui_labeler_step", did = %s.did, labeler = id, step, side = side.as_str());
+            crate::labeler_log!(umbrae, INFO, event = "ui_labeler_step", did = %s.did, labeler = id, step, side = side.as_str());
             let next = match (side, step) {
                 (_, 10) => format!("/ui/labelers/{id}"),
+                // A private labeler goes from its lists to activation.
+                (_, 7) if umbrae => format!("/ui/labelers/{id}/setup/10"),
                 (Side::Private, 6) => format!("/ui/labelers/{id}/setup/8"),
                 (Side::Private, n) => format!("/ui/labelers/{id}/setup/{}?side=private", n + 1),
                 // A labels-only labeler has no twin step.

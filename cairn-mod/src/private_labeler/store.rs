@@ -74,7 +74,8 @@ impl From<StoreError> for LabelError {
             StoreError::UnknownAudience => Self::Refused(umbrae_gate::unknown_audience()),
             StoreError::TakedownValue => Self::Refused(umbrae_gate::cannot_take_down()),
             StoreError::Record(e) => {
-                tracing::error!(event = "umbrae_record_refused", error = %e);
+                // An Umbrae labeler's line, at DEBUG (the log rule).
+                tracing::debug!(event = "umbrae_record_refused", error = %e);
                 Self::Refused(XrpcError::internal())
             }
         }

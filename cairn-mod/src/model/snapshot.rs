@@ -169,12 +169,22 @@ pub async fn store_version(
                 _ => "invalid_value",
             };
             // The URI is cairn's subject, not content; the value never logs.
-            tracing::warn!(
-                event = "snapshot_cid_unverified",
-                uri = v.uri,
-                source = v.source.as_str(),
-                reason
-            );
+            // A hidden post's URI never logs either: its line goes at DEBUG
+            // without it.
+            if crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Hidden {
+                tracing::debug!(
+                    event = "snapshot_cid_unverified",
+                    source = v.source.as_str(),
+                    reason
+                );
+            } else {
+                tracing::warn!(
+                    event = "snapshot_cid_unverified",
+                    uri = v.uri,
+                    source = v.source.as_str(),
+                    reason
+                );
+            }
             return Ok(Stored::Dropped);
         }
     };

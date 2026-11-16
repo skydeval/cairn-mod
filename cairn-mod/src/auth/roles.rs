@@ -46,6 +46,7 @@
 use sqlx::PgConnection;
 
 use crate::error::XrpcError;
+use crate::model::labeler::umbrae_gate;
 use crate::model::subject::Subject;
 
 /// The feed-generator collection.
@@ -918,7 +919,7 @@ pub async fn grants_on(
     did: &str,
     labeler_id: i64,
 ) -> Result<Option<Grants>, sqlx::Error> {
-    let row: Option<GrantsRow> = sqlx::query_as(
+    let row: Option<GrantsRow> = sqlx::query_as(&format!(
         "SELECT ir.permissions, ir.ozone_token, lr.permissions, lr.ozone_token
          FROM member m
          LEFT JOIN role ir ON ir.id = m.instance_role_id
@@ -926,8 +927,10 @@ pub async fn grants_on(
          LEFT JOIN role lr ON lr.id = mr.role_id
          WHERE m.did = $1 AND NOT m.disabled AND NOT coalesce(mr.disabled, false)
            AND NOT EXISTS (SELECT 1 FROM labeler l
-                           WHERE l.id = $2 AND l.state IN ('retired', 'deleted'))",
-    )
+                           WHERE l.id = $2
+                             AND (l.state IN ('retired', 'deleted') OR {}))",
+        umbrae_gate::unloadable_sql("l")
+    ))
     .bind(did)
     .bind(labeler_id)
     .fetch_optional(conn)
@@ -962,10 +965,37 @@ pub async fn instance_grants(
 ///
 /// The query failed.
 pub async fn can_sign_in(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM member_effective WHERE did = $1)")
-        .bind(did)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM member_effective e JOIN labeler l ON l.id = e.labeler_id
+                        WHERE e.did = $1 AND NOT ({}))",
+        umbrae_gate::unloadable_sql("l")
+    ))
+    .bind(did)
+    .fetch_one(pool)
+    .await
+}
+
+/// Whether `did` is a member on the PDS-proxied role API
+/// (`tools.cairn.team.*` on `/xrpc/`): an instance role while enabled, or
+/// an effective assignment on a labeler with a public identity. A member
+/// whose only roles are on Umbrae labelers (which have no public identity)
+/// is a stranger there.
+///
+/// # Errors
+///
+/// The query failed.
+pub async fn wire_member(pool: &sqlx::PgPool, did: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM member m
+                        WHERE m.did = $1 AND NOT m.disabled AND m.instance_role_id IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM member_effective e
+                        JOIN labeler_identity i ON i.labeler_id = e.labeler_id
+                                               AND i.side = 'public'
+                        WHERE e.did = $1)",
+    )
+    .bind(did)
+    .fetch_one(pool)
+    .await
 }
 
 /// Whether `did` is on the moderation team: an effective

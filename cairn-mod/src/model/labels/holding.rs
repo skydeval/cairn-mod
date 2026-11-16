@@ -377,6 +377,10 @@ async fn write(
     let Some((kind, state, labeler_suppressed, stored_umbrae)) = labeler else {
         return Err(HoldError::NotLabelsOnly);
     };
+    // The retirement's "negate every label in force" reads `label`, which
+    // holds no Umbrae label, so it is not an Umbrae labeler's option: its
+    // labels are its records alone.
+    let labeler_suppressed = labeler_suppressed && stored_umbrae.is_none();
     // The row and the routing labelers agree, or nothing is written (an
     // Umbrae labeler's label is never written as a public one).
     if kind != "labels_only" || stored_umbrae != umbrae {
@@ -515,18 +519,24 @@ async fn write(
         }
     };
     tx.commit().await?;
-    tracing::info!(
-        event = "labels_only_write",
-        labeler_id,
-        uri,
-        value,
-        op = ?op,
-        wrote = label
-            .as_ref()
-            .map(|l| l.label.neg)
-            .or(umbrae_seq.map(|_| !after))
-            .map(|neg| if neg { "negation" } else { "label" }),
-    );
+    let wrote = label
+        .as_ref()
+        .map(|l| l.label.neg)
+        .or(umbrae_seq.map(|_| !after))
+        .map(|neg| if neg { "negation" } else { "label" });
+    if umbrae.is_some() {
+        // An Umbrae labeler's line: DEBUG, its numeric id only.
+        tracing::debug!(event = "labels_only_write", labeler_id, op = ?op, wrote);
+    } else {
+        tracing::info!(
+            event = "labels_only_write",
+            labeler_id,
+            uri,
+            value,
+            op = ?op,
+            wrote,
+        );
+    }
     Ok(Some(Written {
         holding: Holding {
             identifier: value.to_owned(),
@@ -573,6 +583,9 @@ pub async fn expire_due(pool: &PgPool, labelers: &Labelers) -> Result<usize, sql
         {
             Ok(Some(_)) => n += 1,
             Ok(None) => {}
+            Err(e) if labelers.umbrae_id(labeler_id).is_some() => {
+                tracing::debug!(event = "labels_only_expiry_failed", labeler_id, error = %e);
+            }
             Err(e) => tracing::warn!(
                 event = "labels_only_expiry_failed",
                 labeler_id,

@@ -221,12 +221,12 @@ pub async fn post(
     };
     match r {
         Ok(()) => {
-            tracing::info!(event = "ui_umbrae_audience_saved", labeler_id = id, by = %s.did);
+            tracing::debug!(event = "ui_umbrae_audience_saved", labeler_id = id, by = %s.did);
             no_store(see_other(&path_of(id)))
         }
         Err(SetupError::Refused(m)) => refuse(&m),
         Err(e) => {
-            tracing::error!(event = "ui_umbrae_audience_save_failed", labeler_id = id, error = %e);
+            tracing::debug!(event = "ui_umbrae_audience_save_failed", labeler_id = id, error = %e);
             no_store(page(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "labelers",
