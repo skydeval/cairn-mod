@@ -567,7 +567,10 @@ mod tests {
         let k = Arc::new(SigningKey::from_bytes([1; 32]));
         let l = Labelers::new("did:web:a", k.clone(), "did:web:b", k);
         assert_eq!(l.for_subject(&private).did, "did:web:b");
-        assert_eq!(l.did_for_uri(&public.label_target().unwrap()), Ok("did:web:a"));
+        assert_eq!(
+            l.did_for_uri(&public.label_target().unwrap()),
+            Ok("did:web:a")
+        );
         assert_eq!(l.did_for_uri(did), Ok("did:web:a"));
     }
 
