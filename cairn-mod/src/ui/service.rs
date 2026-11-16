@@ -48,6 +48,24 @@ pub trait UiService: Send + Sync + 'static {
         raw_cids: Vec<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>>;
 
+    /// [`Self::emit`] with the audience a label event's labels are
+    /// restricted to (an Umbrae labeler's action panel). A service that does
+    /// not override it takes no audience.
+    fn emit_to(
+        &self,
+        role: Grants,
+        ev: Event,
+        raw_cids: Vec<String>,
+        audience: Option<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        match audience {
+            None => self.emit(role, ev, raw_cids),
+            Some(_) => {
+                Box::pin(async { Err(crate::model::labeler::umbrae_gate::audience_not_umbrae()) })
+            }
+        }
+    }
+
     /// [`Self::emit`] for a `modEventEmail`, with the
     /// send's outcome when it sent (the composer's `busy` is read from it;
     /// not a wire field). A service without a send path cannot email.
@@ -168,13 +186,24 @@ where
     fn emit(
         &self,
         role: Grants,
+        ev: Event,
+        raw_cids: Vec<String>,
+    ) -> BoxFuture<'_, Result<i64, XrpcError>> {
+        self.emit_to(role, ev, raw_cids, None)
+    }
+
+    fn emit_to(
+        &self,
+        role: Grants,
         mut ev: Event,
         raw_cids: Vec<String>,
+        audience: Option<String>,
     ) -> BoxFuture<'_, Result<i64, XrpcError>> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
             emit_event::admit_parsed(self, Some(role), &mut ev, &raw_cids)?;
-            let emitted = emit_event::run_emit(self.clone(), ev, role, deadline).await?;
+            let emitted =
+                emit_event::run_emit_to(self.clone(), ev, role, deadline, audience).await?;
             Ok(emitted.event_id)
         })
     }

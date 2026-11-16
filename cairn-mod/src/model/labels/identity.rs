@@ -235,6 +235,10 @@ pub struct Labelers {
     pub private: LabelerIdentity,
     /// Every further labeler, by `labeler.id`.
     others: Live<BTreeMap<i64, LabelerPair>>,
+    /// Every Umbrae labeler's Umbrae id, by `labeler.id`: a labeler with no
+    /// identity, whose labels are its own records (never routed, signed or
+    /// sequenced).
+    umbrae: Live<BTreeMap<i64, String>>,
 }
 
 impl Labelers {
@@ -261,7 +265,34 @@ impl Labelers {
                 ring: None,
             },
             others: Live::new(BTreeMap::new()),
+            umbrae: Live::new(BTreeMap::new()),
         }
+    }
+
+    /// Labeler `labeler_id`'s Umbrae id, when it is an Umbrae labeler. Always
+    /// `None` in a build without Umbrae support, which loads none: such a
+    /// labeler then routes nowhere, so nothing is written for it.
+    pub fn umbrae_id(&self, labeler_id: i64) -> Option<String> {
+        if !crate::model::labeler::umbrae_gate::SUPPORTED {
+            return None;
+        }
+        self.umbrae.get().get(&labeler_id).cloned()
+    }
+
+    /// Replace every Umbrae labeler's id, for every clone of these labelers
+    /// (the key ring's reload).
+    pub fn refresh_umbrae(&self, ids: &[(i64, String)]) {
+        self.umbrae.set(Arc::new(ids.iter().cloned().collect()));
+    }
+
+    /// These labelers plus the Umbrae labeler `labeler_id` with Umbrae id
+    /// `umbrae_id` (a slot of their own: earlier clones do not see it).
+    #[must_use]
+    pub fn with_umbrae(mut self, labeler_id: i64, umbrae_id: &str) -> Self {
+        let mut map = (*self.umbrae.get()).clone();
+        map.insert(labeler_id, umbrae_id.to_owned());
+        self.umbrae = Live::new(map);
+        self
     }
 
     fn pair(

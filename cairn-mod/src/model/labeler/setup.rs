@@ -80,7 +80,7 @@ impl From<crate::db::LockOrderError> for SetupError {
     }
 }
 
-pub(super) fn refused(s: impl Into<String>) -> SetupError {
+pub(crate) fn refused(s: impl Into<String>) -> SetupError {
     SetupError::Refused(s.into())
 }
 
@@ -98,21 +98,31 @@ pub async fn contracted(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
 }
 
 /// A transaction under the chain-tip lock, ready for a setup write.
-pub(super) async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
+pub(crate) async fn begin(pool: &PgPool) -> Result<(OrderedTx, DateTime<Utc>), SetupError> {
     let mut tx = OrderedTx::begin(pool).await?;
     tx.lock_chain_tip().await?;
     let at = tx.db_now().await?;
     Ok((tx, at))
 }
 
-/// Notify, append the audit row and commit.
-pub(super) async fn finish(
+/// Rebuild an Umbrae labeler's policies and reasons records from what the
+/// transaction now holds (a definition or reason change), then notify,
+/// append the audit row and commit. A record that fails Umbrae's rules
+/// refuses the save with the validator's message, writing nothing.
+pub(crate) async fn finish(
     mut tx: OrderedTx,
     labeler_id: i64,
     actor: &str,
     kind: &str,
     body: Value,
 ) -> Result<(), SetupError> {
+    let at = tx.db_now().await?;
+    super::umbrae_gate::rebuild_lists(&mut tx, labeler_id, at)
+        .await
+        .map_err(|e| match e {
+            super::umbrae_gate::RebuildError::Refused(m) => refused(m),
+            super::umbrae_gate::RebuildError::Tx(t) => SetupError::from(t),
+        })?;
     notify(tx.after_chain_tip()?, labeler_id).await?;
     append_config_change(
         &mut tx,

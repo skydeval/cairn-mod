@@ -50,6 +50,8 @@
 <fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
 {% endfor %}{% if panel.negations.is_empty() %}<p class="empty">None in force.</p>{% endif %}</fieldset>
 {% call duration_pick("", "No expiry") %}
+{% if panel.umbrae %}<label>Audience <select name="audience"><option value="">every member</option>{% for a in panel.audiences %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select></label>
+<p class="muted audience-note">A label replaces the value's last label for everyone: choosing an audience for a value already applied to every member, or the reverse, changes who sees it.</p>{% endif %}
 {% for b in panel.blob_choices %}<label><input type="checkbox" name="blob" value="{{ b.cid }}"> {{ b.cid }}{% if b.gated %} (gated field){% endif %}</label>
 {% endfor %}{% if !panel.choice_warning.is_empty() %}<p class="gated-warning">{{ panel.choice_warning }}</p>{% endif %}
 {% call comment_input() %}{% call report_fields(true, "types") %}<button>Label</button></form></details>

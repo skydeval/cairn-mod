@@ -10,7 +10,9 @@
 //! here ([`records`]), converted to Umbrae's data model ([`lex::to_drisl`]),
 //! and checked with Umbrae's rules before anything stores them
 //! ([`check::check`]). cairn's own reads of its labels use Umbrae's
-//! current-label rule ([`labels`]).
+//! current-label rule ([`labels`]). Every write of one is in [`store`],
+//! under the chain-tip lock, and the settings saves (profile, audiences) in
+//! [`settings`]; what an Umbrae labeler refuses is in [`refuse`].
 //!
 //! The Umbrae crates are `umbrae`, `umbrae_core` and `umbrae_lexicons`. No
 //! cairn module is named `umbrae`, so a path never resolves two ways.
@@ -19,7 +21,12 @@ pub mod check;
 pub mod labels;
 pub mod lex;
 pub mod records;
+pub mod refuse;
+pub mod settings;
+pub mod store;
 pub mod subject;
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod tests;

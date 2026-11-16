@@ -412,23 +412,38 @@ pub(crate) fn state_words(state: &str) -> String {
 }
 
 pub(crate) fn sub_tabs(l: &Labeler, current: &str) -> Vec<SubTab> {
+    // An Umbrae labeler has no identity: no twin, keys or publish, and its
+    // audiences instead.
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae(l);
     let mut tabs = vec![("", "Overview"), ("definitions", "Definitions")];
     if l.kind == Kind::Moderation {
         tabs.push(("reasons", "Reasons"));
         tabs.push(("reporting", "Who can report"));
-        tabs.push(("twin", "Private twin"));
+        if !umbrae {
+            tabs.push(("twin", "Private twin"));
+        }
     } else {
         tabs.push(("requests", "Requests and rules"));
         // Served by its own page (`super::labels`).
         tabs.push(("labels", "Labels"));
     }
-    tabs.extend([
-        ("profile", "Profile"),
-        ("keys", "Keys"),
-        ("publish", "Publish"),
-        ("team", "Team"),
-        ("disable", "Disable or delete"),
-    ]);
+    if umbrae {
+        tabs.extend([
+            ("profile", "Profile"),
+            // Served by its own page (the Umbrae audiences page).
+            ("audiences", "Audiences"),
+            ("team", "Team"),
+            ("disable", "Disable or delete"),
+        ]);
+    } else {
+        tabs.extend([
+            ("profile", "Profile"),
+            ("keys", "Keys"),
+            ("publish", "Publish"),
+            ("team", "Team"),
+            ("disable", "Disable or delete"),
+        ]);
+    }
     tabs.into_iter()
         .map(|(seg, label)| SubTab {
             href: if seg.is_empty() {

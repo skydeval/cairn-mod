@@ -11,6 +11,11 @@
 //!
 //! In this order, every refusal writing no row:
 //!
+//! 0. **The labeler**: a public labeler's identity for the subject (`400
+//!    SubjectOutOfScope`), no audience, and no hidden post named in the
+//!    comment, tags or `reportAction` note (`400 HiddenPostUriInText`); an
+//!    Umbrae labeler's refusals instead (no takedown, email, chat, age
+//!    assurance or private post) and a live audience;
 //! 1. **The label hold**: a takedown, reverseTakedown or label event
 //!    while labels are held after a restore is `503 LabelsHeldAfterRestore`,
 //!    before any read or lock; and such an event whose subject's labeler is
@@ -76,7 +81,8 @@ use crate::model::autotag::Feed;
 use crate::model::events::{
     Event, EventType, TARGET_APPVIEW, appeal, check_external_id, check_taken_down, write_event,
 };
-use crate::model::labels::{LabelError, Labelers, emit_for_event};
+use crate::model::labeler::umbrae_gate;
+use crate::model::labels::{LabelError, Labelers, emit_for_event, emit_for_event_to};
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
@@ -122,6 +128,10 @@ pub struct EmitOptions<'a, I> {
     /// through. `None` (a caller that sends no email) refuses such an
     /// email with `500` before anything is written.
     pub mailer: Option<&'a dyn Mailer>,
+    /// The audience (an Umbrae audience record's id) a label event's labels
+    /// are restricted to: the action panel's audience field, on an Umbrae
+    /// labeler only. Never part of the event, so nothing hashed changes.
+    pub audience: Option<&'a str>,
 }
 
 /// A scope answer older than this (elapsed on the monotonic clock) is
@@ -194,6 +204,18 @@ pub fn event_writes_labels(ev: &Event) -> bool {
             && matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown))
 }
 
+/// The texts of `ev` that public moderators read through their PDS
+/// (`queryEvents`, the activity lists): its comment, its tags, and its
+/// `reportAction` note.
+fn public_texts(ev: &Event) -> impl Iterator<Item = &str> {
+    ev.comment
+        .as_deref()
+        .into_iter()
+        .chain(ev.add_tags.iter().map(String::as_str))
+        .chain(ev.remove_tags.iter().map(String::as_str))
+        .chain(ev.report_action.as_ref().and_then(|r| r.note.as_deref()))
+}
+
 /// How many times a caller-sent event's transaction runs when it fails in a
 /// way a new run can clear ([`crate::error::retryable_sqlstate`]).
 pub const TX_ATTEMPTS: u32 = 6;
@@ -237,6 +259,7 @@ fn label_error(e: LabelError) -> XrpcError {
         }
         LabelError::Route(r) => r.to_xrpc(),
         LabelError::Unable { did, blocked } => blocked.to_xrpc(&did),
+        LabelError::Refused(e) => e,
     }
 }
 
@@ -309,11 +332,36 @@ where
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
         // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
-        // lock: `400 SubjectOutOfScope`.
-        let identity = opts
-            .labelers
-            .route(ev.labeler_id, &ev.subject)
-            .map_err(crate::model::labels::RouteError::to_xrpc)?;
+        // lock: `400 SubjectOutOfScope`. An Umbrae labeler has none: it
+        // runs its refusals instead, and its labels are its own records. A
+        // public labeler's text that public moderators read must not name a
+        // hidden post.
+        let identity = match opts.labelers.umbrae_id(ev.labeler_id) {
+            Some(_) => {
+                umbrae_gate::admit_event(ev)?;
+                if let Some(a) = opts.audience.filter(|_| ev.kind == EventType::Label) {
+                    let mut c = self.pool.acquire().await.map_err(db_error)?;
+                    if !umbrae_gate::audience_live(&mut c, ev.labeler_id, a)
+                        .await
+                        .map_err(db_error)?
+                    {
+                        return Err(umbrae_gate::unknown_audience());
+                    }
+                }
+                None
+            }
+            None => {
+                let identity = opts
+                    .labelers
+                    .route(ev.labeler_id, &ev.subject)
+                    .map_err(crate::model::labels::RouteError::to_xrpc)?;
+                if opts.audience.is_some() {
+                    return Err(umbrae_gate::audience_not_umbrae());
+                }
+                umbrae_gate::check_public_text(public_texts(ev))?;
+                Some(identity)
+            }
+        };
         // 1. The label hold, before any read or lock.
         if event_writes_labels(ev) {
             let mut c = self.pool.acquire().await.map_err(db_error)?;
@@ -323,7 +371,9 @@ where
             // The identity it signs as unable to sign,
             // before any read or lock (the label store checks again under
             // the chain-tip lock).
-            if let Err(blocked) = identity.can_sign() {
+            if let Some(identity) = &identity
+                && let Err(blocked) = identity.can_sign()
+            {
                 return Err(blocked.to_xrpc(&identity.did));
             }
         }
@@ -1001,7 +1051,7 @@ where
         let mut outbox_changed = false;
         match ev.kind {
             EventType::Label => {
-                emit_for_event(tx, opts.labelers, &ev, &written)
+                emit_for_event_to(tx, opts.labelers, &ev, &written, opts.audience)
                     .await
                     .map_err(label_error)?;
             }

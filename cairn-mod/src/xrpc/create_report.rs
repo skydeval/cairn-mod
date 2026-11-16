@@ -303,6 +303,9 @@ where
             return Err(invalid("reason is too long"));
         }
         check_no_nul("reason", r)?;
+        // This labeler is public (it has an origin): its moderators read the
+        // reason through their PDS, so it must not name a hidden post.
+        crate::model::labeler::umbrae_gate::check_public_text([r.as_str()])?;
     }
     // `modTool` is checked with the body, before any read.
     let (mod_tool, mod_tool_json) = input

@@ -221,6 +221,8 @@ struct Run<'a> {
     cid: String,
     /// The steps done so far.
     done: Vec<&'static str>,
+    /// The label form's audience (an Umbrae labeler's), for a label event.
+    audience: Option<String>,
 }
 
 impl Run<'_> {
@@ -232,9 +234,13 @@ impl Run<'_> {
         blobs: Vec<String>,
     ) -> Result<i64, Failed> {
         ev.labeler_id = self.s.labeler_id;
+        let audience = self
+            .audience
+            .clone()
+            .filter(|_| ev.kind == EventType::Label);
         let id = self
             .svc
-            .emit(self.s.role, ev, blobs)
+            .emit_to(self.s.role, ev, blobs, audience)
             .await
             .map_err(failed(step))?;
         self.done.push(step);
@@ -470,6 +476,7 @@ pub(crate) async fn perform(
         subject: report_subject,
         cid,
         done: Vec::new(),
+        audience: f.text("audience"),
     };
     let appeal = is_appeal(&r.report_type);
     let sent = ev.clone();
@@ -585,6 +592,7 @@ pub async fn no_action(
         subject: subject.clone(),
         cid: f.get("cid").to_owned(),
         done: Vec::new(),
+        audience: None,
     };
     let result = async {
         if is_appeal(&r.report_type) {

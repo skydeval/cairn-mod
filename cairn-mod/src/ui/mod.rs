@@ -118,6 +118,8 @@ pub mod status;
 pub mod strikes;
 pub mod subject;
 pub mod team;
+#[cfg(feature = "umbrae")]
+pub mod umbrae_audiences;
 pub mod who;
 pub mod workspace;
 
@@ -510,7 +512,11 @@ async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Respon
 
 /// The UI routes.
 pub fn router(state: UiState) -> Router {
-    compose::routes(Router::new())
+    let base = compose::routes(Router::new());
+    // An Umbrae labeler's Audiences page, in a build with Umbrae support.
+    #[cfg(feature = "umbrae")]
+    let base = umbrae_audiences::routes(base);
+    base
         // The templates screen.
         .route(communication::TEMPLATES_PATH, get(communication::list))
         .route(

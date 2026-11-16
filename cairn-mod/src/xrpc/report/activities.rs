@@ -10,7 +10,8 @@
 //! 2. the activity type (`400 InvalidActivityType`; `unassignmentActivity`
 //!    is never accepted);
 //! 3. no U+0000 in `internalNote` or `publicNote`, and a bounded `meta`,
-//!    before any transaction;
+//!    before any transaction; on a public labeler, no hidden post named in
+//!    either note (`400 HiddenPostUriInText`);
 //! 4. one report-layer transaction: for an escalation, assignment or reopen
 //!    (the activities that can make a ticket a purge hold), the
 //!    lock-free `report.did` read (`400 ReportNotFound`, before any write)
@@ -43,6 +44,7 @@ use super::views::{ACTIVITY_COLUMNS, ActivityRow, activity_view};
 use crate::db::OrderedTx;
 use crate::error::{Error, XrpcError};
 use crate::intake::tx_error;
+use crate::model::labeler::umbrae_gate;
 use crate::model::reports::store::{
     NewActivity, ReportRef, apply_transition, find_report, insert_activity, report_state,
 };
@@ -170,6 +172,18 @@ pub async fn create_activity_as(
     req: &ActivityRequest,
     created_by: &str,
 ) -> Result<ActivityRow, XrpcError> {
+    // A public labeler's notes are read by its moderators through their PDS:
+    // they must not name a hidden post (an Umbrae labeler's are its own).
+    let texts = [req.internal_note.as_deref(), req.public_note.as_deref()];
+    if umbrae_gate::check_public_text(texts.into_iter().flatten()).is_err() {
+        let mut c = pool.acquire().await.map_err(|e| Error::from(e).to_xrpc())?;
+        let umbrae = umbrae_gate::umbrae_id_of(&mut c, labeler_id)
+            .await
+            .map_err(|e| Error::from(e).to_xrpc())?;
+        if umbrae.is_none() {
+            return Err(umbrae_gate::hidden_uri_in_text());
+        }
+    }
     let mut tx = OrderedTx::begin(pool)
         .await
         .map_err(|e| Error::from(e).to_xrpc())?;

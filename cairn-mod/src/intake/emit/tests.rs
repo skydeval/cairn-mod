@@ -55,6 +55,7 @@ async fn takedown_target_services_follow_the_target_match(pool: PgPool) {
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     };
     let stored = |id: i64| {
         let pool = pool.clone();
@@ -131,6 +132,7 @@ async fn a_background_account_takedown(pool: PgPool) {
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     };
     // An open record of the author, to show the cascade does not run.
     let post = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.post/1")).unwrap();
@@ -255,6 +257,7 @@ fn moderator_opts<'a>(labelers: &'a Labelers, background: &'a Index) -> EmitOpti
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     }
 }
 

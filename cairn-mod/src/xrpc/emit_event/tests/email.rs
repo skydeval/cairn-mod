@@ -431,6 +431,7 @@ fn opts<'a>(
         caller: Some(Role::Moderator.into()),
         scheduled: None,
         mailer: Some(mailer),
+        audience: None,
     }
 }
 

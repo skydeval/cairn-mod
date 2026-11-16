@@ -396,6 +396,21 @@ pub struct ActionPanel {
     /// [`super::automated::CANT_EMAIL`] when a template is
     /// configured but the account cannot be emailed, else empty.
     pub cant_email: String,
+    /// The labeler is an Umbrae labeler: no takedown controls, and the
+    /// label form's audience field.
+    pub umbrae: bool,
+    /// The Umbrae labeler's live audiences, the label form's audience
+    /// choices.
+    pub audiences: Vec<AudienceChoice>,
+}
+
+/// One audience the label form offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudienceChoice {
+    /// Its id (the audience record's rkey).
+    pub id: String,
+    /// Its name.
+    pub name: String,
 }
 
 impl ActionPanel {
@@ -553,18 +568,31 @@ async fn labeler_parts(
     subject: &Subject,
     p: &mut ActionPanel,
 ) -> Result<(), sqlx::Error> {
-    let row: Option<(String, String, bool)> = sqlx::query_as(
+    let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
         "SELECT l.display_name, l.kind,
                 EXISTS (SELECT 1 FROM labeler_identity i
-                        WHERE i.labeler_id = l.id AND i.side = 'private')
+                        WHERE i.labeler_id = l.id AND i.side = 'private'),
+                l.umbrae_id
          FROM labeler l WHERE l.id = $1",
     )
     .bind(s.labeler_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let (name, kind, twin) = row.unwrap_or_else(|| (String::new(), "moderation".into(), true));
+    let (name, kind, twin, umbrae_id) =
+        row.unwrap_or_else(|| (String::new(), "moderation".into(), true, None));
     p.labeler_name = name;
     p.moderation = kind == "moderation";
+    // An Umbrae labeler takes nothing down; a build without Umbrae support
+    // offers it nothing at all.
+    if let Some(u) = &umbrae_id {
+        p.umbrae = true;
+        p.can_takedown = false;
+        if !crate::model::labeler::umbrae_gate::loadable(Some(u)) {
+            p.can_label = false;
+            p.can_mute = false;
+            return Ok(());
+        }
+    }
     if !p.moderation {
         // A labels-only labeler takes no moderation events.
         p.can_label = false;
@@ -613,6 +641,20 @@ async fn labeler_parts(
     let Some(target) = subject.label_target() else {
         return Ok(());
     };
+    // An Umbrae labeler's labels are its own records, read by Umbrae's
+    // current-label rule; its label form also offers its audiences.
+    if let Some(u) = &umbrae_id {
+        use crate::model::labeler::umbrae_gate;
+        p.negations = umbrae_gate::values_in_force(&mut *conn, s.labeler_id, u, &target).await?;
+        if p.can_label {
+            p.audiences = umbrae_gate::audience_choices(&mut *conn, s.labeler_id)
+                .await?
+                .into_iter()
+                .map(|(id, name)| AudienceChoice { id, name })
+                .collect();
+        }
+        return Ok(());
+    }
     let on = crate::model::labels::keys::uri_sql("l", &target);
     p.negations = on
         .bind(
@@ -1042,7 +1084,9 @@ pub(crate) async fn emit_panel(
         }
     }
     let action = ev.kind.action();
-    match svc.emit(s.role, ev.clone(), blobs).await {
+    // The label form's audience field (an Umbrae labeler's only).
+    let audience = f.text("audience").filter(|_| ev.kind == EventType::Label);
+    match svc.emit_to(s.role, ev.clone(), blobs, audience).await {
         Ok(id) => {
             tracing::info!(event = "ui_event_emitted", id, action, by = %s.did);
             if let Some(c) = &after

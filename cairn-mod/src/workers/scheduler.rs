@@ -517,6 +517,7 @@ where
             // The fire is a takedown; its email, when the row has one, is
             // the hook's after the commit.
             mailer: None,
+            audience: None,
         };
         match self.route.intake.emit(&ev, &opts).await {
             Ok(emitted) => {
@@ -611,6 +612,7 @@ where
             caller: None,
             scheduled: Some(email.row_id),
             mailer: None,
+            audience: None,
         };
         match self.route.intake.emit(&ev, &opts).await {
             Ok(emitted) => {

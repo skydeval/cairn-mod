@@ -12,6 +12,10 @@
 //! - `GET /ui/labelers/{id}/profile/image/{identity}/{which}`: the stored
 //!   image (the previews), for every member.
 //!
+//! An Umbrae labeler has no identity: its one profile, identity `0`
+//! ([`UMBRAE_PROFILE`]), is its profile record, with its images in
+//! `umbrae_image`; nothing about it is ever published.
+//!
 //! Every write needs `labeler.definitions` on the labeler (the permission
 //! of everything else a publish writes) and the CSRF token, and writes
 //! nothing without them. Saving changes nothing published: the Publish tab
@@ -30,9 +34,22 @@ use crate::error::Error;
 use crate::model::labeler::profile::{self, MAX_IMAGE_BYTES, Which};
 use crate::model::labeler::registry::Side;
 use crate::model::labeler::setup::SetupError;
+use crate::model::labeler::umbrae_gate;
 
 /// The image route's body limit: the image and the form's few fields.
 pub const IMAGE_BODY_LIMIT: usize = MAX_IMAGE_BYTES + 64 * 1024;
+
+/// The `identity` an Umbrae labeler's one profile goes by: it has no
+/// identity, and its profile is its profile record.
+pub const UMBRAE_PROFILE: i64 = 0;
+
+/// Whether labeler `id` is an Umbrae labeler (in the registry).
+fn is_umbrae(st: &UiState, id: i64) -> bool {
+    st.flows
+        .publisher()
+        .and_then(|p| p.registry().entry(id))
+        .is_some_and(|e| umbrae_gate::is_umbrae(&e.labeler.get()))
+}
 
 /// One image of a profile, as the tab shows it.
 #[derive(Debug, Clone)]
@@ -116,52 +133,77 @@ async fn tab_response(
     let Some(entry) = p.registry().entry(id) else {
         return not_found();
     };
+    let l = entry.labeler.get();
     let gathered = async {
         let status = StatusView::gather(&st.pool, &st.status).await?;
         let can = may(&st.pool, &s.did, Perm::Definitions, id).await?;
-        Ok::<_, sqlx::Error>((status, can))
+        // An Umbrae labeler has no identity: its one profile is its profile
+        // record, shown as identity 0.
+        let umbrae = match &l.umbrae_id {
+            Some(u) => {
+                let mut c = st.pool.acquire().await?;
+                Some((u.clone(), umbrae_gate::profile(&mut c, id).await?))
+            }
+            None => None,
+        };
+        Ok::<_, sqlx::Error>((status, can, umbrae))
     };
-    let (status, can_edit) = match gathered.await {
+    let (status, can_edit, umbrae) = match gathered.await {
         Ok(v) => v,
         Err(e) => return Error::from(e).into_response(),
     };
-    let l = entry.labeler.get();
     let profiles = entry.profiles.get();
-    let identities = l
-        .identities
-        .iter()
-        .map(|i| {
-            let pr = profiles.get(&i.id).cloned().unwrap_or_default();
-            ProfileView {
-                identity_id: i.id,
-                side: i.side.as_str(),
-                heading: match i.side {
-                    Side::Public => "Public identity",
-                    Side::Private => "Private twin",
-                },
-                did: i.did.clone(),
-                handle: i.handle.clone().unwrap_or_default(),
-                display_name: pr.display_name.clone().unwrap_or_default(),
-                description: pr.description.clone().unwrap_or_default(),
-                images: Which::ALL
-                    .into_iter()
-                    .map(|w| {
-                        let img = pr.image(w);
-                        ImageView {
-                            which: w.as_str(),
-                            title: match w {
-                                Which::Avatar => "Avatar",
-                                Which::Banner => "Banner",
-                            },
-                            cid: img.map(|i| i.cid.clone()).unwrap_or_default(),
-                            mime: img.map(|i| i.mime.clone()).unwrap_or_default(),
-                            size: img.map_or(0, |i| i.size),
-                        }
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
+    let view = |identity_id: i64,
+                side: &'static str,
+                heading: &'static str,
+                did: &str,
+                handle: &str,
+                pr: &profile::Profile| ProfileView {
+        identity_id,
+        side,
+        heading,
+        did: did.to_owned(),
+        handle: handle.to_owned(),
+        display_name: pr.display_name.clone().unwrap_or_default(),
+        description: pr.description.clone().unwrap_or_default(),
+        images: Which::ALL
+            .into_iter()
+            .map(|w| {
+                let img = pr.image(w);
+                ImageView {
+                    which: w.as_str(),
+                    title: match w {
+                        Which::Avatar => "Avatar",
+                        Which::Banner => "Banner",
+                    },
+                    cid: img.map(|i| i.cid.clone()).unwrap_or_default(),
+                    mime: img.map(|i| i.mime.clone()).unwrap_or_default(),
+                    size: img.map_or(0, |i| i.size),
+                }
+            })
+            .collect(),
+    };
+    let identities = match &umbrae {
+        Some((u, pr)) => vec![view(UMBRAE_PROFILE, "umbrae", "Umbrae profile", u, "", pr)],
+        None => l
+            .identities
+            .iter()
+            .map(|i| {
+                let pr = profiles.get(&i.id).cloned().unwrap_or_default();
+                view(
+                    i.id,
+                    i.side.as_str(),
+                    match i.side {
+                        Side::Public => "Public identity",
+                        Side::Private => "Private twin",
+                    },
+                    &i.did,
+                    i.handle.as_deref().unwrap_or_default(),
+                    &pr,
+                )
+            })
+            .collect(),
+    };
     no_store(render(
         code,
         &ProfileTemplate {
@@ -238,10 +280,25 @@ pub async fn post(
             "Name the identity.",
         ));
     };
-    let r = match f.get("remove").map(String::as_str).and_then(Which::parse) {
-        Some(w) => profile::save_image(&st.pool, &s.did, id, identity, w, None).await,
-        None => {
-            let g = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+    let umbrae = identity == UMBRAE_PROFILE && is_umbrae(&st, id);
+    let g = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+    let r = match (
+        f.get("remove").map(String::as_str).and_then(Which::parse),
+        umbrae,
+    ) {
+        (Some(w), true) => umbrae_gate::save_profile_image(&st.pool, &s.did, id, w, None).await,
+        (Some(w), false) => profile::save_image(&st.pool, &s.did, id, identity, w, None).await,
+        (None, true) => {
+            umbrae_gate::save_profile_text(
+                &st.pool,
+                &s.did,
+                id,
+                g("display_name"),
+                g("description"),
+            )
+            .await
+        }
+        (None, false) => {
             profile::save_text(
                 &st.pool,
                 &s.did,
@@ -311,7 +368,12 @@ pub async fn image_post(
             "Choose an image to upload.",
         ));
     }
-    match profile::save_image(&st.pool, &s.did, id, identity, which, Some(&file.data)).await {
+    let r = if identity == UMBRAE_PROFILE && is_umbrae(&st, id) {
+        umbrae_gate::save_profile_image(&st.pool, &s.did, id, which, Some(&file.data)).await
+    } else {
+        profile::save_image(&st.pool, &s.did, id, identity, which, Some(&file.data)).await
+    };
+    match r {
         Ok(()) => saved(&st, id).await,
         Err(e) => refusal(e),
     }
@@ -329,15 +391,30 @@ pub async fn image_get(
     let Some(which) = Which::parse(&which) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let ours = st
-        .flows
-        .publisher()
-        .and_then(|p| p.registry().entry(id))
-        .is_some_and(|e| e.labeler.get().identities.iter().any(|i| i.id == identity));
-    if !ours {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match profile::image(&st.pool, identity, which).await {
+    let found = if identity == UMBRAE_PROFILE && is_umbrae(&st, id) {
+        let read = async {
+            let mut c = st.pool.acquire().await?;
+            umbrae_gate::profile_image(&mut c, id, which).await
+        };
+        Some(read.await)
+    } else {
+        None
+    };
+    let found = match found {
+        Some(f) => f,
+        None => {
+            let ours = st
+                .flows
+                .publisher()
+                .and_then(|p| p.registry().entry(id))
+                .is_some_and(|e| e.labeler.get().identities.iter().any(|i| i.id == identity));
+            if !ours {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            profile::image(&st.pool, identity, which).await
+        }
+    };
+    match found {
         Ok(Some((bytes, mime))) => no_store(
             (
                 [

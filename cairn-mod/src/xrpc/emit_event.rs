@@ -550,6 +550,29 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
+    run_emit_to(st, ev, role, deadline, None).await
+}
+
+/// [`run_emit`] with the audience a label event's labels are restricted to
+/// ([`EmitOptions::audience`]; the UI's action panel on an Umbrae labeler).
+///
+/// # Errors
+///
+/// As [`run_emit`].
+pub async fn run_emit_to<M, I, R, A, D>(
+    st: EmitRoute<M, I, R, A, D>,
+    ev: Event,
+    role: Grants,
+    deadline: tokio::time::Instant,
+    audience: Option<String>,
+) -> Result<crate::intake::emit::Emitted, XrpcError>
+where
+    M: MembershipSource + 'static,
+    I: IndexSource + 'static,
+    R: RecordSource + 'static,
+    A: AppviewSource + 'static,
+    D: AuthorResolver + TargetResolver + 'static,
+{
     let task = tokio::spawn(async move {
         let opts = EmitOptions {
             labelers: &st.app.labelers,
@@ -560,6 +583,7 @@ where
             caller: Some(role),
             scheduled: None,
             mailer: st.mailer.as_deref(),
+            audience: audience.as_deref(),
         };
         let emitted = st.intake.emit(&ev, &opts).await?;
         if emitted.outbox_changed

@@ -511,6 +511,7 @@ async fn skips_and_fails(pool: PgPool) {
         caller: None,
         scheduled: Some(id),
         mailer: None,
+        audience: None,
     };
     let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
     assert_eq!(err.body().error, NOT_PENDING);
@@ -658,6 +659,7 @@ async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
         caller: None,
         scheduled: Some(id),
         mailer: None,
+        audience: None,
     };
     let (a, b) = tokio::join!(
         s.route.intake.emit(&ev, &opts),
@@ -722,6 +724,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
         caller: None,
         scheduled: Some(id),
         mailer: None,
+        audience: None,
     };
     let moderator = crate::model::events::Event::new(
         crate::model::events::EventType::Takedown,
@@ -737,6 +740,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
         caller: None,
         scheduled: None,
         mailer: None,
+        audience: None,
     };
     let profile = crate::intake::profile_uri(AUTHOR);
     let (fired, before) = tokio::join!(s.route.intake.emit(&fire, &fire_opts), async {
@@ -884,6 +888,7 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
         caller: None,
         scheduled: Some(id),
         mailer: None,
+        audience: None,
     };
     let err = s.route.intake.emit(&ev, &opts).await.unwrap_err();
     assert_eq!(err.body().error, NOT_DUE);
