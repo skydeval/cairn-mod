@@ -129,7 +129,8 @@ where
              WHERE r.status IN ('unavailable', 'not_found')
                AND r.next_attempt_at <> 'infinity'
                AND (r.next_attempt_at <= clock_timestamp()
-                    OR (NOT $2 AND r.uri LIKE $3
+                    OR (NOT $2 AND (r.uri LIKE $3 OR (r.uri LIKE 'at://%'
+                                        AND split_part(r.uri, '/', 4) = 'space'))
                         AND least($1::timestamptz, s.e5_failing_since) + interval '30 minutes'
                             <= clock_timestamp()
                         AND r.last_attempt_at
@@ -176,7 +177,6 @@ where
             did,
             collection,
             rkey,
-            collection == POST_PRIVATE,
             &self.config.snapshot.public_sources,
         );
         input.fallback_open = open;
@@ -213,7 +213,6 @@ where
             did,
             collection,
             rkey,
-            collection == POST_PRIVATE,
             &self.config.snapshot.public_sources,
         );
         let mut tx = OrderedTx::begin(&self.pool).await?;
@@ -328,7 +327,16 @@ where
             else {
                 break;
             };
-            let Ok(subject) = crate::model::subject::Subject::record(&parent) else {
+            let parsed = match crate::model::subject::read_tier(&parent) {
+                crate::model::subject::ReadTier::Hidden => {
+                    crate::model::subject::Subject::hidden(&parent)
+                }
+                crate::model::subject::ReadTier::Public
+                | crate::model::subject::ReadTier::Private => {
+                    crate::model::subject::Subject::record(&parent)
+                }
+            };
+            let Ok(subject) = parsed else {
                 break;
             };
             if !held(&self.pool, &parent)
@@ -371,15 +379,21 @@ async fn stored_parent(pool: &sqlx::PgPool, uri: &str) -> Result<Option<String>,
             crate::model::context::reply_parent(&crate::model::record::value_to_json(&v))
                 .map(str::to_owned)
         })
-        .filter(|p| {
-            crate::model::subject::Subject::record(p).is_ok_and(|s| {
-                s.is_private_post()
-                    || matches!(
-                        s.kind(),
-                        crate::model::subject::SubjectKind::Record(r)
-                            if r.collection() == "app.bsky.feed.post"
-                    )
-            })
+        .filter(|p| match crate::model::subject::read_tier(p) {
+            // A hidden parent is read as hidden posts are (E5 alone).
+            crate::model::subject::ReadTier::Hidden => {
+                crate::model::subject::Subject::hidden(p).is_ok()
+            }
+            crate::model::subject::ReadTier::Public | crate::model::subject::ReadTier::Private => {
+                crate::model::subject::Subject::record(p).is_ok_and(|s| {
+                    s.is_private_post()
+                        || matches!(
+                            s.kind(),
+                            crate::model::subject::SubjectKind::Record(r)
+                                if r.collection() == "app.bsky.feed.post"
+                        )
+                })
+            }
         }))
 }
 

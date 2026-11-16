@@ -1,0 +1,29 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.appview.getHiddenBlob",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "For a moderation service this AppView names: one blob of an Umbrae hidden post this AppView holds, by the post's URI and the blob's CID. The URI travels in the body, never in a URL. The moderation service checks the CID of the bytes itself. Same service auth as getMemberships.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["uri", "cid"],
+          "properties": {
+            "uri": { "type": "string", "format": "uri", "description": "The hidden post's URI: at://<owner>/space/tools.umbrae.space/<skey>/<author>/tools.umbrae.post/<rkey>." },
+            "cid": { "type": "string", "format": "cid", "description": "A blob the post references." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "*/*",
+        "description": "The blob's bytes, with their content type."
+      },
+      "errors": [
+        { "name": "RecordNotFound", "description": "This AppView does not hold this post now, or the post does not reference this blob." },
+        { "name": "BlobTooLarge", "description": "The blob is larger than this AppView serves." }
+      ]
+    }
+  }
+}

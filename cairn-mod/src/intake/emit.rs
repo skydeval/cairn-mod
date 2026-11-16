@@ -80,6 +80,7 @@ use crate::model::labels::{LabelError, Labelers, emit_for_event};
 use crate::model::scope::{self, MembershipSource};
 use crate::model::snapshot::chain::{self, AppviewSource, IndexSource};
 use crate::model::snapshot::{insert_report_row, takedown_reread};
+use crate::model::subject::HiddenUri;
 use crate::outbox::rows::{self, CoveredSet, Takedown, TargetMatch, TargetResolver};
 use crate::outbox::{release, restore};
 use crate::relay::PreAdd;
@@ -122,6 +123,76 @@ pub struct EmitOptions<'a, I> {
     /// through. `None` (a caller that sends no email) refuses such an
     /// email with `500` before anything is written.
     pub mailer: Option<&'a dyn Mailer>,
+    /// A hidden post carried as evidence on this `modEventReport` (its URI
+    /// and CID): written as a `hidden_evidence` row keyed by the event's
+    /// id, in the event's own transaction. `None` for every other caller;
+    /// set on any other event type it is refused before the transaction,
+    /// as a bug.
+    pub hidden_evidence: Option<(HiddenUri, Option<String>)>,
+}
+
+/// `400 HiddenPostsUnavailable`: hidden-post reads are off (`[prism]
+/// hidden_posts = "off"`), so no write may name a hidden post.
+pub fn hidden_posts_unavailable() -> XrpcError {
+    XrpcError::bad_request(
+        "HiddenPostsUnavailable",
+        "hidden posts are not available on this instance",
+    )
+}
+
+/// The hidden-post refusals, before any read, lock or write: a write that
+/// names a hidden post (its subject or its evidence) while hidden-post
+/// reads are off; a hidden subject this build cannot parse; a takedown or
+/// its reversal on one (a hidden post is never taken down); evidence on an
+/// event that is not a report.
+fn check_hidden(
+    ev: &Event,
+    evidence: Option<&(HiddenUri, Option<String>)>,
+    reads: crate::config::HiddenPosts,
+) -> Result<(), XrpcError> {
+    if evidence.is_some() && ev.kind != EventType::Report {
+        tracing::error!(event = "hidden_evidence_misused", kind = ?ev.kind);
+        return Err(XrpcError::internal());
+    }
+    let off = reads == crate::config::HiddenPosts::Off;
+    if evidence.is_some() && off {
+        return Err(hidden_posts_unavailable());
+    }
+    let Some(h) = ev.subject.hidden_uri() else {
+        return Ok(());
+    };
+    if off {
+        return Err(hidden_posts_unavailable());
+    }
+    if !h.is_open() {
+        return Err(XrpcError::invalid_request(
+            "this hidden post cannot be acted on here",
+        ));
+    }
+    if matches!(ev.kind, EventType::Takedown | EventType::ReverseTakedown) {
+        return Err(XrpcError::invalid_request(
+            "a hidden post is never taken down",
+        ));
+    }
+    Ok(())
+}
+
+/// Write `evidence` for the report event `event_id`, in its transaction
+/// after the event.
+async fn write_hidden_evidence(
+    tx: &mut OrderedTx,
+    event_id: i64,
+    evidence: &(HiddenUri, Option<String>),
+) -> Result<(), XrpcError> {
+    let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
+    sqlx::query("INSERT INTO hidden_evidence (event_id, uri, cid) VALUES ($1, $2, $3)")
+        .bind(event_id)
+        .bind(evidence.0.as_bind())
+        .bind(evidence.1.as_deref())
+        .execute(conn)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }
 
 /// A scope answer older than this (elapsed on the monotonic clock) is
@@ -307,6 +378,11 @@ where
     // Event types outside the arms take the common path.
     #[allow(clippy::wildcard_enum_match_arm)]
     pub async fn emit(&self, ev: &Event, opts: &EmitOptions<'_, I>) -> Result<Emitted, XrpcError> {
+        check_hidden(
+            ev,
+            opts.hidden_evidence.as_ref(),
+            self.config.prism.hidden_posts,
+        )?;
         // 0. The event's labeler must have an identity for
         // the subject (a private post needs its twin), before any read or
         // lock: `400 SubjectOutOfScope`.
@@ -752,15 +828,26 @@ where
         let (reads, feed) = (reads.as_ref(), &feed);
         let wrote = self
             .run_tx(opts, vec![pre], |mut tx| async move {
-                let r = self
+                let r = match self
                     .write_report_event(&mut tx, ev, reads, false, feed)
                     .await
-                    .map(|f: Filed| Wrote {
-                        event_id: f.event_id,
-                        created_at: f.created_at,
-                        outbox_changed: false,
-                        snapshot: f.snapshot,
-                    });
+                {
+                    // The evidence row beside its event, written again
+                    // with it on a retried run.
+                    Ok(f) => match &opts.hidden_evidence {
+                        Some(e) => write_hidden_evidence(&mut tx, f.event_id, e)
+                            .await
+                            .map(|()| f),
+                        None => Ok(f),
+                    },
+                    Err(e) => Err(e),
+                }
+                .map(|f: Filed| Wrote {
+                    event_id: f.event_id,
+                    created_at: f.created_at,
+                    outbox_changed: false,
+                    snapshot: f.snapshot,
+                });
                 (tx, r)
             })
             .await?;

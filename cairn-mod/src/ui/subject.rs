@@ -110,6 +110,11 @@ pub fn parse_subject_in(s: &str, convo: Option<&str>) -> Option<Subject> {
 /// so a stored subject a live bound would refuse still opens; a message's
 /// convo id from `convo`.
 pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
+    // A hidden post opens by its URI (closed when this build cannot parse
+    // it, so no action is offered on it).
+    if crate::model::subject::is_hidden_uri(s) {
+        return Subject::hidden_screen(s);
+    }
     let parsed = Subject::parse_stored(s).ok()?;
     Some(match (parsed.kind(), convo.filter(|c| !c.is_empty())) {
         (SubjectKind::Message { message_id, .. }, Some(c)) => Subject::from_stored(
@@ -124,16 +129,19 @@ pub fn parse_shown(s: &str, convo: Option<&str>) -> Option<Subject> {
             SubjectKind::Account
             | SubjectKind::Record(_)
             | SubjectKind::Message { .. }
-            | SubjectKind::Convo { .. },
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Hidden(_),
             _,
         ) => parsed,
     })
 }
 
-/// A record subject's URI.
+/// A record subject's URI, or a hidden post's (for reads of what cairn
+/// stores about it).
 pub(crate) fn record_uri(subject: &Subject) -> Option<String> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(format!("at://{}/{}", subject.did(), r.path())),
+        SubjectKind::Hidden(h) => Some(h.as_bind().to_owned()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }
@@ -1595,7 +1603,12 @@ pub async fn refresh(
         && st.refresh_gate.take(&subject.to_param())
         && let Err(e) = svc.refresh(&subject).await
     {
-        tracing::warn!(event = "subject_refresh_failed", subject = %subject.to_param(), status = %e.status());
+        // A hidden post's URI is not logged (its author's DID is).
+        let named = match subject.hidden_uri() {
+            Some(_) => subject.did().to_owned(),
+            None => subject.to_param(),
+        };
+        tracing::warn!(event = "subject_refresh_failed", subject = %named, status = %e.status());
     }
     let view = match view_for(&st, &s, &subject).await {
         Ok(v) => v,

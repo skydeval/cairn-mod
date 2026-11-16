@@ -466,8 +466,9 @@ impl ActionPanel {
                 q.append_pair("subject", did);
                 p.suspension_url = format!("{SUSPENSION_PATH}?{}", q.finish());
             }
-            // A chat subject has no record parts and no suspension.
-            SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {}
+            // A chat subject has no record parts and no suspension; nor has
+            // a hidden post (no media rows, no PDS to re-read).
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {}
         }
         if s.role.has(Permission::ReindexResolve)
             && let Some(e) = subject.enforceable()

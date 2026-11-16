@@ -697,6 +697,10 @@ pub fn router(state: UiState) -> Router {
             "/ui/media/public/{did}/{cid}",
             get(crate::media::gate::public_route).head(crate::media::gate::method_refused),
         )
+        .route(
+            "/ui/media/hidden/{did}/{cid}",
+            get(crate::media::gate::hidden_route).head(crate::media::gate::method_refused),
+        )
         // Configure → Labelers, a labeler's pages and
         // the new-labeler wizard.
         .route(labelers::LIST_PATH, get(labelers::list))

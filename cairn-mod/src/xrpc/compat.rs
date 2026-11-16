@@ -104,7 +104,10 @@ pub fn split_uri(uri: &str) -> Option<(&str, &str, &str)> {
 /// `chat.bsky.convo.defs#messageRef` and `#convoRef` for chat subjects.
 pub fn subject_lex(subject: &Subject, cid: Option<&str>) -> Value {
     match subject.kind() {
-        SubjectKind::Account => {
+        // No `tools.ozone.*` answer carries a hidden post's URI: such a
+        // subject, should one ever reach a wire view, shows as its author's
+        // account.
+        SubjectKind::Account | SubjectKind::Hidden(_) => {
             json!({"$type": "com.atproto.admin.defs#repoRef", "did": subject.did()})
         }
         SubjectKind::Record(r) => json!({

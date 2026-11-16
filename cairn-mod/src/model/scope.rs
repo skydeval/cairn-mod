@@ -474,11 +474,13 @@ pub fn checks_membership(mode: Mode) -> bool {
 }
 
 /// Whether `subject` is a public subject: an account, or a
-/// record of a public collection. Only a private post is not.
+/// record of a public collection. A private post is not, nor is an Umbrae
+/// hidden post (members only, as a private post is).
 pub fn is_public(subject: &Subject) -> bool {
     // Chat subjects are admitted as an account is.
     match subject.kind() {
         SubjectKind::Record(r) => r.tier() == CollectionTier::Public,
+        SubjectKind::Hidden(_) => false,
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => true,
     }
 }

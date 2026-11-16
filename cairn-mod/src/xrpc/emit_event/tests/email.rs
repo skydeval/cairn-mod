@@ -423,6 +423,7 @@ fn opts<'a>(
     mailer: &'a FakeMailer,
 ) -> crate::intake::emit::EmitOptions<'a, Index> {
     crate::intake::emit::EmitOptions {
+        hidden_evidence: None,
         labelers,
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
         interactive_first: 0,

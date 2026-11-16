@@ -89,7 +89,8 @@ async fn ensure_row(conn: &mut PgConnection, uri: &str, did: &str) -> Result<(),
 /// is set (kept when already set). A URI already flagged keeps its schedule
 /// (a second takedown over it does not restart the re-reads); a version
 /// answer clears its failing mark, as on any path. The takedown's own read
-/// clears the relay-clear marker.
+/// clears the relay-clear marker. A hidden post is never flagged: no source
+/// a takedown re-read may use holds one.
 ///
 /// # Errors
 ///
@@ -100,6 +101,9 @@ pub async fn flag(
     did: &str,
     version_answer: bool,
 ) -> Result<(), sqlx::Error> {
+    if crate::model::subject::read_tier(uri) == crate::model::subject::ReadTier::Hidden {
+        return Ok(());
+    }
     ensure_row(conn, uri, did).await?;
     sqlx::query(
         "UPDATE subject_record_state SET
@@ -695,16 +699,16 @@ pub async fn note(
     };
     let may_never_succeed = !relay_reachable && {
         let pds_can = !pushed(conn, uri, did).await?;
-        let private = collection == crate::model::subject::POST_PRIVATE;
-        let any = if private {
-            pds_can
-        } else {
-            public_sources.iter().any(|s| match s {
+        // A takedown re-read reads no E5; a hidden post has no other source.
+        let any = match crate::model::subject::read_tier(uri) {
+            crate::model::subject::ReadTier::Hidden => false,
+            crate::model::subject::ReadTier::Private => pds_can,
+            crate::model::subject::ReadTier::Public => public_sources.iter().any(|s| match s {
                 PublicSource::Prism => false,
                 PublicSource::Pds => pds_can,
                 PublicSource::RecordCache(_) => true,
                 PublicSource::Appview(_) => appview_serves(collection),
-            })
+            }),
         };
         !any
     };

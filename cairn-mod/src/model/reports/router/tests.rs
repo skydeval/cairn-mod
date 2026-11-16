@@ -620,3 +620,42 @@ async fn skewed_child() {
     assert_eq!(r.queued_at, Some(r.updated_at));
     skew::ok();
 }
+
+/// A report on a hidden post (its event stored as a record row whose path
+/// is the full URI) routes as a `tools.umbrae.post` record, keyed by the
+/// author's DID and the full URI. A build that cannot parse it skips it.
+#[test]
+fn a_hidden_post_report_is_keyed_by_its_author_and_full_uri() {
+    let owner = "did:plc:ownerzaaaaaaaaaaaaaaaaaa";
+    let uri = format!(
+        "at://{owner}/space/tools.umbrae.space/3kgroupaaaaa2/{PLAIN}/tools.umbrae.post/3kpostaaaaaa2"
+    );
+    let ev = ReportEvent {
+        id: 7,
+        labeler_id: crate::model::labeler::PRIMARY,
+        created_by: REPORTER.to_owned(),
+        key: crate::model::subject::EventKey::new(
+            PLAIN,
+            crate::model::subject::SubjectType::Record,
+            &uri,
+            Some(&uri),
+            None,
+            None,
+        ),
+        report_type: Some(SPAM.to_owned()),
+        mod_tool: None,
+        mod_tool_json: None,
+        created_at: Utc::now(),
+        is_muted: false,
+    };
+    let row = build_row(&ev, &[], &std::collections::HashMap::new());
+    if cfg!(feature = "umbrae") {
+        let row = row.expect("a hidden post's report is routed");
+        assert_eq!(row.did, PLAIN);
+        assert_eq!(row.record_path, uri);
+        assert_eq!(row.convo_id, None);
+        assert_eq!(row.subject_message_id, None);
+    } else {
+        assert!(row.is_none());
+    }
+}

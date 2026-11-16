@@ -59,10 +59,13 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
         SubjectKind::Record(r) if r.collection().starts_with(PRIVATE_COLLECTION_PREFIX) => {
             LabelerKind::Private
         }
+        // A hidden post never routes ([`Labelers::route`] refuses it); it
+        // reads as public here, for the readers that only name a side.
         SubjectKind::Record(_)
         | SubjectKind::Account
         | SubjectKind::Message { .. }
-        | SubjectKind::Convo { .. } => LabelerKind::Public,
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => LabelerKind::Public,
     }
 }
 
@@ -353,6 +356,12 @@ impl Labelers {
     ///
     /// As [`Labelers::route_uri`].
     pub fn route(&self, labeler_id: i64, subject: &Subject) -> Result<LabelerIdentity, RouteError> {
+        // A hidden post, open or closed, never routes to an identity: no
+        // labeler identity serves it (and a closed one has no label URI, so
+        // it must not fall back to its author's DID).
+        if subject.hidden_uri().is_some() {
+            return Err(RouteError::OutOfScope);
+        }
         // A chat subject routes as its DID: public.
         let uri = subject
             .label_target()

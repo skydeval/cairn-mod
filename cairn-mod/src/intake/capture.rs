@@ -10,6 +10,8 @@
 //!   The PDS read starts once DID resolution returns, concurrently with E5,
 //!   and each gets the rest of the budget (no E5 cap). Under `e5 =
 //!   "absent"` only the PDS is read;
+//! - an Umbrae hidden post: E5 alone, by `POST` ([`chain::read_hidden`]),
+//!   and nothing while hidden-post reads are off;
 //! - a public record: `public_sources` in order, as a capture read; when
 //!   `"prism"` answered with a version (or a `live` field) and `"pds"` is
 //!   listed, the author's PDS is read too, after `"prism"`'s answer. A source
@@ -37,7 +39,8 @@
 //!
 //! **An account takedown** ([`Intake::capture_account`]) captures the
 //! account's profile and every tracked record of the DID (a record with any
-//! event), started in this order: the profile, records with an open or
+//! event; never a hidden post, whose events carry the author's DID too),
+//! started in this order: the profile, records with an open or
 //! escalated status row, then the rest by their latest event, newest first.
 //! At most 8 E5 calls and 8 PDS reads are in flight; the first
 //! `interactive_first` E5 calls take interactive prism tokens and the rest
@@ -71,6 +74,7 @@ use crate::model::snapshot::chain::{
     self, Answer, Applied, AppviewSource, ChainInput, IndexAnswer, IndexSource, PdsReason,
     ReadOutcome,
 };
+use crate::model::subject::ReadTier;
 use crate::outbox::own_takedown::OwnTakedownCheck;
 use crate::relay::PreAdd;
 
@@ -380,7 +384,8 @@ where
                 .map_or("", |(_, p)| p);
             path.split_once('/').unwrap_or((path, ""))
         };
-        let private = collection == crate::model::subject::POST_PRIVATE;
+        let tier = crate::model::subject::read_tier(uri);
+        let private = tier == ReadTier::Private;
         let e5_absent = self.config.snapshot.e5_absent;
         let sources = &self.config.snapshot.public_sources;
         let record = RecordRef {
@@ -406,7 +411,7 @@ where
         let mut reads = Reads {
             uri: uri.to_owned(),
             did: did.to_owned(),
-            private,
+            tier,
             outcome: ReadOutcome {
                 answers: Vec::new(),
                 completed: false,
@@ -417,6 +422,14 @@ where
             },
             doc: None,
         };
+        // A hidden post: E5 alone, by `POST`. The resolution and PDS
+        // futures above are dropped unpolled, so nothing else is sent.
+        if tier == ReadTier::Hidden {
+            let mut o = chain::read_hidden(uri, index, e5_absent, Some(deadline), None).await;
+            o.e5_sent_at = e5_sent_at;
+            reads.outcome = o;
+            return reads;
+        }
         if private {
             let e5 = async {
                 if e5_absent {
@@ -453,7 +466,7 @@ where
 
         // A public record: the ordinary order as a capture read, then the
         // PDS read after a `"prism"` version.
-        let mut input = ChainInput::new(uri, did, collection, rkey, false, sources);
+        let mut input = ChainInput::new(uri, did, collection, rkey, sources);
         input.capture = true;
         input.fallback_open = true;
         input.e5_absent = e5_absent;
@@ -533,16 +546,20 @@ where
     pub async fn account_capture_uris(&self, did: &str) -> Result<Vec<String>, sqlx::Error> {
         let profile = profile_uri(did);
         // Record events only (a record event's URI is set); each paired
-        // with the status it folds into.
+        // with the status it folds into. A hidden post's events carry its
+        // author's DID, and are left out: a public labeler's account
+        // takedown never captures or re-reads a hidden post.
         let rest: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT e.subject_uri
              FROM moderation_event e
              LEFT JOIN moderation_subject_status s ON {}
              WHERE e.subject_did = $1 AND e.subject_uri IS NOT NULL AND e.subject_uri <> $2
+               AND NOT {}
              GROUP BY e.subject_uri
              ORDER BY bool_or(coalesce(s.review_state IN ('open', 'escalated'), false)) DESC,
                       max(e.id) DESC",
-            crate::model::subject::sql::event_status_join("s", "e")
+            crate::model::subject::sql::event_status_join("s", "e"),
+            crate::model::subject::hidden_uri_sql("e.subject_uri"),
         ))
         .bind(did)
         .bind(&profile)
@@ -876,7 +893,7 @@ pub async fn apply_capture_reads<O: OwnTakedownCheck>(
 
     // E5's outcome.
     let e5_capture = match e5 {
-        None if reads.private && pds.is_some() => Some(E5Capture::Absent),
+        None if reads.tier == ReadTier::Private && pds.is_some() => Some(E5Capture::Absent),
         None => None,
         Some(IndexAnswer::Versions { versions, live, .. })
             if !versions.is_empty() || live.is_some() =>

@@ -156,7 +156,7 @@ pub async fn followup<R: RecordSource, O: OwnTakedownCheck>(
             let private = s.is_private_post();
             let input = ChainInput {
                 pds_host: host.as_ref(),
-                ..ChainInput::new(uri, s.did(), rp.collection(), rp.rkey(), private, &[])
+                ..ChainInput::new(uri, s.did(), rp.collection(), rp.rkey(), &[])
             };
             let outcome = ReadOutcome {
                 answers: vec![Answer::Pds(read, private.then_some(PdsReason::NoRecord))],
@@ -251,19 +251,22 @@ pub async fn followup_once<R: RecordSource, O: OwnTakedownCheck>(
     Ok(n)
 }
 
-/// The tracked record URIs of `did`.
+/// The tracked record URIs of `did`. Never a hidden post's: no relay
+/// carries one, and its follow-up would read the author's PDS.
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn tracked_uris_of(pool: &PgPool, did: &str) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT subject_uri FROM moderation_event
-         WHERE subject_did = $1 AND subject_uri IS NOT NULL
+         WHERE subject_did = $1 AND subject_uri IS NOT NULL AND NOT {}
          UNION
-         SELECT uri FROM report_snapshot WHERE uri LIKE 'at://' || $1 || '/%'
+         SELECT uri FROM report_snapshot WHERE uri LIKE 'at://' || $1 || '/%' AND NOT {}
          ORDER BY 1",
-    )
+        crate::model::subject::hidden_uri_sql("subject_uri"),
+        crate::model::subject::HIDDEN_URI_SQL,
+    ))
     .bind(did)
     .fetch_all(pool)
     .await

@@ -13,6 +13,7 @@ use crate::intake::tests::{
     AUTHOR, FakeIntake, Index, PDS, cid_of, intake, pds_version, priv_uri, scoped, value,
 };
 use crate::model::snapshot::chain::{IndexLive, IndexVersion, PdsReason, apply_read};
+use crate::model::subject::POST_PRIVATE;
 use crate::telemetry::Redacted;
 use crate::testing::{LabelFixture, OutboxFixture, TEST_PUBLIC_LABELER, TestSubject};
 
@@ -45,7 +46,7 @@ fn not_found() -> IndexAnswer {
 async fn fallback(h: &FakeIntake, answer: RecordAnswer) {
     let uri = priv_uri();
     let (c, r) = split(&uri);
-    let input = ChainInput::new(&uri, AUTHOR, c, r, true, &[]);
+    let input = ChainInput::new(&uri, AUTHOR, c, r, &[]);
     let outcome = ReadOutcome {
         answers: vec![
             Answer::Index(IndexAnswer::Failed("down".into())),
@@ -747,7 +748,7 @@ fn pds_answer(answer: RecordAnswer, reason: PdsReason) -> Answer {
 async fn apply_answers(h: &FakeIntake, answers: Vec<Answer>, e5_sent_at: Option<DateTime<Utc>>) {
     let uri = priv_uri();
     let (c, r) = split(&uri);
-    let input = ChainInput::new(&uri, AUTHOR, c, r, true, &[]);
+    let input = ChainInput::new(&uri, AUTHOR, c, r, &[]);
     let outcome = ReadOutcome {
         answers,
         completed: true,
