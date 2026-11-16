@@ -59,7 +59,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     check_labelers(&service, &private_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
-    let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out);
+    let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out)?;
     let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
     let retention = load_retention(Section::take(&mut root, "retention", out), out);
     let hydration = load_hydration(Section::take(&mut root, "hydration", out), out, rules);
@@ -387,7 +387,12 @@ fn load_prism(
 
 /// `[umbrae]`: `enabled`, a boolean, default `false`. A bad value is set
 /// aside, so Umbrae labelers stay off.
-fn load_umbrae(mut s: Section, out: &mut Vec<SetAside>) -> UmbraeConfig {
+///
+/// # Errors
+///
+/// `enabled = true` in a build without the `umbrae` feature: such a build has
+/// no Umbrae support, and refuses rather than run with it silently off.
+fn load_umbrae(mut s: Section, out: &mut Vec<SetAside>) -> Result<UmbraeConfig, ConfigError> {
     let enabled = match s.raw("enabled") {
         None => false,
         Some(toml::Value::Boolean(b)) => b,
@@ -396,8 +401,15 @@ fn load_umbrae(mut s: Section, out: &mut Vec<SetAside>) -> UmbraeConfig {
             false
         }
     };
+    if enabled && !crate::model::labeler::umbrae_gate::SUPPORTED {
+        return Err(ConfigError::invalid(
+            "umbrae.enabled",
+            "this build has no Umbrae support; set it to false or remove it, \
+             or run a build with the umbrae feature",
+        ));
+    }
     s.finish(out);
-    UmbraeConfig { enabled }
+    Ok(UmbraeConfig { enabled })
 }
 
 /// The default `[relays] urls`.

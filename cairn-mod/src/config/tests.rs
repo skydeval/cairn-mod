@@ -572,9 +572,23 @@ fn umbrae_and_hidden_post_keys() {
     let c = ok(MINIMAL).config;
     assert!(!c.umbrae.enabled);
     assert_eq!(c.prism.hidden_posts, HiddenPosts::Off);
-    let l = ok(&set("umbrae", "enabled = true"));
-    assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
-    assert!(l.config.umbrae.enabled);
+    #[cfg(feature = "umbrae")]
+    {
+        let l = ok(&set("umbrae", "enabled = true"));
+        assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+        assert!(l.config.umbrae.enabled);
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        // A build without Umbrae support refuses to be told it is on.
+        let e = err(&set("umbrae", "enabled = true"));
+        assert_eq!(e.exit_code(), 78);
+        assert!(
+            e.to_string()
+                .starts_with("umbrae.enabled: this build has no Umbrae support"),
+            "{e}"
+        );
+    }
     assert!(!ok(&set("umbrae", "enabled = false")).config.umbrae.enabled);
     for (v, want) in [("off", HiddenPosts::Off), ("read", HiddenPosts::Read)] {
         let l = ok(&set("prism", &format!("hidden_posts = \"{v}\"")));

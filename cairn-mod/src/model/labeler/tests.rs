@@ -725,8 +725,10 @@ async fn the_built_in_roles_and_wire_defaults(pool: PgPool) {
 }
 
 /// The registry entry carries `labeler.umbrae_id`: `None` for a public
-/// labeler, the stored id for an Umbrae one. The schema refuses the id on
-/// the primary and an id of another shape, and two labelers sharing one.
+/// labeler, the stored id for an Umbrae one. A build without Umbrae support
+/// holds no entry for an Umbrae labeler at all (fails closed). The schema
+/// refuses the id on the primary and an id of another shape, and two
+/// labelers sharing one.
 #[crate::testing::cairn_test]
 async fn the_registry_entry_carries_the_umbrae_id(pool: PgPool) {
     const ID: &str = "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz";
@@ -748,9 +750,17 @@ async fn the_registry_entry_carries_the_umbrae_id(pool: PgPool) {
     let id = insert("hidden", ID).await.unwrap();
     let registry = Registry::load(&pool).await.unwrap();
     assert_eq!(registry.primary().unwrap().labeler.get().umbrae_id, None);
-    let entry = registry.entry(id).unwrap();
-    assert_eq!(entry.labeler.get().umbrae_id.as_deref(), Some(ID));
-    assert!(entry.labeler.get().identities.is_empty());
+    if cfg!(feature = "umbrae") {
+        let entry = registry.entry(id).unwrap();
+        assert_eq!(entry.labeler.get().umbrae_id.as_deref(), Some(ID));
+        assert!(entry.labeler.get().identities.is_empty());
+    } else {
+        // Fail closed: the row is read as no row, on load and on reload.
+        assert!(registry.entry(id).is_none());
+        assert!(registry.labelers().iter().all(|l| l.id != id));
+        registry.reload(id).await.unwrap();
+        assert!(registry.entry(id).is_none());
+    }
     assert!(insert("again", ID).await.is_err(), "the id is unique");
     assert!(
         insert("shape", "did:web:mod.example").await.is_err(),

@@ -261,6 +261,12 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
     else {
         return Ok(None);
     };
+    // A build without Umbrae support holds no Umbrae labeler: its row is
+    // read as no row, so nothing reached through the registry shows, serves
+    // or routes to it.
+    if !super::umbrae_gate::loadable(umbrae_id.as_deref()) {
+        return Ok(None);
+    }
     let reporting = Reporting {
         community_only,
         clients,
