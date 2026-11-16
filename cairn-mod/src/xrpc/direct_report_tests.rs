@@ -479,6 +479,55 @@ async fn cors_allows_each_extra_horizon_origin(pool: PgPool) {
     assert!(allowed(&a).is_none());
 }
 
+/// The PDS-proxied `createReport` cannot reach an Umbrae labeler: the
+/// labeler is chosen by the proxy's DID, and a token addressed to an Umbrae
+/// id (bare or as `#atproto_labeler`) is refused exactly as one addressed
+/// to an unused id, writing nothing.
+#[crate::testing::cairn_test]
+async fn a_pds_proxied_report_cannot_reach_an_umbrae_labeler(pool: PgPool) {
+    let t = setup(&pool, true).await;
+    let who = t.e.issuer(REPORTER);
+    let route = crate::xrpc::create_report::ReportRoute {
+        app: t.route.app.clone(),
+        intake: t.route.intake.clone(),
+        reasons: crate::model::reasons::ReasonList::default_list().into(),
+    };
+    let body =
+        serde_json::to_vec(&json!({"reasonType": REASON, "reason": "look", "subject": repo_ref()}))
+            .unwrap();
+    let refusal = |aud: String| {
+        let (route, who, body) = (&route, &who, &body);
+        async move {
+            let mut h = HeaderMap::new();
+            let tok = tok(who, &aud, crate::xrpc::create_report::CREATE_REPORT);
+            h.insert(
+                axum::http::header::AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {tok}")).unwrap(),
+            );
+            let e = crate::xrpc::create_report::handle_for(
+                route,
+                crate::model::labeler::PRIMARY,
+                &h,
+                body,
+            )
+            .await
+            .unwrap_err();
+            let b = e.body();
+            (
+                e.status().as_u16(),
+                b.error.to_string(),
+                b.message.as_deref().map(str::to_owned),
+            )
+        }
+    };
+    let unused = refusal(UNUSED.to_owned()).await;
+    assert_eq!(unused.0, 401, "{unused:?}");
+    for aud in [UMBRAE.to_owned(), format!("{UMBRAE}#atproto_labeler")] {
+        assert_eq!(refusal(aud.clone()).await, unused, "{aud}");
+    }
+    assert_eq!(events(&pool).await, 0);
+}
+
 /// No hidden post reaches a public labeler's report text: a `reason`
 /// naming one is refused on `createDirectReport` to a public labeler and on
 /// the PDS-proxied `createReport`, and a PDS-proxied report naming a
@@ -554,6 +603,290 @@ async fn a_hidden_uri_never_lands_in_public_report_text(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(public, 0);
+}
+
+/// A Horizon member's hidden-post reports after a router batch: the public
+/// labeler's report row joins its `hidden_evidence` on `event_id`, and the
+/// Umbrae moderation labeler's is one report row in its queue, keyed by
+/// the author's DID and the full URI. No `tools.ozone.*` answer on the
+/// primary's origin carries the URI, and each method that takes a subject
+/// refuses the URI by its syntax.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn hidden_post_reports_route_and_no_ozone_answer_names_them(pool: PgPool) {
+    use crate::auth::roles::Role;
+    let t = setup(&pool, true).await;
+    let who = t.e.issuer(REPORTER);
+    let public = ask(
+        &t,
+        &who,
+        CREATE_DIRECT_REPORT,
+        &report(SERVICE, hidden_ref()),
+    )
+    .await;
+    assert_eq!(public.status, 200, "{}", public.body);
+    let hidden = ask(
+        &t,
+        &who,
+        CREATE_DIRECT_REPORT,
+        &report(UMBRAE, hidden_ref()),
+    )
+    .await;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    crate::model::reports::router::run_batch(&pool, SERVICE)
+        .await
+        .unwrap();
+    // The public labeler's report joins its evidence on event_id.
+    let joined: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT r.labeler_id, r.did, r.record_path, h.uri
+         FROM report r JOIN hidden_evidence h ON h.event_id = r.event_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        joined,
+        [(1, AUTHOR.to_owned(), String::new(), hidden_uri())],
+        "the account report, with the post as evidence"
+    );
+    // The Umbrae labeler's: one row, the author and the full URI.
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT did, record_path FROM report WHERE labeler_id = $1")
+            .bind(t.umbrae)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [(AUTHOR.to_owned(), hidden_uri())]);
+    // The primary's tools.ozone.* answers name no hidden post.
+    let m =
+        t.e.member("did:plc:ozonemoderatorzaaaaaaaaa", Role::Moderator)
+            .await;
+    let event = public.body["id"].as_i64().unwrap();
+    for (nsid, query) in [
+        ("tools.ozone.moderation.queryStatuses", String::new()),
+        ("tools.ozone.moderation.queryEvents", String::new()),
+        ("tools.ozone.moderation.getEvent", format!("id={event}")),
+        ("tools.ozone.report.queryReports", "status=open".to_owned()),
+        ("tools.ozone.moderation.getRepo", format!("did={AUTHOR}")),
+        (
+            "tools.ozone.moderation.getAccountTimeline",
+            format!("did={AUTHOR}"),
+        ),
+    ] {
+        let (s, body) = t.e.get(nsid, &query, Some(&m)).await;
+        assert_eq!(s, 200, "{nsid}: {body}");
+        let text = body.to_string();
+        assert!(
+            !text.contains("/space/") && !text.contains("3kpostaaaaaa2"),
+            "{nsid}: {text}"
+        );
+    }
+    let (_, statuses) =
+        t.e.get("tools.ozone.moderation.queryStatuses", "", Some(&m))
+            .await;
+    assert!(
+        statuses.to_string().contains(AUTHOR),
+        "the author's account case is listed: {statuses}"
+    );
+    // The URI as a parameter: refused by its syntax, or, for queryEvents
+    // (which answers a subject it cannot parse with no events, as Ozone
+    // does), nothing.
+    let q: String = url::form_urlencoded::byte_serialize(hidden_uri().as_bytes()).collect();
+    for (nsid, query) in [
+        ("tools.ozone.moderation.getRecord", format!("uri={q}")),
+        (
+            "tools.ozone.moderation.queryStatuses",
+            format!("subject={q}"),
+        ),
+        (
+            "tools.ozone.report.queryReports",
+            format!("status=open&subject={q}"),
+        ),
+    ] {
+        let (s, body) = t.e.get(nsid, &query, Some(&m)).await;
+        assert_eq!(s, 400, "{nsid}: {body}");
+    }
+    let (s, body) =
+        t.e.get(
+            "tools.ozone.moderation.queryEvents",
+            &format!("subject={q}"),
+            Some(&m),
+        )
+        .await;
+    assert_eq!((s, body), (200, json!({"events": []})));
+}
+
+/// Close then reopen report `id` of labeler `labeler`, through the report
+/// layer's activity writer (which runs the notification producer).
+async fn close_and_reopen(pool: &PgPool, labeler: i64, id: i64) {
+    use crate::model::reports::ActivityType;
+    use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
+    for activity in [ActivityType::Close, ActivityType::Reopen] {
+        let req = ActivityRequest {
+            report: crate::model::reports::store::ReportRef::Id(id),
+            activity,
+            internal_note: None,
+            public_note: None,
+            is_automated: false,
+            meta: None,
+        };
+        create_activity_as(pool, labeler, &req, "did:plc:closermoderatorzaaaaaaaa")
+            .await
+            .unwrap();
+    }
+}
+
+/// An Umbrae labeler notifies no one, and its work leaves the reporter's
+/// and the author's inbox on the primary as it was: after a Horizon
+/// member's report to it is closed and reopened, a mute and a label on the
+/// author's account and public post, the reporter's `listReports`,
+/// `listNotifications` and `getUnreadCount` and the author's
+/// `listActionedSubjects` and `listNotifications` answer as before, and no
+/// `inbox_notification` row names the Umbrae labeler. The same close on a
+/// public labeler's report does notify (the control).
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn umbrae_work_notifies_no_one_and_leaves_the_inbox(pool: PgPool) {
+    use crate::model::events::{Event, EventType};
+    use crate::model::subject::Subject;
+    let t = setup(&pool, true).await;
+    let reporter = t.e.issuer(REPORTER);
+    let author = t.e.issuer(AUTHOR);
+    let inbox = |who: &'static str| {
+        let (e, i) = (&t.e, if who == REPORTER { &reporter } else { &author });
+        async move {
+            let mut out = Vec::new();
+            for nsid in [
+                "tools.ozone.inbox.listReports",
+                "tools.ozone.inbox.listNotifications",
+                "tools.ozone.inbox.getUnreadCount",
+                "tools.ozone.inbox.listActionedSubjects",
+            ] {
+                out.push((nsid, e.get(nsid, "", Some(i)).await));
+            }
+            out
+        }
+    };
+    let reporter_before = inbox(REPORTER).await;
+    let author_before = inbox(AUTHOR).await;
+    for (_, (s, b)) in reporter_before.iter().chain(&author_before) {
+        assert_eq!(*s, 200, "{b}");
+    }
+    // A Horizon member's report to the Umbrae labeler, routed, closed and
+    // reopened.
+    let a = ask(
+        &t,
+        &reporter,
+        CREATE_DIRECT_REPORT,
+        &report(UMBRAE, repo_ref()),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    crate::model::reports::router::run_batch(&pool, SERVICE)
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM report WHERE labeler_id = $1")
+        .bind(t.umbrae)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    close_and_reopen(&pool, t.umbrae, id).await;
+    // A mute and labels on the author's account and a public post.
+    let defs = crate::model::label_values::LabelValues::from_toml(
+        "[[values]]\nidentifier = \"spam\"\nseverity = \"inform\"\nblurs = \"none\"\n",
+    )
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    crate::model::labeler::store::insert_definitions(
+        &mut conn,
+        t.umbrae,
+        &defs,
+        "operator",
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    t.e.state.registry.reload(t.umbrae).await.unwrap();
+    let background = Index::default();
+    let labelers = t.route.app.labelers.clone();
+    let opts = crate::intake::emit::EmitOptions {
+        hidden_evidence: None,
+        labelers: &labelers,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        interactive_first: 8,
+        background: &background,
+        cascade: false,
+        caller: None,
+        scheduled: None,
+        mailer: None,
+        audience: None,
+    };
+    let post = format!("at://{AUTHOR}/app.bsky.feed.post/3kumbraepost2");
+    let mut events = Vec::new();
+    let mut mute = Event::new(
+        EventType::Mute,
+        Subject::account(AUTHOR).unwrap(),
+        "did:plc:umbraemoderatorzaaaaaaaa",
+    );
+    mute.duration_in_hours = Some(24);
+    events.push(mute);
+    for subject in [
+        Subject::account(AUTHOR).unwrap(),
+        Subject::record(&post).unwrap(),
+    ] {
+        let mut ev = Event::new(
+            EventType::Label,
+            subject,
+            "did:plc:umbraemoderatorzaaaaaaaa",
+        );
+        ev.create_label_vals = vec!["spam".to_owned()];
+        ev.subject_cid = None;
+        events.push(ev);
+    }
+    for mut ev in events {
+        ev.labeler_id = t.umbrae;
+        t.route.intake.emit(&ev, &opts).await.unwrap();
+    }
+    assert_eq!(inbox(REPORTER).await, reporter_before);
+    assert_eq!(inbox(AUTHOR).await, author_before);
+    let umbrae_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM inbox_notification WHERE labeler_id = $1")
+            .bind(t.umbrae)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(umbrae_rows, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM label")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    // The control: a public labeler's report, closed, notifies its reporter.
+    let a = ask(
+        &t,
+        &reporter,
+        CREATE_DIRECT_REPORT,
+        &report(SERVICE, hidden_ref()),
+    )
+    .await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    crate::model::reports::router::run_batch(&pool, SERVICE)
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM report WHERE labeler_id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    close_and_reopen(&pool, 1, id).await;
+    let public_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM inbox_notification WHERE labeler_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(public_rows, 2, "resolved, then reopened");
 }
 
 /// A member's report to an Umbrae labeler lands in its case space by the

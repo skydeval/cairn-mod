@@ -187,32 +187,88 @@ async fn umbrae_roles_and_work_leave_the_primarys_member_views(pool: PgPool) {
     assert_eq!(view, before, "no change: the same view");
 }
 
-/// `getProfile` of [`AUTHOR`] and `getRecord` of `uri` on the primary.
+/// Rank counts every role, on the wire too: an `instance.members` holder's
+/// instance-scope `setAssignment` with `disabled: true`, on a member whose
+/// public role is below the holder and whose Umbrae role is above, is
+/// refused as the UI refuses it, writing nothing.
+#[crate::testing::cairn_test]
+async fn wire_rank_counts_an_umbrae_role(pool: PgPool) {
+    const TARGET: &str = "did:plc:rankedtargetzaaaaaaaaaaa";
+    let e = env(&pool).await;
+    let admin = e
+        .member("did:plc:wireadminzaaaaaaaaaaaaaa", Role::Admin)
+        .await;
+    instance(&pool, "did:plc:wireadminzaaaaaaaaaaaaaa", "admin").await;
+    e.member(TARGET, Role::Triage).await;
+    let u = umbrae_labeler(&pool, Kind::Moderation, "hidden", UMBRAE_ID).await;
+    assign(&pool, TARGET, u, "owner").await;
+    let (s, b) = e
+        .post(
+            SET_ASSIGNMENT,
+            &json!({"member": TARGET, "disabled": true}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (400, Some("RoleRankRefused")),
+        "{b}"
+    );
+    // The UI's answer for the same change.
+    let mut tx = crate::model::team::begin(&pool).await.unwrap();
+    let r = crate::model::team::set_disabled(
+        &mut tx,
+        crate::model::team::Actor::Member("did:plc:wireadminzaaaaaaaaaaaaaa"),
+        TARGET,
+        true,
+    )
+    .await;
+    let ui = crate::model::team::finish(tx, r).await.unwrap_err();
+    assert_eq!(ui.to_xrpc().body().error, "RoleRankRefused");
+    let disabled: bool = sqlx::query_scalar("SELECT disabled FROM member WHERE did = $1")
+        .bind(TARGET)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!disabled, "nothing written");
+    // Without the Umbrae role above, the same call goes through.
+    assign(&pool, TARGET, u, "triage").await;
+    let (s, b) = e
+        .post(
+            SET_ASSIGNMENT,
+            &json!({"member": TARGET, "disabled": true}),
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(s, 200, "{b}");
+}
+
+/// `getProfile`, `getRepo` and `getAccountTimeline` of [`AUTHOR`] and
+/// `getRecord` of `uri` on the primary, in that order.
 async fn answers(
     e: &crate::xrpc::tests::Env,
     m: &crate::auth::service::tests::Issuer,
     uri: &str,
-) -> ((u16, Value), (u16, Value)) {
+) -> Vec<(u16, Value)> {
     let q: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
-    (
-        e.get(
-            "app.bsky.actor.getProfile",
-            &format!("actor={AUTHOR}"),
-            Some(m),
-        )
-        .await,
-        e.get(
-            "tools.ozone.moderation.getRecord",
-            &format!("uri={q}"),
-            Some(m),
-        )
-        .await,
-    )
+    let mut out = Vec::new();
+    for (nsid, query) in [
+        ("app.bsky.actor.getProfile", format!("actor={AUTHOR}")),
+        ("tools.ozone.moderation.getRepo", format!("did={AUTHOR}")),
+        (
+            "tools.ozone.moderation.getAccountTimeline",
+            format!("did={AUTHOR}"),
+        ),
+        ("tools.ozone.moderation.getRecord", format!("uri={q}")),
+    ] {
+        out.push(e.get(nsid, &query, Some(m)).await);
+    }
+    out
 }
 
 /// An account and a public post that only an Umbrae labeler has acted on
-/// answer `getProfile` and `getRecord` on the primary's origin as subjects
-/// cairn never stored.
+/// answer `getProfile`, `getRepo`, `getAccountTimeline` and `getRecord` on
+/// the primary's origin as subjects cairn never stored.
 #[crate::testing::cairn_test]
 async fn umbrae_work_changes_no_stored_answer_on_the_primary(pool: PgPool) {
     let e = env(&pool).await;
@@ -257,11 +313,12 @@ async fn umbrae_work_changes_no_stored_answer_on_the_primary(pool: PgPool) {
         .insert(&pool)
         .await;
     assert_eq!(ask().await, never);
-    assert_eq!(never.0.0, 400, "{}", never.0.1);
+    assert_eq!(never[0].0, 400, "{}", never[0].1);
     // Once the primary acts on the record, it is the primary's to answer.
     EventFixture::new("modEventComment", &post)
         .insert(&pool)
         .await;
-    let (_, record) = ask().await;
-    assert_eq!(record.0, 200, "{}", record.1);
+    let now = ask().await;
+    assert_eq!(now[3].0, 200, "{}", now[3].1);
+    assert_ne!(now[2], never[2], "the primary's event is on the timeline");
 }

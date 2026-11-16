@@ -608,8 +608,13 @@ async fn an_umbrae_session_is_offered_no_schedule_email_or_appeal(pool: PgPool) 
             .await
             .unwrap();
     }
-    let (status, body) =
-        post_to(&e, ADD_PATH, &cookie, &[("csrf", &csrf), ("subject", AUTHOR)]).await;
+    let (status, body) = post_to(
+        &e,
+        ADD_PATH,
+        &cookie,
+        &[("csrf", &csrf), ("subject", AUTHOR)],
+    )
+    .await;
     assert!(status == 303 || status == 200, "{status}: {body}");
     let offered = |workspace: &str, screen: &str| {
         [
@@ -622,12 +627,20 @@ async fn an_umbrae_session_is_offered_no_schedule_email_or_appeal(pool: PgPool) 
     // The primary offers each (the control).
     let (_, workspace) = e.get(&cookie, WORKSPACE_PATH, &[]).await;
     let screen = e.screen(&cookie, AUTHOR).await;
-    assert_eq!(offered(&workspace, &screen), [true; 4], "{workspace}\n{screen}");
+    assert_eq!(
+        offered(&workspace, &screen),
+        [true; 4],
+        "{workspace}\n{screen}"
+    );
     // The Umbrae labeler offers none.
     select(&pool, MODERATOR, u).await;
     let (status, workspace) = e.get(&cookie, WORKSPACE_PATH, &[]).await;
     assert_eq!(status, 200, "{workspace}");
     let screen = e.screen(&cookie, AUTHOR).await;
-    assert_eq!(offered(&workspace, &screen), [false; 4], "{workspace}\n{screen}");
+    assert_eq!(
+        offered(&workspace, &screen),
+        [false; 4],
+        "{workspace}\n{screen}"
+    );
     assert!(!workspace.contains("Scheduled is offered"), "{workspace}");
 }

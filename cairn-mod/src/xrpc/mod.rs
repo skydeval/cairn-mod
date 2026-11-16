@@ -797,3 +797,5 @@ pub(crate) mod compat_tests;
 mod hosts_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod umbrae_public_tests;
