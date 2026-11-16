@@ -88,18 +88,25 @@ async fn setup(pool: &PgPool, enabled: bool) -> T {
         intake: Arc::new(h),
         background: Arc::new(Index::default()),
     };
+    let base = serve(&route).await;
+    T {
+        e,
+        route,
+        base,
+        umbrae,
+    }
+}
+
+/// The member methods for `route`, served as serve composes them; their
+/// base URL.
+async fn serve(route: &Route) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = routes(route.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    T {
-        e,
-        route,
-        base: format!("http://{addr}"),
-        umbrae,
-    }
+    format!("http://{addr}")
 }
 
 fn tok(i: &Issuer, aud: &str, lxm: &str) -> String {
@@ -391,6 +398,85 @@ async fn cors_allows_horizon_alone(pool: PgPool) {
         .await;
         assert!(header(&a, "access-control-allow-origin").is_none());
     }
+}
+
+/// CORS with `[service] horizon_origins`: each extra origin is allowed,
+/// exactly; a lookalike of one is refused; `horizon_url` is still allowed.
+#[crate::testing::cairn_test]
+async fn cors_allows_each_extra_horizon_origin(pool: PgPool) {
+    const PREVIEW: &str = "https://preview.horizon.example";
+    const TEST_HOST: &str = "https://horizon-test.example";
+    let t = setup(&pool, true).await;
+    let mut route = t.route.clone();
+    let mut c = (*route.app.config).clone();
+    c.service.horizon_origins = vec![PREVIEW.to_owned(), TEST_HOST.to_owned()];
+    route.app.config = Arc::new(c);
+    let base = serve(&route).await;
+    let allowed = |a: &Answer| header(a, "access-control-allow-origin");
+    for origin in [PREVIEW, TEST_HOST, HORIZON] {
+        let a = send(
+            &base,
+            reqwest::Method::OPTIONS,
+            CREATE_DIRECT_REPORT,
+            None,
+            None,
+            Some(origin),
+        )
+        .await;
+        assert_eq!(allowed(&a).as_deref(), Some(origin), "{origin}");
+        assert_eq!(
+            header(&a, "access-control-allow-methods").as_deref(),
+            Some("POST")
+        );
+        assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
+        let a = send(
+            &base,
+            reqwest::Method::POST,
+            GET_MY_DIRECT_REPORTS,
+            None,
+            Some(&json!({})),
+            Some(origin),
+        )
+        .await;
+        assert_eq!(allowed(&a).as_deref(), Some(origin), "{origin}");
+    }
+    for lookalike in [
+        "https://preview.horizon.example.evil.example",
+        "https://preview.horizon.example:8443",
+        "http://preview.horizon.example",
+        "https://preview.horizon.example/",
+        "https://Preview.horizon.example",
+        "https://xpreview.horizon.example",
+    ] {
+        let a = send(
+            &base,
+            reqwest::Method::OPTIONS,
+            CREATE_DIRECT_REPORT,
+            None,
+            None,
+            Some(lookalike),
+        )
+        .await;
+        assert!(
+            a.headers
+                .keys()
+                .all(|k| !k.as_str().starts_with("access-control-")),
+            "{lookalike}: {:?}",
+            a.headers
+        );
+        assert_eq!(header(&a, "vary").as_deref(), Some("Origin"));
+    }
+    // Without the key, an extra origin is not allowed.
+    let a = send(
+        &t.base,
+        reqwest::Method::OPTIONS,
+        CREATE_DIRECT_REPORT,
+        None,
+        None,
+        Some(PREVIEW),
+    )
+    .await;
+    assert!(allowed(&a).is_none());
 }
 
 /// No hidden post reaches a public labeler's report text: a `reason`

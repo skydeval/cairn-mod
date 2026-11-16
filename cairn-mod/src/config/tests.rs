@@ -672,6 +672,56 @@ fn service_horizon_url() {
     }
 }
 
+/// `[service] horizon_origins`: empty by default; a list of https origins
+/// loads, each without its trailing slash; a malformed entry, or a value
+/// that is not a list, is exit 78.
+#[test]
+fn service_horizon_origins() {
+    assert!(ok(MINIMAL).config.service.horizon_origins.is_empty());
+    let c = ok(&set(
+        "service",
+        r#"horizon_origins = ["https://preview.horizon.example/", "https://test.horizon.example"]"#,
+    ))
+    .config;
+    assert_eq!(
+        c.service.horizon_origins,
+        [
+            "https://preview.horizon.example",
+            "https://test.horizon.example"
+        ]
+    );
+    for (line, want) in [
+        (
+            r#"horizon_origins = ["https://ok.example", "http://preview.horizon.example"]"#,
+            "service.horizon_origins[1]",
+        ),
+        (
+            r#"horizon_origins = ["https://preview.horizon.example/app"]"#,
+            "service.horizon_origins[0]",
+        ),
+        (
+            r#"horizon_origins = ["https://preview.horizon.example/?q=1"]"#,
+            "service.horizon_origins[0]",
+        ),
+        (
+            r#"horizon_origins = ["not a url"]"#,
+            "service.horizon_origins[0]",
+        ),
+        ("horizon_origins = [3]", "service.horizon_origins[0]"),
+        (
+            r#"horizon_origins = "https://preview.horizon.example""#,
+            "service.horizon_origins",
+        ),
+    ] {
+        let e = err(&set("service", line));
+        assert!(
+            matches!(&e, ConfigError::Invalid { key, .. } if key == want),
+            "{line}: {e:?}"
+        );
+        assert_eq!(e.exit_code(), crate::error::exit::CONFIG);
+    }
+}
+
 /// `[stats]` defaults 15 / 180 / 5; a bad value is exit 78,
 /// never set aside; an interval of 0 or below loads (it disables the
 /// computer).
