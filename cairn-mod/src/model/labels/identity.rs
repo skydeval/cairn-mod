@@ -73,13 +73,22 @@ pub fn kind_for_subject(subject: &Subject) -> LabelerKind {
 /// # Errors
 ///
 /// [`RouteError::OutOfScope`] for a URI whose first path segment is
-/// [`SPACE_SEGMENT`]: it never routes to the public identity.
+/// [`SPACE_SEGMENT`]: it never routes to the public identity. A build with
+/// Umbrae support also asks Umbrae's own subject rule, after the private-post
+/// test (that rule reads a `tools.kryphocron.*` URI as a public record), and
+/// refuses whatever it reads as a hidden post.
 pub fn kind_for_uri(uri: &str) -> Result<LabelerKind, RouteError> {
     let collection = uri
         .strip_prefix("at://")
         .and_then(|rest| rest.split(['/', '?', '#']).nth(1));
+    if collection.is_some_and(|c| c.starts_with(PRIVATE_COLLECTION_PREFIX)) {
+        return Ok(LabelerKind::Private);
+    }
+    #[cfg(feature = "umbrae")]
+    if crate::private_labeler::subject::is_hidden_post(uri) {
+        return Err(RouteError::OutOfScope);
+    }
     match collection {
-        Some(c) if c.starts_with(PRIVATE_COLLECTION_PREFIX) => Ok(LabelerKind::Private),
         Some(SPACE_SEGMENT) => Err(RouteError::OutOfScope),
         _ => Ok(LabelerKind::Public),
     }
