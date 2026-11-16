@@ -1478,7 +1478,8 @@ where
     let pusher_task = tokio::spawn(pusher.run());
     // One origin per identity, told apart by `Host`:
     // the host map picks the identity; every unknown host is the primary's
-    // public origin, which alone carries the UI and `/metrics`.
+    // public origin, which alone carries the UI, `/metrics` and the direct
+    // surface (`/direct/xrpc/`, prism's Umbrae methods).
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
@@ -1486,6 +1487,7 @@ where
         .merge(appeals)
         .merge(emit)
         .merge(schedule)
+        .merge(xrpc::direct::router(state.clone()))
         .merge(ui::router(ui_state));
     let verifier: xrpc::Verifier = {
         let resolver = upstream_resolver(loaded, upstream_http(loaded));

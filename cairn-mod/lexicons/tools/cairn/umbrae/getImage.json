@@ -1,0 +1,29 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.umbrae.getImage",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "One image of an Umbrae labeler's profile, by the blob CID its profile record carries, for a labeler listLabelers lists. Same auth as listLabelers. Cache per viewer, never in a shared cache.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "cid"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The labeler's Umbrae id." },
+            "cid": { "type": "string", "format": "cid" }
+          }
+        }
+      },
+      "output": {
+        "encoding": "*/*",
+        "description": "The image's bytes, with their content type (image/png or image/jpeg)."
+      },
+      "errors": [
+        { "name": "ImageNotFound", "description": "No such labeler, no such image, or a labeler listLabelers leaves out: one answer for all three." },
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+      ]
+    }
+  }
+}
