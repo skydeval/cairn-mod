@@ -577,3 +577,57 @@ async fn the_workspace_refuses_a_labels_only_session(pool: PgPool) {
         0
     );
 }
+
+/// An Umbrae session is offered nothing the server refuses there: no
+/// Scheduled mode in the workspace, no email composer (the workspace's, the
+/// account screen's or the action panel's) and no appeal form. The same
+/// member on the primary is offered all three.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn an_umbrae_session_is_offered_no_schedule_email_or_appeal(pool: PgPool) {
+    use crate::ui::workspace::{ADD_PATH, WORKSPACE_PATH};
+    let (e, _, _) = env_labelers(&pool).await;
+    let u = crate::testing::labelers::umbrae_labeler(
+        &pool,
+        Kind::Moderation,
+        "hidden",
+        "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz",
+    )
+    .await;
+    e._xrpc.state.registry.reload(u).await.unwrap();
+    let (cookie, csrf) = sign_in(&pool, MODERATOR, Role::Moderator).await;
+    // An appealable label event on the account, on each labeler.
+    for labeler in [1, u] {
+        let id = crate::testing::EventFixture::new("modEventLabel", &TestSubject::account(AUTHOR))
+            .labeler(labeler)
+            .insert(&pool)
+            .await;
+        sqlx::query("UPDATE moderation_event SET create_label_vals = '{spam}' WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let (status, body) =
+        post_to(&e, ADD_PATH, &cookie, &[("csrf", &csrf), ("subject", AUTHOR)]).await;
+    assert!(status == 303 || status == 200, "{status}: {body}");
+    let offered = |workspace: &str, screen: &str| {
+        [
+            workspace.contains("value=\"scheduled\""),
+            workspace.contains("workspace-email"),
+            screen.contains("/ui/email/stage"),
+            screen.contains("class=\"appeal-form\""),
+        ]
+    };
+    // The primary offers each (the control).
+    let (_, workspace) = e.get(&cookie, WORKSPACE_PATH, &[]).await;
+    let screen = e.screen(&cookie, AUTHOR).await;
+    assert_eq!(offered(&workspace, &screen), [true; 4], "{workspace}\n{screen}");
+    // The Umbrae labeler offers none.
+    select(&pool, MODERATOR, u).await;
+    let (status, workspace) = e.get(&cookie, WORKSPACE_PATH, &[]).await;
+    assert_eq!(status, 200, "{workspace}");
+    let screen = e.screen(&cookie, AUTHOR).await;
+    assert_eq!(offered(&workspace, &screen), [false; 4], "{workspace}\n{screen}");
+    assert!(!workspace.contains("Scheduled is offered"), "{workspace}");
+}
