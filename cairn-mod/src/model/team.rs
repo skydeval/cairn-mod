@@ -618,10 +618,11 @@ pub async fn set_labeler(
             .execute(&mut *conn)
             .await?;
     } else {
+        // `created_at` is the first grant's: the update leaves it.
         sqlx::query(
             "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
-                                      granted_at)
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+                                      granted_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, clock_timestamp(), clock_timestamp())
              ON CONFLICT (member_did, labeler_id) DO UPDATE
                SET role_id = EXCLUDED.role_id, disabled = EXCLUDED.disabled,
                    granted_by = EXCLUDED.granted_by, granted_at = EXCLUDED.granted_at",

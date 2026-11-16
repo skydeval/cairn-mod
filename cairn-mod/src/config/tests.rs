@@ -565,6 +565,37 @@ fn strikes_tags_and_inbox_policy_keys() {
     }
 }
 
+/// `[umbrae] enabled` and `[prism] hidden_posts`: both off by default, on
+/// as written, and a bad value set aside for off.
+#[test]
+fn umbrae_and_hidden_post_keys() {
+    let c = ok(MINIMAL).config;
+    assert!(!c.umbrae.enabled);
+    assert_eq!(c.prism.hidden_posts, HiddenPosts::Off);
+    let l = ok(&set("umbrae", "enabled = true"));
+    assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+    assert!(l.config.umbrae.enabled);
+    assert!(!ok(&set("umbrae", "enabled = false")).config.umbrae.enabled);
+    for (v, want) in [("off", HiddenPosts::Off), ("read", HiddenPosts::Read)] {
+        let l = ok(&set("prism", &format!("hidden_posts = \"{v}\"")));
+        assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+        assert_eq!(l.config.prism.hidden_posts, want);
+        assert_eq!(want.as_str(), v);
+    }
+    for (section, line, key) in [
+        ("umbrae", r#"enabled = "true""#, "umbrae.enabled"),
+        ("umbrae", "enabled = 1", "umbrae.enabled"),
+        ("umbrae", "other = true", "umbrae.other"),
+        ("prism", r#"hidden_posts = "on""#, "prism.hidden_posts"),
+        ("prism", "hidden_posts = true", "prism.hidden_posts"),
+    ] {
+        let l = ok(&set(section, line));
+        assert_eq!(set_aside_keys(&l), [key], "{line}");
+        assert!(!l.config.umbrae.enabled, "{line}");
+        assert_eq!(l.config.prism.hidden_posts, HiddenPosts::Off, "{line}");
+    }
+}
+
 /// `[service] profile_link`: default the Bluesky profile; an https template
 /// with `{actor}` once loads as written; anything else is exit 78.
 #[test]

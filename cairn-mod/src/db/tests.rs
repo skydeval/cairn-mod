@@ -136,6 +136,11 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "import_run",
         "outside_call_intent",
         "verification",
+        // Umbrae labelers (0031).
+        "hidden_evidence",
+        "umbrae_flag",
+        "umbrae_image",
+        "umbrae_record",
     ];
     want.sort();
     assert_eq!(tables, want);
@@ -879,6 +884,92 @@ async fn the_0030_migration_respects_an_operators_roles(pool: PgPool) {
     assert_eq!(moderator, moderator_before, "an edited built-in stands");
     let (_, admin) = built_in(&pool, "admin").await;
     assert!(NEW_PERMISSIONS.iter().all(|p| admin.iter().any(|q| q == p)));
+}
+
+/// Migration 0031 over a database at 0030 with a member: the member's row
+/// takes its grant time as `created_at`, and a row written without one (as
+/// the 0030 binary writes) gets its insert time. The unedited built-ins gain
+/// `horizon.hidden_posts`; an edited built-in, `verifier` and an operator's
+/// role do not.
+#[crate::testing::cairn_test(migrations = false)]
+async fn the_0031_migration_applies_over_earlier_rows(pool: PgPool) {
+    migrate_before(&pool, 31).await;
+    sqlx::query(
+        "INSERT INTO member (did, disabled, created_at, updated_at)
+         VALUES ('did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', false, clock_timestamp(), clock_timestamp()),
+                ('did:plc:nzaaaaaaaaaaaaaaaaaaaaaa', false, clock_timestamp(), clock_timestamp())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         SELECT 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa', 1, id, false, 'operator',
+                '2020-01-02T03:04:05Z'::timestamptz FROM role WHERE built_in = 'moderator'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE role SET permissions = array_remove(permissions, 'stats')
+         WHERE built_in = 'triage'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO role (name, rank, permissions, ozone_token, created_at, updated_at,
+                           updated_by)
+         VALUES ('helper', (SELECT max(rank) + 1 FROM role), ARRAY['cases.view'],
+                 'tools.ozone.team.defs#roleTriage', clock_timestamp(), clock_timestamp(),
+                 'operator')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(&migration_sql(31))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let same: bool = sqlx::query_scalar(
+        "SELECT created_at = granted_at FROM member_role
+         WHERE member_did = 'did:plc:mzaaaaaaaaaaaaaaaaaaaaaa'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(same, "an existing row takes its grant time");
+    let filled: bool = sqlx::query_scalar(
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
+         VALUES ('did:plc:nzaaaaaaaaaaaaaaaaaaaaaa', 1, NULL, true, 'operator', clock_timestamp())
+         RETURNING created_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(filled, "the default fills a row written without it");
+
+    for (role, gains) in [
+        ("owner", true),
+        ("admin", true),
+        ("moderator", true),
+        ("triage", false),
+        ("verifier", false),
+    ] {
+        let (_, perms) = built_in(&pool, role).await;
+        assert_eq!(
+            perms.iter().any(|p| p == "horizon.hidden_posts"),
+            gains,
+            "{role}"
+        );
+    }
+    let helper: Vec<String> =
+        sqlx::query_scalar("SELECT permissions FROM role WHERE name = 'helper'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(helper, ["cases.view"], "an operator's role is left alone");
 }
 
 /// The SQL of one embedded migration.

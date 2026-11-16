@@ -355,6 +355,7 @@ fn hiding_reporting_publishes_empty_report_lists() {
         hidden: false,
         identities: vec![identity.clone()],
         reporting: Reporting::default(),
+        umbrae_id: None,
     };
     let service = |l: &Labeler| {
         local_record(l, &identity, RecordKind::Service, (&labels, &reasons), "t").unwrap()
@@ -423,6 +424,7 @@ fn the_hash_follows_what_would_be_written() {
         hidden: false,
         identities: vec![identity.clone()],
         reporting: Default::default(),
+        umbrae_id: None,
     };
     let mk = |labels: &LabelValues| {
         let local = local_record(&l, &identity, RecordKind::Service, (labels, &reasons), "");

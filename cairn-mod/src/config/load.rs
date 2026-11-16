@@ -59,6 +59,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     check_labelers(&service, &private_labeler)?;
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
+    let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out);
     let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
     let retention = load_retention(Section::take(&mut root, "retention", out), out);
     let hydration = load_hydration(Section::take(&mut root, "hydration", out), out, rules);
@@ -92,6 +93,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             private_labeler,
             database,
             prism,
+            umbrae,
             relays,
             retention,
             hydration,
@@ -368,12 +370,34 @@ fn load_prism(
     let did = s.req_did("did")?;
     let url = s.strict_opt("url", |v| rules.https(v))?;
     let restore_grace_hours = s.opt_int("restore_grace_hours", 1..=i64::from(u32::MAX), 25, out);
+    // A bad value is set aside: `off` makes no hidden-post request.
+    let hidden_posts = s
+        .opt_string_with("hidden_posts", out, |v| {
+            HiddenPosts::parse(v).ok_or_else(|| "expected \"off\" or \"read\"".to_owned())
+        })
+        .unwrap_or_default();
     s.finish(out);
     Ok(PrismConfig {
         did,
         url,
         restore_grace_hours: u32::try_from(restore_grace_hours).unwrap_or(25),
+        hidden_posts,
     })
+}
+
+/// `[umbrae]`: `enabled`, a boolean, default `false`. A bad value is set
+/// aside, so Umbrae labelers stay off.
+fn load_umbrae(mut s: Section, out: &mut Vec<SetAside>) -> UmbraeConfig {
+    let enabled = match s.raw("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => b,
+        Some(_) => {
+            aside(out, s.path("enabled"), "expected a boolean");
+            false
+        }
+    };
+    s.finish(out);
+    UmbraeConfig { enabled }
 }
 
 /// The default `[relays] urls`.

@@ -274,6 +274,9 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Err(e) => return Error::from(e).into_response(),
     };
     let can_edit = me.is_some();
+    // A new role starts with the defaults the editor holds (a box it may not
+    // tick is locked, so it would not be sent).
+    let fresh = roles::NEW_ROLE_PERMS.minus(roles::NEW_ROLE_PERMS.minus(mine));
     no_store(render(
         StatusCode::OK,
         &RolesTemplate {
@@ -283,8 +286,8 @@ pub async fn screen(State(st): State<UiState>, headers: HeaderMap) -> Response {
             csrf: &s.csrf,
             can_edit,
             roles: cards,
-            new_instance: boxes(Perms::NONE, can_edit, mine, Scope::Instance),
-            new_labeler: boxes(Perms::NONE, can_edit, mine, Scope::Labeler),
+            new_instance: boxes(fresh, can_edit, mine, Scope::Instance),
+            new_labeler: boxes(fresh, can_edit, mine, Scope::Labeler),
             wire,
             tokens: token_options(),
         },

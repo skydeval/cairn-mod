@@ -269,6 +269,7 @@ mod tests {
             hidden: false,
             identities,
             reporting: Default::default(),
+            umbrae_id: None,
         })
     }
 

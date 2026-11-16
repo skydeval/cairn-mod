@@ -382,8 +382,8 @@ pub async fn import_members_in(
     // the flag moves below.
     let roles = sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
-                                  granted_at)
-         SELECT m.did, $1, r.id, false, 'operator', clock_timestamp()
+                                  granted_at, created_at)
+         SELECT m.did, $1, r.id, false, 'operator', clock_timestamp(), clock_timestamp()
          FROM member m JOIN role r ON r.built_in = m.role
          WHERE m.role IS NOT NULL
          ON CONFLICT (member_did, labeler_id) DO NOTHING",
@@ -401,8 +401,8 @@ pub async fn import_members_in(
     .rows_affected();
     sqlx::query(
         "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by,
-                                  granted_at)
-         SELECT m.did, $1, NULL, true, 'operator', clock_timestamp()
+                                  granted_at, created_at)
+         SELECT m.did, $1, NULL, true, 'operator', clock_timestamp(), clock_timestamp()
          FROM member m WHERE m.disabled
          ON CONFLICT (member_did, labeler_id) DO UPDATE SET disabled = true",
     )

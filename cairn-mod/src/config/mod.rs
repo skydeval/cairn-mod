@@ -147,6 +147,8 @@ pub struct Config {
     pub database: DatabaseConfig,
     /// `[prism]`.
     pub prism: PrismConfig,
+    /// `[umbrae]`.
+    pub umbrae: UmbraeConfig,
     /// `[relays]`.
     pub relays: RelaysConfig,
     /// `[retention]`.
@@ -280,6 +282,49 @@ pub struct PrismConfig {
     pub url: Option<NormalizedUrl>,
     /// Default 25.
     pub restore_grace_hours: u32,
+    /// `hidden_posts`: whether cairn reads Umbrae hidden posts from prism.
+    /// Default [`HiddenPosts::Off`].
+    pub hidden_posts: HiddenPosts,
+}
+
+/// `[prism] hidden_posts`: hidden-post reads from prism. Set to `"read"`
+/// once prism serves hidden posts to cairn; until then cairn makes no
+/// request about a hidden post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HiddenPosts {
+    /// `"off"`, the default: no hidden-post reads.
+    #[default]
+    Off,
+    /// `"read"`: hidden posts are read from prism.
+    Read,
+}
+
+impl HiddenPosts {
+    /// The config spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Read => "read",
+        }
+    }
+
+    /// Parse the config spelling.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "read" => Some(Self::Read),
+            _ => None,
+        }
+    }
+}
+
+/// `[umbrae]`: Umbrae labelers, which exist only between cairn, prism and
+/// Horizon.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UmbraeConfig {
+    /// `enabled`, default `false`. Off, no Umbrae labeler can be created,
+    /// and the direct methods answer as if none exists.
+    pub enabled: bool,
 }
 
 /// `[relays]`.

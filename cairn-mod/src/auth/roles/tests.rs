@@ -110,7 +110,7 @@ fn the_viewer_token_is_admin_moderator_or_triage() {
 
 #[test]
 fn the_permission_list_is_fixed_and_cases_view_is_labeler_scope() {
-    assert_eq!(Permission::ALL.len(), 36);
+    assert_eq!(Permission::ALL.len(), 37);
     for p in Permission::ALL {
         assert_eq!(Permission::parse(p.id()), Some(*p));
         assert!(!p.description().is_empty());
@@ -148,6 +148,33 @@ fn horizon_reveal_is_the_owners_alone_by_default() {
         assert!(!built_in_perms(r).has(p), "{r}");
     }
     assert!(CALL_SITES.iter().all(|c| c.permission != p));
+}
+
+/// `horizon.hidden_posts` is per labeler, held by every built-in but
+/// `verifier` and ticked for a new role, and gates nothing in cairn.
+#[test]
+fn horizon_hidden_posts_is_every_moderation_roles_by_default() {
+    let p = Permission::HorizonHiddenPosts;
+    assert_eq!(p.id(), "horizon.hidden_posts");
+    assert_eq!(p.scope(), Scope::Labeler);
+    assert!(OWNER_PERMS.has(p));
+    for r in ROLES {
+        assert!(built_in_perms(r).has(p), "{r}");
+    }
+    assert!(!built_in_perms(Role::Verifier).has(p));
+    assert!(NEW_ROLE_PERMS.has(p));
+    assert!(CALL_SITES.iter().all(|c| c.permission != p));
+    // The lexicon lists every permission, this one included.
+    let defs: serde_json::Value =
+        serde_json::from_str(include_str!("../../../lexicons/tools/cairn/team/defs.json")).unwrap();
+    let known: Vec<&str> = defs["defs"]["permission"]["knownValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let ids: Vec<&str> = Permission::ALL.iter().map(|p| p.id()).collect();
+    assert_eq!(known, ids);
 }
 
 #[test]

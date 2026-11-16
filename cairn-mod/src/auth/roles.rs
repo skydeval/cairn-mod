@@ -28,7 +28,8 @@
 //! private-post listing and context reads are open to every member of the
 //! moderation team; `cases.view` is in every role. `horizon.reveal`
 //! governs Horizon's Reveal, through prism, only; nothing in
-//! cairn checks it.
+//! cairn checks it. `horizon.hidden_posts` is the same for reading Umbrae
+//! hidden posts in Horizon: held by every built-in role but `verifier`.
 //!
 //! **Feed generators.** A takedown or reverseTakedown of an
 //! `app.bsky.feed.generator` record needs `takedowns.feedgen` as well as
@@ -320,6 +321,10 @@ permissions! {
     /// cairn: prism reads its holders (`tools.cairn.team.getRevealHolders`).
     HorizonReveal = "horizon.reveal", Labeler,
         "use Reveal in Horizon (via prism) on this labeler's private posts";
+    /// Read hidden posts in Horizon, through prism. No call site in cairn:
+    /// prism reads its holders.
+    HorizonHiddenPosts = "horizon.hidden_posts", Labeler,
+        "read Umbrae hidden posts in Horizon (via prism)";
     /// Grant and revoke verifications through the instance's verifier.
     VerificationManage = "verification.manage", Labeler,
         "grant and revoke verifications through the instance's verifier, acting on this labeler";
@@ -467,6 +472,7 @@ pub const MODERATOR_PERMS: Perms = Perms::of(&[
     Permission::AgeAssurancePurge,
     Permission::ChatContext,
     Permission::PrivacyView,
+    Permission::HorizonHiddenPosts,
 ]);
 
 /// The built-in `triage`: today's triage gates.
@@ -475,7 +481,11 @@ pub const TRIAGE_PERMS: Perms = Perms::of(&[
     Permission::CasesTriage,
     Permission::EmailSend,
     Permission::Stats,
+    Permission::HorizonHiddenPosts,
 ]);
+
+/// What the role editor ticks for a new role, besides `cases.view`.
+pub const NEW_ROLE_PERMS: Perms = Perms::of(&[Permission::HorizonHiddenPosts]);
 
 /// The built-in `verifier`: verification, and the read every role has.
 pub const VERIFIER_PERMS: Perms =
@@ -1044,8 +1054,10 @@ pub async fn add_member(pool: &sqlx::PgPool, did: &str, role: Role) -> Result<()
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at)
-         SELECT $1, $2, r.id, false, 'operator', clock_timestamp() FROM role r WHERE r.built_in = $3
+        "INSERT INTO member_role (member_did, labeler_id, role_id, disabled, granted_by, granted_at,
+                                  created_at)
+         SELECT $1, $2, r.id, false, 'operator', clock_timestamp(), clock_timestamp()
+         FROM role r WHERE r.built_in = $3
          ON CONFLICT (member_did, labeler_id) DO UPDATE
            SET role_id = EXCLUDED.role_id, disabled = false, granted_by = 'operator',
                granted_at = EXCLUDED.granted_at",
