@@ -63,13 +63,15 @@ fn db(e: sqlx::Error) -> XrpcError {
     Error::from(e).to_xrpc()
 }
 
-fn no_store(mut r: Response) -> Response {
+/// `r` with `Cache-Control: no-store`.
+pub(crate) fn no_store(mut r: Response) -> Response {
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
-fn authorization(headers: &HeaderMap) -> Option<&str> {
+/// The request's `Authorization` header, when it is text.
+pub(crate) fn authorization(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -104,7 +106,7 @@ pub async fn holders(pool: &PgPool, labeler_id: i64) -> Result<Vec<String>, sqlx
 
 /// The stable `updatedAt` of labeler `labeler_id`'s list `holders`: kept
 /// while the list is the same, now when it changes.
-async fn updated_at(
+pub(crate) async fn updated_at(
     pool: &PgPool,
     labeler_id: i64,
     holders: &[String],
@@ -153,6 +155,12 @@ async fn reveal_holders(
     if let Some(t) = &origin.twin {
         body["twin"] = Value::String(t.clone());
     }
+    Ok(with_etag(headers, &body))
+}
+
+/// `body` as the answer, with an `ETag` over it; `If-None-Match` with that
+/// tag (or `*`) answers `304` with no body.
+pub(crate) fn with_etag(headers: &HeaderMap, body: &Value) -> Response {
     let etag = format!(
         "\"{}\"",
         &hex::encode(Sha256::digest(body.to_string().as_bytes()))[..32]
@@ -172,7 +180,7 @@ async fn reveal_holders(
         axum::Json(body).into_response()
     };
     r.headers_mut().insert(header::ETAG, tag);
-    Ok(r)
+    r
 }
 
 /// `GET /xrpc/tools.cairn.team.getRevealHolders`.

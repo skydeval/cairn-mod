@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.team.getHiddenPostReaders",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Who may read Umbrae hidden posts in Horizon: every member whose effective permissions on any moderation labeler, public or Umbrae, hold horizon.hidden_posts. An instance role counts; a role on a labels-only labeler alone does not. Served on the primary's origin only, under /direct/xrpc/. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is exactly cairn's service DID. The answer carries an ETag; If-None-Match with it answers 304.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["holders", "updatedAt"],
+          "properties": {
+            "holders": { "type": "array", "items": { "type": "string", "format": "did" }, "description": "Sorted, each once." },
+            "updatedAt": { "type": "string", "format": "datetime", "description": "When the list last changed." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this method." }
+      ]
+    }
+  }
+}

@@ -67,6 +67,7 @@ pub mod chat_gate;
 pub mod communication;
 pub mod compat;
 pub mod create_report;
+pub mod direct;
 pub mod discovery;
 pub mod emit_event;
 pub mod get_subjects;
