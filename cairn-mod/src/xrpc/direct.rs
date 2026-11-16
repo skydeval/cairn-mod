@@ -46,6 +46,11 @@
 //!
 //! Nothing here logs above `DEBUG`, and no line carries an Umbrae id or a
 //! record.
+//!
+//! Horizon's member methods (`tools.cairn.report.createDirectReport` and
+//! `getMyDirectReports`) are on the same surface, with the member's own
+//! token: [`super::direct_report`], merged beside this router since they
+//! carry the intake.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -105,7 +110,7 @@ pub fn router(state: AppState) -> Router {
 
 /// Whether Umbrae labelers exist for these methods: the build supports
 /// them and `[umbrae] enabled` is set.
-fn umbrae_on(st: &AppState) -> bool {
+pub(crate) fn umbrae_on(st: &AppState) -> bool {
     umbrae_gate::SUPPORTED && st.config.umbrae.enabled
 }
 
@@ -135,7 +140,7 @@ fn answer(r: Result<Response, XrpcError>) -> Response {
 }
 
 /// The body, `{}` when empty.
-fn body_json<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, XrpcError> {
+pub(crate) fn body_json<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, XrpcError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         read_json(b"{}", DEFAULT_JSON_LIMIT)
     } else {
@@ -348,7 +353,9 @@ struct LabelerInput {
     labeler: String,
 }
 
-fn not_available() -> XrpcError {
+/// `400 InvalidRequest` "labeler not available": one answer for every
+/// labeler that is not there for the caller.
+pub(crate) fn not_available() -> XrpcError {
     XrpcError::invalid_request("labeler not available")
 }
 

@@ -155,7 +155,7 @@ pub fn hidden_posts_unavailable() -> XrpcError {
 /// reads are off; a hidden subject this build cannot parse; a takedown or
 /// its reversal on one (a hidden post is never taken down); evidence on an
 /// event that is not a report.
-fn check_hidden(
+pub(super) fn check_hidden(
     ev: &Event,
     evidence: Option<&(HiddenUri, Option<String>)>,
     reads: crate::config::HiddenPosts,
@@ -189,7 +189,7 @@ fn check_hidden(
 
 /// Write `evidence` for the report event `event_id`, in its transaction
 /// after the event.
-async fn write_hidden_evidence(
+pub(super) async fn write_hidden_evidence(
     tx: &mut OrderedTx,
     event_id: i64,
     evidence: &(HiddenUri, Option<String>),
@@ -278,7 +278,7 @@ pub fn event_writes_labels(ev: &Event) -> bool {
 /// The texts of `ev` that public moderators read through their PDS
 /// (`queryEvents`, the activity lists): its comment, its tags, and its
 /// `reportAction` note.
-fn public_texts(ev: &Event) -> impl Iterator<Item = &str> {
+pub(super) fn public_texts(ev: &Event) -> impl Iterator<Item = &str> {
     ev.comment
         .as_deref()
         .into_iter()
@@ -308,7 +308,7 @@ pub fn busy_error() -> XrpcError {
 
 /// End one run of an event transaction: commit `result`'s work, or roll it
 /// back.
-async fn commit(tx: OrderedTx, result: Result<Wrote, XrpcError>) -> Result<Wrote, XrpcError> {
+async fn commit<T>(tx: OrderedTx, result: Result<T, XrpcError>) -> Result<T, XrpcError> {
     match result {
         Ok(w) => {
             tx.commit().await.map_err(db_error)?;
@@ -568,15 +568,15 @@ where
     /// commits, the answer is [`busy_error`], never a `500`. A
     /// scheduler's run (`opts.scheduled`) runs once and returns the error as
     /// it is: the scheduler leaves the row pending.
-    async fn run_tx<F, Fut>(
+    pub(super) async fn run_tx<T, F, Fut>(
         &self,
         opts: &EmitOptions<'_, I>,
         pre: Vec<PreAdd>,
         mut body: F,
-    ) -> Result<Wrote, XrpcError>
+    ) -> Result<T, XrpcError>
     where
         F: FnMut(OrderedTx) -> Fut,
-        Fut: Future<Output = (OrderedTx, Result<Wrote, XrpcError>)>,
+        Fut: Future<Output = (OrderedTx, Result<T, XrpcError>)>,
     {
         let attempts = if opts.scheduled.is_some() {
             1

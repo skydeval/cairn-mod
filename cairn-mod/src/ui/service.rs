@@ -167,6 +167,16 @@ pub trait UiService: Send + Sync + 'static {
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {
         None
     }
+
+    /// An Umbrae moderation labeler's flag to a public moderation labeler,
+    /// checked by the caller ([`Intake::file_flag`]). A service without
+    /// source clients cannot flag.
+    fn flag(
+        &self,
+        _flag: crate::intake::flag::Flag,
+    ) -> BoxFuture<'_, Result<crate::intake::flag::Flagged, XrpcError>> {
+        Box::pin(async { Err(XrpcError::internal()) })
+    }
 }
 
 impl<M, I, R, A, D> UiService for EmitRoute<M, I, R, A, D>
@@ -335,6 +345,18 @@ where
 
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {
         Some(self.app.labelers.clone())
+    }
+
+    fn flag(
+        &self,
+        flag: crate::intake::flag::Flag,
+    ) -> BoxFuture<'_, Result<crate::intake::flag::Flagged, XrpcError>> {
+        Box::pin(async move {
+            let deadline = RequestBudget::start().deadline();
+            self.intake
+                .file_flag(&flag, &self.app.labelers, &*self.background, deadline)
+                .await
+        })
     }
 }
 

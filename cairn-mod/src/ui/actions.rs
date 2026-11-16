@@ -402,6 +402,15 @@ pub struct ActionPanel {
     /// The Umbrae labeler's live audiences, the label form's audience
     /// choices.
     pub audiences: Vec<AudienceChoice>,
+    /// The flag form's targets: every active public moderation labeler, on
+    /// an Umbrae moderation labeler's panel for a member holding
+    /// `cases.triage` ([`super::flag`]); empty otherwise.
+    pub flag_targets: Vec<super::flag::FlagTarget>,
+    /// The member may also escalate the case on some flag target (holds
+    /// `cases.triage` there).
+    pub flag_escalate: bool,
+    /// The subject's flags from the Umbrae labeler ("Flagged to …").
+    pub flags: Vec<super::flag::FlagLine>,
 }
 
 /// One audience the label form offers.
@@ -442,6 +451,9 @@ impl ActionPanel {
         // its status row, definitions and labels are that labeler's. Each
         // control shows by the member's role, and the server checks again.
         labeler_parts(&mut conn, s, subject, &mut p).await?;
+        if p.umbrae && p.moderation && p.no_twin.is_empty() {
+            super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
+        }
         let key = subject.status_key();
         let k = key.pred("");
         p.takendown = k

@@ -1268,6 +1268,12 @@ where
             },
         )
     };
+    // Horizon's member methods on the direct surface, over the same intake.
+    let direct_reports = xrpc::direct_report::routes(xrpc::direct_report::DirectReportRoute {
+        app: state.clone(),
+        intake: emit_route.intake.clone(),
+        background: emit_route.background.clone(),
+    });
     let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
@@ -1481,7 +1487,8 @@ where
     // One origin per identity, told apart by `Host`:
     // the host map picks the identity; every unknown host is the primary's
     // public origin, which alone carries the UI, `/metrics` and the direct
-    // surface (`/direct/xrpc/`, prism's Umbrae methods).
+    // surface (`/direct/xrpc/`: prism's Umbrae methods and Horizon's member
+    // methods).
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
@@ -1490,6 +1497,7 @@ where
         .merge(emit)
         .merge(schedule)
         .merge(xrpc::direct::router(state.clone()))
+        .merge(direct_reports)
         .merge(ui::router(ui_state));
     let verifier: xrpc::Verifier = {
         let resolver = upstream_resolver(loaded, upstream_http(loaded));

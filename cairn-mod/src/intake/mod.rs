@@ -41,6 +41,7 @@
 
 pub mod capture;
 pub mod emit;
+pub mod flag;
 pub mod hidden;
 pub mod reveal_fetch;
 pub mod wording;

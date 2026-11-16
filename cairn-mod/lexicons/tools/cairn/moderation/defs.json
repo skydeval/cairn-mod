@@ -12,6 +12,15 @@
           "description": "The names of the gated fields the record carried and that were removed."
         }
       }
+    },
+    "hiddenPostRef": {
+      "type": "object",
+      "description": "An Umbrae hidden post, as a report subject. Sent only in the body of a direct call to the moderation service, never through a PDS.",
+      "required": ["uri"],
+      "properties": {
+        "uri": { "type": "string", "format": "uri", "maxLength": 2048, "description": "The hidden post's URI." },
+        "cid": { "type": "string", "format": "cid", "description": "The version reported, when known." }
+      }
     }
   }
 }

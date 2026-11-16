@@ -89,6 +89,7 @@ pub mod compose;
 pub mod configure;
 pub mod context;
 pub mod email;
+pub mod flag;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
@@ -660,6 +661,7 @@ fn routes(state: UiState) -> Router {
         .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))
         .route(actions::ACTION_PATH, axum::routing::post(actions::action))
+        .route(flag::FLAG_PATH, axum::routing::post(flag::flag))
         .route(
             resolve::SUBJECT_RESOLVE_PATH,
             axum::routing::post(resolve::subject_resolve),
