@@ -700,6 +700,56 @@ async fn cursor_ahead_comes_from_the_sequence(pool: PgPool) {
     assert_eq!(rkeys, [&json!("3kaaaaaaaaaa2"), &json!("3kdddddddddd2")]);
 }
 
+/// A labeler deleted through `lifecycle::delete` leaves the pull: a full
+/// pull no longer names its rows, while another labeler's stay, and a cursor
+/// at the old head is not `CursorAhead`.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_deleted_labelers_rows_leave_the_pull(pool: PgPool) {
+    let (e, base) = env(&pool, true).await;
+    let prism = e.issuer(PRISM);
+    let pull = |body: Value| {
+        let (base, t) = (base.clone(), tok(&prism, SERVICE, PULL_RECORDS));
+        async move { call(&base, PULL_RECORDS, Some(t), Some(&body), None).await }
+    };
+    let rkeys = |r: &Answer| -> Vec<String> {
+        r.body["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["rkey"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (a, b) = (umbrae_id('a'), umbrae_id('b'));
+    let kept = labeler(&pool, "a", "moderation", "active", true, Some(&a)).await;
+    let gone = labeler(&pool, "b", "moderation", "active", true, Some(&b)).await;
+    put(&pool, kept, "tools.umbrae.label", "3kaaaaaaaaaa2").await;
+    put(&pool, gone, "tools.umbrae.label", "3kbbbbbbbbbb2").await;
+    let head = put(&pool, gone, "tools.umbrae.labelerProfile", "self").await;
+    let r = pull(json!({})).await;
+    assert_eq!(rkeys(&r), ["3kaaaaaaaaaa2", "3kbbbbbbbbbb2", "self"]);
+    let dir = crate::model::labeler::keys::KeyDir::open(None);
+    crate::model::labeler::lifecycle::disable(&pool, "operator", gone)
+        .await
+        .unwrap();
+    crate::model::labeler::lifecycle::delete(&pool, &dir, "operator", gone)
+        .await
+        .unwrap();
+    let r = pull(json!({})).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(rkeys(&r), ["3kaaaaaaaaaa2"]);
+    let r = pull(json!({"cursor": head.to_string()})).await;
+    assert_eq!(r.status, 200, "no CursorAhead after a delete: {}", r.body);
+    assert_eq!(
+        rows_of(
+            &pool,
+            &format!("SELECT count(*) FROM umbrae_record WHERE labeler_id = {gone}")
+        )
+        .await,
+        0
+    );
+}
+
 /// Off (`[umbrae] enabled = false`, or a build without Umbrae support
 /// whatever the config says): every method answers as if no Umbrae
 /// labeler exists, whatever rows the database holds.
