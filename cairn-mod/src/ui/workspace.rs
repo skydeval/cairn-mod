@@ -733,17 +733,16 @@ fn tool(batch: &str, size: usize, extra: Option<&[u8]>) -> Option<Vec<u8>> {
         .map(mod_tool::ModTool::into_bytes)
 }
 
-/// The Scheduled action's strike fields from the severity level (one
-/// action per chunk), with the expiry from `start`.
+/// The Scheduled action's strike fields from labeler `labeler`'s severity
+/// levels and policies (one action per chunk), with the expiry from
+/// `start`.
 async fn scheduled_strikes(
     st: &UiState,
+    labeler: i64,
     f: &Fields,
     action: &mut RawAction,
     start: DateTime<Utc>,
 ) -> Result<Result<(), &'static str>, Error> {
-    // The primary's lists: the workspace schedules through the primary's
-    // route until the labeler-aware action panel.
-    let labeler = crate::model::labeler::PRIMARY;
     let mut c = st.pool.acquire().await?;
     let list = crate::model::settings::policy_list(&mut c, labeler, &st.service_did).await?;
     let policy = f.text("policy");
@@ -768,11 +767,13 @@ async fn scheduled_strikes(
     Ok(Ok(()))
 }
 
-/// A batch: its id and the number of subjects selected.
+/// A batch: its id, the number of subjects selected, and the labeler its
+/// events and schedules are written on (the session's).
 #[derive(Debug, Clone, Copy)]
 struct Batch<'a> {
     id: &'a str,
     size: usize,
+    labeler: i64,
 }
 
 /// Run one chunk: `Ok(outcomes)`, or `Err` a fixed refusal for the whole
@@ -815,7 +816,7 @@ async fn run_chunk(
             comment: f.text("comment"),
             ..RawAction::default()
         };
-        if let Err(m) = scheduled_strikes(st, f, &mut raw, start).await? {
+        if let Err(m) = scheduled_strikes(st, b.labeler, f, &mut raw, start).await? {
             return Ok(Err(m));
         }
         let tool_json = mod_tool::decode(&tool(batch, size, None).unwrap_or_default());
@@ -836,7 +837,7 @@ async fn run_chunk(
             action,
             scheduling,
         };
-        return Ok(Ok(match svc.schedule(member, req).await {
+        return Ok(Ok(match svc.schedule(b.labeler, member, req).await {
             Ok(out) => {
                 let mut v: Vec<Outcome> = out
                     .succeeded
@@ -996,6 +997,8 @@ async fn emit_subject(
         Ok(x) => x,
         Err(m) => return Ok(not_sent(subject, m)),
     };
+    // The session's labeler, before the strike fields read its policies.
+    ev.labeler_id = b.labeler;
     if ev.kind == EventType::Takedown && mode == "suspension" && ev.timed_hours().is_none() {
         return Ok(not_sent(subject, "A suspension needs a duration in hours."));
     }
@@ -1161,6 +1164,7 @@ async fn run_email_chunk(
                     String::new()
                 };
                 let mut ev = Event::new(EventType::Email, account, member);
+                ev.labeler_id = b.labeler;
                 ev.email_subject_line = Some(subject_line.to_owned());
                 ev.email_content = Some(fill_handle_and_render(content, &handle));
                 ev.comment = comment;
@@ -1230,6 +1234,23 @@ async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool)
             "Select subjects first.",
         ));
     }
+    // Every event and schedule of the batch is the session labeler's, so
+    // it must be a moderation labeler, as on the action panel.
+    let kind: Option<String> = match sqlx::query_scalar("SELECT kind FROM labeler WHERE id = $1")
+        .bind(s.labeler_id)
+        .fetch_optional(&st.pool)
+        .await
+    {
+        Ok(k) => k,
+        Err(e) => return Error::from(e).into_response(),
+    };
+    if kind.as_deref() != Some("moderation") {
+        return no_store(page(
+            StatusCode::BAD_REQUEST,
+            "refused",
+            "Select a moderation labeler to act on a subject.",
+        ));
+    }
     let Some(svc) = st.service.clone() else {
         return no_store(page(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1252,7 +1273,11 @@ async fn submit_chunk(st: UiState, headers: HeaderMap, body: Bytes, email: bool)
     let (chunk, rest) = selected.split_at(selected.len().min(size_of));
     let r = async {
         let batch = batch_id(&st.pool, &s.did).await?;
-        let b = Batch { id: &batch, size };
+        let b = Batch {
+            id: &batch,
+            size,
+            labeler: s.labeler_id,
+        };
         let who = (s.role, s.did.as_str());
         let outcomes = if email {
             run_email_chunk(&st, svc.as_ref(), who, &f, chunk, b).await?

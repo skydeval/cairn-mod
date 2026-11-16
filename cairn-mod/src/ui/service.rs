@@ -116,12 +116,13 @@ pub trait UiService: Send + Sync + 'static {
     }
 
     /// An inbox appeal by the signed-in member `member` with the
-    /// `appealActionedSubject` body `body`, exactly as
-    /// the XRPC method runs it for an active member
-    /// ([`crate::xrpc::inbox::appeal::appeal_as`]). A service without source
-    /// clients cannot file one.
+    /// `appealActionedSubject` body `body`, filed in the session's labeler
+    /// `labeler_id` with the checks the XRPC method runs for an active
+    /// member ([`crate::xrpc::inbox::appeal::appeal_on`]). A service without
+    /// source clients cannot file one.
     fn inbox_appeal<'a>(
         &'a self,
+        _labeler_id: i64,
         _member: &'a str,
         _body: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), XrpcError>> {
@@ -129,11 +130,13 @@ pub trait UiService: Send + Sync + 'static {
     }
 
     /// An admitted `scheduleAction` by the signed-in member
-    /// `member` (moderator+, checked by the caller), exactly as the XRPC
-    /// method runs it ([`crate::xrpc::scheduled::run_schedule`]). A service
-    /// without source clients cannot schedule.
+    /// `member` (moderator+, checked by the caller) on the session's
+    /// labeler `labeler_id`, exactly as the XRPC method runs it
+    /// ([`crate::xrpc::scheduled::run_schedule`]). A service without source
+    /// clients cannot schedule.
     fn schedule<'a>(
         &'a self,
+        _labeler_id: i64,
         _member: &'a str,
         _req: crate::model::scheduled::schedule::Request,
     ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
@@ -275,6 +278,7 @@ where
 
     fn inbox_appeal<'a>(
         &'a self,
+        labeler_id: i64,
         member: &'a str,
         body: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), XrpcError>> {
@@ -283,7 +287,7 @@ where
                 app: self.app.clone(),
                 intake: self.intake.clone(),
             };
-            crate::xrpc::inbox::appeal::appeal_as(&route, member, true, &body)
+            crate::xrpc::inbox::appeal::appeal_on(&route, labeler_id, member, &body)
                 .await
                 .map(|_| ())
         })
@@ -291,10 +295,13 @@ where
 
     fn schedule<'a>(
         &'a self,
+        labeler_id: i64,
         member: &'a str,
         req: crate::model::scheduled::schedule::Request,
     ) -> BoxFuture<'a, Result<crate::model::scheduled::Outcome, XrpcError>> {
-        Box::pin(crate::xrpc::scheduled::run_schedule(self, member, req))
+        Box::pin(crate::xrpc::scheduled::run_schedule(
+            self, labeler_id, member, req,
+        ))
     }
 
     fn labelers(&self) -> Option<crate::model::labels::Labelers> {

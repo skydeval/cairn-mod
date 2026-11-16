@@ -553,6 +553,14 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
     };
     let r: Result<(), TeamError> = async {
         let me = Actor::Member(&s.did);
+        // Every permission the form needs is checked before a role name is
+        // looked up, so a caller without one learns nothing of the roles.
+        if !instance_role.is_empty() {
+            service::may_manage_members(tx.after_chain_tip()?, me).await?;
+        }
+        for (labeler, _) in &per_labeler {
+            service::may_assign(tx.after_chain_tip()?, me, *labeler).await?;
+        }
         if let Some(id) = role_named(&mut tx, &instance_role).await? {
             service::set_instance_role(&mut tx, me, &account.did, Some(id), true).await?;
         }
@@ -613,6 +621,7 @@ pub async fn set_role(State(st): State<UiState>, headers: HeaderMap, body: Bytes
         Err(e) => return refused(e),
     };
     let r = async {
+        service::may_assign(tx.after_chain_tip()?, Actor::Member(&s.did), labeler).await?;
         let role = role_named(&mut tx, f.get("role")).await?;
         service::set_labeler(
             &mut tx,
@@ -652,6 +661,7 @@ pub async fn set_instance_role(
         Err(e) => return refused(e),
     };
     let r = async {
+        service::may_manage_members(tx.after_chain_tip()?, Actor::Member(&s.did)).await?;
         let role = role_named(&mut tx, f.get("role")).await?;
         service::set_instance_role(&mut tx, Actor::Member(&s.did), &did, role, false).await
     }

@@ -122,13 +122,17 @@ pub fn prism_token(state: &Value) -> Option<String> {
 
 /// Whether a label breaks prism's source binding: a public-DID
 /// label on a `tools.kryphocron.*` URI, or a private-DID label on anything
-/// else (an account included). A label from neither DID is not judged.
+/// else (an account included), or either DID's label on a URI no identity
+/// serves. A label from neither DID is not judged.
 pub fn misrouted(src: &str, uri: &str, public_did: &str, private_did: &str) -> bool {
     if src.is_empty() {
         return false;
     }
-    let private_uri = kind_for_uri(uri) == LabelerKind::Private;
-    (src == public_did && private_uri) || (src == private_did && !private_uri)
+    match kind_for_uri(uri) {
+        Ok(LabelerKind::Private) => src == public_did,
+        Ok(LabelerKind::Public) => src == private_did,
+        Err(_) => src == public_did || src == private_did,
+    }
 }
 
 /// The stub's control routes (the consumer itself is [`run`]).

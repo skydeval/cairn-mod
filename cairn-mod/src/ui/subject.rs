@@ -1515,19 +1515,21 @@ pub async fn subject(
     } else {
         String::new()
     };
-    let appeal = match super::inbox::form_for(&st.pool, &s.did, &subject, &subject_link).await {
-        Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
-            form: &form,
-            csrf: &s.csrf,
-        })
-        .render()
+    let appeal =
+        match super::inbox::form_for(&st.pool, s.labeler_id, &s.did, &subject, &subject_link).await
         {
-            Ok(a) => a,
-            Err(_) => return crate::error::XrpcError::internal().into_response(),
-        },
-        Ok(None) => String::new(),
-        Err(e) => return Error::from(e).into_response(),
-    };
+            Ok(Some(form)) => match (super::inbox::AppealFormTemplate {
+                form: &form,
+                csrf: &s.csrf,
+            })
+            .render()
+            {
+                Ok(a) => a,
+                Err(_) => return crate::error::XrpcError::internal().into_response(),
+            },
+            Ok(None) => String::new(),
+            Err(e) => return Error::from(e).into_response(),
+        };
     let account_stats = if account {
         match super::analytics::account_panels(&st, s.labeler_id, subject.did()).await {
             Ok(a) => a,

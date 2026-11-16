@@ -50,6 +50,16 @@ impl Side {
             Self::Private => "private",
         }
     }
+
+    /// The side from its stored spelling; `None` for any other value, which
+    /// a reader treats as a decode error rather than a public identity.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "public" => Some(Self::Public),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
 }
 
 /// How an identity's DID document is published.
@@ -291,11 +301,8 @@ async fn read(conn: &mut PgConnection, id: i64) -> Result<Option<Read>, sqlx::Er
                 Ok(Identity {
                     id,
                     uuid,
-                    side: if side == "private" {
-                        Side::Private
-                    } else {
-                        Side::Public
-                    },
+                    side: Side::parse(&side)
+                        .ok_or_else(|| sqlx::Error::Decode(format!("side {side:?}").into()))?,
                     did,
                     origin,
                     host,

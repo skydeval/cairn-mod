@@ -316,14 +316,17 @@ async fn clear_fields(conn: &mut PgConnection, uri: &str) -> Result<Vec<FieldLin
         .unwrap_or_default())
 }
 
-/// The appeal form for `subject` and member `member`, when the subject has
-/// an appealable action; `back` the page to return to.
+/// The appeal form for `subject` and member `member` on labeler
+/// `labeler_id` (the session's), when the subject has an appealable action
+/// there; `back` the page to return to. The form files in the same labeler
+/// ([`appeal`]).
 ///
 /// # Errors
 ///
 /// A database error.
 pub async fn form_for(
     pool: &PgPool,
+    labeler_id: i64,
     _member: &str,
     subject: &Subject,
     back: &str,
@@ -334,8 +337,7 @@ pub async fn form_for(
     }
     let mut conn = pool.acquire().await?;
     type Row = (i64, String, Vec<String>, Option<String>, DateTime<Utc>);
-    // The primary's events: the UI files its appeals through the primary's
-    // route until the labeler-aware action panel.
+    // The session labeler's events.
     let key = subject.event_key();
     let k = key.pred("");
     let rows: Vec<Row> = k
@@ -347,7 +349,7 @@ pub async fn form_for(
                  ORDER BY id DESC",
                 k.render(2)
             ))
-            .bind(crate::model::labeler::PRIMARY),
+            .bind(labeler_id),
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -505,7 +507,7 @@ impl InboxView {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|x| x == "appeal"));
             let form = match (&parsed, offered) {
-                (Some(p), true) => form_for(pool, member, p, &back).await?,
+                (Some(p), true) => form_for(pool, labeler_id, member, p, &back).await?,
                 _ => None,
             };
             let r = &d["reports"];
@@ -726,8 +728,12 @@ pub async fn appeal(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
         let Some(svc) = &st.service else {
             return Err(XrpcError::internal());
         };
-        svc.inbox_appeal(&s.did, serde_json::to_vec(&b).unwrap_or_default())
-            .await
+        svc.inbox_appeal(
+            s.labeler_id,
+            &s.did,
+            serde_json::to_vec(&b).unwrap_or_default(),
+        )
+        .await
     }
     .await;
     match r {

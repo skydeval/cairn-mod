@@ -144,6 +144,47 @@ where
     A: AppviewSource,
     D: AuthorResolver,
 {
+    appeal_in(st, None, caller, member, body).await
+}
+
+/// The appeal by the active member `caller` from `body`, filed in
+/// moderation labeler `labeler_id` alone (the UI's selected labeler, whose
+/// appealable events its form lists); the response `subjectView`. An id
+/// that is not a moderation labeler is not appealable.
+///
+/// # Errors
+///
+/// Every refusal of the checks, or `500`.
+pub async fn appeal_on<M, I, R, A, D>(
+    st: &AppealRoute<M, I, R, A, D>,
+    labeler_id: i64,
+    caller: &str,
+    body: &[u8],
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver,
+{
+    appeal_in(st, Some(labeler_id), caller, true, body).await
+}
+
+async fn appeal_in<M, I, R, A, D>(
+    st: &AppealRoute<M, I, R, A, D>,
+    labeler_id: Option<i64>,
+    caller: &str,
+    member: bool,
+    body: &[u8],
+) -> Result<Value, XrpcError>
+where
+    M: MembershipSource,
+    I: IndexSource,
+    R: RecordSource,
+    A: AppviewSource,
+    D: AuthorResolver,
+{
     let budget = RequestBudget::start();
     let db = |e: sqlx::Error| Error::from(e).to_xrpc();
     let raw: Value = read_json(body, DEFAULT_JSON_LIMIT)?;
@@ -151,7 +192,13 @@ where
     let pool = &st.app.pool;
     let window = st.app.config.inbox.appeal_window_months;
     let now = crate::xrpc::compat::db_now(pool).await.map_err(db)?;
-    let labelers = filing_labelers(st, &input).await.map_err(db)?;
+    let labelers = match labeler_id {
+        Some(id) => moderation_labelers(&st.app)
+            .into_iter()
+            .filter(|l| l.id == id)
+            .collect(),
+        None => filing_labelers(st, &input).await.map_err(db)?,
+    };
     // Each labeler's checks and filing, in id order: a
     // filing in one labeler never depends on another's. The first refusal
     // is the answer when none files.
