@@ -503,6 +503,7 @@ async fn skips_and_fails(pool: PgPool) {
     );
     let s = scheduler(&r);
     let opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &s.route.app.labelers,
         deadline: Instant::now() + Duration::from_secs(10),
         interactive_first: 0,
@@ -651,6 +652,7 @@ async fn two_concurrent_fires_write_one_takedown(pool: PgPool) {
         MODERATOR,
     );
     let opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &s.route.app.labelers,
         deadline: Instant::now() + Duration::from_secs(10),
         interactive_first: 0,
@@ -716,6 +718,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
         .takedown()
         .takedown_event(account.clone(), MODERATOR);
     let fire_opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &s.route.app.labelers,
         deadline: Instant::now() + Duration::from_secs(10),
         interactive_first: 0,
@@ -732,6 +735,7 @@ async fn a_fire_that_loses_to_a_moderator_keeps_the_moderators_capture(pool: PgP
         MODERATOR,
     );
     let moderator_opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &s.route.app.labelers,
         deadline: Instant::now() + Duration::from_secs(10),
         interactive_first: 8,
@@ -880,6 +884,7 @@ async fn not_due_under_the_lock_stays_pending(pool: PgPool) {
         MODERATOR,
     );
     let opts = EmitOptions {
+        hidden_evidence: None,
         labelers: &s.route.app.labelers,
         deadline: Instant::now() + Duration::from_secs(10),
         interactive_first: 0,

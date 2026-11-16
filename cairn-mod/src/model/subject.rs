@@ -8,8 +8,20 @@
 //! | Record | `com.atproto.repo.strongRef` | `(did, collection/rkey, '')` | `record` |
 //! | Message | `chat.bsky.convo.defs#messageRef` | `(did, chat.bsky.convo.message/<id>, convoId)` | `message` |
 //! | Conversation | `chat.bsky.convo.defs#convoRef` | `(did, '', convoId)` | `convo` |
+//! | Hidden | an Umbrae hidden post's URI | `(author, <the full URI>, '')` | `record` |
 //!
-//! These are Ozone's keys. A message reported with an empty message id
+//! These are Ozone's keys, and a hidden post's (below).
+//!
+//! **Hidden posts.** An Umbrae hidden post,
+//! `at://<owner>/space/tools.umbrae.space/<skey>/<author>/tools.umbrae.post/<rkey>`,
+//! is [`SubjectKind::Hidden`]. Its status key is its author's DID with the
+//! full URI as the path, so every account-scoped rule reads the author. It
+//! is read only from prism ([`read_tier`] answers [`ReadTier::Hidden`] for
+//! it, well formed or not), is never enforced at a PDS
+//! ([`Subject::enforceable`] is `None`), and its URI is held as a
+//! [`HiddenUri`], which no `%` or `?` formatting prints. Only a build with
+//! the `umbrae` feature parses one; in any other build every hidden subject
+//! is closed ([`HiddenUri::is_open`]) and every action refuses it. A message reported with an empty message id
 //! and no convo id is checked as the message it is, and stored as the
 //! account's (Ozone's readers all take it so).
 //!
@@ -84,6 +96,191 @@ pub enum CollectionTier {
     Private,
     /// Every other moderable collection.
     Public,
+}
+
+/// The source tier a read of a URI takes. Every read site asks
+/// [`read_tier`], and nothing else, which sources it may read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadTier {
+    /// A public record: `[snapshot] public_sources`.
+    Public,
+    /// A `tools.kryphocron.feed.postPrivate`: E5, then the author's PDS.
+    Private,
+    /// An Umbrae hidden post: E5 alone, by `POST`, only while `[prism]
+    /// hidden_posts = "read"`. Never a PDS, record cache, AppView or media
+    /// host.
+    Hidden,
+}
+
+/// The URI-family marker of an Umbrae URI: the first path segment.
+const HIDDEN_MARKER: &str = "space";
+
+/// Whether `uri` is in the Umbrae URI family: `at://<authority>/space` or
+/// `at://<authority>/space/…`. Says nothing about validity, so a malformed
+/// hidden URI is still one (fail closed). The same test as Umbrae's own
+/// (`umbrae_core::uri::is_space_uri`), and as [`HIDDEN_URI_SQL`].
+pub fn is_hidden_uri(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix("at://") else {
+        return false;
+    };
+    let Some((_authority, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let native = path == HIDDEN_MARKER || path.starts_with("space/");
+    #[cfg(feature = "umbrae")]
+    {
+        native || umbrae_core::uri::is_space_uri(uri)
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        native
+    }
+}
+
+/// The tier a read of `uri` takes: [`ReadTier::Hidden`] for any URI in the
+/// Umbrae family ([`is_hidden_uri`]), [`ReadTier::Private`] for a record
+/// of [`POST_PRIVATE`], else [`ReadTier::Public`].
+pub fn read_tier(uri: &str) -> ReadTier {
+    if is_hidden_uri(uri) {
+        return ReadTier::Hidden;
+    }
+    let collection = uri.strip_prefix("at://").and_then(|r| r.split('/').nth(1));
+    if collection == Some(POST_PRIVATE) {
+        ReadTier::Private
+    } else {
+        ReadTier::Public
+    }
+}
+
+/// [`is_hidden_uri`] in SQL, on a column named `uri`. [`hidden_uri_sql`]
+/// states it for another column.
+pub const HIDDEN_URI_SQL: &str = "(uri LIKE 'at://%' AND split_part(uri, '/', 4) = 'space')";
+
+/// [`HIDDEN_URI_SQL`] on `column` (a column name or `alias.column`).
+pub fn hidden_uri_sql(column: &str) -> String {
+    format!("({column} LIKE 'at://%' AND split_part({column}, '/', 4) = 'space')")
+}
+
+/// The Umbrae collection of a hidden post, and its group type.
+pub const HIDDEN_POST_COLLECTION: &str = "tools.umbrae.post";
+
+/// The group type a moderable hidden post lives in.
+pub const HIDDEN_GROUP_TYPE: &str = "tools.umbrae.space";
+
+/// The longest hidden-post URI cairn takes (what `hidden_evidence.uri`
+/// holds).
+pub const HIDDEN_URI_MAX: usize = 2048;
+
+/// An Umbrae hidden post's URI.
+///
+/// An **open** one was parsed by Umbrae's own parser
+/// (`umbrae_core::uri::SpaceRecordUri::parse`), is a `tools.umbrae.post` in
+/// a `tools.umbrae.space` group, and is held in its canonical text with its
+/// author. A **closed** one is a stored path this build cannot parse (a
+/// build without the `umbrae` feature parses none): it keeps its stored
+/// text so the rows about it are still found, and every action refuses
+/// it.
+///
+/// It has no `Display`, `Deref`, `AsRef<str>` or `tracing::Value`, and its
+/// `Debug` prints `HiddenUri(…)`, so no `%` or `?` formatting puts the URI
+/// in a log line. Its text leaves through [`serde::Serialize`] (wire
+/// bodies) and the named accessors only.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct HiddenUri {
+    text: String,
+    author: Option<String>,
+}
+
+impl fmt::Debug for HiddenUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HiddenUri(…)")
+    }
+}
+
+impl serde::Serialize for HiddenUri {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.text)
+    }
+}
+
+impl HiddenUri {
+    /// Parse a moderable hidden post's URI: well formed by Umbrae's rules,
+    /// a `tools.umbrae.post` in a `tools.umbrae.space` group, at most
+    /// [`HIDDEN_URI_MAX`] bytes. `None` for anything else, and always in a
+    /// build without the `umbrae` feature.
+    #[cfg(feature = "umbrae")]
+    pub fn parse(uri: &str) -> Option<Self> {
+        if uri.len() > HIDDEN_URI_MAX {
+            return None;
+        }
+        let r = umbrae_core::uri::SpaceRecordUri::parse(uri).ok()?;
+        if r.space().space_type() != HIDDEN_GROUP_TYPE || r.collection() != HIDDEN_POST_COLLECTION {
+            return None;
+        }
+        Some(Self {
+            text: r.to_string(),
+            author: Some(r.author().to_owned()),
+        })
+    }
+
+    /// Parse a moderable hidden post's URI: always `None` in a build
+    /// without the `umbrae` feature, which has no Umbrae parser.
+    #[cfg(not(feature = "umbrae"))]
+    pub fn parse(_uri: &str) -> Option<Self> {
+        None
+    }
+
+    /// A stored hidden path: open when it parses and its author is `did`,
+    /// else closed.
+    fn from_stored(text: &str, did: &str) -> Self {
+        match Self::parse(text) {
+            Some(h) if h.author.as_deref() == Some(did) => h,
+            _ => Self {
+                text: text.to_owned(),
+                author: None,
+            },
+        }
+    }
+
+    /// Whether this build parsed it, so it may be acted on.
+    pub fn is_open(&self) -> bool {
+        self.author.is_some()
+    }
+
+    /// The author's DID (the `<author>` segment), for an open URI.
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    /// The text as a SQL bind, a lock key or a tracked-set entry.
+    pub(crate) fn as_bind(&self) -> &str {
+        &self.text
+    }
+
+    /// The URI a label is written on: the parsed URI itself, never rebuilt
+    /// from the status key. `None` for a closed one.
+    pub(crate) fn label_uri(&self) -> Option<&str> {
+        self.author.as_ref().map(|_| self.text.as_str())
+    }
+
+    /// The text for one of cairn's own UI links (the caller encodes it).
+    pub(crate) fn ui_href(&self) -> &str {
+        &self.text
+    }
+}
+
+/// The `<author>` segment of a URI shaped as a hidden post's
+/// (`at://<owner>/space/<type>/<skey>/<author>/<collection>/<rkey>`), with
+/// no other check: for reads only, never to act on.
+pub fn hidden_author_segment(uri: &str) -> Option<&str> {
+    let rest = uri.strip_prefix("at://")?;
+    let segs: Vec<&str> = rest.split('/').collect();
+    match segs.as_slice() {
+        [_, marker, _, _, author, _, _] if *marker == HIDDEN_MARKER && !author.is_empty() => {
+            Some(*author)
+        }
+        _ => None,
+    }
 }
 
 /// Why a subject was refused.
@@ -281,6 +478,9 @@ pub enum SubjectKind {
         /// The conversation id.
         convo_id: String,
     },
+    /// An Umbrae hidden post (module docs). The subject's DID is its
+    /// author.
+    Hidden(HiddenUri),
 }
 
 /// A moderation subject.
@@ -330,6 +530,11 @@ impl Subject {
     /// Not a record AT-URI with a DID authority, an unsupported DID, or
     /// [`SubjectError::UnknownCollection`].
     pub fn record(uri: &str) -> Result<Self, SubjectError> {
+        // A hidden post is never a record: it fails atproto's AT-URI syntax,
+        // and is refused here before any parse in case a parser takes it.
+        if is_hidden_uri(uri) {
+            return Err(SubjectError::UnknownCollection);
+        }
         let parsed = AtUri::new(uri).map_err(|_| SubjectError::InvalidUri("not an AT-URI"))?;
         if parsed.fragment().is_some() {
             return Err(SubjectError::InvalidUri("the URI has a fragment"));
@@ -392,6 +597,41 @@ impl Subject {
         })
     }
 
+    /// A hidden-post subject from its URI, with the live bounds: a
+    /// `tools.umbrae.post` in a `tools.umbrae.space` group, parsed by
+    /// Umbrae's rules ([`HiddenUri::parse`]), whose author is a DID within
+    /// [`did_in_subject_bound`]. The subject's DID is the author.
+    ///
+    /// # Errors
+    ///
+    /// [`SubjectError::UnknownCollection`] for any other Umbrae URI, a
+    /// malformed one, and every one in a build without the `umbrae`
+    /// feature; [`SubjectError::UnsupportedDid`] for an author outside the
+    /// bound.
+    pub fn hidden(uri: &str) -> Result<Self, SubjectError> {
+        let h = HiddenUri::parse(uri).ok_or(SubjectError::UnknownCollection)?;
+        let author = h.author().unwrap_or_default().to_owned();
+        if !did_in_subject_bound(&author) {
+            return Err(SubjectError::UnsupportedDid);
+        }
+        Ok(Self {
+            did: author,
+            kind: SubjectKind::Hidden(h),
+        })
+    }
+
+    /// A hidden-post subject as cairn's own UI names it, with no live
+    /// bound: open when it parses, else closed (every action refuses it),
+    /// with the `<author>` segment as its DID. `None` when `uri` is not
+    /// shaped as a hidden post's.
+    pub fn hidden_screen(uri: &str) -> Option<Self> {
+        let did = hidden_author_segment(uri)?.to_owned();
+        Some(Self {
+            kind: SubjectKind::Hidden(HiddenUri::from_stored(uri, &did)),
+            did,
+        })
+    }
+
     /// A subject string with the live bounds: a DID, a record URI or one of
     /// Ozone's synthetic chat URIs (`at://<did>/chat.bsky.convo/<c>`,
     /// `at://<did>/chat.bsky.convo.message/<m>`), with `convo` the
@@ -404,6 +644,9 @@ impl Subject {
     pub fn parse_live(s: &str, convo: Option<&str>) -> Result<Self, SubjectError> {
         if !s.starts_with("at://") {
             return Self::account(s);
+        }
+        if is_hidden_uri(s) {
+            return Self::hidden(s);
         }
         match synthetic_chat(s) {
             Some((did, Synthetic::Convo(c))) => Self::convo(did, c),
@@ -422,6 +665,11 @@ impl Subject {
     ///
     /// Not a DID or an AT-URI with a DID authority, collection and key.
     pub fn parse_stored(s: &str) -> Result<Self, SubjectError> {
+        // Not a hidden post: those fail the AT-URI syntax every read-side
+        // parameter takes ([`Subject::hidden_screen`] reads cairn's own UI's).
+        if is_hidden_uri(s) {
+            return Err(SubjectError::InvalidUri("not an AT-URI"));
+        }
         if !s.starts_with("at://") {
             let did = Did::new(s).map_err(|_| SubjectError::InvalidDid)?;
             return Ok(Self {
@@ -473,13 +721,20 @@ impl Subject {
     ) -> Self {
         let kind = match subject_type {
             SubjectType::Account => SubjectKind::Account,
-            SubjectType::Record => {
-                let path = match (record_path.is_empty(), uri) {
-                    (true, Some(u)) => stored_record_path(u),
-                    _ => record_path.to_owned(),
-                };
-                SubjectKind::Record(RecordPath::from_stored(&path))
+            // A path that is a whole URI is a hidden post's (its author is
+            // `did`); one that does not parse here is closed.
+            SubjectType::Record if record_path.starts_with("at://") => {
+                SubjectKind::Hidden(HiddenUri::from_stored(record_path, did))
             }
+            SubjectType::Record => match (record_path.is_empty(), uri) {
+                (true, Some(u)) if is_hidden_uri(u) => {
+                    SubjectKind::Hidden(HiddenUri::from_stored(u, did))
+                }
+                (true, Some(u)) => {
+                    SubjectKind::Record(RecordPath::from_stored(&stored_record_path(u)))
+                }
+                _ => SubjectKind::Record(RecordPath::from_stored(record_path)),
+            },
             SubjectType::Message => SubjectKind::Message {
                 convo_id: convo_id.unwrap_or_default().to_owned(),
                 message_id: message_id.map_or_else(
@@ -521,7 +776,10 @@ impl Subject {
                 convo_id,
                 message_id,
             } => message_id.is_empty() && convo_id.is_empty(),
-            SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Convo { .. } => false,
+            SubjectKind::Account
+            | SubjectKind::Record(_)
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Hidden(_) => false,
         }
     }
 
@@ -541,6 +799,7 @@ impl Subject {
                 convo_id.clone(),
             ),
             SubjectKind::Convo { convo_id } => (String::new(), convo_id.clone()),
+            SubjectKind::Hidden(h) => (h.as_bind().to_owned(), String::new()),
         };
         StatusKey::new(&self.did, &path, &convo)
     }
@@ -558,6 +817,7 @@ impl Subject {
                 message_id,
             } => ReportKey::message(&self.did, message_id, Some(convo_id)),
             SubjectKind::Convo { convo_id } => ReportKey::convo(&self.did, convo_id),
+            SubjectKind::Hidden(h) => ReportKey::record(&self.did, h.as_bind()),
         }
     }
 
@@ -621,6 +881,16 @@ impl Subject {
                 convo_id: Some(convo_id.clone()),
                 message_id: None,
             },
+            // A record row whose path and URI are both the full URI (0030's
+            // CHECKs for a non-empty path).
+            SubjectKind::Hidden(h) => StoredSubject {
+                subject_type: SubjectType::Record,
+                did,
+                record_path: h.as_bind().to_owned(),
+                uri: Some(h.as_bind().to_owned()),
+                convo_id: None,
+                message_id: None,
+            },
         }
     }
 
@@ -632,11 +902,13 @@ impl Subject {
             SubjectKind::Account | SubjectKind::Convo { .. } => Some(self.did.clone()),
             SubjectKind::Record(r) => Some(format!("at://{}/{}", self.did, r.path())),
             SubjectKind::Message { .. } => None,
+            SubjectKind::Hidden(h) => h.label_uri().map(str::to_owned),
         }
     }
 
     /// The enforcement subject: the account or the record; `None` for a
-    /// message or a conversation, which cairn never enforces at a PDS.
+    /// message, a conversation or a hidden post, which cairn never enforces
+    /// at a PDS, AppView or CDN.
     pub fn enforceable(&self) -> Option<Enforceable> {
         match &self.kind {
             SubjectKind::Account => Some(Enforceable::Account {
@@ -647,7 +919,9 @@ impl Subject {
                 uri: format!("at://{}/{}", self.did, r.path()),
                 path: r.path(),
             }),
-            SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+            SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => {
+                None
+            }
         }
     }
 
@@ -665,6 +939,7 @@ impl Subject {
             SubjectKind::Convo { convo_id } => {
                 format!("at://{}/{CHAT_CONVO_COLLECTION}/{convo_id}", self.did)
             }
+            SubjectKind::Hidden(h) => h.ui_href().to_owned(),
         }
     }
 
@@ -676,7 +951,8 @@ impl Subject {
             SubjectKind::Message { .. }
             | SubjectKind::Account
             | SubjectKind::Record(_)
-            | SubjectKind::Convo { .. } => None,
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Hidden(_) => None,
         }
     }
 
@@ -684,7 +960,36 @@ impl Subject {
     pub fn is_private_post(&self) -> bool {
         match &self.kind {
             SubjectKind::Record(r) => r.tier == CollectionTier::Private,
-            SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+            SubjectKind::Account
+            | SubjectKind::Message { .. }
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Hidden(_) => false,
+        }
+    }
+
+    /// The hidden post's URI, for a hidden subject (open or closed).
+    pub fn hidden_uri(&self) -> Option<&HiddenUri> {
+        match &self.kind {
+            SubjectKind::Hidden(h) => Some(h),
+            SubjectKind::Account
+            | SubjectKind::Record(_)
+            | SubjectKind::Message { .. }
+            | SubjectKind::Convo { .. } => None,
+        }
+    }
+
+    /// The tier a read of this subject takes: a record's or a hidden
+    /// post's by [`read_tier`]; an account (its profile) is public.
+    pub fn read_tier(&self) -> ReadTier {
+        match &self.kind {
+            SubjectKind::Hidden(_) => ReadTier::Hidden,
+            SubjectKind::Record(r) => match r.tier {
+                CollectionTier::Private => ReadTier::Private,
+                CollectionTier::Public => ReadTier::Public,
+            },
+            SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
+                ReadTier::Public
+            }
         }
     }
 }
@@ -803,7 +1108,10 @@ impl Subject {
     pub fn record_path(&self) -> Option<&RecordPath> {
         match &self.kind {
             SubjectKind::Record(r) => Some(r),
-            SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+            SubjectKind::Account
+            | SubjectKind::Message { .. }
+            | SubjectKind::Convo { .. }
+            | SubjectKind::Hidden(_) => None,
         }
     }
 

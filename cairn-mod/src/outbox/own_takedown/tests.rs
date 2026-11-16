@@ -616,7 +616,12 @@ async fn apply(
             parts.next().unwrap().to_owned(),
         )
     };
-    let input = ChainInput::new(u, DID, &collection, &rkey, private, &[]);
+    let mut input = ChainInput::new(u, DID, &collection, &rkey, &[]);
+    input.tier = if private {
+        crate::model::subject::ReadTier::Private
+    } else {
+        crate::model::subject::ReadTier::Public
+    };
     let outcome = ReadOutcome {
         answers,
         completed: true,

@@ -31,7 +31,9 @@ pub fn event(ev: &Event) -> Result<(), XrpcError> {
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             return Err(umbrae_gate::unsupported());
         }
-        SubjectKind::Account | SubjectKind::Record(_) => {}
+        // An open hidden post is a moderation Umbrae labeler's to act on
+        // (the hidden-post checks before this one refuse the rest).
+        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
     }
     if kind_for_subject(&ev.subject) == LabelerKind::Private {
         return Err(XrpcError::bad_request("SubjectOutOfScope", OUT_OF_SCOPE));

@@ -303,9 +303,10 @@ pub(crate) async fn open_reports(
         SubjectKind::Account => Pred::sql("did = ")
             .and_text(subject.did())
             .and(Pred::sql(sql::account_kind_report_sql(""))),
-        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
-            subject.report_key().pred("")
-        }
+        SubjectKind::Record(_)
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => subject.report_key().pred(""),
     };
     let rows: Vec<(i64, String, String, String)> = which
         .bind(

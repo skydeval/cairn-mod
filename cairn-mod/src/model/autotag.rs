@@ -229,7 +229,10 @@ async fn stored_value(conn: &mut PgConnection, ev: &Event) -> Result<Option<Valu
 fn record_of(ev: &Event) -> Option<&RecordPath> {
     match ev.subject.kind() {
         SubjectKind::Record(r) => Some(r),
-        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+        SubjectKind::Account
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => None,
     }
 }
 
@@ -239,7 +242,7 @@ pub fn feed_subject(ev: &Event) -> bool {
     match ev.subject.kind() {
         SubjectKind::Account => true,
         SubjectKind::Record(r) => r.collection() == "app.bsky.actor.profile" && r.rkey() == "self",
-        SubjectKind::Message { .. } | SubjectKind::Convo { .. } => false,
+        SubjectKind::Message { .. } | SubjectKind::Convo { .. } | SubjectKind::Hidden(_) => false,
     }
 }
 

@@ -340,12 +340,19 @@ pub async fn subject_view_with(
 ) -> Result<Value, Error> {
     let did = subject.did();
     let kind = match subject.kind() {
-        SubjectKind::Account => SubjectType::Account,
+        // Never a hidden post's URI on this surface: its author's account.
+        SubjectKind::Account | SubjectKind::Hidden(_) => SubjectType::Account,
         SubjectKind::Record(_) => SubjectType::Record,
         SubjectKind::Message { .. } => SubjectType::Message,
         SubjectKind::Convo { .. } => SubjectType::Convo,
     };
-    let param = subject.to_param();
+    let param = match subject.kind() {
+        SubjectKind::Hidden(_) => did.to_owned(),
+        SubjectKind::Account
+        | SubjectKind::Record(_)
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. } => subject.to_param(),
+    };
     let mut v = json!({
         "type": kind.queue_name(),
         "subject": param,

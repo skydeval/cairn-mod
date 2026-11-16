@@ -413,7 +413,10 @@ pub async fn lines(
     // A record report's collection, by the kind of the stored report.
     let record_of = |r: &ReportRow| match r.key.to_subject().kind() {
         SubjectKind::Record(p) => Some(p.collection().to_owned()),
-        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
+        SubjectKind::Account
+        | SubjectKind::Message { .. }
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => None,
     };
     let uris: Vec<String> = rows
         .iter()

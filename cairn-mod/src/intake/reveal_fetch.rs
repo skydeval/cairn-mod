@@ -4,7 +4,8 @@
 //!   sources exactly as the snapshot worker does
 //!   ([`Intake::ordinary_read`]): the version E5 holds, the author's PDS
 //!   only when E5 has no record or as the flagged fallback once it is open,
-//!   through "Reading the author's PDS" (the account check first). It
+//!   through "Reading the author's PDS" (the account check first). A
+//!   hidden post's is E5 alone, by `POST` (its read tier). It
 //!   is not a capture read. It runs with no lock held and records its
 //!   E5 answer on the instance clock.
 //! - [`Intake::apply_reveal_fetch`] stores that read under R's lock, in the
@@ -23,7 +24,6 @@ use crate::model::scope::MembershipSource;
 use crate::model::snapshot::chain::{
     self, Applied, AppviewSource, ChainInput, IndexSource, ReadOutcome,
 };
-use crate::model::subject::POST_PRIVATE;
 use crate::workers::snapshot::split;
 
 impl<M, I, R, A, D> Intake<M, I, R, A, D>
@@ -65,7 +65,6 @@ where
                 did,
                 collection,
                 rkey,
-                collection == POST_PRIVATE,
                 &self.config.snapshot.public_sources,
             )
         };

@@ -585,7 +585,8 @@ pub fn is_feed_generator(subject: &Subject) -> bool {
         crate::model::subject::SubjectKind::Record(r) => r.collection() == FEED_GENERATOR,
         crate::model::subject::SubjectKind::Account
         | crate::model::subject::SubjectKind::Message { .. }
-        | crate::model::subject::SubjectKind::Convo { .. } => false,
+        | crate::model::subject::SubjectKind::Convo { .. }
+        | crate::model::subject::SubjectKind::Hidden(_) => false,
     }
 }
 

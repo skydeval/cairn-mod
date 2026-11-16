@@ -886,7 +886,11 @@ impl Fixture {
             did: DID,
             collection,
             rkey: uri.rsplit('/').next().unwrap(),
-            private,
+            tier: if private {
+                crate::model::subject::ReadTier::Private
+            } else {
+                crate::model::subject::ReadTier::Public
+            },
             public_sources: &self.sources,
             pds_host: Some(&self.host),
             ..ChainInput::new(
@@ -894,7 +898,6 @@ impl Fixture {
                 DID,
                 collection,
                 uri.rsplit('/').next().unwrap(),
-                private,
                 &self.sources,
             )
         }

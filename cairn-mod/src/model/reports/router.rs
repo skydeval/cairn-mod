@@ -311,6 +311,14 @@ pub(crate) fn build_row(
     let subject = ev.key.to_subject();
     let (queue_kind, collection) = match subject.kind() {
         SubjectKind::Record(r) => ("record", Some(r.collection().to_owned())),
+        // A hidden post (a stored path that is a whole URI) routes as a
+        // `tools.umbrae.post` record, keyed by its author and full URI as
+        // the event is; one this build cannot parse is skipped.
+        SubjectKind::Hidden(h) if h.is_open() => (
+            "record",
+            Some(crate::model::subject::HIDDEN_POST_COLLECTION.to_owned()),
+        ),
+        SubjectKind::Hidden(_) => return None,
         SubjectKind::Message { .. } => ("message", None),
         SubjectKind::Convo { convo_id } if convo_id.is_empty() => ("account", None),
         SubjectKind::Convo { .. } => ("conversation", None),

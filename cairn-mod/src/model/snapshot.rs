@@ -180,7 +180,7 @@ pub async fn store_version(
     };
     let cid = checked.cid.canonical();
     let private_pds = v.provenance == Provenance::AuthorPds
-        && v.uri.split('/').nth(3) == Some(crate::model::subject::POST_PRIVATE);
+        && crate::model::subject::read_tier(v.uri) == crate::model::subject::ReadTier::Private;
     let (inserted,): (bool,) = sqlx::query_as(
         "INSERT INTO subject_snapshot
              (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,

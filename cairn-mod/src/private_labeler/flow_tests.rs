@@ -103,6 +103,7 @@ fn opts<'a>(
     audience: Option<&'a str>,
 ) -> EmitOptions<'a, Index> {
     EmitOptions {
+        hidden_evidence: None,
         labelers,
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         interactive_first: 8,
@@ -648,4 +649,47 @@ async fn a_public_labelers_text_names_no_hidden_post(pool: PgPool) {
     .await
     .unwrap_err();
     assert_eq!(err.body().error, "HiddenPostUriInText");
+}
+
+/// A moderation Umbrae labeler labels an open hidden post: its record's
+/// `uri` is the hidden post, and nothing reaches `label`. A public labeler
+/// is refused the same event, and a labels-only labeler, Umbrae or not,
+/// never takes a hidden post as a subject.
+#[crate::testing::cairn_test]
+async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
+    let id = umbrae_labeler(&pool, "moderation").await;
+    let mut h = intake(&pool, scoped(Mode::Community));
+    let mut config = (*h.config).clone();
+    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    h.config = Arc::new(config);
+    *h.index.hidden.lock().unwrap() = true;
+    let background = Index::default();
+    let labelers = labelers(id);
+    let uri = hidden_post();
+    let subject = Subject::hidden(&uri).unwrap();
+    let mut ev = Event::new(EventType::Label, subject, MODERATOR);
+    ev.labeler_id = id;
+    ev.create_label_vals = vec!["spam".to_owned()];
+    h.emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    let records = label_records(&pool, id).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].2["uri"], uri.as_str());
+    assert_eq!(records[0].2["val"], "spam");
+    assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+    // The same label from a public labeler is refused, writing nothing.
+    let events = count(&pool, "SELECT count(*) FROM moderation_event").await;
+    ev.labeler_id = crate::model::labeler::PRIMARY;
+    assert!(
+        h.emit(&ev, &opts(&labelers, &background, None))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        events
+    );
+    // A labels-only labeler's subject rule refuses it.
+    assert!(HoldSubject::parse(&uri).is_err());
 }

@@ -507,6 +507,7 @@ where
         // identities' labels.
         ev.labeler_id = row.labeler_id;
         let opts = EmitOptions {
+            hidden_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
             interactive_first: 0,
@@ -604,6 +605,7 @@ where
         );
         ev.mod_tool.clone_from(&email.mod_tool);
         let opts = EmitOptions {
+            hidden_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
             interactive_first: 0,

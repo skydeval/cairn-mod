@@ -345,7 +345,10 @@ fn subject_events(subject: &subj::Subject) -> subj::Pred {
     let p = subject.event_key().pred("");
     match subject.kind() {
         SubjectKind::Message { .. } => p.and(subj::Pred::sql("subject_convo_id IS NOT NULL")),
-        SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Convo { .. } => p,
+        SubjectKind::Account
+        | SubjectKind::Record(_)
+        | SubjectKind::Convo { .. }
+        | SubjectKind::Hidden(_) => p,
     }
 }
 
@@ -418,7 +421,7 @@ async fn enforcement(
     let subject = status.key.to_subject();
     let account = match subject.kind() {
         SubjectKind::Account | SubjectKind::Convo { .. } => true,
-        SubjectKind::Record(_) | SubjectKind::Message { .. } => false,
+        SubjectKind::Record(_) | SubjectKind::Message { .. } | SubjectKind::Hidden(_) => false,
     };
     let label_uri = subject.to_param();
     // The labeler's own rows for the subject: a private

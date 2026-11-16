@@ -1,7 +1,11 @@
 //! E5: `tools.cairn.appview.getRecordVersions`
 //! (the [`IndexSource`]) and `tools.cairn.appview.listPrivatePosts`.
 //!
-//! **Versions.** `?uri=…` only (cairn never sends `cid`); 16 MiB.
+//! **Versions.** `?uri=…` only (cairn never sends `cid`); 16 MiB. A hidden
+//! post's versions ([`IndexSource::get_hidden_versions`]) and a listing
+//! whose parameter is a hidden post's URI go as `POST` bodies, never in a
+//! query string, and only while `[prism] hidden_posts = "read"`
+//! ([`E5Client::with_hidden_reads`]).
 //! Only these answers are parsed:
 //!
 //! - a `200` valid against the committed lexicon and about the URI asked:
@@ -38,7 +42,9 @@ use crate::clients::http::{Answer, Limits};
 use crate::clients::lexicon::Lexicons;
 use crate::clients::pds::xrpc_error_name;
 use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion, NO_TOKEN};
-use crate::model::subject::POST_PRIVATE;
+use crate::model::subject::{
+    HIDDEN_POST_COLLECTION, HiddenUri, POST_PRIVATE, ReadTier, hidden_author_segment, read_tier,
+};
 use crate::telemetry::Redacted;
 
 /// The versions method, also its `lxm`.
@@ -97,6 +103,43 @@ fn failed(reason: impl Into<String>) -> IndexAnswer {
     IndexAnswer::Failed(reason.into())
 }
 
+/// A stand-in AT-URI for a hidden post's URI in the lexicon check: the
+/// committed lexicon types `uri` as an `at-uri`, which a hidden post's URI
+/// is not. Only the check sees it; the answer is read as prism sent it.
+const HIDDEN_STAND_IN: &str = "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/tools.umbrae.post/hidden";
+
+/// `json` for the lexicon check: an answer about the hidden post `uri`
+/// with its `uri` field, when that is exactly `uri`, replaced by
+/// [`HIDDEN_STAND_IN`]. Any other answer is checked as sent.
+fn masked<'a>(json: &'a serde_json::Value, uri: &str) -> std::borrow::Cow<'a, serde_json::Value> {
+    if read_tier(uri) != ReadTier::Hidden
+        || json.get("uri").and_then(serde_json::Value::as_str) != Some(uri)
+    {
+        return std::borrow::Cow::Borrowed(json);
+    }
+    let mut v = json.clone();
+    v["uri"] = HIDDEN_STAND_IN.into();
+    std::borrow::Cow::Owned(v)
+}
+
+/// A listing for the lexicon check: each item URI that is a hidden post's
+/// replaced by [`HIDDEN_STAND_IN`] (the items are checked one by one after).
+fn masked_listing(json: &serde_json::Value) -> serde_json::Value {
+    let mut v = json.clone();
+    if let Some(posts) = v.get_mut("posts").and_then(serde_json::Value::as_array_mut) {
+        for p in posts {
+            let hidden = p
+                .get("uri")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|u| read_tier(u) == ReadTier::Hidden);
+            if hidden {
+                p["uri"] = HIDDEN_STAND_IN.into();
+            }
+        }
+    }
+    v
+}
+
 /// Parse one `getRecordVersions` answer for `uri`.
 pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     if answer.status == 400 && xrpc_error_name(answer).as_deref() == Some("RecordNotFound") {
@@ -115,7 +158,7 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
         return failed("the answer is not JSON");
     };
-    if let Err(e) = Lexicons::appview().validate_output(VERSIONS_NSID, &json) {
+    if let Err(e) = Lexicons::appview().validate_output(VERSIONS_NSID, &masked(&json, uri)) {
         return failed(e.to_string());
     }
     let Ok(body) = serde_json::from_value::<VersionsBody>(json) else {
@@ -128,10 +171,16 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
         return failed("live.at does not parse");
     };
     // A version whose value is not a record of the URI's collection is an
-    // answer about another record: the whole answer is a failed read.
-    let collection = proto_blue::syntax::AtUri::new(uri)
-        .ok()
-        .and_then(|u| u.collection().map(str::to_owned));
+    // answer about another record: the whole answer is a failed read. A
+    // hidden post's URI is not an AT-URI; its versions are
+    // `tools.umbrae.post` records.
+    let collection = if read_tier(uri) == ReadTier::Hidden {
+        Some(HIDDEN_POST_COLLECTION.to_owned())
+    } else {
+        proto_blue::syntax::AtUri::new(uri)
+            .ok()
+            .and_then(|u| u.collection().map(str::to_owned))
+    };
     let mut versions = Vec::with_capacity(body.versions.len());
     for v in body.versions {
         if collection.is_none()
@@ -240,7 +289,7 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
         return fail("the answer is not JSON");
     };
-    if let Err(e) = Lexicons::appview().validate_output(LIST_NSID, &json) {
+    if let Err(e) = Lexicons::appview().validate_output(LIST_NSID, &masked_listing(&json)) {
         return ListAnswer::Failed(e.to_string());
     }
     let Ok(body) = serde_json::from_value::<ListBody>(json) else {
@@ -248,16 +297,29 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
     };
     let mut posts = Vec::with_capacity(body.posts.len());
     for item in body.posts {
-        let Ok(parsed) = proto_blue::syntax::AtUri::new(&item.uri) else {
-            return fail("an item URI does not parse");
-        };
-        if parsed.collection() != Some(POST_PRIVATE) || parsed.rkey().is_none() {
-            return fail("an item is not a private post");
-        }
-        if let ListBy::Author(did) = by
-            && parsed.authority() != did.as_str()
-        {
-            return fail("an item is by another author");
+        // A hidden post (a build with Umbrae support only): its author is
+        // its `<author>` segment, never the group's owner.
+        if read_tier(&item.uri) == ReadTier::Hidden {
+            if !cfg!(feature = "umbrae") || HiddenUri::parse(&item.uri).is_none() {
+                return fail("an item is not a private post");
+            }
+            if let ListBy::Author(did) = by
+                && hidden_author_segment(&item.uri) != Some(did.as_str())
+            {
+                return fail("an item is by another author");
+            }
+        } else {
+            let Ok(parsed) = proto_blue::syntax::AtUri::new(&item.uri) else {
+                return fail("an item URI does not parse");
+            };
+            if parsed.collection() != Some(POST_PRIVATE) || parsed.rkey().is_none() {
+                return fail("an item is not a private post");
+            }
+            if let ListBy::Author(did) = by
+                && parsed.authority() != did.as_str()
+            {
+                return fail("an item is by another author");
+            }
         }
         let Some(created_at) = time(&item.created_at) else {
             return fail("createdAt does not parse");
@@ -288,12 +350,26 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
 pub struct E5Client {
     prism: Arc<PrismClient>,
     class: CallClass,
+    hidden: bool,
 }
 
 impl E5Client {
-    /// An E5 client whose calls take `class` tokens.
+    /// An E5 client whose calls take `class` tokens. It reads no hidden
+    /// post until [`Self::with_hidden_reads`] turns them on.
     pub fn new(prism: Arc<PrismClient>, class: CallClass) -> Self {
-        Self { prism, class }
+        Self {
+            prism,
+            class,
+            hidden: false,
+        }
+    }
+
+    /// The same client, reading hidden posts when `on` (`[prism]
+    /// hidden_posts = "read"`).
+    #[must_use]
+    pub fn with_hidden_reads(mut self, on: bool) -> Self {
+        self.hidden = on;
+        self
     }
 
     /// The same client with another call class.
@@ -301,6 +377,7 @@ impl E5Client {
         Self {
             prism: self.prism.clone(),
             class,
+            hidden: self.hidden,
         }
     }
 
@@ -316,16 +393,35 @@ impl E5Client {
         limit: u8,
         cursor: Option<&str>,
     ) -> ListAnswer {
-        let limit = limit.clamp(1, MAX_LIMIT).to_string();
-        let mut params = vec![by.param(), ("limit", limit.as_str())];
-        if let Some(c) = cursor {
-            params.push(("cursor", c));
-        }
-        match self
-            .prism
-            .query(LIST_NSID, &params, self.class, LIST_LIMITS)
-            .await
-        {
+        let limit = limit.clamp(1, MAX_LIMIT);
+        let (key, value) = by.param();
+        // A hidden post's URI goes only in a `POST` body, and only while
+        // hidden-post reads are on.
+        let answer = if read_tier(value) == ReadTier::Hidden {
+            if !self.hidden || HiddenUri::parse(value).is_none() {
+                return ListAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
+            }
+            let mut body = serde_json::Map::new();
+            body.insert(key.to_owned(), value.into());
+            body.insert("limit".to_owned(), limit.into());
+            if let Some(c) = cursor {
+                body.insert("cursor".to_owned(), c.into());
+            }
+            let body = serde_json::Value::Object(body);
+            self.prism
+                .procedure(LIST_NSID, &body, self.class, LIST_LIMITS)
+                .await
+        } else {
+            let limit = limit.to_string();
+            let mut params = vec![(key, value), ("limit", limit.as_str())];
+            if let Some(c) = cursor {
+                params.push(("cursor", c));
+            }
+            self.prism
+                .query(LIST_NSID, &params, self.class, LIST_LIMITS)
+                .await
+        };
+        match answer {
             Ok(answer) => parse_listing(by, &answer),
             Err(e) => ListAnswer::Failed(e.to_string()),
         }
@@ -359,6 +455,26 @@ impl IndexSource for E5Client {
         {
             Ok(answer) => parse_versions(uri, &answer),
             // Never sent: no failure clock moves.
+            Err(PrismReadError::Busy(_)) => IndexAnswer::Failed(NO_TOKEN.to_owned()),
+            Err(e) => IndexAnswer::Failed(e.to_string()),
+        }
+    }
+
+    fn hidden_reads(&self) -> bool {
+        self.hidden
+    }
+
+    async fn get_hidden_versions(&self, uri: &HiddenUri) -> IndexAnswer {
+        if !self.hidden {
+            return IndexAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
+        }
+        let body = serde_json::json!({ "uri": uri });
+        match self
+            .prism
+            .procedure(VERSIONS_NSID, &body, self.class, VERSIONS_LIMITS)
+            .await
+        {
+            Ok(answer) => parse_versions(uri.as_bind(), &answer),
             Err(PrismReadError::Busy(_)) => IndexAnswer::Failed(NO_TOKEN.to_owned()),
             Err(e) => IndexAnswer::Failed(e.to_string()),
         }

@@ -353,6 +353,44 @@ impl PrismClient {
                 .expect("a JWT is a valid header value"),
         );
         let answer = self.http.get(&url, headers, limits).await?;
+        self.after(nsid, answer)
+    }
+
+    /// `POST <endpoint>/xrpc/<nsid>` with the JSON `body`, service auth and
+    /// the bucket, as [`Self::query`] sends a `GET`: for a parameter that
+    /// must not travel in a URL (a hidden post's URI).
+    ///
+    /// # Errors
+    ///
+    /// Any [`PrismReadError`].
+    pub async fn procedure(
+        &self,
+        nsid: &str,
+        body: &serde_json::Value,
+        class: CallClass,
+        limits: Limits,
+    ) -> Result<Answer, PrismReadError> {
+        if self.only.is_some_and(|only| only != nsid) {
+            return Err(PrismReadError::NotAllowed(nsid.to_owned()));
+        }
+        let endpoint = self.endpoint().await?;
+        let url = endpoint
+            .join(&format!("/xrpc/{nsid}"))
+            .map_err(|_| PrismReadError::NoEndpoint)?;
+        self.bucket.acquire(class).await?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&self.signer.bearer(&self.prism_did, nsid))
+                .expect("a JWT is a valid header value"),
+        );
+        let answer = self.http.post_json(&url, headers, body, limits).await?;
+        self.after(nsid, answer)
+    }
+
+    /// A `429` pauses the bucket and is a failed read; any other answer is
+    /// returned.
+    fn after(&self, nsid: &str, answer: Answer) -> Result<Answer, PrismReadError> {
         if answer.status == 429 {
             let pause = pause_for(&answer);
             self.bucket.pause(pause);

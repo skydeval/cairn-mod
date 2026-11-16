@@ -575,6 +575,7 @@ where
 {
     let task = tokio::spawn(async move {
         let opts = EmitOptions {
+            hidden_evidence: None,
             labelers: &st.app.labelers,
             deadline,
             interactive_first: MAX_IN_FLIGHT,
