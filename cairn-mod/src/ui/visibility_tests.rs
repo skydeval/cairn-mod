@@ -626,3 +626,59 @@ async fn a_delete_takes_the_umbrae_tables_in_order(pool: PgPool) {
         0
     );
 }
+
+/// The other order: deleting a flagged Umbrae labeler first takes its flag
+/// and leaves the target's report, which is the target's own; the target is
+/// then deleted as any labeler.
+#[crate::testing::cairn_test]
+async fn deleting_a_flagged_umbrae_labeler_then_its_target(pool: PgPool) {
+    use crate::model::labeler::keys::KeyDir;
+    use crate::model::labeler::lifecycle;
+    use crate::testing::{EventFixture, TestSubject};
+    let e = env(&pool, None).await;
+    let u = umbrae_labeler(&pool, Kind::Moderation, "hidden", UMBRAE_ID).await;
+    let target = crate::testing::labelers::second_moderation_labeler(&pool).await;
+    let subject = TestSubject::account("did:plc:umbraeauthorzaaaaaaaaaaa");
+    let escalate = EventFixture::new("modEventEscalate", &subject)
+        .labeler(u)
+        .insert(&pool)
+        .await;
+    let report = EventFixture::new("modEventReport", &subject)
+        .labeler(target)
+        .insert(&pool)
+        .await;
+    sqlx::query(
+        "INSERT INTO umbrae_flag (labeler_id, target_id, escalate_event, report_event, created_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp())",
+    )
+    .bind(u)
+    .bind(target)
+    .bind(escalate)
+    .bind(report)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dir = KeyDir::open(None);
+    lifecycle::disable(&pool, "operator", u).await.unwrap();
+    lifecycle::delete(&pool, &dir, "operator", u).await.unwrap();
+    assert_eq!(e.n("SELECT count(*) FROM umbrae_flag").await, 0);
+    assert_eq!(
+        e.n(&format!(
+            "SELECT count(*) FROM moderation_event WHERE id = {report} AND labeler_id = {target}"
+        ))
+        .await,
+        1,
+        "the target's report stays"
+    );
+    lifecycle::disable(&pool, "operator", target).await.unwrap();
+    lifecycle::delete(&pool, &dir, "operator", target)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.n(&format!(
+            "SELECT count(*) FROM labeler WHERE id IN ({u}, {target})"
+        ))
+        .await,
+        0
+    );
+}

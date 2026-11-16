@@ -336,6 +336,14 @@ pub async fn form_for(
         return Ok(None);
     }
     let mut conn = pool.acquire().await?;
+    // An Umbrae labeler's actions are not appealable (the server refuses
+    // an appeal there), so no form is offered.
+    if crate::model::labeler::umbrae_gate::umbrae_id_of(&mut conn, labeler_id)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
     type Row = (i64, String, Vec<String>, Option<String>, DateTime<Utc>);
     // The session labeler's events.
     let key = subject.event_key();

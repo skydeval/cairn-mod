@@ -39,8 +39,9 @@
 //! `503 MembershipUnavailable` and `getMyDirectReports` is `{reports:
 //! []}`.
 //!
-//! **CORS.** A browser call is allowed from `[service] horizon_url` alone:
-//! that origin, exactly, is echoed in `Access-Control-Allow-Origin`, and a
+//! **CORS.** A browser call is allowed from `[service] horizon_url` and
+//! from each of `[service] horizon_origins` (Horizon's preview and test
+//! hosts): such an origin, matched exactly, is echoed in `Access-Control-Allow-Origin`, and a
 //! preflight (`OPTIONS`) from it is answered for `POST` with the
 //! `Authorization` and `Content-Type` headers. Any other origin gets no
 //! CORS header. Every answer is `Cache-Control: no-store` and `Vary:
@@ -147,11 +148,16 @@ where
 
 // --- CORS -------------------------------------------------------------------
 
-/// The request's `Origin` when it is `[service] horizon_url` exactly.
+/// The request's `Origin` when it is exactly `[service] horizon_url` or one
+/// of `[service] horizon_origins`.
 fn horizon_origin(config: &Config, headers: &HeaderMap) -> Option<HeaderValue> {
-    let want = config.service.horizon_url.as_deref()?;
     let got = headers.get(header::ORIGIN)?;
-    (got.as_bytes() == want.as_bytes()).then(|| got.clone())
+    let svc = &config.service;
+    svc.horizon_url
+        .iter()
+        .chain(svc.horizon_origins.iter())
+        .any(|want| got.as_bytes() == want.as_bytes())
+        .then(|| got.clone())
 }
 
 /// `r` with `no-store`, `Vary: Origin` and, for Horizon's origin, its CORS

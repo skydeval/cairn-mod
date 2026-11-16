@@ -1027,6 +1027,40 @@ mod proxy_template_tests {
         assert!(!n.contains("log_format"));
         assert!(!n.to_ascii_lowercase().contains("$http_authorization"));
     }
+
+    /// The media routes whose paths name a private or hidden post's blob.
+    const UNLOGGED_MEDIA: [&str; 2] = [
+        crate::media::private::PRIVATE_PREFIX,
+        crate::media::hidden::HIDDEN_PREFIX,
+    ];
+
+    #[test]
+    fn caddy_keeps_private_and_hidden_media_out_of_the_access_log() {
+        let c = read("Caddyfile");
+        let public = block(&c, "{$CAIRN_DOMAIN} {");
+        for p in UNLOGGED_MEDIA {
+            let rule = format!("log_skip {p}*");
+            assert_eq!(
+                public.lines().filter(|l| l.trim() == rule).count(),
+                1,
+                "{rule}: {public}"
+            );
+        }
+    }
+
+    #[test]
+    fn nginx_keeps_private_and_hidden_media_out_of_the_access_log() {
+        let n = read("nginx/cairn.conf");
+        let media = block(&n, "location /ui/media/ {");
+        for p in UNLOGGED_MEDIA {
+            // Nested in /ui/media/ so it keeps the media settings, with its
+            // own handler, and no access log.
+            let loc = block(media, &format!("location {p} {{"));
+            assert!(loc.contains("proxy_pass http://cairn;"), "{loc}");
+            assert!(loc.contains("access_log off;"), "{loc}");
+            assert_eq!(n.matches(&format!("location {p} {{")).count(), 1);
+        }
+    }
 }
 
 #[cfg(test)]

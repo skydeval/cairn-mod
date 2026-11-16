@@ -240,6 +240,11 @@ pub struct ServiceConfig {
     /// Horizon" (`<horizon_url>/profile/<did>/post/<rkey>`, `ppost` for a
     /// private post). Optional: without it the card has no such link.
     pub horizon_url: Option<String>,
+    /// `horizon_origins`: more https origins (no path, query or fragment)
+    /// allowed for CORS on Horizon's direct report methods only, each
+    /// matched exactly; `horizon_url`, when set, is always allowed too.
+    /// Empty by default. A bad entry fails the load.
+    pub horizon_origins: Vec<String>,
 }
 
 /// `[service] profile_link`'s default.

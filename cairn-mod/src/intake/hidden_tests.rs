@@ -283,6 +283,94 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .unwrap()
 }
 
+/// The whole path through the event pipeline: an Umbrae moderation
+/// labeler's event on a hidden post whose stored version references a blob,
+/// then a public labeler's full account takedown of the author (the emitted
+/// event, its capture and its re-read flags). The takedown never reads the
+/// hidden post: no E5 call on either class, no PDS, record-cache or AppView
+/// request naming it, no re-read row or blob row for it, and the takedown's
+/// own rows name only the account.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_public_account_takedown_leaves_a_hidden_post_out(pool: PgPool) {
+    use crate::model::events::{Event, EventType};
+    const UMBRAE: &str = "did:web:mod.example:labeler:aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let uri = hidden_uri();
+    let h = hidden_intake(&pool, HiddenPosts::Read);
+    *h.index.answer.lock().unwrap() = Some(e5_version(&hidden_value()));
+    let u = crate::testing::labelers::umbrae_labeler(
+        &pool,
+        crate::model::labeler::registry::Kind::Moderation,
+        "hidden",
+        UMBRAE,
+    )
+    .await;
+    let labelers = labelers().with_umbrae(u, UMBRAE);
+    let background = Index::default();
+    let mut ev = Event::new(
+        EventType::Comment,
+        Subject::hidden(&uri).unwrap(),
+        "did:plc:umbraemoderatorzaaaaaaaa",
+    );
+    ev.labeler_id = u;
+    ev.comment = Some("seen".to_owned());
+    h.emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM subject_snapshot WHERE uri = $1")
+        .bind(&uri)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 1, "the Umbrae event captured the post from E5");
+    let e5_calls = h.index.hidden_calls.lock().unwrap().len();
+    assert!(e5_calls >= 1);
+
+    // The public labeler's account takedown of the author.
+    let mut takedown = Event::new(
+        EventType::Takedown,
+        Subject::account(AUTHOR).unwrap(),
+        "did:plc:publicmoderatorzaaaaaaaa",
+    );
+    takedown.duration_in_hours = Some(0);
+    let done = h
+        .emit(&takedown, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    assert_eq!(h.index.hidden_calls.lock().unwrap().len(), e5_calls);
+    assert!(background.hidden_calls.lock().unwrap().is_empty());
+    only_posts(&h);
+    let (labeler, path, subject_uri): (i64, String, Option<String>) = sqlx::query_as(
+        "SELECT labeler_id, subject_record_path, subject_uri FROM moderation_event WHERE id = $1",
+    )
+    .bind(done.event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((labeler, path.as_str(), subject_uri), (1, "", None));
+    let flagged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM subject_record_state
+         WHERE uri = $1 AND takedown_reread_next_at <> '-infinity'",
+    )
+    .bind(&uri)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(flagged, 0, "no takedown re-read for the hidden post");
+    assert_eq!(blob_rows(&pool).await, 0);
+    let named: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM enforcement_outbox
+                 WHERE uri = $1 OR $1 = ANY(parent_uris) OR blob_cid = $2)
+              + (SELECT count(*) FROM moderation_event WHERE labeler_id = 1 AND subject_uri = $1)",
+    )
+    .bind(&uri)
+    .bind(BLOB)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(named, 0, "the public labeler's rows never name it");
+}
+
 /// While hidden-post reads are off, an event on a hidden post and a report
 /// carrying one as evidence are refused `HiddenPostsUnavailable` before
 /// anything is read or written; evidence on any other event type is a bug

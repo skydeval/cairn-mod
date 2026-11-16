@@ -445,3 +445,65 @@ async fn a_hidden_posts_versions_go_by_post_only_while_reads_are_on() {
     let sent: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
     assert_eq!(sent, json!({"uri": HIDDEN}));
 }
+
+/// A listing whose parameter is a hidden post's URI goes by `POST`, the URI
+/// in the body and never in the query string, and only once hidden-post
+/// reads are on; a malformed hidden URI is never sent at all.
+#[cfg(feature = "umbrae")]
+#[tokio::test]
+async fn a_listing_by_a_hidden_post_goes_by_post_only_while_reads_are_on() {
+    const REPLY: &str = "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/did:plc:otherzaaaaaaaaaaaaaaaaaa/tools.umbrae.post/3kreplyaaaaa2";
+    let (stub, prism) = stub_prism().await;
+    let page = json!({"posts": [item(REPLY, true)], "cursor": "c2", "degraded": false});
+    stub.script(
+        "POST",
+        &format!("/xrpc/{LIST_NSID}"),
+        [Reply::json(200, &page), Reply::json(200, &page)],
+    );
+    let path = format!("/xrpc/{LIST_NSID}");
+    let off = E5Client::new(prism.clone(), CallClass::Interactive);
+    for by in [
+        ListBy::ReplyParent(HIDDEN.into()),
+        ListBy::QuoteOf(HIDDEN.into()),
+    ] {
+        assert!(matches!(
+            off.list_private_posts(&by, 10, None).await,
+            ListAnswer::Failed(_)
+        ));
+    }
+    assert!(stub.requests_to(&path).is_empty(), "nothing while off");
+    let on = off.with_hidden_reads(true);
+    let malformed = ListBy::ReplyParent("at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/x".into());
+    assert!(matches!(
+        on.list_private_posts(&malformed, 10, None).await,
+        ListAnswer::Failed(_)
+    ));
+    assert!(
+        stub.requests_to(&path).is_empty(),
+        "a malformed URI is never sent"
+    );
+    let ListAnswer::Page { posts, cursor, .. } = on
+        .list_private_posts(&ListBy::ReplyParent(HIDDEN.into()), 100, Some("c1"))
+        .await
+    else {
+        panic!("a page");
+    };
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].uri, REPLY);
+    assert_eq!(cursor.as_deref(), Some("c2"));
+    on.list_private_posts(&ListBy::QuoteOf(HIDDEN.into()), 3, None)
+        .await;
+    let calls = stub.requests_to(&path);
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        assert_eq!(c.method, reqwest::Method::POST);
+        assert_eq!(c.query, None, "the URI never rides in a query string");
+    }
+    let sent: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"replyParent": HIDDEN, "limit": 25, "cursor": "c1"})
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert_eq!(sent, json!({"quoteOf": HIDDEN, "limit": 3}));
+}

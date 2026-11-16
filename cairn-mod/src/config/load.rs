@@ -203,6 +203,7 @@ fn load_service(
         .strict_opt("profile_link", profile_link)?
         .unwrap_or_else(|| super::DEFAULT_PROFILE_LINK.to_owned());
     let horizon_url = s.strict_opt("horizon_url", horizon_url)?;
+    let horizon_origins = horizon_origins(&mut s)?;
     s.finish(out);
     Ok(ServiceConfig {
         mode,
@@ -213,7 +214,33 @@ fn load_service(
         repo_key: id.repo_key,
         profile_link,
         horizon_url,
+        horizon_origins,
     })
+}
+
+/// `[service] horizon_origins`: a list of origins, each held to
+/// [`horizon_url`]'s rule. Never set aside: absent is empty, and a value
+/// that is not a list, or any bad entry, fails the load.
+fn horizon_origins(s: &mut Section) -> Result<Vec<String>, ConfigError> {
+    let items = match s.raw("horizon_origins") {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items,
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("horizon_origins"),
+                "expected a list",
+            ));
+        }
+    };
+    let mut origins = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let key = format!("{}[{i}]", s.path("horizon_origins"));
+        let text = item
+            .as_str()
+            .ok_or_else(|| ConfigError::invalid(&key, "expected a string"))?;
+        origins.push(horizon_url(text).map_err(|e| ConfigError::invalid(&key, e))?);
+    }
+    Ok(origins)
 }
 
 /// `[service] horizon_url`: an https origin (no path, query or fragment),

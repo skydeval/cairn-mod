@@ -327,7 +327,9 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
         .first()
         .filter(|(_, l)| !l.logged_only && !l.delivered)
         .map_or("", |_| LAST_NOT_DELIVERED);
-    let composer = if may_email(s.role) {
+    // An Umbrae labeler sends no email (the server refuses it).
+    let umbrae = crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await;
+    let composer = if may_email(s.role) && !umbrae {
         let draft = Draft {
             did: did.to_owned(),
             ..Draft::default()
@@ -353,7 +355,10 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
 ///
 /// A database error.
 pub async fn panel_for(st: &UiState, s: &Session, subject: &Subject) -> Result<String, Error> {
-    if !matches!(subject.kind(), SubjectKind::Account) || !may_email(s.role) {
+    if !matches!(subject.kind(), SubjectKind::Account)
+        || !may_email(s.role)
+        || crate::model::labeler::umbrae_gate::is_umbrae_id(&st.pool, s.labeler_id).await
+    {
         return Ok(String::new());
     }
     let draft = Draft {
