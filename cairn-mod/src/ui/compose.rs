@@ -319,9 +319,10 @@ pub async fn section_for(st: &UiState, s: &Session, subject: &Subject) -> Result
         ("limit".to_owned(), "25".to_owned()),
     ]);
     let (rows, _) = crate::xrpc::moderation::query_event_rows(&st.pool, s.labeler_id, &p).await?;
+    let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
     let emails: Vec<(String, EmailLine)> = rows
         .iter()
-        .filter_map(|r| email_line(r).map(|l| (when(Some(r.created_at)), l)))
+        .filter_map(|r| email_line(r, privacy).map(|l| (when(Some(r.created_at)), l)))
         .collect();
     let last = emails
         .first()

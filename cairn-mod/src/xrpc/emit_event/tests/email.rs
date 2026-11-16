@@ -70,7 +70,8 @@ fn set_member(r: &Route, member: bool) {
 /// the subject DID, subject line and content; the event stores and serves
 /// them with `isDelivered: true`; the account is told `communicationSent`;
 /// the status row is created `none`; no label or outbox row. Triage may
-/// send. An email without content sends nothing and keeps the caller's
+/// send, and is answered without the body (no `privacy.view`). An email
+/// without content sends nothing and keeps the caller's
 /// `isDelivered`; content on a record subject is refused, nothing sent.
 #[crate::testing::cairn_test]
 async fn a_delivered_email_is_sent_then_recorded(pool: PgPool) {
@@ -85,7 +86,16 @@ async fn a_delivered_email_is_sent_then_recorded(pool: PgPool) {
     .await;
     let ev = &out["event"];
     assert_eq!(ev["subjectLine"], SUBJECT);
-    assert_eq!(ev["content"], CONTENT);
+    // Stored whole, but triage holds no `privacy.view`: the answer, an
+    // event view like any other, leaves the body out.
+    assert!(ev.get("content").is_none(), "{ev}");
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT email_content FROM moderation_event WHERE id = $1")
+            .bind(out["id"].as_i64().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.as_deref(), Some(CONTENT));
     assert_eq!(ev["isDelivered"], true);
     assert_eq!(ev["comment"], "note");
     let sends = mailer.sends();

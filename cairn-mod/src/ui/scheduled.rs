@@ -3,8 +3,10 @@
 //! - `GET /ui/scheduled-actions` ([`screen`]): the stock UI's filters
 //!   (status, all four by default; subjects; starts after; ends before) over
 //!   [`crate::model::scheduled::list`], one card per row: id, status, the
-//!   account (handle from the stored DID document), the policies and comment
-//!   from `eventData`, the execution time or window and its distance from
+//!   account (handle from the stored DID document), the policies, comment
+//!   and email from `eventData` (the body only for a member holding
+//!   `privacy.view`, else its length), the execution time or window and its
+//!   distance from
 //!   now (one database clock read per request), the creator, `updatedAt`
 //!   (the stock UI shows `createdAt` there: a UI difference only), the
 //!   failure reason, `modTool`, and for a due `pending` row the scheduler
@@ -34,6 +36,7 @@ use super::actions::Fields;
 use super::session::Session;
 use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
+use crate::auth::privacy::{self, Privacy};
 use crate::auth::roles::Permission;
 use crate::error::Error;
 use crate::model::scheduled::{self, ListQuery, Row, STATUSES};
@@ -71,6 +74,11 @@ pub struct Card {
     pub policies: String,
     /// The comment, or empty.
     pub comment: String,
+    /// The email's subject, or empty.
+    pub email_subject: String,
+    /// The email's body, or `N characters, hidden` for a member without
+    /// `privacy.view`, or empty.
+    pub email: String,
     /// The execution time or window.
     pub when: String,
     /// Its distance from now.
@@ -213,9 +221,28 @@ fn tool_text(v: Option<&Value>) -> String {
     }
 }
 
-/// A row's card at database time `now`, with the account's `handle`.
-pub fn card(pool: &PgPool, r: &Row, now: DateTime<Utc>, handle: Option<&str>) -> Card {
+/// A row's card at database time `now`, with the account's `handle`, for a
+/// member of `privacy`: the email body only with `privacy.view`.
+pub fn card(
+    pool: &PgPool,
+    r: &Row,
+    now: DateTime<Utc>,
+    handle: Option<&str>,
+    privacy: Privacy,
+) -> Card {
     let data = r.event_data.clone().unwrap_or(Value::Null);
+    let text = |k: &str| {
+        data.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let body = text(privacy::SCHEDULED_EMAIL_CONTENT);
+    let email = if body.is_empty() || privacy.shown() {
+        body
+    } else {
+        privacy::hidden_note(&body)
+    };
     let policies = data
         .get("policies")
         .and_then(Value::as_array)
@@ -247,11 +274,9 @@ pub fn card(pool: &PgPool, r: &Row, now: DateTime<Utc>, handle: Option<&str>) ->
         did: r.did.clone(),
         handle: handle.unwrap_or_default().to_owned(),
         policies,
-        comment: data
-            .get("comment")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        comment: text("comment"),
+        email_subject: text("emailSubject"),
+        email,
         when,
         distance: start.map(|s| distance(s, now)).unwrap_or_default(),
         created_by: r.created_by.clone(),
@@ -334,9 +359,18 @@ pub async fn screen(
         let (rows, cursor) = scheduled::list(&st.pool, s.labeler_id, &lq).await?;
         let dids: Vec<String> = rows.iter().map(|r| r.did.clone()).collect();
         let names = handles(&st.pool, &dids).await?;
+        let privacy = Privacy::of(Some(s.role));
         let cards: Vec<Card> = rows
             .iter()
-            .map(|r| card(&st.pool, r, now, names.get(&r.did).map(String::as_str)))
+            .map(|r| {
+                card(
+                    &st.pool,
+                    r,
+                    now,
+                    names.get(&r.did).map(String::as_str),
+                    privacy,
+                )
+            })
             .collect();
         let next = cursor.filter(|_| rows.len() as i64 == PAGE).map(|c| {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -491,7 +525,7 @@ pub async fn subject_section(
         match scheduled::pending_for(pool, s.labeler_id, subject.did()).await? {
             Some(r) => {
                 let now = crate::xrpc::compat::db_now(pool).await?;
-                Some(card(pool, &r, now, None))
+                Some(card(pool, &r, now, None, Privacy::of(Some(s.role))))
             }
             None => None,
         }

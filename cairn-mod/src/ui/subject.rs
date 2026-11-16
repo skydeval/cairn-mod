@@ -1416,7 +1416,8 @@ pub(crate) async fn view_for(
     ];
     let (rows, _) =
         moderation::query_event_rows(&st.pool, labeler_id, &Params::from_pairs(p)).await?;
-    v.events = rows.iter().map(event_line).collect();
+    let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
+    v.events = rows.iter().map(|r| event_line(r, privacy)).collect();
     Ok(v)
 }
 

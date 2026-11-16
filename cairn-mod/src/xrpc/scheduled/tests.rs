@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::*;
+use crate::auth::privacy::Privacy;
 use crate::auth::roles::Role;
 use crate::auth::service::tests::Issuer;
 use crate::config::Mode;
@@ -230,7 +231,7 @@ async fn schedule_in_kryphocron_only(pool: PgPool) {
     assert_eq!(q.len(), 2);
     let v = q
         .iter()
-        .map(scheduled::view)
+        .map(|r| scheduled::view(r, Privacy::Shown))
         .find(|v| v["did"] == AUTHOR)
         .unwrap();
     assert_eq!(v["createdBy"], MODERATOR);
@@ -287,7 +288,7 @@ async fn schedule_in_kryphocron_only(pool: PgPool) {
     let rows = crate::xrpc::moderation::event_rows_by_ids(&pool, &[1, 2])
         .await
         .unwrap();
-    let ev = crate::xrpc::moderation::event_view(&rows[0]);
+    let ev = crate::xrpc::moderation::event_view(&rows[0], Privacy::Shown);
     assert_eq!(
         ev["event"],
         json!({"$type": "tools.ozone.moderation.defs#scheduleTakedownEvent", "comment": "why",
@@ -671,11 +672,11 @@ async fn emit_event_logs_the_two_types_only(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        crate::xrpc::moderation::event_view(&rows[0])["event"]["executeAt"],
+        crate::xrpc::moderation::event_view(&rows[0], Privacy::Shown)["event"]["executeAt"],
         "2030-01-01T00:00:00.999Z"
     );
     assert_eq!(
-        crate::xrpc::moderation::event_view(&rows[1])["event"],
+        crate::xrpc::moderation::event_view(&rows[1], Privacy::Shown)["event"],
         json!({"$type": "tools.ozone.moderation.defs#cancelScheduledTakedownEvent",
                "comment": "c"})
     );

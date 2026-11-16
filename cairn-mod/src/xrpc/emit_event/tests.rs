@@ -1012,3 +1012,62 @@ async fn a_labels_blob_cids_are_checked_against_the_record(pool: PgPool) {
         .unwrap();
     assert_eq!(snapshot, "matched", "an untracked subject is snapshotted");
 }
+
+/// The types cairn does not write yet are gated by their own permissions
+/// first (a role without it is `401`), and then refused `400
+/// UnsupportedEvent` for every caller, the owner included.
+#[test]
+fn the_types_not_written_yet_are_gated_then_refused() {
+    use crate::model::subject::Subject;
+    let account = Subject::account(AUTHOR).unwrap();
+    let feedgen =
+        Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
+    let cases: [(EventType, &Subject, &[Role]); 8] = [
+        (EventType::Divert, &account, &[Role::Admin, Role::Moderator]),
+        (EventType::Divert, &feedgen, &[Role::Admin]),
+        (
+            EventType::AgeAssuranceOverride,
+            &account,
+            &[Role::Admin, Role::Moderator],
+        ),
+        (
+            EventType::AgeAssurancePurge,
+            &account,
+            &[Role::Admin, Role::Moderator],
+        ),
+        (EventType::RevokeAccountCredentials, &account, &[Role::Admin]),
+        (
+            EventType::AgeAssurance,
+            &account,
+            &[Role::Admin, Role::Moderator, Role::Triage],
+        ),
+        (
+            EventType::Account,
+            &account,
+            &[Role::Admin, Role::Moderator, Role::Triage],
+        ),
+        (
+            EventType::Record,
+            &account,
+            &[Role::Admin, Role::Moderator, Role::Triage],
+        ),
+    ];
+    for (kind, subject, pass) in cases {
+        let ev = Event::new(kind, subject.clone(), MODERATOR);
+        for r in Role::ALL {
+            let want = if pass.contains(&r) {
+                (400, "UnsupportedEvent".to_owned())
+            } else {
+                (401, "AuthenticationRequired".to_owned())
+            };
+            let err = authorize_live(Some(r.into()), &ev).unwrap_err();
+            assert_eq!(status_of(&err), want, "{kind:?} as {r}");
+        }
+        let err = authorize_live(Some(Grants::owner()), &ev).unwrap_err();
+        assert_eq!(
+            status_of(&err),
+            (400, "UnsupportedEvent".to_owned()),
+            "{kind:?} as owner"
+        );
+    }
+}

@@ -261,6 +261,7 @@ async fn a_lossless_mod_tool_is_kept_and_served(pool: PgPool) {
         &pool,
         crate::model::labeler::PRIMARY,
         &crate::xrpc::moderation::Params::parse(Some("modTool=scorer")),
+        crate::auth::privacy::Privacy::Shown,
     )
     .await
     .unwrap();

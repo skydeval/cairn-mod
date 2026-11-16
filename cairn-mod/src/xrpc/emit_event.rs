@@ -14,9 +14,15 @@
 //! 3. **the role**: triage+ for report, acknowledge, escalate,
 //!    comment, tag and resolveAppeal; moderator+ for label, takedown,
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
-//!    takedown and reversal, and for a `!` system label on one. A role
-//!    failure is `401 AuthenticationRequired`, so it runs before the value
-//!    checks: a triage session's label naming `!takedown` is `401`;
+//!    takedown and reversal, and for a `!` system label on one. The types
+//!    cairn does not write yet have their gates here too: `divert` (and
+//!    the follow-up takedown's), `age_assurance.override`,
+//!    `age_assurance.purge`, `credentials.revoke`, and `cases.triage` for
+//!    the user flow's age-assurance event and the hosting events; past the
+//!    gate they are refused `400 UnsupportedEvent` until they are written
+//!    live. A role failure is `401 AuthenticationRequired`, so it runs
+//!    before the value checks: a triage session's label naming `!takedown`
+//!    is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
 //!    UseTakedownEvent`, a created value must be configured or a system
 //!    value, label values carry no space, comma, semicolon or quote; a
@@ -32,7 +38,8 @@
 //!
 //! After a commit whose outbox rows changed, the pusher is kicked. The
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
-//! present, `[]` when it has none).
+//! present, `[]` when it has none), an email's body only for a caller
+//! holding `privacy.view` ([`crate::auth::privacy`]).
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -58,6 +65,7 @@ use super::input::{DEFAULT_JSON_LIMIT, read_json};
 use super::moderation::{event_rows_by_ids, event_view};
 #[cfg(test)]
 use crate::auth::roles::Role;
+use crate::auth::privacy::Privacy;
 use crate::auth::roles::{self, Grants};
 use crate::clients::pds::RecordSource;
 use crate::communication::send::Mailer;
@@ -369,18 +377,32 @@ fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
         // Logged only, triage+ as in Ozone.
         | EventType::ScheduleTakedown
         | EventType::CancelScheduledTakedown => roles::require(role, P::CasesTriage),
-        // Never parsed from the wire yet (`EventType::written_live`).
-        EventType::Divert
-        | EventType::AgeAssurance
-        | EventType::AgeAssuranceOverride
-        | EventType::AgeAssurancePurge
-        | EventType::RevokeAccountCredentials
+        // `divert`, and its follow-up takedown's own check.
+        EventType::Divert => roles::authorize_divert(role, &ev.subject),
+        EventType::AgeAssuranceOverride => roles::require(role, P::AgeAssuranceOverride),
+        EventType::AgeAssurancePurge => roles::require(role, P::AgeAssurancePurge),
+        EventType::RevokeAccountCredentials => roles::require(role, P::CredentialsRevoke),
+        // The user flow's own event and the hosting events: bookkeeping.
+        EventType::AgeAssurance
         | EventType::Account
         | EventType::Identity
-        | EventType::Record => Err(XrpcError::bad_request(
+        | EventType::Record => roles::require(role, P::CasesTriage),
+    }
+}
+
+/// Step 3: [`authorize`], then the types cairn does not write yet
+/// (`EventType::written_live`) refused, whoever asks. The wire's parse
+/// refuses them first; this keeps every other caller of the service layer
+/// to the same rule.
+fn authorize_live(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
+    let g = authorize(role, ev)?;
+    if ev.kind.written_live() {
+        Ok(g)
+    } else {
+        Err(XrpcError::bad_request(
             "UnsupportedEvent",
             "this event type is not supported",
-        )),
+        ))
     }
 }
 
@@ -480,7 +502,7 @@ pub async fn admit_event<M, I, R, A, D>(
     let raw_action = input.report_action.clone();
     let (mut ev, raw_cids, mod_tool) = parse(input, &caller.did)?;
     st.app.chat_gate.check(&ev.subject)?;
-    let role = authorize(caller.role, &ev)?;
+    let role = authorize_live(caller.role, &ev)?;
     check_values(
         &mut ev,
         &raw_cids,
@@ -513,7 +535,7 @@ pub fn admit_parsed<M, I, R, A, D>(
     raw_cids: &[String],
 ) -> Result<(), XrpcError> {
     st.app.chat_gate.check(&ev.subject)?;
-    authorize(role, ev)?;
+    authorize_live(role, ev)?;
     // A UI event acts for its selected labeler, so its
     // values are that labeler's active definitions and reasons.
     let (reasons, values) = match st.app.registry.entry(ev.labeler_id) {
@@ -617,5 +639,9 @@ where
     let rows = event_rows_by_ids(&pool, &[emitted.event_id])
         .await
         .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
-    rows.first().map(event_view).ok_or_else(XrpcError::internal)
+    // The answer is an event view like any other: the caller's own email's
+    // body only with `privacy.view`.
+    rows.first()
+        .map(|r| event_view(r, Privacy::of(Some(role))))
+        .ok_or_else(XrpcError::internal)
 }

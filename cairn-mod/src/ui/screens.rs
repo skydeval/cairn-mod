@@ -36,6 +36,7 @@ use serde::Deserialize;
 
 use super::status::StatusView;
 use super::{UiState, no_store, page, render, signed_in};
+use crate::auth::privacy::Privacy;
 use crate::error::Error;
 use crate::model::subject::{StatusKey, keys, sql};
 use crate::xrpc::compat;
@@ -504,8 +505,12 @@ pub struct EventLine {
 pub struct EmailLine {
     /// The subject line.
     pub subject_line: String,
-    /// The stored content, shown as source text.
+    /// The stored content, shown as source text; `None` when none is
+    /// stored or the member lacks `privacy.view`.
     pub content: Option<String>,
+    /// In place of a stored body the member may not read: `N characters,
+    /// hidden`; else empty.
+    pub hidden: String,
     /// `isDelivered`.
     pub delivered: bool,
     /// No content stored: "Logged only; nothing was sent by cairn".
@@ -519,8 +524,9 @@ pub struct EmailLine {
 /// The badge of an email logged without content.
 pub const LOGGED_ONLY: &str = "Logged only; nothing was sent by cairn";
 
-/// An email event's block, from its row.
-pub fn email_line(r: &EventRow) -> Option<EmailLine> {
+/// An email event's block, from its row, for a member of `privacy`: the
+/// body only with `privacy.view`, else its length.
+pub fn email_line(r: &EventRow, privacy: Privacy) -> Option<EmailLine> {
     if r.action != "modEventEmail" {
         return None;
     }
@@ -534,9 +540,14 @@ pub fn email_line(r: &EventRow) -> Option<EmailLine> {
     if let Some(t) = r.strike_expires_at {
         strikes.push(format!("expire {}", when(Some(t))));
     }
+    let (content, hidden) = match &r.email_content {
+        Some(c) if !privacy.shown() => (None, crate::auth::privacy::hidden_note(c)),
+        c => (c.clone(), String::new()),
+    };
     Some(EmailLine {
         subject_line: r.email_subject_line.clone().unwrap_or_default(),
-        content: r.email_content.clone(),
+        content,
+        hidden,
         delivered: r.email_is_delivered.unwrap_or(false),
         logged_only: r.email_content.is_none(),
         policies: moderation::split_policies(r.policies.as_deref()).join(", "),
@@ -544,8 +555,8 @@ pub fn email_line(r: &EventRow) -> Option<EmailLine> {
     })
 }
 
-/// An event row as the screens list it.
-pub fn event_line(r: &EventRow) -> EventLine {
+/// An event row as the screens list it, for a member of `privacy`.
+pub fn event_line(r: &EventRow, privacy: Privacy) -> EventLine {
     let mut detail = Vec::new();
     for (sign, vals) in [
         ("+", &r.create_label_vals),
@@ -578,7 +589,7 @@ pub fn event_line(r: &EventRow) -> EventLine {
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
         batch: batch_link(r.mod_tool.as_deref()),
-        email: email_line(r),
+        email: email_line(r, privacy),
     }
 }
 
@@ -690,7 +701,8 @@ async fn events_screen(
             Ok(r) => r,
             Err(e) => return failed(e),
         };
-    let lines: Vec<EventLine> = rows.iter().map(event_line).collect();
+    let privacy = Privacy::of(Some(s.role));
+    let lines: Vec<EventLine> = rows.iter().map(|r| event_line(r, privacy)).collect();
     let next = next.map(|c| {
         href(
             "/ui/events",

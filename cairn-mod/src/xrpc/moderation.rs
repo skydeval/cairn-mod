@@ -48,7 +48,8 @@ use super::compat::{
     self, DEFS, INVALID_HANDLE, RecordForm, STATUS_COLUMNS, STATUS_FROM, StatusRow, time,
 };
 use super::{AppState, caller};
-use crate::auth::roles::{Permission, require};
+use crate::auth::privacy::{self, Privacy};
+use crate::auth::roles::{Grants, Permission, require};
 use crate::clients::did::Freshness;
 use crate::error::{Error, XrpcError};
 use crate::model::subject::{Subject, SubjectKind, sql};
@@ -221,12 +222,12 @@ fn internal(e: impl Into<Error>) -> Response {
     e.into_response()
 }
 
-async fn viewer(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<(), Response> {
+/// The caller's grants, when it may read (`cases.view`).
+async fn viewer(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<Grants, Response> {
     let c = caller(st, headers, nsid)
         .await
         .map_err(IntoResponse::into_response)?;
-    require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)?;
-    Ok(())
+    require(c.role, Permission::CasesView).map_err(IntoResponse::into_response)
 }
 
 fn record_not_found(uri: &str) -> Response {
@@ -829,8 +830,16 @@ fn event_from() -> String {
     )
 }
 
-/// The `event` object of a `modEventView`.
-pub fn event_object(r: &EventRow) -> Value {
+/// The `event` object of a `modEventView`, without the fields `privacy`
+/// hides ([`crate::auth::privacy`]).
+pub fn event_object(r: &EventRow, privacy: Privacy) -> Value {
+    let mut ev = event_object_whole(r);
+    privacy::redact_event_object(privacy, &r.action, &mut ev);
+    ev
+}
+
+/// The `event` object as stored, every field.
+fn event_object_whole(r: &EventRow) -> Value {
     let mut ev = json!({"$type": format!("{DEFS}#{}", r.action)});
     if let Some(c) = &r.comment {
         ev["comment"] = c.clone().into();
@@ -944,11 +953,11 @@ pub fn event_object(r: &EventRow) -> Value {
     ev
 }
 
-/// `modEventView`.
-pub fn event_view(r: &EventRow) -> Value {
+/// `modEventView`, for a reader of `privacy`.
+pub fn event_view(r: &EventRow, privacy: Privacy) -> Value {
     let mut v = json!({
         "id": r.id,
-        "event": event_object(r),
+        "event": event_object(r, privacy),
         "subject": compat::subject_lex(&r.key.view_subject(&r.meta), r.subject_cid.as_deref()),
         "subjectBlobCids": r.subject_blob_cids,
         "createdBy": r.created_by,
@@ -990,7 +999,8 @@ pub(crate) async fn event_rows_by_ids(
         .collect())
 }
 
-/// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space.
+/// The `queryEvents` answer for `p` in labeler `labeler_id`'s case space,
+/// for a reader of `privacy`.
 ///
 /// # Errors
 ///
@@ -999,9 +1009,10 @@ pub async fn query_events_page(
     pool: &sqlx::PgPool,
     labeler_id: i64,
     p: &Params,
+    privacy: Privacy,
 ) -> Result<Value, Error> {
     let (rows, next) = query_event_rows(pool, labeler_id, p).await?;
-    let events: Vec<Value> = rows.iter().map(event_view).collect();
+    let events: Vec<Value> = rows.iter().map(|r| event_view(r, privacy)).collect();
     let mut body = json!({"events": events});
     if let Some(c) = next {
         body["cursor"] = c.into();
@@ -1212,10 +1223,18 @@ pub async fn query_events(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = viewer(&st, &headers, QUERY_EVENTS).await {
-        return r;
-    }
-    match query_events_page(&st.pool, st.origin.labeler_id, &Params::parse(q.as_deref())).await {
+    let g = match viewer(&st, &headers, QUERY_EVENTS).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    match query_events_page(
+        &st.pool,
+        st.origin.labeler_id,
+        &Params::parse(q.as_deref()),
+        Privacy::of(Some(g)),
+    )
+    .await
+    {
         Ok(v) => axum::Json(v).into_response(),
         Err(e) => internal(e),
     }
@@ -1228,9 +1247,10 @@ pub async fn get_event(
     headers: HeaderMap,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Err(r) = viewer(&st, &headers, GET_EVENT).await {
-        return r;
-    }
+    let g = match viewer(&st, &headers, GET_EVENT).await {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
     let id = match Params::parse(q.as_deref()).int("id") {
         Ok(Some(id)) => id,
         Ok(None) => return XrpcError::invalid_request("id is required").into_response(),
@@ -1255,7 +1275,7 @@ pub async fn get_event(
         Ok(s) => s,
         Err(e) => return internal(e),
     };
-    let mut v = event_view(&row);
+    let mut v = event_view(&row, Privacy::of(Some(g)));
     v["subject"] = subject;
     v["subjectBlobs"] = json!([]);
     axum::Json(v).into_response()

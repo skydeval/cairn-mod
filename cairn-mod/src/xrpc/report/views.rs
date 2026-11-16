@@ -31,6 +31,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
+use crate::auth::privacy::Privacy;
 use crate::error::Error;
 use crate::model::record::{decode_block, value_to_json};
 use crate::model::reports::{ACTIVITY_TYPE_PREFIX, ActivityType};
@@ -385,13 +386,17 @@ pub fn resolution(
 }
 
 /// `tools.ozone.report.defs#reportView` of `r`. `actions` (the linked
-/// events as `modEventView`s) only when `with_actions` (`getReport`,
-/// `reassignQueue`) and there are some.
+/// events as `modEventView`s, for a reader of that privacy) only when
+/// `actions` is set (`getReport`, `reassignQueue`) and there are some.
 ///
 /// # Errors
 ///
 /// A database error.
-pub async fn report_view(st: &AppState, r: &ReportRow, with_actions: bool) -> Result<Value, Error> {
+pub async fn report_view(
+    st: &AppState,
+    r: &ReportRow,
+    actions: Option<Privacy>,
+) -> Result<Value, Error> {
     let pool = &st.pool;
     let mut v = json!({
         "id": r.id,
@@ -443,10 +448,15 @@ pub async fn report_view(st: &AppState, r: &ReportRow, with_actions: bool) -> Re
     {
         v["queue"] = queue_view(&q, QueueStats::Placeholder);
     }
-    if with_actions && let Some(ids) = r.action_event_ids.as_deref().filter(|i| !i.is_empty()) {
+    if let Some(privacy) = actions
+        && let Some(ids) = r.action_event_ids.as_deref().filter(|i| !i.is_empty())
+    {
         let rows = moderation::event_rows_by_ids(pool, ids).await?;
         if !rows.is_empty() {
-            v["actions"] = rows.iter().map(moderation::event_view).collect();
+            v["actions"] = rows
+                .iter()
+                .map(|e| moderation::event_view(e, privacy))
+                .collect();
         }
     }
     Ok(v)
@@ -508,7 +518,7 @@ pub async fn activity_view(
     if with_report
         && let Some(r) = report_by_id(&st.pool, st.origin.labeler_id, a.report_id).await?
     {
-        v["report"] = report_view(st, &r, false).await?;
+        v["report"] = report_view(st, &r, None).await?;
     }
     Ok(v)
 }

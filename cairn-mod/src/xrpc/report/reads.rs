@@ -223,7 +223,7 @@ pub async fn query_reports_page(
     let (rows, next) = query_report_rows(&st.pool, st.origin.labeler_id, p).await?;
     let mut reports = Vec::with_capacity(rows.len());
     for r in &rows {
-        reports.push(report_view(st, r, false).await?);
+        reports.push(report_view(st, r, None).await?);
     }
     let mut body = json!({"reports": reports});
     if let Some(c) = next {
@@ -247,10 +247,12 @@ pub async fn get_report_view(
     role: impl Into<Grants>,
     id: i64,
 ) -> Result<Value, Error> {
+    let role: Grants = role.into();
     let report = report_by_id(&st.pool, st.origin.labeler_id, id).await?;
     let access = QueueAccess::for_caller(&st.pool, did, role).await?;
+    let privacy = crate::auth::privacy::Privacy::of(Some(role));
     match report {
-        Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, true).await?),
+        Some(r) if access.can_access(r.queue_id) => Ok(report_view(st, &r, Some(privacy)).await?),
         _ => Err(not_found(format!("Report not found: {id}")).into()),
     }
 }
@@ -306,7 +308,7 @@ pub async fn latest_report_view(st: &AppState) -> Result<Value, Error> {
     .fetch_optional(&st.pool)
     .await?;
     match row {
-        Some(r) => Ok(json!({"report": report_view(st, &r, false).await?})),
+        Some(r) => Ok(json!({"report": report_view(st, &r, None).await?})),
         None => Err(not_found("No report found".to_owned()).into()),
     }
 }

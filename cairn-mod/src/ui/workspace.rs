@@ -477,7 +477,14 @@ pub async fn screen(
                 && let Some(r) =
                     crate::model::scheduled::pending_for(&st.pool, s.labeler_id, &subject).await?
             {
-                let c = super::scheduled::card(&st.pool, &r, now, None);
+                // Only the time and distance are shown, never the email.
+                let c = super::scheduled::card(
+                    &st.pool,
+                    &r,
+                    now,
+                    None,
+                    crate::auth::privacy::Privacy::of(Some(s.role)),
+                );
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
             }
             list.push(Item {

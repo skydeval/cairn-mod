@@ -26,6 +26,8 @@
 {% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
 {% if !c.policies.is_empty() %}<div class="fact"><span class="l">Policies</span><span class="v">{{ c.policies }}</span></div>{% endif %}
 {% if !c.comment.is_empty() %}<div class="fact"><span class="l">Comment</span><span class="v">{{ c.comment }}</span></div>{% endif %}
+{% if !c.email_subject.is_empty() %}<div class="fact"><span class="l">Email subject</span><span class="v">{{ c.email_subject }}</span></div>{% endif %}
+{% if !c.email.is_empty() %}<div class="fact"><span class="l">Email</span><span class="v email-content">{{ c.email }}</span></div>{% endif %}
 <div class="fact"><span class="l">Created by</span><span class="v"><code>{{ c.created_by }}</code></span></div>
 <div class="fact"><span class="l">Last update</span><span class="v">{{ c.updated_at }}</span></div>
 {% if !c.failure.is_empty() %}<div class="fact"><span class="l">Failure</span><span class="v bad">{{ c.failure }}</span></div>{% endif %}

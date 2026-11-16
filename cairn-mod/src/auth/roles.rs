@@ -602,6 +602,33 @@ pub fn authorize_takedown(grants: Option<Grants>, subject: &Subject) -> Result<G
     }
 }
 
+/// The check for a divert of `subject`'s blobs: `divert`, and then exactly
+/// what its follow-up takedown needs ([`authorize_takedown`]), so a divert
+/// never reaches a takedown its caller could not make.
+///
+/// # Errors
+///
+/// `401 AuthenticationRequired`.
+pub fn authorize_divert(grants: Option<Grants>, subject: &Subject) -> Result<Grants, XrpcError> {
+    let g = require(grants, Permission::Divert)?;
+    authorize_takedown(Some(g), subject)
+}
+
+/// The most messages `getMessageContext` serves on each side of a reported
+/// message.
+pub const MESSAGE_CONTEXT_MAX: u32 = 5;
+
+/// `getMessageContext`'s window on each side for a caller with `grants`
+/// who asked for `requested`: capped at [`MESSAGE_CONTEXT_MAX`] with
+/// `chat.context`, else 0 (the reported message alone).
+pub fn message_context_window(grants: Grants, requested: u32) -> u32 {
+    if grants.has(Permission::ChatContext) {
+        requested.min(MESSAGE_CONTEXT_MAX)
+    } else {
+        0
+    }
+}
+
 /// The check for a label event on `subject` that creates `create` and
 /// negates `negate`: `labels.apply`; `labels.system` for a `!` value
 /// (not `!takedown` / `!suspend`); and `takedowns.feedgen` for one on a feed
@@ -632,15 +659,39 @@ pub fn authorize_label_event<'a>(
     }
 }
 
-/// One permission check of the code, with the least original role that
-/// passed it. The token-tier
-/// checks are [`TOKEN_CHECKS`].
+/// Which built-in roles pass a call site: the gate matrix's columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passes {
+    /// A gate from before roles became rows: the least of the three
+    /// original roles that passed it, and every stronger one. The built-in
+    /// `verifier` passes it only when it checks `cases.view` (the verifier
+    /// reaches verification and the reads only, a declared narrowing of
+    /// Ozone, whose verifier passes its moderator gate).
+    AtLeast(Role),
+    /// A gate of a permission added with the verifier role: exactly the
+    /// built-ins listed (the owner always).
+    Held(&'static [Role]),
+}
+
+impl Passes {
+    /// Whether the built-in `r` passes a site of this kind that checks `p`.
+    pub fn built_in(self, r: Role, p: Permission) -> bool {
+        match self {
+            Self::AtLeast(_) if r == Role::Verifier => p == Permission::CasesView,
+            Self::AtLeast(least) => r >= least,
+            Self::Held(list) => list.contains(&r),
+        }
+    }
+}
+
+/// One permission check of the code, with the built-in roles that pass it.
+/// The token-tier checks are [`TOKEN_CHECKS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallSite {
     /// Where it is.
     pub site: &'static str,
-    /// The least role that passed it before roles became rows.
-    pub before: Role,
+    /// The built-ins that pass it.
+    pub passes: Passes,
     /// The permission it checks now.
     pub permission: Permission,
 }
@@ -648,13 +699,22 @@ pub struct CallSite {
 const fn site(site: &'static str, before: Role, permission: Permission) -> CallSite {
     CallSite {
         site,
-        before,
+        passes: Passes::AtLeast(before),
         permission,
     }
 }
 
-/// Every permission check of the XRPC and UI surfaces. Each built-in role
-/// passes a site exactly when its role passed it before
+const fn held(site: &'static str, holders: &'static [Role], permission: Permission) -> CallSite {
+    CallSite {
+        site,
+        passes: Passes::Held(holders),
+        permission,
+    }
+}
+
+/// Every permission check of the XRPC and UI surfaces: the gate matrix.
+/// Each built-in role passes a site exactly when its column says so, the
+/// three original roles as they did before roles became rows
 /// (`the_built_in_roles_reproduce_every_call_site`).
 pub const CALL_SITES: &[CallSite] = {
     use Permission as P;
@@ -699,11 +759,58 @@ pub const CALL_SITES: &[CallSite] = {
             T,
             P::CasesTriage,
         ),
+        // The types cairn does not write yet: gated, then refused.
+        held(
+            "xrpc/emit_event.rs authorize: modEventDivert (then authorize_takedown)",
+            &[A, M],
+            P::Divert,
+        ),
+        held(
+            "xrpc/emit_event.rs authorize: ageAssuranceOverrideEvent",
+            &[A, M],
+            P::AgeAssuranceOverride,
+        ),
+        held(
+            "xrpc/emit_event.rs authorize: ageAssurancePurgeEvent",
+            &[A, M],
+            P::AgeAssurancePurge,
+        ),
+        held(
+            "xrpc/emit_event.rs authorize: revokeAccountCredentialsEvent",
+            &[A],
+            P::CredentialsRevoke,
+        ),
+        site(
+            "xrpc/emit_event.rs authorize: ageAssuranceEvent, accountEvent, identityEvent, recordEvent",
+            T,
+            P::CasesTriage,
+        ),
         site("xrpc/get_subjects.rs getSubjects", T, P::CasesView),
         site(
             "xrpc/moderation.rs reads (queryStatuses, queryEvents, getEvent, getRecord(s), getRepo(s), searchRepos)",
             T,
             P::CasesView,
+        ),
+        // `privacy.view` (auth/privacy.rs): the fields left out without it.
+        held(
+            "xrpc/moderation.rs queryEvents, getEvent, and emit_event.rs's answer: an email's content, an ageAssuranceEvent's IPs and user agents",
+            &[A, M],
+            P::PrivacyView,
+        ),
+        held(
+            "xrpc/report/views.rs getReport, reassignQueue: the same fields in actions",
+            &[A, M],
+            P::PrivacyView,
+        ),
+        held(
+            "xrpc/scheduled.rs listScheduledActions: eventData.emailContent",
+            &[A, M],
+            P::PrivacyView,
+        ),
+        held(
+            "auth/roles.rs message_context_window: getMessageContext's window above 0",
+            &[A, M],
+            P::ChatContext,
         ),
         site("xrpc/server.rs getConfig", T, P::CasesView),
         site(
@@ -835,6 +942,16 @@ pub const CALL_SITES: &[CallSite] = {
         site("ui/safelink.rs link-rule edits", M, P::Safelink),
         site("ui/standing.rs mute reporter", M, P::Mutes),
         site("ui/scheduled.rs cancel", M, P::Scheduled),
+        held(
+            "ui/screens.rs email_line: email bodies on the Events screen, the subject history and the Communication section",
+            &[A, M],
+            P::PrivacyView,
+        ),
+        held(
+            "ui/scheduled.rs card: a scheduled takedown's email body",
+            &[A, M],
+            P::PrivacyView,
+        ),
         site(
             "ui/workspace.rs takedown and scheduled takedown",
             M,

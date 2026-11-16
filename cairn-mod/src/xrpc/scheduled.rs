@@ -13,7 +13,8 @@
 //!   request is admitted. It carries the intake's source clients, so it is
 //!   its own router ([`routes`]), merged by `cairn serve`.
 //! - `listScheduledActions` (triage+, a POST as in Ozone): read only, no E1,
-//!   E5, prism or PDS call.
+//!   E5, prism or PDS call; a scheduled takedown's `eventData.emailContent`
+//!   only for a caller holding `privacy.view`.
 //! - `cancelScheduledActions` (moderator+): restorative, no E1 call.
 //!
 //! Every endpoint is on the public origin only.
@@ -197,13 +198,15 @@ pub async fn list_scheduled_actions(
 ) -> Response {
     let r = async {
         let c = caller(&st, &headers, LIST_SCHEDULED_ACTIONS).await?;
-        require(c.role, Permission::CasesView)?;
+        let g = require(c.role, Permission::CasesView)?;
         let raw: RawList = read_json(&body, DEFAULT_JSON_LIMIT)?;
         let q = ListQuery::parse(&raw)?;
         let (rows, cursor) = scheduled::list(&st.pool, st.origin.labeler_id, &q)
             .await
             .map_err(|e| crate::error::Error::from(e).to_xrpc())?;
-        let mut v = json!({"actions": rows.iter().map(scheduled::view).collect::<Vec<_>>()});
+        let privacy = crate::auth::privacy::Privacy::of(Some(g));
+        let actions: Vec<Value> = rows.iter().map(|r| scheduled::view(r, privacy)).collect();
+        let mut v = json!({"actions": actions});
         if let Some(c) = cursor {
             v["cursor"] = c.into();
         }

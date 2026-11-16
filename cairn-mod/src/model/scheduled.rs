@@ -700,14 +700,17 @@ impl Row {
     }
 }
 
-/// `scheduledActionView` (): optional fields only when
-/// set; datetimes at millisecond precision in UTC.
-pub fn view(r: &Row) -> Value {
+/// `scheduledActionView` () for a reader of `privacy`:
+/// optional fields only when set; datetimes at millisecond precision in
+/// UTC; `eventData.emailContent` only with `privacy.view`.
+pub fn view(r: &Row, privacy: crate::auth::privacy::Privacy) -> Value {
     let t = crate::xrpc::compat::time;
+    let mut data = r.event_data.clone().unwrap_or_else(|| json!({}));
+    crate::auth::privacy::redact_event_data(privacy, &mut data);
     let mut v = json!({
         "id": r.id,
         "action": r.action,
-        "eventData": r.event_data.clone().unwrap_or_else(|| json!({})),
+        "eventData": data,
         "did": r.did,
         "randomizeExecution": r.randomize_execution,
         "createdBy": r.created_by,

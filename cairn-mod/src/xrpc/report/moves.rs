@@ -371,7 +371,7 @@ pub async fn reassign_queue(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (did, _) = match member(&st, &headers, REASSIGN_QUEUE).await {
+    let (did, role) = match member(&st, &headers, REASSIGN_QUEUE).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -395,7 +395,8 @@ pub async fn reassign_queue(
         let row = report_by_id(&st.pool, st.origin.labeler_id, input.report_id)
             .await?
             .ok_or_else(XrpcError::internal)?;
-        Ok::<_, Error>(json!({"report": report_view(&st, &row, true).await?}))
+        let privacy = crate::auth::privacy::Privacy::of(Some(role));
+        Ok::<_, Error>(json!({"report": report_view(&st, &row, Some(privacy)).await?}))
     }
     .await;
     match r {

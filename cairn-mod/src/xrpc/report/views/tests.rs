@@ -96,8 +96,8 @@ async fn every_view(e: &Env, reports: &[i64], activities: &[i64], q: i32) -> Vec
     let mut out = Vec::new();
     for id in reports {
         let r = report_by_id(pool, 1, *id).await.unwrap().unwrap();
-        out.push(report_view(&e.state, &r, true).await.unwrap());
-        out.push(report_view(&e.state, &r, false).await.unwrap());
+        out.push(report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap());
+        out.push(report_view(&e.state, &r, None).await.unwrap());
     }
     for id in activities {
         let a = activity_row(pool, *id).await;
@@ -218,7 +218,7 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
 
     // The author has a stored DID document, no profile record yet.
-    let v = report_view(&e.state, &r, false).await.unwrap();
+    let v = report_view(&e.state, &r, None).await.unwrap();
     assert_eq!(
         v["subject"]["profile"],
         json!({"$type": "app.bsky.actor.defs#profileViewDetailed", "did": AUTHOR, "handle": "author.example"})
@@ -245,7 +245,7 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
         .from_pds()
         .insert(&pool)
         .await;
-    let v = report_view(&e.state, &r, false).await.unwrap();
+    let v = report_view(&e.state, &r, None).await.unwrap();
     assert_eq!(v["subject"]["profile"]["displayName"], "Author Name");
     assert_eq!(v["subject"]["profile"]["description"], "about me");
     assert!(v["subject"]["profile"].get("avatar").is_none());
@@ -259,7 +259,7 @@ async fn profile_exactly_for_dids_with_a_stored_account_snapshot(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let v = report_view(&e.state, &r, false).await.unwrap();
+    let v = report_view(&e.state, &r, None).await.unwrap();
     assert_eq!(v["reporter"]["profile"]["handle"], "handle.invalid");
     assert!(v["reporter"]["repo"].is_object());
 }
@@ -272,7 +272,7 @@ async fn report_view_fields(pool: PgPool) {
     let q = queue(&pool, "q").await;
     let id = report(&pool, s.events[2], &s.public, q).await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, true).await.unwrap();
+    let v = report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap();
     assert_eq!(v["id"], id);
     assert_eq!(v["eventId"], s.events[2]);
     assert_eq!(v["status"], "open");
@@ -318,7 +318,7 @@ async fn report_view_fields(pool: PgPool) {
     )
     .await;
     let r = report_by_id(&pool, 1, id).await.unwrap().unwrap();
-    let v = report_view(&e.state, &r, true).await.unwrap();
+    let v = report_view(&e.state, &r, Some(Privacy::Shown)).await.unwrap();
     assert_eq!(v["resolutionTimeSec"], 90);
     assert_eq!(v["priorityTargetMet"], false);
     assert_eq!(v["priorityLevel"], "high");
