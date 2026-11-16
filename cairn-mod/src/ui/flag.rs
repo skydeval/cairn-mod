@@ -15,6 +15,8 @@
 //! `<target>`"; a member with a role on the target also sees the target
 //! case's state, read live from its status row.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
