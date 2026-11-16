@@ -7,14 +7,14 @@ ships its own web UI, and runs beside prism.
 - [Architecture](architecture.md): what cairn is, its parts, how data flows, and the trust model.
 - [Deployment](deployment.md): requirements, the compose form, the reverse proxy, and every configuration key.
 - [Installing and upgrading](upgrading.md): the first owner, routine upgrades, and the move to many labelers.
-- [Labelers](labelers.md): moderation and labels-only labelers, private twins, keys, setup, publishing, disabling and deleting.
+- [Labelers](labelers.md): moderation and labels-only labelers, private twins, keys, setup, publishing, disabling and deleting, and private (Umbrae) labelers with hidden posts.
 - [Roles and permissions](roles-and-permissions.md): custom roles, the permission list, the hierarchy, and the Ozone role mapping.
 - [Moderation](moderation.md): reports, queues, claims, resolving, actions, strikes and standing, scheduled actions, email, the inbox and appeals.
 - [Private posts](private-posts.md): how kryphocron private posts are captured, shown and enforced.
 - [Relays](relays.md): cairn's own relay log, its cost, and commit verification.
 - [Link safety](link-safety.md): URL and domain rules, link services and feeds.
 - [Statistics](statistics.md): report statistics, recomputing days, reporter stats.
-- [Integrations](integrations.md): prism, community PDSes and the Aurora Locus trust link, and Horizon.
+- [Integrations](integrations.md): prism, community PDSes and the Aurora Locus trust link, Horizon, and the direct methods for Umbrae labelers and hidden posts.
 - [Backups and restoring](restore.md): what to back up, the restore runbook, and link services after a restore.
 - [Commands](admin-commands.md): `cairn` and `cairn admin` reference.
 

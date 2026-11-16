@@ -60,6 +60,10 @@ tells them apart by the request's `Host`.
 - A moderation labeler may have a **private twin**: a second identity that
   signs labels on kryphocron private posts and serves them only to prism.
   The primary always has one.
+- A **private (Umbrae) labeler**, in a build with Umbrae support, has no
+  identity, host or key at all. Its labels are Umbrae records that prism
+  pulls from cairn and shows to Horizon members only, and inside cairn only
+  members with a role on it see it.
 
 cairn picks the identity for every label from its subject alone: a
 `tools.kryphocron.*` record goes to the labeler's twin, anything else to its
@@ -129,12 +133,14 @@ signed repo, and stores it. See [Relays](relays.md).
 | `tools.cairn.labeler.*` | labeler hosts | the Locus trust link's notifications; twins' private profiles for prism |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | the primary's public DID, for clients that need to find it |
 | `tools.cairn.report.reasonSet` | a record in each moderation labeler's repo | the report reasons, with groups and translations |
+| `/direct/xrpc/tools.cairn.umbrae.*`, `tools.cairn.team.getHiddenPostReaders` | the primary's public host only, never PDS-proxied | prism: Umbrae labelers' records and holder lists |
+| `/direct/xrpc/tools.cairn.report.createDirectReport`, `getMyDirectReports` | the primary's public host only, never PDS-proxied | Horizon: reports to Umbrae labelers and about hidden posts |
 | `/ui/` | the primary's public host | cairn's web UI |
 | `/metrics` | the primary's public host | Prometheus metrics (the shipped proxy templates pass it through; restrict it there if it shouldn't be public) |
 
 cairn also calls `tools.cairn.appview.*` methods that prism implements:
-`getMemberships`, `getRecordVersions`, `listPrivatePosts` and
-`getRestoreStates`. Every `tools.cairn.*` lexicon is in
+`getMemberships`, `getRecordVersions`, `listPrivatePosts`,
+`getRestoreStates` and, for hidden posts, `getHiddenBlob`. Every `tools.cairn.*` lexicon is in
 `cairn-mod/lexicons/`.
 
 ## Workers
@@ -197,6 +203,11 @@ labeler, its history, standing, captured versions, and the action panel.
   [Private posts](private-posts.md).
 - **prism** is trusted to enforce labels and to answer membership and
   scope truthfully. Private labels are served to prism alone.
+- **Umbrae labelers** are kept off every public surface and away from team
+  members without a role on them. They are not hidden from the operator or
+  the infrastructure: the database, the CLI, logs, backups and the proxy
+  see them. See
+  [Labelers](labelers.md#what-it-does-and-doesnt-protect-against).
 - **Community PDSes** trust cairn's public labeler DID for takedowns and
   email. cairn trusts them to report the account status they hold.
 - **Keys** are files with mode `0600`, owned by cairn's user. cairn refuses
