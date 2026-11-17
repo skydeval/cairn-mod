@@ -162,7 +162,7 @@ fn horizon_origin(config: &Config, headers: &HeaderMap) -> Option<HeaderValue> {
 
 /// `r` with `no-store`, `Vary: Origin` and, for Horizon's origin, its CORS
 /// header.
-fn finish(config: &Config, headers: &HeaderMap, r: Response) -> Response {
+pub(crate) fn finish(config: &Config, headers: &HeaderMap, r: Response) -> Response {
     let mut r = no_store(r);
     let h = r.headers_mut();
     h.append(header::VARY, HeaderValue::from_static("Origin"));
@@ -178,8 +178,14 @@ async fn preflight<M, I, R, A, D>(
     State(st): State<DirectReportRoute<M, I, R, A, D>>,
     headers: HeaderMap,
 ) -> Response {
+    preflight_answer(&st.app.config, &headers)
+}
+
+/// A CORS preflight's answer: `POST` with the `Authorization` and
+/// `Content-Type` headers for Horizon's origin, nothing for any other.
+pub(crate) fn preflight_answer(config: &Config, headers: &HeaderMap) -> Response {
     let mut r = StatusCode::NO_CONTENT.into_response();
-    if horizon_origin(&st.app.config, &headers).is_some() {
+    if horizon_origin(config, headers).is_some() {
         let h = r.headers_mut();
         h.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -194,14 +200,18 @@ async fn preflight<M, I, R, A, D>(
             HeaderValue::from_static("600"),
         );
     }
-    finish(&st.app.config, &headers, r)
+    finish(config, headers, r)
 }
 
 // --- auth and membership ----------------------------------------------------
 
 /// The member's service JWT for `nsid`, addressed to `[service] did`
 /// exactly: the reporter's DID.
-async fn member(st: &AppState, headers: &HeaderMap, nsid: &str) -> Result<String, XrpcError> {
+pub(crate) async fn member(
+    st: &AppState,
+    headers: &HeaderMap,
+    nsid: &str,
+) -> Result<String, XrpcError> {
     let v = st
         .auth
         .verify_header_to(authorization(headers), nsid, st.config.service.did.as_str())
@@ -243,7 +253,7 @@ pub async fn membership<M: MembershipSource>(source: &M, did: &str) -> Membershi
     }
 }
 
-fn membership_unavailable() -> XrpcError {
+pub(crate) fn membership_unavailable() -> XrpcError {
     XrpcError::unavailable(
         "MembershipUnavailable",
         "membership could not be checked; try again",
@@ -280,9 +290,9 @@ struct Input {
     reason: Option<String>,
 }
 
-/// A direct report's subject.
+/// A direct call's subject.
 #[derive(Debug, Clone)]
-enum DirectSubject {
+pub(crate) enum DirectSubject {
     /// An account or a public record (with its CID).
     Plain(Subject, Option<String>),
     /// A hidden post (with the CID the member named): its subject too.
@@ -290,14 +300,15 @@ enum DirectSubject {
 }
 
 impl DirectSubject {
-    fn subject(&self) -> (&Subject, Option<&str>) {
+    /// The subject and the CID named.
+    pub(crate) fn subject(&self) -> (&Subject, Option<&str>) {
         match self {
             Self::Plain(s, c) | Self::Hidden(_, c, s) => (s, c.as_deref()),
         }
     }
 
     /// As the answers render it.
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         match self {
             Self::Plain(s, c) => subject_json(s, c.as_deref()),
             Self::Hidden(h, c, _) => hidden_ref(h, c.as_deref()),
@@ -316,7 +327,7 @@ fn hidden_ref(uri: impl serde::Serialize, cid: Option<&str>) -> Value {
 
 /// The subject: one of the three references, each with the live bounds. A
 /// `hiddenPostRef` while hidden-post reads are off is refused first.
-fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubject, XrpcError> {
+pub(crate) fn parse_subject(v: &Value, reads: HiddenPosts) -> Result<DirectSubject, XrpcError> {
     let field = |k: &str| v.get(k).and_then(Value::as_str);
     match field("$type") {
         Some(HIDDEN_POST_REF) => {

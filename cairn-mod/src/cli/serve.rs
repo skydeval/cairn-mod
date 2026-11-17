@@ -1274,6 +1274,12 @@ where
         intake: emit_route.intake.clone(),
         background: emit_route.background.clone(),
     });
+    // Horizon's moderation methods write through the same emitEvent path as
+    // the UI's action panels.
+    let direct_moderation =
+        xrpc::direct_moderation::routes(xrpc::direct_moderation::DirectModerationRoute {
+            emit: emit_route.clone(),
+        });
     let emit = xrpc::emit_event::routes(emit_route);
     // The snapshot worker: its passes every 15 s, the retry
     // pass reading on the background E5 class.
@@ -1498,6 +1504,7 @@ where
         .merge(schedule)
         .merge(xrpc::direct::router(state.clone()))
         .merge(direct_reports)
+        .merge(direct_moderation)
         .merge(ui::router(ui_state));
     let verifier: xrpc::Verifier = {
         let resolver = upstream_resolver(loaded, upstream_http(loaded));

@@ -68,6 +68,7 @@ pub mod communication;
 pub mod compat;
 pub mod create_report;
 pub mod direct;
+pub mod direct_moderation;
 pub mod direct_report;
 pub mod discovery;
 pub mod emit_event;

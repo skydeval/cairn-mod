@@ -39,7 +39,8 @@ pub const FLAG_PATH: &str = "/ui/subject/flag";
 
 /// The active public moderation labelers a flag may go to, over `labeler
 /// l`.
-const TARGET_SQL: &str = "l.umbrae_id IS NULL AND l.kind = 'moderation' AND l.state = 'active'
+pub(crate) const TARGET_SQL: &str =
+    "l.umbrae_id IS NULL AND l.kind = 'moderation' AND l.state = 'active'
      AND l.hidden_at IS NULL
      AND EXISTS (SELECT 1 FROM labeler_identity i
                  WHERE i.labeler_id = l.id AND i.side = 'public')";

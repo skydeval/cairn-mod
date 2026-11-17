@@ -1,0 +1,74 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.moderation.getDirectLabeler",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "What the Moderate dialog offers on one Umbrae labeler: its label values (its active definitions), its audiences, and, for a caller holding cases.triage on a moderation labeler, the public labelers a flag may go to. An audience's members are given only to a caller holding labeler.setup there. Needs a role on the labeler (cases.view). Same auth, membership and labeler checks as emitDirectEvent: anything unavailable is InvalidRequest 'labeler not available'.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did", "description": "The Umbrae labeler's id." }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler", "name", "kind", "labelValues", "audiences", "policies", "severityLevels"],
+          "properties": {
+            "labeler": { "type": "string", "format": "did" },
+            "name": { "type": "string" },
+            "kind": { "type": "string", "knownValues": ["moderation", "labels_only"] },
+            "labelValues": { "type": "array", "items": { "type": "ref", "ref": "#labelValue" } },
+            "audiences": { "type": "array", "items": { "type": "ref", "ref": "#audience" }, "description": "Oldest first." },
+            "reasons": { "type": "unknown", "description": "The labeler's tools.umbrae.labelerReasons record without its $type: its reason groups and reasons, with tokens and display names. Absent when the labeler has none (a labels-only labeler)." },
+            "policies": { "type": "array", "items": { "type": "string" }, "description": "The policy names the action panel's policy picker offers on this labeler." },
+            "severityLevels": { "type": "array", "items": { "type": "string" }, "description": "The severity level names the action panel's severity picker offers on this labeler." },
+            "flagTargets": { "type": "array", "items": { "type": "ref", "ref": "#flagTarget" } }
+          }
+        }
+      },
+      "errors": [
+        { "name": "InvalidRequest", "description": "labeler not available." },
+        { "name": "MembershipUnavailable", "description": "The caller's membership could not be checked; try again." },
+        { "name": "AuthenticationRequired", "description": "Not the member's service JWT for this method, addressed to this service." }
+      ]
+    },
+    "labelValue": {
+      "type": "object",
+      "required": ["identifier", "severity", "blurs", "defaultSetting", "adultOnly", "locales"],
+      "properties": {
+        "identifier": { "type": "string" },
+        "severity": { "type": "string", "knownValues": ["inform", "alert", "none"] },
+        "blurs": { "type": "string", "knownValues": ["content", "media", "none"] },
+        "defaultSetting": { "type": "string", "knownValues": ["ignore", "warn", "hide"] },
+        "adultOnly": { "type": "boolean" },
+        "locales": { "type": "array", "items": { "type": "ref", "ref": "com.atproto.label.defs#labelValueDefinitionStrings" } }
+      }
+    },
+    "audience": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "description": "The audience's id (its record key), as a label's audience names it." },
+        "name": { "type": "string" },
+        "members": { "type": "array", "items": { "type": "string", "format": "did" }, "description": "For a caller holding labeler.setup only." }
+      }
+    },
+    "flagTarget": {
+      "type": "object",
+      "required": ["did", "name", "reasonTypes", "canEscalate"],
+      "properties": {
+        "did": { "type": "string", "format": "did", "description": "The public labeler's DID, as a flag's target." },
+        "name": { "type": "string" },
+        "reasonTypes": { "type": "array", "items": { "type": "string" } },
+        "canEscalate": { "type": "boolean", "description": "The caller holds cases.triage there, so escalateTarget takes effect." }
+      }
+    }
+  }
+}

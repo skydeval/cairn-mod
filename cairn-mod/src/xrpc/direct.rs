@@ -50,7 +50,8 @@
 //! Horizon's member methods (`tools.cairn.report.createDirectReport` and
 //! `getMyDirectReports`) are on the same surface, with the member's own
 //! token: [`super::direct_report`], merged beside this router since they
-//! carry the intake.
+//! carry the intake. So are its moderation methods on Umbrae labelers
+//! (`tools.cairn.moderation.*Direct*`): [`super::direct_moderation`].
 
 use axum::Router;
 use axum::body::Bytes;

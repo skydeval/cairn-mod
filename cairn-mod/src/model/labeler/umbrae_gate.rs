@@ -421,6 +421,116 @@ pub async fn audience_choices(
     }
 }
 
+/// One live audience of an Umbrae labeler, with its members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudienceRow {
+    /// Its id (the audience record's rkey).
+    pub id: String,
+    /// Its name, or `Audience <id>` when it has none.
+    pub name: String,
+    /// Its members' DIDs.
+    pub members: Vec<String>,
+}
+
+/// The live audiences of labeler `labeler_id` with their members, oldest
+/// first (none in a build without Umbrae support).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn audience_rows(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Vec<AudienceRow>, sqlx::Error> {
+    #[cfg(feature = "umbrae")]
+    {
+        Ok(crate::private_labeler::store::audiences(conn, labeler_id)
+            .await?
+            .into_iter()
+            .map(|a| AudienceRow {
+                name: a.name.unwrap_or_else(|| format!("Audience {}", a.rkey)),
+                id: a.rkey,
+                members: a.members,
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (conn, labeler_id);
+        Ok(Vec::new())
+    }
+}
+
+/// The Umbrae labeler `labeler_id`'s live `tools.umbrae.labelerReasons`
+/// record, as stored (none in a build without Umbrae support, and none for
+/// a labeler that has no reasons record).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reasons_record(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    #[cfg(feature = "umbrae")]
+    {
+        use crate::private_labeler::records::Collection;
+        crate::private_labeler::store::live(conn, labeler_id, Collection::Reasons, "self").await
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (conn, labeler_id);
+        Ok(None)
+    }
+}
+
+/// One Umbrae label in force on a subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentLabel {
+    /// The value.
+    pub val: String,
+    /// When it was made (the record's `cts`).
+    pub cts: String,
+    /// When it expires.
+    pub exp: Option<String>,
+    /// The audience (an audience record's rkey) that alone may see it.
+    pub audience: Option<String>,
+}
+
+/// The labels of the Umbrae labeler `labeler_id` in force on `uri` now, by
+/// Umbrae's current-label rule, each with its audience, ordered by value
+/// (none in a build without Umbrae support).
+///
+/// # Errors
+///
+/// A database error, or a stored label that fails its check.
+pub async fn current_labels(
+    conn: &mut PgConnection,
+    labeler_id: i64,
+    umbrae_id: &str,
+    uri: &str,
+) -> Result<Vec<CurrentLabel>, sqlx::Error> {
+    #[cfg(feature = "umbrae")]
+    {
+        use crate::private_labeler::labels;
+        let rows = labels::stored(conn, labeler_id, umbrae_id, Some(uri)).await?;
+        Ok(labels::current(&rows, Utc::now().timestamp_millis())
+            .into_iter()
+            .map(|l| CurrentLabel {
+                val: l.val.clone(),
+                cts: l.cts.clone(),
+                exp: l.exp.clone(),
+                audience: l.audience.clone(),
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "umbrae"))]
+    {
+        let _ = (conn, labeler_id, umbrae_id, uri);
+        Ok(Vec::new())
+    }
+}
+
 /// The values of the Umbrae labeler `labeler_id` in force on `uri`, by
 /// Umbrae's current-label rule (none in a build without Umbrae support).
 ///

@@ -340,6 +340,51 @@ public host under `/direct/xrpc/`.
   default port and no trailing slash. Every other origin gets no CORS
   header. Horizon's native app makes no CORS check.
 
+### Moderating Umbrae labelers
+
+Horizon's Moderate dialog acts on an Umbrae labeler through four methods,
+also `POST` on the primary's public host under `/direct/xrpc/`. An Umbrae
+labeler has no host or DID, so its id goes only in these request bodies,
+never in a URL or an `atproto-proxy` header. Each method grants a team
+member exactly what cairn's own action panel grants them on that labeler.
+
+| Method | Does |
+|---|---|
+| `tools.cairn.moderation.getDirectPermissions` `{}` | `{labelers: [{labeler, name, kind, did, member, permissions}]}`: every active Umbrae labeler the caller sees (a role on it, or an instance role), with the caller's effective permissions there, as `tools.cairn.team.getMyPermissions` gives them. `kind` is `moderation` or `labels_only`. |
+| `tools.cairn.moderation.emitDirectEvent` `{labeler, subject, event, audience?}` | One event. On a moderation labeler: `modEventLabel` (`createLabelVals`, `negateLabelVals`, `durationInHours`; `audience` an audience's id restricts the labels created), `modEventComment`, `modEventEscalate`, `modEventAcknowledge`, or `tools.cairn.moderation.defs#flagEvent` (`{target, reasonType, comment?, escalateTarget?}`, `target` an active public moderation labeler's DID). On a labels-only labeler: `modEventLabel` with one value. Answers `{eventId, createdAt}`, a flag `{eventId, flagId}`, a labels-only label `{}`. |
+| `tools.cairn.moderation.getDirectSubject` `{labeler, subject}` | The labeler's labels in force on the subject (`{val, cts, exp?, audience?}`), and on a moderation labeler the subject's `status` there and its `reports` not yet closed, with `openReportCount`. |
+| `tools.cairn.moderation.getDirectLabeler` `{labeler}` | Its `labelValues` (each with `severity`, `blurs`, `defaultSetting`, `adultOnly`, `locales`), its `audiences` (`{id, name}`, and `members` for a caller holding `labeler.setup`), its `reasons` (its reasons record: groups and reasons, with tokens and display names), the `policies` and `severityLevels` cairn's policy and severity pickers offer, and, for a caller holding `cases.triage` on a moderation labeler, `flagTargets` (`{did, name, reasonTypes, canEscalate}`). |
+
+- **Auth and membership** as for direct reports: the member's own service
+  JWT (`aud` exactly `[service] did`, `lxm` the method), then the caller's
+  community membership, before the body is read.
+  When membership can't be checked, the answer is `503
+  MembershipUnavailable` (`getDirectPermissions`: `{labelers: []}`).
+- **One answer for an unavailable labeler.** A non-member, a member who
+  doesn't see the labeler, an unknown id, a public labeler's DID, a draft
+  or disabled labeler, and every id while Umbrae labelers are off all get
+  `400 InvalidRequest` "labeler not available", byte for byte, and nothing
+  is written. `getDirectPermissions` then answers `{labelers: []}`.
+- **Permissions** are the action panel's: `cases.triage` for a comment,
+  escalation, acknowledgement or flag; `labels.apply` for a label
+  (`labels.system` as well for a `!` value). A missing one is `401
+  AuthenticationRequired` naming it. A flag escalates the target's case
+  only where the caller also holds `cases.triage` there.
+- **What an Umbrae labeler refuses** stays refused: a takedown, its reversal
+  or a `!takedown` / `!suspend` value (`400 UmbraeLabelerCannotTakeDown`),
+  an email (`400 UmbraeLabelerNoEmail`), a chat subject (`400
+  UmbraeLabelerUnsupported`), a private post (`400 SubjectOutOfScope`). Any
+  other event type, or anything but a label on a labels-only labeler, is
+  `400 UnsupportedEvent`. An event's `policies` and `severityLevel` go only
+  with a takedown or its reversal, so on any event taken here they are
+  `400 InvalidRequest`. An audience that isn't one of the labeler's is
+  `400 UnknownAudience`; a `hiddenPostRef` while `[prism] hidden_posts =
+  "off"` is `400 HiddenPostsUnavailable`; a flag's comment naming a hidden
+  post is `400 HiddenPostUriInText`.
+- **CORS** and `no-store` as for direct reports.
+- The NSIDs are under `tools.cairn.moderation.*`, so the member's PDS, which
+  signs the `lxm`, isn't told the work is on an Umbrae labeler.
+
 ### Routing Horizon's inbox calls
 
 Some inbox calls already go to the labeler named in each item, and reach

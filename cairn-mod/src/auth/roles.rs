@@ -809,6 +809,21 @@ pub const CALL_SITES: &[CallSite] = {
             A,
             P::SettingsAdmin,
         ),
+        site(
+            "xrpc/direct_moderation.rs emitDirectEvent: a flag",
+            T,
+            P::CasesTriage,
+        ),
+        site(
+            "xrpc/direct_moderation.rs emitDirectEvent: a labels-only labeler's label",
+            M,
+            P::LabelsApply,
+        ),
+        site(
+            "xrpc/direct_moderation.rs getDirectLabeler: audience members",
+            A,
+            P::LabelerSetup,
+        ),
         // ui
         site("ui/actions.rs label panel", M, P::LabelsApply),
         site("ui/actions.rs mute and mute-reporter panels", M, P::Mutes),
