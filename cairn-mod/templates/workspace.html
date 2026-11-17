@@ -12,7 +12,7 @@
 <form method="post" action="{{ paths.batch }}" class="inline" hx-post="{{ paths.batch }}">{% call csrf_input() %}<input type="hidden" name="batch" value=""><button class="secondary">Regenerate</button></form>
 <form method="post" action="{{ paths.clear }}" class="inline" hx-confirm="Clear the workspace?" hx-post="{{ paths.clear }}">{% call csrf_input() %}<button class="danger">Clear workspace</button></form>
 </section>
-<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
+<form method="post" action="{{ paths.add }}" class="inline" hx-post="{{ paths.add }}">{% call csrf_input() %}<label>Add a subject <input name="subject" placeholder="a handle, did:plc:… or at://…"></label> <button class="secondary">Add</button></form>
 {% if items.is_empty() %}<p class="empty">The workspace is empty. Add subjects here or from the Queue, Events and Subject screens.</p>{% else %}
 <form id="workspace-form" method="post" action="{{ paths.submit }}" class="stack" hx-post="{{ paths.submit }}" hx-target="#workspace-results" hx-swap="innerHTML" data-quiet>
 {% call csrf_input() %}

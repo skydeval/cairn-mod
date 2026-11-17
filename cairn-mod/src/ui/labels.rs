@@ -167,6 +167,10 @@ pub async fn screen(
         .find(|(k, _)| k == "subject")
         .map(|(_, v)| v.trim().to_owned())
         .unwrap_or_default();
+    // A handle: its DID, resolved both ways.
+    let entered = super::handles::account_input(&st.flows, &entered)
+        .await
+        .unwrap_or(entered);
     let mut refused = String::new();
     let mut found = false;
     let mut lines = Vec::new();

@@ -1,7 +1,7 @@
 <div id="subject-panel" data-oob hx-target="this" hx-get="{{ refresh }}" hx-trigger="{{ trigger }}" hx-swap="outerHTML">
 <section class="card subject-status">
 <h2>{{ view.subject }}</h2>
-<p>{% if !view.handle.is_empty() %}{{ view.handle }} · {% endif %}{{ view.did }}</p>
+<p>{% if view.is_record %}{{ view.did }}{% else %}<code data-did-raw>{{ view.did }}</code>{% endif %}</p>
 <p>Review: {{ view.review }}{% if view.takendown %} · taken down{% endif %}</p>
 {% for d in view.status_details %}<p class="detail">{{ d }}</p>
 {% endfor %}

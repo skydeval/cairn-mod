@@ -25,7 +25,7 @@
 {% if tab.is_empty() %}{% if let Some(r) = reportable %}{% include "reportable.html" %}{% endif %}<p><a href="/ui/labelers/{{ id }}?check=1">Check each origin's reachability</a></p>{% endif %}
 {% for i in identities %}
 <section class="card identity" id="identity-{{ i.side }}"><h2>{{ i.side }} identity</h2>
-<dl class="facts"><dt>DID</dt><dd><code>{{ i.did }}</code></dd><dt>Handle</dt><dd>{{ i.handle }}</dd><dt>Origin</dt><dd><code>{{ i.origin }}</code></dd><dt>DID document</dt><dd>{{ i.doc_mode }}</dd><dt>Active key</dt><dd><code>{{ i.active_key }}</code></dd></dl>
+<dl class="facts"><dt>DID</dt><dd><code data-did-raw>{{ i.did }}</code></dd><dt>Handle</dt><dd>{{ i.handle }}</dd><dt>Origin</dt><dd><code>{{ i.origin }}</code></dd><dt>DID document</dt><dd>{{ i.doc_mode }}</dd><dt>Active key</dt><dd><code>{{ i.active_key }}</code></dd></dl>
 {% if !i.reach.is_empty() %}<p class="reach">{{ i.reach }}</p>{% endif %}
 {% if !i.prism.is_empty() %}<p class="banner prism-unconfirmed">{{ i.prism }}</p>{% endif %}
 {% if !i.unable.is_empty() %}<p class="banner unable">{{ i.unable }}</p>{% endif %}
@@ -94,7 +94,7 @@
 {% if tab == "requests" %}<p class="muted not-available">User requests and rules are not available yet.</p>{% endif %}
 {% if tab == "keys" %}
 <p class="muted">Each identity's signing keys. Rotation is not available yet.</p>
-{% for k in keys %}<section class="card keys" id="keys-{{ k.side }}" hx-target="this"><h2>{{ k.side }} identity <code>{{ k.did }}</code></h2>
+{% for k in keys %}<section class="card keys" id="keys-{{ k.side }}" hx-target="this"><h2>{{ k.side }} identity <code data-did-raw>{{ k.did }}</code></h2>
 {% if k.keys.is_empty() %}<p class="empty">No keys.</p>{% else %}<div class="scroll"><table class="keys"><thead><tr><th class="num">n</th><th>File</th><th>Public key</th><th>State</th>{% if can_setup %}<th></th>{% endif %}</tr></thead><tbody>
 {% for r in k.keys %}<tr><td class="num">{{ r.n }}</td><td class="name"><code>{{ r.file }}</code></td><td class="name"><code>{{ r.public_key }}</code></td><td class="state">{{ r.state }}</td>{% if can_setup %}<td class="actions">{% if r.state == "generating" %}<form method="post" action="/ui/labelers/{{ id }}/keys" class="inline" hx-confirm="Delete this orphan key?" hx-post="/ui/labelers/{{ id }}/keys">{% call csrf_input() %}<input type="hidden" name="op" value="delete_orphan"><input type="hidden" name="key" value="{{ r.id }}"><button class="danger">Delete orphan</button></form>{% endif %}</td>{% endif %}</tr>
 {% endfor %}</tbody></table></div>{% endif %}

@@ -103,7 +103,7 @@ pub struct Quote {
     pub href: String,
     /// Its at-URI.
     pub uri: String,
-    /// Its author: the handle, else the DID.
+    /// Its author's DID (shown by its handle, [`super::handles`]).
     pub author: String,
     /// Its text, or empty.
     pub text: String,
@@ -128,9 +128,7 @@ pub struct LinkLine {
 pub struct Author {
     /// The display name, or empty.
     pub name: String,
-    /// The handle, or empty.
-    pub handle: String,
-    /// The DID.
+    /// The DID (shown by its handle, [`super::handles`]).
     pub did: String,
     /// The avatar's public path, or empty.
     pub avatar: String,
@@ -412,17 +410,6 @@ pub fn segments(text: &str, facets: Option<&Value>) -> Vec<Segment> {
     out
 }
 
-async fn handle_of(conn: &mut PgConnection, did: &str) -> Result<String, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Option<String>>(
-        "SELECT handle FROM stored_did_document WHERE did = $1",
-    )
-    .bind(did)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten()
-    .unwrap_or_default())
-}
-
 /// A captured version of `uri`: the one with `cid`, or the newest.
 async fn version(
     conn: &mut PgConnection,
@@ -503,12 +490,10 @@ async fn readable(uri: &str, block: &[u8], decode: bool) -> Result<(Value, bool,
 
 /// The quoted record `uri`, from its captured version.
 async fn quote(conn: &mut PgConnection, uri: &str, decode: bool) -> Result<Quote, sqlx::Error> {
-    let did = crate::ui::nav::account_of(uri);
-    let handle = handle_of(conn, &did).await?;
     let mut q = Quote {
         href: crate::ui::nav::subject_href(uri),
         uri: uri.to_owned(),
-        author: if handle.is_empty() { did } else { handle },
+        author: crate::ui::nav::account_of(uri),
         ..Quote::default()
     };
     if let Some((_, block)) = version(conn, uri, None).await? {
@@ -639,14 +624,8 @@ pub async fn card(
         })
         .unwrap_or_default();
     if let Some(parent) = parent_of(&v) {
-        let pdid = crate::ui::nav::account_of(parent);
-        let handle = handle_of(conn, &pdid).await?;
         c.reply_to = Some(LinkLine {
-            text: if handle.is_empty() {
-                pdid
-            } else {
-                format!("@{handle}")
-            },
+            text: crate::ui::nav::account_of(parent),
             href: crate::ui::nav::subject_href(parent),
         });
     }
@@ -669,11 +648,10 @@ pub async fn card(
     Ok(c)
 }
 
-/// The author's (or account's) card: the stored handle and, from a
-/// captured profile record, the display name, avatar and bio.
-async fn author(conn: &mut PgConnection, did: &str, handle: &str) -> Result<Author, sqlx::Error> {
+/// The author's (or account's) card: from a captured profile record, the
+/// display name, avatar and bio.
+async fn author(conn: &mut PgConnection, did: &str) -> Result<Author, sqlx::Error> {
     let mut a = Author {
-        handle: handle.to_owned(),
         did: did.to_owned(),
         href: crate::ui::nav::subject_href(did),
         ..Author::default()
@@ -705,11 +683,10 @@ pub async fn compact(
     viewing: Viewing,
 ) -> Result<ThreadPost, sqlx::Error> {
     let did = crate::ui::nav::account_of(uri);
-    let handle = handle_of(conn, &did).await?;
     let mut t = ThreadPost {
         uri: uri.to_owned(),
         href: crate::ui::nav::subject_href(uri),
-        author: author(conn, &did, &handle).await?,
+        author: author(conn, &did).await?,
         post: None,
     };
     if let Some((cid, block)) = shown_version(conn, uri).await? {
@@ -768,7 +745,7 @@ pub fn horizon_link(horizon_url: Option<&str>, subject: &Subject) -> String {
     )
 }
 
-/// The Post card of `subject`: `view` gives the handle and the labels,
+/// The Post card of `subject`: `view` gives the labels,
 /// `reported_cid` the version a report names (a report screen).
 ///
 /// # Errors
@@ -790,7 +767,7 @@ pub async fn gather(
     }
     let mut p = Preview {
         is_record: matches!(subject.kind(), SubjectKind::Record(_)),
-        author: author(conn, did, &view.handle).await?,
+        author: author(conn, did).await?,
         labels,
         ..Preview::default()
     };

@@ -6,7 +6,7 @@
 {% block content %}
 <p class="back"><a href="{{ action.trim_end_matches("/labels") }}">← {{ name }}</a></p>
 <h1>Labels</h1>
-<form method="get" action="{{ action }}" class="card find-subject" hx-get="{{ action }}"><label>Subject (a DID or an app.bsky.* record URI) <input name="subject" value="{{ subject }}" required></label><button>Find</button></form>
+<form method="get" action="{{ action }}" class="card find-subject" hx-get="{{ action }}"><label>Subject (a handle, a DID or an app.bsky.* record URI) <input name="subject" value="{{ subject }}" required></label><button>Find</button></form>
 {% if !refused.is_empty() %}<p class="refused">{{ refused }}</p>{% endif %}
 {% if found %}
 <section class="card holdings" id="label-holdings" hx-target="this" data-oob><h2>Labels on {{ subject }}</h2>

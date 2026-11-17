@@ -163,8 +163,8 @@ pub struct QueueForm {
 pub struct QueueLine {
     /// The DID or at-URI.
     pub subject: String,
-    /// The stored handle, or empty.
-    pub handle: String,
+    /// The account's DID (shown by its handle, [`super::handles`]).
+    pub account: String,
     /// `open` or `escalated`.
     pub state: String,
     /// When last reported.
@@ -361,7 +361,7 @@ pub async fn queue(
         .iter()
         .map(|r| QueueLine {
             subject: r.key.to_param(),
-            handle: r.handle.clone().unwrap_or_default(),
+            account: r.key.did().to_owned(),
             state: r.review_state.clone(),
             last_reported: when(r.last_reported_at),
             tags: r.tags.join(", "),
@@ -430,12 +430,12 @@ pub async fn queue(
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct EventsForm {
-    /// A DID (its account and records) or an at-URI.
+    /// A DID or handle (its account and records) or an at-URI.
     pub subject: String,
     /// A short event type (`modEventTakedown`).
     #[serde(rename = "type")]
     pub kind: String,
-    /// The creator's DID.
+    /// The creator's DID or handle.
     pub by: String,
     /// A report reason token.
     pub reason: String,
@@ -483,7 +483,7 @@ pub struct EventLine {
     pub kind: String,
     /// The DID or at-URI.
     pub subject: String,
-    /// The creator's handle, else its DID.
+    /// The creator's DID (shown by its handle, [`super::handles`]).
     pub by: String,
     /// The report reason, or empty.
     pub reason: String,
@@ -570,10 +570,7 @@ pub fn event_line(r: &EventRow) -> EventLine {
             .unwrap_or(&r.action)
             .to_owned(),
         subject: r.key.view_subject(&r.meta).to_param(),
-        by: r
-            .creator_handle
-            .clone()
-            .unwrap_or_else(|| r.created_by.clone()),
+        by: r.created_by.clone(),
         reason: r.report_type.clone().unwrap_or_default(),
         detail: detail.join(" "),
         comment: r.comment.clone().unwrap_or_default(),
@@ -653,13 +650,19 @@ pub async fn batch_events(
 async fn events_screen(
     st: &UiState,
     headers: &HeaderMap,
-    f: EventsForm,
+    mut f: EventsForm,
     batch_page: &str,
 ) -> Response {
     let s = match signed_in(&st.pool, headers).await {
         Ok(s) => s,
         Err(r) => return r,
     };
+    // A handle typed as the subject or the creator: its DID.
+    for v in [&mut f.subject, &mut f.by] {
+        if let Some(did) = super::handles::account_input(&st.flows, v.as_str()).await {
+            *v = did;
+        }
+    }
     let mut p = vec![("limit".to_owned(), PAGE.to_string())];
     for (k, v) in [
         ("subject", &f.subject),

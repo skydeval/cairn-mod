@@ -21,7 +21,7 @@
 <div class="scroll" id="team-members" hx-target="this"><table>
 <thead><tr><th>Member</th><th>Instance role</th><th>{% if instance %}Roles per labeler{% else %}Role on {{ labeler_name }}{% endif %}</th><th>State</th>{% if (instance && can_instance) || (!instance && can_assign) %}<th>Change</th>{% endif %}</tr></thead>
 <tbody>
-{% for m in members %}<tr class="member"><td class="text">{% if !m.handle.is_empty() %}<span class="handle">{{ m.handle }}</span> {% endif %}<code class="did">{{ m.did }}</code></td><td class="instance-role">{{ m.instance_role }}</td><td class="role">{{ m.role }}</td>
+{% for m in members %}<tr class="member"><td class="text"><code class="did">{{ m.did }}</code></td><td class="instance-role">{{ m.instance_role }}</td><td class="role">{{ m.role }}</td>
 <td class="state">{% if m.disabled %}<span class="pill off">disabled</span>{% else if m.flagged %}<span class="pill off">disabled here</span>{% else %}<span class="pill on">active</span>{% endif %}</td>
 {% if instance && can_instance %}<td class="actions">
 <form method="post" action="/ui/team/instance-role" hx-post="/ui/team/instance-role"><input type="hidden" name="csrf" value="{{ csrf }}">{% call scope() %}<input type="hidden" name="did" value="{{ m.did }}"><select name="role"><option value="">none</option>{% for r in roles %}<option value="{{ r }}"{% if r.as_str() == m.instance_role.as_str() %} selected{% endif %}>{{ r }}</option>{% endfor %}</select><button class="secondary">Set instance role</button></form>

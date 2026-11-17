@@ -9,7 +9,7 @@
 <fieldset><legend>Status</legend>
 {% for o in statuses %}<label><input type="checkbox" name="status" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.value }}</label>
 {% endfor %}</fieldset>
-<label>Subjects <input name="subjects" value="{{ subjects }}" placeholder="did:plc:…"></label>
+<label>Subjects <input name="subjects" value="{{ subjects }}" placeholder="a handle or did:plc:…"></label>
 <label>Starts after <input type="datetime-local" name="starts_after" value="{{ starts_after }}"></label>
 <label>Ends before <input type="datetime-local" name="ends_before" value="{{ ends_before }}"></label>
 <button class="secondary">Filter</button>
@@ -21,7 +21,7 @@
 {% for c in cards %}<article class="card scheduled">
 <h2>#{{ c.id }} <span class="pill {{ c.pill }}">{{ c.status }}</span></h2>
 {% if can_cancel && c.pending %}<label class="check"><input type="checkbox" name="did" value="{{ c.did }}"> Select to cancel</label>{% endif %}
-<div class="fact"><span class="l">Account</span><span class="v">{% if !c.handle.is_empty() %}{{ c.handle }} · {% endif %}<a href="{{ c.link }}"><code>{{ c.did }}</code></a></span></div>
+<div class="fact"><span class="l">Account</span><span class="v"><a href="{{ c.link }}">{{ c.did }}</a></span></div>
 <div class="fact"><span class="l">Executes</span><span class="v">{{ c.when }}{% if !c.distance.is_empty() %} ({{ c.distance }}){% endif %}</span></div>
 {% if !c.deferred.is_empty() %}<p class="banner">{{ c.deferred }}</p>{% endif %}
 {% if !c.policies.is_empty() %}<div class="fact"><span class="l">Policies</span><span class="v">{{ c.policies }}</span></div>{% endif %}

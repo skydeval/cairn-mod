@@ -550,7 +550,18 @@ async fn protected(st: &UiState, s: &Session, f: &Fields) -> Outcome {
         .into_iter()
         .filter(|r| f.all("roles").iter().any(|x| x == r))
         .collect();
-    let mods = f.list("moderators");
+    // Each moderator by DID; a handle is resolved both ways to its DID.
+    let mut mods = Vec::new();
+    for typed in f.list("moderators") {
+        match super::handles::account_input(&st.flows, &typed).await {
+            Some(did) if did.starts_with("did:") => mods.push(did),
+            _ => {
+                return Ok(Err(
+                    "A moderator is not a DID or a handle that resolves to one.",
+                ));
+            }
+        }
+    }
     if roles.is_empty() && mods.is_empty() {
         return Ok(Err("Name at least one role or moderator."));
     }

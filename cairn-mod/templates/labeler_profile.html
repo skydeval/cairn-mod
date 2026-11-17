@@ -13,7 +13,7 @@
 {% if !can_edit %}<p class="banner missing-permissions">Your role does not hold <code>labeler.definitions</code>, which editing the profile needs. You can read it.</p>{% endif %}
 {% for p in identities %}
 <section class="card profile" id="profile-{{ p.side }}"><h2>{{ p.heading }}</h2>
-<p class="muted identity-who">{% if !p.handle.is_empty() %}{{ p.handle }} · {% endif %}<code>{{ p.did }}</code></p>
+<p class="muted identity-who">{% if !p.handle.is_empty() %}{{ p.handle }} · {% endif %}<code data-did-raw>{{ p.did }}</code></p>
 <p class="muted">{% if p.side == "umbrae" %}An Umbrae labeler has no account and no identity: this profile is never published. It reaches prism alone, which shows it to Horizon members only.{% else if p.side == "private" %}The twin has no account, so this profile is never published to a PDS. cairn serves it to prism only, from the twin's own host, with the twin's labels.{% else %}Publishing writes these into the account's profile: the fields set here replace the account's, and everything else in its profile stays as it is. The first publish keeps a copy of the account's profile as it was; unpublishing puts that copy back.{% endif %}</p>
 <form method="post" action="/ui/labelers/{{ id }}/profile" class="stack" hx-post="/ui/labelers/{{ id }}/profile">{% call csrf_input() %}<input type="hidden" name="identity" value="{{ p.identity_id }}">
 <label>Display name <input name="display_name" value="{{ p.display_name }}" maxlength="640"{% if !can_edit %} disabled{% endif %}></label>

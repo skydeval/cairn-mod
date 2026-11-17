@@ -8,7 +8,8 @@
 //!   labeler (the subject screen's "Also a case at" links).
 //! - **Team, per labeler** (`GET /ui/team`, the session's labeler, or
 //!   `?labeler=<id>`): each member with a role there or an instance role, by
-//!   handle with the DID beside it, their instance role, their role on the
+//!   verified handle with the DID as its tooltip ([`super::handles`]), their
+//!   instance role, their role on the
 //!   labeler and its `disabled` flag. With `team.assign` on the labeler:
 //!   add a member by handle or DID with a role, change a role, disable and
 //!   re-enable, remove from the labeler.
@@ -20,8 +21,7 @@
 //!
 //! Every action goes through the service layer: the role hierarchy, a
 //! `config_change` row per change, nothing written on a refusal. A handle
-//! is resolved both ways; the DID is stored, the handle shown
-//! beside it.
+//! is resolved both ways; the DID is stored, the handle shown.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -608,9 +608,13 @@ pub async fn add(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> 
     match service::finish(tx, r).await {
         Ok(()) => {
             tracing::info!(event = "ui_member_added", member = %account.did, by = %s.did);
+            // A handle just verified both ways is shown at once.
+            if account.handle.is_some() {
+                super::handles::names().note(&account.did, account.handle.clone());
+            }
             no_store(see_other(&back(
                 &f,
-                Some(&format!("{} is on the team", account.label())),
+                Some(&format!("{} is on the team", account.did)),
             )))
         }
         Err(e) => refused(e),

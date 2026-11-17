@@ -481,7 +481,7 @@ pub async fn screen(
                 && let Some(r) =
                     crate::model::scheduled::pending_for(&st.pool, s.labeler_id, &subject).await?
             {
-                let c = super::scheduled::card(&st.pool, &r, now, None);
+                let c = super::scheduled::card(&st.pool, &r, now);
                 scheduled = format!("scheduled takedown {} ({})", c.when, c.distance);
             }
             list.push(Item {

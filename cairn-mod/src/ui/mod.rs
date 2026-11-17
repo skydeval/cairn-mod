@@ -41,7 +41,9 @@
 //!   lands, and the check on every return path;
 //! - [`appearance`]: the Appearance screen and the theme on every page;
 //! - [`visibility`]: the labeler gate, which answers a member who does not
-//!   see a labeler as for an unknown id.
+//!   see a labeler as for an unknown id;
+//! - [`handles`]: every account on every screen shown by its verified
+//!   handle, the DID as its tooltip.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -90,6 +92,7 @@ pub mod configure;
 pub mod context;
 pub mod email;
 pub mod flag;
+pub mod handles;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
@@ -816,6 +819,13 @@ fn routes(state: UiState) -> Router {
             get(appearance::appearance).post(appearance::save),
         )
         .layer(axum::middleware::from_fn(live::layer))
+        // Every account shown by its handle, on whatever live editing sends.
+        .layer(axum::middleware::from_fn({
+            let (pool, private) = (state.pool.clone(), state.private_labeler_did.clone());
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                handles::layer(pool.clone(), private.clone(), req, next)
+            }
+        }))
         .layer(axum::middleware::from_fn(nav::scope))
         .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))

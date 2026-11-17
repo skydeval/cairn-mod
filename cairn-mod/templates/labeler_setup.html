@@ -40,12 +40,12 @@
 <p>The labeler needs an atproto account with a repo at a PDS, for its service record.{% if facts.doc_mode == "cairn_web" %} cairn's document names the PDS and the repo's <code>#atproto</code> key.{% endif %}</p>
 {% if facts.doc_mode == "cairn_web" %}
 {% if !facts.handle.is_empty() && !facts.pds_url.is_empty() %}<section class="finish-account"><h3>Finish the account</h3>
-<p>cairn created <code>{{ facts.did }}</code> at <code>{{ facts.pds_url }}</code> as <code>{{ facts.handle }}</code>{% if facts.repo_key.is_empty() %}, without its repo key yet{% endif %}. Sign in with its password to read the repo key and activate it.</p>
+<p>cairn created <code data-did-raw>{{ facts.did }}</code> at <code>{{ facts.pds_url }}</code> as <code>{{ facts.handle }}</code>{% if facts.repo_key.is_empty() %}, without its repo key yet{% endif %}. Sign in with its password to read the repo key and activate it.</p>
 <form method="post" action="{{ action }}" class="stack" hx-post="{{ action }}">{% call csrf_input() %}<input type="hidden" name="op" value="finish">
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
 <button>Sign in and finish</button></form></section>{% endif %}
 <section class="create-account"><h3>Create the account for me</h3>
-<p>cairn creates the account for <code>{{ facts.did }}</code>: it serves a temporary key in the document, asks the PDS to create the account, puts the PDS's repo key in the document in its place, and activates the account. The password goes to the PDS only; cairn keeps none of it. Sign in with it later on the Publish screen.</p>
+<p>cairn creates the account for <code data-did-raw>{{ facts.did }}</code>: it serves a temporary key in the document, asks the PDS to create the account, puts the PDS's repo key in the document in its place, and activates the account. The password goes to the PDS only; cairn keeps none of it. Sign in with it later on the Publish screen.</p>
 <p>{% if side == "private" %}A twin's host serves no handle proof: the handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% else %}For the handle <code>{{ facts.handle_default }}</code> cairn serves the proof at <code>/.well-known/atproto-did</code> (the host's proxy must pass it); any other handle needs a DNS TXT record <code>_atproto.&lt;handle&gt;</code> with <code>did={{ facts.did }}</code>.{% endif %}</p>
 <form method="get" action="{{ action }}" class="inline check-pds">{% if side == "private" %}<input type="hidden" name="side" value="private">{% endif %}
 <label>PDS URL <input name="pds" value="{{ facts.create_pds }}" placeholder="https://locus.example.com" required></label>
@@ -94,7 +94,7 @@
 {% if let Some(r) = facts.reportable %}<p class="banner reportable-warning">As set up now, apps could not send reports about posts to this labeler. Reportable in apps: {{ r.what }}.{% if !r.why.is_empty() %} {{ r.why }}{% endif %}</p>{% endif %}
 {% if moderation %}<p>A twin labels private posts (<code>tools.kryphocron.*</code>) on a private label stream only prism reads. Without one, this labeler does not moderate private posts. A twin needs no account and no handle: cairn makes its <code>did:web</code>, generates its key and serves its document.</p>
 {% if facts.has_twin %}<section class="twin-added">
-<p>Twin <code>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
+<p>Twin <code data-did-raw>{{ facts.did }}</code> on <code>{{ facts.host }}</code>{% if !facts.active_key.is_empty() %}, key <code>{{ facts.active_key }}</code>{% endif %}.</p>
 <p class="twin-manual"><strong>Left for you:</strong> a DNS record for <code>{{ facts.host }}</code> pointing at this server (as for the labeler's own host), and this block in its reverse proxy. A wildcard certificate that covers the host serves its TLS; otherwise the proxy needs a certificate for it.</p>
 <p>Caddy</p><pre class="proxy">{{ facts.caddy }}</pre><p>nginx</p><pre class="proxy">{{ facts.nginx }}</pre>
 <p class="reach">{{ facts.reach }}</p>
