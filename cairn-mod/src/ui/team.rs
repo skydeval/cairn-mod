@@ -780,8 +780,11 @@ pub async fn remove(State(st): State<UiState>, headers: HeaderMap, body: Bytes) 
                 me,
                 &did,
                 *l,
+                // Removal takes the "disabled here" flag too, so the
+                // member leaves the labeler entirely.
                 LabelerChange {
                     role: Some(None),
+                    disabled: Some(false),
                     ..LabelerChange::default()
                 },
             )
