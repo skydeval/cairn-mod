@@ -793,24 +793,17 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     )
     .await
     .unwrap();
-    // Its reasons record, and its policy and severity settings.
-    let reasons = json!({
-        "groups": [{"id": "g", "locales": [{"lang": "en", "name": "Group"}]}],
-        "reasons": [{"token": REASON, "group": "g", "locales": [{"lang": "en", "name": "Other"}]}],
-    });
-    let mut record = reasons.clone();
-    record["$type"] = json!("tools.umbrae.labelerReasons");
-    sqlx::query(
-        "INSERT INTO umbrae_record (labeler_id, collection, rkey, value, cid, seq, updated_at)
-         VALUES ($1, 'tools.umbrae.labelerReasons', 'self', $2, $3,
-                 nextval('umbrae_record_seq'), clock_timestamp())",
+    // Its reasons record as stored, and its policy and severity settings.
+    let mut reasons: Value = sqlx::query_scalar(
+        "SELECT value FROM umbrae_record
+         WHERE labeler_id = $1 AND collection = 'tools.umbrae.labelerReasons' AND rkey = 'self'",
     )
     .bind(t.umbrae)
-    .bind(&record)
-    .bind(crate::model::labeler::profile::blob_cid(b"reasons"))
-    .execute(&pool)
+    .fetch_one(&pool)
     .await
     .unwrap();
+    reasons.as_object_mut().unwrap().remove("$type");
+    assert!(reasons.to_string().contains(REASON), "{reasons}");
     for (key, value) in [
         (
             crate::model::settings::POLICY_LIST,
