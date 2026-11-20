@@ -59,7 +59,7 @@ use super::report_actions::{Resolving, actionable, perform};
 use super::session::Session;
 use super::subject::parse_subject_in;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
-use crate::auth::roles;
+use crate::auth::roles::{self, Grants};
 use crate::error::Error;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Pred, Subject, SubjectKind, sql};
@@ -262,10 +262,11 @@ impl ResolveTemplate<'_> {
     }
 }
 
-/// The outcomes the member of `s` may pick on `subject`, given its panel.
-fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
+/// The outcomes a member holding `role` may pick on `subject`, given its
+/// panel.
+pub fn outcomes(role: Grants, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeChoice> {
     let account_ok = Subject::account(subject.did())
-        .is_ok_and(|a| roles::authorize_takedown(Some(s.role), &a).is_ok());
+        .is_ok_and(|a| roles::authorize_takedown(Some(role), &a).is_ok());
     Outcome::ALL
         .into_iter()
         .filter(|o| match o {
@@ -323,6 +324,53 @@ pub(crate) async fn open_reports(
     Ok(rows.into_iter().filter(|r| !is_appeal(&r.1)).collect())
 }
 
+/// The section's parts that are the same on both screens, or `None` when
+/// it is not offered (a labels-only labeler, a private post of a labeler
+/// with no twin).
+fn base_card(
+    role: Grants,
+    csrf: &str,
+    subject: &Subject,
+    panel: &ActionPanel,
+) -> Option<ResolveCard> {
+    if !panel.moderation || !panel.no_twin.is_empty() {
+        return None;
+    }
+    Some(ResolveCard {
+        csrf: csrf.to_owned(),
+        subject: subject.to_param(),
+        convo: subject.convo_param().unwrap_or_default().to_owned(),
+        cid: panel.cid.clone(),
+        outcomes: outcomes(role, subject, panel),
+        label_choices: panel.label_choices.clone(),
+        policies: panel.policies.clone(),
+        severities: panel.severities.clone(),
+        reporter_warning: if subject.is_private_post() {
+            super::report::PUBLIC_NOTE_WARNING.to_owned()
+        } else {
+            String::new()
+        },
+        ..ResolveCard::default()
+    })
+}
+
+/// The report screen's section for report `id` (`back` the list's
+/// filters), as [`card_for`] builds it there; plain data.
+pub fn report_card(
+    role: Grants,
+    csrf: &str,
+    subject: &Subject,
+    panel: &ActionPanel,
+    id: i64,
+    back: &str,
+) -> Option<ResolveCard> {
+    let mut card = base_card(role, csrf, subject, panel)?;
+    card.path = format!("{}/{id}/resolve", super::reports::REPORTS_PATH);
+    back.clone_into(&mut card.back);
+    card.in_layout = true;
+    Some(card)
+}
+
 /// The section for `subject` from its gathered `panel`, or `None` when it
 /// is not offered (a labels-only labeler, a private post of a labeler with
 /// no twin; on the Subject screen, no open report that is not an appeal).
@@ -338,48 +386,26 @@ pub async fn card_for(
     panel: &ActionPanel,
     report: Option<(i64, &str)>,
 ) -> Result<Option<ResolveCard>, sqlx::Error> {
-    if !panel.moderation || !panel.no_twin.is_empty() {
+    if let Some((id, back)) = report {
+        return Ok(report_card(s.role, &s.csrf, subject, panel, id, back));
+    }
+    let Some(mut card) = base_card(s.role, &s.csrf, subject, panel) else {
+        return Ok(None);
+    };
+    card.reports = open_reports(pool, s.labeler_id, subject)
+        .await?
+        .into_iter()
+        .map(|(id, t, status, reporter)| ReportChoice {
+            id,
+            reason: t.rsplit('#').next().unwrap_or(&t).to_owned(),
+            status,
+            reporter,
+        })
+        .collect();
+    if card.reports.is_empty() {
         return Ok(None);
     }
-    let mut card = ResolveCard {
-        csrf: s.csrf.clone(),
-        subject: subject.to_param(),
-        convo: subject.convo_param().unwrap_or_default().to_owned(),
-        cid: panel.cid.clone(),
-        outcomes: outcomes(s, subject, panel),
-        label_choices: panel.label_choices.clone(),
-        policies: panel.policies.clone(),
-        severities: panel.severities.clone(),
-        reporter_warning: if subject.is_private_post() {
-            super::report::PUBLIC_NOTE_WARNING.to_owned()
-        } else {
-            String::new()
-        },
-        ..ResolveCard::default()
-    };
-    match report {
-        Some((id, back)) => {
-            card.path = format!("{}/{id}/resolve", super::reports::REPORTS_PATH);
-            back.clone_into(&mut card.back);
-            card.in_layout = true;
-        }
-        None => {
-            card.reports = open_reports(pool, s.labeler_id, subject)
-                .await?
-                .into_iter()
-                .map(|(id, t, status, reporter)| ReportChoice {
-                    id,
-                    reason: t.rsplit('#').next().unwrap_or(&t).to_owned(),
-                    status,
-                    reporter,
-                })
-                .collect();
-            if card.reports.is_empty() {
-                return Ok(None);
-            }
-            SUBJECT_RESOLVE_PATH.clone_into(&mut card.path);
-        }
-    }
+    SUBJECT_RESOLVE_PATH.clone_into(&mut card.path);
     Ok(Some(card))
 }
 
@@ -428,10 +454,13 @@ async fn picked(
     f: &Fields,
 ) -> Result<Vec<(Outcome, Fields)>, Response> {
     let picked = ticked(&f.all("outcome")).map_err(refused)?;
-    let panel = ActionPanel::gather(&st.pool, &st.panel, s, subject)
-        .await
-        .map_err(|e| Error::from(e).into_response())?;
-    let offered = outcomes(s, subject, &panel);
+    let panel = async {
+        let mut conn = st.pool.acquire().await?;
+        ActionPanel::offer(&mut conn, s, subject).await
+    }
+    .await
+    .map_err(|e| Error::from(e).into_response())?;
+    let offered = outcomes(s.role, subject, &panel);
     let mut out = Vec::new();
     for o in picked {
         if !offered.iter().any(|c| c.value == o.value()) {
@@ -453,6 +482,15 @@ pub async fn report_resolve(
         Ok(x) => x,
         Err(r) => return r,
     };
+    resolve_report(&st, &s, id, &f).await
+}
+
+/// The report screen's Resolve of report `id` from fields `f`, as `POST
+/// /ui/reports/{id}/resolve` does after its session and CSRF checks: every
+/// outcome down the action form's path ([`perform`]), which goes on to the
+/// form's checked `return_to` ([`super::registry::advance`]) when it names
+/// one.
+pub(crate) async fn resolve_report(st: &UiState, s: &Session, id: i64, f: &Fields) -> Response {
     let r = match crate::xrpc::report::views::report_by_id(&st.pool, s.labeler_id, id).await {
         Ok(Some(r)) => r,
         Ok(None) => return refused(&format!("NotFound: Report not found: {id}")),
@@ -463,7 +501,7 @@ pub async fn report_resolve(
     }
     let subject = r.key.to_subject();
     let account_subject = matches!(subject.kind(), SubjectKind::Account);
-    let picked = match picked(&st, &s, &subject, &f).await {
+    let picked = match picked(st, s, &subject, f).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -481,8 +519,8 @@ pub async fn report_resolve(
         let fields = if primary { fields } else { side_fields(fields) };
         tracing::info!(event = "ui_report_resolve", report = id, outcome = o.value(), primary, by = %s.did);
         let r = perform(
-            &st,
-            &s,
+            st,
+            s,
             &fields,
             id,
             Some(Resolving {
@@ -566,7 +604,10 @@ pub async fn subject_resolve(
                 did: subject.did().to_owned(),
                 ids: ticked.clone(),
                 note: f.text("reporter_note"),
-                back: super::nav::subject_link(&subject),
+                // On to the next case when the form names where, else back
+                // to the subject's screen.
+                back: super::registry::advance_of(&f)
+                    .unwrap_or_else(|| super::nav::subject_link(&subject)),
             };
             super::actions::emit_panel(&st, &s, &fields, Some(closing)).await
         } else {
