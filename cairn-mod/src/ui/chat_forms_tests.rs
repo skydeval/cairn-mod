@@ -119,15 +119,17 @@ async fn resolve_on_an_account_lists_the_empty_convo_report(pool: PgPool) {
             .await
             .unwrap();
     }
-    let listed: Vec<i64> = super::resolve::open_reports(&pool, 1, &Subject::account(DID).unwrap())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.0)
-        .collect();
+    let all = crate::model::queues::QueueAccess::default();
+    let listed: Vec<i64> =
+        super::resolve::open_reports(&pool, 1, &all, &Subject::account(DID).unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
     assert_eq!(listed, vec![own, empty]);
     let on_c2: Vec<i64> =
-        super::resolve::open_reports(&pool, 1, &Subject::convo(DID, "c2").unwrap())
+        super::resolve::open_reports(&pool, 1, &all, &Subject::convo(DID, "c2").unwrap())
             .await
             .unwrap()
             .into_iter()

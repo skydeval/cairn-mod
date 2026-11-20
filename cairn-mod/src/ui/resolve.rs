@@ -9,7 +9,9 @@
 //! /ui/reports/{id}/resolve`; and the Subject screen, above the action
 //! panels, while the subject has open reports in the selected labeler's
 //! case space that are not appeals, listing them (all ticked) and posting
-//! to [`SUBJECT_RESOLVE_PATH`]. Appeals keep their own flow (the report
+//! to [`SUBJECT_RESOLVE_PATH`]. Both list and close only reports in
+//! queues the member may see ([`QueueAccess`]), as the report screen opens
+//! only those. Appeals keep their own flow (the report
 //! screen's resolveAppeal and No-action).
 //!
 //! **The outcomes** ([`Outcome`]), each shown only when the member's role
@@ -61,6 +63,7 @@ use super::subject::parse_subject_in;
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, signed_in};
 use crate::auth::roles;
 use crate::error::Error;
+use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
 use crate::model::subject::{Pred, Subject, SubjectKind, sql};
 
@@ -290,10 +293,13 @@ fn outcomes(s: &Session, subject: &Subject, panel: &ActionPanel) -> Vec<OutcomeC
 }
 
 /// The non-closed reports on `subject` in labeler `labeler_id`'s case space
-/// that are not appeals, ascending: `(id, report_type, status, reporter)`.
+/// that are not appeals and are in a queue `access` lets the member see
+/// (as the report screen opens only those), ascending: `(id, report_type,
+/// status, reporter)`.
 pub(crate) async fn open_reports(
     pool: &PgPool,
     labeler_id: i64,
+    access: &QueueAccess,
     subject: &Subject,
 ) -> Result<Vec<(i64, String, String, String)>, sqlx::Error> {
     // On an account, every report whose stored kind is the account's,
@@ -308,10 +314,10 @@ pub(crate) async fn open_reports(
         | SubjectKind::Convo { .. }
         | SubjectKind::Hidden(_) => subject.report_key().pred(""),
     };
-    let rows: Vec<(i64, String, String, String)> = which
+    let rows: Vec<(i64, String, String, String, i32)> = which
         .bind(
             sqlx::query_as(&format!(
-                "SELECT id, report_type, status, reporter_did FROM report
+                "SELECT id, report_type, status, reporter_did, queue_id FROM report
                  WHERE labeler_id = $1 AND {} AND status <> 'closed'
                  ORDER BY id",
                 which.render(2)
@@ -320,7 +326,11 @@ pub(crate) async fn open_reports(
         )
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().filter(|r| !is_appeal(&r.1)).collect())
+    Ok(rows
+        .into_iter()
+        .filter(|r| !is_appeal(&r.1) && access.can_access(r.4))
+        .map(|(id, t, status, reporter, _)| (id, t, status, reporter))
+        .collect())
 }
 
 /// The section for `subject` from its gathered `panel`, or `None` when it
@@ -364,7 +374,8 @@ pub async fn card_for(
             card.in_layout = true;
         }
         None => {
-            card.reports = open_reports(pool, s.labeler_id, subject)
+            let access = QueueAccess::for_caller(pool, &s.did, s.role).await?;
+            card.reports = open_reports(pool, s.labeler_id, &access, subject)
                 .await?
                 .into_iter()
                 .map(|(id, t, status, reporter)| ReportChoice {
@@ -453,10 +464,10 @@ pub async fn report_resolve(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let r = match crate::xrpc::report::views::report_by_id(&st.pool, s.labeler_id, id).await {
-        Ok(Some(r)) => r,
+    let r = match super::report::visible_report(&st.pool, &s, id).await {
+        Ok(Some((r, _))) => r,
         Ok(None) => return refused(&format!("NotFound: Report not found: {id}")),
-        Err(e) => return Error::from(e).into_response(),
+        Err(e) => return e.into_response(),
     };
     if !actionable(&r.status) || is_appeal(&r.report_type) {
         return refused("This report cannot be resolved here.");
@@ -535,8 +546,11 @@ pub async fn subject_resolve(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let open = match open_reports(&st.pool, s.labeler_id, &subject).await {
-        Ok(o) => o,
+    let open = match QueueAccess::for_caller(&st.pool, &s.did, s.role).await {
+        Ok(access) => match open_reports(&st.pool, s.labeler_id, &access, &subject).await {
+            Ok(o) => o,
+            Err(e) => return Error::from(e).into_response(),
+        },
         Err(e) => return Error::from(e).into_response(),
     };
     let ticked: Vec<i64> = f

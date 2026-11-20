@@ -77,7 +77,7 @@ use crate::model::reports::{ActivityType, ReportStatus, is_appeal};
 use crate::model::subject::{Subject, SubjectKind};
 use crate::xrpc::report::activities::{ActivityRequest, create_activity_as};
 use crate::xrpc::report::close::{CloseRequest, close_reports_as};
-use crate::xrpc::report::views::{ReportRow, report_by_id};
+use crate::xrpc::report::views::ReportRow;
 
 /// The report-status event types (): the events
 /// the form sends with `reportAction`.
@@ -337,14 +337,15 @@ impl Run<'_> {
 }
 
 /// The report `id` of the session's labeler and its subject, or the
-/// refusal (another labeler's report is not found).
+/// refusal (another labeler's report, or one in a queue strict access
+/// hides from the member, is not found, as on the report screen).
 async fn report_and_subject(
     st: &UiState,
     s: &Session,
     id: i64,
 ) -> Result<(ReportRow, Subject), Response> {
-    let r = match report_by_id(&st.pool, s.labeler_id, id).await {
-        Ok(Some(r)) => r,
+    let r = match super::report::visible_report(&st.pool, s, id).await {
+        Ok(Some((r, _))) => r,
         Ok(None) => {
             return Err(no_store(page(
                 StatusCode::BAD_REQUEST,
@@ -352,7 +353,7 @@ async fn report_and_subject(
                 &format!("NotFound: Report not found: {id}"),
             )));
         }
-        Err(e) => return Err(crate::error::Error::from(e).into_response()),
+        Err(e) => return Err(e.into_response()),
     };
     let subject = r.key.to_subject();
     Ok((r, subject))

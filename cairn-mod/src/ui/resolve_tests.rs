@@ -264,3 +264,115 @@ async fn the_subject_screen_resolves_the_ticked_reports(pool: PgPool) {
         .await;
     assert_eq!(s, 400);
 }
+
+async fn activities(pool: &PgPool, id: i64) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM report_activity WHERE report_id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A report in a strict queue hidden from the member is neither listed nor
+/// closed by the Subject screen's Resolve, and the report screen's posts
+/// refuse it as its page does; a member of the queue and an admin see it.
+#[crate::testing::cairn_test]
+async fn a_hidden_strict_queue_report_is_not_resolved(pool: PgPool) {
+    use super::reports_tests::{ADMIN, queue};
+    let e = env(&pool, true).await;
+    let m = signed_in_as(&pool, MODERATOR, Role::Moderator).await;
+    let strict = queue(&pool, "Strict queue", true).await;
+    let acct = TestSubject::account(AUTHOR);
+    let (hidden, _) = ReportFixture::new(&acct)
+        .status("escalated")
+        .queue(strict)
+        .insert(&pool)
+        .await;
+    let (open, _) = ReportFixture::new(&acct).insert(&pool).await;
+    let page = format!("/ui/subject?subject={AUTHOR}");
+    let (_, html) = e.get(&page, &m).await;
+    assert!(
+        html.contains(&format!("name=\"report\" value=\"{open}\" checked")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"report\" value=\"{hidden}\"")),
+        "listed for a member it is hidden from: {html}"
+    );
+    // Ticking it anyway closes nothing.
+    let (s, _, _) = e
+        .post(
+            "/ui/subject/resolve",
+            &m,
+            &[
+                ("csrf", &m.csrf),
+                ("subject", AUTHOR),
+                ("outcome", "no_action"),
+                ("report", &hidden.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(s, 400);
+    assert_eq!(status_of(&pool, hidden).await, "escalated");
+    // With a visible one ticked beside it, only the visible one closes.
+    let (s, _, body) = e
+        .post(
+            "/ui/subject/resolve",
+            &m,
+            &[
+                ("csrf", &m.csrf),
+                ("subject", AUTHOR),
+                ("outcome", "no_action"),
+                ("report", &hidden.to_string()),
+                ("report", &open.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303, "{body}");
+    assert_eq!(status_of(&pool, open).await, "closed");
+    assert_eq!(status_of(&pool, hidden).await, "escalated");
+
+    // The report screen's posts: not found, nothing changed.
+    let (s, _, body) = resolve(&e, &m, hidden, &[("outcome", "no_action")]).await;
+    assert_eq!(s, 400);
+    assert!(body.contains("Report not found"), "{body}");
+    for (path, form) in [
+        ("no-action", vec![("scope", "this")]),
+        (
+            "action",
+            vec![("action", "modEventAcknowledge"), ("scope", "this")],
+        ),
+        ("activity", vec![("kind", "reopen")]),
+        (
+            "activity",
+            vec![("kind", "note"), ("internal_note", "hidden")],
+        ),
+        ("claim", vec![]),
+    ] {
+        let mut f = vec![("csrf", m.csrf.as_str())];
+        f.extend(form);
+        let (s, _, body) = e
+            .post(&format!("/ui/reports/{hidden}/{path}"), &m, &f)
+            .await;
+        assert_eq!(s, 400, "{path}: {body}");
+        assert!(body.contains("Report not found"), "{path}: {body}");
+    }
+    assert_eq!(status_of(&pool, hidden).await, "escalated");
+    assert_eq!(activities(&pool, hidden).await, 0);
+
+    // An admin, and a member of the queue, are offered it.
+    let a = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (_, html) = e.get(&page, &a).await;
+    assert!(html.contains(&format!("name=\"report\" value=\"{hidden}\" checked")));
+    sqlx::query(
+        "INSERT INTO moderator_assignment (did, queue_id, start_at)
+         VALUES ($1, $2, clock_timestamp() - interval '1 minute')",
+    )
+    .bind(MODERATOR)
+    .bind(strict)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, html) = e.get(&page, &m).await;
+    assert!(html.contains(&format!("name=\"report\" value=\"{hidden}\" checked")));
+}
