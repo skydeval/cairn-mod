@@ -42,7 +42,7 @@
 {% if ver.unreadable %}<p class="unreadable">The stored block does not decode.</p>{% endif %}
 {% if view.private %}<p class="asserted">Clear fields, as the encoder asserts them (the Post card shows the post decoded):</p>{% endif %}
 <dl>{% for f in ver.fields %}<dt>{{ f.name }}</dt><dd>{{ f.value }}</dd>{% endfor %}</dl>
-{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<img src="{{ m.src }}" alt="">{% else if m.kind == "video" %}<video controls preload="none" src="{{ m.src }}"></video>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
+{% for m in ver.media %}<div class="public-media">{% if m.kind == "image" %}<div class="veil">{% include "media_veil.html" %}<img src="{{ m.src }}" alt=""></div>{% else if m.kind == "video" %}<div class="veil">{% include "media_veil.html" %}<video controls preload="none" src="{{ m.src }}"></video></div>{% else %}<a href="{{ m.src }}">open media</a>{% endif %} <span class="media-cid">{{ m.cid }}</span>{% if !m.facts.is_empty() %} <span class="media-facts">{{ m.facts }}</span>{% endif %}</div>
 {% endfor %}
 </article>
 {% endfor %}
