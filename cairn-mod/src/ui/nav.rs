@@ -44,7 +44,8 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 6] = [
+const OUTCOMES: [(&str, &str); 7] = [
+    ("done", "Done."),
     ("deleted", "Deleted."),
     ("removed", "Removed."),
     ("created", "Created."),

@@ -547,12 +547,9 @@ pub(crate) async fn perform(
     match steps {
         Ok(steps) if steps.lines.is_empty() => {}
         Ok(steps) => {
-            return super::strikes::steps_page(
-                event_id,
-                &steps,
-                &s.csrf,
-                &format!("/ui/reports/{id}"),
-            );
+            let back =
+                super::registry::advance_of(&f).unwrap_or_else(|| format!("/ui/reports/{id}"));
+            return super::strikes::steps_page(event_id, &steps, &s.csrf, &back);
         }
         Err(e) => return crate::error::Error::from(e).into_response(),
     }
@@ -561,7 +558,12 @@ pub(crate) async fn perform(
         (EventType::ResolveAppeal, true) => Some("resolved-account"),
         _ => None,
     };
-    back_with(id, f.get("back"), notice, None)
+    // A resolveAppeal from the form leaves the report as it was, and its
+    // notice says what is left to do, so it stays on the report.
+    match (notice, super::registry::advance_of(&f)) {
+        (None, Some(to)) => super::registry::advance_to(&to),
+        _ => back_with(id, f.get("back"), notice, None),
+    }
 }
 
 /// `POST /ui/reports/{id}/no-action` (CSRF): No-action.
@@ -637,6 +639,13 @@ pub async fn no_action(
     };
     crate::labeler_log!(umbrae, INFO, event = "ui_report_no_action", report = id, by = %s.did);
     let back = f.get("back");
+    // Done with this report: on to the form's next case, when it names one.
+    // A scope that left this report open stays, to say so.
+    if closed.as_ref().is_none_or(|ids| ids.contains(&id))
+        && let Some(to) = super::registry::advance_of(&f)
+    {
+        return super::registry::advance_to(&to);
+    }
     match closed {
         None => back_with(id, back, None, None),
         Some(ids) if ids.is_empty() => back_with(

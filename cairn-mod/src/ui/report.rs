@@ -157,6 +157,37 @@ pub struct MoveOption {
     pub name: String,
 }
 
+/// What the report screen offers on a report by its status; plain data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offers {
+    /// The action form, Resolve and No-action (open, assigned, escalated).
+    pub actionable: bool,
+    /// Escalate (open or assigned).
+    pub can_escalate: bool,
+    /// Re-open (closed).
+    pub can_reopen: bool,
+    /// Reassign (not closed).
+    pub can_move: bool,
+}
+
+impl Offers {
+    /// The offers on a report of `status`.
+    pub fn of_status(status: &str) -> Self {
+        let s = ReportStatus::parse(status);
+        Self {
+            actionable: actionable(status),
+            can_escalate: matches!(s, Some(ReportStatus::Open | ReportStatus::Assigned)),
+            can_reopen: s == Some(ReportStatus::Closed),
+            can_move: s != Some(ReportStatus::Closed),
+        }
+    }
+
+    /// The offers on `r`.
+    pub fn of(r: &ReportRow) -> Self {
+        Self::of_status(&r.status)
+    }
+}
+
 /// Everything the detail shows; plain data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportDetail {
@@ -582,9 +613,10 @@ pub async fn gather(
         }
         None => None,
     };
+    let offers = Offers::of(r);
     Ok(ReportDetail {
         sees: reporter_sees(pool, s.labeler_id, &st.service_did, r).await?,
-        actionable: actionable(&r.status),
+        actionable: offers.actionable,
         no_action_scope: no_action_scope(&r.report_type, &queue_types),
         types: default_report_types(&r.report_type, &queue_types).join(", "),
         cid: cid.unwrap_or_default(),
@@ -608,9 +640,9 @@ pub async fn gather(
         admin,
         members,
         viewers: viewers(pool, s.labeler_id, r.id, &s.did).await?,
-        can_escalate: matches!(status, Some(ReportStatus::Open | ReportStatus::Assigned)),
-        can_reopen: status == Some(ReportStatus::Closed),
-        can_move: status != Some(ReportStatus::Closed),
+        can_escalate: offers.can_escalate,
+        can_reopen: offers.can_reopen,
+        can_move: offers.can_move,
         moves,
         activities: acts.iter().map(activity_line).collect(),
         older,
@@ -894,6 +926,16 @@ fn back_to(id: i64, back: &str) -> Response {
     back_with(id, back, None, None)
 }
 
+/// After a written change from form `f` on report `id`: on to the form's
+/// checked `return_to` ([`super::registry::advance`]), else back to the
+/// detail.
+pub(crate) fn onward(id: i64, f: &Fields) -> Response {
+    match super::registry::advance_of(f) {
+        Some(to) => super::registry::advance_to(&to),
+        None => back_to(id, f.get("back")),
+    }
+}
+
 /// A signed-in POST with its CSRF token checked: the session and fields.
 pub(crate) async fn posted(
     st: &UiState,
@@ -937,7 +979,7 @@ pub async fn claim(
     match r {
         Ok(_) => {
             tracing::info!(event = "ui_report_claimed", report = id, by = %s.did);
-            back_to(id, f.get("back"))
+            onward(id, &f)
         }
         Err(e) => refusal(&e),
     }
@@ -957,7 +999,7 @@ pub async fn unclaim(
     match unclaim_as(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(_) => {
             tracing::info!(event = "ui_report_unclaimed", report = id, by = %s.did);
-            back_to(id, f.get("back"))
+            onward(id, &f)
         }
         Err(e) => refusal(&e),
     }
@@ -1082,7 +1124,7 @@ pub async fn activity(
     match create_activity_as(&st.pool, s.labeler_id, &req, &s.did).await {
         Ok(_) => {
             tracing::info!(event = "ui_report_activity", report = id, activity = activity.as_str(), by = %s.did);
-            back_to(id, f.get("back"))
+            onward(id, &f)
         }
         Err(e) => refusal(&e),
     }

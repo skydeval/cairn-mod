@@ -341,7 +341,7 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
 }
 
 /// Step 3: one permission per event type ([`roles::CALL_SITES`]).
-fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
+pub(crate) fn authorize(role: Option<Grants>, ev: &Event) -> Result<Grants, XrpcError> {
     use roles::Permission as P;
     match ev.kind {
         EventType::Takedown | EventType::ReverseTakedown => {

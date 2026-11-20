@@ -106,6 +106,7 @@ pub mod preview;
 pub mod profile;
 pub mod publish;
 pub mod queues;
+pub mod registry;
 pub mod relay_words;
 pub mod report;
 pub mod report_actions;

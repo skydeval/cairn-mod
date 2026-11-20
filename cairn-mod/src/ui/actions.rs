@@ -50,7 +50,7 @@ use sqlx::{PgConnection, PgPool};
 use super::session::Session;
 use super::subject::{parse_subject, parse_subject_in};
 use super::{UiState, csrf_field, csrf_refusal, no_store, page, render, see_other, signed_in};
-use crate::auth::roles::{self, Permission};
+use crate::auth::roles::{self, Grants, Permission};
 use crate::clients::did;
 use crate::config::{Config, PdsTarget};
 use crate::error::{Error, XrpcError};
@@ -411,6 +411,53 @@ pub struct ActionPanel {
     pub flag_escalate: bool,
     /// The subject's flags from the Umbrae labeler ("Flagged to …").
     pub flags: Vec<super::flag::FlagLine>,
+    /// An Umbrae labeler this build cannot load: nothing is offered on it.
+    pub umbrae_unloadable: bool,
+}
+
+/// What [`ActionPanel::flags`] reads of the selected labeler.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelerFacts {
+    /// Its display name.
+    pub name: String,
+    /// It is a moderation labeler.
+    pub moderation: bool,
+    /// It has a private twin.
+    pub twin: bool,
+    /// Its Umbrae id, for an Umbrae labeler.
+    pub umbrae_id: Option<String>,
+    /// This build may load it ([`crate::model::labeler::umbrae_gate::loadable`]).
+    pub loadable: bool,
+}
+
+impl LabelerFacts {
+    /// Labeler `labeler_id`'s facts; a missing row reads as a moderation
+    /// labeler with a twin, as the panel always has.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn read(conn: &mut PgConnection, labeler_id: i64) -> Result<Self, sqlx::Error> {
+        let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT l.display_name, l.kind,
+                    EXISTS (SELECT 1 FROM labeler_identity i
+                            WHERE i.labeler_id = l.id AND i.side = 'private'),
+                    l.umbrae_id
+             FROM labeler l WHERE l.id = $1",
+        )
+        .bind(labeler_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let (name, kind, twin, umbrae_id) =
+            row.unwrap_or_else(|| (String::new(), "moderation".into(), true, None));
+        Ok(Self {
+            name,
+            moderation: kind == "moderation",
+            twin,
+            loadable: crate::model::labeler::umbrae_gate::loadable(umbrae_id.as_deref()),
+            umbrae_id,
+        })
+    }
 }
 
 /// One audience the label form offers.
@@ -423,36 +470,98 @@ pub struct AudienceChoice {
 }
 
 impl ActionPanel {
-    /// Read what the panels show for `subject` to the member of session `s`.
+    /// The permission part of the panel, from plain data: the subject's
+    /// fields, the role's flags (`labels.apply`, `mutes`, the takedown
+    /// check) and the selected labeler's gates: an Umbrae labeler takes
+    /// nothing down and, when this build cannot load it, offers nothing; a
+    /// labels-only labeler takes no moderation events; a private post of a
+    /// labeler with no twin gets [`NO_TWIN_PANEL`] and no control. Label
+    /// choices are added by [`Self::add_label_choices`].
+    pub fn flags(role: Grants, csrf: &str, subject: &Subject, l: &LabelerFacts) -> Self {
+        let mut p = Self {
+            subject: subject.to_param(),
+            convo: subject.convo_param().unwrap_or_default().to_owned(),
+            csrf: csrf.to_owned(),
+            is_record: matches!(subject.kind(), SubjectKind::Record(_)),
+            account: matches!(subject.kind(), SubjectKind::Account),
+            can_label: role.has(Permission::LabelsApply),
+            can_mute: role.has(Permission::Mutes),
+            can_takedown: roles::authorize_takedown(Some(role), subject).is_ok(),
+            labeler_name: l.name.clone(),
+            moderation: l.moderation,
+            ..Self::default()
+        };
+        // An Umbrae labeler takes nothing down; a build without Umbrae support
+        // offers it nothing at all.
+        if l.umbrae_id.is_some() {
+            p.umbrae = true;
+            p.can_takedown = false;
+            if !l.loadable {
+                p.umbrae_unloadable = true;
+                p.can_label = false;
+                p.can_mute = false;
+                return p;
+            }
+        }
+        if !p.moderation {
+            // A labels-only labeler takes no moderation events.
+            p.can_label = false;
+            p.can_mute = false;
+            p.can_takedown = false;
+            return p;
+        }
+        let private = crate::model::labels::identity::kind_for_subject(subject)
+            == crate::model::labels::LabelerKind::Private;
+        if private && !l.twin {
+            NO_TWIN_PANEL.clone_into(&mut p.no_twin);
+            p.can_label = false;
+            p.can_mute = false;
+            p.can_takedown = false;
+        }
+        p
+    }
+
+    /// Whether the labeler's gates in [`Self::flags`] left the panel open: a
+    /// loadable labeler, a moderation one, and not a private post of one
+    /// with no twin.
+    pub fn open(&self) -> bool {
+        !self.umbrae_unloadable && self.moderation && self.no_twin.is_empty()
+    }
+
+    /// The label choices: the labeler's active definitions `defs`, then the
+    /// system values when `role` may apply them on `subject`.
+    pub fn add_label_choices(&mut self, role: Grants, subject: &Subject, defs: Vec<LabelChoice>) {
+        self.label_choices = defs;
+        if roles::authorize_label_event(Some(role), subject, ["!hide"], []).is_ok() {
+            self.label_choices
+                .extend(SYSTEM_VALUES.iter().map(|(val, name)| LabelChoice {
+                    val: (*val).to_owned(),
+                    name: (*name).to_owned(),
+                    severity: "system".into(),
+                }));
+        }
+    }
+
+    /// What the member of session `s` may do to `subject` on the selected
+    /// labeler: [`Self::flags`], the label choices, the labels in force and
+    /// whether it is taken down; none of the detail [`Self::gather`] adds
+    /// (media, outbox, previews), so it is cheap for many subjects.
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn gather(
-        pool: &PgPool,
-        cfg: &PanelConfig,
+    pub async fn offer(
+        conn: &mut PgConnection,
         s: &Session,
         subject: &Subject,
     ) -> Result<Self, sqlx::Error> {
-        let mut conn = pool.acquire().await?;
-        let did = subject.did();
-        let mut p = Self {
-            subject: subject.to_param(),
-            convo: subject.convo_param().unwrap_or_default().to_owned(),
-            csrf: s.csrf.clone(),
-            is_record: matches!(subject.kind(), SubjectKind::Record(_)),
-            account: matches!(subject.kind(), SubjectKind::Account),
-            can_label: s.role.has(Permission::LabelsApply),
-            can_mute: s.role.has(Permission::Mutes),
-            can_takedown: roles::authorize_takedown(Some(s.role), subject).is_ok(),
-            ..Self::default()
-        };
         // The panel acts for the session's selected labeler;
         // its status row, definitions and labels are that labeler's. Each
         // control shows by the member's role, and the server checks again.
-        labeler_parts(&mut conn, s, subject, &mut p).await?;
-        if p.umbrae && p.moderation && p.no_twin.is_empty() {
-            super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
+        let facts = LabelerFacts::read(&mut *conn, s.labeler_id).await?;
+        let mut p = Self::flags(s.role, &s.csrf, subject, &facts);
+        if p.open() {
+            labeler_parts(&mut *conn, s, subject, facts.umbrae_id.as_deref(), &mut p).await?;
         }
         let key = subject.status_key();
         let k = key.pred("");
@@ -467,6 +576,27 @@ impl ActionPanel {
             )
             .fetch_one(&mut *conn)
             .await?;
+        Ok(p)
+    }
+
+    /// Read what the panels show for `subject` to the member of session `s`:
+    /// [`Self::offer`], then the detail.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn gather(
+        pool: &PgPool,
+        cfg: &PanelConfig,
+        s: &Session,
+        subject: &Subject,
+    ) -> Result<Self, sqlx::Error> {
+        let mut conn = pool.acquire().await?;
+        let did = subject.did();
+        let mut p = Self::offer(&mut conn, s, subject).await?;
+        if p.umbrae && p.open() {
+            super::flag::panel_parts(&mut conn, s, subject, &mut p).await?;
+        }
         let rows = may_write_rows(pool, &cfg.targets, did).await?;
         match subject.kind() {
             SubjectKind::Record(r) => {
@@ -571,60 +701,20 @@ impl ActionPanel {
     }
 }
 
-/// The selected labeler's facts: its name and type, the no-twin
-/// refusal on a private post, its active definitions and the system values
-/// the role allows as the label choices, and its labels in force on the
-/// subject as the negation list.
+/// The selected labeler's parts past its gates ([`ActionPanel::flags`]):
+/// its active definitions and the system values the role allows as the
+/// label choices, and its labels in force on the subject as the negation
+/// list (and an Umbrae labeler's audiences).
 async fn labeler_parts(
     conn: &mut PgConnection,
     s: &Session,
     subject: &Subject,
+    umbrae_id: Option<&str>,
     p: &mut ActionPanel,
 ) -> Result<(), sqlx::Error> {
-    let row: Option<(String, String, bool, Option<String>)> = sqlx::query_as(
-        "SELECT l.display_name, l.kind,
-                EXISTS (SELECT 1 FROM labeler_identity i
-                        WHERE i.labeler_id = l.id AND i.side = 'private'),
-                l.umbrae_id
-         FROM labeler l WHERE l.id = $1",
-    )
-    .bind(s.labeler_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let (name, kind, twin, umbrae_id) =
-        row.unwrap_or_else(|| (String::new(), "moderation".into(), true, None));
-    p.labeler_name = name;
-    p.moderation = kind == "moderation";
-    // An Umbrae labeler takes nothing down; a build without Umbrae support
-    // offers it nothing at all.
-    if let Some(u) = &umbrae_id {
-        p.umbrae = true;
-        p.can_takedown = false;
-        if !crate::model::labeler::umbrae_gate::loadable(Some(u)) {
-            p.can_label = false;
-            p.can_mute = false;
-            return Ok(());
-        }
-    }
-    if !p.moderation {
-        // A labels-only labeler takes no moderation events.
-        p.can_label = false;
-        p.can_mute = false;
-        p.can_takedown = false;
-        return Ok(());
-    }
-    let private = crate::model::labels::identity::kind_for_subject(subject)
-        == crate::model::labels::LabelerKind::Private;
-    if private && !twin {
-        NO_TWIN_PANEL.clone_into(&mut p.no_twin);
-        p.can_label = false;
-        p.can_mute = false;
-        p.can_takedown = false;
-        return Ok(());
-    }
     if p.can_label {
         let defs = crate::model::labeler::store::definitions(&mut *conn, s.labeler_id).await?;
-        p.label_choices = defs
+        let defs = defs
             .values
             .iter()
             .map(|d| LabelChoice {
@@ -641,14 +731,7 @@ async fn labeler_parts(
                     .unwrap_or_default(),
             })
             .collect();
-        if roles::authorize_label_event(Some(s.role), subject, ["!hide"], []).is_ok() {
-            p.label_choices
-                .extend(SYSTEM_VALUES.iter().map(|(val, name)| LabelChoice {
-                    val: (*val).to_owned(),
-                    name: (*name).to_owned(),
-                    severity: "system".into(),
-                }));
-        }
+        p.add_label_choices(s.role, subject, defs);
     }
     // A message carries no labels.
     let Some(target) = subject.label_target() else {
@@ -656,7 +739,7 @@ async fn labeler_parts(
     };
     // An Umbrae labeler's labels are its own records, read by Umbrae's
     // current-label rule; its label form also offers its audiences.
-    if let Some(u) = &umbrae_id {
+    if let Some(u) = umbrae_id {
         use crate::model::labeler::umbrae_gate;
         p.negations = umbrae_gate::values_in_force(&mut *conn, s.labeler_id, u, &target).await?;
         if p.can_label {
@@ -1150,7 +1233,12 @@ pub(crate) async fn emit_panel(
                 // own request from the page.
                 super::automated::after_takedown(st, s, &ev, id, &steps, f, &back).await
             } else if steps.lines.is_empty() {
-                no_store(see_other(&back))
+                // A case flow's form goes on to its next case, saying so.
+                if super::registry::is_work(&back) {
+                    super::registry::advance_to(&back)
+                } else {
+                    no_store(see_other(&back))
+                }
             } else {
                 super::strikes::steps_page(id, &steps, &s.csrf, &back)
             }
