@@ -144,7 +144,7 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
         assert!(
             html.contains(
                 "<html lang=\"en\" class=\"mode-dark scheme-teal font-plex\" \
-                 data-density=\"comfortable\" data-keys=\"on\">"
+                 data-density=\"comfortable\" data-keys=\"on\" data-veil=\"on\">"
             ),
             "{path}"
         );

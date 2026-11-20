@@ -17,8 +17,9 @@
 //!   goes away; the routes stay, and access stays with roles.
 //! - **On every page** ([`scope`]): the request's preferences are read once
 //!   from its session and kept for the request, so `base.html` writes
-//!   `data-density` and `data-keys` on `<html>` ([`density`], [`keys`]) and
-//!   the menu leaves out hidden sections ([`hidden`]).
+//!   `data-density`, `data-keys` and `data-veil` on `<html>` ([`density`],
+//!   [`keys`], [`veil`]) and the menu leaves out hidden sections
+//!   ([`hidden`]).
 //! - **Narrow screens** ([`Viewport`]): the server cannot see the window's
 //!   width, so [`SCRIPT_PATH`] keeps a per-device `cairn_vw` cookie;
 //!   before it exists, `Sec-CH-UA-Mobile: ?1` counts as narrow.
@@ -69,9 +70,9 @@ pub const DENSITY_SHIPPED: bool = false;
 /// Whether the keyboard shortcuts exist yet (until then the switch is not
 /// offered).
 pub const KEYS_SHIPPED: bool = false;
-/// Whether Classic's Post card reads the media blur choice yet (until then
-/// the choice is not offered).
-pub const VEIL_SHIPPED: bool = false;
+/// Whether post media is blurred until shown, so the choice to see it clear
+/// ([`veil`], `<html data-veil>`) is offered.
+pub const VEIL_SHIPPED: bool = true;
 
 /// A closed set of stored names: an enum with its every value, each value's
 /// name and the parse back.
@@ -366,7 +367,7 @@ pub struct Choices {
     pub landing: Option<Landing>,
     /// Keyboard shortcuts on (member only).
     pub keys: Option<bool>,
-    /// Media blurred in Classic (member only).
+    /// Post media blurred until shown (member only).
     pub veil_classic: Option<bool>,
 }
 
@@ -392,7 +393,7 @@ pub struct Prefs {
     pub landing: Landing,
     /// Keyboard shortcuts on.
     pub keys: bool,
-    /// Media blurred in Classic.
+    /// Post media blurred until shown.
     pub veil_classic: bool,
     /// The sections hidden from the menus, in [`Section::ALL`] order.
     pub hidden: Vec<Section>,
@@ -760,7 +761,7 @@ type TeamRow = (
 pub async fn team_default(pool: &PgPool, labeler: Option<i64>) -> Result<TeamDefault, sqlx::Error> {
     let row: Option<TeamRow> = sqlx::query_as(
         "SELECT layout, narrow_layout, density, landing, hidden_sections
-         FROM ui_team_default WHERE labeler_id IS NOT DISTINCT FROM $1",
+         FROM ui_team_default WHERE coalesce(labeler_id, -1) = coalesce($1, -1)",
     )
     .bind(labeler)
     .fetch_optional(pool)
@@ -961,6 +962,17 @@ pub fn density() -> &'static str {
 #[must_use]
 pub fn keys() -> &'static str {
     if CURRENT.try_with(|p| p.keys).unwrap_or(true) {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+/// `<html data-veil>`: `on` (post media blurred until shown, the default)
+/// or `off` (the member sees it clear). Avatars are never blurred.
+#[must_use]
+pub fn veil() -> &'static str {
+    if CURRENT.try_with(|p| p.veil_classic).unwrap_or(true) {
         "on"
     } else {
         "off"
@@ -1191,7 +1203,7 @@ pub async fn screen(
     ));
     groups.push(switch_group(
         "veil_classic",
-        "Media in Classic",
+        "Media in posts",
         VEIL_SHIPPED,
         mine.veil_classic,
         team.veil_classic,

@@ -271,9 +271,9 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
     );
     // The page's attributes are the member's own.
     let (_, html) = e.get("/ui/queue", &a).await;
-    assert!(html.contains("data-density=\"compact\" data-keys=\"off\""));
+    assert!(html.contains("data-density=\"compact\" data-keys=\"off\" data-veil=\"off\""));
     let (_, html) = e.get("/ui/queue", &b).await;
-    assert!(html.contains("data-density=\"comfortable\" data-keys=\"on\""));
+    assert!(html.contains("data-density=\"comfortable\" data-keys=\"on\" data-veil=\"on\""));
 
     // A team default on labeler 2 for an unset field: it fills Bob's gap
     // there, never Alice's own choice.
@@ -304,16 +304,22 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
     assert_eq!((pb2.layout, pb2.landing), (Layout::Inbox, Landing::Queue));
     assert_eq!(landing_of(&e, &b).await, (303, "/ui/queue".to_owned()));
 
-    // Alice clears hers through the form: Bob's row is untouched, and the
-    // fields the form does not offer keep what Alice stored.
+    // Alice clears her landing through the form and shows media again: Bob's
+    // row is untouched, and the fields the form does not offer keep what
+    // Alice stored.
     let (s, _, _) = e
-        .post(PREFS_PATH, &a, &[("csrf", &a.csrf), ("landing", "")])
+        .post(
+            PREFS_PATH,
+            &a,
+            &[("csrf", &a.csrf), ("landing", ""), ("veil_classic", "on")],
+        )
         .await;
     assert_eq!(s, 303);
     assert_eq!(
         member_choices(&pool, ALICE).await.unwrap(),
         Choices {
             landing: None,
+            veil_classic: Some(true),
             ..alice
         }
     );
@@ -339,7 +345,7 @@ async fn stored(
 ) -> Option<(Option<String>, Vec<String>, String)> {
     sqlx::query_as(
         "SELECT landing, hidden_sections, updated_by FROM ui_team_default
-         WHERE labeler_id IS NOT DISTINCT FROM $1",
+         WHERE coalesce(labeler_id, -1) = coalesce($1, -1)",
     )
     .bind(labeler)
     .fetch_optional(pool)
@@ -537,7 +543,7 @@ async fn pins_go_with_their_labeler_or_queue(pool: PgPool) {
         &pool,
         crate::model::labeler::registry::Kind::Moderation,
         "pinned",
-        "umbrae-pinned",
+        "did:web:umbrae.example:labeler:pinned",
     )
     .await;
     set_pins(&pool, ALICE, 1, &[Some(q), None]).await.unwrap();
