@@ -644,15 +644,24 @@ async fn htmx_is_served_by_cairn_with_its_integrity_hash(pool: PgPool) {
         super::sort::SCRIPT_PATH,
         super::sort::SCRIPT_INTEGRITY
     );
+    // And the viewport hint, with its hash.
+    let digest = STANDARD.encode(sha2::Sha384::digest(super::prefs::SCRIPT));
+    assert_eq!(format!("sha384-{digest}"), super::prefs::SCRIPT_INTEGRITY);
+    let viewport_tag = format!(
+        "<script src=\"{}\" integrity=\"{}\"></script>",
+        super::prefs::SCRIPT_PATH,
+        super::prefs::SCRIPT_INTEGRITY
+    );
     for path in ["/ui", "/ui/queue", "/ui/events", "/ui/team"] {
         let (status, html) = e.get(path, &t).await;
         assert_eq!(status, 200, "{path}");
         assert!(html.contains(&tag), "{path}");
         assert!(html.contains(&live_tag), "{path}");
         assert!(html.contains(&sort_tag), "{path}");
+        assert!(html.contains(&viewport_tag), "{path}");
         assert_eq!(
             html.matches("<script").count(),
-            3,
+            4,
             "{path}: no other script"
         );
     }

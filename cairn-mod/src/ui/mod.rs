@@ -40,6 +40,8 @@
 //! - [`nav`]: the trail and back link on every screen, where each action
 //!   lands, and the check on every return path;
 //! - [`appearance`]: the Appearance screen and the theme on every page;
+//! - [`prefs`]: each member's preferences, the team's defaults and the
+//!   sections hidden from the menu;
 //! - [`visibility`]: the labeler gate, which answers a member who does not
 //!   see a labeler as for an unknown id;
 //! - [`handles`]: every account on every screen shown by its verified
@@ -102,6 +104,7 @@ pub mod live;
 pub mod nav;
 pub mod oauth;
 pub mod outbox;
+pub mod prefs;
 pub mod preview;
 pub mod profile;
 pub mod publish;
@@ -493,6 +496,10 @@ async fn home(State(st): State<UiState>, headers: HeaderMap) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
+    // The member's landing screen, when it is not this one.
+    if let Some(to) = prefs::current().landing.redirect() {
+        return no_store(see_other(to));
+    }
     let status = match StatusView::gather(&st.pool, &st.status).await {
         Ok(v) => v,
         Err(e) => return crate::error::Error::from(e).into_response(),
@@ -533,6 +540,7 @@ pub fn router(state: UiState) -> Router {
 /// The UI routes themselves.
 fn routes(state: UiState) -> Router {
     let base = compose::routes(Router::new());
+    let base = prefs::routes(base);
     // An Umbrae labeler's Audiences page, in a build with Umbrae support.
     #[cfg(feature = "umbrae")]
     let base = umbrae_audiences::routes(base);
@@ -828,6 +836,13 @@ fn routes(state: UiState) -> Router {
             }
         }))
         .layer(axum::middleware::from_fn(nav::scope))
+        // The member's preferences, for `<html>` and the menu.
+        .layer(axum::middleware::from_fn({
+            let pool = state.pool.clone();
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                prefs::scope(pool.clone(), req, next)
+            }
+        }))
         .layer(axum::middleware::from_fn(appearance::scope))
         .layer(axum::middleware::from_fn(assets::security_headers))
         .with_state(state)

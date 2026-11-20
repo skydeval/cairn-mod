@@ -1,0 +1,32 @@
+{% extends "screen.html" %}
+{% block title %}team defaults{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Team defaults{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "team-defaults" %}{% include "configure_tabs.html" %}
+<p class="muted">What cairn opens with for members who have not chosen for themselves, and the sections the team leaves out of the menu. A labeler's defaults apply on that labeler and come before the instance-wide ones; a member's own preferences come before both.</p>
+<nav class="tabs views" aria-label="Defaults for"><a href="/ui/configure/team-defaults?scope=instance"{% if instance %} aria-current="page"{% endif %}>Instance-wide</a>{% for l in labelers %}<a href="/ui/configure/team-defaults?labeler={{ l.id }}"{% if l.current %} aria-current="page"{% endif %}>{{ l.name }}</a>{% endfor %}</nav>
+{% if saved %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
+<section class="card" id="team-defaults">
+<h2>{% if instance %}Instance-wide{% else %}{{ labeler_name }}{% endif %}</h2>
+{% if !edit %}<p class="muted">Read only: {% if instance %}a member with instance.members{% else %}a member with reports.manage on this labeler{% endif %} changes these.</p>{% endif %}
+<form class="prefs" method="post" action="/ui/configure/team-defaults">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="scope" value="{{ scope }}">
+{% for g in groups %}<fieldset class="choices"{% if !edit %} disabled{% endif %}>
+<legend>{{ g.legend }}</legend>
+{% for o in g.opts %}<label class="choice"><input type="radio" name="{{ g.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.label }}{% if !o.about.is_empty() %} <span class="muted">{{ o.about }}</span>{% endif %}</label>
+{% endfor %}</fieldset>
+{% endfor %}
+<fieldset class="choices"{% if !edit %} disabled{% endif %}>
+<legend>Hidden from the menu</legend>
+{% for x in sections %}<label class="choice"><input type="checkbox" name="hidden" value="{{ x.value }}"{% if x.checked %} checked{% endif %}> {{ x.label }}</label>
+{% endfor %}</fieldset>
+<p class="muted">Hiding a section only takes it out of the menu. Its pages stay, and every member whose role allows it can still open them.</p>
+{% if edit %}<div class="row"><button type="submit">Save</button></div>{% endif %}
+</form>
+</section>
+{% endblock %}

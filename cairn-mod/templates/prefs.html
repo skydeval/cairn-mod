@@ -1,0 +1,22 @@
+{% extends "screen.html" %}
+{% block title %}preferences{% endblock %}
+{% block nav %}{% let current = "preferences" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}cairn · Preferences{% endblock %}
+{% block content %}
+<h1>Preferences</h1>
+<p class="muted">How cairn opens and works for you. These are yours alone: they follow you to every labeler and device, and change nothing for the other members. A choice left on the team's default follows what your team sets.</p>
+{% if saved %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
+<div class="card">
+<form class="prefs" method="post" action="/ui/preferences">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% for g in groups %}<fieldset class="choices">
+<legend>{{ g.legend }}</legend>
+{% for o in g.opts %}<label class="choice"><input type="radio" name="{{ g.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.label }}{% if !o.about.is_empty() %} <span class="muted">{{ o.about }}</span>{% endif %}</label>
+{% endfor %}</fieldset>
+{% endfor %}
+<p class="muted">More choices appear here as cairn's new case layouts arrive.</p>
+<div class="row"><button type="submit">Save</button></div>
+</form>
+</div>
+{% endblock %}

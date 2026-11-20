@@ -142,7 +142,10 @@ async fn the_choice_round_trips_through_the_cookie_onto_every_page(pool: PgPool)
         assert_eq!(r.status(), 200, "{path}");
         let html = r.text().await.unwrap();
         assert!(
-            html.contains("<html lang=\"en\" class=\"mode-dark scheme-teal font-plex\">"),
+            html.contains(
+                "<html lang=\"en\" class=\"mode-dark scheme-teal font-plex\" \
+                 data-density=\"comfortable\" data-keys=\"on\" data-veil=\"on\">"
+            ),
             "{path}"
         );
         assert!(
