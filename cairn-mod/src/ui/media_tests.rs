@@ -349,9 +349,15 @@ async fn the_public_path_serves_only_public_refs_to_every_role(pool: PgPool) {
         screen.contains(&format!("<img src=\"{}\"", public_path(AUTHOR, &public))),
         "{screen}"
     );
+    // Every image and video on both screens (the subject panel's and the
+    // Post card's) renders blurred behind its own toggle.
+    let unveiled = crate::ui::preview::unveiled_media(&screen);
+    assert!(unveiled.is_empty(), "{unveiled:?}");
     let screen = e.screen(&mod_.0, &f.post).await;
     assert!(screen.contains("/ui/media/private/"), "{screen}");
     assert!(!screen.contains("/ui/media/public/"), "{screen}");
+    let unveiled = crate::ui::preview::unveiled_media(&screen);
+    assert!(unveiled.is_empty(), "{unveiled:?}");
 }
 
 async fn triage_again(pool: &PgPool) -> String {

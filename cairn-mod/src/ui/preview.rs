@@ -25,6 +25,12 @@
 //!   subject screen), "Replying to …", `createdAt` (absolute on the focused
 //!   post), and the labels in force; "Open in Horizon" when `[service]
 //!   horizon_url` is set;
+//! - **media is blurred**: every image, video and link thumbnail renders
+//!   blurred under a "Show media" control (`templates/media_veil.html`, a
+//!   `<details>` toggle, so no script), revealed one item at a time by a
+//!   click or key on that control only; a video never autoplays and loads
+//!   nothing until played. `<html data-veil="off">` turns the blur off for
+//!   a member who chooses that (restricted media stays a placeholder);
 //! - **a private post** is decoded from the stored block as the card is
 //!   built ([`crate::decode::decode`]) and shown as any post is, its media
 //!   through cairn's private media path
@@ -77,6 +83,11 @@ pub struct MediaLine {
     pub src: String,
     /// The alt text, or empty.
     pub alt: String,
+    /// Restricted: the card renders a placeholder and no media URL at all,
+    /// so nothing is fetched until a reveal. Nothing sets it yet; the
+    /// placeholder's Reveal button is inert until restricted cases fetch
+    /// their media on reveal.
+    pub restricted: bool,
 }
 
 /// An external link card.
@@ -521,6 +532,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
                     card.images.push(MediaLine {
                         src,
                         alt: str_of(i, "alt").to_owned(),
+                        restricted: false,
                     });
                 }
             }
@@ -532,6 +544,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
                 .map(|src| MediaLine {
                     src,
                     alt: str_of(embed, "alt").to_owned(),
+                    restricted: false,
                 });
         }
         "app.bsky.embed.external" => {
@@ -840,10 +853,104 @@ pub async fn render_for(
     .map_err(|_| crate::error::Error::Xrpc(crate::error::XrpcError::internal()))
 }
 
+/// The `<img>` and `<video>` tags of `html` (avatars aside) that are not
+/// behind the blur toggle, or that autoplay: empty when all media is veiled.
+#[cfg(test)]
+pub(crate) fn unveiled_media(html: &str) -> Vec<String> {
+    let toggle = include_str!("../../templates/media_veil.html").trim_end();
+    let mut bad = Vec::new();
+    for tag in ["<img", "<video"] {
+        for (i, _) in html.match_indices(tag) {
+            let rest = &html[i..];
+            let el = &rest[..rest.find('>').map_or(rest.len(), |e| e + 1)];
+            if el.contains("class=\"avatar\"") {
+                continue;
+            }
+            if !html[..i].ends_with(toggle) || el.contains("autoplay") {
+                bad.push(el.to_owned());
+            }
+        }
+    }
+    bad
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const TOGGLE: &str = "<details class=\"veil-toggle\">";
+
+    fn media_card() -> PostCard {
+        let line = |src: &str, restricted| MediaLine {
+            src: src.to_owned(),
+            alt: "an alt".to_owned(),
+            restricted,
+        };
+        PostCard {
+            cid: "bafyexample".to_owned(),
+            images: vec![
+                line("/ui/media/public/did:plc:a/one", false),
+                line("/ui/media/private/did:plc:a/two", false),
+                line("/ui/media/public/did:plc:a/held", true),
+            ],
+            video: Some(line("/ui/media/public/did:plc:a/vid", false)),
+            external: Some(External {
+                uri: "https://x.example".to_owned(),
+                thumb: "/ui/media/public/did:plc:a/thumb".to_owned(),
+                ..External::default()
+            }),
+            ..PostCard::default()
+        }
+    }
+
+    #[test]
+    fn a_post_bodys_media_is_veiled_and_never_autoplays() {
+        let c = media_card();
+        let html = PostBodyTemplate { c: &c }.render().unwrap();
+        assert_eq!(unveiled_media(&html), Vec::<String>::new(), "{html}");
+        // Two images, the video and the thumbnail, each with its own toggle.
+        assert_eq!(html.matches(TOGGLE).count(), 4, "{html}");
+        assert!(html.contains("<video controls preload=\"none\""), "{html}");
+        assert!(!html.contains("autoplay"), "{html}");
+        // The restricted image: a placeholder with an inert Reveal, and no URL.
+        assert!(!html.contains("/held"), "{html}");
+        assert!(html.contains("class=\"veil veil-restricted\""), "{html}");
+        assert!(
+            html.contains("<button type=\"button\" class=\"secondary veil-reveal\" disabled>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_post_cards_thread_and_reported_version_are_veiled() {
+        let c = media_card();
+        let p = Preview {
+            is_record: true,
+            ancestors: vec![ThreadPost {
+                post: Some(PostCard {
+                    compact: true,
+                    ..c.clone()
+                }),
+                ..ThreadPost::default()
+            }],
+            post: Some(c.clone()),
+            reported: Some(c),
+            ..Preview::default()
+        };
+        let html = PreviewTemplate {
+            p: &p,
+            sortable: false,
+            card_label: "Post",
+        }
+        .render()
+        .unwrap();
+        assert_eq!(unveiled_media(&html), Vec::<String>::new(), "{html}");
+        assert_eq!(html.matches(TOGGLE).count(), 3 * 4, "{html}");
+        let compact = CompactTemplate { a: &p.ancestors[0] }.render().unwrap();
+        assert_eq!(unveiled_media(&compact), Vec::<String>::new(), "{compact}");
+        assert!(compact.contains("class=\"veil\""), "{compact}");
+    }
 
     #[test]
     fn facets_split_the_text_safely() {
