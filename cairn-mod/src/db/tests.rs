@@ -141,6 +141,10 @@ async fn migrations_apply_on_an_empty_database_and_are_idempotent(pool: PgPool) 
         "umbrae_flag",
         "umbrae_image",
         "umbrae_record",
+        // UI preferences (0032).
+        "ui_pin",
+        "ui_preference",
+        "ui_team_default",
     ];
     want.sort();
     assert_eq!(tables, want);
