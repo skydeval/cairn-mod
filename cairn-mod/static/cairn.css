@@ -5,7 +5,7 @@
    colour, font and size is a token in the blocks up to "Top bar", so the look
    is changed here and nowhere else. The page says which look with classes on
    <html> (mode-system|light|dark, scheme-<name>, font-<name>); cairn sends
-   the member's choice from the Appearance screen, by default mode-system
+   the member's choice from Preferences → Look, by default mode-system
    scheme-sky font-hyperlegible. No external files, no inline styles. */
 
 /* The colour schemes. Each names its accent in a light (-l) and a dark (-d)
@@ -408,6 +408,24 @@ div.row { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; mar
 /* A row's further actions  */
 details.more { display: inline-block; margin-left: 0.35rem; vertical-align: middle; }
 details.more .menu { display: flex; flex-direction: column; gap: 0.35rem; align-items: flex-end; margin-top: 0.45rem; }
+
+/* A heading with a control beside it, and the case layouts' head row. */
+.page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.work-head { display: flex; justify-content: flex-end; }
+
+/* The layout switcher: the current layout, and the others one press away. */
+details.layout-switch { position: relative; }
+details.layout-switch > summary { list-style: none; display: inline-flex; align-items: baseline; gap: 0.3rem; padding: 0.3rem 0.8rem; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--fg); font-size: 0.88rem; }
+details.layout-switch > summary::-webkit-details-marker { display: none; }
+details.layout-switch > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout-switch-name { font-weight: 600; color: var(--fg-strong); }
+.layout-switch-menu { position: absolute; right: 0; top: calc(100% + 0.35rem); z-index: 5; min-width: 13rem; display: flex; flex-direction: column; margin: 0; padding: 0.3rem 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow); font-size: 0.92rem; }
+.layout-switch-item { all: unset; box-sizing: border-box; display: block; padding: 0.4rem 0.9rem; color: var(--fg); cursor: pointer; }
+button.layout-switch-item:hover, button.layout-switch-item:focus-visible { background: var(--card-hover); }
+button.layout-switch-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+span.layout-switch-item { font-weight: 600; color: var(--fg-strong); cursor: default; }
+span.layout-switch-item::after { content: " ✓"; color: var(--accent); }
+.layout-switch-more { display: block; margin-top: 0.25rem; padding: 0.45rem 0.9rem 0.2rem; border-top: 1px solid var(--line); font-size: 0.85rem; }
 td.actions .button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 
 /* Fonts: compiled in and served by cairn, each under the SIL Open Font
@@ -485,6 +503,7 @@ td.actions .button { padding: 0.3rem 0.7rem; font-size: 0.85rem; }
 .sidebar .who-menu .item { padding: 6px 14px; }
 .sidebar .sec { margin: 0; padding: 10px 18px 2px; font-size: 11.52px; letter-spacing: .1em; text-transform: uppercase; color: var(--side-muted); }
 .sidebar ul { list-style: none; margin: 0; padding: 0; }
+.sidebar .sidebar-foot { margin-top: 0.9rem; padding-top: 0.45rem; border-top: 1px solid var(--side-line); }
 .sidebar .item { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 6px 18px 6px 26px; cursor: pointer; color: var(--side-fg); text-decoration: none; }
 .sidebar .item:hover, .sidebar .item:focus-visible { background: var(--side-hover); text-decoration: none; }
 .sidebar .item:focus-visible { outline: 2px solid var(--side-accent); outline-offset: -2px; }
@@ -910,7 +929,7 @@ body:has(.work) .swipe-toast-bar { position: absolute; left: 0; bottom: 0; heigh
 pre.email-content { max-height: 18rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
 p.email-warning { color: var(--warn); font-size: 0.86rem; margin: 0.35rem 0; }
 
-/* Appearance: the member's choice of mode, scheme and font, kept in
+/* The look: the member's choice of mode, scheme and font, kept in
    the cairn_theme cookie and written on <html>. Radio choices, each scheme
    with a swatch of its accent in the mode in use: a scheme class on the
    swatch sets its own accent, in the light form or, as the page is dark,
@@ -981,5 +1000,5 @@ html.mode-dark .swatch { --accent: var(--s-accent-d); }
   --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Code", "Liberation Mono", Menlo, Consolas, monospace;
 }
-/* Appearance draws each font's label in that font. */
+/* The Look section draws each font's label in that font. */
 .font-sample { font-family: var(--font-sans); }

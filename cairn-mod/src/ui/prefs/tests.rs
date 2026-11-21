@@ -638,3 +638,271 @@ async fn pins_go_with_their_labeler_or_queue(pool: PgPool) {
     // Bob's pins were never Alice's.
     assert_eq!(pins(&pool, BOB).await.unwrap().len(), 1);
 }
+
+/// The screen's sections save apart: the Look (a cookie) never touches the
+/// member's row, and Layout and Start on each keep the other's fields, even
+/// when the post carries them.
+#[crate::testing::cairn_test]
+async fn each_section_saves_only_its_own_fields(pool: PgPool) {
+    use crate::ui::appearance::{LOOK_PATH, SAVED_PATH};
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ALICE, Role::Triage).await;
+    let mine = Choices {
+        layout: Some(Layout::Focus),
+        narrow_layout: Some(NarrowLayout::Same),
+        density: Some(Density::Compact),
+        landing: Some(Landing::Reports),
+        keys: Some(false),
+        veil_classic: Some(false),
+    };
+    save_member(&pool, ALICE, &mine).await.unwrap();
+
+    // Three sections, each its own form.
+    let (s, html) = e.get(PREFS_PATH, &a).await;
+    assert_eq!(s, 200, "{html}");
+    for id in ["look", "layout", "start"] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+    assert!(html.contains(&format!("action=\"{LOOK_PATH}\"")));
+    assert!(html.contains("name=\"section\" value=\"layout\""));
+    assert!(html.contains("name=\"section\" value=\"start\""));
+    assert_eq!(html.matches("<form class=\"prefs\"").count(), 2);
+
+    // The Look: a cookie, and the row as it was.
+    let (s, loc, _) = e
+        .post(
+            LOOK_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("mode", "dark"),
+                ("scheme", "teal"),
+                ("font", "plex"),
+            ],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, SAVED_PATH));
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), mine);
+
+    // Layout, with a landing in the post too: the landing is not its own.
+    let (s, loc, _) = e
+        .post(
+            PREFS_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("section", "layout"),
+                ("layout", "inbox"),
+                ("narrow_layout", ""),
+                ("density", ""),
+                ("keys", "on"),
+                ("veil_classic", "on"),
+                ("landing", "queue"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/preferences?saved=layout#layout")
+    );
+    let narrows = NarrowLayout::ALL.iter().filter(|l| l.built()).count();
+    let laid = Choices {
+        layout: Some(Layout::Inbox),
+        narrow_layout: mine.narrow_layout.filter(|_| narrows < 2),
+        density: mine.density.filter(|_| !DENSITY_SHIPPED),
+        keys: if KEYS_SHIPPED { Some(true) } else { mine.keys },
+        veil_classic: Some(true),
+        landing: mine.landing,
+    };
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), laid);
+
+    // Start on, with layout fields in the post: only the landing moves.
+    let (s, loc, _) = e
+        .post(
+            PREFS_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("section", "start"),
+                ("landing", "queue"),
+                ("layout", "focus"),
+                ("density", "compact"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (s, loc.as_str()),
+        (303, "/ui/preferences?saved=start#start")
+    );
+    let started = Choices {
+        landing: Some(Landing::Queue),
+        ..laid.clone()
+    };
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), started);
+    let (_, html) = e.get("/ui/preferences?saved=start", &a).await;
+    assert_eq!(html.matches("Saved. cairn now uses it.").count(), 1);
+
+    // An unknown section, or a bad value in the section: refused, nothing
+    // saved. A bad value outside the section is not read.
+    for form in [
+        vec![("section", "everything"), ("landing", "home")],
+        vec![("section", "start"), ("landing", "nowhere")],
+        vec![("section", "layout"), ("layout", "nope")],
+    ] {
+        let mut form = form;
+        form.push(("csrf", a.csrf.as_str()));
+        let (s, _, body) = e.post(PREFS_PATH, &a, &form).await;
+        assert_eq!(s, 400, "{form:?}");
+        assert!(body.contains(UNKNOWN_CHOICE), "{body}");
+    }
+    let (s, _, _) = e
+        .post(
+            PREFS_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("section", "start"),
+                ("landing", "home"),
+                ("layout", "nope"),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303);
+    assert_eq!(
+        member_choices(&pool, ALICE).await.unwrap(),
+        Choices {
+            landing: Some(Landing::Home),
+            ..laid
+        }
+    );
+}
+
+/// The layout switcher, on each case layout and on Classic's Reports
+/// screen: built layouts only, one press sets the member's own layout (no
+/// one else's, no other field) and lands in it, with the queue and tab
+/// carried over from a checked `return_to`. Anything else is refused.
+#[crate::testing::cairn_test]
+async fn the_switcher_sets_only_the_members_layout(pool: PgPool) {
+    let e = env(&pool, false).await;
+    let a = signed_in_as(&pool, ALICE, Role::Moderator).await;
+    let b = signed_in_as(&pool, BOB, Role::Moderator).await;
+    let mine = Choices {
+        layout: Some(Layout::Focus),
+        landing: Some(Landing::Queue),
+        density: Some(Density::Compact),
+        ..Choices::default()
+    };
+    save_member(&pool, ALICE, &mine).await.unwrap();
+    let bob = Choices {
+        layout: Some(Layout::Focus),
+        ..Choices::default()
+    };
+    save_member(&pool, BOB, &bob).await.unwrap();
+
+    // On Focus: its name, the other built layouts as buttons, none unbuilt.
+    let (s, html) = e.get("/ui/work/focus", &a).await;
+    assert_eq!(s, 200, "{html}");
+    assert!(
+        html.contains("Layout: <span class=\"layout-switch-name\">Focus</span>"),
+        "{html}"
+    );
+    assert!(html.contains(&format!("action=\"{SWITCH_PATH}\"")));
+    assert!(html.contains("name=\"return_to\" value=\"/ui/work/focus\""));
+    for l in Layout::ALL {
+        let button = format!("name=\"layout\" value=\"{}\"", l.as_str());
+        assert_eq!(
+            html.contains(&button),
+            l.built() && *l != Layout::Focus,
+            "{l:?}"
+        );
+    }
+    // Classic's Reports screen and the Card stack have one too.
+    let (_, html) = e.get("/ui/reports", &a).await;
+    assert!(html.contains("Layout: <span class=\"layout-switch-name\">Classic</span>"));
+    assert!(html.contains("name=\"layout\" value=\"focus\""));
+    let (_, html) = e.get("/ui/work/stack", &a).await;
+    assert!(html.contains("Layout: <span class=\"layout-switch-name\">Card stack</span>"));
+    assert!(html.contains("name=\"narrow_layout\" value=\"same\""));
+
+    // Switch to Inbox from a queue's tab: saved, and in the Inbox there.
+    let (s, loc, _) = e
+        .post(
+            SWITCH_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("layout", "inbox"),
+                ("return_to", "/ui/work/focus?queue=7&tab=mine"),
+            ],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/work/inbox?queue=7&tab=mine"));
+    let inbox = Choices {
+        layout: Some(Layout::Inbox),
+        ..mine.clone()
+    };
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), inbox);
+    assert_eq!(member_choices(&pool, BOB).await.unwrap(), bob);
+    let (_, html) = e.get("/ui/work/focus", &b).await;
+    assert!(html.contains("Layout: <span class=\"layout-switch-name\">Focus</span>"));
+
+    // Classic, with a return_to that leaves cairn: the Reports screen,
+    // nothing carried.
+    let (s, loc, _) = e
+        .post(
+            SWITCH_PATH,
+            &a,
+            &[
+                ("csrf", &a.csrf),
+                ("layout", "classic"),
+                ("return_to", "//elsewhere.example/ui/work?queue=7"),
+            ],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/reports"));
+    // A narrow layout: that field alone.
+    let (s, loc, _) = e
+        .post(
+            SWITCH_PATH,
+            &a,
+            &[("csrf", &a.csrf), ("narrow_layout", "stack")],
+        )
+        .await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/work/stack"));
+    let switched = Choices {
+        layout: Some(Layout::Classic),
+        narrow_layout: Some(NarrowLayout::Stack),
+        ..mine.clone()
+    };
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), switched);
+
+    // Refused, and nothing saved: a layout not built, an unknown one,
+    // "not set", none at all; no CSRF token.
+    let mut bad: Vec<&str> = Layout::ALL
+        .iter()
+        .filter(|l| !l.built())
+        .map(|l| l.as_str())
+        .collect();
+    bad.extend(["nope", ""]);
+    for v in bad {
+        let (s, _, body) = e
+            .post(SWITCH_PATH, &a, &[("csrf", &a.csrf), ("layout", v)])
+            .await;
+        assert_eq!(s, 400, "{v:?}");
+        assert!(body.contains(UNKNOWN_CHOICE), "{body}");
+    }
+    for v in NarrowLayout::ALL.iter().filter(|l| !l.built()) {
+        let (s, _, _) = e
+            .post(
+                SWITCH_PATH,
+                &a,
+                &[("csrf", &a.csrf), ("narrow_layout", v.as_str())],
+            )
+            .await;
+        assert_eq!(s, 400, "{v:?}");
+    }
+    let (s, _, _) = e.post(SWITCH_PATH, &a, &[("layout", "focus")]).await;
+    assert_eq!(s, 403);
+    assert_eq!(member_choices(&pool, ALICE).await.unwrap(), switched);
+    assert_eq!(member_choices(&pool, BOB).await.unwrap(), bob);
+}

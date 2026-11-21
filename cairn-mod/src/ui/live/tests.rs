@@ -213,7 +213,7 @@ async fn every_change_form_carries_its_csrf_token(pool: PgPool) {
         "/ui/configure/sets",
         "/ui/configure/safelink",
         "/ui/configure/labelers",
-        "/ui/appearance",
+        "/ui/preferences",
     ] {
         let (s, page) = e.get(path, &a).await;
         if s != 200 {

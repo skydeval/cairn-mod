@@ -39,9 +39,11 @@
 //! - [`live`]: live editing, a saved change updating its section in place;
 //! - [`nav`]: the trail and back link on every screen, where each action
 //!   lands, and the check on every return path;
-//! - [`appearance`]: the Appearance screen and the theme on every page;
-//! - [`prefs`]: each member's preferences, the team's defaults and the
-//!   sections hidden from the menu;
+//! - [`appearance`]: the look (the Preferences screen's Look section) and
+//!   the theme on every page;
+//! - [`prefs`]: each member's preferences (the Preferences screen and the
+//!   case layouts' switcher), the team's defaults and the sections hidden
+//!   from the menu;
 //! - [`work`]: the case layouts, under `/ui/work`, and `/ui/work` itself,
 //!   which opens the member's own;
 //! - [`visibility`]: the labeler gate, which answers a member who does not
@@ -830,8 +832,9 @@ fn routes(state: UiState) -> Router {
         .route(JWKS_PATH, get(jwks))
         .route(
             appearance::APPEARANCE_PATH,
-            get(appearance::appearance).post(appearance::save),
+            get(appearance::moved).post(appearance::save),
         )
+        .route(appearance::LOOK_PATH, axum::routing::post(appearance::save))
         .layer(axum::middleware::from_fn(live::layer))
         // Every account shown by its handle, on whatever live editing sends.
         .layer(axum::middleware::from_fn({

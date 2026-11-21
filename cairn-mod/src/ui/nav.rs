@@ -108,12 +108,19 @@ struct Here {
     referer: Option<String>,
     /// The query's `outcome` sentence, or empty.
     outcome: &'static str,
+    /// The request's own path and query, checked.
+    path: Option<String>,
 }
 
 impl Here {
     fn of(req: &Request) -> Self {
         let mut here = Self {
             referer: referer_of(req.headers()),
+            path: req
+                .uri()
+                .path_and_query()
+                .and_then(|p| return_to(p.as_str()))
+                .map(str::to_owned),
             ..Self::default()
         };
         if let Some(q) = req.uri().query() {
@@ -175,6 +182,16 @@ pub fn outcome() -> &'static str {
 #[must_use]
 pub fn referer() -> Option<String> {
     HERE.try_with(|h| h.referer.clone()).ok().flatten()
+}
+
+/// The page being answered, its path and query, when [`return_to`] admits
+/// it (else empty): what a form on it names as the way back.
+#[must_use]
+pub fn here() -> String {
+    HERE.try_with(|h| h.path.clone())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 fn path_part(to: &str) -> &str {
