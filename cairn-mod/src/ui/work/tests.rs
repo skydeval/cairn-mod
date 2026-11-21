@@ -595,20 +595,27 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     )
     .await
     .unwrap();
-    for (path, cookie) in [
-        ("/ui/work", format!("{}; cairn_vw=narrow", a.cookie)),
-        ("/ui/work", format!("{}; cairn_vw=wide", a.cookie)),
+    // On a narrow screen the Card stack, once it is built.
+    let stack = if built(Work::Narrow(NarrowLayout::Stack)) {
+        "/ui/work/stack"
+    } else {
+        focus
+    };
+    for (path, cookie, here) in [
+        ("/ui/work", format!("{}; cairn_vw=narrow", a.cookie), stack),
+        ("/ui/work", format!("{}; cairn_vw=wide", a.cookie), focus),
         (
             "/ui/work?force=wide",
             format!("{}; cairn_vw=narrow", a.cookie),
+            focus,
         ),
-        ("/ui/work?queue=2&tab=mine", a.cookie.clone()),
+        ("/ui/work?queue=2&tab=mine", a.cookie.clone(), focus),
     ] {
         let (s, loc, store) = go(path, cookie).await;
-        let want = if focus != "/ui/reports" && path.contains("queue=") {
-            format!("{focus}?queue=2&tab=mine")
+        let want = if here != "/ui/reports" && path.contains("queue=") {
+            format!("{here}?queue=2&tab=mine")
         } else {
-            focus.to_owned()
+            here.to_owned()
         };
         assert_eq!(
             (s, loc.as_str(), store.as_str()),

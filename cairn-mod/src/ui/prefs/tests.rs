@@ -227,6 +227,12 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
     );
     assert!(html.contains("<a class=\"item\" href=\"/ui/preferences\" aria-current=\"page\">"));
     let layouts = Layout::ALL.iter().filter(|l| l.built()).count();
+    let narrows = NarrowLayout::ALL.iter().filter(|l| l.built()).count();
+    assert_eq!(
+        html.contains("name=\"narrow_layout\""),
+        narrows >= 2,
+        "a choice once a narrow layout is built"
+    );
     assert_eq!(
         html.contains("name=\"layout\""),
         layouts >= 2,
@@ -336,9 +342,9 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
             veil_classic: Some(true),
             // An offered field the post leaves out is cleared.
             layout: alice.layout.filter(|_| layouts < 2),
+            narrow_layout: alice.narrow_layout.filter(|_| narrows < 2),
             density: alice.density.filter(|_| !DENSITY_SHIPPED),
             keys: alice.keys.filter(|_| !KEYS_SHIPPED),
-            ..alice
         }
     );
     assert_eq!(member_choices(&pool, BOB).await.unwrap(), bob);
