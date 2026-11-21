@@ -217,7 +217,11 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
         "{html}"
     );
     assert!(html.contains("<a class=\"item\" href=\"/ui/preferences\" aria-current=\"page\">"));
-    assert!(!html.contains("name=\"layout\""), "only Classic is built");
+    assert!(
+        html.contains("name=\"layout\" value=\"focus\""),
+        "Focus is built"
+    );
+    assert!(!html.contains("value=\"inbox\""), "Inbox is not built");
     let r = e.http.get(e.url(SCRIPT_PATH)).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert!(
@@ -306,12 +310,19 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
 
     // Alice clears her landing through the form and shows media again: Bob's
     // row is untouched, and the fields the form does not offer keep what
-    // Alice stored.
+    // Alice stored. (The form sends every field it offers as shown.)
     let (s, _, _) = e
         .post(
             PREFS_PATH,
             &a,
-            &[("csrf", &a.csrf), ("landing", ""), ("veil_classic", "on")],
+            &[
+                ("csrf", &a.csrf),
+                ("landing", ""),
+                ("layout", "focus"),
+                ("density", "compact"),
+                ("keys", "off"),
+                ("veil_classic", "on"),
+            ],
         )
         .await;
     assert_eq!(s, 303);
@@ -329,7 +340,7 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
     // Refused: no CSRF token, a value not offered; nothing changes.
     let (s, _, _) = e.post(PREFS_PATH, &a, &[("landing", "queue")]).await;
     assert_eq!(s, 403);
-    for bad in ["work", "nowhere"] {
+    for bad in ["focus", "nowhere"] {
         let (s, _, body) = e
             .post(PREFS_PATH, &a, &[("csrf", &a.csrf), ("landing", bad)])
             .await;
@@ -521,7 +532,11 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
         ["board"],
         "a section not offered keeps its state"
     );
-    for (k, v) in [("landing", "work"), ("hidden", "board"), ("hidden", "nope")] {
+    for (k, v) in [
+        ("landing", "focus"),
+        ("hidden", "board"),
+        ("hidden", "nope"),
+    ] {
         let (s, _, _) = e
             .post(path, &lead, &[("csrf", &lead.csrf), ("scope", "1"), (k, v)])
             .await;

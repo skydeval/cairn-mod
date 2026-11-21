@@ -1,0 +1,44 @@
+{% extends "work/frame.html" %}
+{% block title %}focus{% endblock %}
+{% block work %}{% if let Some(view) = current %}<section class="focus-case" data-key-scope aria-current="true" aria-label="The case">
+{% include "work/case_head.html" %}
+<div class="focus-grid">
+<div class="focus-read">
+<div class="layout-bar">
+<p class="sort-help muted sort-only" id="layout-help">Drag a card by its handle to arrange the case your way; the order is saved for you on every device. From the keyboard: focus a handle, then Space picks the card up, the arrow keys move it and Space drops it (Escape puts it back).</p>
+<form id="focus-layout" method="post" action="/ui/work/focus/layout" hx-post="/ui/work/focus/layout" hx-target="#layout-state" data-quiet hidden><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"></form>
+<span id="layout-state" hidden></span>
+<form method="post" action="/ui/work/focus/layout/reset" class="layout-reset" hx-post="/ui/work/focus/layout/reset" hx-target="#focus-cards"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="secondary">Reset layout</button></form>
+</div>
+<div class="layout-cards" id="focus-cards" data-sort data-sort-items data-sort-form="focus-layout">
+{% for card in cards %}{% let card_label = card.label %}
+{% if card.key == "post" %}<div class="layout-card" data-sort-item data-sort-id="post" data-sort-label="{{ card.label }}"><section class="card focus-post">
+<h2>{% include "layout_grip.html" %}Post</h2>
+{% include "work/case_body.html" %}
+</section></div>
+{% else if card.key == "reports" %}<div class="layout-card" data-sort-item data-sort-id="reports" data-sort-label="{{ card.label }}"><section class="card focus-reports">
+<h2>{% include "layout_grip.html" %}Reports</h2>
+<ul class="focus-report-list">{% for r in reports %}<li><span class="focus-reason">{{ r.reason }}</span> from {{ r.reporter }} · {{ r.ago }}{% if !r.status.is_empty() %} · <span class="badge status">{{ r.status }}</span>{% endif %} · <span class="muted">{{ r.queue }}</span>
+{% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}</li>
+{% endfor %}</ul>
+</section></div>
+{% else if card.key == "story" %}<div class="layout-card" data-sort-item data-sort-id="story" data-sort-label="{{ card.label }}"><section class="card focus-story">
+<h2>{% include "layout_grip.html" %}History</h2>
+{% if view.story.is_empty() %}<p class="empty muted">Nothing yet.</p>{% else %}{% include "work/story.html" %}{% endif %}
+</section></div>
+{% endif %}{% endfor %}
+</div>
+</div>
+<div class="focus-act">
+{% include "work/actions.html" %}
+{% if !single %}{% if let Some(n) = next %}<p class="focus-next"><span class="chip">Up next</span> <span class="focus-next-who">{{ n.account_did }}</span> <span class="muted">{{ next_line }}</span></p>{% else %}<p class="focus-next muted">Nothing after this one.</p>{% endif %}{% endif %}
+</div>
+</div>
+<form hx-post="/ui/reports/{{ anchor }}/view" hx-trigger="load" hx-target="this" hx-swap="none" hx-headers='{"X-Cairn-Live":"0"}' class="viewer-claim"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+</section>
+{% else %}<section class="card focus-empty">
+<h1>{% if single %}Nothing to work here{% else %}Nothing to work right now{% endif %}</h1>
+<p>{{ empty }}</p>
+{% if single %}<p><a href="{{ list }}">Go to Focus</a></p>{% endif %}
+</section>
+{% endif %}{% endblock %}

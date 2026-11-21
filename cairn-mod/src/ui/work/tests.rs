@@ -477,12 +477,18 @@ fn work_picks_the_layout_per_screen_once_built() {
                 Work::Narrow(n)
             };
             assert_eq!(p.work_layout_in(Viewport::Narrow, false, all), narrow);
-            // Today nothing but Classic is built: every pick opens it.
+            // Today Classic and Focus are built: Focus opens itself, every
+            // other pick opens Classic (no narrow layout is built yet).
+            let (want, path) = if l == Layout::Focus {
+                (Work::Wide(Layout::Focus), "/ui/work/focus")
+            } else {
+                (Work::Wide(Layout::Classic), "/ui/reports")
+            };
             for v in [Viewport::Narrow, Viewport::Wide] {
                 for force in [false, true] {
                     let w = p.work_layout(v, force);
-                    assert_eq!(w, Work::Wide(Layout::Classic), "{l:?} {n:?} {v:?}");
-                    assert_eq!(target(w, &WorkQuery::default()), "/ui/reports");
+                    assert_eq!(w, want, "{l:?} {n:?} {v:?}");
+                    assert_eq!(target(w, &WorkQuery::default()), path);
                 }
             }
         }
@@ -523,12 +529,12 @@ fn work_picks_the_layout_per_screen_once_built() {
     );
     assert_eq!(target(Work::Wide(Layout::Classic), &q), "/ui/reports");
     assert_eq!(target(Work::Narrow(NarrowLayout::Same), &q), "/ui/reports");
-    // Nothing is built, so nothing of the layouts is offered.
-    assert!(!ANY_BUILT && !offered());
+    // Focus is built, so the layouts are offered.
+    assert!(ANY_BUILT && offered());
     assert!(
         Layout::ALL
             .iter()
-            .all(|l| l.built() == (*l == Layout::Classic))
+            .all(|l| l.built() == matches!(l, Layout::Classic | Layout::Focus))
     );
     assert!(
         NarrowLayout::ALL
@@ -560,8 +566,8 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     // Signed out: to sign-in.
     let (s, loc, _) = go("/ui/work", String::new()).await;
     assert_eq!((s, loc.as_str()), (303, "/ui/login"));
-    // A member who chose Focus and the Card stack: Classic on every screen
-    // while neither is built.
+    // A member who chose Focus and the Card stack: Focus on every screen
+    // while the Card stack is not built.
     let a = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     save_member(
         &pool,
@@ -574,24 +580,37 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     )
     .await
     .unwrap();
-    for (path, cookie) in [
-        ("/ui/work", format!("{}; cairn_vw=narrow", a.cookie)),
-        ("/ui/work", format!("{}; cairn_vw=wide", a.cookie)),
+    for (path, cookie, want) in [
+        (
+            "/ui/work",
+            format!("{}; cairn_vw=narrow", a.cookie),
+            "/ui/work/focus",
+        ),
+        (
+            "/ui/work",
+            format!("{}; cairn_vw=wide", a.cookie),
+            "/ui/work/focus",
+        ),
         (
             "/ui/work?force=wide",
             format!("{}; cairn_vw=narrow", a.cookie),
+            "/ui/work/focus",
         ),
-        ("/ui/work?queue=2&tab=mine", a.cookie.clone()),
+        (
+            "/ui/work?queue=2&tab=mine",
+            a.cookie.clone(),
+            "/ui/work/focus?queue=2&tab=mine",
+        ),
     ] {
         let (s, loc, store) = go(path, cookie).await;
         assert_eq!(
             (s, loc.as_str(), store.as_str()),
-            (303, "/ui/reports", "no-store"),
+            (303, want, "no-store"),
             "{path}"
         );
     }
-    // The menu has no Work item yet.
+    // The menu has its Work item.
     let (s, html) = e.get("/ui/queue", &a).await;
     assert_eq!(s, 200);
-    assert!(!html.contains("href=\"/ui/work\""), "{html}");
+    assert!(html.contains("href=\"/ui/work\""), "{html}");
 }
