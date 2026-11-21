@@ -810,6 +810,39 @@ html[data-veil="off"] .veil > .veil-toggle { display: none; }
 .veil-restricted p { margin: 0; font-size: 0.86rem; }
 .label-chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); font-size: 0.78rem; font-weight: 600; }
 
+/* The case layouts' frame (templates/work/): what every layout shares.
+   Each layout's own rules are in static/work/<layout>.css. */
+.work { display: flex; flex-direction: column; gap: 1rem; }
+.work-progress { display: flex; align-items: center; gap: 0.6rem; font-size: 0.86rem; }
+.work-progress progress { flex: 1; max-width: 20rem; accent-color: var(--accent); }
+.case-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.case-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0; flex-basis: 100%; }
+.case-chips .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
+.case-chips .chip.overdue { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
+.case-chips .chip.label { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+.case-story { margin: 0; padding-left: 1.1rem; font-size: 0.9rem; }
+.case-story time { color: var(--muted); font-size: 0.8rem; }
+.work-actions { display: flex; flex-direction: column; gap: 0.6rem; }
+.actions-primary, .actions-more, .actions-case { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.actions-more, .actions-case { font-size: 0.9rem; }
+.action-direct { margin: 0; }
+.work .action-direct > button { margin-top: 0; }
+.action-fields > summary { list-style: none; cursor: pointer; }
+.action-fields > summary::-webkit-details-marker { display: none; }
+.action-fields[open] { flex-basis: 100%; }
+.action-fields form { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; max-width: 32rem; }
+.work kbd { font-family: var(--font-mono); font-size: 0.75em; padding: 0 0.3rem; margin-left: 0.3rem; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--pill); color: var(--fg-strong); }
+html[data-keys="off"] .work kbd { display: none; }
+.keys-help { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); color: var(--fg); max-width: 28rem; }
+.keys-help dl { display: grid; gap: 0.35rem; margin: 0 0 1rem; }
+.keys-help dl > div { display: flex; gap: 0.75rem; }
+.keys-help dt { min-width: 4rem; }
+.keys-help dd { margin: 0; }
+.work-foot { font-size: 0.86rem; text-align: center; }
+html[data-density="compact"] .work { gap: 0.5rem; }
+html[data-density="compact"] .work-actions, html[data-density="compact"] .actions-primary { gap: 0.35rem; }
+html[data-density="compact"] .case-story { font-size: 0.85rem; }
+
 /* The thread: compact posts above the focused one, avatars joined by a
    line, as a client's thread view shows them. */
 .thread { display: flex; flex-direction: column; }

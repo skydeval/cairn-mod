@@ -2,7 +2,9 @@
 //!
 //! - **Stylesheet:** `cairn-mod/static/cairn.css` (Aurora Locus's admin
 //!   stylesheet, MIT OR Apache-2.0), compiled in and served at a
-//!   content-hashed path, [`css_href`].
+//!   content-hashed path, [`css_href`]. Each case layout adds its own small
+//!   stylesheet (`cairn-mod/static/work/<layout>.css`), served the same way
+//!   ([`work_css_href`]).
 //! - **Fonts:** Atkinson Hyperlegible and JetBrains Mono (the default), and
 //!   IBM Plex Sans and Mono (a choice on the Appearance screen,
 //!   [`super::appearance`]), all SIL Open Font License 1.1, compiled in and
@@ -38,6 +40,65 @@ static CSS_HREF: LazyLock<String> = LazyLock::new(|| {
 #[must_use]
 pub fn css_href() -> &'static str {
     CSS_HREF.as_str()
+}
+
+/// Where the case layouts' stylesheets are served.
+pub const WORK_CSS_PREFIX: &str = "/ui/static/work/";
+
+macro_rules! work_css {
+    ($($name:literal),* $(,)?) => {
+        /// Each case layout's own stylesheet, by layout name.
+        pub static WORK_CSS: &[(&str, &str)] = &[
+            $(($name, include_str!(concat!("../../static/work/", $name, ".css")))),*
+        ];
+    };
+}
+
+work_css!(
+    "focus", "inbox", "board", "wall", "thread", "stack", "rows", "thumb",
+);
+
+static WORK_CSS_HREFS: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
+    WORK_CSS
+        .iter()
+        .map(|(name, css)| {
+            let hash = hex::encode(sha2::Sha256::digest(css.as_bytes()));
+            (
+                *name,
+                format!("{WORK_CSS_PREFIX}{name}-{}.css", &hash[..12]),
+            )
+        })
+        .collect()
+});
+
+/// Layout `name`'s stylesheet path, its content hash in the name; `None`
+/// for a name with no stylesheet.
+#[must_use]
+pub fn work_css_href(name: &str) -> Option<&'static str> {
+    WORK_CSS_HREFS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, href)| href.as_str())
+}
+
+/// `GET /ui/static/work/{file}`: a layout's stylesheet by the name
+/// [`work_css_href`] gives it, else `404`.
+pub async fn work_css(Path(file): Path<String>) -> Response {
+    let found = WORK_CSS
+        .iter()
+        .zip(WORK_CSS_HREFS.iter())
+        .find(|(_, (_, href))| href.strip_prefix(WORK_CSS_PREFIX) == Some(file.as_str()));
+    let Some(((_, css), _)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, IMMUTABLE),
+        ],
+        *css,
+    )
+        .into_response()
 }
 
 /// Where the fonts and their licences are served.

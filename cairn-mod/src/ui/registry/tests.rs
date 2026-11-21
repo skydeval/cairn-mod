@@ -420,8 +420,8 @@ fn server_refusal(c: &Case<'_>, o: &Offer) -> Option<String> {
     None
 }
 
-/// The registry's offers and Classic's forms for one case.
-fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
+/// The registry's offers on one case.
+fn case_offers(c: &Case<'_>) -> Vec<Offer> {
     let panel = panel_for(c.role, c.subject, c.facts, c.takendown);
     let reporter_subject = Subject::account(REPORTER).unwrap();
     let reporter = panel_for(c.role, &reporter_subject, c.facts, false);
@@ -441,7 +441,46 @@ fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
         return_to: Some(NEXT),
     };
     let card = resolve_card(&ctx, &panel, c.role);
-    let offers = offers(&ctx, &panel, c.role, card.as_ref());
+    offers(&ctx, &panel, c.role, card.as_ref())
+}
+
+/// The registry's offers on every case of the matrix, each with what the
+/// case is: what the case layouts' own tests render.
+pub(crate) fn matrix_offers() -> Vec<(String, Vec<Offer>)> {
+    let (roles, labelers, subjects) = (roles(), labelers(), subjects());
+    let mut out = Vec::new();
+    for (rn, role) in &roles {
+        for (ln, facts) in &labelers {
+            for (sn, subject) in &subjects {
+                for takendown in [false, true] {
+                    for report in reports() {
+                        let c = Case {
+                            what: format!(
+                                "{rn} on {ln}, {sn}{}, report {report:?}",
+                                if takendown { " (taken down)" } else { "" }
+                            ),
+                            role: *role,
+                            facts,
+                            subject,
+                            takendown,
+                            report,
+                        };
+                        let offers = case_offers(&c);
+                        out.push((c.what, offers));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The registry's offers and Classic's forms for one case.
+fn run(c: &Case<'_>) -> (Vec<Offer>, Vec<ClassicForm>) {
+    let offers = case_offers(c);
+    let panel = panel_for(c.role, c.subject, c.facts, c.takendown);
+    let reporter_subject = Subject::account(REPORTER).unwrap();
+    let reporter = panel_for(c.role, &reporter_subject, c.facts, false);
     let mut html = String::new();
     match c.report {
         Some((status, appeal, claimed)) => {

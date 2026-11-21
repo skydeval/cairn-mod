@@ -10,6 +10,7 @@
 </div>
 <p class="sec" id="sec-moderation">Moderation</p>
 <ul aria-labelledby="sec-moderation">
+{% if crate::ui::work::offered() %}<li><a class="item" href="/ui/work"{% if current == "work" %} aria-current="page"{% endif %}><span>Work</span></a></li>{% endif %}
 <li><a class="item" href="/ui/queue"{% if current == "queue" %} aria-current="page"{% endif %}><span>Queue</span></a></li>
 <li><a class="item" href="/ui/reports"{% if current == "reports" %} aria-current="page"{% endif %}><span>Reports</span></a></li>
 {% if !crate::ui::prefs::hidden("queues") %}<li><a class="item" href="/ui/queues"{% if current == "queues" %} aria-current="page"{% endif %}><span>Queues</span></a></li>{% endif %}

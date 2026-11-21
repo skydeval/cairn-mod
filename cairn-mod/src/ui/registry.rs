@@ -377,6 +377,33 @@ impl ActionId {
             .unwrap_or(&DEFS[DEFS.len() - 1])
     }
 
+    /// Its name in a page (`data-action`): `label-1` to `label-3` for the
+    /// suggested labels, else the action's own (`dismiss`, `label-pick`, …).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Label(1) => "label-1",
+            Self::Label(2) => "label-2",
+            Self::Label(3) => "label-3",
+            Self::Label(_) => "label",
+            Self::LabelPick => "label-pick",
+            Self::Dismiss => "dismiss",
+            Self::Escalate => "escalate",
+            Self::Takedown => "takedown",
+            Self::ReverseTakedown => "reverse-takedown",
+            Self::Comment => "comment",
+            Self::MuteReporter => "mute-reporter",
+            Self::Mute => "mute",
+            Self::Tag => "tag",
+            Self::Assign => "assign",
+            Self::Unassign => "unassign",
+            Self::Reopen => "reopen",
+            Self::AppealKeep => "appeal-keep",
+            Self::AppealReverse => "appeal-reverse",
+            Self::Skip => "skip",
+            Self::Open => "open",
+        }
+    }
+
     /// Its key: a suggested label's is its number.
     pub fn key(self) -> Option<&'static str> {
         match self {
@@ -1103,4 +1130,4 @@ pub(crate) fn advance_to(to: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

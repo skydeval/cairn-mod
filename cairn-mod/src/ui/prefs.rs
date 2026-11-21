@@ -64,12 +64,12 @@ pub const SCRIPT_INTEGRITY: &str =
 /// `cairn-mod/static/viewport-1.js`.
 pub static SCRIPT: &[u8] = include_bytes!("../../static/viewport-1.js");
 
-/// Whether the compact density has its styles yet (until then the choice
-/// is not offered).
-pub const DENSITY_SHIPPED: bool = false;
-/// Whether the keyboard shortcuts exist yet (until then the switch is not
-/// offered).
-pub const KEYS_SHIPPED: bool = false;
+/// Whether the compact density changes anything yet: its styles are the
+/// case layouts' (`.work`), so the choice is offered once one is built.
+pub const DENSITY_SHIPPED: bool = super::work::ANY_BUILT;
+/// Whether the keyboard shortcuts work anywhere yet: they act on the case
+/// layouts, so the switch is offered once one is built.
+pub const KEYS_SHIPPED: bool = super::work::ANY_BUILT;
 /// Whether post media is blurred until shown, so the choice to see it clear
 /// ([`veil`], `<html data-veil>`) is offered.
 pub const VEIL_SHIPPED: bool = true;
@@ -128,7 +128,7 @@ impl Layout {
     /// one chosen before it is built opens Classic.
     #[must_use]
     pub fn built(self) -> bool {
-        matches!(self, Self::Classic)
+        super::work::built(Work::Wide(self))
     }
 
     /// The screen's label.
@@ -186,7 +186,7 @@ impl NarrowLayout {
     /// Whether it exists yet (`same` always does).
     #[must_use]
     pub fn built(self) -> bool {
-        matches!(self, Self::Same)
+        super::work::built(Work::Narrow(self))
     }
 
     /// The screen's label.
@@ -257,10 +257,10 @@ named! {
 }
 
 impl Landing {
-    /// Whether its screen exists yet.
+    /// Whether its screen exists yet: the case layout once one is built.
     #[must_use]
     pub fn built(self) -> bool {
-        !matches!(self, Self::Work)
+        !matches!(self, Self::Work) || super::work::ANY_BUILT
     }
 
     /// The screen's label.
@@ -290,7 +290,8 @@ impl Landing {
     #[must_use]
     pub fn redirect(self) -> Option<&'static str> {
         match self {
-            Self::Home | Self::Work => None,
+            Self::Home => None,
+            Self::Work => super::work::ANY_BUILT.then_some(super::work::WORK_PATH),
             Self::Reports => Some(super::reports::REPORTS_PATH),
             Self::Queue => Some("/ui/queue"),
         }
@@ -539,15 +540,26 @@ impl Prefs {
     /// team) gives Classic.
     #[must_use]
     pub fn work_layout(&self, viewport: Viewport, force_wide: bool) -> Work {
+        self.work_layout_in(viewport, force_wide, super::work::built)
+    }
+
+    /// [`Self::work_layout`], with `built` saying which layouts exist.
+    #[must_use]
+    pub fn work_layout_in(
+        &self,
+        viewport: Viewport,
+        force_wide: bool,
+        built: impl Fn(Work) -> bool,
+    ) -> Work {
         let wide = |l: Layout| {
-            if l.built() && !l.section().is_some_and(|s| self.hides(s)) {
+            if built(Work::Wide(l)) && !l.section().is_some_and(|s| self.hides(s)) {
                 Work::Wide(l)
             } else {
                 Work::Wide(Layout::Classic)
             }
         };
         match self.choose(viewport, force_wide) {
-            Work::Narrow(n) if n.built() => Work::Narrow(n),
+            Work::Narrow(n) if built(Work::Narrow(n)) => Work::Narrow(n),
             Work::Narrow(_) => wide(self.layout),
             Work::Wide(l) => wide(l),
         }
