@@ -436,8 +436,9 @@ impl Group {
 }
 
 /// The non-closed, unmuted reports `v` may see in its labeler's case space
-/// for `filter` (and, with `did`, that account's only), oldest first. No
-/// rows for a labeler `v` does not see.
+/// for `filter` (and, with `did`, that account's only), oldest first; with
+/// `closed_today`, the unmuted ones closed today (the database clock's day)
+/// instead. No rows for a labeler `v` does not see.
 ///
 /// # Errors
 ///
@@ -448,6 +449,7 @@ async fn visible_reports(
     queue: Option<i32>,
     tab: CaseTab,
     did: Option<&str>,
+    closed_today: bool,
 ) -> Result<Vec<ReportRow>, Error> {
     let mut conn = pool.acquire().await?;
     if !umbrae_gate::sees(&mut conn, v.did, v.labeler_id).await? {
@@ -462,8 +464,13 @@ async fn visible_reports(
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
         "SELECT {REPORT_COLUMNS} FROM {REPORT_FROM} WHERE r.labeler_id = "
     ));
-    qb.push_bind(v.labeler_id)
-        .push(" AND r.status <> 'closed' AND NOT r.is_muted AND r.queue_id <> ALL(")
+    qb.push_bind(v.labeler_id);
+    if closed_today {
+        qb.push(" AND r.status = 'closed' AND r.closed_at >= date_trunc('day', clock_timestamp())");
+    } else {
+        qb.push(" AND r.status <> 'closed'");
+    }
+    qb.push(" AND NOT r.is_muted AND r.queue_id <> ALL(")
         .push_bind(access.hidden().to_vec())
         .push(")");
     if let Some(q) = queue {
@@ -783,10 +790,39 @@ async fn ordered(
     did: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Group>, Error> {
-    let rows = visible_reports(pool, v, queue, tab, did).await?;
+    let rows = visible_reports(pool, v, queue, tab, did, false).await?;
     let mut groups = group(v.labeler_id, rows);
     groups.sort_by_cached_key(|g| g.rank(now));
     Ok(groups)
+}
+
+/// The cases `v` sees whose reports were closed today (the database
+/// clock's day), in `queue` or every queue it sees: the most recently
+/// closed first, at most `limit` summarized, with how many there are in
+/// all. A case here may also be open (a report of its subject still is):
+/// these are the closed reports' cases.
+///
+/// # Errors
+///
+/// A hidden queue chosen (`400 QueueNotFound`) or a database error.
+pub async fn closed_today(
+    pool: &PgPool,
+    v: Viewer<'_>,
+    queue: Option<i32>,
+    limit: usize,
+) -> Result<(Vec<CaseSummary>, u32), Error> {
+    let now = compat::db_now(pool).await?;
+    let rows = visible_reports(pool, v, queue, CaseTab::All, None, true).await?;
+    let mut groups = group(v.labeler_id, rows);
+    let closed = |g: &Group| g.reports.iter().filter_map(|r| r.closed_at).max();
+    groups.sort_by(|a, b| {
+        closed(b)
+            .cmp(&closed(a))
+            .then_with(|| a.key.to_param().cmp(&b.key.to_param()))
+    });
+    let total = count(groups.len());
+    groups.truncate(limit);
+    Ok((summarize(pool, v, &groups, now).await?, total))
 }
 
 impl CaseQueue {
@@ -895,6 +931,15 @@ impl CaseIndex {
     #[must_use]
     pub fn facts(&self) -> &[CaseFacts] {
         &self.facts
+    }
+
+    /// Whether the case at `i` (an index into [`Self::facts`]) has a report
+    /// claimed by anyone; false past the end.
+    #[must_use]
+    pub fn claimed(&self, i: usize) -> bool {
+        self.groups
+            .get(i)
+            .is_some_and(|g| g.reports.iter().any(|r| r.assigned_to.is_some()))
     }
 
     /// The summaries of the cases at `which` (indexes into

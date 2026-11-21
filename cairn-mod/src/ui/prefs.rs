@@ -335,7 +335,8 @@ impl Section {
     /// their screen has a place to leave.
     #[must_use]
     pub fn offered(self) -> bool {
-        !matches!(self, Self::Audiences | Self::Board | Self::Wall)
+        !matches!(self, Self::Audiences | Self::Wall)
+            && (!matches!(self, Self::Board) || super::work::board::BUILT)
     }
 
     /// The screen's label.

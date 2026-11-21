@@ -1,0 +1,39 @@
+/* The Board layout (templates/work/board.html): four columns of case cards,
+   moved between columns by their handles (sort-2.js). */
+main:has(.work-board) { max-width: 110rem; }
+.board-queue { margin: 0 0 0.75rem; font-size: 0.9rem; }
+.board-wrap > p.sort-help, .board-help { margin: 0 0 0.75rem; font-size: 0.85rem; }
+.board-state:empty { display: none; }
+.board-state { margin-bottom: 0.75rem; }
+.board-state .banner { margin: 0; }
+
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.board-col { display: flex; flex-direction: column; min-width: 0; padding: 0.75rem; background: var(--pill); border: 1px solid var(--line); border-radius: var(--radius); }
+.board-head { display: flex; align-items: baseline; gap: 0.5rem; margin: 0 0 0.6rem; font-size: 1rem; color: var(--fg-strong); }
+.board-count { padding: 0 0.45rem; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.board-escalated .board-head { color: var(--warn); }
+.board-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; min-height: 3rem; }
+.board-card { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.6rem 0.7rem; background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-sm); box-shadow: var(--shadow); }
+.board-card.overdue { box-shadow: inset 3px 0 0 var(--warn), var(--shadow); }
+.board-card.done { opacity: 0.8; box-shadow: none; }
+.board-card-head { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+.board-avatar .avatar { display: inline-block; width: 1.75rem; height: 1.75rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); vertical-align: middle; }
+.board-who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg-strong); font-size: 0.9rem; }
+.board-age { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
+.board-card.overdue .board-age { color: var(--warn); font-weight: 600; }
+.board-text { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--fg); font-size: 0.88rem; overflow-wrap: anywhere; text-decoration: none; }
+.board-text:hover { text-decoration: underline; }
+.board-reason { align-self: start; padding: 0.05rem 0.5rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.75rem; }
+.board-empty { margin: 0.5rem 0 0; font-size: 0.85rem; }
+.board-more { margin: 0.5rem 0 0; font-size: 0.82rem; }
+.board-cards > .sort-indicator { margin: -0.25rem 0; }
+
+html[data-density="compact"] .board-card { padding: 0.4rem 0.55rem; gap: 0.2rem; }
+html[data-density="compact"] .board-col { padding: 0.5rem; }
+
+@media (max-width: 1100px) {
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .board { grid-template-columns: minmax(0, 1fr); }
+}
