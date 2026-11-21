@@ -835,6 +835,88 @@ impl CaseQueue {
     }
 }
 
+/// What a list knows of a case before it is built: enough to count it and
+/// sort it into the home screen's lanes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseFacts {
+    /// Its key.
+    pub key: CaseKey,
+    /// A report is past its priority target.
+    pub overdue: bool,
+    /// A report is escalated.
+    pub escalated: bool,
+    /// A report is claimed by the member.
+    pub mine: bool,
+    /// The queues its reports are in, each once, lowest first.
+    pub queues: Vec<i32>,
+}
+
+/// Every case a member sees on a labeler, in list order, read once: the
+/// facts of each, and the summaries of the ones picked
+/// ([`CaseIndex::summaries`]).
+#[derive(Debug, Clone)]
+pub struct CaseIndex {
+    groups: Vec<Group>,
+    facts: Vec<CaseFacts>,
+    now: DateTime<Utc>,
+}
+
+impl CaseIndex {
+    /// The cases `v` sees, every queue's.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn gather(pool: &PgPool, v: Viewer<'_>) -> Result<Self, Error> {
+        let now = compat::db_now(pool).await?;
+        let groups = ordered(pool, v, None, CaseTab::All, None, now).await?;
+        let facts = groups
+            .iter()
+            .map(|g| {
+                let mut queues: Vec<i32> = g.reports.iter().map(|r| r.queue_id).collect();
+                queues.sort_unstable();
+                queues.dedup();
+                CaseFacts {
+                    key: g.key.clone(),
+                    overdue: g.reports.iter().any(|r| overdue(r, now)),
+                    escalated: g.reports.iter().any(|r| r.status == "escalated"),
+                    mine: g
+                        .reports
+                        .iter()
+                        .any(|r| r.assigned_to.as_deref() == Some(v.did)),
+                    queues,
+                }
+            })
+            .collect();
+        Ok(Self { groups, facts, now })
+    }
+
+    /// Each case's facts, in list order.
+    #[must_use]
+    pub fn facts(&self) -> &[CaseFacts] {
+        &self.facts
+    }
+
+    /// The summaries of the cases at `which` (indexes into
+    /// [`Self::facts`]), in that order; an index past the end is left out.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn summaries(
+        &self,
+        pool: &PgPool,
+        v: Viewer<'_>,
+        which: &[usize],
+    ) -> Result<Vec<CaseSummary>, Error> {
+        let picked: Vec<Group> = which
+            .iter()
+            .filter_map(|&i| self.groups.get(i).cloned())
+            .collect();
+        summarize(pool, v, &picked, self.now).await
+    }
+}
+
 impl Case {
     /// The case `key` names, for the session's member: `None` when it is
     /// not one they could see (another labeler's, closed, hidden by strict

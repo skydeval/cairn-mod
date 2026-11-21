@@ -1,0 +1,24 @@
+<div id="home-lanes" class="home" hx-get="/ui/home/lanes" hx-trigger="every 60s" hx-target="this" hx-swap="outerHTML">
+<h1 class="home-sentence">{{ home.sentence }}</h1>
+{% if !home.urgent.is_empty() %}<section class="home-urgent" aria-labelledby="home-urgent-title">
+<h2 id="home-urgent-title">Start with these</h2>
+<ul class="home-cases">{% for c in home.urgent %}
+<li class="home-case{% if c.overdue %} overdue{% endif %}"><a class="home-case-link" href="{{ c.href }}">{% if !c.avatar.is_empty() %}<img class="avatar" src="{{ c.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<span class="home-case-who">{{ c.did }}</span><span class="home-why">{{ c.why }}</span><span class="home-case-text">{{ c.text }}</span><span class="home-case-meta">{% if !c.reason.is_empty() %}{{ c.reason }} · {% endif %}{{ c.age }}</span></a></li>{% endfor %}
+</ul>
+{% if home.urgent_more > 0 %}<p class="muted home-more-urgent">And {{ home.urgent_more }} more.</p>{% endif %}
+</section>
+{% endif %}{% if !home.labelers.is_empty() %}<section class="home-labelers" aria-label="Your pinned labelers">
+<ul>{% for l in home.labelers %}<li class="home-chip{% if l.current %} current{% endif %}"><span class="home-chip-name">{{ l.name }}</span> <span class="home-count">{{ l.count }}</span>{% if l.current %} <span class="muted">here now</span>{% else %} <form method="post" action="/ui/labeler" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="labeler" value="{{ l.id }}"><input type="hidden" name="to" value="/ui"><button class="secondary" type="submit">Switch</button></form>{% endif %}</li>{% endfor %}</ul>
+</section>
+{% endif %}<div class="home-lanes">{% for l in home.lanes %}
+<section class="home-lane{% if l.pinned %} pinned{% endif %}" data-lane="{{ l.key }}" aria-labelledby="lane-{{ l.key }}">
+<h2 id="lane-{{ l.key }}"><a href="{{ l.href }}">{{ l.name }}</a> <span class="home-count">{{ l.count }}</span>{% if l.pinned %} <span class="home-pin">Pinned</span>{% endif %}</h2>
+{% if l.cases.is_empty() %}<p class="empty">{{ l.empty }}</p>
+{% else %}<ul class="home-cases">{% for c in l.cases %}
+<li class="home-case{% if c.overdue %} overdue{% endif %}"><a class="home-case-link" href="{{ c.href }}">{% if !c.avatar.is_empty() %}<img class="avatar" src="{{ c.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<span class="home-case-who">{{ c.did }}</span>{% if c.overdue %}<span class="home-why">Overdue</span>{% endif %}<span class="home-case-text">{{ c.text }}</span><span class="home-case-meta">{% if !c.reason.is_empty() %}{{ c.reason }} · {% endif %}{{ c.age }}</span></a></li>{% endfor %}
+</ul>
+{% if l.more > 0 %}<p class="home-all"><a href="{{ l.href }}">See all {{ l.count }}</a></p>{% endif %}
+{% endif %}</section>{% endfor %}
+</div>
+{% if !home.more.is_empty() %}<nav class="home-more" aria-label="Elsewhere">Also here: {% for (path, name) in home.more %}<a href="{{ path }}">{{ name }}</a>{% if !loop.last %} · {% endif %}{% endfor %}</nav>
+{% endif %}</div>
