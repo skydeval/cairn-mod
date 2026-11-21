@@ -39,18 +39,6 @@
 .stack-empty h1 { margin-top: 0; }
 .viewer-claim { display: none; }
 
-/* The Undo toast (made by the script, outside the swapped page). */
-.swipe-toast { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; box-sizing: border-box; width: min(32rem, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--fg); color: var(--bg); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25); overflow: hidden; }
-.swipe-toast[hidden] { display: none; }
-.swipe-toast-text { flex: 1 1 auto; }
-.swipe-toast a { color: inherit; }
-.swipe-toast button { flex: 0 0 auto; }
-.swipe-toast-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--accent); transform-origin: left; animation-name: swipe-hold; animation-timing-function: linear; animation-fill-mode: forwards; }
-@keyframes swipe-hold { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) {
-  .swipe-toast-bar { animation: none; }
-}
-
 html[data-density="compact"] .stack .actions-primary > .action-direct > button,
 html[data-density="compact"] .stack .actions-primary > .action-fields > summary,
 html[data-density="compact"] .stack .actions-primary > a.action { padding: 0.5rem 0.75rem; font-size: 0.92rem; }

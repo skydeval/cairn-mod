@@ -844,6 +844,20 @@ html[data-density="compact"] .work { gap: 0.5rem; }
 html[data-density="compact"] .work-actions, html[data-density="compact"] .actions-primary { gap: 0.35rem; }
 html[data-density="compact"] .case-story { font-size: 0.85rem; }
 
+/* The swipe script's Undo toast, shared by the swiped layouts. The script
+   puts it on <body>, outside the swapped page, so it is scoped to a page
+   holding a case layout. */
+body:has(.work) .swipe-toast { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; box-sizing: border-box; width: min(32rem, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--fg); color: var(--bg); box-shadow: var(--shadow); overflow: hidden; }
+body:has(.work) .swipe-toast[hidden] { display: none; }
+body:has(.work) .swipe-toast-text { flex: 1 1 auto; }
+body:has(.work) .swipe-toast a { color: inherit; }
+body:has(.work) .swipe-toast button { flex: 0 0 auto; }
+body:has(.work) .swipe-toast-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--accent); transform-origin: left; animation-name: swipe-hold; animation-timing-function: linear; animation-fill-mode: forwards; }
+@keyframes swipe-hold { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  body:has(.work) .swipe-toast-bar { animation: none; }
+}
+
 /* The thread: compact posts above the focused one, avatars joined by a
    line, as a client's thread view shows them. */
 .thread { display: flex; flex-direction: column; }
