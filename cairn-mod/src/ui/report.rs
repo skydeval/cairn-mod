@@ -506,8 +506,9 @@ pub async fn neighbours(
 
 /// The report `id` the member may see: `None` when it is missing, another
 /// labeler's than the session's, or in a queue strict access
-/// hides from them (`getReport`'s `NotFound`).
-async fn visible_report(
+/// hides from them (`getReport`'s `NotFound`). The screen and every post
+/// to it take the report through here.
+pub(crate) async fn visible_report(
     pool: &PgPool,
     s: &Session,
     id: i64,
@@ -517,6 +518,16 @@ async fn visible_report(
     Ok(report
         .filter(|r| access.can_access(r.queue_id))
         .map(|r| (r, access)))
+}
+
+/// The refusal for a post about report `id` that the member may not see
+/// ([`visible_report`]), as its page refuses it; `None` when they may.
+async fn hidden(pool: &PgPool, s: &Session, id: i64) -> Option<Response> {
+    match visible_report(pool, s, id).await {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(not_found(id)),
+        Err(e) => Some(e.into_response()),
+    }
 }
 
 fn not_found(id: i64) -> Response {
@@ -961,6 +972,9 @@ pub async fn claim(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = hidden(&st.pool, &s, id).await {
+        return r;
+    }
     let r = async {
         let c = check_claim(
             &st.pool,
@@ -996,6 +1010,9 @@ pub async fn unclaim(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = hidden(&st.pool, &s, id).await {
+        return r;
+    }
     match unclaim_as(&st.pool, s.labeler_id, id, &s.did).await {
         Ok(_) => {
             tracing::info!(event = "ui_report_unclaimed", report = id, by = %s.did);
@@ -1019,6 +1036,10 @@ pub async fn view(
         Ok(x) => x,
         Err(r) => return r,
     };
+    // A report the member may not see: no claim, the same answer.
+    if hidden(&st.pool, &s, id).await.is_some() {
+        return no_store(StatusCode::NO_CONTENT.into_response());
+    }
     let r = async {
         let c = check_claim(
             &st.pool,
@@ -1077,6 +1098,9 @@ pub async fn activity(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = hidden(&st.pool, &s, id).await {
+        return r;
+    }
     let activity = match f.get("kind") {
         "note" => ActivityType::Note,
         "escalate" => ActivityType::Escalation,
@@ -1142,6 +1166,9 @@ pub async fn reassign(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(r) = hidden(&st.pool, &s, id).await {
+        return r;
+    }
     let Ok(to) = f.get("queue").parse::<i32>() else {
         return no_store(page(StatusCode::BAD_REQUEST, "refused", "Choose a queue."));
     };

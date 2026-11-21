@@ -1,0 +1,554 @@
+//! The case model: grouping by subject, an appeal on its own, the order,
+//! and the visibility rules (strict-access queues, a labeler the member
+//! does not see, private posts read only by the team); the story's
+//! sentences for every event and activity type.
+
+use axum::http::HeaderMap;
+use chrono::{Duration, SubsecRound, Utc};
+use serde_json::json;
+use sqlx::PgPool;
+
+use super::story::{
+    EventFacts, activity_sentence, event_sentence, for_how_long, reported_line, short_reason,
+};
+use super::*;
+use crate::auth::roles::{Role, add_member};
+use crate::model::events::{APPEAL_REASONS, EventType};
+use crate::model::reports::ActivityType;
+use crate::testing::fixtures::{ReportFixture, TestSubject, VersionFixture};
+use crate::ui::reports_tests::{ADMIN, MODERATOR, RUDE, SPAM, queue, signed_in_as};
+
+const A: &str = "did:plc:caseazaaaaaaaaaaaaaaaaaa";
+const B: &str = "did:plc:casebzaaaaaaaaaaaaaaaaaa";
+const OTHER: &str = "did:plc:caseotherzaaaaaaaaaaaaaa";
+const R1: &str = "did:plc:casereporteronezaaaaaaa";
+const R2: &str = "did:plc:casereportertwozaaaaaaa";
+
+fn viewer(did: &str, role: Role) -> Viewer<'_> {
+    Viewer {
+        did,
+        role: role.into(),
+        labeler_id: 1,
+    }
+}
+
+async fn report(pool: &PgPool, s: &TestSubject, reason: &str, reporter: &str) -> i64 {
+    ReportFixture {
+        reporter: reporter.to_owned(),
+        ..ReportFixture::new(s).reason(reason)
+    }
+    .insert(pool)
+    .await
+    .0
+}
+
+async fn set(pool: &PgPool, id: i64, sql: &str) {
+    sqlx::query(&format!("UPDATE report SET {sql} WHERE id = $1"))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn cases(pool: &PgPool, v: Viewer<'_>, filter: CaseFilter) -> Vec<CaseSummary> {
+    CaseQueue::gather(pool, v, filter).await.unwrap().cases
+}
+
+fn keys(c: &[CaseSummary]) -> Vec<String> {
+    c.iter().map(|c| c.key.to_param()).collect()
+}
+
+/// A signed-in member's session, as a screen gets it.
+async fn session(pool: &PgPool, did: &str, role: Role) -> Session {
+    let who = signed_in_as(pool, did, role).await;
+    let mut h = HeaderMap::new();
+    h.insert("cookie", who.cookie.parse().unwrap());
+    crate::ui::signed_in(pool, &h).await.unwrap()
+}
+
+#[test]
+fn a_key_reads_back() {
+    for p in [
+        "a:12",
+        "r:did:plc:x",
+        "r:at://did:plc:x/app.bsky.feed.post/1",
+        "r:at://did:plc:x/chat.bsky.convo.message/m c1",
+    ] {
+        assert_eq!(CaseKey::parse(1, p).unwrap().to_param(), p);
+    }
+    for bad in ["", "x:1", "a:", "a:x", "r:"] {
+        assert!(CaseKey::parse(1, bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn the_order_is_overdue_then_priority_then_age() {
+    let t = Utc::now();
+    let rank = |overdue, priority, mins: i64, tie: &str| Rank {
+        overdue,
+        priority,
+        oldest: t - Duration::minutes(mins),
+        tie: tie.to_owned(),
+    };
+    let mut v = vec![
+        rank(false, None, 100, "old-unscored"),
+        rank(false, Some(5), 1, "new-high"),
+        rank(true, None, 1, "overdue"),
+        rank(false, Some(5), 50, "old-high"),
+        rank(false, Some(1), 500, "oldest-low"),
+    ];
+    v.sort();
+    let order: Vec<&str> = v.iter().map(|r| r.tie.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "overdue",
+            "old-high",
+            "new-high",
+            "oldest-low",
+            "old-unscored"
+        ]
+    );
+}
+
+/// A subject's reports are one case, a record of the account another, an
+/// appeal its own; the tabs, the order and paging.
+#[crate::testing::cairn_test]
+async fn cases_group_by_subject_and_appeals_stand_alone(pool: PgPool) {
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    let v = viewer(MODERATOR, Role::Moderator);
+    let acct = TestSubject::account(A);
+    let post = TestSubject::public_post(A, "3cs1");
+    let a1 = report(&pool, &acct, SPAM, R1).await;
+    let a2 = report(&pool, &acct, RUDE, R2).await;
+    let a3 = report(&pool, &acct, SPAM, R1).await;
+    let p1 = report(&pool, &post, SPAM, R1).await;
+    let appeal = report(&pool, &acct, APPEAL_REASONS[0], A).await;
+    let b1 = report(&pool, &TestSubject::account(B), SPAM, R1).await;
+    // A closed report and a muted one are no part of any case.
+    let closed = report(&pool, &acct, SPAM, R2).await;
+    set(&pool, closed, "status = 'closed'").await;
+    let muted = report(&pool, &TestSubject::account(OTHER), SPAM, R1).await;
+    set(&pool, muted, "is_muted = true").await;
+    // B's report is overdue; the post's has the highest score.
+    set(
+        &pool,
+        b1,
+        "priority_target_minutes = 1, created_at = clock_timestamp() - interval '1 hour'",
+    )
+    .await;
+    set(&pool, p1, "priority_score = 9").await;
+    set(&pool, a2, "priority_score = 3").await;
+
+    let all = cases(&pool, v, CaseFilter::default()).await;
+    assert_eq!(
+        keys(&all),
+        [
+            format!("r:{B}"),
+            format!("r:at://{A}/app.bsky.feed.post/3cs1"),
+            format!("r:{A}"),
+            format!("a:{appeal}"),
+        ]
+    );
+    let a = &all[2];
+    assert_eq!((a.report_count, a.reporter_count), (3, 2));
+    assert_eq!(a.reasons, [(SPAM.to_owned(), 2), (RUDE.to_owned(), 1)]);
+    assert_eq!(a.top_reason, "misleading spam");
+    assert_eq!(a.anchor_report, a2, "the highest priority");
+    assert_eq!(a.priority_score, Some(3));
+    assert!(all[0].overdue && !a.overdue);
+    assert_eq!(all[3].key.kind, CaseKind::Appeal);
+    assert_eq!(all[3].report_count, 1);
+    assert!(!keys(&all).iter().any(|k| k.contains(OTHER)), "muted");
+    let _ = a1;
+
+    // Appeals only; Mine; Escalated.
+    let appeals = cases(
+        &pool,
+        v,
+        CaseFilter {
+            tab: CaseTab::Appeals,
+            ..CaseFilter::default()
+        },
+    )
+    .await;
+    assert_eq!(keys(&appeals), [format!("a:{appeal}")]);
+    set(
+        &pool,
+        p1,
+        &format!("assigned_to = '{MODERATOR}', status = 'assigned'"),
+    )
+    .await;
+    set(&pool, a3, "status = 'escalated'").await;
+    let mine = cases(
+        &pool,
+        v,
+        CaseFilter {
+            tab: CaseTab::Mine,
+            ..CaseFilter::default()
+        },
+    )
+    .await;
+    assert_eq!(keys(&mine), [format!("r:at://{A}/app.bsky.feed.post/3cs1")]);
+    assert_eq!(mine[0].claimed_by.as_deref(), Some(MODERATOR));
+    let esc = cases(
+        &pool,
+        v,
+        CaseFilter {
+            tab: CaseTab::Escalated,
+            ..CaseFilter::default()
+        },
+    )
+    .await;
+    assert_eq!(keys(&esc), [format!("r:{A}")]);
+    assert_eq!(esc[0].report_count, 1, "the escalated report only");
+
+    // Paging: one at a time after a key, skipping one; a key no longer
+    // listed starts from the top.
+    let q = CaseQueue::gather(
+        &pool,
+        v,
+        CaseFilter {
+            after: Some(format!("r:{B}")),
+            skip: vec![format!("r:{A}")],
+            limit: 1,
+            ..CaseFilter::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        keys(&q.cases),
+        [format!("r:at://{A}/app.bsky.feed.post/3cs1")]
+    );
+    assert_eq!(q.remaining, 3, "the skipped case is not counted");
+    assert_eq!(q.next_cursor, Some(q.cases[0].key.to_param()));
+    let q = CaseQueue::gather(
+        &pool,
+        v,
+        CaseFilter {
+            after: Some("r:did:plc:gonezaaaaaaaaaaaaaaaaaaa".to_owned()),
+            limit: 1,
+            ..CaseFilter::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(keys(&q.cases), [format!("r:{B}")]);
+}
+
+/// A report in a strict queue hidden from the member is in no case, no
+/// count, no claim and no full case; choosing the queue is refused; a
+/// member of the queue and an admin see it.
+#[crate::testing::cairn_test]
+async fn a_strict_queue_report_is_never_in_a_members_case(pool: PgPool) {
+    let strict = queue(&pool, "Strict queue", true).await;
+    let acct = TestSubject::account(A);
+    let visible = report(&pool, &acct, SPAM, R1).await;
+    let hidden_a = report(&pool, &acct, RUDE, R2).await;
+    set(
+        &pool,
+        hidden_a,
+        &format!("queue_id = {strict}, status = 'assigned', assigned_to = '{OTHER}', priority_score = 50, priority_target_minutes = 1, created_at = clock_timestamp() - interval '1 day'"),
+    )
+    .await;
+    let hidden_b = report(&pool, &TestSubject::account(B), SPAM, R1).await;
+    set(
+        &pool,
+        hidden_b,
+        &format!("queue_id = {strict}, status = 'queued'"),
+    )
+    .await;
+    let hidden_appeal = report(&pool, &acct, APPEAL_REASONS[0], A).await;
+    set(
+        &pool,
+        hidden_appeal,
+        &format!("queue_id = {strict}, status = 'queued'"),
+    )
+    .await;
+
+    let s = session(&pool, MODERATOR, Role::Moderator).await;
+    let v = Viewer::from(&s);
+    for tab in [
+        CaseTab::All,
+        CaseTab::Mine,
+        CaseTab::Escalated,
+        CaseTab::Appeals,
+    ] {
+        let q = CaseQueue::gather(
+            &pool,
+            v,
+            CaseFilter {
+                tab,
+                ..CaseFilter::default()
+            },
+        )
+        .await
+        .unwrap();
+        for c in &q.cases {
+            assert_eq!(c.key.subject, A, "{tab:?}: {:?}", c.key);
+            assert_eq!(c.key.kind, CaseKind::Reports, "{tab:?}");
+        }
+    }
+    let q = CaseQueue::gather(&pool, v, CaseFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(q.remaining, 1);
+    let a = &q.cases[0];
+    assert_eq!(a.report_count, 1);
+    assert_eq!(a.anchor_report, visible);
+    assert_eq!(a.reasons, [(SPAM.to_owned(), 1)]);
+    assert!(a.claimed_by.is_none(), "the hidden report's claim");
+    assert!(!a.overdue && a.priority_score.is_none(), "its priority");
+    // The hidden queue itself: refused, as on the Reports screen.
+    let e = CaseQueue::gather(
+        &pool,
+        v,
+        CaseFilter {
+            queue: Some(strict),
+            ..CaseFilter::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{e:?}").contains("QueueNotFound"), "{e:?}");
+    // The full case: only the visible report; no case for B or the appeal.
+    let cfg = PanelConfig::default();
+    let key = |p: &str| CaseKey::parse(1, p).unwrap();
+    let case = Case::load(&pool, &cfg, &s, &key(&format!("r:{A}")))
+        .await
+        .unwrap()
+        .expect("A's case");
+    let ids: Vec<i64> = case.reports.iter().map(|r| r.id).collect();
+    assert_eq!(ids, [visible]);
+    assert!(
+        case.story
+            .iter()
+            .all(|l| !l.text.contains(&format!("#{hidden_a}"))),
+        "{:?}",
+        case.story
+    );
+    assert!(
+        Case::load(&pool, &cfg, &s, &key(&format!("r:{B}")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        Case::load(&pool, &cfg, &s, &key(&format!("a:{hidden_appeal}")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Another labeler's key: none.
+    let mut other = key(&format!("r:{A}"));
+    other.labeler_id = 2;
+    assert!(Case::load(&pool, &cfg, &s, &other).await.unwrap().is_none());
+
+    // An admin sees every report.
+    let admin = viewer(ADMIN, Role::Admin);
+    add_member(&pool, ADMIN, Role::Admin).await.unwrap();
+    let all = cases(&pool, admin, CaseFilter::default()).await;
+    assert_eq!(all.len(), 3, "{:?}", keys(&all));
+    let a = all
+        .iter()
+        .find(|c| c.key.to_param() == format!("r:{A}"))
+        .unwrap();
+    assert_eq!(a.report_count, 2);
+    assert_eq!(a.claimed_by.as_deref(), Some(OTHER));
+    // A member of the strict queue too.
+    sqlx::query(
+        "INSERT INTO moderator_assignment (did, queue_id, start_at)
+         VALUES ($1, $2, clock_timestamp() - interval '1 minute')",
+    )
+    .bind(MODERATOR)
+    .bind(strict)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let all = cases(&pool, v, CaseFilter::default()).await;
+    assert_eq!(all.len(), 3);
+}
+
+/// A labeler the member does not see has no cases for them: an Umbrae
+/// labeler without their role (and, without Umbrae support, for anyone).
+#[crate::testing::cairn_test]
+async fn a_labeler_the_member_does_not_see_has_no_cases(pool: PgPool) {
+    use crate::model::labeler::registry::Kind;
+    use crate::model::labeler::umbrae_gate::SUPPORTED;
+    use crate::testing::labelers::{assign, umbrae_labeler};
+    let u = umbrae_labeler(
+        &pool,
+        Kind::Moderation,
+        "hidden",
+        "did:web:mod.example:labeler:abcdefghijklmnopqrstuvwxyz",
+    )
+    .await;
+    let id = report(&pool, &TestSubject::account(A), SPAM, R1).await;
+    sqlx::query("UPDATE report SET labeler_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(u)
+        .execute(&pool)
+        .await
+        .unwrap();
+    add_member(&pool, OTHER, Role::Moderator).await.unwrap();
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    assign(&pool, MODERATOR, u, "moderator").await;
+    let on_u = |did| Viewer {
+        did,
+        role: Role::Moderator.into(),
+        labeler_id: u,
+    };
+    assert!(
+        cases(&pool, on_u(OTHER), CaseFilter::default())
+            .await
+            .is_empty()
+    );
+    let holder = cases(&pool, on_u(MODERATOR), CaseFilter::default()).await;
+    assert_eq!(holder.len(), usize::from(SUPPORTED), "{:?}", keys(&holder));
+}
+
+/// A private post's excerpt is decoded for a member of the moderation team
+/// only, with its media; anyone else gets the not-shown line and no media.
+#[crate::testing::cairn_test]
+async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
+    use crate::ui::private_tests::{MARK_TEXT, post, stored};
+    let author = crate::intake::tests::AUTHOR;
+    let (cid, block) = stored(&post("3cs9", json!({})));
+    let subject = TestSubject::private_post(author, "3cs9");
+    VersionFixture::new(&subject, &cid)
+        .value(block)
+        .insert(&pool)
+        .await;
+    report(&pool, &subject, SPAM, R1).await;
+    add_member(&pool, MODERATOR, Role::Moderator).await.unwrap();
+    let team = cases(
+        &pool,
+        viewer(MODERATOR, Role::Moderator),
+        CaseFilter::default(),
+    )
+    .await;
+    assert_eq!(team.len(), 1);
+    assert!(team[0].excerpt.contains(MARK_TEXT), "{:?}", team[0].excerpt);
+    let outsider = cases(&pool, viewer(OTHER, Role::Triage), CaseFilter::default()).await;
+    assert_eq!(outsider[0].excerpt, preview::NOT_SHOWN);
+    assert!(outsider[0].media.is_empty());
+    assert!(!format!("{outsider:?}").contains(MARK_TEXT));
+}
+
+#[test]
+fn every_event_and_activity_has_a_sentence() {
+    let by = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";
+    let no_actor = [
+        EventType::AgeAssurance,
+        EventType::Account,
+        EventType::Identity,
+        EventType::Record,
+    ];
+    for kind in EventType::ALL {
+        let s = event_sentence(&EventFacts {
+            action: kind.action().to_owned(),
+            by: by.to_owned(),
+            what: "the post".to_owned(),
+            ..EventFacts::default()
+        });
+        assert!(!s.is_empty() && !s.contains("recorded"), "{kind:?}: {s}");
+        assert_eq!(s.contains(by), !no_actor.contains(&kind), "{kind:?}: {s}");
+    }
+    let f = |action: &str| EventFacts {
+        action: action.to_owned(),
+        by: "M".to_owned(),
+        what: "the post".to_owned(),
+        ..EventFacts::default()
+    };
+    for (facts, want) in [
+        (
+            EventFacts {
+                hours: Some(168),
+                policies: Some("spam".to_owned()),
+                ..f("modEventTakedown")
+            },
+            "M took the post down for 7 days (policy: spam)",
+        ),
+        (f("modEventTakedown"), "M took the post down permanently"),
+        (
+            EventFacts {
+                labels_added: vec!["spam".to_owned(), "rude".to_owned()],
+                ..f("modEventLabel")
+            },
+            "M labeled the post spam, rude",
+        ),
+        (
+            EventFacts {
+                labels_removed: vec!["spam".to_owned()],
+                ..f("modEventLabel")
+            },
+            "M removed the label spam from the post",
+        ),
+        (
+            EventFacts {
+                reason: Some(RUDE.to_owned()),
+                ..f("modEventReport")
+            },
+            "M reported the post for rude",
+        ),
+        (
+            EventFacts {
+                hours: Some(5),
+                ..f("modEventMute")
+            },
+            "M muted the post for 5 hours",
+        ),
+        (
+            EventFacts {
+                tags_added: vec!["a".to_owned()],
+                tags_removed: vec!["b".to_owned()],
+                ..f("modEventTag")
+            },
+            "M tagged the post: added a; removed b",
+        ),
+        (
+            EventFacts {
+                score: Some(7),
+                ..f("modEventPriorityScore")
+            },
+            "M set the priority of the post to 7",
+        ),
+        (f("recordEvent"), "The post changed at the author's PDS"),
+        (f("somethingNew"), "M recorded somethingNew"),
+    ] {
+        assert_eq!(event_sentence(&facts), want);
+    }
+    for kind in ActivityType::ALL {
+        let a = ActivityRow {
+            id: 1,
+            report_id: 42,
+            activity_type: kind.as_str().to_owned(),
+            previous_status: None,
+            internal_note: Some("secret note".to_owned()),
+            public_note: None,
+            meta: None,
+            is_automated: false,
+            created_by: by.to_owned(),
+            created_at: Utc::now(),
+        };
+        let s = activity_sentence(&a);
+        assert!(s.starts_with(by) && s.contains("#42"), "{kind:?}: {s}");
+        assert!(!s.contains("secret"), "notes are not quoted: {s}");
+    }
+    assert_eq!(for_how_long(Some(24)), "for 1 day");
+    assert_eq!(for_how_long(Some(1)), "for 1 hour");
+    assert_eq!(short_reason(SPAM), "misleading spam");
+    assert!(!short_reason(APPEAL_REASONS[0]).is_empty());
+    let now = Utc::now().trunc_subsecs(0);
+    assert_eq!(
+        reported_line(3, RUDE, now - Duration::minutes(1), now)
+            .split(" for ")
+            .next(),
+        Some("Reported 3 times")
+    );
+    assert!(
+        reported_line(1, SPAM, now - Duration::days(400), now)
+            .starts_with("Reported once for misleading spam since ")
+    );
+}
