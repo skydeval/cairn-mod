@@ -42,6 +42,8 @@
 //! - [`appearance`]: the Appearance screen and the theme on every page;
 //! - [`prefs`]: each member's preferences, the team's defaults and the
 //!   sections hidden from the menu;
+//! - [`work`]: the case layouts, under `/ui/work`, and `/ui/work` itself,
+//!   which opens the member's own;
 //! - [`visibility`]: the labeler gate, which answers a member who does not
 //!   see a labeler as for an unknown id;
 //! - [`handles`]: every account on every screen shown by its verified
@@ -133,6 +135,7 @@ pub mod team;
 pub mod umbrae_audiences;
 pub mod visibility;
 pub mod who;
+pub mod work;
 pub mod workspace;
 
 use std::sync::Arc;
@@ -542,6 +545,7 @@ pub fn router(state: UiState) -> Router {
 fn routes(state: UiState) -> Router {
     let base = compose::routes(Router::new());
     let base = prefs::routes(base);
+    let base = work::routes(base);
     // An Umbrae labeler's Audiences page, in a build with Umbrae support.
     #[cfg(feature = "umbrae")]
     let base = umbrae_audiences::routes(base);

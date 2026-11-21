@@ -1,0 +1,14 @@
+{% extends "screen.html" %}
+{% block title %}work{% endblock %}
+{% block head %}{% call super() %}<script src="/ui/static/keys-1.js" integrity="sha384-GBe+xL/7QqJAH5I/nVU1Z+T/XTf16nS/9UbwO3vSbjC50g0pD7XeAnRvcGKPz22w"></script>
+{% if !frame.css.is_empty() %}<link rel="stylesheet" href="{{ frame.css }}">
+{% endif %}{% endblock %}
+{% block nav %}{% let current = "work" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% endblock %}
+{% block eyebrow %}cairn · Work{% endblock %}
+{% block content %}<div class="work work-{{ frame.layout }}" data-layout="{{ frame.layout }}">
+{% include "work/progress.html" %}
+{% block work %}{% endblock %}
+{% include "work/keys_help.html" %}
+{% if frame.narrow %}<p class="work-foot"><a href="/ui/work?force=wide">Use the desktop layout</a></p>{% endif %}
+</div>{% endblock %}
