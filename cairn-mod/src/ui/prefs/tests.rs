@@ -527,7 +527,7 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     // The lead's later save keeps what the form does not offer, and refuses
     // what it does not know; no CSRF token is refused.
     sqlx::query(
-        "UPDATE ui_team_default SET hidden_sections = '{events,board}' WHERE labeler_id = 1",
+        "UPDATE ui_team_default SET hidden_sections = '{events,audiences}' WHERE labeler_id = 1",
     )
     .execute(&pool)
     .await
@@ -542,12 +542,12 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
     assert_eq!(s, 303);
     assert_eq!(
         stored(&pool, Some(1)).await.unwrap().1,
-        ["board"],
+        ["audiences"],
         "a section not offered keeps its state"
     );
     for (k, v) in [
         ("landing", "elsewhere"),
-        ("hidden", "board"),
+        ("hidden", "audiences"),
         ("hidden", "nope"),
     ] {
         let (s, _, _) = e
