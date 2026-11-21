@@ -1,0 +1,49 @@
+{% extends "work/frame.html" %}
+{% block title %}thumb-zone case{% endblock %}
+{% block work %}{% if let Some(view) = current %}<section class="thumb-case" data-key-scope aria-current="true" aria-label="The case">
+{% include "work/case_head.html" %}
+<div class="layout-cards thumb-cards" id="thumb-cards" data-sort data-sort-items data-sort-form="thumb-layout">
+{% for card in cards %}{% let card_label = card.label %}
+{% if card.key == "post" %}<div class="layout-card" data-sort-item data-sort-id="post" data-sort-label="{{ card.label }}"><section class="card thumb-post">
+<h2>{% include "layout_grip.html" %}Post</h2>
+{% include "work/case_body.html" %}
+</section></div>
+{% else if card.key == "reports" %}<div class="layout-card" data-sort-item data-sort-id="reports" data-sort-label="{{ card.label }}"><section class="card thumb-reports">
+<h2>{% include "layout_grip.html" %}Reports</h2>
+<ul class="thumb-report-list">{% for r in reports %}<li><span class="thumb-reason">{{ r.reason }}</span> from {{ r.reporter }} · {{ r.ago }}{% if !r.status.is_empty() %} · <span class="badge status">{{ r.status }}</span>{% endif %}
+{% if !r.comment.is_empty() %}<blockquote class="reporter-comment">{{ r.comment }}</blockquote>{% endif %}</li>
+{% endfor %}</ul>
+</section></div>
+{% else if card.key == "story" %}<div class="layout-card" data-sort-item data-sort-id="story" data-sort-label="{{ card.label }}"><section class="card thumb-fold-card">
+{% include "layout_grip.html" %}<details class="thumb-fold thumb-story"><summary>History{% if !view.story.is_empty() %} <span class="muted">({{ view.story.len() }})</span>{% endif %}</summary>
+{% if view.story.is_empty() %}<p class="empty muted">Nothing yet.</p>{% else %}{% include "work/story.html" %}{% endif %}
+</details>
+</section></div>
+{% else if card.key == "thread" %}<div class="layout-card" data-sort-item data-sort-id="thread" data-sort-label="{{ card.label }}"><section class="card thumb-fold-card">
+{% include "layout_grip.html" %}<details class="thumb-fold thumb-thread"><summary>Thread{% if let Some(p) = view.post %}{% if !p.ancestors.is_empty() %} <span class="muted">({{ p.ancestors.len() }} above)</span>{% endif %}{% endif %}</summary>
+{% match view.post %}{% when Some with (p) %}{% if !p.is_record %}<p class="empty muted">This case is about an account, so there is no thread.</p>{% else if p.ancestors.is_empty() %}<p class="empty muted">cairn captured no posts above this one.</p>{% else %}<div class="thread">
+<p class="thread-lead muted">The conversation above it, as cairn captured it</p>
+{% for a in p.ancestors %}{% include "post_compact.html" %}{% endfor %}
+</div>{% endif %}{% when None %}<p class="empty muted">cairn captured no posts above this one.</p>{% endmatch %}
+</details>
+</section></div>
+{% endif %}{% endfor %}
+</div>
+{% if let Some(n) = next %}<p class="thumb-next"><span class="chip">Up next</span> <span class="thumb-next-who">{{ n.account_did }}</span> <span class="muted">{{ next_line }}</span></p>{% else %}<p class="thumb-next muted">Nothing after this one.</p>{% endif %}
+<details class="thumb-arrange sort-only"><summary>Arrange this screen</summary>
+<p class="sort-help muted" id="layout-help">Drag a card by its handle to arrange this screen your way; the order is saved for you on every device. From the keyboard: focus a handle, then Space picks the card up, the arrow keys move it and Space drops it (Escape puts it back).</p>
+<form method="post" action="/ui/work/thumb/layout/reset" class="layout-reset" hx-post="/ui/work/thumb/layout/reset" hx-target="#thumb-cards"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"><button class="secondary">Reset layout</button></form>
+</details>
+<form id="thumb-layout" method="post" action="/ui/work/thumb/layout" hx-post="/ui/work/thumb/layout" hx-target="#layout-state" data-quiet hidden><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="back" value="{{ back }}"></form>
+<span id="layout-state" hidden></span>
+{% if !bar.is_empty() || !sheet.is_empty() %}<div class="thumb-bar" role="group" aria-label="Actions">
+{% if !bar.is_empty() %}<div class="thumb-primary">{{ bar|safe }}</div>
+{% endif %}{% if !sheet.is_empty() %}<details class="thumb-more"><summary class="button secondary">More</summary><div class="thumb-sheet">{{ sheet|safe }}</div></details>
+{% endif %}</div>
+{% endif %}<form hx-post="/ui/reports/{{ anchor }}/view" hx-trigger="load" hx-target="this" hx-swap="none" hx-headers='{"X-Cairn-Live":"0"}' class="viewer-claim"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+</section>
+{% else %}<section class="card thumb-empty">
+<h1>Nothing to work right now</h1>
+<p>{{ empty }}</p>
+</section>
+{% endif %}{% endblock %}

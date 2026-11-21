@@ -1,0 +1,78 @@
+/* The Thumb-zone case (templates/work/thumb.html): one case filling a
+   phone screen, its actions in a bar along the bottom within thumb reach,
+   clear of the home indicator (the safe-area insets). The history and the
+   thread fold away. Colours and sizes are cairn.css's tokens. */
+.thumb-case { display: flex; flex-direction: column; gap: 0.85rem; max-width: 40rem; margin: 0 auto; }
+.thumb-case .case-head .author-name { font-weight: 600; }
+.thumb-cards { display: flex; flex-direction: column; gap: 0.75rem; }
+.thumb-cards .card { margin: 0; }
+.thumb-post .post-text { font-size: 1.02rem; line-height: 1.5; }
+
+/* The media stays veiled: only its own "Show media" pill reveals it, made
+   big enough to hit on purpose; a tap anywhere else on the post does
+   nothing. */
+.thumb-post .veil > .veil-toggle > summary { padding: 0.5rem 1rem; font-size: 0.9rem; }
+
+.thumb-report-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.thumb-report-list > li { margin: 0; }
+.thumb-reason { font-weight: 600; }
+.thumb-report-list blockquote { margin: 0.3rem 0 0; }
+
+/* The folded cards: the handle beside the fold's own line. */
+.thumb-fold-card { display: flex; align-items: flex-start; gap: 0.4rem; padding-top: 0.6rem; padding-bottom: 0.6rem; }
+.thumb-fold { flex: 1 1 auto; min-width: 0; }
+.thumb-fold > summary { cursor: pointer; padding: 0.35rem 0; font-weight: 600; color: var(--fg-strong); }
+.thumb-fold[open] > summary { margin-bottom: 0.5rem; }
+.thumb-fold .case-story { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem; font-size: 0.92rem; }
+
+.thumb-next { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.86rem; }
+.thumb-next .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
+.thumb-arrange { font-size: 0.86rem; }
+.thumb-arrange > summary { cursor: pointer; color: var(--muted); }
+.thumb-arrange .sort-help { margin: 0.5rem 0; }
+.thumb-arrange form.layout-reset { margin: 0; }
+
+/* The bar: the first three primary actions side by side, "More" at the
+   end. Sticky at the foot of the case on a wide screen; fixed to the
+   bottom of a phone's screen, above the home indicator. */
+.thumb-bar { position: sticky; bottom: 0; z-index: 20; display: flex; align-items: stretch; gap: 0.45rem; box-sizing: border-box; padding: 0.6rem 0.75rem calc(0.6rem + env(safe-area-inset-bottom, 0px)); background: var(--card-glass); border-top: 1px solid var(--line); box-shadow: 0 -4px 14px -6px rgba(15, 23, 42, 0.18); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.thumb-primary { flex: 1 1 auto; min-width: 0; }
+.thumb-primary .work-actions, .thumb-primary .actions-primary { margin: 0; }
+.thumb-primary .actions-primary { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.45rem; }
+.thumb-bar .actions-primary > .action-direct { margin: 0; }
+.thumb-bar .actions-primary > .action-direct > button,
+.thumb-bar .actions-primary > .action-fields > summary,
+.thumb-bar .actions-primary > a.action,
+.thumb-more > summary { box-sizing: border-box; width: 100%; min-height: 3rem; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.1rem; margin: 0; padding: 0.4rem 0.5rem; font-size: 0.92rem; line-height: 1.15; text-align: center; white-space: normal; }
+.thumb-bar .actions-primary > .action-direct:not(:first-child) > button:not(.danger) { background: transparent; color: var(--accent); border-color: var(--line); }
+/* Keys mean little on a phone: kept, but quiet. */
+.thumb-bar kbd { font-size: 0.7rem; opacity: 0.7; }
+.thumb-more { flex: 0 0 auto; position: static; }
+.thumb-more > summary { list-style: none; cursor: pointer; min-width: 4.25rem; }
+.thumb-more > summary::-webkit-details-marker { display: none; }
+
+/* A short form a bar action opens, and the "More" sheet: a sheet rising
+   from the bar, scrolled when it is taller than the screen allows. */
+.thumb-bar .actions-primary > .action-fields { position: static; }
+.thumb-bar .actions-primary > .action-fields[open] > form,
+.thumb-sheet { position: absolute; left: 0; right: 0; bottom: 100%; box-sizing: border-box; max-height: 70vh; overflow-y: auto; margin: 0; max-width: none; padding: 0.9rem 0.9rem 1rem; background: var(--card); border: 1px solid var(--line); border-bottom: none; border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 -8px 24px -8px rgba(15, 23, 42, 0.25); }
+.thumb-sheet .work-actions { display: flex; flex-direction: column; gap: 0.6rem; }
+.thumb-sheet .actions-primary, .thumb-sheet .actions-more, .thumb-sheet .actions-case { display: flex; flex-direction: column; gap: 0.45rem; }
+.thumb-sheet .action-direct > button, .thumb-sheet .action-fields > summary, .thumb-sheet a.action { box-sizing: border-box; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 0.65rem 0.9rem; font-size: 0.95rem; }
+.thumb-sheet .action-fields[open] > form { max-width: none; }
+
+.thumb-empty { text-align: center; padding: 2rem 1rem; }
+.thumb-empty h1 { margin-top: 0; }
+.viewer-claim { display: none; }
+
+@media (max-width: 820px) {
+  .thumb-bar { position: fixed; left: 0; right: 0; bottom: 0; padding-left: calc(0.75rem + env(safe-area-inset-left, 0px)); padding-right: calc(0.75rem + env(safe-area-inset-right, 0px)); border-radius: 0; }
+  /* Room under the page for the bar, so the last line is never behind it. */
+  .work-thumb { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)); }
+}
+
+html[data-density="compact"] .thumb-bar .actions-primary > .action-direct > button,
+html[data-density="compact"] .thumb-bar .actions-primary > .action-fields > summary,
+html[data-density="compact"] .thumb-bar .actions-primary > a.action,
+html[data-density="compact"] .thumb-more > summary { min-height: 2.6rem; font-size: 0.86rem; }
+html[data-density="compact"] .thumb-case { gap: 0.6rem; }
