@@ -605,7 +605,7 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
         ("/ui/work?queue=2&tab=mine", a.cookie.clone()),
     ] {
         let (s, loc, store) = go(path, cookie).await;
-        let want = if focus != "/ui/reports" && path.contains('?') {
+        let want = if focus != "/ui/reports" && path.contains("queue=") {
             format!("{focus}?queue=2&tab=mine")
         } else {
             focus.to_owned()
