@@ -1,0 +1,10 @@
+{% extends "work/frame.html" %}
+{% block title %}inbox{% endblock %}
+{% block work %}<div class="inbox">
+<nav class="tabs inbox-tabs" aria-label="Which cases">{% for t in tabs %}<a href="{{ t.href }}" hx-get="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.name }}</a>{% endfor %}</nav>
+{% if !queue_name.is_empty() %}<p class="inbox-queue muted">In {{ queue_name }} · <a href="{{ all_queues }}" hx-get="{{ all_queues }}">every queue</a></p>
+{% endif %}<div class="inbox-split">
+{% include "work/inbox_rows.html" %}
+{% include "work/inbox_pane.html" %}
+</div>
+</div>{% endblock %}

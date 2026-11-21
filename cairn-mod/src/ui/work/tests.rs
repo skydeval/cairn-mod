@@ -17,7 +17,7 @@ use crate::ui::case::{Case, CaseKey, CaseKind, MediaRef};
 use crate::ui::prefs::{Choices, Prefs, Section, save_member};
 use crate::ui::preview::{Author, PostCard, Preview};
 use crate::ui::registry::{ActionId, Offer};
-use crate::ui::reports_tests::{TRIAGE, env, signed_in_as, unescape};
+use crate::ui::reports_tests::{ADMIN, TRIAGE, env, signed_in_as, unescape};
 use crate::ui::status::StatusView;
 
 /// `name="value"`'s value in `tag`.
@@ -477,12 +477,22 @@ fn work_picks_the_layout_per_screen_once_built() {
                 Work::Narrow(n)
             };
             assert_eq!(p.work_layout_in(Viewport::Narrow, false, all), narrow);
-            // Today nothing but Classic is built: every pick opens it.
+            // A pick not built yet opens the wide layout, else Classic.
             for v in [Viewport::Narrow, Viewport::Wide] {
                 for force in [false, true] {
                     let w = p.work_layout(v, force);
-                    assert_eq!(w, Work::Wide(Layout::Classic), "{l:?} {n:?} {v:?}");
-                    assert_eq!(target(w, &WorkQuery::default()), "/ui/reports");
+                    let chosen = p.work_layout_in(v, force, all);
+                    let want = if built(chosen) {
+                        chosen
+                    } else if built(Work::Wide(l)) {
+                        Work::Wide(l)
+                    } else {
+                        Work::Wide(Layout::Classic)
+                    };
+                    assert_eq!(w, want, "{l:?} {n:?} {v:?}");
+                    if w == Work::Wide(Layout::Classic) {
+                        assert_eq!(target(w, &WorkQuery::default()), "/ui/reports");
+                    }
                 }
             }
         }
@@ -523,18 +533,24 @@ fn work_picks_the_layout_per_screen_once_built() {
     );
     assert_eq!(target(Work::Wide(Layout::Classic), &q), "/ui/reports");
     assert_eq!(target(Work::Narrow(NarrowLayout::Same), &q), "/ui/reports");
-    // Nothing is built, so nothing of the layouts is offered.
-    assert!(!ANY_BUILT && !offered());
-    assert!(
-        Layout::ALL
+    // The layouts are offered once one besides Classic is built; the
+    // Inbox is.
+    let any = Layout::ALL
+        .iter()
+        .any(|l| *l != Layout::Classic && l.built())
+        || NarrowLayout::ALL
             .iter()
-            .all(|l| l.built() == (*l == Layout::Classic))
-    );
-    assert!(
-        NarrowLayout::ALL
-            .iter()
-            .all(|n| n.built() == (*n == NarrowLayout::Same))
-    );
+            .any(|n| *n != NarrowLayout::Same && n.built());
+    assert_eq!(ANY_BUILT, any);
+    assert_eq!(offered(), ANY_BUILT);
+    assert!(Layout::Classic.built() && NarrowLayout::Same.built());
+    assert!(Layout::Inbox.built() && built(Work::Wide(Layout::Inbox)));
+    let p = Prefs {
+        layout: Layout::Inbox,
+        ..Prefs::default()
+    };
+    let w = p.work_layout(Viewport::Wide, false);
+    assert_eq!(target(w, &WorkQuery::default()), inbox::PATH);
 }
 
 #[crate::testing::cairn_test]
@@ -561,7 +577,12 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
     let (s, loc, _) = go("/ui/work", String::new()).await;
     assert_eq!((s, loc.as_str()), (303, "/ui/login"));
     // A member who chose Focus and the Card stack: Classic on every screen
-    // while neither is built.
+    // while neither is built, else Focus.
+    let focus = if built(Work::Wide(Layout::Focus)) {
+        "/ui/work/focus"
+    } else {
+        "/ui/reports"
+    };
     let a = signed_in_as(&pool, TRIAGE, Role::Triage).await;
     save_member(
         &pool,
@@ -584,14 +605,33 @@ async fn work_sends_each_member_to_their_layout_here(pool: PgPool) {
         ("/ui/work?queue=2&tab=mine", a.cookie.clone()),
     ] {
         let (s, loc, store) = go(path, cookie).await;
+        let want = if focus != "/ui/reports" && path.contains('?') {
+            format!("{focus}?queue=2&tab=mine")
+        } else {
+            focus.to_owned()
+        };
         assert_eq!(
             (s, loc.as_str(), store.as_str()),
-            (303, "/ui/reports", "no-store"),
+            (303, want.as_str(), "no-store"),
             "{path}"
         );
     }
-    // The menu has no Work item yet.
+    // A member who chose the Inbox goes there, with the queue and tab.
+    let b = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    save_member(
+        &pool,
+        ADMIN,
+        &Choices {
+            layout: Some(Layout::Inbox),
+            ..Choices::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (s, loc, _) = go("/ui/work?queue=2&tab=mine", b.cookie.clone()).await;
+    assert_eq!((s, loc.as_str()), (303, "/ui/work/inbox?queue=2&tab=mine"));
+    // The menu has its Work item once a layout is built.
     let (s, html) = e.get("/ui/queue", &a).await;
     assert_eq!(s, 200);
-    assert!(!html.contains("href=\"/ui/work\""), "{html}");
+    assert_eq!(html.contains("href=\"/ui/work\""), offered(), "{html}");
 }

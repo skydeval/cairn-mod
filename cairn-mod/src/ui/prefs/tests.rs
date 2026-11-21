@@ -113,10 +113,19 @@ fn a_narrow_screen_picks_the_narrow_layout_unless_same() {
         same.choose(Viewport::Narrow, false),
         Work::Wide(Layout::Inbox)
     );
-    // Nothing but Classic is built yet: every pick opens it.
-    for v in [Viewport::Narrow, Viewport::Wide] {
-        assert_eq!(p.work_layout(v, false), Work::Wide(Layout::Classic));
-    }
+    // A pick not built yet opens the wide layout, else Classic.
+    let wide = if Layout::Inbox.built() {
+        Work::Wide(Layout::Inbox)
+    } else {
+        Work::Wide(Layout::Classic)
+    };
+    let narrow = if NarrowLayout::Rows.built() {
+        Work::Narrow(NarrowLayout::Rows)
+    } else {
+        wide
+    };
+    assert_eq!(p.work_layout(Viewport::Wide, false), wide);
+    assert_eq!(p.work_layout(Viewport::Narrow, false), narrow);
     assert_eq!(
         Work::Wide(Layout::Classic).path(),
         crate::ui::reports::REPORTS_PATH
@@ -217,7 +226,12 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
         "{html}"
     );
     assert!(html.contains("<a class=\"item\" href=\"/ui/preferences\" aria-current=\"page\">"));
-    assert!(!html.contains("name=\"layout\""), "only Classic is built");
+    let layouts = Layout::ALL.iter().filter(|l| l.built()).count();
+    assert_eq!(
+        html.contains("name=\"layout\""),
+        layouts >= 2,
+        "a choice once a layout besides Classic is built"
+    );
     let r = e.http.get(e.url(SCRIPT_PATH)).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert!(
@@ -320,6 +334,10 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
         Choices {
             landing: None,
             veil_classic: Some(true),
+            // An offered field the post leaves out is cleared.
+            layout: alice.layout.filter(|_| layouts < 2),
+            density: alice.density.filter(|_| !DENSITY_SHIPPED),
+            keys: alice.keys.filter(|_| !KEYS_SHIPPED),
             ..alice
         }
     );
@@ -329,7 +347,7 @@ async fn one_members_choices_never_change_anothers(pool: PgPool) {
     // Refused: no CSRF token, a value not offered; nothing changes.
     let (s, _, _) = e.post(PREFS_PATH, &a, &[("landing", "queue")]).await;
     assert_eq!(s, 403);
-    for bad in ["work", "nowhere"] {
+    for bad in ["elsewhere", "nowhere"] {
         let (s, _, body) = e
             .post(PREFS_PATH, &a, &[("csrf", &a.csrf), ("landing", bad)])
             .await;
@@ -521,7 +539,11 @@ async fn a_leads_defaults_apply_only_where_their_permission_reaches(pool: PgPool
         ["board"],
         "a section not offered keeps its state"
     );
-    for (k, v) in [("landing", "work"), ("hidden", "board"), ("hidden", "nope")] {
+    for (k, v) in [
+        ("landing", "elsewhere"),
+        ("hidden", "board"),
+        ("hidden", "nope"),
+    ] {
         let (s, _, _) = e
             .post(path, &lead, &[("csrf", &lead.csrf), ("scope", "1"), (k, v)])
             .await;
