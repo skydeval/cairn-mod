@@ -6,7 +6,7 @@
 //!   stylesheet (`cairn-mod/static/work/<layout>.css`), served the same way
 //!   ([`work_css_href`]).
 //! - **Fonts:** Atkinson Hyperlegible and JetBrains Mono (the default), and
-//!   IBM Plex Sans and Mono (a choice on the Appearance screen,
+//!   IBM Plex Sans and Mono (a choice in Preferences → Look,
 //!   [`super::appearance`]), all SIL Open Font License 1.1, compiled in and
 //!   served under [`FONTS_PREFIX`] by their versioned file names, each
 //!   licence beside its files.

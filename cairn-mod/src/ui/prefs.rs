@@ -26,8 +26,11 @@
 //!   [`Prefs::work_layout`] picks the narrow layout there unless the member
 //!   chose `same`.
 //! - **Routes:** `GET`/`POST` [`PREFS_PATH`] (any signed-in member, their
-//!   own row), `GET`/`POST` [`TEAM_DEFAULTS_PATH`] (Configure → Team
-//!   defaults) and the viewport script. Both forms are plain posts, not
+//!   own row; the screen's Look section posts to
+//!   [`super::appearance::LOOK_PATH`]), `POST` [`SWITCH_PATH`] (the
+//!   layout switcher on every case layout and on Classic's Reports screen,
+//!   [`switcher`]), `GET`/`POST` [`TEAM_DEFAULTS_PATH`] (Configure → Team
+//!   defaults) and the viewport script. The forms are plain posts, not
 //!   live: a saved choice changes the menu and the page itself.
 //! - **Only what works is offered:** a layout, landing page or setting
 //!   whose screen or effect does not exist yet is neither shown nor
@@ -1013,6 +1016,7 @@ pub async fn script() -> Response {
 /// The preferences routes, chained onto `r`.
 pub fn routes(r: axum::Router<UiState>) -> axum::Router<UiState> {
     r.route(PREFS_PATH, get(screen).post(save))
+        .route(SWITCH_PATH, axum::routing::post(switch))
         .route(TEAM_DEFAULTS_PATH, get(team_screen).post(team_save))
         .route(SCRIPT_PATH, get(script))
 }
@@ -1154,7 +1158,10 @@ fn switch_group(
     })
 }
 
-/// The member's preferences screen.
+/// The member's preferences screen, in three sections: Look (the theme,
+/// kept per device, [`super::appearance`]), Layout and Start on (the
+/// member's row). Each section is its own form, so saving one never
+/// touches another's fields.
 #[derive(askama::Template)]
 #[template(path = "prefs.html")]
 pub struct PrefsTemplate<'a> {
@@ -1164,13 +1171,55 @@ pub struct PrefsTemplate<'a> {
     pub did: &'a str,
     /// Its role.
     pub role: &'a str,
-    /// The CSRF token (sign-out and the form).
+    /// The CSRF token (sign-out and the forms).
     pub csrf: &'a str,
-    /// Just saved.
-    pub saved: bool,
-    /// The fieldsets offered (the empty ones are left out).
-    pub groups: Vec<Group>,
+    /// The section just saved (`look`, `layout`, `start`), `all` after a
+    /// save of the whole row, else empty.
+    pub saved: &'static str,
+    /// The Look section's choices.
+    pub look: super::appearance::Look,
+    /// The Layout section's fieldsets (the empty ones are left out).
+    pub layout_groups: Vec<Group>,
+    /// The Start on section's fieldsets.
+    pub start_groups: Vec<Group>,
 }
+
+/// A part of the member's row that one form saves ([`save`]'s `section`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// No `section`: every field, as the one form before the sections did.
+    All,
+    /// The Layout section.
+    Layout,
+    /// The Start on section.
+    Start,
+}
+
+impl Part {
+    /// From the form's `section`; `None` when unknown.
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "" => Some(Self::All),
+            "layout" => Some(Self::Layout),
+            "start" => Some(Self::Start),
+            _ => None,
+        }
+    }
+
+    /// Whether field `name` is in this part.
+    fn has(self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Layout => LAYOUT_FIELDS.contains(&name),
+            Self::Start => START_FIELDS.contains(&name),
+        }
+    }
+}
+
+/// The Layout section's fields.
+const LAYOUT_FIELDS: [&str; 5] = ["layout", "narrow_layout", "density", "keys", "veil_classic"];
+/// The Start on section's fields.
+const START_FIELDS: [&str; 1] = ["landing"];
 
 /// A screen's query: `saved` after a save; on Team defaults, the row shown
 /// (`scope=instance`, or `labeler`).
@@ -1222,6 +1271,16 @@ pub async fn screen(
         ("Blurred until you show it", "Shown"),
     ));
     groups.retain(|g| !g.opts.is_empty());
+    let (start_groups, layout_groups): (Vec<Group>, Vec<Group>) = groups
+        .into_iter()
+        .partition(|g| START_FIELDS.contains(&g.name));
+    let saved = match q.saved.as_deref() {
+        None => "",
+        Some("look") => "look",
+        Some("layout") => "layout",
+        Some("start") => "start",
+        Some(_) => "all",
+    };
     no_store(render(
         StatusCode::OK,
         &PrefsTemplate {
@@ -1229,8 +1288,10 @@ pub async fn screen(
             did: &s.did,
             role: s.role.as_str(),
             csrf: &s.csrf,
-            saved: q.saved.is_some(),
-            groups,
+            saved,
+            look: super::appearance::Look::of(super::appearance::Theme::from_cookie(&headers)),
+            layout_groups,
+            start_groups,
         },
     ))
 }
@@ -1287,8 +1348,65 @@ fn refused_choice() -> Response {
     no_store(page(StatusCode::BAD_REQUEST, "refused", UNKNOWN_CHOICE))
 }
 
+/// The member's row after form `f` saves part `part` over `c`: each field
+/// of the part from the form ([`pick`]), every other field as stored.
+fn member_fields(f: &Fields, part: Part, c: &Choices) -> Result<Choices, ()> {
+    fn only<T>(on: bool, offered: Vec<T>) -> Vec<T> {
+        if on { offered } else { Vec::new() }
+    }
+    let switches = || vec![true, false];
+    let has = |name: &str| part.has(name);
+    Ok(Choices {
+        landing: pick(
+            f,
+            "landing",
+            &only(has("landing"), built_landings()),
+            Landing::parse,
+            c.landing,
+        )?,
+        layout: pick(
+            f,
+            "layout",
+            &only(has("layout"), built_layouts()),
+            Layout::parse,
+            c.layout,
+        )?,
+        narrow_layout: pick(
+            f,
+            "narrow_layout",
+            &only(has("narrow_layout"), built_narrow()),
+            NarrowLayout::parse,
+            c.narrow_layout,
+        )?,
+        density: pick(
+            f,
+            "density",
+            &only(has("density"), densities()),
+            Density::parse,
+            c.density,
+        )?,
+        keys: pick(
+            f,
+            "keys",
+            &only(has("keys") && KEYS_SHIPPED, switches()),
+            on_off,
+            c.keys,
+        )?,
+        veil_classic: pick(
+            f,
+            "veil_classic",
+            &only(has("veil_classic") && VEIL_SHIPPED, switches()),
+            on_off,
+            c.veil_classic,
+        )?,
+    })
+}
+
 /// `POST /ui/preferences` (CSRF): the member's own row, from the fields
 /// the screen offers; a field it does not offer keeps its stored value.
+/// `section` (`layout` or `start`) names the one section the form saves:
+/// the other sections' fields keep their stored values, and the answer goes
+/// back to that section. Without it, every offered field is saved.
 pub async fn save(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
     let s = match signed_in(&st.pool, &headers).await {
         Ok(s) => s,
@@ -1298,38 +1416,172 @@ pub async fn save(State(st): State<UiState>, headers: HeaderMap, body: Bytes) ->
         return r;
     }
     let f = Fields::parse(&body);
+    let section = f.get("section").trim().to_owned();
+    let Some(part) = Part::parse(&section) else {
+        return refused_choice();
+    };
     let current = match member_choices(&st.pool, &s.did).await {
         Ok(c) => c,
         Err(e) => return crate::error::Error::from(e).into_response(),
     };
-    let switches: &[bool] = &[true, false];
-    let next = shared_fields(&f, &current).and_then(|c| {
-        Ok(Choices {
-            keys: pick(
-                &f,
-                "keys",
-                if KEYS_SHIPPED { switches } else { &[] },
-                on_off,
-                c.keys,
-            )?,
-            veil_classic: pick(
-                &f,
-                "veil_classic",
-                if VEIL_SHIPPED { switches } else { &[] },
-                on_off,
-                c.veil_classic,
-            )?,
-            ..c
-        })
-    });
-    let Ok(next) = next else {
+    let Ok(next) = member_fields(&f, part, &current) else {
         return refused_choice();
     };
     if let Err(e) = save_member(&st.pool, &s.did, &next).await {
         return crate::error::Error::from(e).into_response();
     }
-    tracing::info!(event = "ui_prefs_saved", did = %s.did);
-    no_store(see_other(&format!("{PREFS_PATH}?saved=1")))
+    tracing::info!(event = "ui_prefs_saved", did = %s.did, section = %section);
+    let back = match part {
+        Part::All => format!("{PREFS_PATH}?saved=1"),
+        _ => format!("{PREFS_PATH}?saved={section}#{section}"),
+    };
+    no_store(see_other(&back))
+}
+
+/// Where the case layouts' switcher posts.
+pub const SWITCH_PATH: &str = "/ui/preferences/layout";
+
+/// One layout in the switcher.
+#[derive(Debug)]
+pub struct SwitchOpt {
+    /// Its name (the button's value).
+    pub value: &'static str,
+    /// Its label.
+    pub label: &'static str,
+    /// The layout the page is in.
+    pub current: bool,
+}
+
+/// The layout switcher in a case layout's header (and on Classic's Reports
+/// screen): the layout the page is in, and the others a press switches to.
+#[derive(Debug)]
+pub struct Switcher {
+    /// The field it sets: `layout` on a wide-screen layout, `narrow_layout`
+    /// on a narrow-screen one.
+    pub field: &'static str,
+    /// The current layout's label.
+    pub label: &'static str,
+    /// The layouts offered, the current one among them.
+    pub opts: Vec<SwitchOpt>,
+    /// The page it is on, for the queue and tab to carry over.
+    pub return_to: String,
+}
+
+/// The switcher of the page in layout `from` (a [`Layout`] or
+/// [`NarrowLayout`] name): only built layouts, and on a wide screen none
+/// the team hides; `None` when there is no other layout to switch to.
+#[must_use]
+pub fn switcher(from: impl AsRef<str>) -> Option<Switcher> {
+    let from = from.as_ref();
+    let hidden = |l: Layout| l.section().is_some_and(|s| current().hides(s));
+    let (field, label, opts): (_, _, Vec<SwitchOpt>) = if let Some(at) = Layout::parse(from) {
+        let opts = built_layouts()
+            .into_iter()
+            .filter(|l| *l == at || !hidden(*l))
+            .map(|l| SwitchOpt {
+                value: l.as_str(),
+                label: l.label(),
+                current: l == at,
+            })
+            .collect();
+        ("layout", at.label(), opts)
+    } else {
+        let at = NarrowLayout::parse(from)?;
+        let opts = built_narrow()
+            .into_iter()
+            .map(|l| SwitchOpt {
+                value: l.as_str(),
+                label: if l == NarrowLayout::Same {
+                    "Your wide-screen layout"
+                } else {
+                    l.label()
+                },
+                current: l == at,
+            })
+            .collect();
+        ("narrow_layout", at.label(), opts)
+    };
+    (opts.len() >= 2).then(|| Switcher {
+        field,
+        label,
+        opts,
+        return_to: super::nav::here(),
+    })
+}
+
+/// `POST /ui/preferences/layout` (CSRF): `layout` or `narrow_layout`, one
+/// built layout, checked as the preferences save checks it, and
+/// `return_to`, checked by [`super::nav::return_to`]. Saves that one field
+/// of the member's row and lands in the new layout, with the queue and tab
+/// of `return_to` carried over. "Not set", an unknown layout or one not
+/// built is refused, and nothing is saved.
+pub async fn switch(State(st): State<UiState>, headers: HeaderMap, body: Bytes) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if let Some(r) = csrf_refusal(&s, &headers, csrf_field(&body).as_deref()) {
+        return r;
+    }
+    let f = Fields::parse(&body);
+    let current_row = match member_choices(&st.pool, &s.did).await {
+        Ok(c) => c,
+        Err(e) => return crate::error::Error::from(e).into_response(),
+    };
+    // The new layout over the request's resolved preferences, for where
+    // the answer lands.
+    let mut p = current();
+    let (next, viewport) = if f.get("layout").trim().is_empty() {
+        match pick(
+            &f,
+            "narrow_layout",
+            &built_narrow(),
+            NarrowLayout::parse,
+            None,
+        ) {
+            Ok(Some(n)) => {
+                p.narrow_layout = n;
+                let row = Choices {
+                    narrow_layout: Some(n),
+                    ..current_row
+                };
+                (row, Viewport::Narrow)
+            }
+            _ => return refused_choice(),
+        }
+    } else {
+        match pick(&f, "layout", &built_layouts(), Layout::parse, None) {
+            Ok(Some(l)) => {
+                p.layout = l;
+                let row = Choices {
+                    layout: Some(l),
+                    ..current_row
+                };
+                (row, Viewport::Wide)
+            }
+            _ => return refused_choice(),
+        }
+    };
+    if let Err(e) = save_member(&st.pool, &s.did, &next).await {
+        return crate::error::Error::from(e).into_response();
+    }
+    tracing::info!(event = "ui_layout_switched", did = %s.did);
+    // Land in the new layout as `/ui/work` would open it, on the kind of
+    // screen the switch was made for (a layout the team hides opens
+    // Classic).
+    let w = p.work_layout(viewport, false);
+    let from = super::nav::return_to(f.get(super::nav::RETURN_TO)).unwrap_or_default();
+    let query = from.split_once('?').map_or("", |(_, q)| q);
+    let query = query.split('#').next().unwrap_or_default();
+    let mut q = super::work::WorkQuery::default();
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match &*k {
+            "queue" => q.queue = Some(v.into_owned()),
+            "tab" => q.tab = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    no_store(see_other(&super::work::target(w, &q)))
 }
 
 /// A labeler in the Team defaults selector.

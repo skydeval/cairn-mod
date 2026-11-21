@@ -5,18 +5,59 @@
 {% block eyebrow %}cairn · Preferences{% endblock %}
 {% block content %}
 <h1>Preferences</h1>
-<p class="muted">How cairn opens and works for you. These are yours alone: they follow you to every labeler and device, and change nothing for the other members. A choice left on the team's default follows what your team sets.</p>
-{% if saved %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
-<div class="card">
+<p class="muted">How cairn looks and works for you. These change nothing for the other members.</p>
+{% if saved == "all" %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
+<section class="card prefs-section" id="look" aria-labelledby="look-h">
+<h2 id="look-h">Look</h2>
+<p class="muted">Kept in this browser, so each device keeps its own.</p>
+{% if saved == "look" %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
+<form class="appearance" method="post" action="/ui/preferences/look">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<fieldset class="choices">
+<legend>Light or dark</legend>
+{% for m in look.modes %}<label class="choice"><input type="radio" name="mode" value="{{ m.value }}"{% if m.checked %} checked{% endif %}> {{ m.label }}</label>
+{% endfor %}</fieldset>
+<fieldset class="choices">
+<legend>Colours</legend>
+{% for s in look.schemes %}<label class="choice"><input type="radio" name="scheme" value="{{ s.value }}"{% if s.checked %} checked{% endif %}><span class="swatch scheme-{{ s.value }}" aria-hidden="true"></span> {{ s.label }}</label>
+{% endfor %}</fieldset>
+<fieldset class="choices">
+<legend>Font</legend>
+{% for f in look.fonts %}<label class="choice font-sample font-{{ f.value }}"><input type="radio" name="font" value="{{ f.value }}"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>
+{% endfor %}</fieldset>
+<p class="muted">"Same as the device" follows the light or dark setting of the device you use. Each colour scheme has a light and a dark form. Each font is shown in its own face, and is served by cairn.</p>
+<div class="row"><button type="submit">Save the look</button></div>
+</form>
+</section>
+{% if !layout_groups.is_empty() %}<section class="card prefs-section" id="layout" aria-labelledby="layout-h">
+<h2 id="layout-h">Layout</h2>
+<p class="muted">How you work cases. Yours on every labeler and device; a choice left on the team's default follows what your team sets.</p>
+{% if saved == "layout" %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
 <form class="prefs" method="post" action="/ui/preferences">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-{% for g in groups %}<fieldset class="choices">
+<input type="hidden" name="section" value="layout">
+{% for g in layout_groups %}<fieldset class="choices">
 <legend>{{ g.legend }}</legend>
 {% for o in g.opts %}<label class="choice"><input type="radio" name="{{ g.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.label }}{% if !o.about.is_empty() %} <span class="muted">{{ o.about }}</span>{% endif %}</label>
 {% endfor %}</fieldset>
 {% endfor %}
 <p class="muted">More choices appear here as cairn's new case layouts arrive.</p>
-<div class="row"><button type="submit">Save</button></div>
+<div class="row"><button type="submit">Save the layout</button></div>
 </form>
-</div>
-{% endblock %}
+</section>
+{% endif %}{% if !start_groups.is_empty() %}<section class="card prefs-section" id="start" aria-labelledby="start-h">
+<h2 id="start-h">Start on</h2>
+<p class="muted">The screen signing in opens. Yours on every labeler and device.</p>
+{% if saved == "start" %}<div class="banner ok" role="status">Saved. cairn now uses it.</div>{% endif %}
+<form class="prefs" method="post" action="/ui/preferences">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="section" value="start">
+{% for g in start_groups %}<fieldset class="choices">
+<legend>{{ g.legend }}</legend>
+{% for o in g.opts %}<label class="choice"><input type="radio" name="{{ g.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}> {{ o.label }}{% if !o.about.is_empty() %} <span class="muted">{{ o.about }}</span>{% endif %}</label>
+{% endfor %}</fieldset>
+{% endfor %}
+<div class="row"><button type="submit">Save where you start</button></div>
+</form>
+</section>
+{% endif %}{% endblock %}
