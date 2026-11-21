@@ -1,7 +1,11 @@
 <header id="status" class="status" data-did-raw>
 {% match status.mode %}
 {% when Some with (m) %}
+{% if !status.condensed %}
   <p class="banner ok mode">Mode <strong>{{ m.effective }}</strong>; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}</p>
+{% else if status.healthy() %}
+  <p class="quiet-line" title="Mode {{ m.effective }}; prism's scope {{ m.observed }}, confirmed {{ m.confirmed_at }}; configured ceiling {{ m.ceiling }}">{{ status.quiet_line() }}</p>
+{% endif %}
 {% when None %}
   <p class="banner unscoped bad">Unscoped: prism's scope has not been read since the first start (E1 unreachable). No new private post is admitted until it is; accounts and public records are taken as always.</p>
 {% endmatch %}

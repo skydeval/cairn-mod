@@ -65,7 +65,8 @@
 //!
 //! Routes: `GET /ui/login` and `POST /ui/login` (start a sign-in),
 //! `GET /ui/oauth/callback`, the client metadata and JWKS documents,
-//! `POST /ui/logout`, `GET /ui` (signed in), `GET /ui/partials/status`,
+//! `POST /ui/logout`, `GET /ui` (signed in: the home screen, [`mod@home`]) with
+//! `GET /ui/home/lanes`, `GET /ui/partials/status`,
 //! `GET /ui/queue`, `GET /ui/reports`, `GET /ui/reports/{id}` with its
 //! `claim`, `unclaim`, `view`, `viewers`, `activity`, `reassign`, `action`,
 //! `resolve` and `no-action` routes, `POST /ui/subject/resolve`, `GET /ui/queues` with its `create`, `update`,
@@ -100,6 +101,7 @@ pub mod context;
 pub mod email;
 pub mod flag;
 pub mod handles;
+pub mod home;
 pub mod inbox;
 pub mod labelers;
 pub mod labels;
@@ -209,20 +211,6 @@ struct MessageTemplate<'a> {
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTemplate;
-
-/// The signed-in home screen.
-#[derive(Template)]
-#[template(path = "home.html")]
-pub struct HomeTemplate<'a> {
-    /// The header.
-    pub status: &'a StatusView,
-    /// The member.
-    pub did: &'a str,
-    /// Its role.
-    pub role: &'a str,
-    /// The CSRF token for the sign-out form.
-    pub csrf: &'a str,
-}
 
 /// A page or fragment as HTML; one that loads a script is marked for
 /// [`assets::security_headers`] (askama escapes `<` in any text it carries,
@@ -506,19 +494,8 @@ async fn home(State(st): State<UiState>, headers: HeaderMap) -> Response {
     if let Some(to) = prefs::current().landing.redirect() {
         return no_store(see_other(to));
     }
-    let status = match StatusView::gather(&st.pool, &st.status).await {
-        Ok(v) => v,
-        Err(e) => return crate::error::Error::from(e).into_response(),
-    };
-    no_store(render(
-        StatusCode::OK,
-        &HomeTemplate {
-            status: &status,
-            did: &s.did,
-            role: s.role.as_str(),
-            csrf: &s.csrf,
-        },
-    ))
+    // What needs the member ([`home`]).
+    home::page(&st, &s, &headers).await
 }
 
 async fn status_partial(State(st): State<UiState>, headers: HeaderMap) -> Response {
@@ -571,6 +548,7 @@ fn routes(state: UiState) -> Router {
             axum::routing::post(communication::delete),
         )
         .route("/ui", get(home))
+        .route(home::LANES_PATH, get(home::lanes_partial))
         .route("/ui/partials/status", get(status_partial))
         .route("/ui/queue", get(screens::queue))
         .route(reports::REPORTS_PATH, get(reports::reports))
