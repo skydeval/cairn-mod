@@ -154,6 +154,18 @@ impl FocusQuery {
     /// The oldest skips go first when the link would grow too long.
     #[must_use]
     pub fn link(&self, skip: &[String], after: Option<&str>, at: Option<&str>) -> String {
+        self.link_on(FOCUS_PATH, skip, after, at)
+    }
+
+    /// [`Self::link`] on another layout's `path` that works the same list.
+    #[must_use]
+    pub fn link_on(
+        &self,
+        path: &str,
+        skip: &[String],
+        after: Option<&str>,
+        at: Option<&str>,
+    ) -> String {
         let mut skip = skip.to_vec();
         let over = skip.len().saturating_sub(MAX_SKIP);
         skip.drain(..over);
@@ -177,9 +189,9 @@ impl FocusQuery {
             }
             let query = s.finish();
             let link = if query.is_empty() {
-                FOCUS_PATH.to_owned()
+                path.to_owned()
             } else {
-                format!("{FOCUS_PATH}?{query}")
+                format!("{path}?{query}")
             };
             if link.len() <= MAX_LINK || skip.is_empty() {
                 return link;
@@ -415,7 +427,7 @@ pub(super) async fn actions_of(
 }
 
 /// The case's reports as its card lists them.
-fn report_lines(c: &Case) -> Vec<ReportLine> {
+pub(super) fn report_lines(c: &Case) -> Vec<ReportLine> {
     let now = Utc::now();
     c.reports
         .iter()
@@ -466,14 +478,21 @@ pub fn empty_words(p: Progress, taken: bool) -> String {
 }
 
 /// Everything one Focus screen shows, before it is rendered.
-struct Shown {
-    case: Option<Case>,
-    next: Option<CaseSummary>,
-    progress: Option<Progress>,
-    actions: Actions,
-    single: bool,
-    empty: String,
-    back: String,
+pub(super) struct Shown {
+    /// The case, or `None`: the empty state.
+    pub(super) case: Option<Case>,
+    /// The next case.
+    pub(super) next: Option<CaseSummary>,
+    /// The list's progress (none for one case on its own).
+    pub(super) progress: Option<Progress>,
+    /// The case's actions.
+    pub(super) actions: Actions,
+    /// One case on its own.
+    pub(super) single: bool,
+    /// The empty state's words.
+    pub(super) empty: String,
+    /// Where the card layout's save and reset come back to.
+    pub(super) back: String,
 }
 
 /// The page of `shown` for `s`.
@@ -507,8 +526,15 @@ async fn page_of(st: &UiState, s: &Session, shown: &Shown) -> Response {
     no_store(render(StatusCode::OK, &t))
 }
 
-/// The Focus screen of list `q` for `s`.
-async fn shown_list(st: &UiState, s: &Session, q: &FocusQuery) -> Result<Shown, Error> {
+/// The Focus screen of list `q` for `s`, its links (auto-advance, Skip,
+/// the card layout's way back) on `path`: Focus's own, or another layout
+/// that shows the same case in its own frame.
+pub(super) async fn shown_list(
+    st: &UiState,
+    s: &Session,
+    q: &FocusQuery,
+    path: &str,
+) -> Result<Shown, Error> {
     let pool = &st.pool;
     let v = Viewer::from(s);
     let base = q.filter();
@@ -549,14 +575,14 @@ async fn shown_list(st: &UiState, s: &Session, q: &FocusQuery) -> Result<Shown, 
     let (actions, back) = match &current {
         Some(c) => {
             let here = c.summary.key.to_param();
-            let return_to = q.link(&q.skip, Some(&here), None);
+            let return_to = q.link_on(path, &q.skip, Some(&here), None);
             let mut skipped = q.skip.clone();
             skipped.push(here.clone());
-            let skip = q.link(&skipped, None, None);
+            let skip = q.link_on(path, &skipped, None, None);
             let actions = actions_of(pool, s, c, &return_to, Some(&skip)).await?;
-            (actions, q.link(&q.skip, None, Some(&here)))
+            (actions, q.link_on(path, &q.skip, None, Some(&here)))
         }
-        None => (Actions::default(), q.link(&q.skip, None, None)),
+        None => (Actions::default(), q.link_on(path, &q.skip, None, None)),
     };
     Ok(Shown {
         empty: empty_words(scan.progress, scan.taken),
@@ -580,7 +606,7 @@ pub async fn focus(
         Err(r) => return r,
     };
     let q = FocusQuery::parse(raw.as_deref());
-    match shown_list(&st, &s, &q).await {
+    match shown_list(&st, &s, &q, FOCUS_PATH).await {
         Ok(shown) => page_of(&st, &s, &shown).await,
         Err(e) => failed(e),
     }
