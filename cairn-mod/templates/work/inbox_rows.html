@@ -1,0 +1,12 @@
+<div class="inbox-list" id="inbox-rows"{% if oob %} hx-swap-oob="true"{% else %} data-oob{% endif %}>
+{% if rows.is_empty() %}<p class="empty inbox-empty">{{ empty }}</p>
+{% else %}<ol class="inbox-rows" data-key-list aria-label="Cases">{% for r in rows %}<li><a class="inbox-row{% if r.overdue %} overdue{% endif %}" href="{{ r.href }}" hx-get="{{ r.href }}" hx-target="#pane" hx-push-url="true" data-key-row data-case="{{ r.key }}" aria-selected="{% if r.open %}true{% else %}false{% endif %}"{% if r.open %} aria-current="true"{% endif %}>
+<span class="inbox-avatar">{% if !r.avatar.is_empty() %}<img class="avatar" src="{{ r.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}</span>
+<span class="inbox-who">{{ r.did }}</span>
+<span class="inbox-age">{% if r.overdue %}Overdue · {% endif %}{{ r.age }}</span>
+<span class="inbox-text">{{ r.text }}</span>
+{% if !r.reason.is_empty() %}<span class="inbox-reason">{{ r.reason }}</span>{% endif %}
+</a></li>
+{% endfor %}</ol>
+{% if more > 0 %}<p class="muted inbox-more">{{ more }} more past these.</p>{% endif %}
+{% endif %}</div>
