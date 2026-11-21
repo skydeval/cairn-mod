@@ -1,0 +1,40 @@
+/* The Swipe rows layout (templates/work/rows.html): the case list at phone
+   size, each row swiped sideways (static/swipe-1.js, row mode), its buttons
+   folded under it. Colours and sizes are cairn.css's tokens. */
+.rows { display: flex; flex-direction: column; gap: 0.6rem; max-width: 40rem; margin: 0 auto; width: 100%; }
+.rows-tabs { margin-bottom: 0.25rem; }
+.rows-queue, .rows-hint { margin: 0; font-size: 0.86rem; }
+.rows-list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+
+/* A row swipes sideways only: up and down stay the page's scroll. */
+.rows-row { position: relative; box-sizing: border-box; padding: 0.7rem 0.85rem 0.5rem; background: var(--card); touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+.rows-row + .rows-row { border-top: 1px solid var(--line); }
+.rows-row:active { cursor: grabbing; }
+.rows-main { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; grid-template-areas: "avatar who age" "avatar text text" "avatar reason reason"; gap: 0.15rem 0.7rem; }
+.rows-avatar { grid-area: avatar; }
+.rows-avatar .avatar { display: inline-block; width: 2.5rem; height: 2.5rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); }
+.rows-who { grid-area: who; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg-strong); }
+.rows-age { grid-area: age; color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.rows-row.overdue .rows-age { color: var(--warn); font-weight: 600; }
+.rows-text { grid-area: text; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; color: var(--muted); font-size: 0.92rem; overflow-wrap: anywhere; }
+.rows-reason { grid-area: reason; justify-self: start; margin-top: 0.2rem; padding: 0.05rem 0.5rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.75rem; }
+
+.rows-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; margin: 0.35rem 0 0 3.2rem; font-size: 0.84rem; }
+.rows-actions > summary { cursor: pointer; color: var(--muted); }
+.rows-actions[open] { flex-basis: 100%; }
+.rows-actions .work-actions { margin-top: 0.4rem; gap: 0.4rem; }
+.rows-actions button { padding: 0.4rem 0.8rem; font-size: 0.9rem; }
+
+/* The label that grows while dragging: quiet for a dismissal, green-ish
+   for a label or an assignment, struck when nothing is offered. */
+.rows .swipe-label { position: absolute; top: 50%; right: 0.85rem; z-index: 2; padding: 0.25rem 0.7rem; border-radius: 999px; border: 2px solid var(--line-strong); background: var(--card); font-weight: 700; font-size: 0.9rem; opacity: 0; pointer-events: none; transform-origin: center right; translate: 0 -50%; }
+.rows .swipe-label[data-dir="left"] { left: 0.85rem; right: auto; transform-origin: center left; color: var(--muted); }
+.rows .swipe-label[data-dir="right"], .rows .swipe-label[data-dir="far"] { color: var(--ok); border-color: var(--ok-border); }
+.rows .swipe-label[data-dir="far"] { border-style: double; border-width: 3px; }
+.rows .swipe-label[data-none] { color: var(--muted); border-style: dashed; font-weight: 400; max-width: 70%; }
+
+.rows-empty { margin: 1rem 0; }
+.rows-more { margin: 0; font-size: 0.82rem; }
+
+html[data-density="compact"] .rows-row { padding: 0.45rem 0.7rem 0.35rem; }
+html[data-density="compact"] .rows-foot { margin-top: 0.2rem; }
