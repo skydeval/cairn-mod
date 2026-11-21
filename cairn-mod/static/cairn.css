@@ -816,6 +816,7 @@ html[data-veil="off"] .veil > .veil-toggle { display: none; }
 .work-progress { display: flex; align-items: center; gap: 0.6rem; font-size: 0.86rem; }
 .work-progress progress { flex: 1; max-width: 20rem; accent-color: var(--accent); }
 .case-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.case-head .avatar { display: inline-block; width: 2.75rem; height: 2.75rem; border-radius: 999px; object-fit: cover; background: var(--pill); border: 1px solid var(--line); }
 .case-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0; flex-basis: 100%; }
 .case-chips .chip { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--pill); border: 1px solid var(--line); font-size: 0.78rem; }
 .case-chips .chip.overdue { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); font-weight: 600; }
