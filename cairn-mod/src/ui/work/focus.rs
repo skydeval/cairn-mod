@@ -140,7 +140,7 @@ impl FocusQuery {
     }
 
     /// The list's filter, without its starting point.
-    fn filter(&self) -> CaseFilter {
+    pub(super) fn filter(&self) -> CaseFilter {
         CaseFilter {
             queue: self.queue_id(),
             tab: self.tab(),
@@ -276,19 +276,19 @@ pub struct FocusTemplate<'a> {
 }
 
 /// What a scan of the list found.
-struct Scan {
+pub(super) struct Scan {
     /// The cases found, in order.
-    found: Vec<CaseSummary>,
+    pub(super) found: Vec<CaseSummary>,
     /// The list's progress.
-    progress: Progress,
+    pub(super) progress: Progress,
     /// A case was left out because another member has it open.
-    taken: bool,
+    pub(super) taken: bool,
 }
 
 /// The first `want` cases of `base` after `after` (round to the top when
 /// the end comes first), each once, leaving out `not` and the cases
 /// another member is viewing.
-async fn scan_list(
+pub(super) async fn scan_list(
     pool: &PgPool,
     v: Viewer<'_>,
     base: &CaseFilter,
@@ -345,7 +345,7 @@ async fn scan_list(
 }
 
 /// The suggested labels of report `id`: its queue's recommended ones.
-async fn suggested_labels(
+pub(super) async fn suggested_labels(
     pool: &PgPool,
     labeler_id: i64,
     id: i64,

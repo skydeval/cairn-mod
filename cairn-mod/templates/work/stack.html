@@ -1,0 +1,25 @@
+{% extends "work/frame.html" %}
+{% block title %}card stack{% endblock %}
+{% block work %}<script src="/ui/static/swipe-1.js" integrity="sha384-nZkV5U7Ak6CIFlSpn4PnkLR3RYCEzch0oSle6pxhSfDRNz8k2yf9bawviunVBk4A"></script>
+{% if let Some(view) = current %}<section class="stack" data-key-scope data-swipe-scope aria-current="true" aria-label="The case">
+<div class="stack-deck">
+{% for view in peek %}<div class="stack-peek stack-peek-{{ loop.index }}" inert>{% include "work/case_head.html" %}</div>
+{% endfor %}<article class="stack-card" data-swipe data-swipe-mode="card" data-swipe-hold="{{ hold_ms }}" data-swipe-open="{{ open }}"{% for w in swipes %} data-swipe-{{ w.dir }}="{{ w.action }}" data-swipe-{{ w.dir }}-label="{{ w.label }}"{% if !w.done.is_empty() %} data-swipe-{{ w.dir }}-done="{{ w.done }}"{% endif %}{% if !w.why.is_empty() %} data-swipe-{{ w.dir }}-why="{{ w.why }}"{% endif %}{% endfor %}>
+<span class="swipe-label" data-swipe-label aria-hidden="true"></span>
+{% include "work/case_head.html" %}
+{% include "work/case_body.html" %}
+<p class="stack-open"><a href="{{ open }}">Open the case</a></p>
+</article>
+</div>
+<p class="stack-hint muted">{% for w in swipes %}<span class="stack-hint-dir{% if w.action.is_empty() %} none{% endif %}">{{ w.arrow }} {{ w.label }}</span>{% endfor %}</p>
+{% include "work/actions.html" %}
+{% for w in swipes %}{% if !w.undo.is_empty() %}<template data-swipe-undo="{{ w.dir }}">{{ w.undo|safe }}</template>
+{% endif %}{% endfor %}<a hidden data-swipe-away href="{{ away }}" hx-get="{{ away }}" hx-push-url="true"></a>
+<a hidden data-swipe-back href="{{ back }}" hx-get="{{ back }}" hx-push-url="true"></a>
+<form hx-post="/ui/reports/{{ anchor }}/view" hx-trigger="load" hx-target="this" hx-swap="none" hx-headers='{"X-Cairn-Live":"0"}' class="viewer-claim"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+</section>
+{% else %}<section class="card stack-empty">
+<h1>Nothing to work right now</h1>
+<p>{{ empty }}</p>
+</section>
+{% endif %}{% endblock %}

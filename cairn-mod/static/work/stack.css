@@ -1,0 +1,56 @@
+/* The Card stack layout (templates/work/stack.html): one case as a card,
+   the next two peeking out behind it, swiped (static/swipe-1.js) or worked
+   with the buttons below. Colours and sizes are cairn.css's tokens. */
+.stack { display: flex; flex-direction: column; gap: 0.9rem; max-width: 34rem; margin: 0 auto; }
+.stack-deck { display: grid; padding-top: 1.1rem; }
+.stack-deck > * { grid-area: 1 / 1; }
+.stack-card, .stack-peek { box-sizing: border-box; background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 1rem; }
+.stack-card { position: relative; z-index: 3; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.10); overflow: hidden; }
+.stack-card:active { cursor: grabbing; }
+.stack-card .case-head .author-name { font-weight: 600; }
+.stack-card .post-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
+.stack-card .post-images { max-height: 16rem; overflow: hidden; }
+.stack-peek { align-self: start; pointer-events: none; opacity: 0.7; }
+.stack-peek-1 { z-index: 2; transform: translateY(-0.55rem) scale(0.96); }
+.stack-peek-2 { z-index: 1; transform: translateY(-1.1rem) scale(0.92); opacity: 0.45; }
+.stack-peek .case-chips { display: none; }
+.stack-open { margin: 0.6rem 0 0; font-size: 0.86rem; }
+
+/* The label that grows while dragging: green-ish for a label, quiet for a
+   dismissal, warm for an escalation, struck when nothing is offered. */
+.swipe-label { position: absolute; top: 0.75rem; right: 0.75rem; z-index: 4; padding: 0.3rem 0.75rem; border-radius: 999px; border: 2px solid var(--line-strong); background: var(--card); font-weight: 700; opacity: 0; pointer-events: none; transform-origin: top right; }
+.swipe-label[data-dir="left"] { left: 0.75rem; right: auto; transform-origin: top left; color: var(--muted); }
+.swipe-label[data-dir="right"] { color: var(--ok); border-color: var(--ok-border); }
+.swipe-label[data-dir="up"] { left: 50%; right: auto; color: var(--warn); border-color: var(--warn-border); }
+.swipe-label[data-none] { color: var(--muted); border-style: dashed; font-weight: 400; max-width: 70%; }
+
+.stack-hint { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem 1rem; font-size: 0.86rem; }
+.stack-hint-dir.none { text-decoration: line-through; }
+
+/* The buttons: big, one per line, within thumb reach. */
+.stack .actions-primary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+.stack .actions-primary > .action-direct > button,
+.stack .actions-primary > .action-fields > summary,
+.stack .actions-primary > a.action { box-sizing: border-box; width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.75rem 1rem; font-size: 1rem; }
+.stack .actions-more, .stack .actions-case { gap: 0.35rem; }
+.stack .actions-more button, .stack .actions-more .button,
+.stack .actions-more summary { padding: 0.3rem 0.7rem; font-size: 0.86rem; }
+.stack-empty { text-align: center; padding: 2rem 1rem; }
+.stack-empty h1 { margin-top: 0; }
+.viewer-claim { display: none; }
+
+/* The Undo toast (made by the script, outside the swapped page). */
+.swipe-toast { position: fixed; left: 50%; bottom: max(1rem, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; box-sizing: border-box; width: min(32rem, calc(100vw - 2rem)); display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--fg); color: var(--bg); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25); overflow: hidden; }
+.swipe-toast[hidden] { display: none; }
+.swipe-toast-text { flex: 1 1 auto; }
+.swipe-toast a { color: inherit; }
+.swipe-toast button { flex: 0 0 auto; }
+.swipe-toast-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--accent); transform-origin: left; animation-name: swipe-hold; animation-timing-function: linear; animation-fill-mode: forwards; }
+@keyframes swipe-hold { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .swipe-toast-bar { animation: none; }
+}
+
+html[data-density="compact"] .stack .actions-primary > .action-direct > button,
+html[data-density="compact"] .stack .actions-primary > .action-fields > summary,
+html[data-density="compact"] .stack .actions-primary > a.action { padding: 0.5rem 0.75rem; font-size: 0.92rem; }
