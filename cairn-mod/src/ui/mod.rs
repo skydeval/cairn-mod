@@ -86,6 +86,7 @@ pub mod appearance;
 pub mod assets;
 pub mod automated;
 pub mod capture;
+pub mod case;
 pub mod communication;
 pub mod compose;
 pub mod configure;
