@@ -147,6 +147,9 @@ pub struct Author {
     pub bio: String,
     /// The account's subject screen.
     pub href: String,
+    /// The captured profile record's `createdAt` as it gives it, or empty
+    /// (no profile captured, or none given).
+    pub created: String,
 }
 
 /// One version of a record, as a client shows it.
@@ -571,6 +574,27 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
     }
 }
 
+/// The web links a post carries, each once in the order they come: its link
+/// facets' (only `http(s)` URLs, as [`segments`] keeps them), then its
+/// external link card's. None for a private post this viewer may not read.
+#[must_use]
+pub fn links_of(c: &PostCard) -> Vec<String> {
+    let external = c.external.as_ref().map(|e| e.href.as_str());
+    let mut out: Vec<String> = Vec::new();
+    for href in c
+        .text
+        .iter()
+        .filter(|s| s.kind == "link")
+        .map(|s| s.href.as_str())
+        .chain(external)
+    {
+        if !href.is_empty() && !out.iter().any(|o| o == href) {
+            out.push(href.to_owned());
+        }
+    }
+    out
+}
+
 /// The at-URI an embed quotes, if any.
 fn quoted_uri(embed: &Value) -> Option<&str> {
     let record = match str_of(embed, "$type") {
@@ -676,6 +700,7 @@ async fn author(conn: &mut PgConnection, did: &str) -> Result<Author, sqlx::Erro
         let v = compat::compat_value("app.bsky.actor.profile", value_to_json(&value));
         a.name = str_of(&v, "displayName").to_owned();
         a.bio = str_of(&v, "description").to_owned();
+        a.created = str_of(&v, "createdAt").to_owned();
         a.avatar = v
             .get("avatar")
             .and_then(|b| blob_src(did, b, false))

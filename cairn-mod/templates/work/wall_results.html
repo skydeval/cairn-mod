@@ -1,0 +1,11 @@
+{% extends "work/frame.html" %}
+{% block title %}media wall{% endblock %}
+{% block work %}<div class="wall">
+<section class="card results wall-results">
+<h2>{{ succeeded }} of {{ lines.len() }} done</h2>
+<ul class="wall-lines">{% for l in lines %}<li class="wall-line {% if l.ok %}ok{% else %}bad{% endif %}"><span class="wall-line-who">{% if l.open.is_empty() %}{{ l.who }}{% else %}<a href="{{ l.open }}">{{ l.who }}</a>{% endif %}</span> <span class="wall-line-text">{{ l.text }}</span></li>
+{% endfor %}</ul>
+</section>
+{% if remaining > 0 %}<form method="post" action="{{ act_path }}" class="inline wall-next" hx-disabled-elt="find button">{% for (k, v) in next %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<p>{{ remaining }} more ticked.</p> <button>Continue with the next ones</button></form>
+{% endif %}<p class="wall-back"><a href="{{ back }}">Back to the wall</a></p>
+</div>{% endblock %}

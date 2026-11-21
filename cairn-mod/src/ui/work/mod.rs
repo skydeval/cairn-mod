@@ -37,6 +37,7 @@ pub mod focus;
 pub mod inbox;
 pub mod keys;
 pub mod rows;
+pub mod similar;
 pub mod stack;
 pub mod thread;
 pub mod thumb;
