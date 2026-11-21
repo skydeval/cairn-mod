@@ -364,7 +364,7 @@ pub(super) async fn suggested_labels(
 /// The actions member `s` is offered on `c` ([`registry::offers`]), each
 /// going on to `return_to`; Skip goes to `skip`, or is left out (one case
 /// on its own).
-async fn actions_of(
+pub(super) async fn actions_of(
     pool: &PgPool,
     s: &Session,
     c: &Case,

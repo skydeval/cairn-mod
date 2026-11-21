@@ -259,6 +259,31 @@ pub trait AppviewSource: Send + Sync {
         host: &Url,
         did: &str,
     ) -> impl Future<Output = Option<Vec<Vec<String>>>> + Send;
+
+    /// The public thread around the post `uri` at `host`
+    /// (`app.bsky.feed.getPostThread`, display data for the Thread lens), or
+    /// `None` when the appview did not answer it. A source without it never
+    /// answers.
+    fn post_thread(
+        &self,
+        _host: &Url,
+        _uri: &str,
+    ) -> impl Future<Output = Option<Vec<crate::clients::appview::ThreadItem>>> + Send {
+        std::future::ready(None)
+    }
+
+    /// One page of `did`'s replies at `host` from `cursor`
+    /// (`getAuthorFeed` with `filter=posts_with_replies`, display data for the
+    /// Thread lens), or `None` when the appview did not answer it. A source
+    /// without it never answers.
+    fn author_reply_feed(
+        &self,
+        _host: &Url,
+        _did: &str,
+        _cursor: Option<&str>,
+    ) -> impl Future<Output = Option<crate::clients::appview::AuthorPage>> + Send {
+        std::future::ready(None)
+    }
 }
 
 /// What the chain needs about the subject and the moment.

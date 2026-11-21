@@ -1,0 +1,25 @@
+{% extends "work/frame.html" %}
+{% block title %}thread{% endblock %}
+{% block work %}{% if let Some(view) = current %}<section class="thread-case" data-key-scope aria-current="true" aria-label="The case">
+{% include "work/case_head.html" %}
+{% include "work/actions.html" %}
+<form hx-post="/ui/reports/{{ anchor }}/view" hx-trigger="load" hx-target="this" hx-swap="none" hx-headers='{"X-Cairn-Live":"0"}' class="viewer-claim"><input type="hidden" name="csrf" value="{{ csrf }}"></form>
+</section>
+<section class="card thread-conversation" aria-label="The conversation">
+<h2>Conversation</h2>
+{% if conversation.is_empty() %}<p class="muted thread-none">This case is not a post, so there is no conversation to show.</p>
+{% include "work/case_body.html" %}
+{% else %}<div class="thread-load" hx-get="{{ conversation }}" hx-trigger="load" hx-target="this" hx-swap="innerHTML">
+<p class="muted thread-loading">Loading the conversation…</p>
+{% include "work/case_body.html" %}
+</div>
+{% endif %}</section>
+<section class="card thread-author" aria-label="The author's other replies">
+<h2>The author's other replies</h2>
+<div class="thread-load" id="thread-author"><button type="button" class="secondary" hx-get="{{ author }}" hx-target="#thread-author" hx-swap="innerHTML">Review the author's other replies</button></div>
+</section>
+{% else %}<section class="card thread-empty">
+<h1>Nothing to work here</h1>
+<p>{{ empty }}</p>
+</section>
+{% endif %}{% endblock %}
