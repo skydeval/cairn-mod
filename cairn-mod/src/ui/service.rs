@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::context::{E5_PAGE, PDS_PAGE, PdsListing};
 use crate::auth::roles::Grants;
+use crate::clients::appview::{AuthorPage, ThreadItem};
 use crate::clients::pds::{AccountState, AccountStep, RecordLister, RecordSource};
 use crate::clients::prism::e5::{ListAnswer, ListBy, PrivateListing};
 use crate::error::XrpcError;
@@ -124,6 +125,24 @@ pub trait UiService: Send + Sync + 'static {
     /// interactive class. Display data only.
     fn list_e5(&self, _by: ListBy, _cursor: Option<String>) -> BoxFuture<'_, ListAnswer> {
         Box::pin(async { ListAnswer::Failed("no listing source".into()) })
+    }
+
+    /// The public thread around the post `uri` from the hydration appviews
+    /// in order (`[hydration] appview_url`, then `fallback_appview_url`), the
+    /// first answer kept; `None` when none answered. Display data only, for
+    /// the Thread lens; a service without appviews reads none.
+    fn appview_thread<'a>(&'a self, _uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
+        Box::pin(async { None })
+    }
+
+    /// One page of `did`'s public replies from `cursor`, from the hydration
+    /// appviews in order as [`Self::appview_thread`]. Display data only.
+    fn appview_author_replies<'a>(
+        &'a self,
+        _did: &'a str,
+        _cursor: Option<String>,
+    ) -> BoxFuture<'a, Option<AuthorPage>> {
+        Box::pin(async { None })
     }
 
     /// One page of `did`'s `postPrivate` records from the author's PDS:
@@ -283,6 +302,37 @@ where
         })
     }
 
+    fn appview_thread<'a>(&'a self, uri: &'a str) -> BoxFuture<'a, Option<Vec<ThreadItem>>> {
+        Box::pin(async move {
+            for host in appview_hosts(&self.intake.config.hydration) {
+                if let Some(t) = self.intake.appview.post_thread(&host, uri).await {
+                    return Some(t);
+                }
+            }
+            None
+        })
+    }
+
+    fn appview_author_replies<'a>(
+        &'a self,
+        did: &'a str,
+        cursor: Option<String>,
+    ) -> BoxFuture<'a, Option<AuthorPage>> {
+        Box::pin(async move {
+            for host in appview_hosts(&self.intake.config.hydration) {
+                if let Some(p) = self
+                    .intake
+                    .appview
+                    .author_reply_feed(&host, did, cursor.as_deref())
+                    .await
+                {
+                    return Some(p);
+                }
+            }
+            None
+        })
+    }
+
     fn list_pds<'a>(&'a self, did: &'a str, cursor: Option<String>) -> BoxFuture<'a, PdsListing> {
         Box::pin(async move {
             let deadline = RequestBudget::start().deadline();
@@ -358,6 +408,16 @@ where
                 .await
         })
     }
+}
+
+/// The hydration appviews, in the order they are asked: `appview_url`, then
+/// `fallback_appview_url`.
+fn appview_hosts(h: &crate::config::HydrationConfig) -> Vec<url::Url> {
+    h.appview_url
+        .iter()
+        .chain(std::iter::once(&h.fallback_appview_url))
+        .filter_map(|u| url::Url::parse(u.as_str()).ok())
+        .collect()
 }
 
 /// The once-per-5-minutes gate of the subject screen's refresh, per

@@ -18,6 +18,12 @@
 //! blocked or taken-down answer) is [`ViewAnswer::NoAnswer`], and the chain
 //! moves on.
 //!
+//! **The Thread lens** ([`AppviewClient::thread`],
+//! [`AppviewClient::author_replies`]): a public post's conversation
+//! (`app.bsky.feed.getPostThread`) and an author's replies
+//! (`getAuthorFeed` with `filter=posts_with_replies`), display data only,
+//! read live when a moderator opens the lens.
+//!
 //! Calls are unauthenticated, through the hardened client (https only, no
 //! redirects), 2 MiB and 30 s each. Answer bodies are never logged.
 
@@ -47,8 +53,19 @@ pub const GET_LIST: &str = "app.bsky.graph.getList";
 pub const GET_FEED_GENERATOR: &str = "app.bsky.feed.getFeedGenerator";
 /// `app.bsky.actor.getProfile`.
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
-/// `app.bsky.feed.getAuthorFeed` (the account `lang:` tag).
+/// `app.bsky.feed.getAuthorFeed` (the account `lang:` tag, and the Thread
+/// lens's author replies).
 pub const GET_AUTHOR_FEED: &str = "app.bsky.feed.getAuthorFeed";
+/// `app.bsky.feed.getPostThread` (the Thread lens).
+pub const GET_POST_THREAD: &str = "app.bsky.feed.getPostThread";
+/// The posts above the asked one a thread read asks for.
+pub const THREAD_PARENT_HEIGHT: u8 = 6;
+/// The reply levels below it a thread read asks for.
+pub const THREAD_DEPTH: u8 = 2;
+/// The posts of one author-feed page the Thread lens asks for.
+pub const AUTHOR_REPLIES_PAGE: u8 = 30;
+/// The most posts one thread answer gives (the rest are dropped).
+pub const THREAD_MAX: usize = 80;
 
 /// A public appview client. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -177,6 +194,148 @@ pub fn parse_author_feed(answer: &Answer) -> Option<Vec<Vec<String>>> {
     )
 }
 
+/// One post of a thread or of an author's replies, as an appview gave it:
+/// display data only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadItem {
+    /// The post's URI.
+    pub uri: String,
+    /// Its author's DID, or empty when the appview did not say.
+    pub author: String,
+    /// Its text.
+    pub text: String,
+    /// Its `createdAt`, or empty.
+    pub created_at: String,
+    /// The post it replies to, or `None`.
+    pub parent: Option<String>,
+    /// Where it sits: below 0 above the asked post (-1 its parent), 0 the
+    /// asked post, above 0 a reply's level.
+    pub depth: i32,
+    /// Shown in its place: `"not found"` or `"blocked"`, or empty.
+    pub gone: &'static str,
+}
+
+/// One page of an author's replies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthorPage {
+    /// The replies, as the feed lists them (newest first).
+    pub posts: Vec<ThreadItem>,
+    /// The next page's cursor.
+    pub cursor: Option<String>,
+}
+
+/// A post view's item at `depth` (`None` when it is not one).
+fn post_item(post: &Value, depth: i32) -> Option<ThreadItem> {
+    let uri = post.get("uri").and_then(Value::as_str)?;
+    let record = post.get("record");
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some(ThreadItem {
+        uri: uri.to_owned(),
+        author: s(post.pointer("/author/did")),
+        text: s(record.and_then(|r| r.get("text"))),
+        created_at: s(record.and_then(|r| r.get("createdAt"))),
+        parent: record
+            .and_then(|r| r.pointer("/reply/parent/uri"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        depth,
+        gone: "",
+    })
+}
+
+/// A thread node (a `threadViewPost`, a `notFoundPost` or a `blockedPost`)
+/// at `depth`.
+fn node_item(node: &Value, depth: i32) -> Option<ThreadItem> {
+    if let Some(post) = node.get("post") {
+        return post_item(post, depth);
+    }
+    let uri = node.get("uri").and_then(Value::as_str)?;
+    let gone = if node.get("blocked").and_then(Value::as_bool) == Some(true) {
+        "blocked"
+    } else {
+        "not found"
+    };
+    Some(ThreadItem {
+        uri: uri.to_owned(),
+        author: node
+            .pointer("/author/did")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        depth,
+        gone,
+        ..ThreadItem::default()
+    })
+}
+
+/// The replies under `node`, depth first, at `depth` and below.
+fn replies_of(node: &Value, depth: i32, out: &mut Vec<ThreadItem>) {
+    let Some(replies) = node.get("replies").and_then(Value::as_array) else {
+        return;
+    };
+    for r in replies {
+        if out.len() >= THREAD_MAX {
+            return;
+        }
+        if let Some(item) = node_item(r, depth) {
+            out.push(item);
+            replies_of(r, depth + 1, out);
+        }
+    }
+}
+
+/// Parse a `getPostThread` answer for `uri`: the posts above it, oldest
+/// first, then the post, then its replies depth first. `None` for anything
+/// but a parsed `200` whose thread is about `uri`.
+pub fn parse_thread(uri: &str, answer: &Answer) -> Option<Vec<ThreadItem>> {
+    let body = json_200(answer).ok()?;
+    let thread = body.get("thread")?;
+    if thread.pointer("/post/uri").and_then(Value::as_str) != Some(uri) {
+        return None;
+    }
+    let mut above = Vec::new();
+    let mut depth = -1;
+    let mut next = thread.get("parent");
+    while let Some(p) = next {
+        if above.len() >= usize::from(THREAD_PARENT_HEIGHT) {
+            break;
+        }
+        let Some(item) = node_item(p, depth) else {
+            break;
+        };
+        above.push(item);
+        depth -= 1;
+        next = p.get("parent");
+    }
+    above.reverse();
+    above.push(post_item(thread.get("post")?, 0)?);
+    replies_of(thread, 1, &mut above);
+    Some(above)
+}
+
+/// Parse a `getAuthorFeed` page of `did` for the Thread lens: its own
+/// replies only (no repost, no post that replies to nothing, no other
+/// author's post). `None` for anything but a parsed `200` with a `feed`
+/// array.
+pub fn parse_author_replies(did: &str, answer: &Answer) -> Option<AuthorPage> {
+    let body = json_200(answer).ok()?;
+    let feed = body.get("feed")?.as_array()?;
+    let posts = feed
+        .iter()
+        .filter(|item| item.get("reason").is_none())
+        .filter_map(|item| post_item(item.get("post")?, 1))
+        .filter(|p| p.author == did && p.parent.is_some())
+        .collect();
+    Some(AuthorPage {
+        posts,
+        cursor: body
+            .get("cursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+    })
+}
+
 /// Parse a view answer for `subject` (a DID for `getProfile`, else a URI).
 pub fn parse_view(nsid: &str, subject: &str, answer: &Answer) -> ViewAnswer {
     let body = match json_200(answer) {
@@ -235,6 +394,73 @@ impl AppviewClient {
             Err(e) => ViewAnswer::NoAnswer(e),
         }
     }
+
+    /// The thread around the post `uri` at `host` (`getPostThread`,
+    /// [`THREAD_PARENT_HEIGHT`] above and [`THREAD_DEPTH`] below,
+    /// [`parse_thread`]), or `None` when it did not answer.
+    pub async fn thread(&self, host: &Url, uri: &str) -> Option<Vec<ThreadItem>> {
+        let height = THREAD_PARENT_HEIGHT.to_string();
+        let depth = THREAD_DEPTH.to_string();
+        let params = [
+            ("uri", uri),
+            ("parentHeight", height.as_str()),
+            ("depth", depth.as_str()),
+        ];
+        match self.call(host, GET_POST_THREAD, &params).await {
+            Ok(a) => {
+                let t = parse_thread(uri, &a);
+                if t.is_none() {
+                    tracing::debug!(
+                        event = "post_thread_no_answer",
+                        status = a.status,
+                        host = host.as_str()
+                    );
+                }
+                t
+            }
+            Err(e) => {
+                tracing::debug!(event = "post_thread_no_answer", error = %e, host = host.as_str());
+                None
+            }
+        }
+    }
+
+    /// One page of `did`'s replies at `host` (`getAuthorFeed` with
+    /// `filter=posts_with_replies`, replies kept, [`parse_author_replies`]),
+    /// from `cursor`; `None` when it did not answer.
+    pub async fn author_replies(
+        &self,
+        host: &Url,
+        did: &str,
+        cursor: Option<&str>,
+    ) -> Option<AuthorPage> {
+        let limit = AUTHOR_REPLIES_PAGE.to_string();
+        let mut params = vec![
+            ("actor", did),
+            ("filter", "posts_with_replies"),
+            ("limit", limit.as_str()),
+        ];
+        if let Some(c) = cursor {
+            params.push(("cursor", c));
+        }
+        match self.call(host, GET_AUTHOR_FEED, &params).await {
+            Ok(a) => {
+                let page = parse_author_replies(did, &a);
+                if page.is_none() {
+                    tracing::debug!(
+                        event = "author_replies_no_answer",
+                        status = a.status,
+                        host = host.as_str()
+                    );
+                }
+                page
+            }
+            Err(e) => {
+                tracing::debug!(event = "author_replies_no_answer", error = %e, host = host.as_str());
+                None
+            }
+        }
+    }
 }
 
 impl AppviewSource for AppviewClient {
@@ -275,6 +501,19 @@ impl AppviewSource for AppviewClient {
                 None
             }
         }
+    }
+
+    async fn post_thread(&self, host: &Url, uri: &str) -> Option<Vec<ThreadItem>> {
+        self.thread(host, uri).await
+    }
+
+    async fn author_reply_feed(
+        &self,
+        host: &Url,
+        did: &str,
+        cursor: Option<&str>,
+    ) -> Option<AuthorPage> {
+        self.author_replies(host, did, cursor).await
     }
 }
 
