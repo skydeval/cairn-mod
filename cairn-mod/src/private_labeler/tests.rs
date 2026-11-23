@@ -498,8 +498,8 @@ fn hidden_in(skey: &str, collection: &str, rkey: &str) -> String {
 /// repost are subjects; every other kind (an earlier release and v0.4.2 lists,
 /// exemptions, profiles, follows and gates among them) is refused as a
 /// subject, read as no label subject, and refused by Umbrae's reading of a
-/// version. A label on a repost is refused by the record check (Umbrae
-/// labels hidden posts only) and before it, by the Umbrae refusals.
+/// version. A label on a repost passes the record check and the Umbrae
+/// refusals, read as Umbrae's hidden-repost subject.
 #[test]
 fn only_posts_and_reposts_are_hidden_subjects() {
     use crate::model::subject::{HiddenKind, ReadTier, Subject, SubjectError};
@@ -540,8 +540,10 @@ fn only_posts_and_reposts_are_hidden_subjects() {
     assert!(repost.enforceable().is_none());
     // Never a parent, a quote or a listing's item.
     assert!(crate::model::subject::HiddenUri::parse_post(&repost_uri).is_none());
-    // Umbrae takes no label on it.
+    // Umbrae takes a label on it, as a hidden repost; it routes nowhere.
     assert!(!subject::is_hidden_post(&repost_uri));
+    assert_eq!(subject::hidden_kind(&repost_uri), Some(HiddenKind::Repost));
+    assert_eq!(subject::hidden_kind(&hidden_post()), Some(HiddenKind::Post));
     assert_eq!(kind_for_uri(&repost_uri), Err(RouteError::OutOfScope));
     let label = Label {
         src: ID,
@@ -553,23 +555,24 @@ fn only_posts_and_reposts_are_hidden_subjects() {
         audience: None,
     };
     let rkey = records::tid(label.cts, 1);
-    assert!(matches!(
-        check(ID, Collection::Label, &rkey, &records::label(&label)).unwrap_err(),
-        RecordError::Invalid(_)
-    ));
+    let checked = check(ID, Collection::Label, &rkey, &records::label(&label)).unwrap();
+    match checked.record {
+        umbrae_lexicons::LabelerRecord::Label(l) => assert_eq!(
+            umbrae_lexicons::label_subject(&l.uri),
+            Some(umbrae_lexicons::LabelSubject::HiddenRepost(
+                umbrae_core::uri::SpaceRecordUri::parse(&repost_uri).unwrap()
+            ))
+        ),
+        other => panic!("not a label: {other:?}"),
+    }
+    // A label and a comment on it pass the Umbrae refusals.
     let mut ev = crate::model::events::Event::new(
         crate::model::events::EventType::Label,
         repost,
         "did:plc:umbraemoderatorzaaaaaaaa",
     );
     ev.create_label_vals = vec!["spam".to_owned()];
-    let e = super::refuse::event(&ev).unwrap_err();
-    assert_eq!(e.body().error, "SubjectOutOfScope");
-    assert_eq!(
-        e.body().message.as_deref(),
-        Some(super::refuse::HIDDEN_NOT_LABELABLE)
-    );
-    // A comment on it, and a label on a hidden post, pass.
+    assert!(super::refuse::event(&ev).is_ok());
     ev.kind = crate::model::events::EventType::Comment;
     ev.create_label_vals.clear();
     assert!(super::refuse::event(&ev).is_ok());
@@ -692,4 +695,105 @@ fn can_view_label_is_unchanged_for_the_existing_kinds() {
     let repost = hidden_of(umbrae_lexicons::REPOST, "3krepostaaaa2");
     assert!(!sees(Some(MEMBER), &repost, Some(&state)));
     assert!(!sees(Some(AUTHOR), &repost, Some(&state)));
+}
+
+/// A label on a hidden repost, read as its server must read it: the
+/// reposted post is the one a held version of the repost names (Umbrae's
+/// reading, [`super::hidden::classify`]), and `can_view_repost_label` shows
+/// the label only to people who may see the repost and that post, in the
+/// repost's own Umbrae. Without the post, `can_view_label` shows it to
+/// nobody, so a repost with no held version shows its label to nobody.
+#[test]
+fn repost_labels_follow_the_repost_and_its_post() {
+    use super::hidden::{HiddenRecord, classify};
+    use umbrae::access::{SpaceState, Tri, ViewContext};
+    use umbrae::labeler::{Audiences, can_view_label, can_view_repost_label};
+    use umbrae_core::uri::SpaceRecordUri;
+    /// Everyone active; each pair blocks each other.
+    struct Blocks(&'static [(&'static str, &'static str)]);
+    impl ViewContext for Blocks {
+        fn is_active(&self, _did: &str) -> Tri {
+            Tri::Yes
+        }
+        fn blocked(&self, a: &str, b: &str) -> Tri {
+            if self
+                .0
+                .iter()
+                .any(|&(x, y)| (x == a && y == b) || (x == b && y == a))
+            {
+                Tri::Yes
+            } else {
+                Tri::No
+            }
+        }
+    }
+    const POSTER: &str = "did:plc:posterzaaaaaaaaaaaaaaaaa";
+    const REPOSTER: &str = "did:plc:reposterzaaaaaaaaaaaaaaa";
+    const MEMBER: &str = "did:plc:memberzaaaaaaaaaaaaaaaaa";
+    const STRANGER: &str = "did:plc:strangerzaaaaaaaaaaaaaaa";
+    let rw = umbrae_core::policy::MemberAccess {
+        read: true,
+        write: true,
+    };
+    let space = umbrae::space::group_space(AUTHOR, "3kgroupaaaaa2").unwrap();
+    let mut state = SpaceState::new(space.clone(), Some(umbrae::space::group_policy(None)));
+    for m in [POSTER, REPOSTER, MEMBER] {
+        state.members.insert(m, rw);
+    }
+    let post = space
+        .record(POSTER, umbrae_lexicons::POST, "3kpostaaaaaa2")
+        .unwrap();
+    let repost = space
+        .record(REPOSTER, umbrae_lexicons::REPOST, "3krepostaaaa2")
+        .unwrap();
+    // The reposted post, as the held version names it.
+    let version = json!({"$type": "tools.umbrae.repost",
+        "subject": {"uri": post.to_string(), "cid": CID},
+        "createdAt": "2026-11-15T10:00:00.000Z"});
+    let Some(HiddenRecord::Repost { subject }) = classify(&repost.to_string(), &version) else {
+        panic!("not read as a repost");
+    };
+    let reposted = SpaceRecordUri::parse(&subject.uri).unwrap();
+    assert_eq!(reposted, post);
+    let label = umbrae_lexicons::Label {
+        ver: Some(1),
+        src: ID.to_owned(),
+        uri: repost.to_string(),
+        cid: None,
+        val: "spam".to_owned(),
+        neg: false,
+        cts: "2026-11-15T10:00:00.000Z".to_owned(),
+        exp: None,
+        sig: None,
+        audience: None,
+    };
+    let audiences = Audiences::default();
+    let open = Blocks(&[]);
+    let sees = |viewer: Option<&str>, s: Option<&SpaceState>, ctx: &Blocks| {
+        can_view_repost_label(viewer, &label, &reposted, s, &audiences, ctx)
+    };
+    assert!(sees(Some(MEMBER), Some(&state), &open));
+    assert!(!sees(Some(STRANGER), Some(&state), &open));
+    assert!(!sees(None, Some(&state), &open));
+    // Blocked from the post's author, or from the reposter: hidden.
+    assert!(!sees(
+        Some(MEMBER),
+        Some(&state),
+        &Blocks(&[(MEMBER, POSTER)])
+    ));
+    assert!(!sees(
+        Some(MEMBER),
+        Some(&state),
+        &Blocks(&[(MEMBER, REPOSTER)])
+    ));
+    // Without the repost's Umbrae state: nobody.
+    assert!(!sees(Some(MEMBER), None, &open));
+    // Without the reposted post, the label shows to nobody.
+    assert!(!can_view_label(
+        Some(MEMBER),
+        &label,
+        Some(&state),
+        &audiences,
+        &open
+    ));
 }

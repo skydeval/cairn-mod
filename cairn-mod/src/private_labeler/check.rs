@@ -7,7 +7,8 @@
 //! stored, sent or resolved. The rules check, among others, that the author is the labeler
 //! and a label's `src` its id, that labels and audiences have TID rkeys and
 //! the singletons rkey `self`, that a label's subject is a public account
-//! or record or a hidden post, and that a label's audience is a TID.
+//! or record, a hidden post or a hidden repost, and that a label's audience
+//! is a TID.
 //!
 //! A record that fails is a bug in the builder: the write fails, and with
 //! it the event or the save that asked for it. The error carries the rule,

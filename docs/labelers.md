@@ -486,10 +486,14 @@ post, and every report, flag or event that names one is refused
 **Hidden reposts** (`tools.umbrae.repost`, always in the reposted post's
 own Umbrae) are subjects too, under every rule above: read from prism only,
 reported, flagged and acted on as hidden posts are, and filed on the
-reposter's account at a public labeler. Umbrae takes labels on hidden posts
-only, so a label on a repost is refused (`400 SubjectOutOfScope`); label
-the reposted post, or flag the account. Every other Umbrae record (likes,
-lists, profiles, follows, gates) is not a subject.
+reposter's account at a public labeler. A moderation Umbrae labeler labels
+them too. A label on a repost is shown only to people who may see both the
+repost and the post it reposts, and the label doesn't carry that post, so
+cairn writes one only while it holds a version of the repost that names
+it. Until then the label is refused (`400 SubjectOutOfScope`); label the
+reposted post, or flag the account. A negation always goes out. Every
+other Umbrae record (likes, lists, profiles, follows, gates) is not a
+subject.
 
 **Quotes and reposted posts.** A hidden post's subject screen shows the
 hidden post it quotes (always one in its own Umbrae), and a repost's shows

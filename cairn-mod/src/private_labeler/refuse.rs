@@ -11,7 +11,11 @@
 //! | an email | `400 UmbraeLabelerNoEmail` |
 //! | age assurance; any event on a conversation or message | `400 UmbraeLabelerUnsupported` |
 //! | any event on a `tools.kryphocron.*` record | `400 SubjectOutOfScope` |
-//! | a label on a hidden repost (Umbrae labels hidden posts only) | `400 SubjectOutOfScope` |
+//! | a label on a hidden record Umbrae takes no label on (anything but a hidden post or repost) | `400 SubjectOutOfScope` |
+//!
+//! A label on a hidden repost is taken here, and written only while cairn
+//! holds a version of the repost that names the post it reposts
+//! ([`REPOST_NOT_HELD`], checked where the label is stored).
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -23,18 +27,29 @@ use crate::model::labels::identity::{LabelerKind, OUT_OF_SCOPE, kind_for_subject
 use crate::model::subject::SubjectKind;
 
 /// The refusal text of a label on a hidden record Umbrae's rules take no
-/// label on (a hidden repost, today).
+/// label on.
 pub const HIDDEN_NOT_LABELABLE: &str =
-    "Umbrae takes labels on hidden posts only; label the post itself or flag the account";
+    "Umbrae takes labels on hidden posts and reposts only; flag the account instead";
+
+/// The refusal text of a label on a hidden repost cairn holds no version
+/// of: without one it can't name the reposted post, and a label on a repost
+/// is shown only to people who may see that post too.
+pub const REPOST_NOT_HELD: &str = "cairn holds no version of this repost yet, so its label \
+     could not be shown to anyone; label the reposted post, or flag the account";
+
+/// `400 SubjectOutOfScope` with [`REPOST_NOT_HELD`].
+pub fn repost_not_held() -> XrpcError {
+    XrpcError::bad_request("SubjectOutOfScope", REPOST_NOT_HELD)
+}
 
 /// Whether a label event's subject is one Umbrae's rules take a label on:
 /// any subject but a hidden one, and a hidden one only when Umbrae reads it
-/// as a hidden post ([`super::subject::is_hidden_post`]), so a repost's
-/// label is refused here rather than failing the record check.
+/// as a hidden post or repost ([`super::subject::hidden_kind`]).
 fn labelable(ev: &Event) -> bool {
-    ev.subject
-        .hidden_uri()
-        .is_none_or(|h| h.label_uri().is_some_and(super::subject::is_hidden_post))
+    ev.subject.hidden_uri().is_none_or(|h| {
+        h.label_uri()
+            .is_some_and(|u| super::subject::hidden_kind(u).is_some())
+    })
 }
 
 /// Whether an Umbrae labeler may emit `ev`.
@@ -47,8 +62,8 @@ pub fn event(ev: &Event) -> Result<(), XrpcError> {
         SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             return Err(umbrae_gate::unsupported());
         }
-        // An open hidden post is a moderation Umbrae labeler's to act on
-        // (the hidden-post checks before this one refuse the rest).
+        // An open hidden post or repost is a moderation Umbrae labeler's to
+        // act on (the hidden-post checks before this one refuse the rest).
         SubjectKind::Account | SubjectKind::Record(_) | SubjectKind::Hidden(_) => {}
     }
     if kind_for_subject(&ev.subject) == LabelerKind::Private {

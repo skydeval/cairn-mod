@@ -80,3 +80,39 @@ pub fn classify(uri: &str, value: &serde_json::Value) -> Option<HiddenRecord> {
         Ok(None) | Err(_) => None,
     }
 }
+
+/// The post the hidden repost `repost` reposts, from the versions of it
+/// cairn holds (`subject_snapshot`), each read by Umbrae's rules
+/// ([`classify`]). `None` when cairn holds no version Umbrae reads as a
+/// repost, or when the versions it holds name different posts: either way
+/// the reposted post can't be named (fail closed).
+///
+/// # Errors
+///
+/// A database error.
+pub async fn reposted_post(
+    conn: &mut sqlx::PgConnection,
+    repost: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let blocks: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT value_cbor FROM subject_snapshot WHERE uri = $1")
+            .bind(repost)
+            .fetch_all(conn)
+            .await?;
+    let mut named: Option<String> = None;
+    for block in blocks {
+        let Ok(value) = crate::model::record::decode_block(&block) else {
+            continue;
+        };
+        let json = crate::model::record::value_to_json(&value);
+        let Some(HiddenRecord::Repost { subject }) = classify(repost, &json) else {
+            continue;
+        };
+        match &named {
+            Some(n) if *n != subject.uri => return Ok(None),
+            Some(_) => {}
+            None => named = Some(subject.uri),
+        }
+    }
+    Ok(named)
+}
