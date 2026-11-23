@@ -21,7 +21,7 @@ pub trait PdsCalls: Send + Sync + std::fmt::Debug {
 
     /// `com.atproto.temp.revokeAccountCredentials {account}` at the target
     /// `host` whose DID is `target_did`, classified by
-    /// [`revocation_outcome`].
+    /// `revocation_outcome`.
     fn revoke<'a>(
         &'a self,
         host: &'a Url,

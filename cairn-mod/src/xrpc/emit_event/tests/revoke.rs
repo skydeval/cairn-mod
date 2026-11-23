@@ -140,7 +140,8 @@ async fn a_revocation_calls_the_pds_then_records_it(pool: PgPool) {
     assert_eq!(
         count(
             &pool,
-            "SELECT count(*) FROM inbox_notification WHERE reason = 'credentialsRevoked'"
+            "SELECT count(*) FROM inbox_notification
+             WHERE reason = 'actionTaken' AND target->>'actionType' = 'credentialsRevoked'"
         )
         .await,
         1

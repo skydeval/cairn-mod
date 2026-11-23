@@ -52,7 +52,7 @@
 //!
 //! **Moderation-service calls**: `com.atproto.temp.revokeAccountCredentials`
 //! ([`PdsClient::revoke_account_credentials`], classified by
-//! [`revocation_outcome`]), `app.bsky.actor.getPreferences`
+//! `revocation_outcome`), `app.bsky.actor.getPreferences`
 //! ([`PdsClient::get_preferences`]) and the reads passed on to a PDS
 //! ([`PdsClient::proxy`]), each with a service JWT for the target.
 //!
@@ -809,7 +809,7 @@ impl PdsClient {
 
     /// `com.atproto.temp.revokeAccountCredentials {account}` at the PDS
     /// target `host` whose DID is `target_did`, with a service JWT for it:
-    /// the raw answer, which [`revocation_outcome`] classifies.
+    /// the raw answer, which `revocation_outcome` classifies.
     ///
     /// # Errors
     ///

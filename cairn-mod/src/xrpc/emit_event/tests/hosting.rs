@@ -124,7 +124,9 @@ async fn target_services_narrow_the_pushes(pool: PgPool) {
     h.config = Arc::new(c);
     r.intake = Arc::new(h);
     let m = e.member(MODERATOR, Role::Moderator).await;
-    let cases: [(&str, Option<Value>, &[&str], Option<&str>); 4] = [
+    // The account, its `targetServices`, the row kinds, the stored value.
+    type Case<'a> = (&'a str, Option<Value>, &'a [&'a str], Option<&'a str>);
+    let cases: [Case<'_>; 4] = [
         (
             "did:plc:bothzaaaaaaaaaaaaaaaaaaa",
             None,

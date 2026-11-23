@@ -590,7 +590,7 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
             "an unsupported type",
             &m,
             body(
-                event("revokeAccountCredentialsEvent", json!({"comment": "c"})),
+                event("modEventSomethingElse", json!({"comment": "c"})),
                 account(AUTHOR),
             ),
             (400, "UnsupportedEvent"),
@@ -1066,7 +1066,6 @@ fn the_newer_types_are_gated_by_their_own_permissions() {
     for (kind, pass) in live {
         let ev = Event::new(kind, account.clone(), MODERATOR);
         for r in Role::ALL {
-            let got = authorize_live(Some(r.into()), &ev);
             match authorize_live(Some(r.into()), &ev) {
                 Ok(_) => assert!(pass.contains(&r), "{kind:?} as {r}"),
                 Err(e) => {

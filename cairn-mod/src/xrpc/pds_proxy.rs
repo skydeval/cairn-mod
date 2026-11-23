@@ -158,7 +158,7 @@ async fn get_account_preferences(
             .ok_or_else(|| XrpcError::invalid_request("did must be a DID"))?;
         let calls = calls(&st)?;
         let (host, target) = account_target(calls, &st.config.enforcement.pds, &did).await?;
-        Ok(calls.get_preferences(&host, &target.did, &did).await)
+        Ok::<_, XrpcError>(calls.get_preferences(&host, &target.did, &did).await)
     }
     .await;
     match r {
@@ -186,9 +186,11 @@ async fn proxied(
             url::Url::parse(target.current.url.as_str()).map_err(|_| XrpcError::internal())?;
         let calls = calls(&st)?;
         let pairs = query_pairs(q.as_deref());
-        Ok(calls
-            .proxy(&host, target.current.did.as_str(), nsid, &pairs)
-            .await)
+        Ok::<_, XrpcError>(
+            calls
+                .proxy(&host, target.current.did.as_str(), nsid, &pairs)
+                .await,
+        )
     }
     .await;
     match r {

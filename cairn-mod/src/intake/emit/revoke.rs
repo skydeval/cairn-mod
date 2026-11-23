@@ -17,7 +17,7 @@
 //!    `com.atproto.temp.revokeAccountCredentials` with service auth for the
 //!    target and its headers. A failure answers `502 UpstreamFailure` with
 //!    the PDS's error and writes no event; the intent row is settled by the
-//!    call's class ([`crate::clients::pds::revocation_outcome`]): `unknown`
+//!    call's class (`crate::clients::pds::revocation_outcome`): `unknown`
 //!    when the PDS may have ended the sessions, `not_sent` for a refusal.
 //! 3. **The event**, with its `credentialsRevoked` inbox notification, under
 //!    the recording budget, settling the intent `recorded`. An untracked
