@@ -112,6 +112,15 @@ reads the holders from each moderation labeler
 Nothing to configure in cairn beyond `[prism] did`. See
 [Roles and permissions](roles-and-permissions.md#private-content).
 
+### The trusted verifier
+
+prism reads the verifier it should trust from its label service cairn
+(`tools.cairn.verification.getTrustedVerifier`, prism's token only, on each
+moderation labeler's public host, with an `ETag`), when it starts and with
+its Reveal polling. The answer names `[verification] did` unless
+`publish_to_prism = false`. Configure → Verification shows whether prism has
+read the current value. See [Verification](verification.md#prism-and-horizon).
+
 ### Umbrae labelers and hidden posts
 
 prism pulls Umbrae labelers from cairn, and serves them to Horizon's

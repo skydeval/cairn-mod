@@ -46,6 +46,9 @@
 //! - `tools.ozone.verification.*`: the instance's one verifier and its
 //!   index, every origin serving the same ([`verification`], merged by
 //!   `cairn serve` with the verifier);
+//! - `tools.cairn.verification.getTrustedVerifier` (prism only: the
+//!   verifier DID prism should trust, the same on every origin),
+//!   [`trusted_verifier`];
 //! - `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten` and
 //!   `notifyAccountReleased`, the primary's only: a trusted PDS's notices of
 //!   a labeler account it created, a write to one it manages for cairn, and
@@ -94,6 +97,7 @@ pub mod server;
 pub mod set;
 pub mod setting;
 pub mod team;
+pub mod trusted_verifier;
 pub mod verification;
 
 pub use self::chat_gate::ChatGate;
@@ -714,6 +718,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &format!("/xrpc/{}", labeler_team::GET_MY_PERMISSIONS),
             get(labeler_team::get_my_permissions),
+        )
+        .route(
+            &format!("/xrpc/{}", trusted_verifier::GET_TRUSTED_VERIFIER),
+            get(trusted_verifier::get_trusted_verifier),
         )
         .route(
             &format!("/xrpc/{}", moderation::GET_RECORD),

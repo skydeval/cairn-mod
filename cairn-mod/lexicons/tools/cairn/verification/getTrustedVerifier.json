@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "tools.cairn.verification.getTrustedVerifier",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The verifier DID this cairn asks prism to trust as an issuer of app.bsky.graph.verification records. The instance's one value, served the same on each moderation labeler's public origin. prism only: a service JWT whose iss is cairn's configured prism DID and whose aud is the origin labeler's public DID. The answer carries an ETag; If-None-Match with it answers 304. prism reads it from its label service cairn on start and with its reveal-holder polling, and stops trusting a DID the answer no longer names.",
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["updatedAt"],
+          "properties": {
+            "verifier": { "type": "string", "format": "did", "description": "The verifier account's DID. Absent: this cairn names no trusted verifier." },
+            "updatedAt": { "type": "string", "format": "datetime", "description": "When the value last changed." }
+          }
+        }
+      },
+      "errors": [
+        { "name": "AuthenticationRequired", "description": "Not prism's service JWT for this labeler and method." }
+      ]
+    }
+  }
+}

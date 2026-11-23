@@ -317,8 +317,63 @@ async fn without_a_verifier_the_screens_say_how_to_set_one_up(pool: PgPool) {
     let (s, page) = e.get(CONFIGURE_PATH, &admin).await;
     assert_eq!(s, 200);
     assert!(page.contains("No verifier"), "{page}");
+    assert!(page.contains("none: no verifier is configured"), "{page}");
     let (s, page) = e.get(LIST_PATH, &admin).await;
     assert_eq!(s, 200);
     assert!(page.contains("No verifier is configured"), "{page}");
     assert!(!page.contains("Bulk grant"));
+}
+
+/// The prism card: pending until prism reads the current value, confirmed
+/// after, pending again once the value changes.
+#[crate::testing::cairn_test]
+async fn the_prism_card_is_pending_until_prism_reads_the_value(pool: PgPool) {
+    use crate::verification::trusted;
+    let did = crate::testing::plc("uiprismverifier");
+    let id = Identity::start().await;
+    let profiles = Arc::new(Fixed::default());
+    let ui = |publish: bool| {
+        let mut c = config(&did, "https://login.example");
+        c.publish_to_prism = publish;
+        VerificationUi {
+            verifier: Some(crate::verification::tests::verifier(
+                &pool,
+                &id,
+                c,
+                None,
+                None,
+                profiles.clone(),
+            )),
+            profiles: profiles.clone(),
+        }
+    };
+    let e = env(&pool, ui(true)).await;
+    let admin = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (s, page) = e.get(CONFIGURE_PATH, &admin).await;
+    assert_eq!(s, 200, "{page}");
+    assert!(page.contains("Pending: prism has not read"), "{page}");
+    assert!(
+        page.contains("<span class=\"muted\">never</span>"),
+        "{page}"
+    );
+
+    // prism reads: what the route does on an authenticated read.
+    let at = trusted::updated_at(&pool, Some(did.as_str()))
+        .await
+        .unwrap();
+    trusted::record_read(&pool, Some(did.as_str()), &at)
+        .await
+        .unwrap();
+    let (_, page) = e.get(CONFIGURE_PATH, &admin).await;
+    assert!(
+        page.contains("Confirmed: prism has read this value."),
+        "{page}"
+    );
+    assert!(!page.contains(">never<"), "{page}");
+
+    // publish_to_prism turned off: none named, pending until read.
+    let off = env(&pool, ui(false)).await;
+    let (_, page) = off.get(CONFIGURE_PATH, &admin).await;
+    assert!(page.contains("none: publish_to_prism is off"), "{page}");
+    assert!(page.contains("Pending: prism has not read"), "{page}");
 }
