@@ -1304,15 +1304,25 @@ where
     );
     let verifier = loaded.config.verification.as_ref().map(|c| {
         let http = upstream_http(loaded);
-        Arc::new(crate::verification::Verifier::new(
-            pool.clone(),
-            c.clone(),
+        // prism's badge list, read without a token from its appview endpoint.
+        let badges = crate::verification::badges::PrismBadges::new(
             http.clone(),
-            upstream_resolver(loaded, http),
-            Some(trust.clone()),
-            verifier_password,
-            profiles.clone(),
-        ))
+            upstream_resolver(loaded, http.clone()),
+            loaded.config.prism.did.as_str(),
+            loaded.config.prism.url.clone(),
+        );
+        Arc::new(
+            crate::verification::Verifier::new(
+                pool.clone(),
+                c.clone(),
+                http.clone(),
+                upstream_resolver(loaded, http),
+                Some(trust.clone()),
+                verifier_password,
+                profiles.clone(),
+            )
+            .with_badges(crate::verification::badges::Badges::new(Arc::new(badges))),
+        )
     });
     let mut verifier_tasks = Vec::new();
     if let Some(v) = &verifier {

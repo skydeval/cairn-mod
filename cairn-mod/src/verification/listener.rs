@@ -1,13 +1,14 @@
 //! The verification listener: one jetstream connection per instance (when
 //! `[verification] jetstream_url` is set), Ozone's listener ported.
 //!
-//! - **The subscription:** `wantedCollections=app.bsky.graph.verification`;
+//! - **The subscription:** `wantedCollections` both award collections
+//!   (`app.bsky.graph.verification` and `app.nearhorizon.verification.badge`);
 //!   in every-issuer mode no `wantedDids` (the network's verification
 //!   commits, and every `#identity` and `#account` frame, which a jetstream
 //!   does not filter by collection); in listed mode `wantedDids` = the list
 //!   plus the verifier. From the stored cursor (`verification_cursor`, a
 //!   jetstream `time_us`), live on the first start.
-//! - **Frames:** only commit frames of the collection are read; every other
+//! - **Frames:** only commit frames of the two collections are read; every other
 //!   frame is dropped after reading its `kind`. A create whose record passes
 //!   the record checks and whose URI is a strict AT-URI is inserted unless
 //!   its URI is held (`ON CONFLICT DO NOTHING`); a delete marks the row
@@ -32,7 +33,7 @@ use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-use super::record::{self, COLLECTION};
+use super::record::{self, COLLECTIONS};
 use super::{Verifier, store};
 use crate::clients::http::FetchPolicy;
 
@@ -47,7 +48,9 @@ pub fn subscribe_url(v: &Verifier, base: &Url, cursor: Option<i64>) -> Url {
     let mut url = base.clone();
     {
         let mut q = url.query_pairs_mut();
-        q.append_pair("wantedCollections", COLLECTION);
+        for c in COLLECTIONS {
+            q.append_pair("wantedCollections", c);
+        }
         if !v.config().every_issuer() {
             for d in &v.config().issuers_to_index {
                 q.append_pair("wantedDids", d.as_str());
@@ -101,9 +104,12 @@ pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
         return Ok(Applied::Dropped);
     }
     let commit = &frame["commit"];
-    if commit["collection"] != COLLECTION {
+    let Some(collection) = commit["collection"]
+        .as_str()
+        .filter(|c| COLLECTIONS.contains(c))
+    else {
         return Ok(Applied::Dropped);
-    }
+    };
     let (Some(did), Some(rkey), Some(time_us)) = (
         frame["did"].as_str(),
         commit["rkey"].as_str(),
@@ -114,10 +120,10 @@ pub async fn apply(v: &Verifier, text: &str) -> Result<Applied, sqlx::Error> {
     if !indexed(v, did) {
         return Ok(Applied::Dropped);
     }
-    let uri = record::uri(did, rkey);
+    let uri = record::uri_in(did, collection, rkey);
     match commit["operation"].as_str() {
         Some("create") => {
-            let fields = record::parse(&commit["record"]);
+            let fields = record::parse(collection, &commit["record"]);
             let cid = commit["cid"].as_str().unwrap_or_default();
             let (Some(fields), true, false) = (fields, record::strict_uri(&uri), cid.is_empty())
             else {

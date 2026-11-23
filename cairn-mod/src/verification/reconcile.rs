@@ -1,5 +1,5 @@
 //! The daily reconcile: every repo cairn knows of listed
-//! (`com.atproto.repo.listRecords` of the collection, paged,
+//! (`com.atproto.repo.listRecords` of both award collections, paged,
 //! unauthenticated, at the `#atproto_pds` of each repo's DID document), its
 //! missing rows added and the rows whose record is gone marked revoked, by
 //! the listener's rules. It repairs a jetstream outage longer than the
@@ -37,7 +37,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::record::{self, COLLECTION};
+use super::record::{self, COLLECTIONS};
 use super::{Verifier, session, store};
 use crate::clients::did::Freshness;
 
@@ -98,11 +98,12 @@ pub struct Run {
     pub skipped: Vec<String>,
 }
 
-/// List `did`'s verification records, page by page; `deadline` (when set)
-/// is checked between pages.
+/// List `did`'s records of `collection`, page by page; `deadline` (when
+/// set) is checked between pages.
 async fn list_repo(
     v: &Verifier,
     did: &str,
+    collection: &str,
     deadline: Option<Instant>,
 ) -> Result<Vec<(String, String, Value)>, Listing> {
     let doc = v
@@ -124,7 +125,7 @@ async fn list_repo(
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("repo", did)
-                .append_pair("collection", COLLECTION)
+                .append_pair("collection", collection)
                 .append_pair("limit", &PAGE.to_string());
             if let Some(c) = &cursor {
                 q.append_pair("cursor", c);
@@ -163,7 +164,8 @@ async fn list_repo(
     Err(Listing::Failed("the listing did not end".into()))
 }
 
-/// List and apply one repo.
+/// List and apply one repo: both collections listed before anything is
+/// applied, so a failure in either changes nothing.
 ///
 /// # Errors
 ///
@@ -173,19 +175,21 @@ pub async fn reconcile_repo(
     did: &str,
     deadline: Option<Instant>,
 ) -> Result<Listing, sqlx::Error> {
-    let listed = match list_repo(v, did, deadline).await {
-        Ok(l) => l,
-        Err(end) => return Ok(end),
-    };
-    let prefix = format!("at://{did}/{COLLECTION}/");
+    let mut listed = Vec::new();
+    for collection in COLLECTIONS {
+        match list_repo(v, did, collection, deadline).await {
+            Ok(l) => listed.extend(l.into_iter().map(|r| (collection, r))),
+            Err(end) => return Ok(end),
+        }
+    }
     let mut seen = HashSet::new();
     let mut added = 0;
-    for (uri, cid, value) in &listed {
-        if !uri.starts_with(&prefix) {
+    for (collection, (uri, cid, value)) in &listed {
+        if !uri.starts_with(&format!("at://{did}/{collection}/")) {
             continue;
         }
         seen.insert(uri.clone());
-        let fields = record::parse(value);
+        let fields = record::parse(collection, value);
         let (Some(fields), true, false) = (fields, record::strict_uri(uri), cid.is_empty()) else {
             tracing::warn!(event = "verification_record_invalid", uri = %uri);
             continue;

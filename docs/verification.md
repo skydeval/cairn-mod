@@ -18,14 +18,15 @@ it. cairn also keeps an index of verifications other issuers have made.
    can be published as a trusted verifier without tying it to a label key.
 2. Give cairn a way to write its repo, one of:
    - **A Locus that manages the account for this cairn** (preferred: cairn
-     holds no secret). cairn writes each record through the Locus trust
-     link, at a record key it picks before writing. A Locus that does not
-     write verification records yet answers that it does not, and cairn
-     uses the app password instead. **But an account a Locus manages has
-     no password left:** every way in, app passwords included, is refused.
-     So have the Locus manage the verifier account only once that Locus
-     writes verification records; before then, keep it unmanaged and use
-     an app password, or no write path is left.
+     holds no secret). cairn writes each record, verifications and badges
+     alike, through the Locus trust link, at a record key it picks before
+     writing. An account a Locus manages has no password left (every way
+     in, app passwords included, is refused), which is fine once the Locus
+     writes verification records: the trust link is then the write path.
+     Only an older Locus that does not write them yet answers that it does
+     not, and cairn falls back on the app password; with such a Locus,
+     keep the verifier account unmanaged and use an app password, or no
+     write path is left.
    - **An app password.** Create an app password named "cairn verifier" on
      the account (never use the account password) and put it, alone, in a
      file with mode `0600` owned by the user cairn runs as. A bad file stops
@@ -94,6 +95,43 @@ issuer are the instance's whichever labeler acted.
 The Ozone API's `tools.ozone.verification.grantVerifications`,
 `revokeVerifications` and `listVerifications` work on every moderation
 labeler's origin, and `tools.ozone.server.getConfig` names the verifier.
+They handle the stock verification only: badges are given and removed in
+cairn's UI.
+
+## Badges
+
+prism defines the badges a verifier can award, and which verifiers it
+trusts; cairn's verifier is always trusted and can award any badge prism
+lists. cairn reads the list from prism
+(`app.nearhorizon.verification.getBadges`, public) and keeps it for a few
+minutes. Each badge has an id, a name, a description and a colour; prism
+marks one as the default (`verified`). An id over 64 bytes, or with
+whitespace, `|`, `,` or `=`, is dropped from the list and refused at grant.
+
+- **The default badge, `verified`,** is the stock verification record,
+  exactly as above.
+- **Any other badge** is an `app.nearhorizon.verification.badge` record in
+  the verifier's repo: the account, the badge's id, and the account's
+  handle and display name as its profile shows them when the badge is
+  given (an empty display name when it has none). It is written through
+  the same paths as a verification (the Locus trust link, else the app
+  password). Like a verification, it counts only while the handle and
+  display name still match.
+- **Grant** and **Bulk grant** offer prism's badges, the default first.
+  Bulk grant gives one badge to every account in the batch. An account
+  that already validly holds that badge from the verifier is skipped.
+  Giving a badge needs the account's profile to be readable, since the
+  record must name its current values.
+- **Removing** a badge (Revoke) deletes its record; prism stops showing
+  it. "What the verifier has given" on the Verifications screen lists
+  every badge and verification the verifier holds, with a filter by badge.
+- The list and the Verification card show each award's badge by name and
+  colour; a badge prism no longer lists shows its raw id.
+- While prism cannot be reached, or does not serve badges yet, only the
+  default badge is offered, so verifications keep working.
+
+cairn indexes badge records like verifications (the jetstream subscribes
+to both collections, and the reconcile lists both).
 
 ## The index
 

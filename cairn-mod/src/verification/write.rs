@@ -23,15 +23,21 @@
 //! any other is "verification record already exists". Then its row. A
 //! failed write leaves no row.
 //!
-//! **A revoke item** (Ozone's messages): a URI outside the collection or the
-//! verifier's repo fails; else the record is deleted (a missing record is
-//! done), then the row is marked revoked by the member.
+//! **A badge** other than the default one ([`Verifier::award`]) goes the same
+//! way, as an `app.nearhorizon.verification.badge` record naming the
+//! subject's current handle and display name, through the same two paths;
+//! it is skipped only when the same badge is already held validly.
+//!
+//! **A revoke item** (Ozone's messages): a URI outside the collection (both
+//! collections for [`Verifier::remove`]) or the verifier's repo fails; else
+//! the record is deleted from its collection (a missing record is done),
+//! then the row is marked revoked by the member.
 
 use axum::http::HeaderMap;
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use super::record::{self, COLLECTION, Fields, HANDLE_INVALID};
+use super::record::{self, COLLECTION, COLLECTIONS, DEFAULT_BADGE, Fields, HANDLE_INVALID};
 use super::session::{self, LoginError, Session};
 use super::store::{self, Row};
 use super::{UNAVAILABLE, Verifier};
@@ -135,14 +141,17 @@ enum Locus {
 #[derive(Clone, Copy)]
 enum Op<'a> {
     Create { rkey: &'a str, fields: &'a Fields },
-    Delete { rkey: &'a str },
+    Delete { collection: &'a str, rkey: &'a str },
 }
 
-/// Whether a Locus refusal means the path does not take verification
-/// records (yet): `CollectionNotAllowed`, or a `400` naming the rkey.
+/// Whether a Locus refusal means the path does not take this collection
+/// (yet): `CollectionNotAllowed`, or a `400` naming the rkey. An
+/// `InvalidRecord` is the record's own fault: a real error, never a reason
+/// to fall back.
 fn unsupported(words: &str) -> bool {
-    words.contains(locus_error::COLLECTION_NOT_ALLOWED)
-        || (words.starts_with("400") && words.contains("rkey"))
+    !words.contains(locus_error::INVALID_RECORD)
+        && (words.contains(locus_error::COLLECTION_NOT_ALLOWED)
+            || (words.starts_with("400") && words.contains("rkey")))
 }
 
 /// The remembered route: `Some(true)` the Locus path worked, `Some(false)`
@@ -240,10 +249,17 @@ impl<'a> Writer<'a> {
         for _ in 0..2 {
             let out = match op {
                 Op::Create { rkey, fields } => m
-                    .put_at(COLLECTION, rkey, &record::value(v.did(), fields), None)
+                    .put_at(
+                        fields.collection(),
+                        rkey,
+                        &record::value(v.did(), fields),
+                        None,
+                    )
                     .await
                     .map(Some),
-                Op::Delete { rkey } => m.delete_at(COLLECTION, rkey, None).await.map(|()| None),
+                Op::Delete { collection, rkey } => {
+                    m.delete_at(collection, rkey, None).await.map(|()| None)
+                }
             };
             match out {
                 Ok(cid) => {
@@ -289,7 +305,7 @@ impl<'a> Writer<'a> {
             .ok_or("the PDS URL is not usable")?;
         url.query_pairs_mut()
             .append_pair("repo", self.v.did())
-            .append_pair("collection", COLLECTION)
+            .append_pair("collection", fields.collection())
             .append_pair("rkey", rkey);
         let a = self
             .v
@@ -404,12 +420,12 @@ impl<'a> Writer<'a> {
             let (nsid, body) = match op {
                 Op::Create { rkey, fields } => (
                     "com.atproto.repo.createRecord",
-                    json!({"repo": did, "collection": COLLECTION, "rkey": rkey,
+                    json!({"repo": did, "collection": fields.collection(), "rkey": rkey,
                            "record": record::value(&did, fields)}),
                 ),
-                Op::Delete { rkey } => (
+                Op::Delete { collection, rkey } => (
                     "com.atproto.repo.deleteRecord",
-                    json!({"repo": did, "collection": COLLECTION, "rkey": rkey}),
+                    json!({"repo": did, "collection": collection, "rkey": rkey}),
                 ),
             };
             let a = match self.post(nsid, &body).await {
@@ -453,7 +469,8 @@ impl<'a> Writer<'a> {
 }
 
 impl Verifier {
-    /// Grant `items` as `actor`, acting on labeler `acted_via`.
+    /// Grant the stock verification (the default badge) of `items` as
+    /// `actor`, acting on labeler `acted_via`.
     ///
     /// # Errors
     ///
@@ -465,17 +482,88 @@ impl Verifier {
         acted_via: i64,
         items: &[GrantInput],
     ) -> Result<Grants, CallError> {
+        self.award(actor, acted_via, DEFAULT_BADGE, items).await
+    }
+
+    /// Award `badge` to each of `items` as `actor`, acting on labeler
+    /// `acted_via`.
+    ///
+    /// The default badge is the stock verification, as Ozone grants it.
+    /// Any other must be one prism lists ([`super::badges`]); its record
+    /// names the subject's handle and display name as its profile shows them
+    /// now (the item's are not used, since prism counts the award only while
+    /// they match), so an item whose profile cannot be read, or names no
+    /// handle, fails. An item is skipped only when the verifier already
+    /// validly holds the same badge of it.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::Unavailable`] when no path works and nothing was
+    /// written; a database error.
+    pub async fn award(
+        &self,
+        actor: &str,
+        acted_via: i64,
+        badge: &str,
+        items: &[GrantInput],
+    ) -> Result<Grants, CallError> {
         let mut out = Grants::default();
+        let stock = badge == DEFAULT_BADGE;
+        if !stock {
+            let refused = if !record::badge_id_ok(badge) {
+                Some(format!(
+                    "a badge id is 1 to {} bytes, with no whitespace, |, , or =",
+                    record::BADGE_ID_MAX
+                ))
+            } else if self.badges().find(badge).await.is_none() {
+                Some(format!("prism does not list the badge {badge}"))
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                out.failed = items
+                    .iter()
+                    .map(|i| (i.subject.clone(), why.clone()))
+                    .collect();
+                return Ok(out);
+            }
+        }
+        let badge_field = record::badge_field(badge);
         let now = record::time_string(Utc::now());
         let mut w = Writer::new(self).await;
         for item in items {
             let current = self.profiles().current(&item.subject).await;
-            let (handle, display_name) = match &current {
-                Some(p) => (
-                    p.handle.clone().unwrap_or_else(|| item.handle.clone()),
-                    p.display_name.clone(),
-                ),
-                None => (item.handle.clone(), item.display_name.clone()),
+            let (handle, display_name) = if stock {
+                match &current {
+                    Some(p) => (
+                        p.handle.clone().unwrap_or_else(|| item.handle.clone()),
+                        p.display_name.clone(),
+                    ),
+                    None => (item.handle.clone(), item.display_name.clone()),
+                }
+            } else {
+                match current {
+                    Some(super::Profile {
+                        handle: Some(h),
+                        display_name,
+                    }) => (h, display_name),
+                    Some(_) => {
+                        out.failed.push((
+                            item.subject.clone(),
+                            "Its profile names no handle, so the badge cannot name one.".into(),
+                        ));
+                        continue;
+                    }
+                    None => {
+                        out.failed.push((
+                            item.subject.clone(),
+                            "Its profile could not be read, so its current handle and display \
+                             name are not known."
+                                .into(),
+                        ));
+                        continue;
+                    }
+                }
             };
             if store::already_verified(
                 self.pool(),
@@ -483,13 +571,21 @@ impl Verifier {
                 &item.subject,
                 &handle,
                 &display_name,
+                badge_field.as_deref(),
             )
             .await?
             {
                 out.skipped.push(item.subject.clone());
                 continue;
             }
-            if item.handle.eq_ignore_ascii_case(HANDLE_INVALID) {
+            // The stock record names what the caller gave (Ozone's wire); a
+            // badge record, the current profile.
+            let (handle, display_name) = if stock {
+                (item.handle.clone(), item.display_name.clone())
+            } else {
+                (handle, display_name)
+            };
+            if handle.eq_ignore_ascii_case(HANDLE_INVALID) {
                 out.failed.push((
                     item.subject.clone(),
                     "Cannot verify with invalid handle".into(),
@@ -498,9 +594,10 @@ impl Verifier {
             }
             let fields = Fields {
                 subject: item.subject.clone(),
-                handle: item.handle.clone(),
-                display_name: item.display_name.clone(),
+                handle,
+                display_name,
                 created_at: item.created_at.clone().unwrap_or_else(|| now.clone()),
+                badge: badge_field.clone(),
             };
             let rkey = record::next_tid();
             match w
@@ -511,7 +608,7 @@ impl Verifier {
                 .await
             {
                 Ok(cid) => {
-                    let uri = record::uri(self.did(), &rkey);
+                    let uri = record::uri_in(self.did(), fields.collection(), &rkey);
                     let row = store::record_grant(
                         self.pool(),
                         &store::Granted {
@@ -524,7 +621,7 @@ impl Verifier {
                         },
                     )
                     .await?;
-                    tracing::info!(event = "verification_granted", uri = %uri, by = %actor);
+                    tracing::info!(event = "verification_granted", uri = %uri, badge = %badge, by = %actor);
                     out.granted.push(row);
                 }
                 Err(Fail::Unavailable(why)) if out.granted.is_empty() => {
@@ -538,8 +635,8 @@ impl Verifier {
         Ok(out)
     }
 
-    /// Revoke `uris` as `actor`, acting on labeler `acted_via`, with
-    /// `reason`.
+    /// Revoke the stock verifications `uris` (Ozone's wire) as `actor`,
+    /// acting on labeler `acted_via`, with `reason`.
     ///
     /// # Errors
     ///
@@ -552,6 +649,37 @@ impl Verifier {
         uris: &[String],
         reason: Option<&str>,
     ) -> Result<Revocations, CallError> {
+        self.revoke_in(actor, acted_via, uris, reason, &[COLLECTION])
+            .await
+    }
+
+    /// Remove the awards `uris`, of any badge, as `actor`, acting on
+    /// labeler `acted_via`, with `reason`: each record deleted from its own
+    /// collection.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::Unavailable`] when no path works and nothing was
+    /// written; a database error.
+    pub async fn remove(
+        &self,
+        actor: &str,
+        acted_via: i64,
+        uris: &[String],
+        reason: Option<&str>,
+    ) -> Result<Revocations, CallError> {
+        self.revoke_in(actor, acted_via, uris, reason, &COLLECTIONS)
+            .await
+    }
+
+    async fn revoke_in(
+        &self,
+        actor: &str,
+        acted_via: i64,
+        uris: &[String],
+        reason: Option<&str>,
+        collections: &[&str],
+    ) -> Result<Revocations, CallError> {
         let mut out = Revocations::default();
         let mut w = Writer::new(self).await;
         for uri in uris {
@@ -561,13 +689,13 @@ impl Verifier {
                     .push((uri.clone(), format!("Invalid AT-URI: {uri}")));
                 continue;
             };
-            if u.collection() != Some(COLLECTION) {
+            let Some(collection) = u.collection().filter(|c| collections.contains(c)) else {
                 out.failed.push((
                     uri.clone(),
                     "Only verification records can be revoked".into(),
                 ));
                 continue;
-            }
+            };
             if u.authority() != self.did() {
                 out.failed.push((
                     uri.clone(),
@@ -583,7 +711,13 @@ impl Verifier {
                     .push((uri.clone(), format!("Invalid AT-URI: {uri}")));
                 continue;
             };
-            match w.write(Op::Delete { rkey: &rkey }).await {
+            match w
+                .write(Op::Delete {
+                    collection,
+                    rkey: &rkey,
+                })
+                .await
+            {
                 Ok(_) => {
                     store::record_revocation(self.pool(), uri, actor, reason, acted_via).await?;
                     tracing::info!(event = "verification_revoked", uri = %uri, by = %actor);
@@ -615,7 +749,7 @@ impl Verifier {
             .write(Op::Create { rkey, fields })
             .await
             .map_err(|f| format!("{f:?}"))?;
-        let uri = record::uri(self.did(), rkey);
+        let uri = record::uri_in(self.did(), fields.collection(), rkey);
         store::record_grant(
             self.pool(),
             &store::Granted {

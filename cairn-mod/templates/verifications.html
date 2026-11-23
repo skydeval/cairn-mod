@@ -12,15 +12,18 @@
 <section class="card" id="grant" hx-target="this">
 <h2>Grant</h2>
 <p class="muted">Acting on {{ v.acting }}. The record goes in the verifier's repo ({{ v.verifier }}).</p>
+{% if !v.badges_note.is_empty() %}<p class="muted">Only Verified can be given now: prism's badge list is not available ({{ v.badges_note }}).</p>{% endif %}
 <form method="get" action="/ui/verifications" class="row" hx-get="/ui/verifications">
 <label>Account (a handle or DID) <input name="grant" value="{{ v.lookup }}" required autocomplete="off" spellcheck="false"></label>
 <button type="submit" class="secondary">Look up</button>
 </form>
 {% if !v.lookup_problem.is_empty() %}<p class="banner" role="alert">{{ v.lookup_problem }}</p>{% endif %}
-{% if let Some(g) = v.grant %}<form method="post" action="/ui/verifications/grant" class="stack" hx-post="/ui/verifications/grant" hx-confirm="Grant a verification of this account, acting on {{ v.acting }}?">
+{% if let Some(g) = v.grant %}<form method="post" action="/ui/verifications/grant" class="stack" hx-post="/ui/verifications/grant" hx-confirm="Grant the chosen badge to this account, acting on {{ v.acting }}?">
 {% call csrf_input() %}<input type="hidden" name="subject" value="{{ g.subject }}"><input type="hidden" name="return_to" value="/ui/verifications">
 <p>Account: {{ g.subject }}</p>
 {% if g.profiled %}<p class="muted">Its profile now shows the handle <code>{{ g.profile_handle }}</code> and the display name “{{ g.profile_name }}”. A verification naming anything else does not count for readers.</p>{% else %}<p class="banner" role="status">Its profile could not be read. Type the handle and display name it shows now; a verification naming anything else does not count for readers.</p>{% endif %}
+<label>Badge <select name="badge">{% for b in v.badges %}<option value="{{ b.id }}"{% if b.selected %} selected{% endif %}>{{ b.name }}{% if !b.description.is_empty() %}: {{ b.description }}{% endif %}</option>{% endfor %}</select></label>
+<p class="muted">A badge other than Verified names the handle and display name the profile shows now; the two fields below are for Verified.</p>
 <label>Handle <input name="handle" value="{{ g.handle }}" required autocomplete="off" spellcheck="false"></label>
 <label>Display name <input name="display_name" value="{{ g.display_name }}" autocomplete="off"></label>
 <div class="row"><button type="submit">Grant</button></div>
@@ -28,10 +31,11 @@
 </section>
 <section class="card" id="bulk-grant" hx-target="this">
 <h2>Bulk grant</h2>
-<p class="muted">One account per line (a handle or DID), at most 100. Each is granted with the handle and display name its profile shows now, acting on {{ v.acting }}.</p>
+<p class="muted">One account per line (a handle or DID), at most 100, and one badge for them all. Each is granted with the handle and display name its profile shows now, acting on {{ v.acting }}.</p>
 {% if !v.bulk.is_empty() %}<ul class="results">{% for b in v.bulk %}<li><code>{{ b.typed }}</code>: {% if b.ok %}<span class="ok">{{ b.result }}</span>{% else %}<span class="warn">{{ b.result }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
-<form method="post" action="/ui/verifications/bulk" class="stack" hx-post="/ui/verifications/bulk" hx-confirm="Grant a verification of each account listed, acting on {{ v.acting }}?">
+<form method="post" action="/ui/verifications/bulk" class="stack" hx-post="/ui/verifications/bulk" hx-confirm="Grant the chosen badge to each account listed, acting on {{ v.acting }}?">
 {% call csrf_input() %}
+<label>Badge <select name="badge">{% for b in v.badges %}<option value="{{ b.id }}"{% if b.selected %} selected{% endif %}>{{ b.name }}{% if !b.description.is_empty() %}: {{ b.description }}{% endif %}</option>{% endfor %}</select></label>
 <label>Accounts <textarea name="accounts" required></textarea></label>
 <div class="row"><button type="submit">Grant all</button></div>
 </form>
@@ -41,21 +45,24 @@
 <label>Issuer <input name="issuer" value="{{ v.issuer }}" placeholder="a handle or DID" autocomplete="off" spellcheck="false"></label>
 <label>Account <input name="subject" value="{{ v.subject }}" placeholder="a handle or DID" autocomplete="off" spellcheck="false"></label>
 <label>State <select name="state"><option value=""{% if v.state == "all" %} selected{% endif %}>All</option><option value="valid"{% if v.state == "valid" %} selected{% endif %}>Not revoked</option><option value="revoked"{% if v.state == "revoked" %} selected{% endif %}>Revoked</option></select></label>
+<label>Badge <select name="badge"><option value="">Any badge</option>{% for b in v.badge_filters %}<option value="{{ b.id }}"{% if b.selected %} selected{% endif %}>{{ b.name }}</option>{% endfor %}</select></label>
 <label>Acted via <select name="via"><option value="">Any labeler</option>{% for l in v.vias %}<option value="{{ l.id }}"{% if l.selected %} selected{% endif %}>{{ l.name }}</option>{% endfor %}</select></label>
 <button type="submit" class="secondary">Filter</button>
 </form>
+{% if !v.given_href.is_empty() %}<p><a href="{{ v.given_href }}">What the verifier has given</a></p>{% endif %}
 <div id="verification-list" hx-target="this" data-oob>
 {% if !v.problem.is_empty() %}<p class="banner" role="alert">{{ v.problem }}</p>{% endif %}
 {% if v.lines.is_empty() %}<p class="empty">No verifications.</p>{% else %}
-<div class="scroll"><table class="settings"><thead><tr><th>Account</th><th>Handle and name at grant</th><th>Issuer</th><th>Created</th><th>State</th><th>Acted via</th>{% if v.manage %}<th></th>{% endif %}</tr></thead>
+<div class="scroll"><table class="settings"><thead><tr><th>Account</th><th>Badge</th><th>Handle and name at grant</th><th>Issuer</th><th>Created</th><th>State</th><th>Acted via</th>{% if v.manage %}<th></th>{% endif %}</tr></thead>
 <tbody>{% for l in v.lines %}<tr>
 <td class="name"><a href="{{ crate::ui::nav::subject_href(l.subject) }}">{{ l.subject }}</a></td>
+<td><span class="badge-chip">{% if !l.badge_color.is_empty() %}<svg class="badge-dot" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="{{ l.badge_color }}"/></svg>{% endif %}{{ l.badge }}</span></td>
 <td><code>{{ l.handle }}</code>{% if !l.display_name.is_empty() %} “{{ l.display_name }}”{% endif %}</td>
 <td>{{ l.issuer }}</td>
 <td>{{ l.created }}</td>
 <td>{% if l.state == "revoked" %}<span class="pill red">revoked</span>{% else if l.state == "stale" %}<span class="pill amber">stale</span>{% else %}<span class="pill fine">valid</span>{% endif %}{% if !l.note.is_empty() %} <span class="muted">{{ l.note }}</span>{% endif %}</td>
 <td>{{ l.via }}</td>
-{% if v.manage %}<td class="actions">{% if l.revocable %}<form method="post" action="/ui/verifications/revoke" class="inline" hx-post="/ui/verifications/revoke" hx-confirm="Revoke this verification? The record is deleted from the verifier's repo.">{% call csrf_input() %}<input type="hidden" name="uri" value="{{ l.uri }}"><input type="hidden" name="return_to" value="{{ v.here }}"><input name="reason" placeholder="Reason (optional)" aria-label="Reason"> <button class="danger">Revoke</button></form>{% endif %}</td>{% endif %}
+{% if v.manage %}<td class="actions">{% if l.revocable %}<form method="post" action="/ui/verifications/revoke" class="inline" hx-post="/ui/verifications/revoke" hx-confirm="Revoke this award ({{ l.badge }})? The record is deleted from the verifier's repo.">{% call csrf_input() %}<input type="hidden" name="uri" value="{{ l.uri }}"><input type="hidden" name="return_to" value="{{ v.here }}"><input name="reason" placeholder="Reason (optional)" aria-label="Reason"> <button class="danger">Revoke</button></form>{% endif %}</td>{% endif %}
 </tr>
 {% endfor %}</tbody></table></div>{% endif %}
 {% if !v.next.is_empty() %}<p><a href="{{ v.next }}">Next page</a></p>{% endif %}

@@ -14,11 +14,17 @@
 //!   `uploadLabelerBlob` (`?did=`, the raw body, its type read from its
 //!   bytes: PNG or JPEG, else `400`; over 1,000,000 bytes `413
 //!   BlobTooLarge` → `{blob}`): a managed account's records, written
-//!   without a sign-in ([`super::managed`]). Only [`ALLOWED_COLLECTIONS`]; any
-//!   other is `400 CollectionNotAllowed` (a Locus that writes the instance
-//!   verifier's records also takes `app.bsky.graph.verification` for that
-//!   account, at a caller-chosen TID rkey, [`crate::verification`]; until
-//!   it does, that answer sends cairn to the verifier's app password), an
+//!   without a sign-in ([`super::managed`]). Only [`ALLOWED_COLLECTIONS`], at
+//!   `rkey: "self"`, and [`VERIFIER_COLLECTIONS`], at a caller-chosen TID
+//!   rkey, for any account cairn manages ([`crate::verification`]); the
+//!   wrong kind of rkey is `400 InvalidRequest`. Any other collection is
+//!   `400 CollectionNotAllowed` (from a Locus without the verifier
+//!   collections, that answer sends cairn to the verifier's app password).
+//!   A verification record is validated against its lexicon, a badge
+//!   record loosely (`$type`, a `subject` DID, `createdAt`, at most 16 KB);
+//!   a failure is `400 InvalidRecord`, a real error with no fallback. The
+//!   write notice (`notifyRecordWritten`) names the collection, the rkey
+//!   and, on a put, the CID. An
 //!   account cairn does not manage
 //!   `403 NotManagedByThisCairn`, a Locus that has not pinned cairn's key
 //!   `403 KeyNotPinned`. `429 RateLimitExceeded` (30 blobs per account an
@@ -100,6 +106,8 @@ pub mod error {
     pub const COLLECTION_NOT_ALLOWED: &str = "CollectionNotAllowed";
     /// The record changed since cairn read it.
     pub const INVALID_SWAP: &str = "InvalidSwap";
+    /// A verifier record that fails its checks (a real error: no fallback).
+    pub const INVALID_RECORD: &str = "InvalidRecord";
     /// Too many calls (retryable).
     pub const RATE_LIMITED: &str = "RateLimitExceeded";
 }
@@ -113,6 +121,13 @@ pub const ALLOWED_COLLECTIONS: [&str; 3] = [
     "app.bsky.labeler.service",
     "app.bsky.actor.profile",
     "tools.cairn.report.reasonSet",
+];
+
+/// The verifier's collections the record writes take, at a TID rkey: the
+/// stock verification and the badge record.
+pub const VERIFIER_COLLECTIONS: [&str; 2] = [
+    "app.bsky.graph.verification",
+    "app.nearhorizon.verification.badge",
 ];
 
 /// The largest blob (Bluesky's image limit).

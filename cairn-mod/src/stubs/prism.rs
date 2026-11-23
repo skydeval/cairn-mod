@@ -18,6 +18,9 @@
 //!                    "lastAnswer": "takedown", "changedAt": "…", …}}}}
 //! ```
 //!
+//! - `app.nearhorizon.verification.getBadges` is public (no token): the
+//!   scripted `badges` array as `{badges}`, or `501 MethodNotImplemented`
+//!   while none is scripted.
 //! - A token whose `lxm` is not the method: `401 InvalidToken`. A method in
 //!   `fail`: that status (`429` with `Retry-After: 1`; `414`, `500`, `501`
 //!   for E6 on demand). Another method: `501 MethodNotImplemented`.
@@ -105,6 +108,14 @@ async fn xrpc(
         &headers,
         json!({}),
     );
+    // The badge list is public: no token. Without `badges` scripted, the
+    // method is not there yet.
+    if nsid == crate::verification::badges::GET_BADGES {
+        return match c.state().get("badges").filter(|b| b.is_array()) {
+            Some(b) => axum::Json(json!({"badges": b})).into_response(),
+            None => xrpc_error(501, "MethodNotImplemented"),
+        };
+    }
     if super::lxm_of(&headers).as_deref() != Some(nsid.as_str()) {
         return xrpc_error(401, "InvalidToken");
     }

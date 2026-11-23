@@ -302,6 +302,137 @@ async fn a_labels_only_labelers_team_grants_from_the_ui(pool: PgPool) {
     assert_eq!(row.acted_via, Some(l3));
 }
 
+/// The grant form offers prism's badges; a badge granted from the UI names
+/// the profile's values, shows with its name and colour, filters by badge,
+/// and is removed from its own collection; a badge prism no longer lists
+/// shows its raw id.
+#[crate::testing::cairn_test]
+async fn a_badge_is_granted_shown_and_removed_from_the_ui(pool: PgPool) {
+    let did = crate::testing::plc("uibadgeverifier");
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    a.update(|s| {
+        s["accounts"][did.as_str()] =
+            serde_json::json!({"handle": "verifier.test", "password": "app-pass"});
+    });
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let subject = crate::testing::plc("uibadgesubject");
+    profiles.set(&subject, "subject.test", "The Subject");
+    let badges = crate::verification::tests::prism_badges(
+        &id,
+        "uibadgeprism",
+        Some(crate::verification::tests::badge_list()),
+    )
+    .await;
+    let v = Arc::new(
+        Verifier::new(
+            pool.clone(),
+            config(&did, &a_url),
+            crate::verification::tests::http(),
+            id.resolver.clone(),
+            None,
+            Some(zeroize::Zeroizing::new("app-pass".to_owned())),
+            profiles.clone(),
+        )
+        .with_badges(badges),
+    );
+    let e = env(
+        &pool,
+        VerificationUi {
+            verifier: Some(v.clone()),
+            profiles: profiles.clone(),
+        },
+    )
+    .await;
+    let admin = signed_in_as(&pool, ADMIN, Role::Admin).await;
+    let (s, page) = e
+        .get(&nav::href(LIST_PATH, "grant", &subject), &admin)
+        .await;
+    assert_eq!(s, 200, "{page}");
+    assert!(
+        page.contains("<option value=\"verified\" selected>"),
+        "the default first and chosen: {page}"
+    );
+    assert!(page.contains("<option value=\"founder\">Founder"), "{page}");
+    let (s, loc, body) = e
+        .post(
+            GRANT_PATH,
+            &admin,
+            &[
+                ("csrf", admin.csrf.as_str()),
+                ("subject", subject.as_str()),
+                ("handle", "typed.test"),
+                ("display_name", "Typed"),
+                ("badge", "founder"),
+                ("return_to", LIST_PATH),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303, "{body}");
+    assert!(loc.ends_with("outcome=granted"), "{loc}");
+    let (rows, _) = store::list(
+        &pool,
+        &Filter {
+            badge: Some("founder".into()),
+            limit: 10,
+            ..Filter::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].handle.as_str(), rows[0].display_name.as_str()),
+        ("subject.test", "The Subject"),
+        "the profile's values, not the typed ones"
+    );
+    let (_, page) = e.get(LIST_PATH, &admin).await;
+    assert!(page.contains("fill=\"#AABBCC\""), "{page}");
+    assert!(page.contains(">Founder</span>"), "{page}");
+    let (_, page) = e.get(&format!("{LIST_PATH}?badge=verified"), &admin).await;
+    assert!(page.contains("No verifications."), "{page}");
+
+    // A badge prism no longer lists: its raw id.
+    store::insert_indexed(
+        &pool,
+        &crate::verification::record::uri_in(
+            "did:plc:otherbadgeissuerzaaaaaaa",
+            crate::verification::record::BADGE_COLLECTION,
+            "3kabcdefghij2",
+        ),
+        "bafyreiold",
+        "did:plc:otherbadgeissuerzaaaaaaa",
+        &crate::verification::record::Fields {
+            subject: subject.clone(),
+            handle: "subject.test".into(),
+            display_name: "The Subject".into(),
+            created_at: "2026-11-23T00:00:00.000Z".into(),
+            badge: Some("retired".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let (_, page) = e.get(&nav::subject_href(&subject), &admin).await;
+    assert!(page.contains(">retired</span>"), "{page}");
+
+    // Removed from its own collection.
+    let (s, loc, body) = e
+        .post(
+            REVOKE_PATH,
+            &admin,
+            &[
+                ("csrf", admin.csrf.as_str()),
+                ("uri", rows[0].uri.as_str()),
+                ("return_to", LIST_PATH),
+            ],
+        )
+        .await;
+    assert_eq!(s, 303, "{body}");
+    assert!(loc.ends_with("outcome=revoked"), "{loc}");
+    assert!(a.state()["records"].get(&rows[0].uri).is_none());
+}
+
 /// Without a verifier the screens say so and offer nothing to change.
 #[crate::testing::cairn_test]
 async fn without_a_verifier_the_screens_say_how_to_set_one_up(pool: PgPool) {

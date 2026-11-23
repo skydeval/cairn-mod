@@ -1,10 +1,16 @@
 //! Verification: the instance's one verifier account, and the index of
-//! everyone's `app.bsky.graph.verification` records.
+//! everyone's `app.bsky.graph.verification` and
+//! `app.nearhorizon.verification.badge` records.
 //!
 //! A verification is a public record in its **issuer's** repo saying the
 //! issuer vouches that `subject` is the person known as `handle` and
 //! `displayName` ([`record`]). Readers decide which issuers they trust;
 //! cairn only writes its verifier's records and keeps the index.
+//!
+//! **Badges** ([`badges`]): prism defines them; the default one, `verified`,
+//! is the stock verification record, and any other is a badge record naming
+//! the badge's id. The verifier awards any badge prism lists, and removes
+//! any it gave.
 //!
 //! - **One verifier per instance** (`[verification]`): every labeler's team
 //!   grants and revokes through it. A member needs `verification.manage` on
@@ -31,6 +37,7 @@
 //!   Configure → Verification shows whether prism has read the current
 //!   value.
 
+pub mod badges;
 pub mod listener;
 pub mod reconcile;
 pub mod record;
@@ -160,6 +167,7 @@ pub struct Verifier {
     password: Option<Zeroizing<String>>,
     session: tokio::sync::Mutex<Option<session::Session>>,
     profiles: Arc<dyn Profiles>,
+    badges: badges::Badges,
     health: Mutex<Health>,
 }
 
@@ -254,8 +262,22 @@ impl Verifier {
             password,
             session: tokio::sync::Mutex::new(None),
             profiles,
+            badges: badges::Badges::fallback_only(),
             health: Mutex::default(),
         }
+    }
+
+    /// The verifier with prism's badge list (without one, the default badge
+    /// alone).
+    #[must_use]
+    pub fn with_badges(mut self, badges: badges::Badges) -> Self {
+        self.badges = badges;
+        self
+    }
+
+    /// The badges it can award.
+    pub fn badges(&self) -> &badges::Badges {
+        &self.badges
     }
 
     /// The configuration.

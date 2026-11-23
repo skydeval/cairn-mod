@@ -1,7 +1,9 @@
 //! The `verification` table and the verifier's `service_state` keys.
 //!
 //! - **The rows** are the instance's, Ozone's columns plus `granted_by` and
-//!   `acted_via` (null for indexed and imported rows). Every time column is
+//!   `acted_via` (null for indexed and imported rows) and `badge` (null for
+//!   a stock verification record, the badge id for a badge record; the
+//!   collection follows from it). Every time column is
 //!   text, as Ozone stores and compares it; `updated_at` is the time cairn
 //!   writes the row, RFC 3339 UTC with milliseconds, on every write.
 //! - **A grant or a revocation made in cairn** writes its row and a
@@ -48,7 +50,7 @@ const NOW_TEXT: &str =
 /// The columns of [`Row`], in its order.
 const COLUMNS: &str = "v.uri, v.cid, v.issuer, v.subject, v.handle, v.display_name, v.created_at,
                        v.revoke_reason, v.revoked_by, v.revoked_at, v.updated_at, v.granted_by,
-                       v.acted_via";
+                       v.acted_via, v.badge";
 
 /// One `verification` row.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -79,6 +81,19 @@ pub struct Row {
     pub granted_by: Option<String>,
     /// The labeler the last member to act on it acted on.
     pub acted_via: Option<i64>,
+    /// The badge id of a badge record; `None` for a stock verification
+    /// record (the default badge).
+    pub badge: Option<String>,
+}
+
+impl Row {
+    /// The badge the row's record awards (the default one for a stock
+    /// record).
+    pub fn badge_id(&self) -> &str {
+        self.badge
+            .as_deref()
+            .unwrap_or(super::record::DEFAULT_BADGE)
+    }
 }
 
 fn tx_error(e: TxError) -> Error {
@@ -88,9 +103,10 @@ fn tx_error(e: TxError) -> Error {
     }
 }
 
-/// Whether `issuer` already holds a valid verification of `subject` in
-/// cairn's table: an unrevoked row whose handle and display name are the
-/// subject's current ones. Read per grant item, with no lock.
+/// Whether `issuer` already validly holds `badge` (`None`: the stock
+/// verification) of `subject` in cairn's table: an unrevoked row of that
+/// badge whose handle and display name are the subject's current ones.
+/// Read per grant item, with no lock.
 ///
 /// # Errors
 ///
@@ -101,16 +117,19 @@ pub async fn already_verified(
     subject: &str,
     handle: &str,
     display_name: &str,
+    badge: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM verification v
                         WHERE v.issuer = $1 AND v.subject = $2 AND v.revoked_at IS NULL
-                          AND v.handle = $3 AND v.display_name = $4)",
+                          AND v.handle = $3 AND v.display_name = $4
+                          AND coalesce(v.badge, '') = coalesce($5, ''))",
     )
     .bind(issuer)
     .bind(subject)
     .bind(handle)
     .bind(display_name)
+    .bind(badge)
     .fetch_one(pool)
     .await
 }
@@ -145,8 +164,8 @@ pub async fn record_grant(pool: &PgPool, g: &Granted<'_>) -> Result<Row, Error> 
     let conn = tx.after_chain_tip().map_err(|e| tx_error(e.into()))?;
     let row: Row = sqlx::query_as(&format!(
         "INSERT INTO verification AS v (uri, cid, issuer, subject, handle, display_name, created_at,
-                                        updated_at, granted_by, acted_via)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, {NOW_TEXT}, $8, $9)
+                                        updated_at, granted_by, acted_via, badge)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, {NOW_TEXT}, $8, $9, $10)
          ON CONFLICT (uri) DO UPDATE
            SET granted_by = coalesce(v.granted_by, EXCLUDED.granted_by),
                acted_via = EXCLUDED.acted_via, updated_at = EXCLUDED.updated_at
@@ -161,15 +180,20 @@ pub async fn record_grant(pool: &PgPool, g: &Granted<'_>) -> Result<Row, Error> 
     .bind(&g.fields.created_at)
     .bind(g.by)
     .bind(g.acted_via)
+    .bind(&g.fields.badge)
     .fetch_one(&mut *conn)
     .await?;
+    let mut body = json!({"uri": g.uri, "subject": g.fields.subject});
+    if let Some(b) = &g.fields.badge {
+        body["badge"] = json!(b);
+    }
     append_config_change(
         &mut tx,
         &NewConfigChange {
             labeler_id: Some(g.acted_via),
             actor: g.by.to_owned(),
             kind: GRANTED.to_owned(),
-            body: json!({"uri": g.uri, "subject": g.fields.subject}),
+            body,
         },
     )
     .await
@@ -246,8 +270,8 @@ pub async fn insert_indexed(
 ) -> Result<bool, sqlx::Error> {
     let done = sqlx::query(&format!(
         "INSERT INTO verification (uri, cid, issuer, subject, handle, display_name, created_at,
-                                   updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, {NOW_TEXT})
+                                   updated_at, badge)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, {NOW_TEXT}, $8)
          ON CONFLICT (uri) DO NOTHING"
     ))
     .bind(uri)
@@ -257,6 +281,7 @@ pub async fn insert_indexed(
     .bind(&f.handle)
     .bind(&f.display_name)
     .bind(&f.created_at)
+    .bind(&f.badge)
     .execute(pool)
     .await?;
     Ok(done.rows_affected() == 1)
@@ -347,6 +372,11 @@ pub struct Filter {
     pub is_revoked: Option<bool>,
     /// Only rows acted on through this labeler (cairn's UI).
     pub acted_via: Option<i64>,
+    /// Only stock verification records (Ozone's wire, which carries no
+    /// badge).
+    pub stock_only: bool,
+    /// Only rows of this badge id (`verified` is the stock records).
+    pub badge: Option<String>,
     /// Oldest first (Ozone's `sortDirection: asc`).
     pub ascending: bool,
     /// After this row: `(createdAt, uri)`.
@@ -394,6 +424,16 @@ pub async fn list(
     }
     if let Some(l) = f.acted_via {
         q.push(" AND v.acted_via = ").push_bind(l);
+    }
+    if f.stock_only {
+        q.push(" AND v.badge IS NULL");
+    }
+    if let Some(b) = &f.badge {
+        if b == super::record::DEFAULT_BADGE {
+            q.push(" AND v.badge IS NULL");
+        } else {
+            q.push(" AND v.badge = ").push_bind(b.clone());
+        }
     }
     let dir = if f.ascending { "ASC" } else { "DESC" };
     if let Some((c, u)) = &f.after {

@@ -1,6 +1,19 @@
-//! The verification record, `app.bsky.graph.verification` `{subject,
-//! handle, displayName, createdAt}`, in its issuer's repo: how cairn writes
-//! one, and the checks a listed or streamed one must pass before it is kept.
+//! The award records in their issuer's repo: how cairn writes one, and the
+//! checks a listed or streamed one must pass before it is kept.
+//!
+//! - **The default badge** (`verified`) is the stock verification record,
+//!   `app.bsky.graph.verification` `{subject, handle, displayName,
+//!   createdAt}`.
+//! - **Any other badge** prism defines is an
+//!   `app.nearhorizon.verification.badge` record `{subject, badge, handle,
+//!   displayName, createdAt}` at a TID rkey, every field required, `badge`
+//!   the badge's id (at most [`BADGE_ID_MAX`] bytes, none of the characters
+//!   prism refuses: [`badge_id_ok`]). Its shape is built in
+//!   one place, [`badge_value`].
+//!
+//! Both name the subject's handle and display name as they are when the
+//! record is written (an empty display name when the profile has none); a
+//! reader counts the record only while they still match.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,8 +22,20 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use proto_blue::syntax::{AtUri, Datetime, Did, Handle, RecordKey, Tid};
 use serde_json::{Value, json};
 
-/// The record's collection.
+/// The stock verification record's collection (the default badge).
 pub const COLLECTION: &str = "app.bsky.graph.verification";
+
+/// The badge record's collection (every badge but the default one).
+pub const BADGE_COLLECTION: &str = "app.nearhorizon.verification.badge";
+
+/// Both collections cairn indexes and writes.
+pub const COLLECTIONS: [&str; 2] = [COLLECTION, BADGE_COLLECTION];
+
+/// The default badge's id: written as a stock verification record.
+pub const DEFAULT_BADGE: &str = "verified";
+
+/// The longest badge id the lexicon takes, in bytes.
+pub const BADGE_ID_MAX: usize = 64;
 
 /// The handle an account has when its handle does not resolve: a
 /// verification naming it is refused, as Ozone refuses it.
@@ -27,14 +52,61 @@ pub struct Fields {
     pub display_name: String,
     /// The record's `createdAt`, as written.
     pub created_at: String,
+    /// The badge id of a badge record; `None` for a stock verification
+    /// record (the default badge).
+    pub badge: Option<String>,
 }
 
-/// A record value's fields when it is a verification record a reader would
-/// take (the lexicon's safe parse, as Ozone's listener does): `subject` a
-/// DID, `handle` a handle, `displayName` a string, `createdAt` an atproto
-/// datetime. `None` for anything else, one without `handle` or
-/// `displayName` included.
-pub fn parse(value: &Value) -> Option<Fields> {
+impl Fields {
+    /// The collection the record is in.
+    pub fn collection(&self) -> &'static str {
+        if self.badge.is_some() {
+            BADGE_COLLECTION
+        } else {
+            COLLECTION
+        }
+    }
+
+    /// The badge the record awards (the default one for a stock record).
+    pub fn badge_id(&self) -> &str {
+        self.badge.as_deref().unwrap_or(DEFAULT_BADGE)
+    }
+}
+
+/// Whether `id` is a badge id prism takes: not empty, at most
+/// [`BADGE_ID_MAX`] bytes, and no whitespace, `|`, `,` or `=`.
+pub fn badge_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= BADGE_ID_MAX
+        && !id
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '|' | ',' | '='))
+}
+
+/// The `badge` a grant of badge `id` writes: `None` (a stock record) for
+/// the default badge.
+pub fn badge_field(id: &str) -> Option<String> {
+    (id != DEFAULT_BADGE).then(|| id.to_owned())
+}
+
+/// A record value's fields when it is a record of `collection` a reader
+/// would take (the lexicon's safe parse, as Ozone's listener does):
+/// `subject` a DID, `handle` a handle, `displayName` a string, `createdAt`
+/// an atproto datetime, and for a badge record `badge` a badge id. `None`
+/// for anything else, one without `handle` or `displayName` included, and
+/// for a collection that is neither.
+pub fn parse(collection: &str, value: &Value) -> Option<Fields> {
+    let badge = match collection {
+        COLLECTION => None,
+        BADGE_COLLECTION => {
+            let b = value.get("badge")?.as_str()?;
+            if !badge_id_ok(b) {
+                return None;
+            }
+            Some(b.to_owned())
+        }
+        _ => return None,
+    };
     let subject = value.get("subject")?.as_str()?;
     let handle = value.get("handle")?.as_str()?;
     let display_name = value.get("displayName")?.as_str()?;
@@ -50,42 +122,65 @@ pub fn parse(value: &Value) -> Option<Fields> {
         handle: handle.to_owned(),
         display_name: display_name.to_owned(),
         created_at: created_at.to_owned(),
+        badge,
     })
 }
 
-/// The record's URI in `issuer`'s repo at `rkey`.
+/// A stock verification record's URI in `issuer`'s repo at `rkey`.
 pub fn uri(issuer: &str, rkey: &str) -> String {
-    format!("at://{issuer}/{COLLECTION}/{rkey}")
+    uri_in(issuer, COLLECTION, rkey)
 }
 
-/// Whether `uri` is a strict AT-URI of a verification record: a DID
-/// authority, this collection and a valid record key.
+/// A record's URI in `issuer`'s repo, in `collection`, at `rkey`.
+pub fn uri_in(issuer: &str, collection: &str, rkey: &str) -> String {
+    format!("at://{issuer}/{collection}/{rkey}")
+}
+
+/// Whether `uri` is a strict AT-URI of an award record: a DID authority,
+/// one of [`COLLECTIONS`] and a valid record key.
 pub fn strict_uri(uri: &str) -> bool {
     let Ok(u) = AtUri::new(uri) else {
         return false;
     };
     Did::new(u.authority()).is_ok()
-        && u.collection() == Some(COLLECTION)
+        && u.collection().is_some_and(|c| COLLECTIONS.contains(&c))
         && u.rkey().is_some_and(|k| RecordKey::new(k).is_ok())
 }
 
-/// The record cairn writes for a grant: Ozone's fields, `issuer` among
-/// them, with `$type`.
-pub fn value(issuer: &str, f: &Fields) -> Value {
+/// The badge record for `f` (whose `badge` is set): the lexicon's fields,
+/// all required, `displayName` written even when empty.
+pub fn badge_value(f: &Fields, badge: &str) -> Value {
     json!({
-        "$type": COLLECTION,
+        "$type": BADGE_COLLECTION,
         "subject": f.subject,
+        "badge": badge,
         "handle": f.handle,
         "displayName": f.display_name,
         "createdAt": f.created_at,
-        "issuer": issuer,
     })
+}
+
+/// The record cairn writes for a grant: for the default badge Ozone's
+/// fields, `issuer` among them, with `$type`; for any other the badge
+/// record ([`badge_value`]).
+pub fn value(issuer: &str, f: &Fields) -> Value {
+    match &f.badge {
+        Some(b) => badge_value(f, b),
+        None => json!({
+            "$type": COLLECTION,
+            "subject": f.subject,
+            "handle": f.handle,
+            "displayName": f.display_name,
+            "createdAt": f.created_at,
+            "issuer": issuer,
+        }),
+    }
 }
 
 /// Whether a record read back is the one cairn wrote for `f` (a grant
 /// retried after a lost answer).
 pub fn same(read: &Value, issuer: &str, f: &Fields) -> bool {
-    parse(read).is_some_and(|r| r == *f)
+    parse(f.collection(), read).is_some_and(|r| r == *f)
         && read
             .get("issuer")
             .and_then(Value::as_str)
@@ -129,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_record_without_its_fields_or_with_bad_ones_is_not_taken() {
-        assert!(parse(&record()).is_some());
+        assert!(parse(COLLECTION, &record()).is_some());
         for (k, bad) in [
             ("handle", Value::Null),
             ("displayName", Value::Null),
@@ -143,8 +238,57 @@ mod tests {
             } else {
                 v[k] = bad;
             }
-            assert!(parse(&v).is_none(), "{k}");
+            assert!(parse(COLLECTION, &v).is_none(), "{k}");
         }
+        assert!(parse("app.bsky.feed.post", &record()).is_none());
+    }
+
+    /// The badge record has the lexicon's fields, all of them, an empty
+    /// display name written as one; a badge id over 64 bytes, or none, is
+    /// not taken.
+    #[test]
+    fn the_badge_record_has_every_field_and_a_bounded_id() {
+        let f = Fields {
+            subject: "did:plc:szaaaaaaaaaaaaaaaaaaaaaa".into(),
+            handle: "s.test".into(),
+            display_name: String::new(),
+            created_at: "2026-11-23T00:00:00.000Z".into(),
+            badge: badge_field("founder"),
+        };
+        assert_eq!(f.collection(), BADGE_COLLECTION);
+        let v = value("did:plc:vzaaaaaaaaaaaaaaaaaaaaaa", &f);
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "$type",
+                "badge",
+                "createdAt",
+                "displayName",
+                "handle",
+                "subject"
+            ]
+        );
+        assert_eq!(v["$type"], BADGE_COLLECTION);
+        assert_eq!(v["badge"], "founder");
+        assert_eq!(v["displayName"], "", "written, not left out");
+        assert_eq!(parse(BADGE_COLLECTION, &v), Some(f.clone()));
+        assert!(same(&v, "did:plc:vzaaaaaaaaaaaaaaaaaaaaaa", &f));
+        assert!(parse(COLLECTION, &v).is_some_and(|s| s.badge.is_none()));
+        let mut long = v.clone();
+        long["badge"] = json!("b".repeat(BADGE_ID_MAX + 1));
+        assert!(parse(BADGE_COLLECTION, &long).is_none());
+        long["badge"] = json!("b".repeat(BADGE_ID_MAX));
+        assert!(parse(BADGE_COLLECTION, &long).is_some());
+        for bad in ["a b", "a\tb", "a|b", "a,b", "a=b"] {
+            assert!(!badge_id_ok(bad), "{bad:?}");
+        }
+        assert!(badge_id_ok("early-supporter_2026.x"));
+        let mut none = v;
+        none.as_object_mut().unwrap().remove("badge");
+        assert!(parse(BADGE_COLLECTION, &none).is_none());
+        assert_eq!(badge_field(DEFAULT_BADGE), None, "the default is stock");
     }
 
     #[test]
@@ -154,13 +298,18 @@ mod tests {
         assert_ne!(tid, next_tid(), "never the same twice");
         let u = uri("did:plc:vzaaaaaaaaaaaaaaaaaaaaaa", &tid);
         assert!(strict_uri(&u));
+        assert!(strict_uri(&uri_in(
+            "did:plc:vzaaaaaaaaaaaaaaaaaaaaaa",
+            BADGE_COLLECTION,
+            &tid
+        )));
         assert!(!strict_uri(
             "at://did:plc:vzaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3k"
         ));
         assert!(!strict_uri(
             "at://handle.test/app.bsky.graph.verification/3k"
         ));
-        let f = parse(&record()).unwrap();
+        let f = parse(COLLECTION, &record()).unwrap();
         assert!(same(
             &value("did:plc:vzaaaaaaaaaaaaaaaaaaaaaa", &f),
             "did:plc:vzaaaaaaaaaaaaaaaaaaaaaa",

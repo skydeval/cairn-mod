@@ -587,6 +587,10 @@ main.narrow { max-width: 30rem; }
 .pill.amber { background: var(--warn-bg); color: var(--warn); }
 .pill.info { background: var(--accent-subtle); color: var(--accent); }
 .pill.fine { background: var(--ok-bg); color: var(--ok); }
+/* A verification badge: its name, and a dot in the colour prism gives it
+   (the dot's fill comes from the page, checked as #RRGGBB). */
+.badge-chip { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; }
+.badge-dot { width: 0.65rem; height: 0.65rem; flex: none; }
 
 /* ---- cairn additions: cairn's markup on the patterns above. ---- */
 

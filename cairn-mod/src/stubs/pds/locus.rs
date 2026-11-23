@@ -15,12 +15,17 @@
 //! `uploadLabelerBlob` (`?did=`, the raw image). `403 KeyNotPinned` until
 //! a key is pinned; `403 NotManagedByThisCairn` for an account the trusted
 //! call did not make (or with `released: true`), unless `managed: true`;
-//! `400 CollectionNotAllowed` outside the labeler collections, except
-//! `app.bsky.graph.verification` for an account in
-//! `accountCtl.verifiers` while `accountCtl.verificationWrites` is true (a
-//! Locus that writes a verifier's records). The labeler collections take
-//! `rkey: "self"` only and a verification record a TID only; another rkey
-//! is `400 InvalidRequest` naming it. A delete of a missing record succeeds. `400
+//! `400 CollectionNotAllowed` outside the labeler collections and the two
+//! verifier collections (`app.bsky.graph.verification` and
+//! `app.nearhorizon.verification.badge`), which any managed account may
+//! write unless `accountCtl.verificationWrites` is `false` (a Locus from
+//! before they were added: those too are `CollectionNotAllowed`). The
+//! labeler collections take `rkey: "self"` only and the verifier
+//! collections a TID only; the wrong kind is `400 InvalidRequest` naming
+//! the rkey. A put to a verifier collection is checked: a verification
+//! against its lexicon, a badge loosely (`$type`, a `subject` DID,
+//! `createdAt`, at most 16 KB); a failure is `400 InvalidRecord`. A delete
+//! of a missing record succeeds. `400
 //! InvalidSwap` (putRecord's status) on a swap that does not hold; an
 //! upload that is not a PNG or JPEG by its bytes `400`, one over 1,000,000
 //! bytes `413 BlobTooLarge`. A put stores `{cid, value}`
@@ -175,24 +180,54 @@ fn write_admit(
     }
     if let Some(coll) = collection
         && !ALLOWED_COLLECTIONS.contains(&coll)
-        && !(coll == VERIFICATION && verifier_writes(&st, did))
+        && !(VERIFIER_COLLECTIONS.contains(&coll) && verifier_writes(&st))
     {
         return Err(err(400, "CollectionNotAllowed"));
     }
     Ok(())
 }
 
-/// The verification record collection, written at caller-chosen TID rkeys.
-pub const VERIFICATION: &str = "app.bsky.graph.verification";
+/// The collections written at caller-chosen TID rkeys.
+pub const VERIFIER_COLLECTIONS: [&str; 2] = crate::model::labeler::locus::VERIFIER_COLLECTIONS;
 
-/// Whether this Locus writes verification records for `did`: it serves
-/// them (`accountCtl.verificationWrites`) and `did` is registered as a
-/// cairn instance's verifier (`accountCtl.verifiers`).
-fn verifier_writes(st: &Value, did: &str) -> bool {
-    st["accountCtl"]["verificationWrites"].as_bool() == Some(true)
-        && st["accountCtl"]["verifiers"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|d| d.as_str() == Some(did)))
+/// The stock verification record collection.
+pub const VERIFICATION: &str = VERIFIER_COLLECTIONS[0];
+
+/// The badge record collection.
+pub const BADGE: &str = VERIFIER_COLLECTIONS[1];
+
+/// The largest badge record the loose check takes.
+pub const MAX_BADGE_BYTES: usize = 16 * 1024;
+
+/// Whether this Locus writes the verifier collections: every Locus since the
+/// change, unless `accountCtl.verificationWrites` is `false` (one from
+/// before it).
+fn verifier_writes(st: &Value) -> bool {
+    st["accountCtl"]["verificationWrites"].as_bool() != Some(false)
+}
+
+/// The record checks of a verifier collection: a verification against its
+/// lexicon (`subject` a DID, `handle` a handle, `displayName` a string,
+/// `createdAt` a datetime); a badge loosely (`$type`, a `subject` DID,
+/// `createdAt`, at most 16 KB). Other collections are not checked here.
+fn record_ok(coll: &str, record: &Value) -> bool {
+    use proto_blue::syntax::{Datetime, Did, Handle};
+    let s = |k: &str| record.get(k).and_then(Value::as_str);
+    let did = s("subject").is_some_and(|d| Did::new(d).is_ok());
+    let at = s("createdAt").is_some_and(|t| Datetime::new(t).is_ok());
+    match coll {
+        VERIFICATION => {
+            did && at
+                && s("handle").is_some_and(|h| Handle::new(h).is_ok())
+                && s("displayName").is_some()
+        }
+        BADGE => {
+            did && at
+                && s("$type") == Some(BADGE)
+                && serde_json::to_vec(record).is_ok_and(|b| b.len() <= MAX_BADGE_BYTES)
+        }
+        _ => true,
+    }
 }
 
 /// Whether `rkey` is a TID: 13 characters of `234567a-z`, the first one of
@@ -205,11 +240,11 @@ pub fn is_tid(rkey: &str) -> bool {
 }
 
 /// The rkey a write names: `self` for the labeler collections, a TID for
-/// a verification record; `Err` is `400 InvalidRequest` naming the rkey.
+/// the verifier collections; `Err` is `400 InvalidRequest` naming the rkey.
 #[allow(clippy::result_large_err)]
 fn rkey_of(coll: &str, input: &Value) -> Result<String, Response> {
     let rkey = input["rkey"].as_str().unwrap_or_default();
-    let ok = if coll == VERIFICATION {
+    let ok = if VERIFIER_COLLECTIONS.contains(&coll) {
         is_tid(rkey)
     } else {
         rkey == "self"
@@ -257,6 +292,9 @@ async fn put_record(State(c): State<Ctl>, headers: HeaderMap, body: Bytes) -> Re
     };
     if !input["record"].is_object() {
         return err(400, "InvalidRequest");
+    }
+    if !record_ok(coll, &input["record"]) {
+        return err(400, "InvalidRecord");
     }
     let uri = format!("at://{did}/{coll}/{rkey}");
     let current = c.state()["records"][&uri]["cid"]

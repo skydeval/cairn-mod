@@ -14,16 +14,22 @@
 //!   holding `verification.manage` on any labeler; the note is edited with
 //!   `labeler.setup` on the primary.
 //! - **Verifications** (`/ui/verifications`): the instance's list, with
-//!   `listVerifications`' filters and "acted via"; **Grant** (look the
-//!   account up by handle or DID, the handle and display name prefilled
-//!   from its current profile and editable, a note when they differ from
-//!   it, the acting labeler named, a confirmation), **Bulk grant** (one
-//!   account per line, per-line results) and **Revoke** with a reason, each
-//!   for `verification.manage` on the switcher's labeler.
-//! - **The card** on an account: its verifications by the indexed issuers,
-//!   each valid, stale (the handle or display name has changed since) or
-//!   revoked, with Grant and Revoke for the permission. Only the verifier's
-//!   own records can be revoked here; another issuer's are read-only.
+//!   `listVerifications`' filters, "acted via" and the badge, each row's
+//!   badge shown by its name and colour from prism's list (its raw id when
+//!   prism no longer lists it), and a link to what the verifier has given;
+//!   **Grant** (look the account up by handle or DID, choose one of prism's
+//!   badges, the default one first; for the default badge the handle and
+//!   display name prefilled from its current profile and editable, a note
+//!   when they differ from it; any other badge names the profile's current
+//!   ones; the acting labeler named, a confirmation), **Bulk grant** (one
+//!   account per line, one badge for the batch, per-line results) and
+//!   **Revoke** with a reason (any badge's record, from its collection),
+//!   each for `verification.manage` on the switcher's labeler.
+//! - **The card** on an account: its verifications and badges by the
+//!   indexed issuers, each valid, stale (the handle or display name has
+//!   changed since) or revoked, with Grant and Revoke for the permission.
+//!   Only the verifier's own records can be revoked here; another issuer's
+//!   are read-only.
 
 use std::sync::Arc;
 
@@ -44,6 +50,8 @@ use super::status::StatusView;
 use super::{UiState, csrf_field, csrf_refusal, nav, no_store, page, render, see_other, signed_in};
 use crate::auth::roles::{self, Permission};
 use crate::error::Error;
+use crate::verification::badges::Listed;
+use crate::verification::record::DEFAULT_BADGE;
 use crate::verification::store::{self, Filter, Row};
 use crate::verification::write::{CallError, GrantInput};
 use crate::verification::{Profiles, Verifier};
@@ -471,6 +479,70 @@ pub struct Line {
     pub via: String,
     /// Whether the member may revoke it here.
     pub revocable: bool,
+    /// The badge's name from prism's list, or its raw id when prism no
+    /// longer lists it.
+    pub badge: String,
+    /// The badge's colour, `#RRGGBB` (checked), or empty.
+    pub badge_color: String,
+}
+
+/// One badge a grant can award.
+#[derive(Debug, Clone)]
+pub struct BadgeOption {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// What it means, or empty.
+    pub description: String,
+    /// The choice the form starts on.
+    pub selected: bool,
+}
+
+/// The grant forms' badge choices, the default (or `chosen`) selected.
+fn badge_options(l: &Listed, chosen: &str) -> Vec<BadgeOption> {
+    let pick = if l.find(chosen).is_some() {
+        chosen
+    } else {
+        l.default_id()
+    };
+    l.badges
+        .iter()
+        .map(|b| BadgeOption {
+            id: b.id.clone(),
+            name: b.name.clone(),
+            description: b.description.clone(),
+            selected: b.id == pick,
+        })
+        .collect()
+}
+
+/// A row's badge as the screens show it: its name and checked colour, or
+/// the raw id.
+fn badge_of(r: &Row, l: &Listed) -> (String, String) {
+    match l.find(r.badge_id()) {
+        Some(b) => (
+            b.name.clone(),
+            b.color
+                .clone()
+                .filter(|c| crate::verification::badges::valid_color(c))
+                .unwrap_or_default(),
+        ),
+        None if r.badge.is_none() => ("Verified".to_owned(), String::new()),
+        None => (r.badge_id().to_owned(), String::new()),
+    }
+}
+
+/// The badge list: the verifier's, or the default badge alone.
+async fn listed(ver: Option<&Verifier>) -> Listed {
+    match ver {
+        Some(v) => v.badges().list().await,
+        None => {
+            crate::verification::badges::Badges::fallback_only()
+                .list()
+                .await
+        }
+    }
 }
 
 /// One labeler of the "acted via" filter.
@@ -563,6 +635,15 @@ pub struct ListView {
     pub bulk: Vec<BulkLine>,
     /// Where a form on this screen comes back to.
     pub here: String,
+    /// The badges a grant can award (the default one selected).
+    pub badges: Vec<BadgeOption>,
+    /// Why only the default badge is offered (prism's list is not in use),
+    /// or empty.
+    pub badges_note: String,
+    /// The badge filter's choices (`selected`: the filter's).
+    pub badge_filters: Vec<BadgeOption>,
+    /// The link to the badges the verifier has given, or empty.
+    pub given_href: String,
 }
 
 /// The screen's query.
@@ -581,6 +662,8 @@ pub struct ListQuery {
     pub cursor: String,
     /// An account to grant: a handle or DID, looked up.
     pub grant: String,
+    /// A badge id to list, or all.
+    pub badge: String,
 }
 
 async fn labeler_names(pool: &PgPool) -> Result<Vec<(i64, String)>, sqlx::Error> {
@@ -595,7 +678,9 @@ fn line_of(
     verifier: Option<&str>,
     manage: bool,
     profile: Option<&crate::verification::Profile>,
+    badges: &Listed,
 ) -> Line {
+    let (badge, badge_color) = badge_of(r, badges);
     let (state, note) = if r.revoked_at.is_some() {
         let by = r.revoked_by.clone().unwrap_or_default();
         let why = r.revoke_reason.clone().unwrap_or_default();
@@ -639,6 +724,8 @@ fn line_of(
             .map(|(_, n)| n.clone())
             .unwrap_or_default(),
         revocable: manage && r.revoked_at.is_none() && verifier == Some(r.issuer.as_str()),
+        badge,
+        badge_color,
     }
 }
 
@@ -678,6 +765,26 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
         here: nav::here(),
         ..ListView::default()
     };
+    let badges = listed(ver.as_deref()).await;
+    v.badges = badge_options(&badges, DEFAULT_BADGE);
+    v.badges_note = if badges.from_prism {
+        String::new()
+    } else {
+        badges.problem.clone()
+    };
+    v.badge_filters = badges
+        .badges
+        .iter()
+        .map(|b| BadgeOption {
+            id: b.id.clone(),
+            name: b.name.clone(),
+            description: String::new(),
+            selected: q.badge == b.id,
+        })
+        .collect();
+    if let Some(x) = &ver {
+        v.given_href = nav::href(LIST_PATH, "issuer", x.did());
+    }
     let via: Option<i64> = q.via.parse().ok();
     v.vias = names
         .iter()
@@ -695,6 +802,7 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
             "revoked" => Some(true),
             _ => None,
         },
+        badge: (!q.badge.is_empty()).then(|| q.badge.clone()),
         ..Filter::default()
     };
     match account(st, &q.issuer).await {
@@ -714,7 +822,16 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
         let (rows, next) = store::list(&st.pool, &f).await?;
         v.lines = rows
             .iter()
-            .map(|r| line_of(r, &names, Some(v.verifier.as_str()), v.manage, None))
+            .map(|r| {
+                line_of(
+                    r,
+                    &names,
+                    Some(v.verifier.as_str()),
+                    v.manage,
+                    None,
+                    &badges,
+                )
+            })
             .collect();
         if let Some((c, u)) = next {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -723,6 +840,7 @@ async fn list_view(st: &UiState, s: &Session, ext: &Ext, q: &ListQuery) -> Resul
                 ("subject", &q.subject),
                 ("state", &q.state),
                 ("via", &q.via),
+                ("badge", &q.badge),
             ] {
                 if !x.is_empty() {
                     ser.append_pair(k, x);
@@ -869,13 +987,14 @@ pub async fn grant(
         display_name,
         created_at: None,
     };
+    let badge = badge_choice(&f);
     let back = nav::return_to_or(f.get(nav::RETURN_TO), LIST_PATH).to_owned();
     match v
-        .grant(&s.did, s.labeler_id, std::slice::from_ref(&item))
+        .award(&s.did, s.labeler_id, &badge, std::slice::from_ref(&item))
         .await
     {
         Ok(done) if !done.granted.is_empty() => {
-            tracing::info!(event = "ui_verification_granted", did = %s.did, subject = %item.subject);
+            tracing::info!(event = "ui_verification_granted", did = %s.did, subject = %item.subject, badge = %badge);
             no_store(see_other(&nav::with_outcome(
                 &strip_grant(&back),
                 "granted",
@@ -894,6 +1013,14 @@ pub async fn grant(
             no_store(page(StatusCode::BAD_REQUEST, "refused", &why))
         }
         Err(e) => call_refused(&e),
+    }
+}
+
+/// The badge a grant form chose (the default one when it names none).
+fn badge_choice(f: &Fields) -> String {
+    match f.get("badge").trim() {
+        "" => DEFAULT_BADGE.to_owned(),
+        b => b.to_owned(),
     }
 }
 
@@ -942,6 +1069,8 @@ pub async fn bulk(
             "A bulk grant takes at most 100 accounts.",
         ));
     }
+    // One badge for the whole batch.
+    let badge = badge_choice(&f);
     let mut results = Vec::new();
     for t in typed {
         let did = match account(&st, &t).await {
@@ -979,7 +1108,7 @@ pub async fn bulk(
             created_at: None,
         };
         let line = match v
-            .grant(&s.did, s.labeler_id, std::slice::from_ref(&item))
+            .award(&s.did, s.labeler_id, &badge, std::slice::from_ref(&item))
             .await
         {
             Ok(d) if !d.granted.is_empty() => BulkLine {
@@ -989,7 +1118,7 @@ pub async fn bulk(
             },
             Ok(d) if !d.skipped.is_empty() => BulkLine {
                 typed: t,
-                result: "Already verified; nothing written.".into(),
+                result: "Already holds it; nothing written.".into(),
                 ok: true,
             },
             Ok(d) => BulkLine {
@@ -1038,7 +1167,7 @@ pub async fn revoke(
     }
     let back = nav::return_to_or(f.get(nav::RETURN_TO), LIST_PATH).to_owned();
     match v
-        .revoke(
+        .remove(
             &s.did,
             s.labeler_id,
             std::slice::from_ref(&uri),
@@ -1111,9 +1240,19 @@ pub async fn card_for(st: &UiState, ext: &Ext, s: &Session, did: &str) -> Result
     let names = labeler_names(&st.pool).await?;
     let manage = ver.is_some() && s.role.has(Permission::VerificationManage);
     let verifier = ver.as_ref().map(|v| v.did().to_owned());
+    let badges = listed(ver.as_deref()).await;
     let lines: Vec<Line> = rows
         .iter()
-        .map(|r| line_of(r, &names, verifier.as_deref(), manage, profile.as_ref()))
+        .map(|r| {
+            line_of(
+                r,
+                &names,
+                verifier.as_deref(),
+                manage,
+                profile.as_ref(),
+                &badges,
+            )
+        })
         .collect();
     let grant_href = nav::href(LIST_PATH, "grant", did);
     let here = nav::here();

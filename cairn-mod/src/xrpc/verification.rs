@@ -14,6 +14,9 @@
 //!   `isRevoked`), served with or without a verifier (an imported table is
 //!   listed). The cursor is `<createdAt>::<uri>`; Ozone's
 //!   `<epoch ms>::<uri>` is read too.
+//! - The wire is the stock verification's only: a grant writes the default
+//!   badge, a revoke takes only `app.bsky.graph.verification` URIs, and the
+//!   list leaves out badge records (cairn's UI gives and removes those).
 //! - Each `verificationView` carries `issuerRepo` and `subjectRepo` (the
 //!   repo views `getRepo` builds, `#repoViewNotFound` for an account cairn
 //!   cannot find) and `issuerProfile` / `subjectProfile` when `[hydration]`
@@ -372,6 +375,9 @@ pub fn filter_of(p: &Params) -> Result<Filter, XrpcError> {
         created_before: time("createdBefore")?,
         is_revoked: p.bool("isRevoked")?,
         acted_via: None,
+        // Ozone's wire knows only the stock verification.
+        stock_only: true,
+        badge: None,
         ascending,
         after: p.one("cursor").map(parse_cursor).transpose()?,
         limit,

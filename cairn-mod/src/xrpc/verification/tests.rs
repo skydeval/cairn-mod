@@ -281,6 +281,7 @@ async fn without_a_verifier_the_table_is_still_listed(pool: PgPool) {
         handle: "s.test".into(),
         display_name: "S".into(),
         created_at: "2026-11-23T00:00:00.000Z".into(),
+        badge: None,
     };
     let uri = "at://did:plc:importedissuerzaaaaaaaaa/app.bsky.graph.verification/3kabcdefghij2";
     store::insert_indexed(

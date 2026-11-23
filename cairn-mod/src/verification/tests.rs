@@ -362,6 +362,7 @@ async fn the_managed_path_writes_each_grant_at_its_own_key(pool: PgPool) {
         handle: "three.test".into(),
         display_name: "Three".into(),
         created_at: "2026-11-23T00:00:00.000Z".into(),
+        badge: None,
     };
     let first = v.grant_at(MEMBER, 1, &rkey, &fields).await.unwrap();
     let again = v.grant_at(MEMBER, 1, &rkey, &fields).await.unwrap();
@@ -682,7 +683,8 @@ async fn the_listener_indexes_every_issuer(pool: PgPool) {
         .unwrap_or_default()
         .to_owned();
     assert!(
-        q.contains("wantedCollections=app.bsky.graph.verification"),
+        q.contains("wantedCollections=app.bsky.graph.verification")
+            && q.contains("wantedCollections=app.nearhorizon.verification.badge"),
         "{q}"
     );
     assert!(!q.contains("wantedDids"), "every issuer: {q}");
@@ -818,6 +820,7 @@ async fn the_reconcile_lists_every_known_repo(pool: PgPool) {
         handle: "s.test".into(),
         display_name: "S".into(),
         created_at: "2026-11-23T00:00:00.000Z".into(),
+        badge: None,
     };
     let sub = "did:plc:szaaaaaaaaaaaaaaaaaaaaaa";
     // The verifier: one record listed and not held; one held whose record is gone.
@@ -921,4 +924,286 @@ async fn the_reconcile_lists_every_known_repo(pool: PgPool) {
         Some(&first),
         "listed first, after the verifier"
     );
+}
+
+/// A prism `name` serving `list` from `getBadges` (none: the method is not
+/// there), its DID document on `id`, and the list read from it.
+pub(crate) async fn prism_badges(id: &Identity, name: &str, list: Option<Value>) -> badges::Badges {
+    let prism = crate::testing::plc(name);
+    let stub = StubServer::start().await;
+    id.answer(
+        &prism,
+        [Reply::json(
+            200,
+            &json!({"id": prism, "service": [{"id": "#bsky_appview", "type": "BskyAppView",
+                                               "serviceEndpoint": stub.url()}]}),
+        )],
+    );
+    let path = format!("/xrpc/{}", badges::GET_BADGES);
+    match list {
+        Some(b) => stub.script("GET", &path, [Reply::json(200, &json!({"badges": b}))]),
+        None => stub.script(
+            "GET",
+            &path,
+            [Reply::xrpc_error(501, "MethodNotImplemented", "no")],
+        ),
+    }
+    let source = badges::PrismBadges::new(http(), id.resolver.clone(), &prism, None);
+    // The stub lives as long as the test: leaked on purpose.
+    std::mem::forget(stub);
+    badges::Badges::new(Arc::new(source))
+}
+
+/// The badge list prism serves in these tests.
+pub(crate) fn badge_list() -> Value {
+    json!([{"id": "verified", "name": "Verified", "description": "Who they say",
+            "color": "#1D9BF0", "default": true},
+           {"id": "founder", "name": "Founder", "description": "Was there first",
+            "color": "#AABBCC"}])
+}
+
+/// A badge award through the Locus: written only by the verifier, as an
+/// `app.nearhorizon.verification.badge` record at a TID naming the
+/// subject's current handle and display name (empty when it has none),
+/// whatever the item says; skipped only when the same badge is held
+/// validly; a badge prism does not list is refused, and so is one for a
+/// subject whose profile cannot be read. A Locus `InvalidRecord` fails the
+/// item without falling back. The listener and the reconcile index badge
+/// records; a removal deletes the record from its own collection, and
+/// Ozone's revoke does not take one.
+#[crate::testing::cairn_test]
+async fn a_badge_is_awarded_indexed_and_removed(pool: PgPool) {
+    use super::record::{BADGE_COLLECTION, DEFAULT_BADGE};
+    let did = crate::testing::plc("badgeverifier");
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    locus_manages(&a, &did, Some("app-pass"));
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let subject = crate::testing::plc("badgesubject");
+    profiles.set(&subject, "s.test", "");
+    let v = Arc::new(
+        Verifier::new(
+            pool.clone(),
+            config(&did, &a_url),
+            http(),
+            id.resolver.clone(),
+            Some(trust()),
+            Some(Zeroizing::new("app-pass".to_owned())),
+            profiles.clone(),
+        )
+        .with_badges(prism_badges(&id, "badgeprism", Some(badge_list())).await),
+    );
+    let typed = GrantInput {
+        subject: subject.clone(),
+        handle: "typed.test".into(),
+        display_name: "Typed".into(),
+        created_at: None,
+    };
+    let done = v
+        .award(MEMBER, 1, "founder", std::slice::from_ref(&typed))
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    let row = done.granted[0].clone();
+    assert_eq!(row.badge.as_deref(), Some("founder"));
+    let prefix = format!("at://{did}/{BADGE_COLLECTION}/");
+    let rkey = row.uri.strip_prefix(&prefix).unwrap();
+    assert!(crate::stubs::pds::locus::is_tid(rkey), "{}", row.uri);
+    let written = &a.state()["records"][&row.uri]["value"];
+    assert_eq!(
+        written,
+        &json!({"$type": BADGE_COLLECTION, "subject": subject, "badge": "founder",
+                "handle": "s.test", "displayName": "", "createdAt": row.created_at}),
+        "the current profile's values, every field"
+    );
+    assert_eq!(paths(&a, CREATE_RECORD), 0, "through the Locus");
+    let body: Value = sqlx::query_scalar(
+        "SELECT body FROM config_change WHERE kind = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(store::GRANTED)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(body["badge"], "founder");
+
+    // The same badge again: skipped. The default one is another badge.
+    let again = v
+        .award(MEMBER, 1, "founder", std::slice::from_ref(&typed))
+        .await
+        .unwrap();
+    assert_eq!(again.skipped, vec![subject.clone()]);
+    let stock = v
+        .award(MEMBER, 1, DEFAULT_BADGE, std::slice::from_ref(&typed))
+        .await
+        .unwrap();
+    assert_eq!(stock.granted.len(), 1, "{:?}", stock.failed);
+    assert_eq!(stock.granted[0].badge, None);
+    assert!(
+        stock.granted[0]
+            .uri
+            .contains("/app.bsky.graph.verification/")
+    );
+
+    // Refusals: a badge prism does not list, a profile that cannot be read.
+    let unknown = v
+        .award(MEMBER, 1, "astronaut", std::slice::from_ref(&typed))
+        .await
+        .unwrap();
+    assert_eq!(
+        unknown.failed[0].1,
+        "prism does not list the badge astronaut"
+    );
+    let stranger = GrantInput {
+        subject: crate::testing::plc("badgestranger"),
+        ..typed.clone()
+    };
+    let unread = v
+        .award(MEMBER, 1, "founder", std::slice::from_ref(&stranger))
+        .await
+        .unwrap();
+    assert!(unread.granted.is_empty() && unread.failed.len() == 1);
+
+    // A Locus InvalidRecord is a real error: no password write.
+    let other = crate::testing::plc("badgeother");
+    profiles.set(&other, "o.test", "O");
+    a.update(|s| {
+        s["accountCtl"]["writeFail"] = json!({"status": 400, "error": "InvalidRecord"});
+    });
+    let bad = v
+        .award(
+            MEMBER,
+            1,
+            "founder",
+            &[GrantInput {
+                subject: other.clone(),
+                ..typed.clone()
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(
+        bad.failed[0].1.contains("InvalidRecord"),
+        "{:?}",
+        bad.failed
+    );
+    assert_eq!(paths(&a, CREATE_RECORD), 0, "never the password");
+    a.update(|s| {
+        if let Some(o) = s["accountCtl"].as_object_mut() {
+            o.remove("writeFail");
+        }
+    });
+
+    // Ozone's revoke leaves a badge alone; a removal deletes it.
+    let r = v
+        .revoke(MEMBER, 1, std::slice::from_ref(&row.uri), None)
+        .await
+        .unwrap();
+    assert_eq!(r.failed[0].1, "Only verification records can be revoked");
+    let r = v
+        .remove(MEMBER, 1, std::slice::from_ref(&row.uri), Some("done"))
+        .await
+        .unwrap();
+    assert_eq!(r.revoked, vec![row.uri.clone()], "{:?}", r.failed);
+    assert!(a.state()["records"].get(&row.uri).is_none());
+    assert!(
+        store::by_uri(&pool, &row.uri)
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at
+            .is_some()
+    );
+
+    // Indexed: a streamed badge create, and one the reconcile lists.
+    let issuer = crate::testing::plc("badgeissuer");
+    let streamed = record::next_tid();
+    let frame = json!({"did": issuer, "time_us": 500, "kind": "commit",
+        "commit": {"rev": "3k", "operation": "create", "collection": BADGE_COLLECTION,
+                   "rkey": streamed, "cid": "bafyreibadge",
+                   "record": {"$type": BADGE_COLLECTION, "subject": subject, "badge": "founder",
+                              "handle": "s.test", "displayName": "",
+                              "createdAt": "2026-11-23T00:00:00.000Z"}}});
+    assert_eq!(
+        listener::apply(&v, &frame.to_string()).await.unwrap(),
+        listener::Applied::Applied
+    );
+    let indexed = store::by_uri(&pool, &record::uri_in(&issuer, BADGE_COLLECTION, &streamed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(indexed.badge.as_deref(), Some("founder"));
+    let listed = record::uri_in(&did, BADGE_COLLECTION, &record::next_tid());
+    a.update(|s| {
+        s["records"][&listed] = json!({"cid": "bafyreilisted", "value":
+            {"$type": BADGE_COLLECTION, "subject": subject, "badge": "founder",
+             "handle": "s.test", "displayName": "", "createdAt": "2026-11-23T00:00:00.000Z"}});
+    });
+    let out = reconcile::reconcile_repo(&v, &did, None).await.unwrap();
+    assert!(matches!(out, reconcile::Listing::Applied { .. }), "{out:?}");
+    let held = store::by_uri(&pool, &listed).await.unwrap().unwrap();
+    assert_eq!(held.badge.as_deref(), Some("founder"));
+    assert!(held.revoked_at.is_none());
+    // Ozone's list leaves badge records out.
+    let (ozone, _) = store::list(
+        &pool,
+        &store::Filter {
+            stock_only: true,
+            limit: 100,
+            ..store::Filter::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(ozone.iter().all(|r| r.badge.is_none()) && !ozone.is_empty());
+}
+
+/// prism without the method: the default badge alone, so a badge grant is
+/// refused and the stock grant still works.
+#[crate::testing::cairn_test]
+async fn without_prism_badges_only_the_default_is_given(pool: PgPool) {
+    let id = Identity::start().await;
+    let b = prism_badges(&id, "oldprism", None).await;
+    let l = b.list().await;
+    assert_eq!(l.badges, badges::fallback());
+    assert!(!l.from_prism);
+    let served = prism_badges(&id, "newprism", Some(badge_list()))
+        .await
+        .list()
+        .await;
+    assert!(served.from_prism);
+    assert_eq!(served.default_id(), "verified");
+    assert_eq!(
+        served.find("founder").unwrap().color.as_deref(),
+        Some("#AABBCC")
+    );
+    let did = crate::testing::plc("nobadgeverifier");
+    let (a, a_url) = pds().await;
+    locus_manages(&a, &did, None);
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let subject = crate::testing::plc("nobadgesubject");
+    profiles.set(&subject, "s.test", "S");
+    let v = Arc::new(
+        Verifier::new(
+            pool.clone(),
+            config(&did, &a_url),
+            http(),
+            id.resolver.clone(),
+            Some(trust()),
+            None,
+            profiles,
+        )
+        .with_badges(b),
+    );
+    let refused = v
+        .award(MEMBER, 1, "founder", &[item(&subject, "s.test")])
+        .await
+        .unwrap();
+    assert!(refused.granted.is_empty());
+    let done = v
+        .grant(MEMBER, 1, &[item(&subject, "s.test")])
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
 }
