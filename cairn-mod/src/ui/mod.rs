@@ -49,7 +49,9 @@
 //! - [`visibility`]: the labeler gate, which answers a member who does not
 //!   see a labeler as for an unknown id;
 //! - [`handles`]: every account on every screen shown by its verified
-//!   handle, the DID as its tooltip.
+//!   handle, the DID as its tooltip;
+//! - [`mod@verification`]: Configure → Verification, the Verifications
+//!   screen and an account's Verification card.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -137,6 +139,7 @@ pub mod subject;
 pub mod team;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
+pub mod verification;
 pub mod visibility;
 pub mod who;
 pub mod work;
@@ -646,6 +649,24 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/roster", axum::routing::post(team::set_roster))
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
+        .route(verification::CONFIGURE_PATH, get(verification::configure))
+        .route(
+            verification::NOTE_PATH,
+            axum::routing::post(verification::save_note),
+        )
+        .route(verification::LIST_PATH, get(verification::list))
+        .route(
+            verification::GRANT_PATH,
+            axum::routing::post(verification::grant),
+        )
+        .route(
+            verification::BULK_PATH,
+            axum::routing::post(verification::bulk),
+        )
+        .route(
+            verification::REVOKE_PATH,
+            axum::routing::post(verification::revoke),
+        )
         .route(roles_tab::ROLES_PATH, get(roles_tab::screen))
         .route("/ui/roles/create", axum::routing::post(roles_tab::create))
         .route("/ui/roles/update", axum::routing::post(roles_tab::update))

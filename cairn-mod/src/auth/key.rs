@@ -93,8 +93,14 @@ impl fmt::Debug for SigningKey {
     }
 }
 
-/// The file mode and owner rule above, on the values read from the file.
-fn check_mode_and_owner(path: &Path, mode: u32, owner: u32, euid: u32) -> Result<(), KeyFileError> {
+/// The file mode and owner rule above, on the values read from the file
+/// (every secret file cairn reads keeps it).
+pub(crate) fn check_mode_and_owner(
+    path: &Path,
+    mode: u32,
+    owner: u32,
+    euid: u32,
+) -> Result<(), KeyFileError> {
     if mode & 0o777 != 0o600 {
         return Err(KeyFileError::Mode {
             path: path.to_owned(),

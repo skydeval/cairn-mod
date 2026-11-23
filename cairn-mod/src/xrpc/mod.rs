@@ -43,6 +43,9 @@
 //! - `tools.cairn.team.getRevealHolders` (prism only: who may use Reveal in
 //!   Horizon on this labeler) and `tools.cairn.team.getMyPermissions` (the
 //!   caller's own permissions here), [`labeler_team`];
+//! - `tools.ozone.verification.*`: the instance's one verifier and its
+//!   index, every origin serving the same ([`verification`], merged by
+//!   `cairn serve` with the verifier);
 //! - `tools.cairn.labeler.notifyAccountCreated`, `notifyRecordWritten` and
 //!   `notifyAccountReleased`, the primary's only: a trusted PDS's notices of
 //!   a labeler account it created, a write to one it manages for cairn, and
@@ -90,6 +93,7 @@ pub mod server;
 pub mod set;
 pub mod setting;
 pub mod team;
+pub mod verification;
 
 pub use self::chat_gate::ChatGate;
 

@@ -20,7 +20,8 @@
 //!   write to a managed account (`tools.cairn.labeler.notifyRecordWritten`);
 //!   one that matches a ledger row of the last 3 hours (Locus retries a
 //!   notice for about 90 minutes; DID, operation,
-//!   collection and, when both name one, CID) is the write cairn made, and a
+//!   collection, the record key when the notice names one, and, when both
+//!   name one, CID) is the write cairn made, and a
 //!   retried notification matches again. Any other is a write cairn did not
 //!   ask for: a `labeler_write_unrequested` audit row and the status header's
 //!   red banner, as for an account cairn did not ask for.
@@ -37,6 +38,10 @@ use super::locus::{Fallback, Form, TrustLink, error, nsid};
 use super::setup::{self, SetupError};
 use crate::clients::http::{Answer, HttpClient, Limits};
 use crate::db::audit::{NewConfigChange, append_config_change};
+
+/// The record key of a labeler's own records (its service and profile
+/// records and reason set).
+pub const SELF: &str = "self";
 
 /// The audit kind of a write notification no ledger row matches.
 pub const WRITE_UNREQUESTED: &str = "labeler_write_unrequested";
@@ -256,16 +261,20 @@ impl<'a> Managed<'a> {
         &self,
         op: &str,
         collection: Option<&str>,
+        rkey: Option<&str>,
         cid: Option<&str>,
     ) -> Result<i64, WriteError> {
+        // `rkey` is null for the `self` records (as the rows written before
+        // the column), and the record's key for a verification.
         sqlx::query_scalar(
-            "INSERT INTO labeler_write_pending (did, pds_did, op, collection, cid, created_at)
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp()) RETURNING id",
+            "INSERT INTO labeler_write_pending (did, pds_did, op, collection, rkey, cid, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) RETURNING id",
         )
         .bind(&self.did)
         .bind(&self.aud)
         .bind(op)
         .bind(collection)
+        .bind(rkey.filter(|r| *r != SELF))
         .bind(cid)
         .fetch_one(self.pool)
         .await
@@ -352,8 +361,28 @@ impl<'a> Managed<'a> {
         record: &Value,
         swap: Option<&str>,
     ) -> Result<String, WriteError> {
-        let id = self.pending("put", Some(collection), None).await?;
-        let body = json!({"did": self.did, "collection": collection, "rkey": "self",
+        self.put_at(collection, SELF, record, swap).await
+    }
+
+    /// `putLabelerRecord` of `record` at `collection`/`rkey` (a verification
+    /// record's TID; `self` for the labeler's own records), swapping `swap`
+    /// (`None`: there must be no record yet, and one there is `InvalidSwap`).
+    /// The new record's CID.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError`].
+    pub async fn put_at(
+        &self,
+        collection: &str,
+        rkey: &str,
+        record: &Value,
+        swap: Option<&str>,
+    ) -> Result<String, WriteError> {
+        let id = self
+            .pending("put", Some(collection), Some(rkey), None)
+            .await?;
+        let body = json!({"did": self.did, "collection": collection, "rkey": rkey,
                           "record": record, "swapRecord": swap});
         let bytes = serde_json::to_vec(&body).expect("json");
         let url = self.url(nsid::PUT_LABELER_RECORD)?;
@@ -376,8 +405,25 @@ impl<'a> Managed<'a> {
     ///
     /// [`WriteError`].
     pub async fn delete(&self, collection: &str, swap: Option<&str>) -> Result<(), WriteError> {
-        let id = self.pending("delete", Some(collection), None).await?;
-        let body = json!({"did": self.did, "collection": collection, "rkey": "self",
+        self.delete_at(collection, SELF, swap).await
+    }
+
+    /// `deleteLabelerRecord` of `collection`/`rkey`, swapping `swap`. A
+    /// missing record succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError`].
+    pub async fn delete_at(
+        &self,
+        collection: &str,
+        rkey: &str,
+        swap: Option<&str>,
+    ) -> Result<(), WriteError> {
+        let id = self
+            .pending("delete", Some(collection), Some(rkey), None)
+            .await?;
+        let body = json!({"did": self.did, "collection": collection, "rkey": rkey,
                           "swapRecord": swap});
         let bytes = serde_json::to_vec(&body).expect("json");
         let url = self.url(nsid::DELETE_LABELER_RECORD)?;
@@ -400,7 +446,7 @@ impl<'a> Managed<'a> {
     /// [`WriteError`].
     pub async fn upload(&self, bytes: &[u8], mime: &str) -> Result<Value, WriteError> {
         let cid = super::profile::blob_cid(bytes);
-        let id = self.pending("blob", None, Some(&cid)).await?;
+        let id = self.pending("blob", None, None, Some(&cid)).await?;
         let mut url = self.url(nsid::UPLOAD_LABELER_BLOB)?;
         url.query_pairs_mut().append_pair("did", &self.did);
         let v = self
@@ -507,6 +553,9 @@ pub async fn record_written(
     let op = text(notice, "op").unwrap_or_default();
     let collection = text(notice, "collection");
     let cid = text(notice, "cid");
+    // The record key, when the notice names one: two verifications written
+    // close together are told apart by it. A row's null key is `self`.
+    let rkey = text(notice, "rkey");
     let at = text(notice, "at").unwrap_or_default();
     let (mut tx, _) = setup::begin(pool).await?;
     let conn = tx.after_chain_tip()?;
@@ -519,13 +568,15 @@ pub async fn record_written(
         "SELECT EXISTS (SELECT 1 FROM labeler_write_pending
                         WHERE did = $1 AND op = $2 AND coalesce(collection, '') = coalesce($3, '')
                           AND notice_at = $4 AND matched_at IS NOT NULL
-                          AND ($5::text IS NULL OR cid IS NULL OR cid = $5))",
+                          AND ($5::text IS NULL OR cid IS NULL OR cid = $5)
+                          AND ($6::text IS NULL OR coalesce(rkey, 'self') = $6))",
     )
     .bind(&did)
     .bind(&op)
     .bind(&collection)
     .bind(&at)
     .bind(&cid)
+    .bind(&rkey)
     .fetch_one(&mut *conn)
     .await?;
     if again {
@@ -537,12 +588,14 @@ pub async fn record_written(
          WHERE did = $1 AND op = $2 AND coalesce(collection, '') = coalesce($3, '')
            AND matched_at IS NULL AND created_at > clock_timestamp() - interval '3 hours'
            AND ($4::text IS NULL OR cid IS NULL OR cid = $4)
+           AND ($5::text IS NULL OR coalesce(rkey, 'self') = $5)
          ORDER BY created_at LIMIT 1 FOR UPDATE",
     )
     .bind(&did)
     .bind(&op)
     .bind(&collection)
     .bind(&cid)
+    .bind(&rkey)
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = row {

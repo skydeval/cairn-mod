@@ -783,6 +783,25 @@ where
         }
     }
 
+    // The verifier's app password, under the key-file rules (exit 78 on a
+    // bad file, before anything is served).
+    let verifier_password = match loaded
+        .config
+        .verification
+        .as_ref()
+        .and_then(|v| v.password_file.as_deref())
+    {
+        None => None,
+        Some(path) => match crate::verification::read_password_file(path) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::error!(event = "verifier_password_refused", error = %e);
+                eprintln!("cairn serve: {e}");
+                return ExitCode::from(exit::CONFIG);
+            }
+        },
+    };
+
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
     if let Err(e) = crate::outbox::rename::rewrite(&pool, &loaded.config.enforcement.pds).await {
@@ -1116,6 +1135,42 @@ where
             }
         }
     };
+    // The instance's verifier (with `[verification]`), writing through the
+    // trust link or its app password, and the current profiles every
+    // verification surface reads.
+    let profiles: Arc<dyn crate::verification::Profiles> = Arc::new(
+        crate::verification::AppviewProfiles::new(upstream_http(loaded), &loaded.config.hydration),
+    );
+    let verifier = loaded.config.verification.as_ref().map(|c| {
+        let http = upstream_http(loaded);
+        Arc::new(crate::verification::Verifier::new(
+            pool.clone(),
+            c.clone(),
+            http.clone(),
+            upstream_resolver(loaded, http),
+            Some(trust.clone()),
+            verifier_password,
+            profiles.clone(),
+        ))
+    });
+    let mut verifier_tasks = Vec::new();
+    if let Some(v) = &verifier {
+        // The DID document at start: a banner, never an exit.
+        let first = v.clone();
+        verifier_tasks.push(tokio::spawn(async move {
+            let _ = first.check_document().await;
+        }));
+        if let Some(j) = &v.config().jetstream_url
+            && let Ok(url) = url::Url::parse(j.as_str())
+        {
+            verifier_tasks.push(tokio::spawn(crate::verification::listener::run(
+                v.clone(),
+                url,
+                relay_policy(loaded)(j),
+            )));
+        }
+        verifier_tasks.push(tokio::spawn(crate::verification::reconcile::run(v.clone())));
+    }
     // The publish sessions, in memory only, and their
     // sweeper (it revokes what a timed-out session holds).
     let mut publisher = ui::publish::Publisher::new(pool.clone(), registry.clone(), scope.clone())
@@ -1244,6 +1299,7 @@ where
     // reasons and definitions.
     let moderation_routes: xrpc::ModerationRoutes = {
         let emit_route = emit_route.clone();
+        let (verifier, profiles) = (verifier.clone(), profiles.clone());
         Arc::new(
             move |st: &AppState, entry: &crate::model::labeler::registry::Entry| {
                 let emit = EmitRoute {
@@ -1265,6 +1321,14 @@ where
                 ))
                 .merge(xrpc::scheduled::routes(emit.clone()))
                 .merge(xrpc::emit_event::routes(emit))
+                // The one verifier, acting on this origin's labeler.
+                .merge(xrpc::verification::routes(
+                    xrpc::verification::VerificationRoute {
+                        app: st.clone(),
+                        verifier: verifier.clone(),
+                        profiles: profiles.clone(),
+                    },
+                ))
             },
         )
     };
@@ -1495,6 +1559,17 @@ where
     // public origin, which alone carries the UI, `/metrics` and the direct
     // surface (`/direct/xrpc/`: prism's Umbrae methods and Horizon's member
     // methods).
+    let verification_routes = xrpc::verification::routes(xrpc::verification::VerificationRoute {
+        app: state.clone(),
+        verifier: verifier.clone(),
+        profiles: profiles.clone(),
+    });
+    let ui_routes = ui::router(ui_state).layer(axum::Extension(Arc::new(
+        ui::verification::VerificationUi {
+            verifier: verifier.clone(),
+            profiles: profiles.clone(),
+        },
+    )));
     let public = metrics
         .router()
         .merge(xrpc::router(state.clone()))
@@ -1502,10 +1577,11 @@ where
         .merge(appeals)
         .merge(emit)
         .merge(schedule)
+        .merge(verification_routes)
         .merge(xrpc::direct::router(state.clone()))
         .merge(direct_reports)
         .merge(direct_moderation)
-        .merge(ui::router(ui_state));
+        .merge(ui_routes);
     let verifier: xrpc::Verifier = {
         let resolver = upstream_resolver(loaded, upstream_http(loaded));
         Arc::new(move |aud: &str, iss: Option<&str>| match iss {
@@ -1567,6 +1643,9 @@ where
     if let Some(t) = &prism_probe_task {
         tasks.add(t);
     }
+    for t in &verifier_tasks {
+        tasks.add(t);
+    }
 
     // The lock is checked by the caller's holder meanwhile.
     let outcome = server.await;
@@ -1584,6 +1663,9 @@ where
     account_delete_task.abort();
     stats_task.abort();
     if let Some(t) = &prism_probe_task {
+        t.abort();
+    }
+    for t in &verifier_tasks {
         t.abort();
     }
     drop(tasks);

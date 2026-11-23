@@ -16,13 +16,14 @@
 {% if !crate::ui::prefs::hidden("workspace") %}<li><a class="item" href="/ui/workspace"{% if current == "workspace" %} aria-current="page"{% endif %}><span>Workspace</span></a></li>{% endif %}
 {% if !crate::ui::prefs::hidden("analytics") %}<li><a class="item" href="/ui/analytics"{% if current == "analytics" %} aria-current="page"{% endif %}><span>Analytics</span></a></li>{% endif %}
 </ul>
-<details class="nav-setup"{% if current == "queues" || current == "templates" || current == "team" || current == "roles" || current == "outbox" || current == "configure" %} open{% endif %}>
+<details class="nav-setup"{% if current == "queues" || current == "templates" || current == "team" || current == "roles" || current == "verifications" || current == "outbox" || current == "configure" %} open{% endif %}>
 <summary class="sec" id="sec-setup">Setup</summary>
 <ul aria-labelledby="sec-setup">
 {% if !crate::ui::prefs::hidden("queues") %}<li><a class="item" href="/ui/queues"{% if current == "queues" %} aria-current="page"{% endif %}><span>Queues</span></a></li>{% endif %}
 {% if role != "triage" && !crate::ui::prefs::hidden("templates") %}<li><a class="item" href="/ui/communication-templates"{% if current == "templates" %} aria-current="page"{% endif %}><span>Templates</span></a></li>{% endif %}
 <li><a class="item" href="/ui/team"{% if current == "team" %} aria-current="page"{% endif %}><span>Team</span></a></li>
 <li><a class="item" href="/ui/configure/roles"{% if current == "roles" %} aria-current="page"{% endif %}><span>Roles</span></a></li>
+<li><a class="item" href="/ui/verifications"{% if current == "verifications" %} aria-current="page"{% endif %}><span>Verifications</span></a></li>
 {% if !crate::ui::prefs::hidden("outbox") %}<li><a class="item" href="/ui/outbox"{% if current == "outbox" %} aria-current="page"{% endif %}><span>Outbox</span></a></li>{% endif %}
 <li><a class="item" href="/ui/configure"{% if current == "configure" %} aria-current="page"{% endif %}><span>Configure</span></a></li>
 </ul>
