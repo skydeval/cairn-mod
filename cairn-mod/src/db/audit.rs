@@ -963,6 +963,12 @@ pub enum LinkFault {
     PrevMismatch,
     /// `hash` does not match the row's content.
     HashMismatch,
+    /// An age-assurance event's detail row does not match its
+    /// `detail_commitment` (the payload or salt was edited).
+    DetailMismatch,
+    /// An age-assurance event has a `detail_commitment` but neither its
+    /// detail row nor a purge that removed it.
+    DetailMissing,
 }
 
 /// A broken link.
@@ -998,6 +1004,9 @@ pub struct VerifyReport {
     pub broken: Vec<BrokenLink>,
     /// Each labeler's chain that holds a row, by labeler id.
     pub chains: BTreeMap<i64, ChainReport>,
+    /// Age-assurance events whose details a purge removed: expected, and
+    /// not a broken link.
+    pub purged_details: u64,
 }
 
 impl VerifyReport {
@@ -1066,7 +1075,80 @@ pub async fn verify(pool: &PgPool) -> Result<VerifyReport, sqlx::Error> {
             prev.insert(l.chain, l.stored_hash());
         }
     }
+    verify_details(&mut conn, &mut report).await?;
     Ok(report)
+}
+
+/// The side table against the chain: every event with a
+/// `detail_commitment` whose detail row exists is recomputed as
+/// `sha256(salt || dag_cbor(payload))`, a mismatch reported at that event;
+/// one with `detail_purged_by` set and no row is expected (counted in
+/// [`VerifyReport::purged_details`]); one with neither is reported. The
+/// broken links are kept in `chain_seq` order.
+async fn verify_details(
+    conn: &mut PgConnection,
+    report: &mut VerifyReport,
+) -> Result<(), sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct DetailLink {
+        id: i64,
+        chain_seq: i64,
+        labeler_id: Option<i64>,
+        detail_commitment: Vec<u8>,
+        detail_purged_by: Option<i64>,
+        salt: Option<Vec<u8>>,
+        payload: Option<serde_json::Value>,
+    }
+    let mut after = 0_i64;
+    let mut found = false;
+    loop {
+        let rows: Vec<DetailLink> = sqlx::query_as(
+            "SELECT e.id, e.chain_seq, e.labeler_id, e.detail_commitment, e.detail_purged_by,
+                        aa.salt, aa.payload
+                 FROM moderation_event e
+                 LEFT JOIN age_assurance_detail aa ON aa.event_id = e.id
+                 WHERE e.detail_commitment IS NOT NULL AND e.id > $1
+                 ORDER BY e.id LIMIT $2",
+        )
+        .bind(after)
+        .bind(PAGE)
+        .fetch_all(&mut *conn)
+        .await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after = last.id;
+        for r in rows {
+            let fault = match (&r.salt, &r.payload) {
+                (Some(salt), Some(payload)) => {
+                    let want = crate::model::age_assurance::commitment(salt, payload);
+                    (want.as_slice() != r.detail_commitment.as_slice())
+                        .then_some(LinkFault::DetailMismatch)
+                }
+                _ if r.detail_purged_by.is_some() => {
+                    report.purged_details += 1;
+                    None
+                }
+                _ => Some(LinkFault::DetailMissing),
+            };
+            if let Some(fault) = fault {
+                let chain = r.labeler_id.unwrap_or(crate::model::labeler::PRIMARY);
+                report.chains.entry(chain).or_default().broken += 1;
+                report.broken.push(BrokenLink {
+                    table: ChainTable::Event,
+                    id: r.id,
+                    chain_seq: r.chain_seq,
+                    labeler_id: chain,
+                    fault,
+                });
+                found = true;
+            }
+        }
+    }
+    if found {
+        report.broken.sort_by_key(|b| b.chain_seq);
+    }
+    Ok(())
 }
 
 /// The `service_state` key of the one-time re-link into per-labeler chains

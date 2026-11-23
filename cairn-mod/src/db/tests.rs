@@ -655,7 +655,8 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
     // The action CHECK accepts every type cairn writes after the last
     // migration: modEventEmail, and the two scheduling types, which 0018 added and
     // 0019 re-creates the constraint over. (The types a later migration adds,
-    // the divert's among them, 0030's, are not in 0019's CHECK.)
+    // 0030's divert, age-assurance, revocation and hosting types, are not in
+    // 0019's CHECK.)
     let later = [
         "modEventDivert",
         "ageAssuranceEvent",

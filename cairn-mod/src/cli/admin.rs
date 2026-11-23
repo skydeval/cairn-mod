@@ -1248,6 +1248,14 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
             }
         }
     };
+    let purged = || {
+        if report.purged_details > 0 {
+            println!(
+                "  {} age assurance event(s) with details purged (expected)",
+                report.purged_details
+            );
+        }
+    };
     if report.is_clean() {
         println!(
             "audit chains intact: {} rows in {} labeler chain(s)",
@@ -1255,6 +1263,7 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
             report.chains.len()
         );
         lines();
+        purged();
         return ExitCode::SUCCESS;
     }
     println!(
@@ -1263,6 +1272,7 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
         report.broken.len()
     );
     lines();
+    purged();
     for b in &report.broken {
         println!(
             "  {} {} id {} (chain_seq {}): {}",
@@ -1273,6 +1283,10 @@ async fn audit_verify(loaded: &crate::config::Loaded) -> ExitCode {
             match b.fault {
                 audit::LinkFault::PrevMismatch => "prev_hash does not match the previous row",
                 audit::LinkFault::HashMismatch => "hash does not match the row's content",
+                audit::LinkFault::DetailMismatch =>
+                    "the age-assurance detail does not match the event's commitment",
+                audit::LinkFault::DetailMissing =>
+                    "the age-assurance detail is gone and no purge removed it",
             }
         );
     }

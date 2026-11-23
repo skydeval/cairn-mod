@@ -1417,6 +1417,9 @@ pub struct SubjectTemplate<'a> {
     /// An account's Verification card ([`super::verification::card_for`]),
     /// rendered, or empty.
     pub verification: &'a str,
+    /// An account's Age assurance card ([`super::age_assurance::card_for`]),
+    /// rendered, or empty.
+    pub age_assurance: &'a str,
 }
 
 /// The screen's query.
@@ -1468,8 +1471,13 @@ pub(crate) async fn view_for(
         ("limit".to_owned(), EVENT_LIMIT.to_string()),
         ("subject".to_owned(), v.subject.clone()),
     ];
+    // Purged age-assurance attempts listed as purged.
+    let ui = moderation::UiEventFilters {
+        include_purged: true,
+        ..moderation::UiEventFilters::default()
+    };
     let (rows, _) =
-        moderation::query_event_rows(&st.pool, labeler_id, &Params::from_pairs(p)).await?;
+        moderation::query_event_rows_with(&st.pool, labeler_id, &Params::from_pairs(p), ui).await?;
     let privacy = crate::auth::privacy::Privacy::of(Some(s.role));
     v.events = rows.iter().map(|r| event_line(r, privacy)).collect();
     Ok(v)
@@ -1617,6 +1625,14 @@ pub async fn subject(
     } else {
         String::new()
     };
+    let age_assurance = if account {
+        match super::age_assurance::card_for(&st, &s, subject.did()).await {
+            Ok(c) => c,
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        String::new()
+    };
     no_store(render(
         StatusCode::OK,
         &SubjectTemplate {
@@ -1642,6 +1658,7 @@ pub async fn subject(
             email_panel: &email_panel,
             preview: &preview,
             verification: &verification,
+            age_assurance: &age_assurance,
         },
     ))
 }

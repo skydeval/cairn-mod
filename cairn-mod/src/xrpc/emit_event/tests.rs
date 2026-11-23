@@ -22,6 +22,7 @@ use crate::model::subject::POST_PRIVATE;
 use crate::workers::reverser::{Reverser, ReverserReport};
 use crate::xrpc::tests::env;
 
+mod age;
 mod chat;
 mod divert;
 mod email;
@@ -588,7 +589,10 @@ async fn refusals_before_the_event_path_write_nothing(pool: PgPool) {
         (
             "an unsupported type",
             &m,
-            body(event("ageAssuranceEvent", json!({})), account(AUTHOR)),
+            body(
+                event("revokeAccountCredentialsEvent", json!({"comment": "c"})),
+                account(AUTHOR),
+            ),
             (400, "UnsupportedEvent"),
         ),
         (
@@ -1022,35 +1026,29 @@ async fn a_labels_blob_cids_are_checked_against_the_record(pool: PgPool) {
     assert_eq!(snapshot, "matched", "an untracked subject is snapshotted");
 }
 
-/// The types cairn does not write yet are gated by their own permissions
-/// first (a role without it is `401`), and then refused `400
-/// UnsupportedEvent` for every caller, the owner included.
+/// The types that came with the import's parity are each gated by their
+/// own permission (a role without it is `401`) and then admitted: every
+/// type of the union is written live, so nothing is `400
+/// UnsupportedEvent` past its gate, the owner included.
 #[test]
-fn the_types_not_written_yet_are_gated_then_refused() {
+fn the_newer_types_are_gated_by_their_own_permissions() {
     use crate::model::subject::Subject;
+    assert!(EventType::ALL.iter().all(|k| k.written_live()));
     let account = Subject::account(AUTHOR).unwrap();
     let feedgen = Subject::record(&format!("at://{AUTHOR}/app.bsky.feed.generator/hot")).unwrap();
-    let cases: [(EventType, &Subject, &[Role]); 3] = [
+    let live: [(EventType, &[Role]); 7] = [
         (
             EventType::AgeAssuranceOverride,
-            &account,
             &[Role::Admin, Role::Moderator],
         ),
         (
             EventType::AgeAssurancePurge,
-            &account,
             &[Role::Admin, Role::Moderator],
         ),
         (
             EventType::AgeAssurance,
-            &account,
             &[Role::Admin, Role::Moderator, Role::Triage],
         ),
-    ];
-    // Written live: the credential revocation (`credentials.revoke`, an
-    // admin's) and the hosting events (`cases.triage`), gated the same way
-    // and then admitted.
-    let live: [(EventType, &[Role]); 4] = [
         (EventType::RevokeAccountCredentials, &[Role::Admin]),
         (
             EventType::Account,
@@ -1069,24 +1067,16 @@ fn the_types_not_written_yet_are_gated_then_refused() {
         let ev = Event::new(kind, account.clone(), MODERATOR);
         for r in Role::ALL {
             let got = authorize_live(Some(r.into()), &ev);
-            assert_eq!(got.is_ok(), pass.contains(&r), "{kind:?} as {r}");
+            match authorize_live(Some(r.into()), &ev) {
+                Ok(_) => assert!(pass.contains(&r), "{kind:?} as {r}"),
+                Err(e) => {
+                    assert!(!pass.contains(&r), "{kind:?} as {r}");
+                    assert_eq!(status_of(&e).0, 401, "{kind:?} as {r}");
+                }
+            }
         }
-    }
-    for (kind, subject, pass) in cases {
-        let ev = Event::new(kind, subject.clone(), MODERATOR);
-        for r in Role::ALL {
-            let want = if pass.contains(&r) {
-                (400, "UnsupportedEvent".to_owned())
-            } else {
-                (401, "AuthenticationRequired".to_owned())
-            };
-            let err = authorize_live(Some(r.into()), &ev).unwrap_err();
-            assert_eq!(status_of(&err), want, "{kind:?} as {r}");
-        }
-        let err = authorize_live(Some(Grants::owner()), &ev).unwrap_err();
-        assert_eq!(
-            status_of(&err),
-            (400, "UnsupportedEvent".to_owned()),
+        assert!(
+            authorize_live(Some(Grants::owner()), &ev).is_ok(),
             "{kind:?} as owner"
         );
     }

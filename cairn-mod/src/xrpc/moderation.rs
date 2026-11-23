@@ -21,16 +21,23 @@
 //! `comment`, `ignoreSubjects`, `queueCount`/`queueIndex`/`queueSeed`,
 //! `sortField` (`lastReportedAt`, `lastReviewedAt`, `priorityScore`; the
 //! count sorts fall back to `lastReportedAt`), `sortDirection`, `limit`,
-//! `cursor`. The stats minimums, hosting and age-assurance filters are
-//! accepted and ignored (cairn keeps none of those facts). `queryEvents`
-//! supports `subject` (+ `includeAllUserRecords`), `subjectType`,
+//! `cursor`, and `ageAssuranceState`. The stats minimums and hosting
+//! filters are accepted and ignored (cairn keeps none of those facts).
+//! `queryEvents` supports `subject` (+ `includeAllUserRecords`), `subjectType`,
 //! `collections`, `types`, `createdBy`, `createdAfter`/`Before`,
 //! `sortDirection`, `hasComment`, `comment` (`||` = or), `addedLabels`,
 //! `removedLabels`, `addedTags`, `removedTags`, `reportTypes`, `limit`,
 //! `cursor`, `withStrike` and `policies`, and on
 //! `queryStatuses` `minPriorityScore`, `minStrikeCount`, `sortField:
 //! priorityScore` and the reporter half of `onlyMuted`, and
-//! `modTool` and `batchId`; `ageAssuranceState` is ignored.
+//! `modTool` and `batchId`, and on `queryEvents` `ageAssuranceState`
+//! (an attempt's `status` in its detail row, an override's in `meta`, so a
+//! purged attempt never matches).
+//!
+//! **Purged age-assurance attempts** are left out of `queryEvents` and
+//! `getEvent` (`400 InvalidRequest` "Moderation event not found"), as
+//! Ozone's purge leaves no row; cairn's own screens list them as purged
+//! ([`UiEventFilters::include_purged`]).
 //!
 //! **Read-time "now"** (mute hiding) is one read of the database clock per
 //! request.
@@ -72,7 +79,7 @@ pub const GET_EVENT: &str = "tools.ozone.moderation.getEvent";
 pub const GET_PROFILE: &str = "app.bsky.actor.getProfile";
 
 /// The event types cairn writes.
-pub const EVENT_TYPES: [&str; 17] = [
+pub const EVENT_TYPES: [&str; 20] = [
     "modEventReport",
     "modEventAcknowledge",
     "modEventEscalate",
@@ -90,6 +97,9 @@ pub const EVENT_TYPES: [&str; 17] = [
     "scheduleTakedownEvent",
     "cancelScheduledTakedownEvent",
     "modEventEmail",
+    "ageAssuranceEvent",
+    "ageAssuranceOverrideEvent",
+    "ageAssurancePurgeEvent",
 ];
 
 /// A query string's parameters, repeated keys kept.
@@ -587,6 +597,10 @@ pub async fn query_status_rows(
     if let Some(n) = p.int("minStrikeCount")? {
         qb.push(" AND ast.active_strike_count >= ").push_bind(n);
     }
+    if let Some(state) = p.one("ageAssuranceState") {
+        qb.push(" AND s.age_assurance_state = ")
+            .push_bind(state.to_owned());
+    }
     if let Some(by) = p.one("lastReviewedBy") {
         qb.push(" AND s.last_reviewed_by = ")
             .push_bind(by.to_owned());
@@ -788,6 +802,10 @@ pub struct EventRow {
     pub email_is_delivered: Option<bool>,
     /// A `modTool` kept as sent, when the data model refused it.
     pub mod_tool_json: Option<Value>,
+    /// An `ageAssuranceEvent`'s detail payload, while it exists.
+    pub age_detail: Option<Value>,
+    /// The purge event that removed an `ageAssuranceEvent`'s detail.
+    pub detail_purged_by: Option<i64>,
     /// The event's subject columns.
     #[sqlx(flatten)]
     pub key: crate::model::subject::EventKey,
@@ -802,6 +820,7 @@ const EVENT_COLUMNS: &str = "e.id, e.action, e.subject_did, e.subject_record_pat
      e.target_services, e.severity_level, e.strike_count, e.strike_expires_at, e.policies, \
      e.priority_score, e.reporter_muted, e.execute_at, e.execute_after, e.execute_until, \
      e.email_subject_line, e.email_content, e.email_is_delivered, e.mod_tool_json, \
+     aa.payload AS age_detail, e.detail_purged_by, \
      e.subject_type, e.subject_uri, e.subject_message_id, e.subject_convo_id";
 
 /// A stored `J`'s policies as served: `J.split(',')` when
@@ -834,7 +853,8 @@ fn event_from() -> String {
          LEFT JOIN moderation_subject_status s \
            ON {} AND s.labeler_id = e.labeler_id \
          LEFT JOIN member m ON m.did = e.created_by \
-         LEFT JOIN stored_did_document d ON d.did = e.subject_did",
+         LEFT JOIN stored_did_document d ON d.did = e.subject_did \
+         LEFT JOIN age_assurance_detail aa ON aa.event_id = e.id",
         sql::event_status_join("s", "e")
     )
 }
@@ -947,6 +967,26 @@ fn event_object_whole(r: &EventRow) -> Value {
         }
         "modEventMute" => {
             ev["durationInHours"] = r.duration_in_hours.unwrap_or(0).into();
+        }
+        // `views.ts`: an attempt's fields from its detail row (Ozone's
+        // `meta`), each when stored; a purged attempt has none, and is not
+        // served on the wire at all. An override's `status` and `access`
+        // from `meta`.
+        "ageAssuranceEvent" => {
+            if let Some(Value::Object(d)) = &r.age_detail {
+                for (k, v) in d {
+                    if v.is_string() {
+                        ev[k.as_str()] = v.clone();
+                    }
+                }
+            }
+        }
+        "ageAssuranceOverrideEvent" => {
+            for k in ["status", "access"] {
+                if let Some(v) = r.meta.get(k).filter(|v| v.is_string()) {
+                    ev[k] = v.clone();
+                }
+            }
         }
         // : the three times, each when
         // stored, at millisecond precision in UTC.
@@ -1072,6 +1112,10 @@ pub struct UiEventFilters {
     /// "Email not delivered": `modEventEmail` events with
     /// content stored and `email_is_delivered = false` (the partial index).
     pub email_not_delivered: bool,
+    /// The age-assurance attempts whose details a purge removed, which the
+    /// wire leaves out, listed too (cairn's own screens show them as
+    /// purged).
+    pub include_purged: bool,
 }
 
 /// [`query_event_rows`] with cairn's screen-only filters.
@@ -1096,6 +1140,9 @@ pub async fn query_event_rows_with(
             " AND e.email_is_delivered = false AND e.action = 'modEventEmail' \
              AND e.email_content IS NOT NULL",
         );
+    }
+    if !ui.include_purged {
+        qb.push(" AND e.detail_purged_by IS NULL");
     }
     let all_records = p.bool("includeAllUserRecords")?.unwrap_or(false);
     match p.one("subject").map(subject_param) {
@@ -1227,6 +1274,19 @@ pub async fn query_event_rows_with(
         qb.push(" AND ");
         sql::batch_id_sql("e", b).push(&mut qb);
     }
+    // Ozone's: both age-assurance types, an attempt by the `status` of its
+    // detail row (so a purged one never matches), an override by its
+    // `meta`'s.
+    if let Some(state) = p.one("ageAssuranceState") {
+        qb.push(
+            " AND e.action IN ('ageAssuranceEvent', 'ageAssuranceOverrideEvent') \
+             AND ((e.action = 'ageAssuranceEvent' AND aa.payload ->> 'status' = ",
+        )
+        .push_bind(state.to_owned())
+        .push(") OR (e.action = 'ageAssuranceOverrideEvent' AND e.meta ->> 'status' = ")
+        .push_bind(state.to_owned())
+        .push("))");
+    }
     let asc = p.one("sortDirection") == Some("asc");
     let (cmp, dir) = if asc { (">", "ASC") } else { ("<", "DESC") };
     if let Some(c) = p.one("cursor") {
@@ -1287,7 +1347,8 @@ pub async fn get_event(
         Err(e) => return e.into_response(),
     };
     let row: Result<Option<EventRow>, _> = sqlx::query_as(&format!(
-        "SELECT {EVENT_COLUMNS} FROM {} WHERE e.id = $1 AND e.labeler_id = $2",
+        "SELECT {EVENT_COLUMNS} FROM {} WHERE e.id = $1 AND e.labeler_id = $2 \
+         AND e.detail_purged_by IS NULL",
         event_from()
     ))
     .bind(id)

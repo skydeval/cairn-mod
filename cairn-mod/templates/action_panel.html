@@ -77,6 +77,16 @@
 {% call drawer("unmute", "Unmute", "Let the subject's reports reach the queues again.") %}<form method="post" action="{% call target() %}" class="action-unmute" hx-post="{% call target() %}">{% call hidden("modEventUnmute") %}
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Unmute</button></form></details>
 {% endif %}
+{% if report.is_none() && panel.can_age_override %}{% call drawer("age-override", "Override age assurance", "Set the account's age-assurance state; the user's own flow cannot change it until it is reset.") %}<form method="post" action="{% call target() %}" class="action-age-override" hx-post="{% call target() %}">{% call hidden("ageAssuranceOverrideEvent") %}
+<label>Status <select name="status" required><option value="">pick one</option>{% for v in crate::model::age_assurance::OVERRIDE_STATUSES %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Access <select name="access"><option value="">leave unset</option>{% for v in crate::model::age_assurance::ACCESS %}<option value="{{ v }}">{{ v }}</option>{% endfor %}</select></label>
+<label>Comment <textarea name="comment" required></textarea></label>
+<button>Override</button></form></details>
+{% endif %}
+{% if report.is_none() && panel.can_age_purge %}<details class="drawer danger" id="drawer-age-purge"><summary><span class="drawer-title">Purge age assurance</span><span class="drawer-hint">Delete the account's age-assurance details on this labeler for good.</span></summary><form method="post" action="{% call target() %}" class="action-age-purge" hx-post="{% call target() %}" hx-confirm="Purge this account's age-assurance details on this labeler? Its IPs, user agents and attempt ids are deleted for good and cannot be recovered.">{% call hidden("ageAssurancePurgeEvent") %}
+<label>Comment <textarea name="comment" required></textarea></label>
+<button class="danger">Purge</button></form></details>
+{% endif %}
 {% if panel.can_takedown && !panel.is_message %}{% if panel.takendown %}
 {% call drawer("reverse", "Reverse takedown", "Lift the takedown and restore the subject.") %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>

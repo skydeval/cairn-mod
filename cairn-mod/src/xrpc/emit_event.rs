@@ -17,13 +17,11 @@
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
 //!    takedown and reversal, and for a `!` system label on one; `divert`
 //!    and the follow-up takedown's own gate for a divert;
-//!    `credentials.revoke` for a credential revocation; `cases.triage` for
-//!    the hosting events. The types cairn does not write yet have their
-//!    gates here too: `age_assurance.override`, `age_assurance.purge`, and
-//!    `cases.triage` for the user flow's age-assurance event; past the
-//!    gate they are refused `400 UnsupportedEvent` until they are written
-//!    live. A role failure is `401 AuthenticationRequired`, so it runs
-//!    before the value checks: a triage session's label naming `!takedown`
+//!    `age_assurance.override` and `age_assurance.purge` for the
+//!    moderator's age-assurance events and `cases.triage` for the user
+//!    flow's own; `credentials.revoke` for a credential revocation;
+//!    `cases.triage` for the hosting events. A role failure is `401
+//!    AuthenticationRequired`, so it runs before the value checks: a triage session's label naming `!takedown`
 //!    is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
 //!    UseTakedownEvent`, a created value must be configured or a system
@@ -217,13 +215,11 @@ struct EventInput {
     // `modEventTakedown.targetServices`.
     #[serde(default)]
     target_services: Option<Vec<String>>,
-    // The hosting events.
+    // The hosting events (`status` is shared with the age-assurance types).
     #[serde(default)]
     timestamp: Option<String>,
     #[serde(default)]
     active: Option<bool>,
-    #[serde(default)]
-    status: Option<String>,
     #[serde(default)]
     handle: Option<String>,
     #[serde(default)]
@@ -234,6 +230,24 @@ struct EventInput {
     op: Option<String>,
     #[serde(default)]
     cid: Option<String>,
+    // The age-assurance types (`countryCode` and `regionCode` are not
+    // stored, as Ozone drops them), and an `accountEvent`'s `status`.
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    attempt_id: Option<String>,
+    #[serde(default)]
+    access: Option<String>,
+    #[serde(default)]
+    init_ip: Option<String>,
+    #[serde(default)]
+    init_ua: Option<String>,
+    #[serde(default)]
+    complete_ip: Option<String>,
+    #[serde(default)]
+    complete_ua: Option<String>,
 }
 
 /// An optional datetime field at whole milliseconds; one
@@ -383,6 +397,25 @@ fn parse(input: Input, created_by: &str) -> Result<(Event, Vec<String>, Option<V
             ev.email_subject_line = e.subject_line;
             ev.email_content = e.content;
             ev.email_is_delivered = e.is_delivered.unwrap_or(false);
+        }
+        // The lexicon's required fields; the rest when sent.
+        EventType::AgeAssurance => {
+            ev.age_attempt = Some(crate::model::age_assurance::Attempt {
+                status: required(e.status, "an age-assurance event needs status")?,
+                created_at: required(e.created_at, "an age-assurance event needs createdAt")?,
+                attempt_id: required(e.attempt_id, "an age-assurance event needs attemptId")?,
+                access: e.access,
+                init_ip: e.init_ip,
+                init_ua: e.init_ua,
+                complete_ip: e.complete_ip,
+                complete_ua: e.complete_ua,
+            });
+        }
+        EventType::AgeAssuranceOverride => {
+            ev.age_override = Some(crate::model::age_assurance::Override {
+                status: required(e.status, "an override needs status")?,
+                access: e.access,
+            });
         }
         _ => {}
     }
