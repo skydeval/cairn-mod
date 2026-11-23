@@ -10,6 +10,7 @@ ships its own web UI, and runs beside prism.
 - [Labelers](labelers.md): moderation and labels-only labelers, private twins, keys, setup, publishing, disabling and deleting, and private (Umbrae) labelers with hidden posts.
 - [Roles and permissions](roles-and-permissions.md): custom roles, the permission list, the hierarchy, and the Ozone role mapping.
 - [Moderation](moderation.md): reports, queues, claims, resolving, actions, strikes and standing, scheduled actions, email, the inbox and appeals.
+- [Verification](verification.md): the instance's one verifier, granting and revoking, and the index of everyone's verifications.
 - [Private posts](private-posts.md): how kryphocron private posts are captured, shown and enforced.
 - [Relays](relays.md): cairn's own relay log, its cost, and commit verification.
 - [Link safety](link-safety.md): URL and domain rules, link services and feeds.

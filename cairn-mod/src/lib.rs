@@ -19,7 +19,8 @@
 //!   blob divert, and the stop that waits for them);
 //! - the decode boundary: [`decode`], the only module allowed to decode
 //!   private content;
-//! - background work: [`workers`].
+//! - background work: [`workers`];
+//! - the instance's verifier and the verification index: [`verification`].
 
 pub mod auth;
 pub mod cli;
@@ -51,5 +52,6 @@ pub mod telemetry;
 #[cfg(test)]
 pub mod testing;
 pub mod ui;
+pub mod verification;
 pub mod workers;
 pub mod xrpc;

@@ -1,0 +1,50 @@
+{% extends "screen.html" %}
+{% block title %}verification{% endblock %}
+{% block nav %}{% let current = "configure" %}{% include "nav.html" %}{% endblock %}
+{% block banners %}{% include "status.html" %}{% if !v.pds_problem.is_empty() %}<p class="banner" role="alert">{{ v.pds_problem }}. Until it resolves with a PDS, grants and revocations through the app password answer that the verifier is unavailable, and nothing is written.</p>{% endif %}{% endblock %}
+{% block eyebrow %}<a href="/ui/configure">Configure</a> · Verification{% endblock %}
+{% block content %}
+<p class="back"><a href="/ui/configure">← Configure</a></p>
+<h1>Configure</h1>
+{% let ctab = "verification" %}{% include "configure_tabs.html" %}
+<p class="muted">The instance's one verifier: the account whose repo holds the verification records every labeler's team grants, and the index cairn keeps of everyone's. It is set in the configuration file, under <code>[verification]</code>; this page shows how it is doing.</p>
+{% if !v.configured %}<section class="card" id="verifier">
+<h2>No verifier</h2>
+<p>No verifier is configured, so nobody can grant or revoke a verification here. To set one up, make an account for it, then add <code>[verification]</code> with its <code>did</code> and <code>login_url</code> to the configuration file, and either let a Locus that manages it for this cairn write its records or give it an app password in <code>password_file</code>.</p>
+</section>{% else %}
+<section class="card" id="verifier">
+<h2>The verifier account</h2>
+<dl class="facts">
+<dt>Account</dt><dd>{{ v.verifier }}</dd>
+<dt>Login service</dt><dd><code>{{ v.login_url }}</code></dd>
+<dt>Records written to</dt><dd>{% if v.pds.is_empty() %}<span class="muted">unknown: the DID document names no PDS now</span>{% else %}<code>{{ v.pds }}</code>{% endif %}</dd>
+<dt>App password</dt><dd>{% if v.password %}set{% else %}not set: only the Locus trust link can write{% endif %}</dd>
+<dt>Write path</dt><dd>{{ v.route }}. <span class="muted">{{ v.route_state }}</span></dd>
+{% if !v.last_login.is_empty() %}<dt>Last login</dt><dd>{{ v.last_login }}</dd>{% endif %}
+{% if !v.last_managed_write.is_empty() %}<dt>Last Locus write</dt><dd>{{ v.last_managed_write }}</dd>{% endif %}
+</dl>
+<p class="muted">The login and its refresh go to the login service; the records go to the PDS the verifier's DID document names, looked up again at each login. They may differ (an entryway signs accounts in for the PDS that hosts them).</p>
+</section>
+<section class="card" id="index">
+<h2>The index</h2>
+<dl class="facts">
+<dt>Issuers indexed</dt><dd>{% if v.every_issuer %}Every issuer on the network{% else %}{% for d in v.listed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %}, and the verifier{% endif %}</dd>
+<dt>Issuers with a verification here</dt><dd>{{ v.issuer_count }}{% if v.every_issuer %} <span class="muted">(each is listed again at least every {{ v.cycle_days }} day{% if v.cycle_days != 1 %}s{% endif %})</span>{% endif %}</dd>
+<dt>Jetstream</dt><dd>{% if v.jetstream.is_empty() %}<span class="muted">none: only the daily reconcile keeps the index</span>{% else %}<code>{{ v.jetstream }}</code>. {{ v.jetstream_state }}{% endif %}</dd>
+{% if !v.cursor_age.is_empty() %}<dt>Last verification read</dt><dd>{{ v.cursor_age }}</dd>{% endif %}
+<dt>Last reconcile</dt><dd>{% if v.reconcile.is_empty() %}<span class="muted">not run yet</span>{% else %}{{ v.reconcile }}{% endif %}</dd>
+{% if !v.reconcile_failed.is_empty() %}<dt>Could not list</dt><dd>{% for d in v.reconcile_failed %}{{ d }}{% if !loop.last %}, {% endif %}{% endfor %} <span class="muted">(listed again on a later run)</span></dd>{% endif %}
+</dl>
+</section>
+{% endif %}
+<section class="card" id="trust-note" hx-target="this">
+<h2>Who trusts it</h2>
+<p class="muted">Readers decide which verifiers they trust; cairn cannot make anyone trust this one. Note here which apps and services do, for the team.</p>
+{% if v.edit_note %}<form method="post" action="/ui/configure/verification/note" class="stack" hx-post="/ui/configure/verification/note">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Note <textarea name="note" maxlength="2000">{{ v.note }}</textarea></label>
+<div class="row"><button type="submit">Save</button></div>
+</form>{% else %}{% if v.note.is_empty() %}<p class="empty">No note yet.</p>{% else %}<p>{{ v.note }}</p>{% endif %}
+<p class="muted">Read only: a member with labeler.setup on the primary labeler edits the note.</p>{% endif %}
+</section>
+{% endblock %}

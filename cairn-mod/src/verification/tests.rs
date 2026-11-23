@@ -1,0 +1,923 @@
+//! The verifier against the stubs: both write paths (the entryway login
+//! among them), the "already verified" skip, the listener and the
+//! reconcile.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::record::{COLLECTION, Fields};
+use super::write::GrantInput;
+use super::*;
+use crate::auth::key::SigningKey;
+use crate::auth::outbound::ServiceSigner;
+use crate::clients::http::{FetchPolicy, HttpClient};
+use crate::config::{Did, NormalizedUrl};
+use crate::stubs::Ctl;
+use crate::testing::identity::Identity;
+use crate::testing::{Reply, StubServer};
+
+/// cairn's DID (the trust link's issuer).
+pub(crate) const CAIRN: &str = "did:web:mod.example";
+/// The member acting.
+pub(crate) const MEMBER: &str = "did:plc:verifymemberzaaaaaaaaaaa";
+
+/// A loopback client.
+pub(crate) fn http() -> HttpClient {
+    HttpClient::with_policy(FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    })
+}
+
+/// Profiles from a fixed map.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Fixed(pub(crate) Arc<std::sync::Mutex<HashMap<String, Profile>>>);
+
+impl Fixed {
+    pub(crate) fn set(&self, did: &str, handle: &str, name: &str) {
+        self.0.lock().unwrap().insert(
+            did.to_owned(),
+            Profile {
+                handle: Some(handle.to_owned()),
+                display_name: name.to_owned(),
+            },
+        );
+    }
+}
+
+impl Profiles for Fixed {
+    fn current<'a>(&'a self, did: &'a str) -> BoxFuture<'a, Option<Profile>> {
+        let p = self.0.lock().unwrap().get(did).cloned();
+        Box::pin(async move { p })
+    }
+}
+
+/// A `[verification]` for `did` logging in at `login_url`.
+pub(crate) fn config(did: &str, login_url: &str) -> VerificationConfig {
+    VerificationConfig {
+        did: Did::parse(did).unwrap(),
+        login_url: NormalizedUrl::parse(login_url).unwrap(),
+        password_file: None,
+        issuers_to_index: Vec::new(),
+        jetstream_url: None,
+    }
+}
+
+/// A DID document naming `pds` as `#atproto_pds` (none when `None`).
+pub(crate) fn doc(did: &str, pds: Option<&str>) -> Value {
+    let service: Vec<Value> = pds
+        .map(|p| {
+            json!({"id": "#atproto_pds", "type": "AtprotoPersonalDataServer",
+                         "serviceEndpoint": p})
+        })
+        .into_iter()
+        .collect();
+    json!({"id": did, "alsoKnownAs": ["at://verifier.test"], "verificationMethod": [],
+           "service": service})
+}
+
+/// A PDS stub: its control and its base URL.
+pub(crate) async fn pds() -> (Ctl, String) {
+    let ctl = Ctl::new(crate::stubs::pds::initial());
+    let (addr, _) = crate::stubs::spawn(
+        crate::stubs::pds::router(ctl.clone()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await;
+    (ctl, format!("http://{addr}"))
+}
+
+fn locus_key() -> SigningKey {
+    SigningKey::from_bytes([0x77; 32])
+}
+
+/// cairn's trust link, with its Locus key.
+pub(crate) fn trust() -> TrustLink {
+    TrustLink::from(ServiceSigner::new(
+        CAIRN,
+        Arc::new(SigningKey::from_bytes([0x42; 32])),
+        Arc::new(crate::clock::SystemClock),
+    ))
+    .with_pinned(
+        CAIRN,
+        Arc::new(locus_key()),
+        Arc::new(crate::clock::SystemClock),
+    )
+}
+
+/// A Locus (the PDS stub) that manages `did` for cairn and writes its
+/// verification records.
+pub(crate) fn locus_manages(ctl: &Ctl, did: &str, password: Option<&str>) {
+    ctl.update(|s| {
+        s["accountCtl"] = json!({"trusted": [CAIRN], "pinnedKey": locus_key().did_key(),
+                                 "verificationWrites": true, "verifiers": [did]});
+        s["accounts"][did] = json!({"handle": "verifier.test", "managed": true, "active": true,
+                                    "password": password});
+    });
+}
+
+pub(crate) fn verifier(
+    pool: &PgPool,
+    id: &Identity,
+    config: VerificationConfig,
+    trust: Option<TrustLink>,
+    password: Option<&str>,
+    profiles: Arc<dyn Profiles>,
+) -> Arc<Verifier> {
+    Arc::new(Verifier::new(
+        pool.clone(),
+        config,
+        http(),
+        id.resolver.clone(),
+        trust,
+        password.map(|p| Zeroizing::new(p.to_owned())),
+        profiles,
+    ))
+}
+
+fn item(subject: &str, handle: &str) -> GrantInput {
+    GrantInput {
+        subject: subject.to_owned(),
+        handle: handle.to_owned(),
+        display_name: "Someone".to_owned(),
+        created_at: None,
+    }
+}
+
+fn paths(ctl: &Ctl, path: &str) -> usize {
+    ctl.log().iter().filter(|l| l["path"] == path).count()
+}
+
+const CREATE_RECORD: &str = "/xrpc/com.atproto.repo.createRecord";
+const DELETE_RECORD: &str = "/xrpc/com.atproto.repo.deleteRecord";
+const CREATE_SESSION: &str = "/xrpc/com.atproto.server.createSession";
+const REFRESH_SESSION: &str = "/xrpc/com.atproto.server.refreshSession";
+
+async fn rows(pool: &PgPool) -> Vec<store::Row> {
+    store::list(
+        pool,
+        &store::Filter {
+            limit: 100,
+            ascending: true,
+            ..store::Filter::default()
+        },
+    )
+    .await
+    .unwrap()
+    .0
+}
+
+/// An entryway login: `login_url` a login service that answers only the
+/// session calls, the DID document naming a second stub as the PDS. The
+/// login and the refresh go to the login service, the record writes to the
+/// PDS; a trailing slash on `login_url` changes nothing; a document naming
+/// no PDS is `503 VerifierUnavailable` with nothing sent anywhere; and a
+/// document changed to name a third stub is followed at the next login.
+#[crate::testing::cairn_test]
+async fn the_entryway_logs_in_and_the_documents_pds_takes_the_writes(pool: PgPool) {
+    let did = crate::testing::plc("entryverifier");
+    let id = Identity::start().await;
+    let login = StubServer::start().await;
+    login.script(
+        "POST",
+        CREATE_SESSION,
+        [Reply::json(
+            200,
+            &json!({"did": did, "handle": "verifier.test", "accessJwt": "entry-access-1",
+                    "refreshJwt": "entry-refresh-1"}),
+        )],
+    );
+    login.script(
+        "POST",
+        REFRESH_SESSION,
+        [Reply::json(
+            200,
+            &json!({"did": did, "accessJwt": "entry-access-2", "refreshJwt": "entry-refresh-2"}),
+        )],
+    );
+    // The PDS takes only the refreshed token: the first write is refused
+    // as expired, so the refresh is exercised too.
+    let (b, b_url) = pds().await;
+    b.update(|s| s["accessTokens"] = json!({"entry-access-2": did}));
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&b_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &format!("{}/", login.url())),
+        None,
+        Some("app-pass"),
+        profiles.clone(),
+    );
+    let subject = crate::testing::plc("entrysubject");
+    let done = v
+        .grant(MEMBER, 1, &[item(&subject, "s.test")])
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    let uri = done.granted[0].uri.clone();
+    assert!(b.state()["records"][&uri].is_object(), "written at the PDS");
+    assert_eq!(login.requests_to(CREATE_SESSION).len(), 1);
+    assert_eq!(
+        login.requests_to(REFRESH_SESSION).len(),
+        1,
+        "the refresh at the login service"
+    );
+    assert_eq!(paths(&b, CREATE_SESSION), 0, "no login at the PDS");
+    assert!(
+        login.requests_to(CREATE_RECORD).is_empty(),
+        "no write at the login service"
+    );
+    let body: Value = serde_json::from_slice(&login.requests_to(CREATE_SESSION)[0].body).unwrap();
+    assert_eq!(body["identifier"], did, "the verifier logs in by its DID");
+
+    // The revoke's delete goes to the PDS too.
+    let r = v
+        .revoke(MEMBER, 1, std::slice::from_ref(&uri), Some("test"))
+        .await
+        .unwrap();
+    assert_eq!(r.revoked, vec![uri.clone()], "{:?}", r.failed);
+    assert_eq!(paths(&b, DELETE_RECORD), 1);
+    assert!(b.state()["records"].get(&uri).is_none());
+    let row = store::by_uri(&pool, &uri).await.unwrap().unwrap();
+    assert_eq!(row.revoked_by.as_deref(), Some(MEMBER));
+    assert_eq!(row.revoke_reason.as_deref(), Some("test"));
+
+    // A document naming no PDS: 503, nothing sent to either stub.
+    id.answer(&did, [Reply::json(200, &doc(&did, None))]);
+    let fresh = verifier(
+        &pool,
+        &id,
+        config(&did, &login.url()),
+        None,
+        Some("app-pass"),
+        profiles.clone(),
+    );
+    let (before_login, before_pds) = (login.requests().len(), b.log().len());
+    let e = fresh
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("entrysubject2"), "t.test")],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, write::CallError::Unavailable(_)), "{e:?}");
+    assert_eq!(e.to_xrpc().status().as_u16(), 503);
+    assert_eq!(e.to_xrpc().body().error, UNAVAILABLE);
+    assert_eq!(
+        login.requests().len(),
+        before_login,
+        "nothing sent to the login service"
+    );
+    assert_eq!(b.log().len(), before_pds, "nothing sent to the PDS");
+    assert!(fresh.check_document().await.is_err(), "the banner's reason");
+
+    // The document now names a third stub: once the session is refused and
+    // its refresh fails, the next login's writes go there.
+    let (c, c_url) = pds().await;
+    c.update(|s| s["accessTokens"] = json!({"entry-access-1": did}));
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&c_url)))]);
+    b.update(|s| s["accessTokens"] = json!({}));
+    login.script(
+        "POST",
+        REFRESH_SESSION,
+        [Reply::xrpc_error(400, "ExpiredToken", "expired")],
+    );
+    let done = v
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("entrysubject3"), "u.test")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    assert!(
+        c.state()["records"][&done.granted[0].uri].is_object(),
+        "written at the third stub"
+    );
+    assert_eq!(
+        login.requests_to(CREATE_SESSION).len(),
+        2,
+        "logged in again"
+    );
+}
+
+/// Two grants through the managed path get two records at two TID rkeys;
+/// a grant retried after a lost answer (the same rkey written again) is
+/// done once; revoking one leaves the other. Each write is in the ledger
+/// with its rkey.
+#[crate::testing::cairn_test]
+async fn the_managed_path_writes_each_grant_at_its_own_key(pool: PgPool) {
+    let did = crate::testing::plc("managedverifier");
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    locus_manages(&a, &did, None);
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        Some(trust()),
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let (s1, s2) = (
+        crate::testing::plc("managedsub1"),
+        crate::testing::plc("managedsub2"),
+    );
+    let done = v
+        .grant(MEMBER, 1, &[item(&s1, "one.test"), item(&s2, "two.test")])
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 2, "{:?}", done.failed);
+    let (u1, u2) = (done.granted[0].uri.clone(), done.granted[1].uri.clone());
+    assert_ne!(u1, u2);
+    for u in [&u1, &u2] {
+        let rkey = u.rsplit('/').next().unwrap();
+        assert!(crate::stubs::pds::locus::is_tid(rkey), "{u}");
+        assert!(a.state()["records"][u].is_object(), "{u}");
+    }
+    assert_eq!(paths(&a, CREATE_RECORD), 0, "no password write");
+    let keyed: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT rkey) FROM labeler_write_pending WHERE collection = $1",
+    )
+    .bind(COLLECTION)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(keyed, 2, "the ledger tells the two writes apart");
+
+    // A retried grant after a lost answer: the record is already there and
+    // is ours, so it is done, once.
+    let rkey = record::next_tid();
+    let fields = Fields {
+        subject: crate::testing::plc("managedsub3"),
+        handle: "three.test".into(),
+        display_name: "Three".into(),
+        created_at: "2026-11-23T00:00:00.000Z".into(),
+    };
+    let first = v.grant_at(MEMBER, 1, &rkey, &fields).await.unwrap();
+    let again = v.grant_at(MEMBER, 1, &rkey, &fields).await.unwrap();
+    assert_eq!(first.uri, again.uri);
+    assert_eq!(first.cid, again.cid);
+    let held = rows(&pool).await;
+    assert_eq!(held.iter().filter(|r| r.uri == first.uri).count(), 1);
+    // Another value at that key is not ours.
+    let other = Fields {
+        handle: "other.test".into(),
+        ..fields.clone()
+    };
+    let refused = v.grant_at(MEMBER, 1, &rkey, &other).await.unwrap_err();
+    assert!(refused.contains(write::ALREADY_EXISTS), "{refused}");
+
+    // Revoking one leaves the other.
+    let r = v
+        .revoke(MEMBER, 1, std::slice::from_ref(&u1), None)
+        .await
+        .unwrap();
+    assert_eq!(r.revoked, vec![u1.clone()], "{:?}", r.failed);
+    assert!(a.state()["records"].get(&u1).is_none());
+    assert!(a.state()["records"][&u2].is_object());
+    let route = store::state(&pool, store::ROUTE_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(route["route"], "locus");
+    // Ozone's per-item refusals.
+    let r = v
+        .revoke(
+            MEMBER,
+            1,
+            &[
+                format!("at://{did}/app.bsky.feed.post/3k"),
+                format!("at://{s1}/{COLLECTION}/3k"),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.failed[0].1, "Only verification records can be revoked");
+    assert!(
+        r.failed[1]
+            .1
+            .starts_with("Cannot revoke verification record")
+    );
+}
+
+/// The managed path falls back to the app password on `KeyNotPinned` (not
+/// remembered) and on `CollectionNotAllowed` (remembered, so the next write
+/// goes straight to the password); with no password either, `503`.
+#[crate::testing::cairn_test]
+async fn the_managed_path_falls_back_to_the_password(pool: PgPool) {
+    let did = crate::testing::plc("fallbackverifier");
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    locus_manages(&a, &did, Some("app-pass"));
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        Some(trust()),
+        Some("app-pass"),
+        Arc::new(Fixed::default()),
+    );
+    // Not pinned.
+    a.update(|s| {
+        if let Some(o) = s["accountCtl"].as_object_mut() {
+            o.remove("pinnedKey");
+        }
+    });
+    let done = v
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("fallbacksub1"), "a.test")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    assert_eq!(paths(&a, CREATE_RECORD), 1, "written with the password");
+    assert!(
+        store::state(&pool, store::ROUTE_KEY)
+            .await
+            .unwrap()
+            .is_none(),
+        "KeyNotPinned is never remembered"
+    );
+
+    // Pinned, but this Locus does not write verification records yet.
+    locus_manages(&a, &did, Some("app-pass"));
+    a.update(|s| s["accountCtl"]["verificationWrites"] = json!(false));
+    let fresh = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        Some(trust()),
+        Some("app-pass"),
+        Arc::new(Fixed::default()),
+    );
+    let done = fresh
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("fallbacksub2"), "b.test")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    assert_eq!(paths(&a, CREATE_RECORD), 2);
+    let route = store::state(&pool, store::ROUTE_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(route["route"], "password", "{route}");
+    let puts = paths(&a, "/xrpc/app.nearhorizon.locus.putLabelerRecord");
+    let done = fresh
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("fallbacksub3"), "c.test")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1);
+    assert_eq!(
+        paths(&a, "/xrpc/app.nearhorizon.locus.putLabelerRecord"),
+        puts,
+        "the remembered answer skips the trust link"
+    );
+
+    // No password and the trust link closed: nothing written, 503.
+    let none = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        Some(trust()),
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let e = none
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("fallbacksub4"), "d.test")],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(e, write::CallError::Unavailable(_)), "{e:?}");
+}
+
+/// A subject already verified in cairn's table (unrevoked, naming its
+/// current handle and display name) is skipped with nothing written; once
+/// its profile changes it is granted again; `handle.invalid` is refused.
+#[crate::testing::cairn_test]
+async fn a_subject_already_verified_here_is_skipped(pool: PgPool) {
+    let did = crate::testing::plc("skipverifier");
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    a.update(|s| {
+        s["accounts"][did.as_str()] = json!({"handle": "verifier.test", "password": "app-pass"});
+    });
+    id.answer(&did, [Reply::json(200, &doc(&did, Some(&a_url)))]);
+    let profiles = Arc::new(Fixed::default());
+    let subject = crate::testing::plc("skipsubject");
+    profiles.set(&subject, "s.test", "Someone");
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        None,
+        Some("app-pass"),
+        profiles.clone(),
+    );
+    let done = v
+        .grant(MEMBER, 1, &[item(&subject, "s.test")])
+        .await
+        .unwrap();
+    assert_eq!(done.granted.len(), 1, "{:?}", done.failed);
+    let again = v
+        .grant(MEMBER, 1, &[item(&subject, "s.test")])
+        .await
+        .unwrap();
+    assert!(again.granted.is_empty() && again.failed.is_empty());
+    assert_eq!(again.skipped, vec![subject.clone()]);
+    assert_eq!(paths(&a, CREATE_RECORD), 1, "nothing written");
+    profiles.set(&subject, "renamed.test", "Someone");
+    let renamed = v
+        .grant(MEMBER, 1, &[item(&subject, "renamed.test")])
+        .await
+        .unwrap();
+    assert_eq!(renamed.granted.len(), 1);
+    let bad = v
+        .grant(
+            MEMBER,
+            1,
+            &[item(&crate::testing::plc("skipsubject2"), "handle.invalid")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.failed[0].1, "Cannot verify with invalid handle");
+    // Each grant has its audit row on the acting labeler's chain.
+    let audits: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM config_change WHERE kind = $1 AND labeler_id = 1")
+            .bind(store::GRANTED)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audits, 2);
+    assert!(crate::db::audit::verify(&pool).await.unwrap().is_clean());
+}
+
+/// `[verification]`: off without `did` and `login_url`; one without the
+/// other, or a bad value, fails the load; a trailing slash on `login_url`
+/// is dropped.
+#[test]
+fn the_section_takes_did_and_login_url_together() {
+    let load = |section: &str| {
+        let text = format!(
+            "[service]\ndid = \"did:web:mod.example\"\npublic_url = \"https://mod.example\"\n{}\n\
+             [prism]\ndid = \"did:web:prism.example\"\n[ui]\noauth_key_path = \"/k\"\n{section}\n",
+            crate::testing::PRIVATE_LABELER_TOML
+        );
+        crate::config::load(&text, &|n| {
+            (n == "CAIRN_DATABASE_URL").then(|| "postgres://u@h/d".to_owned())
+        })
+    };
+    assert_eq!(load("").unwrap().config.verification, None);
+    let did = "did:plc:sectionverifierzaaaaaaa";
+    let ok = load(&format!(
+        "[verification]\ndid = \"{did}\"\nlogin_url = \"https://bsky.social/\"\n\
+         issuers_to_index = [\"{did}\"]\njetstream_url = \"wss://jet.example/subscribe\"\n"
+    ))
+    .unwrap()
+    .config
+    .verification
+    .unwrap();
+    assert_eq!(ok.login_url.as_str(), "https://bsky.social");
+    assert!(!ok.every_issuer());
+    for bad in [
+        format!("[verification]\ndid = \"{did}\"\n"),
+        "[verification]\nlogin_url = \"https://bsky.social\"\n".to_owned(),
+        format!("[verification]\ndid = \"{did}\"\nlogin_url = \"http://bsky.social\"\n"),
+        format!(
+            "[verification]\ndid = \"{did}\"\nlogin_url = \"https://bsky.social\"\nissuers_to_index = [\"x\"]\n"
+        ),
+        "[verification]\ndid = \"nope\"\nlogin_url = \"https://bsky.social\"\n".to_owned(),
+    ] {
+        assert!(load(&bad).is_err(), "{bad}");
+    }
+}
+
+async fn until<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..100 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out: {what}");
+}
+
+fn create_frame(issuer: &str, rkey: &str, t: i64, subject: &str) -> Value {
+    json!({"did": issuer, "time_us": t, "kind": "commit",
+           "commit": {"rev": "3k", "operation": "create", "collection": COLLECTION, "rkey": rkey,
+                      "cid": "bafyreiverificationcid",
+                      "record": {"$type": COLLECTION, "subject": subject, "handle": "s.test",
+                                 "displayName": "S", "createdAt": "2026-11-23T00:00:00.000Z"}}})
+}
+
+/// Every-issuer mode: the listener subscribes with no `wantedDids`; a
+/// create and a delete from an issuer that is neither the verifier nor
+/// listed index a row and then revoke it (`revoked_by` the issuer), the
+/// `#identity` and `#account` frames between write nothing, and the cursor
+/// follows the verification commits. A restart resumes from the cursor.
+#[crate::testing::cairn_test]
+async fn the_listener_indexes_every_issuer(pool: PgPool) {
+    let did = crate::testing::plc("listenverifier");
+    let id = Identity::start().await;
+    let ctl = Ctl::new(crate::stubs::jetstream::initial());
+    let (addr, _) = crate::stubs::spawn(
+        crate::stubs::jetstream::router(ctl.clone()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await;
+    let base = url::Url::parse(&format!(
+        "ws://{addr}{}",
+        crate::stubs::jetstream::SUBSCRIBE
+    ))
+    .unwrap();
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, "https://login.example"),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let policy = FetchPolicy {
+        allow_http: true,
+        allow_private: true,
+    };
+    let task = tokio::spawn(listener::run(v.clone(), base.clone(), policy));
+    let c = &ctl;
+    until(
+        "the listener connects",
+        || async move { !c.log().is_empty() },
+    )
+    .await;
+    let q = ctl.log()[0]["query"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        q.contains("wantedCollections=app.bsky.graph.verification"),
+        "{q}"
+    );
+    assert!(!q.contains("wantedDids"), "every issuer: {q}");
+    assert!(!q.contains("cursor"), "live on the first start: {q}");
+
+    let issuer = crate::testing::plc("otherissuer");
+    let rkey = record::next_tid();
+    let uri = record::uri(&issuer, &rkey);
+    crate::stubs::jetstream::push(
+        &ctl,
+        create_frame(&issuer, &rkey, 100, "did:plc:szaaaaaaaaaaaaaaaaaaaaaa"),
+    );
+    let (p, u) = (&pool, uri.as_str());
+    until("the create is indexed", || async move {
+        store::by_uri(p, u).await.unwrap().is_some()
+    })
+    .await;
+    crate::stubs::jetstream::push(
+        &ctl,
+        json!({"did": issuer, "time_us": 101, "kind": "identity", "identity": {}}),
+    );
+    crate::stubs::jetstream::push(
+        &ctl,
+        json!({"did": issuer, "time_us": 102, "kind": "account", "account": {"active": true}}),
+    );
+    crate::stubs::jetstream::push(
+        &ctl,
+        json!({"did": issuer, "time_us": 103, "kind": "commit",
+               "commit": {"rev": "3l", "operation": "delete", "collection": COLLECTION, "rkey": rkey}}),
+    );
+    until("the delete revokes the row", || async move {
+        store::by_uri(p, u)
+            .await
+            .unwrap()
+            .is_some_and(|r| r.revoked_at.is_some())
+    })
+    .await;
+    let row = store::by_uri(&pool, &uri).await.unwrap().unwrap();
+    assert_eq!(row.revoked_by.as_deref(), Some(issuer.as_str()));
+    assert_eq!(row.revoke_reason, None);
+    assert_eq!(rows(&pool).await.len(), 1, "the other frames wrote nothing");
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(103));
+    // An invalid create is skipped and does not move the cursor.
+    let mut bad = create_frame(
+        &issuer,
+        &record::next_tid(),
+        200,
+        "did:plc:szaaaaaaaaaaaaaaaaaaaaaa",
+    );
+    bad["commit"]["record"]
+        .as_object_mut()
+        .unwrap()
+        .remove("displayName");
+    assert_eq!(
+        listener::apply(&v, &bad.to_string()).await.unwrap(),
+        listener::Applied::Invalid
+    );
+    assert_eq!(store::cursor(&pool).await.unwrap(), Some(103));
+
+    // A dropped connection resumes from the stored cursor.
+    ctl.update(|s| s["generation"] = json!(1));
+    until(
+        "the listener reconnects",
+        || async move { c.log().len() >= 2 },
+    )
+    .await;
+    let q = ctl.log()[1]["query"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(q.contains("cursor=103"), "{q}");
+    task.abort();
+}
+
+/// Listed mode: `wantedDids` is the list plus the verifier.
+#[tokio::test]
+async fn the_listed_mode_subscribes_to_the_list_and_the_verifier() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://u@h/d")
+        .unwrap();
+    let id = Identity::start().await;
+    let did = "did:plc:listedverifierzaaaaaaaaa";
+    let issuer = "did:plc:listedissuerzaaaaaaaaaaa";
+    let mut c = config(did, "https://login.example");
+    c.issuers_to_index = vec![Did::parse(issuer).unwrap()];
+    let v = verifier(&pool, &id, c, None, None, Arc::new(Fixed::default()));
+    let base = url::Url::parse("wss://jetstream.example/subscribe").unwrap();
+    let u = listener::subscribe_url(&v, &base, Some(42));
+    let pairs: Vec<(String, String)> = u.query_pairs().into_owned().collect();
+    let wanted: Vec<&str> = pairs
+        .iter()
+        .filter(|(k, _)| k == "wantedDids")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(wanted, vec![issuer, did], "the list, then the verifier");
+    assert!(pairs.contains(&("cursor".to_owned(), "42".to_owned())));
+    assert!(pairs.contains(&("wantedCollections".to_owned(), COLLECTION.to_owned())));
+}
+
+/// The reconcile lists the verifier's repo and each issuer holding a row, at
+/// each one's PDS: a missing row is added, a row whose record is gone is
+/// revoked, an invalid record is skipped, and an issuer whose listing fails
+/// keeps its rows as they were. A run stopped before an issuer's listing
+/// applies none of it, keeps `verification_reconcile_after`, and lists that
+/// issuer first next time.
+#[crate::testing::cairn_test]
+async fn the_reconcile_lists_every_known_repo(pool: PgPool) {
+    let did = crate::testing::plc("reconcileverifier");
+    let (b_did, c_did) = (
+        crate::testing::plc("reconcileb"),
+        crate::testing::plc("reconcilec"),
+    );
+    let id = Identity::start().await;
+    let (a, a_url) = pds().await;
+    for d in [&did, &b_did] {
+        id.answer(d, [Reply::json(200, &doc(d, Some(&a_url)))]);
+    }
+    id.answer(&c_did, [Reply::status(404)]);
+    let v = verifier(
+        &pool,
+        &id,
+        config(&did, &a_url),
+        None,
+        None,
+        Arc::new(Fixed::default()),
+    );
+    let rec = |subject: &str| {
+        json!({"$type": COLLECTION, "subject": subject, "handle": "s.test", "displayName": "S",
+               "createdAt": "2026-11-23T00:00:00.000Z"})
+    };
+    let fields = |subject: &str| Fields {
+        subject: subject.to_owned(),
+        handle: "s.test".into(),
+        display_name: "S".into(),
+        created_at: "2026-11-23T00:00:00.000Z".into(),
+    };
+    let sub = "did:plc:szaaaaaaaaaaaaaaaaaaaaaa";
+    // The verifier: one record listed and not held; one held whose record is gone.
+    let (v_new, v_gone) = (
+        record::uri(&did, &record::next_tid()),
+        record::uri(&did, &record::next_tid()),
+    );
+    // B: one held and listed, one listed and invalid, one held and gone.
+    let (b_kept, b_bad, b_gone) = (
+        record::uri(&b_did, &record::next_tid()),
+        record::uri(&b_did, &record::next_tid()),
+        record::uri(&b_did, &record::next_tid()),
+    );
+    // C: one held, its DID does not resolve.
+    let c_held = record::uri(&c_did, &record::next_tid());
+    a.update(|s| {
+        s["records"][&v_new] = json!({"cid": "bafyreia", "value": rec(sub)});
+        s["records"][&b_kept] = json!({"cid": "bafyreib", "value": rec(sub)});
+        s["records"][&b_bad] =
+            json!({"cid": "bafyreic", "value": {"$type": COLLECTION, "subject": sub}});
+    });
+    for (u, issuer) in [
+        (&v_gone, &did),
+        (&b_kept, &b_did),
+        (&b_gone, &b_did),
+        (&c_held, &c_did),
+    ] {
+        store::insert_indexed(&pool, u, "bafyreiold", issuer, &fields(sub))
+            .await
+            .unwrap();
+    }
+    let run = reconcile::run_once(&v, reconcile::Budget::default())
+        .await
+        .unwrap();
+    assert!(
+        run.listed.contains(&did) && run.listed.contains(&b_did),
+        "{run:?}"
+    );
+    assert_eq!(run.failed, vec![c_did.clone()]);
+    let revoked = |u: &str| {
+        let pool = pool.clone();
+        let u = u.to_owned();
+        async move {
+            store::by_uri(&pool, &u)
+                .await
+                .unwrap()
+                .map(|r| r.revoked_at.is_some())
+        }
+    };
+    assert_eq!(revoked(&v_new).await, Some(false), "added");
+    assert_eq!(revoked(&v_gone).await, Some(true), "revoked");
+    assert_eq!(revoked(&b_kept).await, Some(false));
+    assert_eq!(revoked(&b_bad).await, None, "the invalid record is skipped");
+    assert_eq!(revoked(&b_gone).await, Some(true));
+    assert_eq!(
+        revoked(&c_held).await,
+        Some(false),
+        "a failed listing changes nothing"
+    );
+    let gone = store::by_uri(&pool, &b_gone).await.unwrap().unwrap();
+    assert_eq!(gone.revoked_by.as_deref(), Some(b_did.as_str()));
+
+    // A run whose stop comes before the first issuer: nothing of it is
+    // applied, the start point is kept, and it is listed first next time.
+    let after = store::state(&pool, store::AFTER_KEY).await.unwrap();
+    a.update(|s| {
+        if let Some(o) = s["records"].as_object_mut() {
+            o.remove(&b_kept);
+        }
+    });
+    let stopped = reconcile::run_once(
+        &v,
+        reconcile::Budget {
+            issuers: 2_000,
+            duration: Duration::ZERO,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        stopped.listed.contains(&did),
+        "the verifier's repo is never cut"
+    );
+    let first = stopped.interrupted.clone().unwrap();
+    assert_eq!(store::state(&pool, store::AFTER_KEY).await.unwrap(), after);
+    assert_eq!(
+        revoked(&b_kept).await,
+        Some(false),
+        "nothing of the cut listing applied"
+    );
+    let state = store::state(&pool, store::RECONCILE_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["interruptedLast"], json!(first));
+    let next = reconcile::run_once(&v, reconcile::Budget::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        next.listed.get(1),
+        Some(&first),
+        "listed first, after the verifier"
+    );
+}

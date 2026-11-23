@@ -1412,6 +1412,35 @@ async fn a_conversation_tag_expires_off_the_conversation(pool: PgPool) {
     assert!(rows[1].1.is_empty(), "{rows:?}");
 }
 
+/// A message's expiring tag expires off the message's status (its rows are
+/// kept by the message's key, not dropped as an unknown record).
+#[crate::testing::cairn_test]
+async fn a_message_tag_expires_off_the_message(pool: PgPool) {
+    crate::testing::labelers::contract_uniqueness(&pool).await;
+    let m = Subject::message(DID, "c1", "m1").unwrap();
+    let mut tag = Event::new(EventType::Tag, m.clone(), MOD);
+    tag.add_tags = vec!["t".into()];
+    tag.duration_in_hours = Some(1);
+    write(&pool, &tag).await.unwrap();
+    sqlx::query("UPDATE expiring_tag SET expires_at = clock_timestamp() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let groups = crate::model::expiring_tags::due_groups(&pool)
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].key, m.status_key());
+    assert!(
+        crate::model::expiring_tags::expire_group(&pool, &groups[0])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(stored(&pool, &m).await.unwrap().tags, Vec::<String>::new());
+    assert_eq!(count(&pool, "expiring_tag").await, 0);
+}
+
 /// The acknowledge cascade takes the DID's conversation statuses too.
 #[crate::testing::cairn_test]
 async fn the_cascade_acknowledges_a_conversation(pool: PgPool) {

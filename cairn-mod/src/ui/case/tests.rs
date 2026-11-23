@@ -436,6 +436,62 @@ async fn a_private_posts_excerpt_is_the_teams_only(pool: PgPool) {
     assert!(!format!("{outsider:?}").contains(MARK_TEXT));
 }
 
+/// A hidden post's case (every work layout's) carries its text and its
+/// media for a team member, triage included; the not-shown line for anyone
+/// else; with no version held, the no-copy line.
+#[cfg(feature = "umbrae")]
+#[crate::testing::cairn_test]
+async fn a_hidden_posts_case_content_is_the_teams_only(pool: PgPool) {
+    use crate::model::record::{check_version, encode_block, value_from_json};
+    let author = "did:plc:casehiddenauthorzaaaaaaa";
+    let triage = "did:plc:casehiddentriagezaaaaaaa";
+    let image = "bafkreihwihm6kpd6zuwhhlro75p5qks5qtrcu55jp3gddbfjsieiv7wuka";
+    let uri = |rkey: &str| {
+        format!(
+            "at://did:plc:ownerzaaaaaaaaaaaaaaaaaa/space/tools.umbrae.space/3kgroupaaaaa2/{author}/tools.umbrae.post/{rkey}"
+        )
+    };
+    let held = uri("3kpostaaaaaa2");
+    let value = json!({"$type": "tools.umbrae.post", "text": "case hidden words",
+        "createdAt": "2026-11-15T10:00:00.000Z",
+        "embed": {"$type": "app.bsky.embed.images", "images": [{"alt": "",
+            "image": {"$type": "blob", "ref": {"$link": image},
+                      "mimeType": "image/png", "size": 1}}]}});
+    sqlx::query(
+        "INSERT INTO subject_snapshot
+             (uri, did, cid, value_cbor, source, cid_source, provenance, e5_fallback,
+              fetched_at, observed_at)
+         VALUES ($1, $2, $3, $4, 'prism_index', 'given', 'index', false,
+                 clock_timestamp(), clock_timestamp())",
+    )
+    .bind(&held)
+    .bind(author)
+    .bind(check_version(&value, None).unwrap().cid.canonical())
+    .bind(encode_block(&value_from_json(&value).unwrap()).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    add_member(&pool, triage, Role::Triage).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let subject = Subject::hidden(&held).unwrap();
+
+    let team = Viewing::of(&mut c, triage).await.unwrap();
+    let (who, excerpt, media) = content(&mut c, &subject, team).await.unwrap();
+    assert_eq!(who.did, author);
+    assert_eq!(excerpt, "case hidden words");
+    assert_eq!(media.len(), 1);
+    assert_eq!(media[0].src, format!("/ui/media/hidden/{author}/{image}"));
+
+    let off = Viewing::of(&mut c, OTHER).await.unwrap();
+    let (_, excerpt, media) = content(&mut c, &subject, off).await.unwrap();
+    assert_eq!(excerpt, preview::NOT_SHOWN);
+    assert!(media.is_empty());
+
+    let unheld = Subject::hidden(&uri("3kpostaaaaaa3")).unwrap();
+    let (_, excerpt, _) = content(&mut c, &unheld, team).await.unwrap();
+    assert_eq!(excerpt, preview::NO_COPY);
+}
+
 #[test]
 fn every_event_and_activity_has_a_sentence() {
     let by = "did:plc:modzaaaaaaaaaaaaaaaaaaaa";

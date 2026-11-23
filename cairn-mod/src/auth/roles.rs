@@ -730,8 +730,31 @@ const fn held(site: &'static str, holders: &'static [Role], permission: Permissi
 /// (`the_built_in_roles_reproduce_every_call_site`).
 pub const CALL_SITES: &[CallSite] = {
     use Permission as P;
-    use Role::{Admin as A, Moderator as M, Triage as T};
+    use Role::{Admin as A, Moderator as M, Triage as T, Verifier as V};
     &[
+        // Verification: the origin's labeler on the wire, the switcher's in
+        // the UI.
+        held(
+            "xrpc/verification.rs grantVerifications, revokeVerifications",
+            &[A, V],
+            P::VerificationManage,
+        ),
+        site("xrpc/verification.rs listVerifications", T, P::CasesView),
+        held(
+            "ui/verification.rs Grant, Bulk grant and Revoke (the Verifications screen and the subject's Verification card)",
+            &[A, V],
+            P::VerificationManage,
+        ),
+        held(
+            "ui/verification.rs Configure → Verification (read-only, verification.manage on any labeler)",
+            &[A, V],
+            P::VerificationManage,
+        ),
+        site(
+            "ui/verification.rs the trust note (labeler.setup on the primary)",
+            A,
+            P::LabelerSetup,
+        ),
         // xrpc
         site(
             "xrpc/emit_event.rs authorize: takedown, reverseTakedown",
@@ -799,6 +822,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         site("xrpc/get_subjects.rs getSubjects", T, P::CasesView),
         site(
+            "xrpc/chat.rs getMessageContext, getConvo, getConvos, getConvoMembers, getActorMetadata",
+            T,
+            P::CasesView,
+        ),
+        site(
             "xrpc/moderation.rs reads (queryStatuses, queryEvents, getEvent, getRecord(s), getRepo(s), searchRepos)",
             T,
             P::CasesView,
@@ -821,6 +849,11 @@ pub const CALL_SITES: &[CallSite] = {
         ),
         held(
             "auth/roles.rs message_context_window: getMessageContext's window above 0",
+            &[A, M],
+            P::ChatContext,
+        ),
+        held(
+            "ui/chat.rs Load context: the window above 0 (message_context_window)",
             &[A, M],
             P::ChatContext,
         ),

@@ -49,7 +49,9 @@
 //! - [`visibility`]: the labeler gate, which answers a member who does not
 //!   see a labeler as for an unknown id;
 //! - [`handles`]: every account on every screen shown by its verified
-//!   handle, the DID as its tooltip.
+//!   handle, the DID as its tooltip;
+//! - [`mod@verification`]: Configure → Verification, the Verifications
+//!   screen and an account's Verification card.
 //!
 //! **Look:** the Aurora Locus admin layout: a sidebar
 //! menu beside the page (`nav.html`), the status lines as banners at the top
@@ -73,7 +75,8 @@
 //! `delete`, `route`, `join` and `leave` posts, `GET /ui/analytics`,
 //! `GET /ui/analytics/detail`, `POST /ui/analytics/refresh`,
 //! `GET /ui/events`, `GET /ui/team`, `POST /ui/team/role`,
-//! `GET /ui/subject`, `GET /ui/subject/refresh`, `POST /ui/subject/action`,
+//! `GET /ui/subject`, `GET /ui/subject/refresh`, `GET /ui/subject/chat`,
+//! `POST /ui/subject/action`,
 //! `GET /ui/subject/suspension-warning`, `GET /ui/subject/strike-preview`,
 //! `POST /ui/subject/strike-retry`, `POST /ui/subject/reread`,
 //! `POST /ui/capture`, `GET /ui/context`,
@@ -94,6 +97,7 @@ pub mod assets;
 pub mod automated;
 pub mod capture;
 pub mod case;
+pub mod chat;
 pub mod communication;
 pub mod compose;
 pub mod configure;
@@ -137,6 +141,7 @@ pub mod subject;
 pub mod team;
 #[cfg(feature = "umbrae")]
 pub mod umbrae_audiences;
+pub mod verification;
 pub mod visibility;
 pub mod who;
 pub mod work;
@@ -646,6 +651,24 @@ fn routes(state: UiState) -> Router {
         .route("/ui/team/roster", axum::routing::post(team::set_roster))
         .route("/ui/team/remove", axum::routing::post(team::remove))
         .route(team::SWITCH_PATH, get(team::switcher).post(team::switch))
+        .route(verification::CONFIGURE_PATH, get(verification::configure))
+        .route(
+            verification::NOTE_PATH,
+            axum::routing::post(verification::save_note),
+        )
+        .route(verification::LIST_PATH, get(verification::list))
+        .route(
+            verification::GRANT_PATH,
+            axum::routing::post(verification::grant),
+        )
+        .route(
+            verification::BULK_PATH,
+            axum::routing::post(verification::bulk),
+        )
+        .route(
+            verification::REVOKE_PATH,
+            axum::routing::post(verification::revoke),
+        )
         .route(roles_tab::ROLES_PATH, get(roles_tab::screen))
         .route("/ui/roles/create", axum::routing::post(roles_tab::create))
         .route("/ui/roles/update", axum::routing::post(roles_tab::update))
@@ -654,6 +677,7 @@ fn routes(state: UiState) -> Router {
         .route("/ui/roles/wire", axum::routing::post(roles_tab::wire))
         .route("/ui/subject", get(subject::subject))
         .route("/ui/subject/refresh", get(subject::refresh))
+        .route(chat::CONTEXT_PATH, get(chat::context))
         .route(inbox::INBOX_PATH, get(inbox::inbox))
         .route(standing::STANDING_PATH, get(standing::standing))
         .route(inbox::APPEAL_PATH, axum::routing::post(inbox::appeal))

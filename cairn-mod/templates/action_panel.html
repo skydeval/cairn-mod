@@ -1,6 +1,7 @@
 <section id="action-panel" class="card actions" hx-target="this">
 <h2>{% if report.is_some() %}{% let card_label = "Actions" %}{% include "layout_grip.html" %}{% endif %}Actions</h2>
 <p class="acting-as">Acting as {{ panel.labeler_name }}</p>
+{% if !panel.account_link.is_empty() %}<p class="account-link"><a href="{{ panel.account_link }}">{{ panel.account_link_text }}</a></p>{% endif %}
 {% for fl in panel.flags %}<p class="flagged">Flagged to {{ fl.target }}{% if !fl.state.is_empty() %} (its case: {{ fl.state }}){% endif %}</p>
 {% endfor %}
 {% macro hidden(action) %}<input type="hidden" name="csrf" value="{{ panel.csrf }}">
@@ -55,6 +56,7 @@
 {% call comment_input() %}{% call report_fields(true, "this") %}<button>Resolve appeal</button></form></details>
 {% if panel.can_label %}
 {% call drawer("label", "Label", "Apply labels to the subject or remove those in force.") %}<form method="post" action="{% call target() %}" class="action-label" hx-post="{% call target() %}">{% call hidden("modEventLabel") %}
+{% if panel.labels_account %}<p class="muted labels-account">{{ crate::ui::actions::LABELS_ACCOUNT }}</p>{% endif %}
 <fieldset class="label-choices"><legend>Add labels</legend>{% for c in panel.label_choices %}<label title="{{ c.name }} ({{ c.severity }})"><input type="checkbox" name="create" value="{{ c.val }}"> {{ c.val }}</label>
 {% endfor %}</fieldset>
 <fieldset class="label-negations"><legend>Remove labels</legend>{% for v in panel.negations %}<label><input type="checkbox" name="negate" value="{{ v }}"> <code>{{ v }}</code></label>
@@ -75,7 +77,7 @@
 {% call drawer("unmute", "Unmute", "Let the subject's reports reach the queues again.") %}<form method="post" action="{% call target() %}" class="action-unmute" hx-post="{% call target() %}">{% call hidden("modEventUnmute") %}
 {% call comment_input() %}{% call report_fields(false, "this") %}<button>Unmute</button></form></details>
 {% endif %}
-{% if panel.can_takedown %}{% if panel.takendown %}
+{% if panel.can_takedown && !panel.is_message %}{% if panel.takendown %}
 {% call drawer("reverse", "Reverse takedown", "Lift the takedown and restore the subject.") %}<form method="post" action="{% call target() %}" class="action-reverse" hx-post="{% call target() %}">{% call hidden("modEventReverseTakedown") %}
 {% for l in panel.reversal_preview %}<p class="strike-preview">{{ l }}</p>
 {% endfor %}{% if panel.scheduled_pending > 0 %}<label class="cancel-scheduled"><input type="checkbox" name="cancel_scheduled" checked> Also cancel {{ panel.scheduled_pending }} scheduled takedown(s) on this account</label>

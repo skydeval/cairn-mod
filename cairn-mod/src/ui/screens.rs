@@ -181,6 +181,8 @@ pub struct QueueLine {
     pub muted: bool,
     /// The DID's active strikes, when it has any recorded.
     pub strikes: String,
+    /// A message or a conversation (the chat badge).
+    pub chat: bool,
 }
 
 /// The permanent assignees of the non-closed report tickets (`open`,
@@ -374,6 +376,7 @@ pub async fn queue(
                 .active_strike_count
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
+            chat: r.key.is_chat(),
         })
         .collect();
     let page_of = |cursor: &str| {

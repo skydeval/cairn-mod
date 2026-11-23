@@ -610,6 +610,35 @@ fn umbrae_and_hidden_post_keys() {
     }
 }
 
+/// `[chat]`: both keys or neither; an http URL or a bad DID is exit 78.
+#[test]
+fn chat_url_and_did_come_together() {
+    assert_eq!(ok(MINIMAL).config.chat, None);
+    let l = ok(&with(
+        "[chat]\nurl = \"https://api.bsky.chat\"\ndid = \"did:web:api.bsky.chat\"",
+    ));
+    assert!(l.set_aside.is_empty(), "{:?}", l.set_aside);
+    let c = l.config.chat.unwrap();
+    assert_eq!(c.url.as_str(), "https://api.bsky.chat");
+    assert_eq!(c.did.as_str(), "did:web:api.bsky.chat");
+    for (extra, key) in [
+        ("[chat]\nurl = \"https://api.bsky.chat\"", "chat.did"),
+        ("[chat]\ndid = \"did:web:api.bsky.chat\"", "chat.url"),
+        (
+            "[chat]\nurl = \"http://api.bsky.chat\"\ndid = \"did:web:api.bsky.chat\"",
+            "chat.url",
+        ),
+        (
+            "[chat]\nurl = \"https://api.bsky.chat\"\ndid = \"api.bsky.chat\"",
+            "chat.did",
+        ),
+    ] {
+        let e = err(&with(extra));
+        assert_eq!(e.exit_code(), 78, "{extra}");
+        assert!(e.to_string().contains(key), "{e}");
+    }
+}
+
 /// `[service] profile_link`: default the Bluesky profile; an https template
 /// with `{actor}` once loads as written; anything else is exit 78.
 #[test]

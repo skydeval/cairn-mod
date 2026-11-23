@@ -137,3 +137,58 @@ async fn resolve_on_an_account_lists_the_empty_convo_report(pool: PgPool) {
             .collect();
     assert_eq!(on_c2, vec![other]);
 }
+
+/// A message's panel offers no label and no takedown, and links to the
+/// sender's account; a conversation's label form says it labels the
+/// account. An account's panel has neither.
+#[test]
+fn chat_panels_offer_only_what_the_server_takes() {
+    use askama::Template;
+
+    use super::actions::{ActionPanel, ActionPanelTemplate, LABELS_ACCOUNT, LabelerFacts};
+    use crate::auth::roles::{Grants, Role};
+    let facts = LabelerFacts {
+        name: "Primary".into(),
+        moderation: true,
+        twin: true,
+        umbrae_id: None,
+        loadable: true,
+    };
+    let role = Grants::from(Role::Moderator);
+    let html = |p: &ActionPanel| {
+        ActionPanelTemplate {
+            panel: p,
+            report: None,
+        }
+        .render()
+        .unwrap()
+    };
+    let m = ActionPanel::flags(
+        role,
+        "t",
+        &Subject::message(DID, "c1", "m1").unwrap(),
+        &facts,
+    );
+    assert!(!m.can_label && m.is_message && m.can_mute);
+    assert_eq!(m.account_link_text, "Act on the sender's account");
+    assert!(
+        m.account_link.contains("subject=did%3Aplc%3Achatforms"),
+        "{}",
+        m.account_link
+    );
+    let page = html(&m);
+    assert!(
+        page.contains("Act on the sender&#x27;s account")
+            || page.contains("Act on the sender's account")
+    );
+    assert!(!page.contains("action-takedown") && !page.contains("action-label"));
+
+    let c = ActionPanel::flags(role, "t", &Subject::convo(DID, "c1").unwrap(), &facts);
+    assert!(c.can_label && c.can_takedown && c.labels_account);
+    assert_eq!(c.account_link_text, "Act on the account");
+    assert!(html(&c).contains(LABELS_ACCOUNT));
+
+    let a = ActionPanel::flags(role, "t", &Subject::account(DID).unwrap(), &facts);
+    assert!(a.account_link.is_empty() && !a.labels_account);
+    assert!(!html(&a).contains(LABELS_ACCOUNT));
+}

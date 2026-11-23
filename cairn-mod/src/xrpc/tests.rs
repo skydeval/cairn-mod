@@ -67,6 +67,7 @@ pub(crate) async fn env_of(pool: &PgPool, config: crate::config::Config) -> Env 
         doc_check: Arc::default(),
         reasons: crate::model::reasons::ReasonList::default_list().into(),
         chat_gate: crate::xrpc::ChatGate::open(),
+        chat: None,
         stop: crate::outside::Stop::default(),
         divert: None,
     };
