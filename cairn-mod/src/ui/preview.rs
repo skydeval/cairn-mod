@@ -37,6 +37,18 @@
 //!   ([`crate::media::private::private_path`]); a block that does not decode
 //!   says so. Decoded content lives only in this response. A viewer
 //!   who is not on the moderation team sees that it is not shown;
+//! - **an Umbrae hidden post** shows from the versions cairn holds (read
+//!   from E5, never a public source), each read by Umbrae's own record rules
+//!   (`private_labeler::hidden::read`): its text, facets, embed and
+//!   languages, its media through cairn's hidden media path
+//!   ([`crate::media::hidden::hidden_path`]), its author its `<author>`
+//!   segment (never the Umbrae's owner). With no version held the card says
+//!   cairn holds no copy of it yet; a version Umbrae's rules refuse (and any
+//!   version, in a build without Umbrae support) says so. A hidden repost
+//!   says it is a repost; its post shows in the Reposted post section and,
+//!   on a work layout, inside the case ([`Preview::reposted`]). As for a
+//!   private post, only the moderation team sees the content; anyone else
+//!   sees [`NOT_SHOWN`];
 //! - **an account** shows its profile card (display name, handle, avatar,
 //!   bio) where cairn captured the profile record, else its handle and DID.
 //!
@@ -44,6 +56,9 @@
 //! safe.
 
 #![deny(clippy::wildcard_enum_match_arm)]
+
+#[cfg(all(test, feature = "umbrae"))]
+mod hidden_tests;
 
 use askama::Template;
 use chrono::{DateTime, Utc};
@@ -53,7 +68,9 @@ use sqlx::PgConnection;
 use super::subject::SubjectView;
 use crate::model::cid::BlobCid;
 use crate::model::record::{decode_block, value_to_json};
-use crate::model::subject::{Subject, SubjectKind};
+use crate::model::subject::{
+    HiddenKind, Subject, SubjectKind, hidden_author_segment, is_hidden_uri,
+};
 use crate::xrpc::compat;
 
 /// A profile record's path under its DID.
@@ -64,6 +81,46 @@ pub const ANCESTORS: usize = 2;
 
 /// A private post the viewer may not read (not on the moderation team).
 pub const NOT_SHOWN: &str = "A private post. Its content is shown to the moderation team only.";
+
+/// A hidden post cairn holds no version of.
+pub const NO_COPY: &str = "cairn holds no copy of this post yet.";
+
+/// A hidden version Umbrae's rules do not read as a post or a repost.
+pub const REFUSED: &str = "cairn does not read this stored version as an Umbrae post.";
+
+/// Which media path a post's blobs load from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaTier {
+    /// The public path.
+    Public,
+    /// The private path (a private post's).
+    Private,
+    /// The hidden path (an Umbrae hidden post's).
+    Hidden,
+}
+
+/// Why a stored version shows no content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// The block does not decode.
+    Block,
+    /// A hidden version Umbrae's rules refuse.
+    Refused,
+    /// A hidden repost: no text of its own (only a build with Umbrae
+    /// support reads one).
+    #[cfg_attr(not(feature = "umbrae"), allow(dead_code))]
+    Repost,
+}
+
+/// The author of `uri`: a hidden post's `<author>` segment (never the
+/// Umbrae's owner, its URI's authority; empty when it has none), else the
+/// URI's authority.
+pub fn author_of(uri: &str) -> String {
+    if is_hidden_uri(uri) {
+        return hidden_author_segment(uri).unwrap_or_default().to_owned();
+    }
+    crate::ui::nav::account_of(uri)
+}
 
 /// One run of a post's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +237,13 @@ pub struct PostCard {
     pub quote: Option<Quote>,
     /// A private-tier post (shown decoded).
     pub private: bool,
-    /// A private post this viewer may not read ([`NOT_SHOWN`]).
+    /// An Umbrae hidden post or repost.
+    pub umbrae: bool,
+    /// A hidden repost (no text of its own).
+    pub repost: bool,
+    /// A hidden version Umbrae's rules refuse ([`REFUSED`]).
+    pub refused: bool,
+    /// A private or hidden post this viewer may not read ([`NOT_SHOWN`]).
     pub hidden: bool,
     /// Notes on the decoded content (a dropped field, clear fields that
     /// disagree with it).
@@ -207,8 +270,15 @@ pub struct ThreadPost {
 /// The Post card.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preview {
-    /// A record (else an account's profile card).
+    /// A record or a hidden post (else an account's profile card).
     pub is_record: bool,
+    /// An Umbrae hidden post or repost: with no version held the card says
+    /// [`NO_COPY`].
+    pub umbrae: bool,
+    /// A hidden repost's post, for the moderation team (a work layout's
+    /// case shows it; the subject screen's Reposted post section does
+    /// there).
+    pub reposted: Option<ThreadPost>,
     /// The author, or the account.
     pub author: Author,
     /// The record's collection, or empty.
@@ -289,19 +359,19 @@ impl Viewing {
 }
 
 /// cairn's media path of a blob ref (`{$type: blob, ref: {$link}}` or the
-/// legacy `{cid}`) of `did`: the public path, or the private one for a
-/// private post's.
-fn blob_src(did: &str, v: &Value, private: bool) -> Option<String> {
+/// legacy `{cid}`) of `did`: the public path, the private one for a
+/// private post's, the hidden one for a hidden post's.
+fn blob_src(did: &str, v: &Value, tier: MediaTier) -> Option<String> {
     let link = v
         .get("ref")
         .and_then(|r| r.get("$link"))
         .and_then(Value::as_str)
         .or_else(|| v.get("cid").and_then(Value::as_str))?;
     let cid = BlobCid::parse(link).ok()?;
-    Some(if private {
-        crate::media::private::private_path(did, &cid)
-    } else {
-        crate::media::gate::public_path(did, &cid)
+    Some(match tier {
+        MediaTier::Private => crate::media::private::private_path(did, &cid),
+        MediaTier::Hidden => crate::media::hidden::hidden_path(did, &cid),
+        MediaTier::Public => crate::media::gate::public_path(did, &cid),
     })
 }
 
@@ -464,11 +534,56 @@ fn collection_of(uri: &str) -> &str {
     compat::split_uri(uri).map_or("", |(_, c, _)| c)
 }
 
+/// A hidden post's stored value as Umbrae's rules read it: its text,
+/// `createdAt` and languages from that reading, beside the facets, embed and
+/// reply the same rules checked.
+#[cfg(feature = "umbrae")]
+fn hidden_value(uri: &str, mut value: Value) -> Result<Value, Unread> {
+    use crate::private_labeler::hidden::{HiddenRead, read};
+    match read(uri, &value) {
+        HiddenRead::Post(p) => {
+            if let Some(m) = value.as_object_mut() {
+                m.insert("text".to_owned(), Value::String(p.text));
+                m.insert("createdAt".to_owned(), Value::String(p.created_at));
+                if p.langs.is_empty() {
+                    m.remove("langs");
+                } else {
+                    m.insert(
+                        "langs".to_owned(),
+                        Value::Array(p.langs.into_iter().map(Value::String).collect()),
+                    );
+                }
+            }
+            Ok(value)
+        }
+        HiddenRead::Repost => Err(Unread::Repost),
+        HiddenRead::Refused => Err(Unread::Refused),
+    }
+}
+
+/// A build without Umbrae support reads no hidden version.
+#[cfg(not(feature = "umbrae"))]
+fn hidden_value(_uri: &str, _value: Value) -> Result<Value, Unread> {
+    Err(Unread::Refused)
+}
+
 /// The post a stored block shows: its value with, for a private post, the
 /// decoded `text`, `facets` and `embed` in place of the gated fields, and
-/// the notes on the decode. `Err(())` when it does not decode.
-async fn readable(uri: &str, block: &[u8], decode: bool) -> Result<(Value, bool, Vec<String>), ()> {
-    let mut value = value_to_json(&decode_block(block).map_err(|_| ())?);
+/// the notes on the decode; for a hidden post, the value as Umbrae's rules
+/// read it ([`hidden_value`]). The flag: a private or hidden post this
+/// viewer may not read.
+async fn readable(
+    uri: &str,
+    block: &[u8],
+    decode: bool,
+) -> Result<(Value, bool, Vec<String>), Unread> {
+    let mut value = value_to_json(&decode_block(block).map_err(|_| Unread::Block)?);
+    if is_hidden_uri(uri) {
+        if !decode {
+            return Ok((Value::Null, true, Vec::new()));
+        }
+        return hidden_value(uri, value).map(|v| (v, false, Vec::new()));
+    }
     if !compat::is_private_collection(collection_of(uri)) {
         return Ok((value, false, Vec::new()));
     }
@@ -477,7 +592,7 @@ async fn readable(uri: &str, block: &[u8], decode: bool) -> Result<(Value, bool,
     }
     let d = crate::decode::decode(crate::decode::registry(), uri, block)
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| Unread::Block)?;
     let mut notes: Vec<String> = d
         .dropped
         .iter()
@@ -507,7 +622,7 @@ async fn quote(conn: &mut PgConnection, uri: &str, decode: bool) -> Result<Quote
     let mut q = Quote {
         href: crate::ui::nav::subject_href(uri),
         uri: uri.to_owned(),
-        author: crate::ui::nav::account_of(uri),
+        author: author_of(uri),
         ..Quote::default()
     };
     if let Some((_, block)) = version(conn, uri, None).await? {
@@ -515,14 +630,15 @@ async fn quote(conn: &mut PgConnection, uri: &str, decode: bool) -> Result<Quote
         match readable(uri, &block, decode).await {
             Ok((_, true, _)) => NOT_SHOWN.clone_into(&mut q.note),
             Ok((v, false, _)) => q.text = str_of(&v, "text").to_owned(),
-            Err(()) => "The stored block does not decode.".clone_into(&mut q.note),
+            Err(Unread::Block) => "The stored block does not decode.".clone_into(&mut q.note),
+            Err(Unread::Refused | Unread::Repost) => REFUSED.clone_into(&mut q.note),
         }
     }
     Ok(q)
 }
 
 /// The images, video and external card of an embed.
-fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
+fn media_of(did: &str, embed: &Value, card: &mut PostCard, tier: MediaTier) {
     match str_of(embed, "$type") {
         "app.bsky.embed.images" => {
             for i in embed
@@ -531,7 +647,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
                 .into_iter()
                 .flatten()
             {
-                if let Some(src) = i.get("image").and_then(|b| blob_src(did, b, private)) {
+                if let Some(src) = i.get("image").and_then(|b| blob_src(did, b, tier)) {
                     card.images.push(MediaLine {
                         src,
                         alt: str_of(i, "alt").to_owned(),
@@ -543,7 +659,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
         "app.bsky.embed.video" => {
             card.video = embed
                 .get("video")
-                .and_then(|b| blob_src(did, b, private))
+                .and_then(|b| blob_src(did, b, tier))
                 .map(|src| MediaLine {
                     src,
                     alt: str_of(embed, "alt").to_owned(),
@@ -566,7 +682,7 @@ fn media_of(did: &str, embed: &Value, card: &mut PostCard, private: bool) {
                     .unwrap_or_default(),
                 thumb: e
                     .get("thumb")
-                    .and_then(|b| blob_src(did, b, private))
+                    .and_then(|b| blob_src(did, b, tier))
                     .unwrap_or_default(),
             });
         }
@@ -619,7 +735,8 @@ fn parent_of(v: &Value) -> Option<&str> {
 
 /// One stored version of `uri` (by `did`), as a client shows it: a public
 /// post's media through the public path; a private post decoded, its media
-/// through the private path.
+/// through the private path; a hidden post as Umbrae's rules read it, its
+/// media through the hidden path under its `<author>` segment.
 ///
 /// # Errors
 ///
@@ -631,17 +748,26 @@ pub async fn card(
     block: &[u8],
     viewing: Viewing,
 ) -> Result<PostCard, sqlx::Error> {
-    let did = crate::ui::nav::account_of(uri);
+    let did = author_of(uri);
     let collection = collection_of(uri);
     let mut c = PostCard {
         cid: cid.to_owned(),
         private: compat::is_private_collection(collection),
+        umbrae: is_hidden_uri(uri),
         ..PostCard::default()
     };
     let (v, hidden, notes) = match readable(uri, block, viewing.decode).await {
         Ok(x) => x,
-        Err(()) => {
+        Err(Unread::Block) => {
             c.unreadable = true;
+            return Ok(c);
+        }
+        Err(Unread::Refused) => {
+            c.refused = true;
+            return Ok(c);
+        }
+        Err(Unread::Repost) => {
+            c.repost = true;
             return Ok(c);
         }
     };
@@ -662,7 +788,7 @@ pub async fn card(
         .unwrap_or_default();
     if let Some(parent) = parent_of(&v) {
         c.reply_to = Some(LinkLine {
-            text: crate::ui::nav::account_of(parent),
+            text: author_of(parent),
             href: crate::ui::nav::subject_href(parent),
         });
     }
@@ -671,11 +797,19 @@ pub async fn card(
     }
     c.text = segments(str_of(&v, "text"), v.get("facets"));
     if let Some(embed) = v.get("embed") {
-        let private = c.private;
-        if collection.starts_with("app.bsky.") || private {
-            media_of(&did, embed, &mut c, private);
+        let tier = if c.umbrae {
+            Some(MediaTier::Hidden)
+        } else if c.private {
+            Some(MediaTier::Private)
+        } else if collection.starts_with("app.bsky.") {
+            Some(MediaTier::Public)
+        } else {
+            None
+        };
+        if let Some(tier) = tier {
+            media_of(&did, embed, &mut c, tier);
             if let Some(m) = embed.get("media") {
-                media_of(&did, m, &mut c, private);
+                media_of(&did, m, &mut c, tier);
             }
         }
         if let Some(u) = quoted_uri(embed) {
@@ -703,7 +837,7 @@ async fn author(conn: &mut PgConnection, did: &str) -> Result<Author, sqlx::Erro
         a.created = str_of(&v, "createdAt").to_owned();
         a.avatar = v
             .get("avatar")
-            .and_then(|b| blob_src(did, b, false))
+            .and_then(|b| blob_src(did, b, MediaTier::Public))
             .unwrap_or_default();
     }
     Ok(a)
@@ -720,7 +854,7 @@ pub async fn compact(
     uri: &str,
     viewing: Viewing,
 ) -> Result<ThreadPost, sqlx::Error> {
-    compact_by(conn, uri, &crate::ui::nav::account_of(uri), viewing).await
+    compact_by(conn, uri, &author_of(uri), viewing).await
 }
 
 /// [`compact`] with the author `did` given: a hidden post's author is its
@@ -747,6 +881,34 @@ pub async fn compact_by(
         t.post = Some(c);
     }
     Ok(t)
+}
+
+/// The post the hidden repost `repost` reposts, as Umbrae's rules read the
+/// versions cairn holds of it (`private_labeler::hidden::reposted_post`):
+/// `None` when they name none, or more than one.
+///
+/// # Errors
+///
+/// A database error.
+#[cfg(feature = "umbrae")]
+pub async fn reposted_post(
+    conn: &mut PgConnection,
+    repost: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    crate::private_labeler::hidden::reposted_post(conn, repost).await
+}
+
+/// A build without Umbrae support reads no hidden repost.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(feature = "umbrae"))]
+pub async fn reposted_post(
+    _conn: &mut PgConnection,
+    _repost: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(None)
 }
 
 /// The posts above the version `block` of a record: its parent and the
@@ -818,17 +980,36 @@ pub async fn gather(
         }
     }
     let mut p = Preview {
-        is_record: matches!(subject.kind(), SubjectKind::Record(_)),
+        is_record: matches!(
+            subject.kind(),
+            SubjectKind::Record(_) | SubjectKind::Hidden(_)
+        ),
+        umbrae: matches!(subject.kind(), SubjectKind::Hidden(_)),
         author: author(conn, did).await?,
         labels,
         ..Preview::default()
     };
-    // An account or a chat subject gets the author card only.
-    let SubjectKind::Record(r) = subject.kind() else {
-        return Ok(p);
+    let (uri, collection) = match subject.kind() {
+        SubjectKind::Record(r) => (
+            format!("at://{did}/{}", r.path()),
+            r.collection().to_owned(),
+        ),
+        // A hidden post or repost: its author is the subject's DID (its
+        // `<author>` segment), its versions are the ones cairn holds.
+        SubjectKind::Hidden(h) => {
+            if viewing.decode
+                && h.kind() == Some(HiddenKind::Repost)
+                && let Some(post) = reposted_post(conn, h.as_bind()).await?
+            {
+                p.reposted = Some(compact(conn, &post, viewing).await?);
+            }
+            (h.as_bind().to_owned(), h.collection().to_owned())
+        }
+        // An account or a chat subject gets the author card only.
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
+            return Ok(p);
+        }
     };
-    let uri = format!("at://{did}/{}", r.path());
-    let collection = r.collection().to_owned();
     let deleted: Option<Option<DateTime<Utc>>> =
         sqlx::query_scalar("SELECT deleted_at FROM subject_record_state WHERE uri = $1")
             .bind(&uri)
@@ -843,7 +1024,11 @@ pub async fn gather(
     let shown = shown_version(conn, &uri).await?;
     if let Some((cid, block)) = &shown {
         p.post = Some(card(conn, &uri, cid, block, viewing).await?);
-        p.ancestors = ancestors(conn, block, viewing).await?;
+        // A hidden post's thread names hidden posts: the moderation team's
+        // only.
+        if !p.umbrae || viewing.decode {
+            p.ancestors = ancestors(conn, block, viewing).await?;
+        }
     }
     if let Some(rc) = reported_cid
         && shown.as_ref().is_some_and(|(c, _)| c != rc)

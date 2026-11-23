@@ -20,8 +20,12 @@
 //! - a private post's text and media come from the Post card's builder
 //!   ([`preview`]), so they are decoded only for a member of the moderation
 //!   team ([`preview::Viewing`]); anyone else gets [`preview::NOT_SHOWN`]
-//!   and no media. A hidden post, a message and a conversation show no
-//!   content here, as their Post card shows none;
+//!   and no media. An Umbrae hidden post's come the same way, from the
+//!   versions cairn holds as Umbrae's rules read them, its media through the
+//!   hidden media path; a hidden repost's are those of the post it reposts
+//!   ([`preview::reposted_post`]), and with no version held its excerpt is
+//!   [`preview::NO_COPY`]. A message and a conversation show no content
+//!   here, as their Post card shows none;
 //! - muted reports are left out, as the Reports screen leaves them out by
 //!   default.
 //!
@@ -57,7 +61,7 @@ use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
 use crate::model::queues::{QueueAccess, queue_not_found};
 use crate::model::reports::is_appeal;
-use crate::model::subject::{Subject, SubjectKind};
+use crate::model::subject::{HiddenKind, Subject, SubjectKind};
 use crate::xrpc::compat::{self, STATUS_COLUMNS, STATUS_FROM, StatusRow};
 use crate::xrpc::moderation::{Params, query_event_rows};
 use crate::xrpc::report::reads::push_reason_class;
@@ -557,6 +561,12 @@ fn excerpt_of(card: &preview::PostCard) -> String {
     if card.hidden {
         return preview::NOT_SHOWN.to_owned();
     }
+    if card.refused {
+        return preview::REFUSED.to_owned();
+    }
+    if card.repost {
+        return "A repost of a hidden post.".to_owned();
+    }
     let text: String = card.text.iter().map(|s| s.text.as_str()).collect();
     let text = text.trim();
     if text.chars().count() <= EXCERPT_CHARS {
@@ -602,11 +612,24 @@ async fn content(
                 .unwrap_or_default();
             Ok((t.author, excerpt, media))
         }
+        // A hidden post's own; a hidden repost's post's, under the
+        // reposter's card. The subject's DID is the `<author>` segment.
+        SubjectKind::Hidden(h) => {
+            let mut t = preview::compact_by(conn, h.as_bind(), did, viewing).await?;
+            if viewing.decode
+                && h.kind() == Some(HiddenKind::Repost)
+                && let Some(post) = preview::reposted_post(conn, h.as_bind()).await?
+            {
+                t.post = preview::compact(conn, &post, viewing).await?.post;
+            }
+            let (excerpt, media) = t.post.as_ref().map_or_else(
+                || (preview::NO_COPY.to_owned(), Vec::new()),
+                |c| (excerpt_of(c), media_of(c)),
+            );
+            Ok((t.author, excerpt, media))
+        }
         // The account's card only, as the Post card shows for these.
-        SubjectKind::Account
-        | SubjectKind::Message { .. }
-        | SubjectKind::Convo { .. }
-        | SubjectKind::Hidden(_) => {
+        SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             let uri = format!("at://{did}/{}", preview::PROFILE_PATH);
             let t = preview::compact(conn, &uri, viewing).await?;
             Ok((t.author, String::new(), Vec::new()))
@@ -1040,7 +1063,10 @@ impl Case {
         let panel = ActionPanel::gather(pool, cfg, s, &g.subject).await?;
         let mut conn = pool.acquire().await?;
         let viewing = Viewing::of(&mut conn, v.did).await?;
-        let post = if matches!(g.subject.kind(), SubjectKind::Record(_)) {
+        let post = if matches!(
+            g.subject.kind(),
+            SubjectKind::Record(_) | SubjectKind::Hidden(_)
+        ) {
             let event_id = g
                 .reports
                 .iter()

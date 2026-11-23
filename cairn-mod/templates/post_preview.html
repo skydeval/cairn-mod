@@ -9,7 +9,7 @@
 <article class="thread-post focused">
 <div class="post-author">{% if !p.author.avatar.is_empty() %}<img class="avatar" src="{{ p.author.avatar }}" alt="">{% else %}<span class="avatar avatar-none" aria-hidden="true"></span>{% endif %}<div class="author-names">{% if !p.author.name.is_empty() %}<a class="author-name" href="{{ p.author.href }}">{{ p.author.name }}</a>{% endif %}<a class="author-handle" href="{{ p.author.href }}">{{ p.author.did }}</a></div>{% if !p.horizon_href.is_empty() %}<a class="button secondary open-horizon" href="{{ p.horizon_href }}" target="_blank" rel="noopener noreferrer">Open in Horizon</a>{% endif %}</div>
 {% match p.post %}{% when Some with (c) %}{% if p.reported.is_some() %}<p class="post-edited"><span class="badge muted">edited since the report</span> The card shows the latest version; the reported one is below.</p>{% endif %}
-{% include "post_body.html" %}{% when None %}<p class="empty">cairn holds no version of this record.</p>{% endmatch %}
+{% include "post_body.html" %}{% when None %}{% if p.umbrae %}<p class="empty">{{ crate::ui::preview::NO_COPY }}</p>{% else %}<p class="empty">cairn holds no version of this record.</p>{% endif %}{% endmatch %}
 </article>
 </div>
 {% if !p.reported_missing.is_empty() %}<p class="post-reported-missing muted">{{ p.reported_missing }}</p>{% endif %}
