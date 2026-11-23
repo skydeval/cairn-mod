@@ -44,7 +44,7 @@ pub const OUTCOME: &str = "outcome";
 pub const MAX_RETURN: usize = 2048;
 
 /// The sentences [`outcome`] shows, by word.
-const OUTCOMES: [(&str, &str); 7] = [
+const OUTCOMES: [(&str, &str); 10] = [
     ("done", "Done."),
     ("deleted", "Deleted."),
     ("removed", "Removed."),
@@ -52,6 +52,12 @@ const OUTCOMES: [(&str, &str); 7] = [
     ("saved", "Saved."),
     ("replaced", "Replaced: the rule now has a new entry."),
     ("cancelled", "Cancelled."),
+    ("granted", "Verification granted."),
+    ("revoked", "Verification revoked."),
+    (
+        "already",
+        "Already verified by the verifier, under the current handle and display name. Nothing was written.",
+    ),
 ];
 
 /// `raw` when it is a path on cairn's own UI, `/ui` or under `/ui/`, safe to
@@ -250,7 +256,8 @@ pub fn came_from(default_href: impl AsRef<str>, default_label: impl AsRef<str>) 
 #[must_use]
 pub fn label_of(to: impl AsRef<str>) -> &'static str {
     let to = to.as_ref();
-    const NAMES: [(&str, &str); 17] = [
+    const NAMES: [(&str, &str); 18] = [
+        ("/ui/verifications", "Verifications"),
         ("/ui/queues", "Queues"),
         ("/ui/queue", "Queue"),
         ("/ui/reports/", "Report"),

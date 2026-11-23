@@ -75,6 +75,8 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let tags = load_tags(Section::take(&mut root, "tags", out), out)?;
     let stats = load_stats(Section::take(&mut root, "stats", out), out)?;
     let ui = load_ui(Section::take(&mut root, "ui", out), out)?;
+    let verification =
+        load_verification(Section::take(&mut root, "verification", out), out, rules)?;
     for key in root.keys() {
         aside(out, key.clone(), "unknown section");
     }
@@ -109,6 +111,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             tags,
             stats,
             ui,
+            verification,
             #[cfg(feature = "stubs")]
             dev,
         },
@@ -827,6 +830,70 @@ fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigEr
         email_pds_domains,
         strike_email_template_id,
     })
+}
+
+/// `[verification]`: never set aside, since each key decides who is vouched
+/// for or where the records go. Without `did` and `login_url` the feature
+/// is off (`None`, any other key set aside); one without the other fails
+/// the load. `password_file` is a path here; its key-file rules are checked
+/// by `cairn serve`, which reads it.
+fn load_verification(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<Option<VerificationConfig>, ConfigError> {
+    let did = s.strict_opt("did", |v| {
+        Did::parse(v).ok_or_else(|| "not a DID".to_owned())
+    })?;
+    let login_url = s.strict_opt("login_url", |v| rules.https(v))?;
+    let (did, login_url) = match (did, login_url) {
+        (None, None) => {
+            s.finish(out);
+            return Ok(None);
+        }
+        (Some(_), None) => return Err(ConfigError::Missing("verification.login_url".into())),
+        (None, Some(_)) => return Err(ConfigError::Missing("verification.did".into())),
+        (Some(d), Some(u)) => (d, u),
+    };
+    let password_file = s.strict_opt("password_file", |v| {
+        if v.is_empty() {
+            Err("empty".to_owned())
+        } else {
+            Ok(std::path::PathBuf::from(v))
+        }
+    })?;
+    let issuers_to_index = match s.raw("issuers_to_index") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => {
+            let mut dids = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let key = format!("{}[{i}]", s.path("issuers_to_index"));
+                let d = item
+                    .as_str()
+                    .and_then(Did::parse)
+                    .ok_or_else(|| ConfigError::invalid(&key, "expected a DID"))?;
+                if !dids.contains(&d) {
+                    dids.push(d);
+                }
+            }
+            dids
+        }
+        Some(_) => {
+            return Err(ConfigError::invalid(
+                s.path("issuers_to_index"),
+                "expected a list of DIDs",
+            ));
+        }
+    };
+    let jetstream_url = s.strict_opt("jetstream_url", |v| rules.wss(v))?;
+    s.finish(out);
+    Ok(Some(VerificationConfig {
+        did,
+        login_url,
+        password_file,
+        issuers_to_index,
+        jetstream_url,
+    }))
 }
 
 /// A decimal template id (`communication_template.id`, a positive

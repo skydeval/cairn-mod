@@ -1411,6 +1411,9 @@ pub struct SubjectTemplate<'a> {
     pub email_panel: &'a str,
     /// The Post card ([`super::preview`]), rendered.
     pub preview: &'a str,
+    /// An account's Verification card ([`super::verification::card_for`]),
+    /// rendered, or empty.
+    pub verification: &'a str,
 }
 
 /// The screen's query.
@@ -1480,6 +1483,7 @@ fn bad_subject() -> Response {
 /// `GET /ui/subject`.
 pub async fn subject(
     State(st): State<UiState>,
+    ext: super::verification::Ext,
     headers: HeaderMap,
     Query(q): Query<SubjectQuery>,
 ) -> Response {
@@ -1596,6 +1600,14 @@ pub async fn subject(
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
+    let verification = if account {
+        match super::verification::card_for(&st, &ext, &s, subject.did()).await {
+            Ok(c) => c,
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        String::new()
+    };
     no_store(render(
         StatusCode::OK,
         &SubjectTemplate {
@@ -1620,6 +1632,7 @@ pub async fn subject(
             communication: &communication,
             email_panel: &email_panel,
             preview: &preview,
+            verification: &verification,
         },
     ))
 }
