@@ -297,7 +297,7 @@ pub fn map_row(
         &key,
     )?;
     for (reason, detail) in &subject.items {
-        items.push(DataItem::noted(T, &sid, *reason, detail.clone()));
+        items.push(DataItem::noted(T, &sid, reason, detail.clone()));
     }
     // `meta`: an object, else `{}` with an item.
     let mut meta = match r.json("meta")? {

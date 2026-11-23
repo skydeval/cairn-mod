@@ -910,6 +910,9 @@ pub(crate) async fn chain_tip(conn: &mut PgConnection, chain: i64) -> Result<Tip
     })
 }
 
+/// One row's chain columns: `(chain_seq, prev_hash, hash)`.
+pub type ChainLink = (i64, [u8; 32], [u8; 32]);
+
 /// One historical event the import writes: its kept id and time, and its
 /// content.
 #[derive(Debug, Clone, PartialEq)]
@@ -1062,11 +1065,7 @@ fn imported_event_row(
 /// The chain hashes of `rows` from `start`, in order: each row's
 /// `(chain_seq, prev_hash, hash)`, and the tip after the last. An event at
 /// or above `cutoff` hashes its `meta` canonically.
-pub fn chain_imported(
-    start: Tip,
-    cutoff: i64,
-    rows: &[ImportedEvent],
-) -> (Vec<(i64, [u8; 32], [u8; 32])>, Tip) {
+pub fn chain_imported(start: Tip, cutoff: i64, rows: &[ImportedEvent]) -> (Vec<ChainLink>, Tip) {
     let mut tip = start;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {

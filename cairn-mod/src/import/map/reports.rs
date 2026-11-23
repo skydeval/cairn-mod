@@ -402,6 +402,7 @@ const ACTIVITY_TYPES: [&str; 7] = [
 /// cairn's list as `noteActivity` with the original in
 /// `meta.ozoneActivityType`. `Err` names a `meta` that is neither an
 /// object nor null on such a row.
+#[allow(clippy::result_unit_err)]
 pub fn activity_type(t: &str, meta: Option<Value>) -> Result<(String, Option<Value>, bool), ()> {
     let short = t.strip_prefix("tools.ozone.report.defs#").unwrap_or(t);
     if ACTIVITY_TYPES.contains(&short) {
@@ -662,6 +663,7 @@ const STAT_COLS: &[Col] = &[
 /// The group key of a stat row, as Ozone's `groupKey` (the types list as
 /// compact JSON). `Err` for a `reportTypes` that is neither null nor a list
 /// of strings.
+#[allow(clippy::result_unit_err)]
 pub fn stat_group_key(
     queue_id: Option<i64>,
     moderator: Option<&str>,

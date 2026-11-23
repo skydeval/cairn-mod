@@ -777,9 +777,7 @@ impl OrderedTx {
         if !self.holds_chain_tip() {
             return Err(LockOrderError::NeedsChainTip);
         }
-        Ok(ChainTipConn {
-            conn: &mut *self.tx,
-        })
+        Ok(ChainTipConn { conn: &mut self.tx })
     }
 
     /// `SAVEPOINT <name>`, allowed only once the chain-tip lock is held, so

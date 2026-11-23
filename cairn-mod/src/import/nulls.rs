@@ -367,7 +367,7 @@ mod tests {
                 if !c.not_null {
                     continue;
                 }
-                for p in 0..OZONE_MIGRATIONS.len() {
+                for (p, name) in OZONE_MIGRATIONS.iter().enumerate() {
                     if !table_at(st, p) {
                         continue;
                     }
@@ -376,14 +376,14 @@ mod tests {
                         Some(true) => assert!(
                             covered(st, sc),
                             "{st}.{sc} is nullable at {} and feeds {}.{}",
-                            OZONE_MIGRATIONS[p],
+                            name,
                             t.table,
                             c.name
                         ),
                         None => assert!(
                             covered(st, sc),
                             "{st}.{sc} is missing at {} and feeds {}.{}",
-                            OZONE_MIGRATIONS[p],
+                            name,
                             t.table,
                             c.name
                         ),

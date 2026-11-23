@@ -23,6 +23,8 @@ use super::refusal::Refusal;
 use crate::db::OrderedTx;
 use crate::db::audit::{NewConfigChange, append_config_change_at};
 
+use super::run::sendable as S;
+
 /// What both passes produce.
 #[derive(Debug, Clone, Default)]
 pub struct Passed {
@@ -168,9 +170,13 @@ pub async fn write(
     )
     .await
     .map_err(t)?;
-    let imported = crate::model::labeler::import::import_in(conn, sources, facts.snapshot_at)
-        .await
-        .map_err(t)?;
+    let imported = S(crate::model::labeler::import::import_in(
+        conn,
+        sources,
+        facts.snapshot_at,
+    ))
+    .await
+    .map_err(t)?;
     // The public identity's keys, by `did:key`, for the label re-sign's
     // history.
     let keys: Vec<(i64, String)> = sqlx::query_as(
@@ -196,7 +202,7 @@ pub async fn write(
         .map_err(t)?;
     let passed = {
         let mut out = Out::write(tx, run_id, tip, cutoff);
-        passes(ctx, &mut out, team_dids, defined).await?
+        S(passes(ctx, &mut out, team_dids, defined)).await?
     };
     // The run row's final columns and its hash.
     let now = tx.db_now().await.map_err(t)?;
@@ -218,7 +224,7 @@ pub async fn write(
         label_seq_last: facts.label_seq_last,
         outbox_id_max,
     };
-    let hash = super::items::finish_run(conn, run_id, &fin)
+    let hash = S(super::items::finish_run(conn, run_id, &fin))
         .await
         .map_err(t)?;
     // The four audit rows after the history.
@@ -258,13 +264,17 @@ pub async fn write(
     }
     {
         let mut held = tx.chain_tip_conn().map_err(o)?;
-        crate::model::team::name_owner_in(&mut held, &facts.owner, now)
-            .await
-            .map_err(|e| Refusal::SelfCheck(format!("naming the owner: {e}")))?;
+        S(crate::model::team::name_owner_in(
+            &mut held,
+            &facts.owner,
+            now,
+        ))
+        .await
+        .map_err(|e| Refusal::SelfCheck(format!("naming the owner: {e:?}")))?;
     }
     // The whole chain, verified inside the transaction.
     let conn = tx.after_chain_tip().map_err(o)?;
-    let report = crate::db::audit::verify_in(conn).await.map_err(t)?;
+    let report = S(crate::db::audit::verify_in(conn)).await.map_err(t)?;
     if !report.is_clean() {
         return Err(Refusal::SelfCheck(format!(
             "the audit chain does not verify: {} broken link(s), the first {:?}",

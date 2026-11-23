@@ -18,7 +18,7 @@ pub mod keys;
 pub mod sequencer;
 #[cfg(test)]
 mod sequencer_tests;
-mod store;
+pub mod store;
 #[cfg(test)]
 mod store_tests;
 

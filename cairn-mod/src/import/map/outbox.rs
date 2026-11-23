@@ -606,12 +606,15 @@ pub fn ozone_ref(r: &str) -> Option<(i64, bool)> {
 // The push rows
 // ---------------------------------------------------------------------------
 
+/// One takedown or reversal: its id, whether it is a takedown, its URI,
+/// its blob CIDs in canonical form, and its `meta`.
+type Ev = (i64, bool, Option<String>, Vec<String>, Value);
+
 /// The takedowns and reversals of a batch's DIDs, by subject key.
 struct Events {
     /// By (did, path, convo): (id, is_takedown, uri, blob CIDs canonical,
     /// meta).
-    by_key:
-        BTreeMap<(String, String, String), Vec<(i64, bool, Option<String>, Vec<String>, Value)>>,
+    by_key: BTreeMap<(String, String, String), Vec<Ev>>,
 }
 
 impl Events {
@@ -669,10 +672,7 @@ impl Events {
     }
 
     /// The takedowns of `key` since its last reversal (all, with none).
-    fn in_force(
-        &self,
-        key: &(String, String, String),
-    ) -> Vec<&(i64, bool, Option<String>, Vec<String>, Value)> {
+    fn in_force(&self, key: &(String, String, String)) -> Vec<&Ev> {
         let Some(evs) = self.by_key.get(key) else {
             return Vec::new();
         };

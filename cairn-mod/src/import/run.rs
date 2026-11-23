@@ -389,6 +389,15 @@ async fn ages(
     })
 }
 
+/// `f`, boxed as a `Send` future: the import task's steps are deep enough
+/// that the compiler cannot prove their futures `Send` for every lifetime
+/// through the spawn, but can for each step on its own.
+pub(crate) fn sendable<'a, T>(
+    f: impl std::future::Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>> {
+    Box::pin(f)
+}
+
 /// Await `work`, unless the holder's poll fails first.
 async fn under<T>(
     holder: &mut Holder,
@@ -446,7 +455,8 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
     let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
     let app_name = snapshot.app_name().to_owned();
     let files_slot: FilesSlot = Arc::default();
-    let task = tokio::spawn(import_task(
+    let (schema_tx, mut schema_rx) = tokio::sync::mpsc::channel(1);
+    let mut task = tokio::spawn(import_task(
         go_rx,
         ImportTask {
             snapshot,
@@ -459,6 +469,7 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
             prepared,
             recovered,
             files: Arc::clone(&files_slot),
+            schema: schema_tx,
         },
     ));
     let watch = Watch {
@@ -474,7 +485,23 @@ pub async fn run(opts: Options) -> Result<Outcome, Failure> {
     let _ = ctl_slot.set(ctl.clone());
     let _ = go_tx.send(());
 
-    let own = match task.await {
+    // The task's schema requests are answered here, beside it.
+    let joined = loop {
+        tokio::select! {
+            r = &mut task => break r,
+            Some(reply) = schema_rx.recv() => {
+                // On a blocking thread of its own, so no future of it has
+                // to be `Send` (the run itself is spawned by its callers).
+                let url = opts.target_url.clone();
+                let handle = tokio::runtime::Handle::current();
+                let r = tokio::task::spawn_blocking(move || handle.block_on(schema_step(&url)))
+                    .await
+                    .unwrap_or_else(|e| Err(Refusal::SelfCheck(format!("the schema step: {e}"))));
+                let _ = reply.send(r);
+            }
+        }
+    };
+    let own = match joined {
         Ok(Ok(outcome)) => {
             let _ = watch_handle.await;
             return Ok(outcome);
@@ -620,6 +647,7 @@ struct ImportTask {
     prepared: Option<setup::Prepared>,
     recovered: Option<Recovered>,
     files: FilesSlot,
+    schema: SchemaAsk,
 }
 
 /// The import task: in this build, the hooks, the quiet window, the stop
@@ -640,6 +668,7 @@ async fn import_task(
         prepared,
         recovered,
         files: files_slot,
+        schema,
     } = t;
     let version = SourceVersion::of(&catalog.applied).expect("checked in step 2");
     let snapshot_at = snapshot.taken_at;
@@ -688,7 +717,14 @@ async fn import_task(
         let plan = setup::complete(p, opts.net.clone(), &version.newest, snapshot_at).await?;
         summary = Some(Summary::of(&plan));
         // The plan pass, and the network reads it needs, before any file.
-        let prepared_data = plan_steps(&mut snapshot, &catalog, &plan, &opts, snapshot_at).await?;
+        let prepared_data = sendable(plan_steps(
+            &mut snapshot,
+            &catalog,
+            &plan,
+            &opts,
+            snapshot_at,
+        ))
+        .await?;
         if let Some(s) = &mut summary {
             s.planned = Some(prepared_data.planned.tally.clone());
         }
@@ -720,7 +756,17 @@ async fn import_task(
     if let Some(d) = &data
         && !opts.dry_run
     {
-        match write_steps(&mut snapshot, &catalog, d, &opts, snapshot_at, &version).await {
+        match sendable(write_steps(
+            &mut snapshot,
+            &catalog,
+            d,
+            &opts,
+            snapshot_at,
+            &version,
+            &schema,
+        ))
+        .await
+        {
             Ok(t) => open_tx = Some(t),
             Err(r) => {
                 let left = remove_files(&files_slot);
@@ -785,7 +831,7 @@ async fn import_task(
     let mut committed = None;
     let files_left = match open_tx {
         None => remove_files(&files_slot),
-        Some(t) => match commit(t).await {
+        Some(t) => match sendable(commit(t)).await {
             Ok(c) => {
                 // The files are the committed import's: only the marker
                 // goes.
@@ -934,7 +980,8 @@ async fn plan_steps(
     if let Some(r) = plan.twin_refusal(members.iter().map(String::as_str), &older_keys) {
         return Err(r);
     }
-    let label_seq_last = watermarks(snapshot.conn(), catalog, snapshot.server_version())
+    let server_version = snapshot.server_version();
+    let label_seq_last = watermarks(snapshot.conn(), catalog, server_version)
         .await?
         .label_seq
         .map(|(v, _)| v);
@@ -1014,47 +1061,47 @@ async fn write_steps(
     opts: &Options,
     snapshot_at: chrono::DateTime<chrono::Utc>,
     version: &SourceVersion,
+    schema: &SchemaAsk,
 ) -> Result<OpenTx, Refusal> {
     let t = |e: sqlx::Error| Refusal::target(&e);
-    let schema_pool = crate::db::connect(&opts.target_url).await.map_err(t)?;
-    crate::db::migrate(&schema_pool)
+    // The schema step runs outside the import task (its futures cannot be
+    // proven `Send` through the spawn), asked for and answered by channel.
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    schema
+        .send(reply_tx)
         .await
-        .map_err(|e| Refusal::TargetDatabase(format!("migrating the target: {e}")))?;
-    crate::db::indexes::build(&schema_pool)
+        .map_err(|_| Refusal::SelfCheck("the schema step's channel closed".to_owned()))?;
+    reply_rx
         .await
-        .map_err(|e| Refusal::TargetDatabase(format!("the target's index step: {e}")))?;
-    crate::db::contract::contract_empty(&schema_pool)
-        .await
-        .map_err(|e| Refusal::TargetDatabase(format!("the target's contract step: {e}")))?;
-    schema_pool.close().await;
+        .map_err(|_| Refusal::SelfCheck("the schema step gave no answer".to_owned()))??;
     // One connection, with no statement, idle or transaction timeout.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(crate::db::CONNECT_TIMEOUT)
-        .after_connect(|c, _| {
-            Box::pin(async move {
-                use sqlx::Executor as _;
-                (&mut *c).execute("SET statement_timeout = 0").await?;
-                (&mut *c).execute("SET idle_in_transaction_session_timeout = 0")
-                    .await?;
-                let v: i32 =
-                    sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
-                        .fetch_one(&mut *c)
-                        .await?;
-                if v >= 170_000 {
-                    (&mut *c).execute("SET transaction_timeout = 0").await?;
-                }
-                Ok(())
-            })
-        })
         .connect(&opts.target_url)
         .await
         .map_err(t)?;
-    let mut tx = crate::db::OrderedTx::begin(&pool).await.map_err(t)?;
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(tx.conn())
+    let mut tx = sendable(crate::db::OrderedTx::begin(&pool))
         .await
         .map_err(t)?;
+    let (pid, server_version): (i32, i32) = sendable(
+        sqlx::query_as("SELECT pg_backend_pid(), current_setting('server_version_num')::int")
+            .fetch_one(tx.conn()),
+    )
+    .await
+    .map_err(t)?;
+    let mut settings = vec![
+        "SET LOCAL statement_timeout = 0",
+        "SET LOCAL idle_in_transaction_session_timeout = 0",
+    ];
+    if server_version >= 170_000 {
+        settings.push("SET LOCAL transaction_timeout = 0");
+    }
+    for s in settings {
+        sendable(sqlx::query(s).execute(tx.conn()))
+            .await
+            .map_err(t)?;
+    }
     tx.lock_chain_tip()
         .await
         .map_err(|e| Refusal::SelfCheck(e.to_string()))?;
@@ -1119,7 +1166,7 @@ async fn write_steps(
         older,
         Arc::clone(&d.pre.net),
     );
-    let written = super::write::write(
+    let written = sendable(super::write::write(
         &mut tx,
         &mut ctx,
         &facts,
@@ -1127,7 +1174,7 @@ async fn write_steps(
         &plan.team_dids,
         &d.pre.defined,
         &d.pre.planned,
-    )
+    ))
     .await?;
     Ok(OpenTx {
         tx,
@@ -1136,6 +1183,32 @@ async fn write_steps(
         pid,
         written,
     })
+}
+
+/// The import task's request for the schema step, answered by [`run`].
+type SchemaAsk = tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Result<(), Refusal>>>;
+
+/// Step 4: the sqlx set, the index step and the contract step for an empty
+/// target, each its own transaction.
+async fn schema_step(url: &str) -> Result<(), Refusal> {
+    let pool = crate::db::connect(url)
+        .await
+        .map_err(|e| Refusal::target(&e))?;
+    let r = async {
+        crate::db::migrate(&pool)
+            .await
+            .map_err(|e| Refusal::TargetDatabase(format!("migrating the target: {e}")))?;
+        crate::db::indexes::build(&pool)
+            .await
+            .map_err(|e| Refusal::TargetDatabase(format!("the target's index step: {e}")))?;
+        crate::db::contract::contract_empty(&pool)
+            .await
+            .map_err(|e| Refusal::TargetDatabase(format!("the target's contract step: {e}")))?;
+        Ok(())
+    }
+    .await;
+    pool.close().await;
+    r
 }
 
 /// Why nothing was committed, or whether it was is unknown.
