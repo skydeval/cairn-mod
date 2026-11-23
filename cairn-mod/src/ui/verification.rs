@@ -7,8 +7,10 @@
 //!   are written to), the write path in use and whether it works, the last
 //!   login and managed write, which issuers are indexed (and how many issuers
 //!   the reconcile lists, with its cycle in days), the jetstream and its
-//!   cursor's age, the last reconcile and the repos it could not list, and
-//!   the operator's note on who trusts the verifier. Read-only to a member
+//!   cursor's age, the last reconcile and the repos it could not list,
+//!   whether prism has read the verifier cairn names to it (confirmed or
+//!   pending, with its last read and the value it was served), and the
+//!   operator's note on who trusts the verifier. Read-only to a member
 //!   holding `verification.manage` on any labeler; the note is edited with
 //!   `labeler.setup` on the primary.
 //! - **Verifications** (`/ui/verifications`): the instance's list, with
@@ -202,6 +204,50 @@ pub struct ConfigureView {
     pub note: String,
     /// Whether the member may edit it.
     pub edit_note: bool,
+    /// The DID named to prism now, or empty (none named).
+    pub prism_value: String,
+    /// Why none is named, when none is.
+    pub prism_none: String,
+    /// prism has read the current value.
+    pub prism_confirmed: bool,
+    /// When prism last read, or empty (never).
+    pub prism_read_at: String,
+    /// What that read was served: a DID, "no verifier", or empty (never).
+    pub prism_read_value: String,
+}
+
+/// Configure → Verification's prism card: what this cairn names to prism
+/// and whether prism has read it.
+async fn prism_view(
+    pool: &PgPool,
+    v: &mut ConfigureView,
+    ver: Option<&Verifier>,
+) -> Result<(), sqlx::Error> {
+    use crate::verification::trusted;
+    let current = ver.and_then(|x| x.config().trusted_verifier());
+    v.prism_value = current.unwrap_or_default().to_owned();
+    if current.is_none() {
+        v.prism_none = if ver.is_some() {
+            "publish_to_prism is off".to_owned()
+        } else {
+            "no verifier is configured".to_owned()
+        };
+    }
+    let read = match trusted::state(pool, current).await? {
+        trusted::State::Confirmed(r) => {
+            v.prism_confirmed = true;
+            Some(r)
+        }
+        trusted::State::Pending(r) => r,
+    };
+    if let Some(r) = read {
+        v.prism_read_at = r
+            .read_at
+            .map(|t| format!("{} ({})", shown(t), ago(t)))
+            .unwrap_or_default();
+        v.prism_read_value = r.verifier.unwrap_or_else(|| "no verifier".to_owned());
+    }
+    Ok(())
 }
 
 async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<ConfigureView, Error> {
@@ -214,7 +260,9 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
         .await?
         .is_some_and(|g| g.has(Permission::LabelerSetup));
     drop(conn);
-    let Some(ver) = verifier_of(ext) else {
+    let ver = verifier_of(ext);
+    prism_view(&st.pool, &mut v, ver.as_deref()).await?;
+    let Some(ver) = ver else {
         return Ok(v);
     };
     let c = ver.config();

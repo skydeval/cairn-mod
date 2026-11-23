@@ -225,12 +225,22 @@ pub struct VerificationConfig {
     /// `jetstream_url`: the jetstream the listener reads (`wss`); absent,
     /// only the daily reconcile runs.
     pub jetstream_url: Option<NormalizedUrl>,
+    /// `publish_to_prism` (default `true`): whether
+    /// `tools.cairn.verification.getTrustedVerifier` names this verifier, so
+    /// the prism that reads this cairn trusts its verifications.
+    pub publish_to_prism: bool,
 }
 
 impl VerificationConfig {
     /// Whether every issuer's verifications are indexed (no list).
     pub fn every_issuer(&self) -> bool {
         self.issuers_to_index.is_empty()
+    }
+
+    /// The DID `getTrustedVerifier` names: the verifier's, unless
+    /// `publish_to_prism` is off.
+    pub fn trusted_verifier(&self) -> Option<&str> {
+        self.publish_to_prism.then(|| self.did.as_str())
     }
 }
 

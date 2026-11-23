@@ -82,6 +82,19 @@ impl Section {
         }
     }
 
+    /// An optional boolean that may not be set aside: absent is `None`,
+    /// anything but `true` or `false` fails the load.
+    pub(super) fn strict_bool(&mut self, key: &str) -> Result<Option<bool>, ConfigError> {
+        match self.raw(key) {
+            None => Ok(None),
+            Some(Value::Boolean(b)) => Ok(Some(b)),
+            Some(_) => Err(ConfigError::invalid(
+                self.path(key),
+                "expected true or false",
+            )),
+        }
+    }
+
     /// An optional integer that may not be set aside: absent is `None`; a
     /// value outside `range`, or not an integer, fails the load.
     pub(super) fn strict_int(

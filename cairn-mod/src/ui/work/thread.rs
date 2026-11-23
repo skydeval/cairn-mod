@@ -25,14 +25,24 @@
 //!   [`UiService::appview_author_replies`]), or with `source=umbrae` (the
 //!   page asks for it on a private post's case) its private replies from E5
 //!   `author` ([`ListBy::Author`]) under the account basis.
+//! - **`GET /ui/work/thread/quotes?uri=&cursor=`** ([`QUOTES_PATH`],
+//!   [`quotes`]): loaded once the page is shown, one page at a time, for an
+//!   Umbrae hidden post or a private post only ([`read_quotes`]). The posts
+//!   quoting it from E5 `quoteOf` ([`ListBy::QuoteOf`]), never the public
+//!   appview, only when the post has a basis of its own in cairn's log
+//!   ([`own_basis`]). A hidden post's quotes are kept only when they are
+//!   hidden posts in its own Umbrae. Each one's text comes from the versions
+//!   cairn holds, for the moderation team only. A public post's quotes are
+//!   not listed.
 //! - **Each message's actions** are the registry's own offers on that post
 //!   ([`registry::offers`] from [`ActionPanel::offer`]): its label actions,
 //!   Escalate when an open report on it is visible to the member, and Open
 //!   ([`row_offers`]). They go back to this case.
 //!
 //! The partials list their messages in sections ([`Section`]), so other
-//! kinds of related posts (quotes, hidden reposts) can be added beside the
-//! conversation. Nothing here writes a row or logs a post's content.
+//! kinds of related posts (hidden reposts) can be added beside the
+//! conversation and the quotes. Nothing here writes a row or logs a post's
+//! content.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -52,7 +62,7 @@ use crate::error::Error;
 use crate::model::labeler::umbrae_gate;
 use crate::model::queues::QueueAccess;
 use crate::model::reports::is_appeal;
-use crate::model::subject::{Subject, SubjectKind};
+use crate::model::subject::{HiddenUri, Subject, SubjectKind, is_hidden_uri};
 use crate::ui::actions::ActionPanel;
 use crate::ui::capture::{account_basis, not_revealable, own_basis};
 use crate::ui::case::{Case, CaseFilter, CaseKey, CaseTab, Viewer};
@@ -80,6 +90,8 @@ pub const PATH: &str = "/ui/work/thread";
 pub const CONVERSATION_PATH: &str = "/ui/work/thread/conversation";
 /// The author's replies partial.
 pub const AUTHOR_PATH: &str = "/ui/work/thread/author";
+/// The quotes partial.
+pub const QUOTES_PATH: &str = "/ui/work/thread/quotes";
 
 /// The public post collection.
 const FEED_POST: &str = "app.bsky.feed.post";
@@ -91,6 +103,7 @@ pub fn routes(r: Router<UiState>) -> Router<UiState> {
     r.route(PATH, get(thread))
         .route(CONVERSATION_PATH, get(conversation))
         .route(AUTHOR_PATH, get(author))
+        .route(QUOTES_PATH, get(quotes))
 }
 
 /// The lens's query.
@@ -184,6 +197,19 @@ pub fn is_post(subject: &Subject) -> bool {
     }
 }
 
+/// Whether the Thread lens lists the posts quoting `subject`: an open
+/// Umbrae hidden post (not a repost) or a private post. A public post's
+/// quotes are not listed.
+#[must_use]
+pub fn has_quotes(subject: &Subject) -> bool {
+    subject.is_private_post() || subject.hidden_uri().is_some_and(open_hidden_post)
+}
+
+/// Whether `h` is a hidden post this build parsed (not a repost).
+fn open_hidden_post(h: &HiddenUri) -> bool {
+    h.is_open() && h.is_post()
+}
+
 /// The Thread lens screen.
 #[derive(Template)]
 #[template(path = "work/thread.html")]
@@ -208,6 +234,8 @@ pub struct ThreadTemplate<'a> {
     pub conversation: String,
     /// The author's replies partial's link.
     pub author: String,
+    /// The quotes partial's link, or empty (a public post, or not a post).
+    pub quotes: String,
     /// The empty state's words.
     pub empty: String,
 }
@@ -247,7 +275,7 @@ pub struct Section {
     pub rows: Vec<(Message, Actions)>,
 }
 
-/// The conversation and author partials.
+/// The conversation, author and quotes partials.
 #[derive(Template)]
 #[template(path = "work/thread_messages.html")]
 pub struct MessagesTemplate {
@@ -255,6 +283,8 @@ pub struct MessagesTemplate {
     pub sections: Vec<Section>,
     /// The next page's link, or empty.
     pub next: String,
+    /// The next page's button words.
+    pub more: &'static str,
 }
 
 /// `GET /ui/work/thread`: the lens (see the module docs).
@@ -296,7 +326,7 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
         let empty = "This case has no open reports you can see.".to_owned();
         (case, None, empty)
     };
-    let (actions, conversation, author) = match &case {
+    let (actions, conversation, author, quotes) = match &case {
         Some(c) => {
             let here = c.summary.key.to_param();
             let return_to = if q.case.is_empty() {
@@ -318,9 +348,19 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
             } else {
                 link(AUTHOR_PATH, &[("did", did)])
             };
-            (actions, conversation, author)
+            let quotes = subject
+                .as_ref()
+                .filter(|x| has_quotes(x))
+                .map(|x| link(QUOTES_PATH, &[("uri", &x.to_param())]))
+                .unwrap_or_default();
+            (actions, conversation, author, quotes)
         }
-        None => (Actions::default(), String::new(), String::new()),
+        None => (
+            Actions::default(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
     };
     let status = StatusView::gather(pool, &st.status).await?;
     Ok(no_store(render(
@@ -336,6 +376,7 @@ async fn screen(st: &UiState, s: &Session, q: &ThreadQuery) -> Result<Response, 
             actions,
             conversation,
             author,
+            quotes,
             empty,
         },
     )))
@@ -536,6 +577,88 @@ pub async fn read_author(
     })
 }
 
+/// The Umbrae a hidden record's URI is in: its owner, group type and group
+/// key (`at://<owner>/space/<type>/<key>/…`), or `None` for another shape.
+fn umbrae_of(uri: &str) -> Option<[&str; 3]> {
+    let segs: Vec<&str> = uri.strip_prefix("at://")?.split('/').collect();
+    match segs.as_slice() {
+        [owner, "space", kind, key, _, _, _] => Some([*owner, *kind, *key]),
+        _ => None,
+    }
+}
+
+/// One page of the posts quoting `anchor` (see the module docs): from E5
+/// `quoteOf` only, never the public appview, for a hidden post or a
+/// private post with a basis of its own. A hidden post's quotes are kept
+/// only when they are hidden posts in its own Umbrae; a private post's only
+/// when they are private posts. A public post's are not listed, and nothing
+/// is read for it.
+///
+/// # Errors
+///
+/// `403 NotRevealable` for a post with no basis of its own, or a database
+/// error.
+pub async fn read_quotes(
+    svc: Option<&dyn UiService>,
+    conn: &mut PgConnection,
+    anchor: &Subject,
+    cursor: Option<String>,
+) -> Result<Fetched, Error> {
+    if !has_quotes(anchor) {
+        return Ok(Fetched {
+            note: "Quotes are listed here for Umbrae and private posts only.".to_owned(),
+            stored: true,
+            ..Fetched::default()
+        });
+    }
+    if own_basis(&mut *conn, anchor).await?.is_none() {
+        return Err(not_revealable().into());
+    }
+    let Some(svc) = svc else {
+        return Ok(Fetched {
+            note: "cairn cannot list the posts quoting it here.".to_owned(),
+            stored: true,
+            ..Fetched::default()
+        });
+    };
+    let a = anchor.to_param();
+    let hidden = anchor.hidden_uri().is_some();
+    let home = umbrae_of(&a);
+    Ok(
+        match svc.list_e5(ListBy::QuoteOf(a.clone()), cursor).await {
+            ListAnswer::Page { posts, cursor, .. } => Fetched {
+                items: posts
+                    .into_iter()
+                    .filter(|p| p.uri != a)
+                    .filter(|p| {
+                        if hidden {
+                            HiddenUri::parse_post(&p.uri).is_some()
+                                && home.is_some()
+                                && umbrae_of(&p.uri) == home
+                        } else {
+                            private_uri(&p.uri)
+                        }
+                    })
+                    .map(|p| ThreadItem {
+                        author: preview::author_of(&p.uri),
+                        created_at: p.created_at.to_rfc3339(),
+                        uri: p.uri,
+                        ..ThreadItem::default()
+                    })
+                    .collect(),
+                stored: true,
+                note: String::new(),
+                cursor,
+            },
+            ListAnswer::Failed(_) => Fetched {
+                note: "The posts quoting it could not be listed from prism.".to_owned(),
+                stored: true,
+                ..Fetched::default()
+            },
+        },
+    )
+}
+
 /// The actions a message row carries: of `offers` (the registry's on its
 /// post), its label actions, Escalate and Open, in the registry's order.
 #[must_use]
@@ -661,12 +784,14 @@ async fn stored_text(
 ) -> Result<(String, String, String), sqlx::Error> {
     let t = preview::compact(conn, uri, viewing).await?;
     Ok(match t.post {
+        None if is_hidden_uri(uri) => (String::new(), preview::NO_COPY.to_owned(), String::new()),
         None => (
             String::new(),
             "cairn holds no copy of this post. Open it to capture it.".to_owned(),
             String::new(),
         ),
         Some(c) if c.hidden => (String::new(), preview::NOT_SHOWN.to_owned(), c.created),
+        Some(c) if c.refused => (String::new(), preview::REFUSED.to_owned(), c.created),
         Some(c) => {
             let text: String = c.text.iter().map(|x| x.text.as_str()).collect();
             let note = if text.trim().is_empty() {
@@ -677,6 +802,16 @@ async fn stored_text(
             (text, note, c.created)
         }
     })
+}
+
+/// The subject a message row acts on: a post, or a hidden post this build
+/// parsed (a closed one, or a hidden repost, gets no actions).
+fn row_subject(uri: &str) -> Option<Subject> {
+    if is_hidden_uri(uri) {
+        return Subject::hidden_screen(uri)
+            .filter(|s| s.hidden_uri().is_some_and(open_hidden_post));
+    }
+    Subject::record(uri).ok().filter(is_post)
 }
 
 /// The rows of `f` ([`Fetched`]), the post `reported` marked, their actions
@@ -694,7 +829,7 @@ async fn rows_of(
         let mut m = Message {
             uri: item.uri.clone(),
             did: if item.author.is_empty() {
-                nav::account_of(&item.uri)
+                preview::author_of(&item.uri)
             } else {
                 item.author.clone()
             },
@@ -704,11 +839,15 @@ async fn rows_of(
             reported: reported == Some(item.uri.as_str()),
             ..Message::default()
         };
-        let subject = Subject::record(&item.uri).ok().filter(is_post);
+        let subject = row_subject(&item.uri);
         if !item.gone.is_empty() {
             m.note = format!("This post is {}.", item.gone);
-        } else if f.stored || subject.as_ref().is_some_and(Subject::is_private_post) {
-            // A private post's text only ever comes from cairn's own copy.
+        } else if f.stored
+            || is_hidden_uri(&item.uri)
+            || subject.as_ref().is_some_and(Subject::is_private_post)
+        {
+            // A private or hidden post's text only ever comes from cairn's
+            // own copy.
             let (text, note, created) = stored_text(&mut *conn, &item.uri, viewing).await?;
             m.text = text;
             m.note = note;
@@ -731,8 +870,15 @@ async fn rows_of(
 }
 
 /// A partial's answer: its sections, or a note alone for a refusal.
-fn partial(sections: Vec<Section>, next: String) -> Response {
-    no_store(render(StatusCode::OK, &MessagesTemplate { sections, next }))
+fn partial(sections: Vec<Section>, next: String, more: &'static str) -> Response {
+    no_store(render(
+        StatusCode::OK,
+        &MessagesTemplate {
+            sections,
+            next,
+            more,
+        },
+    ))
 }
 
 /// A partial holding one note.
@@ -744,11 +890,13 @@ fn note_only(kind: &'static str, note: &str) -> Response {
             ..Section::default()
         }],
         String::new(),
+        "",
     )
 }
 
-/// The words of a partial's refusal `e`, or `None` for another error.
-fn refusal(e: &Error) -> Option<String> {
+/// The words of a partial's refusal `e` (the partial of kind `kind`), or
+/// `None` for another error.
+fn refusal(kind: &str, e: &Error) -> Option<String> {
     let Error::Xrpc(x) = e else {
         return None;
     };
@@ -756,6 +904,9 @@ fn refusal(e: &Error) -> Option<String> {
         return None;
     }
     let words = match x.body().error.as_ref() {
+        "NotRevealable" if kind == "quotes" => {
+            "This post has no basis of its own in cairn's log, so the posts quoting it are not listed."
+        }
         "NotRevealable" => {
             "This private post has no basis of its own in cairn's log, so its conversation is not listed."
         }
@@ -800,8 +951,8 @@ pub async fn conversation(
         })
     };
     match r.await {
-        Ok(section) => partial(vec![section], String::new()),
-        Err(e) => match refusal(&e) {
+        Ok(section) => partial(vec![section], String::new(), ""),
+        Err(e) => match refusal("conversation", &e) {
             Some(words) => note_only("conversation", &words),
             None => failed(e),
         },
@@ -864,9 +1015,71 @@ pub async fn author(
         ))
     };
     match r.await {
-        Ok((section, next)) => partial(vec![section], next),
-        Err(e) => match refusal(&e) {
+        Ok((section, next)) => partial(vec![section], next, "More replies"),
+        Err(e) => match refusal("author", &e) {
             Some(words) => note_only("author", &words),
+            None => failed(e),
+        },
+    }
+}
+
+/// `GET /ui/work/thread/quotes?uri=&cursor=`: one page of the posts quoting
+/// a hidden or private post (see the module docs).
+pub async fn quotes(
+    State(st): State<UiState>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let s = match signed_in(&st.pool, &headers).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (mut uri, mut cursor) = (String::new(), String::new());
+    for (k, v) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        let v = v.trim().to_owned();
+        match k.as_ref() {
+            "uri" => uri = v,
+            "cursor" => cursor = v,
+            _ => {}
+        }
+    }
+    let anchor = if is_hidden_uri(&uri) {
+        Subject::hidden_screen(&uri)
+    } else {
+        Subject::record(&uri).ok().filter(is_post)
+    };
+    let Some(anchor) = anchor else {
+        return note_only("quotes", "Not a post, so there are no quotes.");
+    };
+    let r = async {
+        let mut conn = st.pool.acquire().await?;
+        let cursor = Some(cursor).filter(|c| !c.is_empty());
+        let fetched = read_quotes(st.service.as_deref(), &mut conn, &anchor, cursor).await?;
+        let a = anchor.to_param();
+        let back = case_link(&format!("r:{a}"));
+        let rc = RowCtx::new(&st.pool, &mut conn, &s).await?;
+        let rows = rows_of(&rc, &mut conn, &fetched, None, Some(&back)).await?;
+        let next = fetched.cursor.as_deref().map_or_else(String::new, |c| {
+            link(QUOTES_PATH, &[("uri", a.as_str()), ("cursor", c)])
+        });
+        Ok::<_, Error>((
+            Section {
+                kind: "quotes",
+                title: "",
+                note: if fetched.note.is_empty() && rows.is_empty() {
+                    "No posts quoting it are listed.".to_owned()
+                } else {
+                    fetched.note
+                },
+                rows,
+            },
+            next,
+        ))
+    };
+    match r.await {
+        Ok((section, next)) => partial(vec![section], next, "More quotes"),
+        Err(e) => match refusal("quotes", &e) {
+            Some(words) => note_only("quotes", &words),
             None => failed(e),
         },
     }

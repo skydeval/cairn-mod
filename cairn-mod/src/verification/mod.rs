@@ -26,12 +26,17 @@
 //!   repos cairn knows of, in Ozone's two modes: every issuer (no
 //!   `issuers_to_index`, the default) or the listed issuers and the
 //!   verifier.
+//! - **Naming it to prism** ([`trusted`]): prism reads the verifier's DID
+//!   from cairn (`publish_to_prism`, on by default) and trusts its records;
+//!   Configure → Verification shows whether prism has read the current
+//!   value.
 
 pub mod listener;
 pub mod reconcile;
 pub mod record;
 pub mod session;
 pub mod store;
+pub mod trusted;
 pub mod write;
 
 use std::path::Path;

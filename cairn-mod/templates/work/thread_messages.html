@@ -11,5 +11,5 @@
 </li>
 {% endfor %}</ol>
 {% endif %}</div>
-{% endfor %}{% if !next.is_empty() %}<div class="thread-more" hx-get="{{ next }}" hx-trigger="click" hx-target="this" hx-swap="outerHTML"><button type="button" class="secondary">More replies</button></div>
+{% endfor %}{% if !next.is_empty() %}<div class="thread-more" hx-get="{{ next }}" hx-trigger="click" hx-target="this" hx-swap="outerHTML"><button type="button" class="secondary">{{ more }}</button></div>
 {% endif %}</div>

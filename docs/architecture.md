@@ -130,6 +130,7 @@ signed repo, and stores it. See [Relays](relays.md).
 | `tools.ozone.*` | each moderation labeler's public host | the stock Ozone UI, Horizon's inbox, link services, scripts |
 | `tools.cairn.team.*` | the primary's public host | cairn's roles and permissions |
 | `tools.cairn.team.getRevealHolders` | each moderation labeler's public host | prism, for Reveal in Horizon |
+| `tools.cairn.verification.getTrustedVerifier` | each moderation labeler's public host | prism, for the verifier it trusts (Horizon's badges) |
 | `tools.cairn.labeler.*` | labeler hosts | the Locus trust link's notifications; twins' private profiles for prism |
 | `tools.cairn.instance.getPrimaryLabeler` | every host | the primary's public DID, for clients that need to find it |
 | `tools.cairn.report.reasonSet` | a record in each moderation labeler's repo | the report reasons, with groups and translations |

@@ -998,9 +998,10 @@ fn load_ui(mut s: Section, out: &mut Vec<SetAside>) -> Result<UiConfig, ConfigEr
 }
 
 /// `[verification]`: never set aside, since each key decides who is vouched
-/// for or where the records go. Without `did` and `login_url` the feature
-/// is off (`None`, any other key set aside); one without the other fails
-/// the load. `password_file` is a path here; its key-file rules are checked
+/// for, where the records go, or whom prism is told to trust
+/// (`publish_to_prism`, a boolean, default `true`). Without `did` and
+/// `login_url` the feature is off (`None`, any other key set aside); one
+/// without the other fails the load. `password_file` is a path here; its key-file rules are checked
 /// by `cairn serve`, which reads it.
 fn load_verification(
     mut s: Section,
@@ -1051,6 +1052,7 @@ fn load_verification(
         }
     };
     let jetstream_url = s.strict_opt("jetstream_url", |v| rules.wss(v))?;
+    let publish_to_prism = s.strict_bool("publish_to_prism")?.unwrap_or(true);
     s.finish(out);
     Ok(Some(VerificationConfig {
         did,
@@ -1058,6 +1060,7 @@ fn load_verification(
         password_file,
         issuers_to_index,
         jetstream_url,
+        publish_to_prism,
     }))
 }
 

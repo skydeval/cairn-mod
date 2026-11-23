@@ -64,6 +64,7 @@ pub(crate) fn config(did: &str, login_url: &str) -> VerificationConfig {
         password_file: None,
         issuers_to_index: Vec::new(),
         jetstream_url: None,
+        publish_to_prism: true,
     }
 }
 

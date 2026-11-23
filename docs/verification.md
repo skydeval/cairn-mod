@@ -39,6 +39,7 @@ login_url = "https://bsky.social"                  # where the app password sign
 password_file = "/etc/cairn/verifier.password"     # omit when a Locus manages the account
 # issuers_to_index = ["did:plc:…"]                 # absent: every issuer
 # jetstream_url = "wss://jetstream2.us-east.bsky.network/subscribe"
+# publish_to_prism = false                         # absent: true (prism is told to trust the verifier)
 ```
 
 `did` and `login_url` go together; without `did` the feature is off (an
@@ -132,5 +133,24 @@ Readers decide. Bluesky's app counts verifications only from issuers on its
 own list; a community verifier is not on it unless Bluesky adds it. Another
 AppView trusts whom its operator configures. Configure → Verification shows
 the verifier's account, the login service and PDS, the write path in use,
-the index's state, and a note the team keeps on which readers trust it (an
-admin edits it).
+the index's state, whether prism has read the verifier (below), and a note
+the team keeps on which readers trust it (an admin edits it).
+
+### prism and Horizon
+
+cairn names its verifier to prism, so Horizon shows the badges, with no
+step for the operator. prism reads
+`tools.cairn.verification.getTrustedVerifier` from the cairn that is its
+label service, when it starts and each time it checks who may use Reveal,
+and trusts the DID it names. It reads no other cairn, so a cairn that is
+only on prism's list of moderation services has no say over it. cairn never
+calls prism for this: grants and revocations are written as usual whether
+prism has read the verifier or not.
+
+- `publish_to_prism = false` makes cairn name no verifier; prism then stops
+  trusting the one it had.
+- Configure → Verification shows the value named, when prism last read it
+  and what it was served, and its state: **confirmed** once prism has read
+  the current value, **pending** before then (never read, or read before
+  the value changed). Pending is not an error. It stays pending while prism
+  does not support verification.
