@@ -21,7 +21,11 @@ it. cairn also keeps an index of verifications other issuers have made.
      holds no secret). cairn writes each record through the Locus trust
      link, at a record key it picks before writing. A Locus that does not
      write verification records yet answers that it does not, and cairn
-     uses the app password instead.
+     uses the app password instead. **But an account a Locus manages has
+     no password left:** every way in, app passwords included, is refused.
+     So have the Locus manage the verifier account only once that Locus
+     writes verification records; before then, keep it unmanaged and use
+     an app password, or no write path is left.
    - **An app password.** Create an app password named "cairn verifier" on
      the account (never use the account password) and put it, alone, in a
      file with mode `0600` owned by the user cairn runs as. A bad file stops
