@@ -274,7 +274,7 @@ async fn configure_view(st: &UiState, s: &Session, ext: &Ext) -> Result<Configur
         .collect();
     v.issuer_count = store::issuer_count(&st.pool, 100_000).await?;
     v.cycle_days = if v.every_issuer {
-        ((v.issuer_count + RUN_ISSUERS - 1) / RUN_ISSUERS).max(1)
+        (v.issuer_count / RUN_ISSUERS + i64::from(v.issuer_count % RUN_ISSUERS != 0)).max(1)
     } else {
         1
     };

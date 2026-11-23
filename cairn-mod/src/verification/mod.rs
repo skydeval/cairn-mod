@@ -12,7 +12,7 @@
 //!   in the UI); that labeler is recorded on the row (`acted_via`) and on its
 //!   audit row ([`store`]). The record, the issuer and the index stay the
 //!   instance's.
-//! - **Writing to the verifier's repo** ([`write`]): the Locus trust link
+//! - **Writing to the verifier's repo** ([`mod@write`]): the Locus trust link
 //!   first, when the account lives on a Locus that manages it for this cairn
 //!   (no secret held; `putLabelerRecord` at a TID rkey cairn picks before
 //!   writing and keeps for the write's retry), else an app password from
