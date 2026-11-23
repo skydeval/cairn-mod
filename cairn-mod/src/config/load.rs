@@ -60,7 +60,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let database = load_database(Section::take(&mut root, "database", out), env, out)?;
     let prism = load_prism(Section::take(&mut root, "prism", out), out, rules)?;
     let umbrae = load_umbrae(Section::take(&mut root, "umbrae", out), out)?;
-    let relays = load_relays(Section::take(&mut root, "relays", out), out, rules);
+    let relays = load_relays(Section::take(&mut root, "relays", out), out, rules)?;
     let retention = load_retention(Section::take(&mut root, "retention", out), out);
     let hydration = load_hydration(Section::take(&mut root, "hydration", out), out, rules);
     let snapshot = load_snapshot(Section::take(&mut root, "snapshot", out), out, rules);
@@ -499,7 +499,11 @@ pub(super) fn default_relays() -> Vec<NormalizedUrl> {
         .collect()
 }
 
-fn load_relays(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> RelaysConfig {
+fn load_relays(
+    mut s: Section,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<RelaysConfig, ConfigError> {
     let urls = s
         .opt_list("urls", out, |v| {
             rules.wss(v.as_str().ok_or("expected a string")?)
@@ -511,12 +515,16 @@ fn load_relays(mut s: Section, out: &mut Vec<SetAside>, rules: UrlRules<'_>) -> 
         i64::from(crate::relay::deferral::DEFAULT_FETCHES_PER_MINUTE),
         out,
     );
+    // The switch changes what the event log records, so a bad value fails
+    // the load rather than being set aside.
+    let hosting_events = s.strict_bool("hosting_events")?.unwrap_or(true);
     s.finish(out);
-    RelaysConfig {
+    Ok(RelaysConfig {
         urls,
         verify_fetches_per_minute: u32::try_from(per_minute)
             .unwrap_or(crate::relay::deferral::DEFAULT_FETCHES_PER_MINUTE),
-    }
+        hosting_events,
+    })
 }
 
 fn load_retention(mut s: Section, out: &mut Vec<SetAside>) -> RetentionConfig {

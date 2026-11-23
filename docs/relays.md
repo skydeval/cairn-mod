@@ -10,6 +10,7 @@ it.
 [relays]
 urls = ["wss://bsky.network", "wss://relay.fire.hose.cam"]
 verify_fetches_per_minute = 60
+hosting_events = true
 ```
 
 - **Community PDSes must federate to the configured relays**, and must
@@ -25,6 +26,49 @@ verify_fetches_per_minute = 60
   `cairn_relay_connected{relay}` and `cairn_relay_lag_seconds{relay}` show
   each relay's state, and the status header warns when no relay has
   delivered anything for 5 minutes.
+
+## Hosting events
+
+The relay log also keeps a subject's hosting status live. A worker in
+`cairn serve` turns the log's account, identity and record changes into
+Ozone's hosting events, `accountEvent`, `identityEvent` and `recordEvent`,
+so the hosting columns, filters and views work with no outside firehose
+consumer.
+
+- **For whom.** One event per moderation labeler that has a status for the
+  subject: the account for account and identity changes, the record for
+  record changes. A labeler with no status for it gets nothing.
+- **Changes only.** An `accountEvent` is written when it changes the
+  hosting status, an `identityEvent` when the handle changes, and a
+  `recordEvent` for each edit and the deletion of a tracked record. The
+  same change from a second relay, and a PDS's periodic re-announcements,
+  write one event or none. A record's creation writes nothing.
+- **Verified record changes only.** A record change is written once its
+  commit verification reads `verified`. One that stays unverified for 24
+  hours is dropped and logged (`hosting_event_unverified_skipped`); a
+  later copy that verifies it writes nothing.
+- **From now on.** The first start with the switch on, and the first start
+  after turning it back on, begin at the newest change in the log. Older
+  changes are never written as events; they stay in the relay log and in
+  the subject screen's hosting log.
+- **Bookkeeping only.** A hosting event never opens a case, never makes a
+  hidden post revealable and never changes a takedown, a label or what is
+  pushed. A deleted account's purge is never stopped by one.
+- **Each change is written once.** The worker reads a change a minute
+  after it arrives, so the relay consumer's transactions have committed
+  (one held open longer than that could be passed over). A change whose
+  write fails is tried three times, then passed over and logged
+  (`hosting_event_row_failed`); one a labeler refuses is logged
+  (`hosting_event_row_refused`) and the other labelers keep theirs. While
+  the database is down nothing is counted or passed over: the worker
+  waits and goes on where it stopped.
+- **An outside consumer.** A firehose consumer that fed hosting events to
+  Ozone can feed cairn's `emitEvent` unchanged. Running it beside this
+  worker is safe for the status, since the worker skips what is already
+  folded, but both write events to the history, so turn one of them off:
+  `hosting_events = false`, or the consumer.
+- **Cost.** One event per real change per labeler holding a status for
+  the subject.
 
 ## Cost
 

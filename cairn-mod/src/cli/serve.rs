@@ -845,6 +845,21 @@ where
         tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
         return ExitCode::from(exit::DATABASE);
     }
+    // `[relays] hosting_events`: the switch's start step, which marks the
+    // hosting-event cursor off, or starts it at the relay log's head on the
+    // first start with it on.
+    let hosting_on = match crate::workers::hosting_events::prepare(
+        &pool,
+        loaded.config.relays.hosting_events,
+    )
+    .await
+    {
+        Ok(on) => on,
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    };
     // The divert service's password, read once: a refused file is a
     // configuration error.
     let divert: Option<Arc<dyn crate::outside::divert::Diverter>> = match &loaded.config.blob_divert
@@ -1623,6 +1638,17 @@ where
     });
     let worker_task = tokio::spawn(worker.run(POLL_INTERVAL));
     let purge_check_task = tokio::spawn(purge_checks.run(POLL_INTERVAL));
+    // Hosting events from the relay log: the worker, each of whose passes
+    // is a tracked unit the stop waits for.
+    let hosting_task = hosting_on.then(|| {
+        tokio::spawn(
+            Arc::new(crate::workers::hosting_events::HostingWorker::new(
+                pool.clone(),
+                loaded.config.service.did.as_str(),
+            ))
+            .run(stop.clone()),
+        )
+    });
     // The pusher, in every mode: a pass when kicked and every 30 s.
     let pusher_http = upstream_http(loaded);
     let pusher = crate::outbox::pusher::Pusher {
@@ -1791,6 +1817,9 @@ where
     if let Some(t) = &prism_probe_task {
         tasks.add(t);
     }
+    if let Some(t) = &hosting_task {
+        tasks.add(t);
+    }
     for t in &verifier_tasks {
         tasks.add(t);
     }
@@ -1821,6 +1850,10 @@ where
     account_delete_task.abort();
     stats_task.abort();
     if let Some(t) = &prism_probe_task {
+        t.abort();
+    }
+    // Its pass in hand, if any, is a tracked unit and finishes.
+    if let Some(t) = &hosting_task {
         t.abort();
     }
     for t in &verifier_tasks {
