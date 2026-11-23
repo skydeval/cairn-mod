@@ -530,5 +530,45 @@ async fn a_failed_cdn_invalidation_is_listed_bannered_and_retried(pool: PgPool) 
             .await
             .unwrap();
     assert_eq!((state.as_str(), attempts), ("pending", 0));
-    assert_eq!(retry(m_cookie, m_csrf).await, 409, "no longer failed");
+    assert_eq!(
+        retry(m_cookie.clone(), m_csrf).await,
+        409,
+        "no longer failed"
+    );
+
+    // The subject screen's history shows the takedown's invalidations.
+    let screen = format!(
+        "/ui/subject?subject={}",
+        url::form_urlencoded::byte_serialize(post.uri().unwrap().as_bytes()).collect::<String>()
+    );
+    let (_, page) = e.get(&m_cookie, &screen).await;
+    assert!(
+        page.contains("Video blob bafkreicdn: pending after 0 attempts"),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_cdn_line_names_sender_state_attempts_and_the_error_while_open() {
+    let row = |state: &str, attempts: i32| crate::cdn::worker::RowView {
+        id: 1,
+        labeler_id: 1,
+        event_id: 1,
+        did: AUTHOR.to_owned(),
+        blob_cid: "bafkreix".to_owned(),
+        sender: "cloudfront".to_owned(),
+        state: state.to_owned(),
+        attempts,
+        last_error: Some("status 503 Throttling".to_owned()),
+        created_at: Utc::now(),
+        done_at: None,
+    };
+    assert_eq!(
+        super::screens::cdn_line(&row("failed", 12)),
+        "CloudFront blob bafkreix: failed after 12 attempts (last error status 503 Throttling)"
+    );
+    assert_eq!(
+        super::screens::cdn_line(&row("done", 1)),
+        "CloudFront blob bafkreix: done after 1 attempt"
+    );
 }
