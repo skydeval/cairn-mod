@@ -260,6 +260,19 @@ pub const NOT_CARRIED: &[(&str, &str, &str)] = &[
         "subjectUri",
         "the pending-lift ref's fallback",
     ),
+    ("repo_push_event", "id", "outbox ids are generated; items name it"),
+    ("record_push_event", "id", "outbox ids are generated; items name it"),
+    ("blob_push_event", "id", "outbox ids are generated; items name it"),
+    ("record_push_event", "eventType", "the target kind"),
+    ("blob_push_event", "eventType", "the target kind"),
+    ("record_push_event", "subjectDid", "the row's did"),
+    ("blob_push_event", "subjectDid", "the row's did"),
+    ("record_push_event", "takedownRef", "the ref"),
+    ("blob_push_event", "takedownRef", "the ref"),
+    ("record_push_event", "confirmedAt", "the push state"),
+    ("blob_push_event", "confirmedAt", "the push state"),
+    ("record_push_event", "lastAttempted", "the row's times"),
+    ("blob_push_event", "lastAttempted", "the row's times"),
     ("repo_push_event", "attempts", "an item; attempts are reset"),
     (
         "record_push_event",
@@ -416,6 +429,7 @@ mod tests {
                 }
             }
         }
+        let mut unseen = Vec::new();
         for c in OZONE_COLUMNS {
             if !read.contains(c.table) {
                 continue;
@@ -424,12 +438,14 @@ mod tests {
                 || NOT_CARRIED
                     .iter()
                     .any(|(t, col, _)| *t == c.table && (*col == c.column || *col == "*"));
-            assert!(
-                named,
-                "{}.{} is read by no COPY and not listed",
-                c.table, c.column
-            );
+            if !named {
+                unseen.push(format!("{}.{}", c.table, c.column));
+            }
         }
+        assert!(
+            unseen.is_empty(),
+            "read by no COPY and not listed: {unseen:?}"
+        );
     }
 
     #[test]

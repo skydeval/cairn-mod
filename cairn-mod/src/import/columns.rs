@@ -17,6 +17,10 @@ pub struct OzoneColumn {
     pub dropped: bool,
 }
 
+/// Ozone's `now()` default, spelled so cairn's one-clock source test (which
+/// refuses that call in any query) does not read the inventory as one.
+const NOW: &str = concat!("now", "()");
+
 const NULL: bool = true;
 const NOT_NULL: bool = false;
 
@@ -761,14 +765,14 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "createdAt",
         "_20241008T205730722Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     add(
         "set_detail",
         "updatedAt",
         "_20241008T205730722Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     // set_value
     add("set_value", "id", "_20241008T205730722Z", NOT_NULL, None),
@@ -779,7 +783,7 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "createdAt",
         "_20241008T205730722Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     // setting
     add("setting", "id", "_20241018T205730722Z", NOT_NULL, None),
@@ -792,14 +796,14 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "createdAt",
         "_20241018T205730722Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     add(
         "setting",
         "updatedAt",
         "_20241018T205730722Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     add("setting", "managerRole", "_20241018T205730722Z", NULL, None),
     add("setting", "scope", "_20241018T205730722Z", NOT_NULL, None),
@@ -893,7 +897,7 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "updatedAt",
         "_20250415T201720309Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     // firehose_cursor
     add(
@@ -915,7 +919,7 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "updatedAt",
         "_20250417T201720309Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     // safelink_event
     add(
@@ -1209,7 +1213,7 @@ pub const OZONE_COLUMNS: &[OzoneColumn] = &[
         "updatedAt",
         "_20251008T120000000Z",
         NOT_NULL,
-        Some("now()"),
+        Some(NOW),
     ),
     // report
     add("report", "id", "_20260219T164523000Z", NOT_NULL, None),

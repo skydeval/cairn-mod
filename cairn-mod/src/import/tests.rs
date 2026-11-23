@@ -20,7 +20,10 @@ CREATE TABLE kysely_migration (name varchar(255) PRIMARY KEY, timestamp varchar(
 CREATE TABLE kysely_migration_lock (id varchar(255) PRIMARY KEY, is_locked integer NOT NULL DEFAULT 0);
 INSERT INTO kysely_migration_lock VALUES ('migration_lock', 0);
 CREATE TABLE moderation_event (id serial PRIMARY KEY, action varchar NOT NULL,
-    "subjectDid" varchar NOT NULL, comment varchar);
+    "subjectDid" varchar NOT NULL, comment varchar,
+    "subjectType" varchar NOT NULL DEFAULT 'com.atproto.admin.defs#repoRef',
+    "createdAt" varchar NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+    "createdBy" varchar NOT NULL DEFAULT 'did:plc:mod');
 CREATE TABLE label (id bigserial PRIMARY KEY, src varchar NOT NULL, uri varchar NOT NULL,
     cid varchar NOT NULL, val varchar NOT NULL, neg boolean NOT NULL, cts varchar NOT NULL);
 INSERT INTO moderation_event (action, "subjectDid", comment)
@@ -785,14 +788,26 @@ async fn the_runs_files_are_made_and_removed_by_their_identity(pool: PgPool) {
     let plan = outcome.plan.expect("planned");
     assert!(plan.generated && !plan.fetched);
     assert_eq!(plan.files.len(), 4);
-    assert!(outcome.files_left.is_empty());
-    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-    assert!(
-        left.iter()
-            .all(|e| e.as_ref().unwrap().file_name() == "labeler-keys"),
-        "nothing committed, nothing kept: {left:?}"
-    );
+    // Committed: the files are the import's, and only the marker went.
+    let committed = outcome.committed.expect("committed");
+    assert!(committed.run_id > 0);
+    assert!(outcome.files_left.is_empty(), "{:?}", outcome.files_left);
+    assert!(dir.join("cairn.toml").exists() && dir.join("label.key").exists());
+    assert!(!dir.join(MARKER_NAME).exists());
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_event")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 20, "every source event imported");
+    let clean = crate::db::audit::verify(&pool).await.unwrap();
+    assert!(clean.is_clean(), "{clean:?}");
     source.importer_gone().await;
+    // An empty target and free paths again, for the next run.
+    pool.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        .await
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
 
     // The lock lost while the watch runs, after the files are made.
     let mut o = options(&source, target.clone());

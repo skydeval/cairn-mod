@@ -287,7 +287,8 @@ impl Walk {
         });
         let msg = col_or_null(shape, "moderation_event", "e", "subjectMessageId");
         let convo = col_or_null(shape, "moderation_event", "e", "subjectConvoId");
-        let (kd, kp, kc) = status_key_sql(&msg, &convo);
+        let uri = col_or_null(shape, "moderation_event", "e", "subjectUri");
+        let (kd, kp, kc) = status_key_sql(&uri, &msg, &convo);
         let aggs_sql = format!(
             "SELECT kd, kp, kc, max(id)::bigint AS last_id,
                     (max(id) FILTER (WHERE action LIKE '%#modEventTakedown'))::bigint AS td_id,

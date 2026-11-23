@@ -370,8 +370,7 @@ pub fn map_subject(
 /// as three SQL expressions over the alias `e`: the DID, the record path
 /// and the convo id. `msg` and `convo` are the column expressions (`NULL`
 /// on a source without them).
-pub fn status_key_sql(msg: &str, convo: &str) -> (String, String, String) {
-    let uri = "e.\"subjectUri\"";
+pub fn status_key_sql(uri: &str, msg: &str, convo: &str) -> (String, String, String) {
     let coll = format!("split_part(substr({uri}, 6), '/', 2)");
     let rkey = format!("split_part(substr({uri}, 6), '/', 3)");
     let did = "e.\"subjectDid\"::text".to_owned();

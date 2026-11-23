@@ -142,6 +142,9 @@ const ALLOW: &[(&str, &str, &str)] = &[
     // recordPath = ''.
     ("src/stats/reporter.rs", "SQL", "S1"),
     ("src/stats/reporter.rs", "SQL", "S2"),
+    // The import's list of derivation names: a record path is derived from
+    // Ozone's subject columns, which carry the kind.
+    ("src/import/nulls.rs", "TOTAL_DERIVATIONS", "S2"),
 ];
 
 /// `(file, unit, "table.column")`: a unit that compares a prefix-keyed
@@ -158,6 +161,10 @@ const ALLOW_S8: &[(&str, &str, &str)] = &[
     // queryLabels' prefix patterns: a LIKE filter, the page served by
     // (src, seq).
     ("src/model/labels/store.rs", "query_labels", "label.uri"),
+    // The import reads Ozone's own `label` table on the source, keyed by
+    // Ozone's `(src, uri, cid, val)`, never cairn's prefix keys.
+    ("src/import/map/labels.rs", "stream_sql", "label.uri"),
+    ("src/import/map/statuses.rs", "actively_taken_down", "label.uri"),
     (
         "src/model/snapshot/takedown_reread.rs",
         "clear_account",

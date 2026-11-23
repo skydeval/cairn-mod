@@ -85,13 +85,15 @@ fn stream_sql(ctx: &Ctx<'_>) -> Option<String> {
     let neg = col_or_null(shape, "moderation_event", "e", "negateLabelVals");
     let create = col_or_null(shape, "moderation_event", "e", "createLabelVals");
     let ecid = col_or_null(shape, "moderation_event", "e", "subjectCid");
+    let euri = col_or_null(shape, "moderation_event", "e", "subjectUri");
+    let ets = col_or_null(shape, "moderation_event", "e", "createdAt");
     let events = if me {
         format!(
             "SELECT 0 AS kind, e.id::bigint AS eid, NULL::bigint AS lid,
-                    e.\"createdAt\"::timestamptz AS ts,
-                    CASE WHEN v IN ('!takedown', '!suspend') AND e.\"subjectUri\" LIKE 'at://%'
-                         THEN e.\"subjectUri\" || ' ' || coalesce({ecid}, '')
-                         ELSE coalesce(e.\"subjectUri\", e.\"subjectDid\") END::text AS subj,
+                    ({ets})::timestamptz AS ts,
+                    CASE WHEN v IN ('!takedown', '!suspend') AND {euri} LIKE 'at://%'
+                         THEN {euri} || ' ' || coalesce({ecid}, '')
+                         ELSE coalesce({euri}, e.\"subjectDid\") END::text AS subj,
                     v::text AS val
              FROM moderation_event e
              CROSS JOIN LATERAL unnest(
