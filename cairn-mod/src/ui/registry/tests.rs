@@ -820,6 +820,65 @@ fn the_registry_offers_nothing_classic_or_the_server_would_refuse() {
     ));
 }
 
+/// A hidden repost's case and subject screen offer Label on an Umbrae
+/// moderation labeler, each offer a form Classic renders and an event the
+/// server admits; a labels-only or public labeler offers no label on it.
+#[cfg(feature = "umbrae")]
+#[test]
+fn a_hidden_repost_case_offers_label_on_an_umbrae_labeler() {
+    let repost = Subject::hidden(&format!(
+        "at://{AUTHOR}/space/tools.umbrae.space/3kgroupaaaaa2/{AUTHOR}/tools.umbrae.repost/3krepostaaaa2"
+    ))
+    .unwrap();
+    let labelers = labelers();
+    fn facts<'a>(ls: &'a [(&'static str, LabelerFacts)], name: &str) -> &'a LabelerFacts {
+        &ls.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+    for report in [None, Some(("open", false, None))] {
+        for role in [Grants::owner(), Grants::built_in(Role::Moderator)] {
+            let c = Case {
+                what: format!("hidden repost, report {report:?}"),
+                role,
+                facts: facts(&labelers, "Umbrae"),
+                subject: &repost,
+                takendown: false,
+                report,
+            };
+            let (offers, classic) = run(&c);
+            for o in &offers {
+                assert!(classic_has(&classic, o), "{}: {o:?}", c.what);
+                assert_eq!(server_refusal(&c, o), None, "{}: {o:?}", c.what);
+            }
+            for id in [ActionId::Label(1), ActionId::LabelPick] {
+                assert!(offers.iter().any(|o| o.id == id), "{}: {id:?}", c.what);
+            }
+            assert!(
+                !offers.iter().any(|o| o.id == ActionId::Takedown),
+                "{}",
+                c.what
+            );
+            for other in ["Umbrae labels-only", "moderation"] {
+                let c = Case {
+                    what: format!("{other}, hidden repost, report {report:?}"),
+                    role,
+                    facts: facts(&labelers, other),
+                    subject: &repost,
+                    takendown: false,
+                    report,
+                };
+                let offers = case_offers(&c);
+                assert!(
+                    !offers
+                        .iter()
+                        .any(|o| matches!(o.id, ActionId::Label(_) | ActionId::LabelPick)),
+                    "{}: {offers:?}",
+                    c.what
+                );
+            }
+        }
+    }
+}
+
 /// The primary four come first, in order, each with its key; a quick
 /// dismissal waits through its undo window; a takedown is never one press.
 #[test]

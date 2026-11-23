@@ -693,3 +693,95 @@ async fn a_moderation_umbrae_labeler_labels_an_open_hidden_post(pool: PgPool) {
     // A labels-only labeler's subject rule refuses it.
     assert!(HoldSubject::parse(&uri).is_err());
 }
+
+/// A hidden repost of [`AUTHOR`]'s with record key `rkey`.
+fn hidden_repost(rkey: &str) -> String {
+    umbrae_core::uri::SpaceRef::new(AUTHOR, umbrae_lexicons::SPACE_TYPE, "3kgroupaaaaa2")
+        .unwrap()
+        .record(AUTHOR, umbrae_lexicons::REPOST, rkey)
+        .unwrap()
+        .to_string()
+}
+
+/// A moderation Umbrae labeler labels a hidden repost once cairn holds a
+/// version of it naming the reposted post: the record's `uri` is the
+/// repost. While cairn holds none (E5 served nothing), the label is refused
+/// `400 SubjectOutOfScope` writing nothing, since nobody could be shown it;
+/// a negation still goes out.
+#[crate::testing::cairn_test]
+async fn a_label_on_a_hidden_repost_needs_a_held_version(pool: PgPool) {
+    let id = umbrae_labeler(&pool, "moderation").await;
+    let mut h = intake(&pool, scoped(Mode::Community));
+    let mut config = (*h.config).clone();
+    config.prism.hidden_posts = crate::config::HiddenPosts::Read;
+    h.config = Arc::new(config);
+    *h.index.hidden.lock().unwrap() = true;
+    let background = Index::default();
+    let labelers = labelers(id);
+
+    // No version held: refused, nothing written.
+    let unheld = hidden_repost("3krepostaaaa3");
+    let mut ev = Event::new(
+        EventType::Label,
+        Subject::hidden(&unheld).unwrap(),
+        MODERATOR,
+    );
+    ev.labeler_id = id;
+    ev.create_label_vals = vec!["spam".to_owned()];
+    let events = count(&pool, "SELECT count(*) FROM moderation_event").await;
+    let err = h
+        .emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.body().error, "SubjectOutOfScope");
+    assert_eq!(err.body().message.as_deref(), Some(refuse::REPOST_NOT_HELD));
+    assert!(label_records(&pool, id).await.is_empty());
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM moderation_event").await,
+        events
+    );
+    // A negation of it goes out.
+    ev.create_label_vals.clear();
+    ev.negate_label_vals = vec!["spam".to_owned()];
+    h.emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    let records = label_records(&pool, id).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].2["neg"], true);
+
+    // E5 serves a version naming the reposted post: the label is written.
+    let held = hidden_repost("3krepostaaaa2");
+    let version = serde_json::json!({
+        "$type": "tools.umbrae.repost",
+        "subject": {"uri": hidden_post(), "cid": crate::intake::tests::cid_of(
+            &serde_json::json!({"$type": "tools.umbrae.post", "text": "hi",
+                                "createdAt": "2026-01-01T00:00:00.000Z"}))},
+        "createdAt": "2026-01-01T00:00:00.000Z"
+    });
+    *h.index.answer.lock().unwrap() = Some(crate::intake::tests::e5_version(&version));
+    let mut ev = Event::new(EventType::Label, Subject::hidden(&held).unwrap(), MODERATOR);
+    ev.labeler_id = id;
+    ev.create_label_vals = vec!["spam".to_owned()];
+    h.emit(&ev, &opts(&labelers, &background, None))
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        super::hidden::reposted_post(&mut conn, &held)
+            .await
+            .unwrap(),
+        Some(hidden_post())
+    );
+    assert_eq!(
+        super::hidden::reposted_post(&mut conn, &unheld)
+            .await
+            .unwrap(),
+        None
+    );
+    let records = label_records(&pool, id).await;
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1].2["uri"], held.as_str());
+    assert_eq!(records[1].2["val"], "spam");
+    assert_eq!(count(&pool, "SELECT count(*) FROM label").await, 0);
+}

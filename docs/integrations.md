@@ -158,7 +158,9 @@ URI to prism only in `POST` bodies (`getRecordVersions`,
 `getRevealHolders` from each Umbrae moderation labeler as well as from the
 public labelers, take hidden-post readers from `getHiddenPostReaders`, and
 show Umbrae labels and profiles to member viewers only, on calls Horizon
-makes to prism directly.
+makes to prism directly. A label on a hidden repost is shown only through
+Umbrae's `can_view_repost_label`, with the post the repost reposts and the
+repost's own Umbrae; without either, to nobody.
 
 ## Community PDSes
 

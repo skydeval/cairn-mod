@@ -14,7 +14,8 @@
 //!   panel does not;
 //! - on an Umbrae labeler, an event the server's Umbrae rule refuses
 //!   ([`umbrae_gate::admit_event`]: a conversation or message, a private
-//!   post, a takedown) is never offered;
+//!   post, a takedown) is never offered, and on any other labeler no event
+//!   on a hidden post or repost is;
 //! - a message takes no label or takedown reversal, as the server refuses.
 //!
 //! So the registry offers at most what Classic offers, never more, and the
@@ -530,10 +531,11 @@ struct Build<'a> {
 impl Build<'_> {
     /// Whether the selected labeler may emit an event of `kind` on
     /// `subject` (creating `create`): on an Umbrae labeler, by the server's
-    /// own Umbrae rule; elsewhere the panel's flags have decided.
+    /// own Umbrae rule; elsewhere the panel's flags have decided, except that
+    /// only an Umbrae labeler acts on a hidden post or repost.
     fn emits(&self, kind: EventType, subject: &Subject, create: &[&str]) -> bool {
         if !self.panel.umbrae {
-            return true;
+            return subject.hidden_uri().is_none();
         }
         let mut ev = Event::new(kind, subject.clone(), self.c.me);
         ev.create_label_vals = create.iter().map(|v| (*v).to_owned()).collect();

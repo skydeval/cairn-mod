@@ -36,6 +36,7 @@ use crate::model::labeler::registry::Kind;
 use crate::model::labeler::umbrae_gate;
 use crate::model::labels::LabelError;
 use crate::model::reasons::ReasonList;
+use crate::model::subject::HiddenKind;
 
 /// Why an Umbrae record was not written. Nothing was.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +56,10 @@ pub enum StoreError {
     /// A takedown value or event reached the store (refused before it).
     #[error("an Umbrae labeler writes no takedown")]
     TakedownValue,
+    /// A label on a hidden repost whose reposted post cairn can't name: it
+    /// holds no version of the repost, or its versions disagree.
+    #[error("no version of the repost is held")]
+    RepostNotHeld,
 }
 
 impl From<TxError> for StoreError {
@@ -73,6 +78,7 @@ impl From<StoreError> for LabelError {
             StoreError::Order(e) => Self::Tx(TxError::Order(e)),
             StoreError::UnknownAudience => Self::Refused(umbrae_gate::unknown_audience()),
             StoreError::TakedownValue => Self::Refused(umbrae_gate::cannot_take_down()),
+            StoreError::RepostNotHeld => Self::Refused(super::refuse::repost_not_held()),
             StoreError::Record(e) => {
                 // An Umbrae labeler's line, at DEBUG (the log rule).
                 tracing::debug!(event = "umbrae_record_refused", error = %e);
@@ -188,6 +194,12 @@ pub async fn audience_live(
 
 /// One label record, with a new change cursor and the TID of its `cts`.
 /// Returns its `seq`.
+///
+/// A label on a hidden repost is shown only to people who may see the
+/// repost and the post it reposts, which the label doesn't carry: it is
+/// written only while cairn holds a version of the repost naming that post
+/// ([`super::hidden::reposted_post`]), so no label goes out that nobody
+/// could be shown. A negation always goes out.
 async fn label(
     conn: &mut PgConnection,
     labeler_id: i64,
@@ -196,6 +208,12 @@ async fn label(
 ) -> Result<i64, StoreError> {
     if l.val == TAKEDOWN || l.val == SUSPEND {
         return Err(StoreError::TakedownValue);
+    }
+    if !l.neg
+        && super::subject::hidden_kind(l.uri) == Some(HiddenKind::Repost)
+        && super::hidden::reposted_post(conn, l.uri).await?.is_none()
+    {
+        return Err(StoreError::RepostNotHeld);
     }
     let seq = next_seq(conn).await?;
     let rkey = records::tid(l.cts, seq);
