@@ -392,7 +392,7 @@ pub fn batch_id_sql(alias: &str, batch_id: &str) -> Pred {
 pub fn record_collection(subject: &Subject) -> Option<&str> {
     match subject.kind() {
         SubjectKind::Record(r) => Some(r.collection()),
-        SubjectKind::Hidden(_) => Some(super::HIDDEN_POST_COLLECTION),
+        SubjectKind::Hidden(h) => Some(h.collection()),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => None,
     }
 }

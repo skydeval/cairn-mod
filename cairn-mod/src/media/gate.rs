@@ -331,7 +331,8 @@ pub async fn hidden_route(
             return refusal(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
-    let Some(uri) = crate::model::subject::HiddenUri::parse(&uri) else {
+    // prism serves the blobs of hidden posts only (a repost has none).
+    let Some(uri) = crate::model::subject::HiddenUri::parse_post(&uri) else {
         return refusal(StatusCode::NOT_FOUND);
     };
     let Some(bytes) = st.media.hidden.get(&uri, &cid).await else {

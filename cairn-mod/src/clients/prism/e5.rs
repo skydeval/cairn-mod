@@ -43,7 +43,8 @@ use crate::clients::lexicon::Lexicons;
 use crate::clients::pds::xrpc_error_name;
 use crate::model::snapshot::chain::{IndexAnswer, IndexLive, IndexSource, IndexVersion, NO_TOKEN};
 use crate::model::subject::{
-    HIDDEN_POST_COLLECTION, HiddenUri, POST_PRIVATE, ReadTier, hidden_author_segment, read_tier,
+    HiddenKind, HiddenUri, POST_PRIVATE, ReadTier, hidden_author_segment,
+    hidden_collection_segment, read_tier,
 };
 use crate::telemetry::Redacted;
 
@@ -172,10 +173,15 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
     };
     // A version whose value is not a record of the URI's collection is an
     // answer about another record: the whole answer is a failed read. A
-    // hidden post's URI is not an AT-URI; its versions are
-    // `tools.umbrae.post` records.
-    let collection = if read_tier(uri) == ReadTier::Hidden {
-        Some(HIDDEN_POST_COLLECTION.to_owned())
+    // hidden record's URI is not an AT-URI; its versions are
+    // `tools.umbrae.post` or `tools.umbrae.repost` records, as its URI
+    // names, and (in a build with Umbrae support) each must be a record
+    // Umbrae's own rules accept as that kind.
+    let hidden = read_tier(uri) == ReadTier::Hidden;
+    let collection = if hidden {
+        hidden_collection_segment(uri)
+            .filter(|c| HiddenKind::of_collection(c).is_some())
+            .map(str::to_owned)
     } else {
         proto_blue::syntax::AtUri::new(uri)
             .ok()
@@ -187,6 +193,10 @@ pub fn parse_versions(uri: &str, answer: &Answer) -> IndexAnswer {
             || v.value.get("$type").and_then(serde_json::Value::as_str) != collection.as_deref()
         {
             return failed("the answer is about another record");
+        }
+        #[cfg(feature = "umbrae")]
+        if hidden && crate::private_labeler::hidden::classify(uri, &v.value).is_none() {
+            return failed("a version is not a hidden record Umbrae's rules accept");
         }
         let Some(indexed_at) = time(&v.indexed_at) else {
             return failed("indexedAt does not parse");
@@ -300,7 +310,7 @@ pub fn parse_listing(by: &ListBy, answer: &Answer) -> ListAnswer {
         // A hidden post (a build with Umbrae support only): its author is
         // its `<author>` segment, never the group's owner.
         if read_tier(&item.uri) == ReadTier::Hidden {
-            if !cfg!(feature = "umbrae") || HiddenUri::parse(&item.uri).is_none() {
+            if !cfg!(feature = "umbrae") || HiddenUri::parse_post(&item.uri).is_none() {
                 return fail("an item is not a private post");
             }
             if let ListBy::Author(did) = by
@@ -398,7 +408,7 @@ impl E5Client {
         // A hidden post's URI goes only in a `POST` body, and only while
         // hidden-post reads are on.
         let answer = if read_tier(value) == ReadTier::Hidden {
-            if !self.hidden || HiddenUri::parse(value).is_none() {
+            if !self.hidden || HiddenUri::parse_post(value).is_none() {
                 return ListAnswer::Failed(crate::model::snapshot::chain::HIDDEN_UNREAD.to_owned());
             }
             let mut body = serde_json::Map::new();

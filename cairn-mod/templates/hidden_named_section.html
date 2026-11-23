@@ -1,0 +1,8 @@
+<section id="hidden-named" class="card context post-view">
+<h2>{{ title }}</h2>
+{% for e in refs %}<div class="context-post context-ref">
+<p class="context-rel muted">{{ e.relation }}{% if !e.cid.is_empty() %} · CID {{ e.cid }}{% endif %} · in version {{ e.versions.join(", ") }}</p>
+{% if e.html.is_empty() %}<p class="listed-ref"><a href="{{ e.href }}">{{ e.uri }}</a> · cairn could not read it from prism</p>{% else %}{{ e.html|safe }}{% endif %}
+</div>
+{% endfor %}
+</section>

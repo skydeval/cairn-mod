@@ -61,10 +61,8 @@ pub async fn stored(
                     rkey,
                     label: *label,
                 }),
-                LabelerRecord::Profile(_)
-                | LabelerRecord::Policies(_)
-                | LabelerRecord::Reasons(_)
-                | LabelerRecord::Audience(_) => Err(unreadable(&rkey, &"not a label")),
+                // Any other type, one a later Umbrae adds included.
+                _ => Err(unreadable(&rkey, &"not a label")),
             }
         })
         .collect()

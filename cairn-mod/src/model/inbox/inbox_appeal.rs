@@ -612,10 +612,7 @@ pub async fn select_queue(
     let mine = tags.get(did).unwrap_or(&none);
     let (kind, collection) = match subject.kind() {
         SubjectKind::Record(r) => (SubjectType::Record, Some(r.collection().to_owned())),
-        SubjectKind::Hidden(_) => (
-            SubjectType::Record,
-            Some(crate::model::subject::HIDDEN_POST_COLLECTION.to_owned()),
-        ),
+        SubjectKind::Hidden(h) => (SubjectType::Record, Some(h.collection().to_owned())),
         SubjectKind::Account | SubjectKind::Message { .. } | SubjectKind::Convo { .. } => {
             (SubjectType::Account, None)
         }

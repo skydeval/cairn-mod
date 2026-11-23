@@ -71,8 +71,8 @@ pub fn check(
     let Value::Map(map) = &data else {
         return Err(RecordError::NotAnObject);
     };
-    // No `_` arm: a record type a later Umbrae adds is a compile error here,
-    // not a silent pass.
+    // Umbrae's labeler record types are open: a type a later Umbrae adds is
+    // refused here (`_`), never stored as one cairn knows.
     let record = match validate_labeler_record(&uri, map).map_err(RecordError::Invalid)? {
         Some(
             r @ (LabelerRecord::Label(_)
@@ -81,7 +81,7 @@ pub fn check(
             | LabelerRecord::Reasons(_)
             | LabelerRecord::Audience(_)),
         ) => r,
-        None => return Err(RecordError::NotLabelerRecord),
+        Some(_) | None => return Err(RecordError::NotLabelerRecord),
     };
     let bytes = drisl::encode(&data).map_err(RecordError::Encode)?;
     let cid = drisl::record_cid(&bytes).map_err(RecordError::Encode)?;
