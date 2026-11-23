@@ -531,6 +531,36 @@ impl HttpClient {
         Ok(resp)
     }
 
+    /// `POST url` with `headers` and a streamed `body`, with no time bound
+    /// of its own (the caller times the answer's headers and reads the
+    /// body): the answer once its status and headers arrive. A `3xx` is
+    /// [`FetchError::Redirect`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`FetchError`].
+    pub async fn post_stream(
+        &self,
+        url: &Url,
+        headers: HeaderMap,
+        body: reqwest::Body,
+    ) -> Result<reqwest::Response, FetchError> {
+        self.check_url(url)?;
+        let resp = self
+            .client
+            .post(url.clone())
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| FetchError::from_reqwest(&e))?;
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(FetchError::Redirect(status));
+        }
+        Ok(resp)
+    }
+
     /// One chunk of a streamed body, mapped like every other error (no
     /// URL).
     ///

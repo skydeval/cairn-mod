@@ -4,8 +4,9 @@
 //! - [`EventType`]: the eleven base event types, the priority score,
 //!   reporter mute and unmute,
 //!   `scheduleTakedownEvent` and `cancelScheduledTakedownEvent` (logged
-//!   only) and the email, which cairn writes; and the divert, age-assurance,
-//!   credential-revocation and hosting types, which the log holds and whose
+//!   only), the email and the divert, which cairn writes; and the
+//!   age-assurance, credential-revocation and hosting types, which the log
+//!   holds and whose
 //!   writes are refused for now ([`EventType::written_live`]); any other
 //!   `$type` is `400 UnsupportedEvent`.
 //! - [`Event`]: one event as cairn writes it, and [`Event::validate`], the
@@ -148,7 +149,7 @@ impl EventType {
     ];
 
     /// Whether cairn writes events of this type yet, from `emitEvent` and
-    /// the UI. The divert, age-assurance, credential and hosting types are
+    /// the UI. The age-assurance, credential and hosting types are
     /// stored and read (an imported history holds them), but their writes
     /// are refused until their behaviour is in place, so none is logged
     /// without it.
@@ -170,9 +171,9 @@ impl EventType {
             | Self::UnmuteReporter
             | Self::ScheduleTakedown
             | Self::CancelScheduledTakedown
-            | Self::Email => true,
-            Self::Divert
-            | Self::AgeAssurance
+            | Self::Email
+            | Self::Divert => true,
+            Self::AgeAssurance
             | Self::AgeAssuranceOverride
             | Self::AgeAssurancePurge
             | Self::RevokeAccountCredentials
@@ -348,6 +349,18 @@ pub struct Event {
     /// signs its labels. [`crate::model::labeler::PRIMARY`] unless
     /// the caller acts for another labeler.
     pub labeler_id: i64,
+    /// A divert's record of what was sent where (`meta.divertedCids` and
+    /// `meta.divertService`); stored on a `modEventDivert` only.
+    pub divert: Option<DivertMeta>,
+}
+
+/// What a live divert sent, and to which service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DivertMeta {
+    /// The canonical CIDs of the blobs sent.
+    pub cids: Vec<String>,
+    /// The divert service's origin.
+    pub service: String,
 }
 
 /// The three scheduling times of a `scheduleTakedownEvent`.
@@ -430,6 +443,7 @@ impl Event {
             email_content: None,
             email_is_delivered: false,
             labeler_id: crate::model::labeler::PRIMARY,
+            divert: None,
         }
     }
 

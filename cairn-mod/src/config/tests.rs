@@ -1135,3 +1135,37 @@ fn an_unknown_private_labeler_key_is_set_aside() {
     let l = ok(&set("private_labeler", "colour = \"blue\""));
     assert_eq!(set_aside_keys(&l), ["private_labeler.colour"]);
 }
+
+/// `[blob_divert]`: absent is no divert; `url` and `password_file` come
+/// together, one without the other naming the missing key; `url` is https;
+/// `max_bytes` defaults to 300 MiB and must be positive.
+#[test]
+fn the_divert_section_needs_its_url_and_password_together() {
+    assert_eq!(ok(MINIMAL).config.blob_divert, None);
+    let both = ok(&with(
+        "[blob_divert]\nurl = \"https://divert.example\"\npassword_file = \"/etc/cairn/divert.password\"",
+    ));
+    let d = both.config.blob_divert.unwrap();
+    assert_eq!(d.url.as_str(), "https://divert.example");
+    assert_eq!(d.max_bytes, DEFAULT_DIVERT_MAX_BYTES);
+    assert_eq!(
+        err(&with("[blob_divert]\nurl = \"https://divert.example\"")),
+        ConfigError::Missing("blob_divert.password_file".into())
+    );
+    assert_eq!(
+        err(&with("[blob_divert]\npassword_file = \"/p\"")),
+        ConfigError::Missing("blob_divert.url".into())
+    );
+    assert!(matches!(
+        err(&with(
+            "[blob_divert]\nurl = \"http://divert.example\"\npassword_file = \"/p\""
+        )),
+        ConfigError::Invalid { .. }
+    ));
+    assert!(matches!(
+        err(&with(
+            "[blob_divert]\nurl = \"https://divert.example\"\npassword_file = \"/p\"\nmax_bytes = 0"
+        )),
+        ConfigError::Invalid { .. }
+    ));
+}

@@ -55,6 +55,9 @@ hex = "=0.4.3"
 # resolver configuration (/etc/resolv.conf), plain DNS, no DNS-over-HTTPS.
 # Default features off: no TLS transports, no DNSSEC.
 hickory-resolver = { version = "=0.26.3", default-features = false, features = ["system-config", "tokio"] }
+# The divert upload's streamed request body (a body type reqwest wraps).
+# Already built by reqwest and axum.
+http-body = "=1.1.0"
 kryphocron = "=0.4.5"
 kryphocron-lexicons = "=0.3.4"
 libc = "=0.2.191"
@@ -90,6 +93,9 @@ sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-toki
 thiserror = "=2.0.21"
 tokio = { version = "=1.53.1", features = ["full"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+# The tracker that keeps the outside calls' tasks alive through a stop.
+# Already built by a dependency.
+tokio-util = { version = "=0.7.20", default-features = false, features = ["rt"] }
 # The relay consumer's subscribeRepos client, over cairn's own socket.
 tokio-tungstenite = "=0.29.0"
 toml = "=0.8.23"

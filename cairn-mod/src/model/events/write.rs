@@ -234,6 +234,16 @@ fn new_event(ev: &Event, created_at: DateTime<Utc>) -> NewEvent {
     if let Some(c) = stored.convo_id.as_deref().filter(|c| !c.is_empty()) {
         meta.insert("convoId".into(), serde_json::Value::String(c.to_owned()));
     }
+    // A live divert's CIDs and service origin, so the subject screen can
+    // say what was sent where (cairn's addition; imported diverts carry
+    // none).
+    if let Some(d) = ev.divert.as_ref().filter(|_| ev.kind == EventType::Divert) {
+        meta.insert("divertedCids".into(), serde_json::json!(d.cids));
+        meta.insert(
+            "divertService".into(),
+            serde_json::Value::String(d.service.clone()),
+        );
+    }
     NewEvent {
         action: ev.kind.action().to_owned(),
         subject_type: stored.subject_type.as_str().to_owned(),

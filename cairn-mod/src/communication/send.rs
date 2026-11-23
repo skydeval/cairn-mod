@@ -101,6 +101,9 @@ pub enum NotDelivered {
     Network,
     /// Still queued for a slot when the wait ended; never attempted.
     Busy,
+    /// The server began to stop before the send was attempted; never
+    /// attempted.
+    Stopping,
 }
 
 impl NotDelivered {
@@ -116,6 +119,7 @@ impl NotDelivered {
             Self::Timeout => "timeout",
             Self::Network => "network",
             Self::Busy => "busy",
+            Self::Stopping => "stopping",
         }
     }
 }
@@ -217,16 +221,38 @@ impl Slots {
     /// Take `host`'s slot, then a global one, both by `deadline`. `None`
     /// when the deadline passed first; nothing is then held.
     pub async fn acquire(&self, host: &str, deadline: Instant) -> Option<SlotGuard> {
-        let host_sem = self.host(host);
-        let host_permit = tokio::time::timeout_at(deadline, host_sem.acquire_owned())
+        self.acquire_until(host, deadline, &crate::outside::Stop::default())
             .await
-            .ok()?
-            .ok()?;
-        let global = tokio::time::timeout_at(deadline, self.global.clone().acquire_owned())
-            .await
-            .ok()?
-            .ok()?;
-        Some(SlotGuard {
+            .ok()
+    }
+
+    /// [`Self::acquire`], each wait also ended by `stop` beginning:
+    /// [`NotDelivered::Stopping`], holding no slot.
+    ///
+    /// # Errors
+    ///
+    /// [`NotDelivered::Busy`] (the deadline) or [`NotDelivered::Stopping`].
+    pub async fn acquire_until(
+        &self,
+        host: &str,
+        deadline: Instant,
+        stop: &crate::outside::Stop,
+    ) -> Result<SlotGuard, NotDelivered> {
+        async fn wait(
+            sem: Arc<Semaphore>,
+            deadline: Instant,
+            stop: &crate::outside::Stop,
+        ) -> Result<OwnedSemaphorePermit, NotDelivered> {
+            tokio::select! {
+                p = tokio::time::timeout_at(deadline, sem.acquire_owned()) => {
+                    p.ok().and_then(Result::ok).ok_or(NotDelivered::Busy)
+                }
+                () = stop.stopped() => Err(NotDelivered::Stopping),
+            }
+        }
+        let host_permit = wait(self.host(host), deadline, stop).await?;
+        let global = wait(self.global.clone(), deadline, stop).await?;
+        Ok(SlotGuard {
             _host: host_permit,
             _global: global,
         })
@@ -285,9 +311,19 @@ pub struct SendPath<S> {
     pool: PgPool,
     slots: Arc<Slots>,
     service_did: String,
+    stop: crate::outside::Stop,
 }
 
 impl<S: EmailSender> SendPath<S> {
+    /// The same path, sending nothing once `stop` has begun: a send still
+    /// queued for a slot, or holding its slots and not yet attempted, ends
+    /// [`NotDelivered::Stopping`].
+    #[must_use]
+    pub fn with_stop(mut self, stop: crate::outside::Stop) -> Self {
+        self.stop = stop;
+        self
+    }
+
     /// A send path sending as `service_did` through `sender`.
     pub fn new(
         sender: S,
@@ -302,6 +338,7 @@ impl<S: EmailSender> SendPath<S> {
             pool,
             slots,
             service_did: service_did.into(),
+            stop: crate::outside::Stop::default(),
         }
     }
 
@@ -365,9 +402,14 @@ impl<S: EmailSender> SendPath<S> {
             return (Some(host), not(NotDelivered::PdsNotHttps));
         }
         let deadline = Instant::now() + req.wait;
-        let Some(_slots) = self.slots.acquire(&host, deadline).await else {
-            return (Some(host), not(NotDelivered::Busy));
+        let _slots = match self.slots.acquire_until(&host, deadline, &self.stop).await {
+            Ok(s) => s,
+            Err(r) => return (Some(host), not(r)),
         };
+        // Holding both slots, nothing is sent once the stop has begun.
+        if self.stop.is_stopping() {
+            return (Some(host), not(NotDelivered::Stopping));
+        }
         let expected = format!("did:web:{host}");
         let email = EmailInput {
             recipient_did: req.recipient_did,

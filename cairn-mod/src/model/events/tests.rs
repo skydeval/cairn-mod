@@ -73,12 +73,16 @@ fn the_fourteen_types_parse_and_anything_else_is_unsupported() {
         "modEventUnmuteReporter",
         // No longer UnsupportedEvent.
         "modEventEmail",
+        "modEventDivert",
     ] {
         assert!(EventType::from_action(k).is_some(), "{k}");
     }
+    assert_eq!(
+        EventType::from_lexicon_type("tools.ozone.moderation.defs#modEventDivert").unwrap(),
+        EventType::Divert
+    );
     for other in [
         "tools.ozone.moderation.defs#modEventDivert2",
-        "tools.ozone.moderation.defs#modEventDivert",
         "modEventTakedown",
         "com.example.defs#modEventTakedown",
         "",

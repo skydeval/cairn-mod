@@ -693,9 +693,27 @@ where
     // it has open and, once serving, aborts the background tasks; the
     // process then exits 70.
     let mut holder = lock.hold();
+    // The stop the outside calls answer to, named once the serve draws its
+    // id. The holder is watched through the start, the serving and the
+    // whole stop (the connection wait and the drain); a lost lock ends it
+    // at once, without settling anything: another serve may already hold
+    // the database.
+    let stop = crate::outside::Stop::default();
+    let held = serve_held(
+        loaded,
+        keys,
+        oauth_key,
+        listen,
+        bound,
+        metrics,
+        upstreams,
+        shutdown,
+        stop.clone(),
+    );
     let code = tokio::select! {
-        code = serve_held(loaded, keys, oauth_key, listen, bound, metrics, upstreams, shutdown) => code,
+        code = held => code,
         lost = holder.lost() => {
+            stop.begin();
             tracing::error!(event = "instance_lock_lost", error = %lost);
             return ExitCode::from(exit::DATABASE);
         }
@@ -738,6 +756,7 @@ async fn serve_held<M, I>(
     metrics: Metrics,
     upstreams: Upstreams<M, I>,
     shutdown: impl Future<Output = ()> + Send + 'static,
+    stop: crate::outside::Stop,
 ) -> ExitCode
 where
     M: MembershipSource + 'static,
@@ -782,6 +801,51 @@ where
             return ExitCode::from(exit::DATABASE);
         }
     }
+
+    // This serve's id, drawn by the database, then every open intent row of
+    // another serve marked `unknown` (its owner no longer holds the lock):
+    // an outside call that may or may not have been made, and no event
+    // records it.
+    match crate::outside::intent::draw_serve_id(&pool).await {
+        Ok(id) => stop.set_serve_id(id),
+        Err(e) => {
+            tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+            return ExitCode::from(exit::DATABASE);
+        }
+    }
+    if let Err(e) = crate::outside::intent::recover(&pool, stop.serve_id()).await {
+        tracing::error!(event = "database_unreachable", error = %crate::error::Error::from(e));
+        return ExitCode::from(exit::DATABASE);
+    }
+    // The divert service's password, read once: a refused file is a
+    // configuration error.
+    let divert: Option<Arc<dyn crate::outside::divert::Diverter>> = match &loaded.config.blob_divert
+    {
+        None => None,
+        Some(d) => {
+            let password = match super::publish_service_record::read_password(&d.password_file) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::error!(event = "divert_password_refused", error = %e);
+                    eprintln!("cairn serve: [blob_divert] password_file: {e}");
+                    return ExitCode::from(exit::CONFIG);
+                }
+            };
+            let http = upstream_http(loaded);
+            match crate::outside::divert::HttpDiverter::new(
+                d,
+                password,
+                &http,
+                upstream_resolver(loaded, http.clone()),
+            ) {
+                Ok(h) => Some(Arc::new(h)),
+                Err(_) => {
+                    eprintln!("cairn serve: [blob_divert] url: not a URL");
+                    return ExitCode::from(exit::CONFIG);
+                }
+            }
+        }
+    };
 
     // Renamed targets: every outbox row moves to its target's current
     // identity, under the instance lock, before anything is served or pushed.
@@ -1004,6 +1068,8 @@ where
         doc_check: doc_check.clone(),
         reasons: reasons.clone(),
         chat_gate,
+        stop: stop.clone(),
+        divert,
     };
 
     let listener = match tokio::net::TcpListener::bind(listen).await {
@@ -1210,17 +1276,20 @@ where
     // email, the token signed as the public labeler.
     let mailer: Arc<dyn crate::communication::send::Mailer> = {
         let http = upstream_http(loaded);
-        Arc::new(crate::communication::send::SendPath::new(
-            PdsClient::new(
-                http.clone(),
-                signer(Arc::new(SystemClock)),
-                Arc::new(SystemClock),
-            ),
-            upstream_resolver(loaded, http),
-            pool.clone(),
-            Arc::new(crate::communication::send::Slots::default()),
-            loaded.config.service.did.as_str(),
-        ))
+        Arc::new(
+            crate::communication::send::SendPath::new(
+                PdsClient::new(
+                    http.clone(),
+                    signer(Arc::new(SystemClock)),
+                    Arc::new(SystemClock),
+                ),
+                upstream_resolver(loaded, http),
+                pool.clone(),
+                Arc::new(crate::communication::send::Slots::default()),
+                loaded.config.service.did.as_str(),
+            )
+            .with_stop(stop.clone()),
+        )
     };
     let emit_route = EmitRoute {
         app: state.clone(),
@@ -1546,8 +1615,17 @@ where
             http: upstream_http(loaded),
         }),
     ));
+    // The moment the signal fires, before axum sees it: the stopping flag
+    // is set and the tracker closed.
+    let signalled = {
+        let stop = stop.clone();
+        async move {
+            shutdown.await;
+            stop.begin();
+        }
+    };
     let server = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(signalled)
         .into_future();
     for t in &background {
         tasks.add(t);
@@ -1568,8 +1646,18 @@ where
         tasks.add(t);
     }
 
-    // The lock is checked by the caller's holder meanwhile.
-    let outcome = server.await;
+    // The lock is checked by the caller's holder meanwhile, through the
+    // whole stop.
+    tokio::pin!(server);
+    let ended = tokio::select! {
+        r = &mut server => Some(r),
+        () = stop.stopped() => None,
+    };
+    // The stop, in order: the flag and the closed tracker (above), the
+    // untracked workers aborted (their work is taken up from the database
+    // at the next start), the open connections given at most
+    // `SERVER_DRAIN`, then the tracked tasks at most `SHUTDOWN_DRAIN`.
+    stop.begin();
     stop_background();
     doc_task.abort();
     sweeper_task.abort();
@@ -1587,6 +1675,23 @@ where
         t.abort();
     }
     drop(tasks);
+    let outcome = match ended {
+        Some(r) => r,
+        None => match tokio::time::timeout(crate::outside::SERVER_DRAIN, &mut server).await {
+            Ok(r) => r,
+            Err(_) => {
+                // Dropping the server cancels no connection's task (axum
+                // spawns each one) and no tracked task.
+                tracing::warn!(event = "shutdown_connections_cut");
+                Ok(())
+            }
+        },
+    };
+    if stop.drain(crate::outside::SHUTDOWN_DRAIN).await {
+        tracing::info!(event = "shutdown_drained");
+    } else {
+        tracing::warn!(event = "shutdown_drain_timeout", running = stop.running());
+    }
     match outcome {
         Ok(()) => {
             tracing::info!(event = "stopped");
@@ -2078,6 +2183,44 @@ mod tests {
     /// a moderation labeler with its own intake routes, a labels-only one
     /// with `createReport` refused; `/metrics` and the UI stay the
     /// primary's.
+    #[crate::testing::cairn_test]
+    async fn an_open_intent_of_another_serve_is_marked_unknown_at_start(pool: sqlx::PgPool) {
+        use crate::outside::intent::{Kind, NewIntent, insert};
+        db::indexes::build(&pool).await.unwrap();
+        let earlier = "33333333-3333-3333-3333-333333333333";
+        let id = insert(
+            &pool,
+            earlier,
+            &NewIntent {
+                kind: Kind::Email,
+                labeler_id: crate::model::labeler::PRIMARY,
+                subject_did: "did:plc:alice",
+                subject_uri: None,
+                host: None,
+                created_by: "did:plc:mod",
+            },
+        )
+        .await
+        .unwrap();
+        let logs = crate::testing::log_capture::Capture::default();
+        let _g = logs.install();
+        let (_addr, stop_tx, task) = start(&pool, "").await.unwrap();
+        let (outcome, serve): (Option<String>, String) =
+            sqlx::query_as("SELECT outcome, serve_id::text FROM outside_call_intent WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            (outcome.as_deref(), serve.as_str()),
+            (Some("unknown"), earlier)
+        );
+        stop(stop_tx, task).await;
+        let text = logs.text();
+        assert!(text.contains("outside_call_unsettled"), "{text}");
+        assert!(text.contains("shutdown_drained"), "{text}");
+    }
+
     #[crate::testing::cairn_test]
     async fn a_labeler_added_while_serving_is_served_on_its_hosts(pool: sqlx::PgPool) {
         use crate::model::labeler::registry::Kind;

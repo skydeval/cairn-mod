@@ -161,6 +161,8 @@ pub struct Config {
     pub media: MediaConfig,
     /// `[enforcement]` and `[[enforcement.pds]]`.
     pub enforcement: EnforcementConfig,
+    /// `[blob_divert]`; `None` without the section (no divert).
+    pub blob_divert: Option<BlobDivertConfig>,
     /// `[reports]`.
     pub reports: ReportsConfig,
     /// `[labels]`.
@@ -456,6 +458,21 @@ pub struct EnforcementConfig {
     /// The PDS targets.
     pub pds: Vec<PdsTarget>,
 }
+
+/// `[blob_divert]`: where a divert sends a record's blobs. `url` and
+/// `password_file` come together or not at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlobDivertConfig {
+    /// The divert service, https.
+    pub url: NormalizedUrl,
+    /// The 0600 file holding the service's admin password, read at start.
+    pub password_file: PathBuf,
+    /// The largest blob sent, in bytes (default 300 MiB).
+    pub max_bytes: u64,
+}
+
+/// `[blob_divert] max_bytes`' default: 300 MiB.
+pub const DEFAULT_DIVERT_MAX_BYTES: u64 = 314_572_800;
 
 /// `[reports]`.
 #[derive(Debug, Clone, PartialEq)]

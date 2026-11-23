@@ -429,6 +429,7 @@ where
         ev.comment.clone_from(&input.reason);
         ev.subject_cid = cid.map(str::to_owned);
         let opts = EmitOptions {
+            outside: Default::default(),
             labelers: &st.labelers,
             deadline: budget.deadline(),
             interactive_first: 0,

@@ -189,6 +189,10 @@ pub struct AppState {
     pub reasons: crate::model::labeler::Live<crate::model::reasons::ReasonList>,
     /// Whether chat subjects may be written ([`ChatGate`]).
     pub chat_gate: ChatGate,
+    /// The stop the outside calls answer to ([`crate::outside::Stop`]).
+    pub stop: crate::outside::Stop,
+    /// The blob divert's outside side, when `[blob_divert]` is set.
+    pub divert: Option<Arc<dyn crate::outside::divert::Diverter>>,
 }
 
 /// A verified caller of one method.

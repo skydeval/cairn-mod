@@ -66,6 +66,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
     let snapshot = load_snapshot(Section::take(&mut root, "snapshot", out), out, rules);
     let media = load_media(Section::take(&mut root, "media", out), out, rules);
     let enforcement = load_enforcement(Section::take(&mut root, "enforcement", out), out, rules)?;
+    let blob_divert = load_blob_divert(&mut root, out, rules)?;
     let reports = load_reports(Section::take(&mut root, "reports", out), out);
     let labels = load_labels(Section::take(&mut root, "labels", out), out);
     let labelers = load_labelers(Section::take(&mut root, "labelers", out), out);
@@ -100,6 +101,7 @@ pub fn load(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, 
             snapshot,
             media,
             enforcement,
+            blob_divert,
             reports,
             labels,
             labelers,
@@ -752,6 +754,41 @@ fn load_enforcement(
         reversal_settle_secs,
         pds,
     })
+}
+
+/// `[blob_divert]`: absent is no divert. Never set aside: `url` (https)
+/// and `password_file` are required together, one without the other
+/// naming the missing key; `max_bytes` a positive integer, default 300 MiB.
+fn load_blob_divert(
+    root: &mut toml::Table,
+    out: &mut Vec<SetAside>,
+    rules: UrlRules<'_>,
+) -> Result<Option<BlobDivertConfig>, ConfigError> {
+    if !root.contains_key("blob_divert") {
+        return Ok(None);
+    }
+    let mut s = Section::take(root, "blob_divert", out);
+    let url = s
+        .strict_opt("url", |v| rules.https(v))?
+        .ok_or_else(|| ConfigError::Missing(s.path("url")))?;
+    let password_file = s
+        .strict_opt("password_file", |v| {
+            if v.is_empty() {
+                Err("empty".to_owned())
+            } else {
+                Ok(PathBuf::from(v))
+            }
+        })?
+        .ok_or_else(|| ConfigError::Missing(s.path("password_file")))?;
+    let max_bytes = s
+        .strict_int("max_bytes", 1..=i64::MAX)?
+        .map_or(DEFAULT_DIVERT_MAX_BYTES, to_u64);
+    s.finish(out);
+    Ok(Some(BlobDivertConfig {
+        url,
+        password_file,
+        max_bytes,
+    }))
 }
 
 /// Two targets may not share a URL or DID, current or `previous`.

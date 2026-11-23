@@ -68,10 +68,10 @@ use tokio::time::Instant;
 
 use crate::auth::roles::Role;
 use crate::clients::pds::RecordSource;
-use crate::communication::send::{EmailRequest, SCHEDULER_WAIT};
+use crate::communication::send::{EmailRequest, NotDelivered, Outcome, SCHEDULER_WAIT, Sent};
 use crate::error::XrpcError;
 use crate::intake::AuthorResolver;
-use crate::intake::emit::EmitOptions;
+use crate::intake::emit::{EmitOptions, Landed, OutsideCalls, RetryBudget};
 use crate::model::events::{Event, EventType, is_already_taken_down};
 use crate::model::scheduled::{self, COLUMNS, NOT_DUE, NOT_PENDING, Row, UNKNOWN_ERROR};
 use crate::model::scope::MembershipSource;
@@ -80,6 +80,7 @@ use crate::model::snapshot::e5::RequestBudget;
 use crate::model::subject::Subject;
 use crate::outbox::restore;
 use crate::outbox::rows::TargetResolver;
+use crate::outside::intent::{self, Kind, NewIntent, Outcome as Settle, Settled, Settlement};
 use crate::workers::reverser::{next_minute, timed_hold};
 use crate::xrpc::emit_event::EmitRoute;
 
@@ -298,6 +299,16 @@ pub struct Scheduler<M, I, R, A, D> {
     pub background: Arc<I>,
 }
 
+impl<M, I, R, A, D> Clone for Scheduler<M, I, R, A, D> {
+    fn clone(&self) -> Self {
+        Self {
+            route: self.route.clone(),
+            draw: self.draw,
+            background: self.background.clone(),
+        }
+    }
+}
+
 impl<M, I, R, A, D> Scheduler<M, I, R, A, D>
 where
     M: MembershipSource + 'static,
@@ -326,6 +337,10 @@ where
 
     fn pool(&self) -> &PgPool {
         &self.route.intake.pool
+    }
+
+    fn stop(&self) -> &crate::outside::Stop {
+        &self.route.app.stop
     }
 
     /// One pass (module docs), without the reverser wait.
@@ -365,7 +380,26 @@ where
         for row in &rows {
             #[cfg(feature = "stubs")]
             pause_point().await;
-            let outcome = self.fire(row).await;
+            // Once the stop has begun no fire starts: the row stays pending
+            // for the next start.
+            if self.stop().is_stopping() {
+                break;
+            }
+            // The fire (its takedown, then the row's email send and email
+            // event) as one unit on the stop's tracker: aborting the
+            // scheduler does not cancel it, and the stop waits for it.
+            let unit = {
+                let me = self.clone();
+                let row = row.clone();
+                self.stop().spawn(async move { me.fire(&row).await })
+            };
+            let outcome = match unit.await {
+                Ok(f) => f,
+                Err(e) => {
+                    tracing::error!(event = "scheduled_action_failed", id = row.id, error = %e);
+                    Fire::Deferred("the fire did not finish".to_owned())
+                }
+            };
             let pool = self.pool();
             match outcome {
                 Fire::Fired(event_id) => {
@@ -507,6 +541,10 @@ where
         // identities' labels.
         ev.labeler_id = row.labeler_id;
         let opts = EmitOptions {
+            outside: OutsideCalls {
+                stop: self.stop().clone(),
+                ..Default::default()
+            },
             hidden_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
@@ -550,36 +588,99 @@ where
     /// transaction, then its `modEventEmail` in its own transaction. Neither
     /// changes the row's outcome: the takedown stands whatever happens here.
     async fn send_email(&self, email: &FiredEmail) {
-        let (delivered, host) = match &self.route.mailer {
-            Some(m) => {
-                let sent = m
-                    .send(EmailRequest {
+        // The stopping flag, then the intent row (no host yet: the send
+        // resolves it), immediately before the send. Stopping, or a row
+        // that could not be written: no mail, and the event is written
+        // undelivered; the fire's takedown stands.
+        let mut intent_id = None;
+        let sent = match &self.route.mailer {
+            _ if self.stop().is_stopping() => Sent {
+                outcome: Outcome::NotDelivered(NotDelivered::Stopping),
+                host: None,
+            },
+            Some(m) => match intent::insert(
+                self.pool(),
+                self.stop().serve_id(),
+                &NewIntent {
+                    kind: Kind::Email,
+                    labeler_id: email.labeler_id,
+                    subject_did: &email.did,
+                    subject_uri: None,
+                    host: None,
+                    created_by: &email.created_by,
+                },
+            )
+            .await
+            {
+                Ok(id) => {
+                    intent_id = Some(id);
+                    m.send(EmailRequest {
                         recipient_did: &email.did,
                         subject: &email.subject,
                         content: &email.content,
                         wait: SCHEDULER_WAIT,
                         resolved: None,
                     })
-                    .await;
-                (sent.outcome.is_delivered(), sent.host)
-            }
+                    .await
+                }
+                Err(e) => {
+                    tracing::error!(
+                        event = "scheduled_action_email_lost",
+                        id = email.row_id,
+                        did = %email.did,
+                        error = %crate::error::Error::from(e),
+                    );
+                    Sent {
+                        outcome: Outcome::NotDelivered(NotDelivered::Network),
+                        host: None,
+                    }
+                }
+            },
             // `cairn serve` always gives the route a send path; without one
             // nothing is sent, and the event records that.
             None => {
                 tracing::error!(event = "email_sender_missing", did = %email.did);
-                (false, None)
+                Sent {
+                    outcome: Outcome::NotDelivered(NotDelivered::NoPds),
+                    host: None,
+                }
             }
         };
-        let lost = |error: &str| {
+        let delivered = sent.outcome.is_delivered();
+        let host = sent.host.clone();
+        // The event is not written: the row is settled with what the send
+        // says (a delivered mail `unrecorded`; one whose send ended before
+        // its first attempt `not_sent`; any other `unknown`).
+        let lost = async |error: &str| {
             tracing::error!(
                 event = "scheduled_action_email_lost",
                 id = email.row_id,
                 did = %email.did,
                 error = error,
             );
-            if delivered {
+            let Some(id) = intent_id else {
+                return;
+            };
+            let outcome = match &sent.outcome {
+                Outcome::Delivered => Settle::Unrecorded,
+                Outcome::NotDelivered(
+                    NotDelivered::Busy
+                    | NotDelivered::Stopping
+                    | NotDelivered::NoPds
+                    | NotDelivered::PdsNotHttps,
+                ) => Settle::NotSent,
+                Outcome::NotDelivered(_) => Settle::Unknown,
+            };
+            let mut s = Settlement::of(
+                outcome,
+                serde_json::json!({"error": error, "delivered": delivered}),
+            );
+            s.host.clone_from(&host);
+            let settled = intent::settle(self.pool(), id, &s).await;
+            if delivered && !matches!(settled, Settled::Missed { .. }) {
                 tracing::error!(
                     event = "email_sent_unrecorded",
+                    intent_id = id,
                     did = %email.did,
                     host = host.as_deref().unwrap_or(""),
                     error = error,
@@ -587,7 +688,7 @@ where
             }
         };
         let Ok(subject) = Subject::account(&email.did) else {
-            lost("InvalidSubject");
+            lost("InvalidSubject").await;
             return;
         };
         let mut ev = Event::new(EventType::Email, subject, &email.created_by);
@@ -604,7 +705,22 @@ where
             .to_owned(),
         );
         ev.mod_tool.clone_from(&email.mod_tool);
+        let detail = match &sent.outcome {
+            Outcome::Delivered => serde_json::json!({"delivered": true}),
+            Outcome::NotDelivered(r) => {
+                serde_json::json!({"delivered": false, "reason": r.tag()})
+            }
+        };
         let opts = EmitOptions {
+            // After a send, its recording's budget, from the intent row.
+            outside: OutsideCalls {
+                stop: self.stop().clone(),
+                retry: intent_id.map_or(RetryBudget::Request, |id| {
+                    RetryBudget::PostCall(Landed::Intent(id))
+                }),
+                host: host.clone(),
+                detail: Some(detail),
+            },
             hidden_evidence: None,
             labelers: &self.route.app.labelers,
             deadline: RequestBudget::start().deadline(),
@@ -624,7 +740,7 @@ where
                     p.kick();
                 }
             }
-            Err(e) => lost(e.body().error.as_ref()),
+            Err(e) => lost(e.body().error.as_ref()).await,
         }
     }
 

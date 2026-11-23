@@ -869,6 +869,56 @@ fn push_outcome(result: Result<Answer, FetchError>) -> PushOutcome {
     }
 }
 
+/// How [`irreversible_outcome`] reads a `429`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum On429 {
+    /// The call may have been applied before the answer (a divert's upload,
+    /// whose service has the whole blob by the time it answers).
+    MayHaveApplied,
+    /// The server answered before acting (a PDS's rate limit).
+    Refused,
+}
+
+/// The outcome of a call that cannot be undone, by Ozone's rule of what is
+/// transient: `200` is [`PushOutcome::Success`]; a status Ozone retries
+/// (408, 425, 500, 502, 503, 504, 522, 524), a 2xx other than `200`, a
+/// redirect, an error after the request may have been sent, or an answer
+/// over the cap may have applied ([`PushOutcome::MayHaveApplied`]); a `429`
+/// as `on429` says ([`PushOutcome::RateLimited`] when refused); any other
+/// answer or error is a refusal ([`PushOutcome::Failure`]).
+pub(crate) fn irreversible_outcome(
+    result: Result<Answer, FetchError>,
+    on429: On429,
+) -> PushOutcome {
+    match result {
+        Ok(a) if a.status == 200 => PushOutcome::Success,
+        Ok(a) if a.status == 429 => match on429 {
+            On429::MayHaveApplied => PushOutcome::MayHaveApplied("status 429".to_owned()),
+            On429::Refused => PushOutcome::RateLimited {
+                reset: reset_of(&a),
+            },
+        },
+        Ok(a)
+            if crate::communication::send::RETRY_STATUSES.contains(&a.status)
+                || (200..300).contains(&a.status) =>
+        {
+            PushOutcome::MayHaveApplied(format!("status {}", a.status))
+        }
+        Ok(a) => PushOutcome::Failure(failure_of(&a).to_string()),
+        Err(e @ FetchError::Redirect(_)) => PushOutcome::MayHaveApplied(e.to_string()),
+        Err(e) if e.may_have_been_sent() || matches!(e, FetchError::TooLarge(_)) => {
+            PushOutcome::MayHaveApplied(e.to_string())
+        }
+        Err(e) => PushOutcome::Failure(e.to_string()),
+    }
+}
+
+/// A divert upload attempt's outcome: [`irreversible_outcome`] with a `429`
+/// that may have applied. It never returns [`PushOutcome::RateLimited`].
+pub(crate) fn divert_upload_outcome(result: Result<Answer, FetchError>) -> PushOutcome {
+    irreversible_outcome(result, On429::MayHaveApplied)
+}
+
 impl PdsAdmin for PdsClient {
     async fn update_subject_status(
         &self,
