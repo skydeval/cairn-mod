@@ -26,8 +26,10 @@
 //! and emptiness tests, a crashed run's files, the source's catalog,
 //! version, locks and snapshot, the DID document and the owner, the config
 //! loaded with cairn's loader, the files, the liveness watch over the quiet
-//! window and the pre-commit check. It has no data transaction yet: a run
-//! without `--dry-run` removes the files it made, says so and exits 70.
+//! window and the pre-commit check; then the plan pass over the source, the
+//! target's schema and the one data transaction, committed after the
+//! pre-commit check. `--dry-run` stops after the plan pass and writes
+//! nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -129,13 +131,22 @@ fn ozone(args: &OzoneArgs, config: &Path) -> ExitCode {
     match super::runtime().block_on(run::run(opts)) {
         Ok(outcome) => {
             print_outcome(&outcome);
-            if dry_run {
-                ExitCode::SUCCESS
-            } else {
-                println!(
-                    "cairn import ozone: nothing was committed: this build reads and checks the source and plans the identities and configuration, and has no data transaction yet; the files it made were removed"
-                );
-                ExitCode::from(EXIT_TARGET)
+            match (&outcome.committed, dry_run) {
+                (_, true) => ExitCode::SUCCESS,
+                (Some(c), false) => {
+                    println!(
+                        "cairn import ozone: committed: import run {}, report sha256 {}",
+                        c.run_id,
+                        hex::encode(c.report_sha256)
+                    );
+                    ExitCode::SUCCESS
+                }
+                (None, false) => {
+                    println!(
+                        "cairn import ozone: nothing was committed; the files it made were removed"
+                    );
+                    ExitCode::from(EXIT_TARGET)
+                }
             }
         }
         Err(f) => refused(&f),

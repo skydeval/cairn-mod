@@ -64,20 +64,48 @@ pub const COPY: CopyTable = CopyTable {
         col("uri", Src::Direct(D, "subjectUri"), false),
         col("blob_cid", Src::Direct(B, "subjectBlobCid"), false),
         col("record_cid", Src::Direct(D, "subjectCid"), false),
-        col("ref", Src::Derived("outbox_ref", &[(R, "takedownRef")]), true),
-        col("applied", Src::Derived("outbox_ref", &[(R, "takedownRef")]), true),
+        col(
+            "ref",
+            Src::Derived("outbox_ref", &[(R, "takedownRef")]),
+            true,
+        ),
+        col(
+            "applied",
+            Src::Derived("outbox_ref", &[(R, "takedownRef")]),
+            true,
+        ),
         col("generation", Src::Const, true),
         col("pushed_generation", Src::Const, true),
         col("pushed_applied", Src::Const, true),
-        col("pushed_confirmed_at", Src::Derived("outbox_confirmed_at", &[(R, "confirmedAt")]), true),
+        col(
+            "pushed_confirmed_at",
+            Src::Derived("outbox_confirmed_at", &[(R, "confirmedAt")]),
+            true,
+        ),
         col("uncertain_until", Src::Const, true),
         col("attempts", Src::Const, true),
         col("next_attempt_at", Src::Const, true),
         col("dead", Src::Derived("outbox_ref", &[(R, "attempts")]), true),
-        col("holders", Src::Derived("outbox_holders", &[(R, "takedownRef")]), true),
-        col("parents", Src::Derived("outbox_parents", &[(B, "subjectUri")]), true),
-        col("created_at", Src::Derived("outbox_times", &[(R, "lastAttempted")]), true),
-        col("updated_at", Src::Derived("outbox_times", &[(R, "lastAttempted")]), true),
+        col(
+            "holders",
+            Src::Derived("outbox_holders", &[(R, "takedownRef")]),
+            true,
+        ),
+        col(
+            "parents",
+            Src::Derived("outbox_parents", &[(B, "subjectUri")]),
+            true,
+        ),
+        col(
+            "created_at",
+            Src::Derived("outbox_times", &[(R, "lastAttempted")]),
+            true,
+        ),
+        col(
+            "updated_at",
+            Src::Derived("outbox_times", &[(R, "lastAttempted")]),
+            true,
+        ),
     ],
 };
 
@@ -237,7 +265,10 @@ impl NetAnswers {
                         .as_ref()
                         .is_some_and(|t| allows_kind(&t.meta, TargetKind::Pds));
                     if admits {
-                        record_dids.entry(w.key.0.clone()).or_default().push(w.record_uri());
+                        record_dids
+                            .entry(w.key.0.clone())
+                            .or_default()
+                            .push(w.record_uri());
                     }
                 } else if w.is_account()
                     && !w.takedown.as_ref().is_some_and(Takedown::empty_convo)
@@ -276,7 +307,10 @@ impl NetAnswers {
             }
         }
         for (target_did, dids) in by_target {
-            let Some(t) = targets.iter().find(|t| t.current.did.as_str() == target_did) else {
+            let Some(t) = targets
+                .iter()
+                .find(|t| t.current.did.as_str() == target_did)
+            else {
                 continue;
             };
             status_reads(&mut out, net, t, dids).await;
@@ -300,11 +334,7 @@ impl NetAnswers {
     }
 }
 
-async fn resolve_one(
-    net: &Net,
-    targets: &[PdsTarget],
-    did: String,
-) -> (String, Resolution) {
+async fn resolve_one(net: &Net, targets: &[PdsTarget], did: String) -> (String, Resolution) {
     let r = match net
         .dids
         .resolve(&did, crate::clients::did::Freshness::Fresh)
@@ -376,14 +406,18 @@ async fn status_read(net: &Net, t: &PdsTarget, did: &str) -> Result<Status, Stri
             Err(e) => return Err(format!("{e:?}").chars().take(64).collect()),
             Ok(a) if a.status == 200 => {
                 let v: Value = serde_json::from_slice(&a.body).unwrap_or(Value::Null);
-                return Ok(Status::Held(v.get("takedown").cloned().unwrap_or(Value::Null)));
+                return Ok(Status::Held(
+                    v.get("takedown").cloned().unwrap_or(Value::Null),
+                ));
             }
             Ok(a) if a.status == 429 => {
                 let wait = a
                     .header("ratelimit-reset")
                     .and_then(|v| v.trim().parse::<i64>().ok())
                     .map(|reset| (reset - Utc::now().timestamp()).max(0))
-                    .map_or(MAX_WAIT, |s| std::time::Duration::from_secs(s.unsigned_abs()))
+                    .map_or(MAX_WAIT, |s| {
+                        std::time::Duration::from_secs(s.unsigned_abs())
+                    })
                     .min(MAX_WAIT);
                 tokio::time::sleep(wait).await;
                 return Err("429".into());
@@ -431,7 +465,8 @@ async fn status_reads(out: &mut NetAnswers, net: &Net, t: &PdsTarget, dids: Vec<
             let left: Vec<String> = rest.collect();
             let n = left.len();
             for d in left {
-                out.statuses.insert((target_did.clone(), d), Status::Stopped);
+                out.statuses
+                    .insert((target_did.clone(), d), Status::Stopped);
             }
             out.stopped.push((target_did.clone(), last.clone(), n));
             break;
@@ -450,9 +485,16 @@ async fn record_read(net: &Net, url: &str, uri: &str) -> RecordAnswer {
         parts.next().unwrap_or_default(),
         parts.next().unwrap_or_default(),
     );
-    match net.pds.repo_get_record_raw(&host, did, coll, rkey).await.outcome {
-        Ok(a) if a.status == 400
-            && crate::clients::pds::xrpc_error_name(&a).as_deref() == Some("RecordNotFound") =>
+    match net
+        .pds
+        .repo_get_record_raw(&host, did, coll, rkey)
+        .await
+        .outcome
+    {
+        Ok(a)
+            if a.status == 400
+                && crate::clients::pds::xrpc_error_name(&a).as_deref()
+                    == Some("RecordNotFound") =>
         {
             RecordAnswer::Deleted
         }
@@ -482,9 +524,9 @@ fn nsid_ok(s: &str) -> bool {
                 && p.len() <= 63
                 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
-        && parts
-            .last()
-            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_alphanumeric()) && !n.as_bytes()[0].is_ascii_digit())
+        && parts.last().is_some_and(|n| {
+            n.bytes().all(|b| b.is_ascii_alphanumeric()) && !n.as_bytes()[0].is_ascii_digit()
+        })
 }
 
 fn rkey_ok(s: &str) -> bool {
@@ -524,7 +566,11 @@ pub fn blob_cid(text: &str) -> BlobCid {
     }
     let other_hash = multibase::decode(text)
         .ok()
-        .and_then(|(_, bytes)| proto_blue::lex_data::Cid::from_bytes(&bytes).ok().map(|c| (c, bytes)))
+        .and_then(|(_, bytes)| {
+            proto_blue::lex_data::Cid::from_bytes(&bytes)
+                .ok()
+                .map(|c| (c, bytes))
+        })
         .is_some_and(|(c, bytes)| {
             c.version == 1 && c.to_bytes() == bytes && c.hash_code != proto_blue::lex_data::SHA2_256
         });
@@ -565,7 +611,8 @@ pub fn ozone_ref(r: &str) -> Option<(i64, bool)> {
 struct Events {
     /// By (did, path, convo): (id, is_takedown, uri, blob CIDs canonical,
     /// meta).
-    by_key: BTreeMap<(String, String, String), Vec<(i64, bool, Option<String>, Vec<String>, Value)>>,
+    by_key:
+        BTreeMap<(String, String, String), Vec<(i64, bool, Option<String>, Vec<String>, Value)>>,
 }
 
 impl Events {
@@ -606,7 +653,9 @@ impl Events {
             let msg = r.text("subjectMessageId")?;
             let convo = r.text("subjectConvoId")?;
             let key = event_key(&did, uri.as_deref(), msg.as_deref(), convo.as_deref());
-            let takedown = r.text("action")?.is_some_and(|a| a.ends_with("#modEventTakedown"));
+            let takedown = r
+                .text("action")?
+                .is_some_and(|a| a.ends_with("#modEventTakedown"));
             let cids: Vec<String> = strings(r.json("subjectBlobCids")?.as_ref())
                 .iter()
                 .filter_map(|c| crate::model::cid::canonical_text(c))
@@ -621,7 +670,10 @@ impl Events {
     }
 
     /// The takedowns of `key` since its last reversal (all, with none).
-    fn in_force(&self, key: &(String, String, String)) -> Vec<&(i64, bool, Option<String>, Vec<String>, Value)> {
+    fn in_force(
+        &self,
+        key: &(String, String, String),
+    ) -> Vec<&(i64, bool, Option<String>, Vec<String>, Value)> {
         let Some(evs) = self.by_key.get(key) else {
             return Vec::new();
         };
@@ -633,7 +685,12 @@ impl Events {
     /// kind `k`.
     fn lift_ref(&self, key: &(String, String, String), k: TargetKind) -> Option<i64> {
         let evs = self.by_key.get(key)?;
-        let last_rev = evs.iter().filter(|e| !e.1).map(|e| e.0).max().unwrap_or(i64::MAX);
+        let last_rev = evs
+            .iter()
+            .filter(|e| !e.1)
+            .map(|e| e.0)
+            .max()
+            .unwrap_or(i64::MAX);
         evs.iter()
             .filter(|e| e.1 && e.0 < last_rev && allows_kind(&e.4, k))
             .map(|e| e.0)
@@ -642,7 +699,12 @@ impl Events {
 }
 
 /// Ozone's status key of an event, as [`super::status_key_sql`] computes it.
-fn event_key(did: &str, uri: Option<&str>, msg: Option<&str>, convo: Option<&str>) -> (String, String, String) {
+fn event_key(
+    did: &str,
+    uri: Option<&str>,
+    msg: Option<&str>,
+    convo: Option<&str>,
+) -> (String, String, String) {
     if let Some(m) = msg.filter(|m| !m.is_empty()) {
         return (
             did.to_owned(),
@@ -651,7 +713,11 @@ fn event_key(did: &str, uri: Option<&str>, msg: Option<&str>, convo: Option<&str
         );
     }
     match uri.filter(|u| u.starts_with("at://")) {
-        None => (did.to_owned(), String::new(), convo.unwrap_or_default().to_owned()),
+        None => (
+            did.to_owned(),
+            String::new(),
+            convo.unwrap_or_default().to_owned(),
+        ),
         Some(u) => {
             let rest = &u[5..];
             let mut p = rest.split('/');
@@ -668,7 +734,10 @@ fn event_key(did: &str, uri: Option<&str>, msg: Option<&str>, convo: Option<&str
 }
 
 /// The record statuses of the batch's DIDs that are taken down.
-async fn taken_down_records(ctx: &mut Ctx<'_>, dids: &[String]) -> Result<BTreeSet<(String, String)>, Refusal> {
+async fn taken_down_records(
+    ctx: &mut Ctx<'_>,
+    dids: &[String],
+) -> Result<BTreeSet<(String, String)>, Refusal> {
     if dids.is_empty() || !ctx.shape.has_table("moderation_subject_status") {
         return Ok(BTreeSet::new());
     }
@@ -726,7 +795,8 @@ impl Built {
             Field::Int8(self.generation),
             Field::Int8(self.pushed_generation),
             Field::Bool(self.pushed_applied),
-            self.pushed_confirmed_at.map_or(Field::NegInfinity, Field::Timestamptz),
+            self.pushed_confirmed_at
+                .map_or(Field::NegInfinity, Field::Timestamptz),
             Field::NegInfinity,
             Field::Int4(0),
             Field::NegInfinity,
@@ -802,8 +872,12 @@ fn target_of(ctx: &Ctx<'_>, k: TargetKind) -> Option<(String, String)> {
         TargetKind::Pds => &ctx.config.enforcement.pds,
         TargetKind::Appview => &ctx.config.enforcement.appview,
     };
-    list.first()
-        .map(|t| (t.current.did.as_str().to_owned(), t.current.url.as_str().to_owned()))
+    list.first().map(|t| {
+        (
+            t.current.did.as_str().to_owned(),
+            t.current.url.as_str().to_owned(),
+        )
+    })
 }
 
 /// The push-row pass, then the record rows and the account check.
@@ -854,10 +928,16 @@ async fn push_table(
         if table == B && !done {
             let group = |r: &sqlx::postgres::PgRow| {
                 let r = SrcRow::new(B, r);
-                (r.text("eventType").ok().flatten(), r.text("subjectDid").ok().flatten())
+                (
+                    r.text("eventType").ok().flatten(),
+                    r.text("subjectDid").ok().flatten(),
+                )
             };
             let last = group(rows.last().expect("non-empty"));
-            let split = rows.iter().rposition(|r| group(r) != last).map_or(0, |i| i + 1);
+            let split = rows
+                .iter()
+                .rposition(|r| group(r) != last)
+                .map_or(0, |i| i + 1);
             if split > 0 {
                 carry = rows.split_off(split);
             } else {
@@ -886,7 +966,13 @@ async fn push_table(
             let id = r.req_int("id", &"?")?;
             let sid = id.to_string();
             let held = |reason: &'static str, detail: Value| -> Result<DataItem, Refusal> {
-                Ok(DataItem::held(table, &sid, reason, detail, r.to_json(&push_cols(table))?))
+                Ok(DataItem::held(
+                    table,
+                    &sid,
+                    reason,
+                    detail,
+                    r.to_json(&push_cols(table))?,
+                ))
             };
             let event_type = r.req_text("eventType", &id)?;
             let k = match event_type.as_str() {
@@ -899,16 +985,24 @@ async fn push_table(
                 }
             };
             let Some((target_did, target_url)) = target_of(ctx, k) else {
-                items.push(held("outbox_target_not_configured", json!({"kind": k.as_str()}))?);
+                items.push(held(
+                    "outbox_target_not_configured",
+                    json!({"kind": k.as_str()}),
+                )?);
                 out.tally.skipped(O, 1);
                 continue;
             };
             let did = r.req_text("subjectDid", &id)?;
             if did.len() > super::MAX_DID_BYTES {
-                return Err(Refusal::SourceInvalid(format!("{table} {id}: a DID over 2048 bytes")));
+                return Err(Refusal::SourceInvalid(format!(
+                    "{table} {id}: a DID over 2048 bytes"
+                )));
             }
             if !resolvable(&did) {
-                items.push(held("outbox_subject_unenforceable", json!({"kind": k.as_str(), "test": "did"}))?);
+                items.push(held(
+                    "outbox_subject_unenforceable",
+                    json!({"kind": k.as_str(), "test": "did"}),
+                )?);
                 out.tally.skipped(O, 1);
                 continue;
             }
@@ -916,7 +1010,10 @@ async fn push_table(
                 D => {
                     let u = r.req_text("subjectUri", &id)?;
                     if !record_ok(&u) {
-                        items.push(held("outbox_subject_unenforceable", json!({"kind": k.as_str(), "test": "uri"}))?);
+                        items.push(held(
+                            "outbox_subject_unenforceable",
+                            json!({"kind": k.as_str(), "test": "uri"}),
+                        )?);
                         out.tally.skipped(O, 1);
                         continue;
                     }
@@ -938,12 +1035,18 @@ async fn push_table(
                             ("blob", None, Some(c), base)
                         }
                         BlobCid::OtherHash => {
-                            items.push(held("outbox_subject_unenforceable", json!({"kind": k.as_str(), "test": "cid_hash"}))?);
+                            items.push(held(
+                                "outbox_subject_unenforceable",
+                                json!({"kind": k.as_str(), "test": "cid_hash"}),
+                            )?);
                             out.tally.skipped(O, 1);
                             continue;
                         }
                         BlobCid::Noncanonical => {
-                            items.push(held("outbox_blob_cid_noncanonical", json!({"base": base, "bytes": text.len()}))?);
+                            items.push(held(
+                                "outbox_blob_cid_noncanonical",
+                                json!({"base": base, "bytes": text.len()}),
+                            )?);
                             out.tally.skipped(O, 1);
                             continue;
                         }
@@ -995,9 +1098,19 @@ async fn push_table(
                 .unwrap_or(s);
             let dead = attempts >= 10;
             if dead {
-                items.push(DataItem::noted(table, &sid, "outbox_dead", json!({"attempts": attempts})));
+                items.push(DataItem::noted(
+                    table,
+                    &sid,
+                    "outbox_dead",
+                    json!({"attempts": attempts}),
+                ));
             } else if attempts > 0 && confirmed.is_none() {
-                items.push(DataItem::noted(table, &sid, "outbox_pending_attempts", json!({"attempts": attempts})));
+                items.push(DataItem::noted(
+                    table,
+                    &sid,
+                    "outbox_pending_attempts",
+                    json!({"attempts": attempts}),
+                ));
             }
             let subject_key = match (&uri, &blob) {
                 (Some(u), _) => event_key(&did, Some(u), None, None),
@@ -1023,62 +1136,74 @@ async fn push_table(
                     .collect(),
                 None => Vec::new(),
             };
-            let (applied, ref_event, suspend, pushed_confirmed_at, generation, pushed_generation, pushed_applied) =
-                match (&reference, &confirmed) {
-                    (Some(rf), conf) => {
-                        let (ev, suspend) = ozone_ref(rf).ok_or_else(|| {
-                            Refusal::SourceInvalid(format!("{table} {id}: its ref names no event"))
-                        })?;
-                        if !events.by_key.values().flatten().any(|e| e.0 == ev && e.1) {
-                            return Err(Refusal::SourceInvalid(format!(
-                                "{table} {id}: its ref names no imported takedown"
-                            )));
-                        }
-                        match conf.as_deref().and_then(super::super::read::ozone_time) {
-                            Some(t) => (true, ev, suspend, Some(t), 2, 1, true),
-                            None => (true, ev, suspend, None, 1, 0, false),
-                        }
+            let (
+                applied,
+                ref_event,
+                suspend,
+                pushed_confirmed_at,
+                generation,
+                pushed_generation,
+                pushed_applied,
+            ) = match (&reference, &confirmed) {
+                (Some(rf), conf) => {
+                    let (ev, suspend) = ozone_ref(rf).ok_or_else(|| {
+                        Refusal::SourceInvalid(format!("{table} {id}: its ref names no event"))
+                    })?;
+                    if !events.by_key.values().flatten().any(|e| e.0 == ev && e.1) {
+                        return Err(Refusal::SourceInvalid(format!(
+                            "{table} {id}: its ref names no imported takedown"
+                        )));
                     }
-                    (None, Some(_)) if !dead => {
-                        // Lifted at the service: nothing to undo.
-                        if !covering.is_empty() {
-                            items.push(DataItem::noted(
+                    match conf.as_deref().and_then(super::super::read::ozone_time) {
+                        Some(t) => (true, ev, suspend, Some(t), 2, 1, true),
+                        None => (true, ev, suspend, None, 1, 0, false),
+                    }
+                }
+                (None, Some(_)) if !dead => {
+                    // Lifted at the service: nothing to undo.
+                    if !covering.is_empty() {
+                        items.push(DataItem::noted(
                                 table,
                                 &sid,
                                 "outbox_blob_lifted_while_covered",
                                 json!({"records": covering.iter().map(|c| c.0.clone()).collect::<Vec<_>>()}),
                             ));
-                        }
-                        items.push(DataItem::skipped(table, &sid, "outbox_lifted_skipped", json!({})));
-                        out.tally.skipped(O, 1);
-                        continue;
                     }
-                    (None, _) => {
-                        // A pending lift: the service still holds the
-                        // takedown it undoes.
-                        let ev = match &blob {
-                            Some(x) => events
-                                .by_key
-                                .iter()
-                                .filter(|(key, _)| key.0 == did)
-                                .flat_map(|(_, evs)| evs.iter())
-                                .filter(|e| e.1 && allows_kind(&e.4, k) && e.3.contains(x))
-                                .map(|e| e.0)
-                                .max()
-                                .or_else(|| {
-                                    let u = r.text("subjectUri").ok().flatten()?;
-                                    events.lift_ref(&event_key(&did, Some(&u), None, None), k)
-                                }),
-                            None => events.lift_ref(&subject_key, k),
-                        };
-                        let ev = ev.ok_or_else(|| {
+                    items.push(DataItem::skipped(
+                        table,
+                        &sid,
+                        "outbox_lifted_skipped",
+                        json!({}),
+                    ));
+                    out.tally.skipped(O, 1);
+                    continue;
+                }
+                (None, _) => {
+                    // A pending lift: the service still holds the
+                    // takedown it undoes.
+                    let ev = match &blob {
+                        Some(x) => events
+                            .by_key
+                            .iter()
+                            .filter(|(key, _)| key.0 == did)
+                            .flat_map(|(_, evs)| evs.iter())
+                            .filter(|e| e.1 && allows_kind(&e.4, k) && e.3.contains(x))
+                            .map(|e| e.0)
+                            .max()
+                            .or_else(|| {
+                                let u = r.text("subjectUri").ok().flatten()?;
+                                events.lift_ref(&event_key(&did, Some(&u), None, None), k)
+                            }),
+                        None => events.lift_ref(&subject_key, k),
+                    };
+                    let ev = ev.ok_or_else(|| {
                             Refusal::SourceInvalid(format!(
                                 "{table} {id}: a lift whose subject has no imported takedown for its target"
                             ))
                         })?;
-                        (false, ev, false, None, 2, 1, true)
-                    }
-                };
+                    (false, ev, false, None, 2, 1, true)
+                }
+            };
             let mut parents: Vec<String> = Vec::new();
             let mut applied = applied;
             let mut ref_event = ref_event;
@@ -1149,7 +1274,11 @@ async fn push_table(
                 did,
                 uri,
                 blob_cid: blob,
-                record_cid: if table == D { r.text("subjectCid")? } else { None },
+                record_cid: if table == D {
+                    r.text("subjectCid")?
+                } else {
+                    None
+                },
                 reference: takedown_ref("0", ref_event, suspend),
                 applied,
                 generation,
@@ -1166,7 +1295,11 @@ async fn push_table(
             });
         }
         // Fold the blob rows that meet on one key.
-        let rows_out = if table == B { fold(built, &mut items) } else { built };
+        let rows_out = if table == B {
+            fold(built, &mut items)
+        } else {
+            built
+        };
         let mut copy = Batch::new(COPY.columns.len());
         for b in &rows_out {
             copy.push(&b.fields());
@@ -1184,7 +1317,11 @@ fn fold(rows: Vec<Built>, items: &mut Vec<DataItem>) -> Vec<Built> {
     let mut groups: BTreeMap<(String, String, String), Vec<Built>> = BTreeMap::new();
     for b in rows {
         groups
-            .entry((b.target_did.clone(), b.did.clone(), b.blob_cid.clone().unwrap_or_default()))
+            .entry((
+                b.target_did.clone(),
+                b.did.clone(),
+                b.blob_cid.clone().unwrap_or_default(),
+            ))
             .or_default()
             .push(b);
     }
@@ -1230,7 +1367,11 @@ fn fold(rows: Vec<Built>, items: &mut Vec<DataItem>) -> Vec<Built> {
 // The record rows Ozone never pushed, and the account check
 // ---------------------------------------------------------------------------
 
-async fn records_and_accounts(ctx: &mut Ctx<'_>, out: &mut Out<'_>, decided: &Decided) -> Result<(), Refusal> {
+async fn records_and_accounts(
+    ctx: &mut Ctx<'_>,
+    out: &mut Out<'_>,
+    decided: &Decided,
+) -> Result<(), Refusal> {
     let net = Arc::clone(&ctx.net);
     let target = target_of(ctx, TargetKind::Pds);
     let s = ctx.s;
@@ -1248,7 +1389,8 @@ async fn records_and_accounts(ctx: &mut Ctx<'_>, out: &mut Out<'_>, decided: &De
             }
             if w.is_record() {
                 record_row(w, &net, target.as_ref(), decided, s, &mut copy, &mut items);
-            } else if w.is_account() && !w.takedown.as_ref().is_some_and(Takedown::empty_convo)
+            } else if w.is_account()
+                && !w.takedown.as_ref().is_some_and(Takedown::empty_convo)
                 && !decided.pds_accounts.contains(&w.key.0)
             {
                 let td = w
@@ -1301,25 +1443,48 @@ fn record_row(
     }
     let uri = format!("at://{}/{}", w.key.0, w.key.1);
     if !record_ok(&uri) {
-        items.push(DataItem::noted(ST, w.id, "outbox_record_unenforceable", json!({})));
+        items.push(DataItem::noted(
+            ST,
+            w.id,
+            "outbox_record_unenforceable",
+            json!({}),
+        ));
         return;
     }
     let (target_did, target_url) = match (net.resolution(&w.key.0), target) {
         (Resolution::Target { did, url }, _) => (did, url),
         (Resolution::Elsewhere(host), _) => {
-            items.push(DataItem::noted(ST, w.id, "outbox_record_elsewhere", json!({"host": host})));
+            items.push(DataItem::noted(
+                ST,
+                w.id,
+                "outbox_record_elsewhere",
+                json!({"host": host}),
+            ));
             return;
         }
         (Resolution::Unresolved(e), _) => {
-            items.push(DataItem::noted(ST, w.id, "outbox_record_unresolved", json!({"error": e})));
+            items.push(DataItem::noted(
+                ST,
+                w.id,
+                "outbox_record_unresolved",
+                json!({"error": e}),
+            ));
             return;
         }
     };
-    if decided.pds_records.contains(&(target_did.clone(), uri.clone())) {
+    if decided
+        .pds_records
+        .contains(&(target_did.clone(), uri.clone()))
+    {
         return;
     }
     if net.records.get(&uri) == Some(&RecordAnswer::Deleted) {
-        items.push(DataItem::noted(ST, w.id, "outbox_record_deleted", json!({})));
+        items.push(DataItem::noted(
+            ST,
+            w.id,
+            "outbox_record_deleted",
+            json!({}),
+        ));
         return;
     }
     let b = Built {
@@ -1346,7 +1511,12 @@ fn record_row(
         ref_event: td.id,
     };
     copy.push(&b.fields());
-    items.push(DataItem::noted(ST, w.id, "outbox_record_added", json!({"uri": uri})));
+    items.push(DataItem::noted(
+        ST,
+        w.id,
+        "outbox_record_added",
+        json!({"uri": uri}),
+    ));
     let _ = live_did;
 }
 
@@ -1380,15 +1550,30 @@ mod tests {
     #[test]
     fn event_keys_follow_ozones_rule() {
         assert_eq!(
-            event_key("did:plc:a", Some("at://did:plc:a/chat.bsky.convo/c1"), None, None),
+            event_key(
+                "did:plc:a",
+                Some("at://did:plc:a/chat.bsky.convo/c1"),
+                None,
+                None
+            ),
             ("did:plc:a".into(), String::new(), "c1".into())
         );
         assert_eq!(
             event_key("did:plc:a", None, Some("m"), None),
-            ("did:plc:a".into(), "chat.bsky.convo.message/m".into(), String::new())
+            (
+                "did:plc:a".into(),
+                "chat.bsky.convo.message/m".into(),
+                String::new()
+            )
         );
         assert_eq!(
-            event_key("did:plc:a", Some("at://did:plc:a/app.bsky.feed.post/1"), None, None).1,
+            event_key(
+                "did:plc:a",
+                Some("at://did:plc:a/app.bsky.feed.post/1"),
+                None,
+                None
+            )
+            .1,
             "app.bsky.feed.post/1"
         );
     }

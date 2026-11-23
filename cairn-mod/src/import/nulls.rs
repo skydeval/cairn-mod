@@ -49,15 +49,45 @@ pub const NULL_MAP: &[NullRule] = &[
     rule("moderation_event", "meta", None, "{} with meta_null"),
     rule("moderation_event", "createLabelVals", None, "'{}'"),
     rule("moderation_event", "negateLabelVals", None, "'{}'"),
-    rule("moderation_event", "subjectBlobCids", Some("'[]'::jsonb"), "'{}'"),
+    rule(
+        "moderation_event",
+        "subjectBlobCids",
+        Some("'[]'::jsonb"),
+        "'{}'",
+    ),
     rule("moderation_event", "addedTags", Some("'[]'::jsonb"), "'{}'"),
-    rule("moderation_event", "removedTags", Some("'[]'::jsonb"), "'{}'"),
-    rule("moderation_event", "subjectUri", None, "'' path; refused on a strongRef"),
+    rule(
+        "moderation_event",
+        "removedTags",
+        Some("'[]'::jsonb"),
+        "'{}'",
+    ),
+    rule(
+        "moderation_event",
+        "subjectUri",
+        None,
+        "'' path; refused on a strongRef",
+    ),
     rule("moderation_subject_status", "blobCids", None, "'{}'"),
-    rule("moderation_subject_status", "tags", Some("'[]'::jsonb"), "'{}'"),
-    rule("moderation_subject_status", "hostingStatus", Some("'unknown'"), "'unknown'"),
+    rule(
+        "moderation_subject_status",
+        "tags",
+        Some("'[]'::jsonb"),
+        "'{}'",
+    ),
+    rule(
+        "moderation_subject_status",
+        "hostingStatus",
+        Some("'unknown'"),
+        "'unknown'",
+    ),
     rule("moderation_subject_status", "priorityScore", Some("0"), "0"),
-    rule("moderation_subject_status", "ageAssuranceState", Some("'unknown'"), "'unknown'"),
+    rule(
+        "moderation_subject_status",
+        "ageAssuranceState",
+        Some("'unknown'"),
+        "'unknown'",
+    ),
     rule("moderation_subject_status", "convoId", Some("''"), "''"),
     rule("label", "sig", None, "re-signed"),
     rule("repo_push_event", "takedownRef", None, "the lift's ref"),
@@ -66,22 +96,67 @@ pub const NULL_MAP: &[NullRule] = &[
     rule("repo_push_event", "confirmedAt", None, "'-infinity'"),
     rule("record_push_event", "confirmedAt", None, "'-infinity'"),
     rule("blob_push_event", "confirmedAt", None, "'-infinity'"),
-    rule("repo_push_event", "lastAttempted", None, "the snapshot time"),
-    rule("record_push_event", "lastAttempted", None, "the snapshot time"),
-    rule("blob_push_event", "lastAttempted", None, "the snapshot time"),
+    rule(
+        "repo_push_event",
+        "lastAttempted",
+        None,
+        "the snapshot time",
+    ),
+    rule(
+        "record_push_event",
+        "lastAttempted",
+        None,
+        "the snapshot time",
+    ),
+    rule(
+        "blob_push_event",
+        "lastAttempted",
+        None,
+        "the snapshot time",
+    ),
     rule("report", "queueId", None, "-1 with report_queue_unassigned"),
     rule("report", "isAutomated", Some("false"), "false"),
     rule("report", "reporterDid", None, "the event's created_by"),
     rule("report_queue", "reporterTags", Some("'[]'::jsonb"), "'{}'"),
     rule("report_queue", "accountTags", Some("'[]'::jsonb"), "'{}'"),
-    rule("report_queue", "recommendedPolicies", Some("'[]'::jsonb"), "'{}'"),
-    rule("report_queue", "recommendedLabels", Some("'[]'::jsonb"), "'{}'"),
+    rule(
+        "report_queue",
+        "recommendedPolicies",
+        Some("'[]'::jsonb"),
+        "'{}'",
+    ),
+    rule(
+        "report_queue",
+        "recommendedLabels",
+        Some("'[]'::jsonb"),
+        "'{}'",
+    ),
     rule("report_queue", "strictAccess", Some("false"), "false"),
     rule("setting", "description", None, "''"),
-    rule("communication_template", "createdAt", None, "updatedAt, else the snapshot time"),
-    rule("communication_template", "updatedAt", None, "createdAt, else the snapshot time"),
-    rule("safelink_rule", "source", Some("'ozone/default'"), "'ozone/default'"),
-    rule("safelink_event", "source", Some("'ozone/default'"), "'ozone/default'"),
+    rule(
+        "communication_template",
+        "createdAt",
+        None,
+        "updatedAt, else the snapshot time",
+    ),
+    rule(
+        "communication_template",
+        "updatedAt",
+        None,
+        "createdAt, else the snapshot time",
+    ),
+    rule(
+        "safelink_rule",
+        "source",
+        Some("'ozone/default'"),
+        "'ozone/default'",
+    ),
+    rule(
+        "safelink_event",
+        "source",
+        Some("'ozone/default'"),
+        "'ozone/default'",
+    ),
     rule("expiring_tag", "convoId", Some("''"), "''"),
 ];
 
@@ -169,19 +244,39 @@ pub const TOTAL_DERIVATIONS: &[&str] = &[
 pub const NOT_CARRIED: &[(&str, &str, &str)] = &[
     ("moderation_event", "reversedAt", "meta.ozoneReversedAt"),
     ("moderation_event", "reversedBy", "meta.ozoneReversedBy"),
-    ("moderation_event", "reversedReason", "meta.ozoneReversedReason"),
+    (
+        "moderation_event",
+        "reversedReason",
+        "meta.ozoneReversedReason",
+    ),
     ("moderation_event", "legacyRefId", "meta.legacyRefId"),
-    ("label", "signingKeyId", "the re-sign rule; signed_by_key is null"),
-    ("blob_push_event", "subjectUri", "the pending-lift ref's fallback"),
+    (
+        "label",
+        "signingKeyId",
+        "the re-sign rule; signed_by_key is null",
+    ),
+    (
+        "blob_push_event",
+        "subjectUri",
+        "the pending-lift ref's fallback",
+    ),
     ("repo_push_event", "attempts", "an item; attempts are reset"),
-    ("record_push_event", "attempts", "an item; attempts are reset"),
+    (
+        "record_push_event",
+        "attempts",
+        "an item; attempts are reset",
+    ),
     ("blob_push_event", "attempts", "an item; attempts are reset"),
     ("account_strike", "*", "recomputed from the events"),
     ("job_cursor", "*", "service_state cursors"),
     ("firehose_cursor", "*", "service_state cursors"),
     ("signing_key", "*", "the identity's keys"),
     ("member", "role", "member_role"),
-    ("inbox_notification_preference", "push", "each null category"),
+    (
+        "inbox_notification_preference",
+        "push",
+        "each null category",
+    ),
 ];
 
 /// Every `COPY` the import makes.
@@ -250,10 +345,20 @@ mod tests {
         for t in COPY_COLUMNS {
             for c in t.columns {
                 if let Src::Direct(st, sc) = c.src {
-                    assert!(inventory_has(st, sc), "{}.{} names {st}.{sc}", t.table, c.name);
+                    assert!(
+                        inventory_has(st, sc),
+                        "{}.{} names {st}.{sc}",
+                        t.table,
+                        c.name
+                    );
                 }
                 if let Src::Derived(f, inputs) = c.src {
-                    assert!(TOTAL_DERIVATIONS.contains(&f), "{}.{}: {f}", t.table, c.name);
+                    assert!(
+                        TOTAL_DERIVATIONS.contains(&f),
+                        "{}.{}: {f}",
+                        t.table,
+                        c.name
+                    );
                     for (st, sc) in inputs {
                         assert!(inventory_has(st, sc), "{f} reads {st}.{sc}");
                     }
@@ -319,17 +424,26 @@ mod tests {
                 || NOT_CARRIED
                     .iter()
                     .any(|(t, col, _)| *t == c.table && (*col == c.column || *col == "*"));
-            assert!(named, "{}.{} is read by no COPY and not listed", c.table, c.column);
+            assert!(
+                named,
+                "{}.{} is read by no COPY and not listed",
+                c.table, c.column
+            );
         }
     }
 
     #[test]
     fn missing_values_are_literals() {
-        assert_eq!(missing("moderation_subject_status", "hostingStatus"), Some("'unknown'"));
+        assert_eq!(
+            missing("moderation_subject_status", "hostingStatus"),
+            Some("'unknown'")
+        );
         assert_eq!(missing("moderation_event", "modTool"), None);
         for r in NULL_MAP {
             assert!(
-                OZONE_COLUMNS.iter().any(|c| c.table == r.table && c.column == r.column),
+                OZONE_COLUMNS
+                    .iter()
+                    .any(|c| c.table == r.table && c.column == r.column),
                 "{}.{} is not in the inventory",
                 r.table,
                 r.column

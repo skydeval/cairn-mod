@@ -67,9 +67,17 @@ pub const COPY: CopyTable = CopyTable {
         col("id", Src::Direct(E, "id"), true),
         col("labeler_id", Src::Const, true),
         col("action", Src::Direct(E, "action"), true),
-        col("subject_type", Src::Derived("event_subject", &[(E, "subjectType")]), true),
+        col(
+            "subject_type",
+            Src::Derived("event_subject", &[(E, "subjectType")]),
+            true,
+        ),
         col("subject_did", Src::Direct(E, "subjectDid"), true),
-        col("subject_record_path", Src::Derived("subject_record_path", &[(E, "subjectUri")]), true),
+        col(
+            "subject_record_path",
+            Src::Derived("subject_record_path", &[(E, "subjectUri")]),
+            true,
+        ),
         col("subject_uri", Src::Direct(E, "subjectUri"), false),
         col("subject_cid", Src::Direct(E, "subjectCid"), false),
         col("subject_blob_cids", Src::Direct(E, "subjectBlobCids"), true),
@@ -78,40 +86,129 @@ pub const COPY: CopyTable = CopyTable {
         col("added_tags", Src::Direct(E, "addedTags"), true),
         col("removed_tags", Src::Direct(E, "removedTags"), true),
         col("comment", Src::Direct(E, "comment"), false),
-        col("report_type", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("duration_in_hours", Src::Direct(E, "durationInHours"), false),
+        col(
+            "report_type",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "duration_in_hours",
+            Src::Direct(E, "durationInHours"),
+            false,
+        ),
         col("expires_at", Src::Direct(E, "expiresAt"), false),
         col("external_id", Src::Direct(E, "externalId"), false),
-        col("meta", Src::Derived("event_meta", &[(E, "meta"), (E, "legacyRefId"), (E, "reversedAt"), (E, "reversedBy"), (E, "reversedReason")]), true),
+        col(
+            "meta",
+            Src::Derived(
+                "event_meta",
+                &[
+                    (E, "meta"),
+                    (E, "legacyRefId"),
+                    (E, "reversedAt"),
+                    (E, "reversedBy"),
+                    (E, "reversedReason"),
+                ],
+            ),
+            true,
+        ),
         col("created_by", Src::Direct(E, "createdBy"), true),
         col("created_at", Src::Direct(E, "createdAt"), true),
         col("chain_seq", Src::Const, true),
         col("prev_hash", Src::Const, true),
         col("hash", Src::Const, true),
         col("mod_tool", Src::Direct(E, "modTool"), false),
-        col("appeal_action_type", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("appeal_action_id", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("appeal_label", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("appeal_submitted_by", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("target_services", Src::Derived("event_meta", &[(E, "meta")]), false),
+        col(
+            "appeal_action_type",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "appeal_action_id",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "appeal_label",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "appeal_submitted_by",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "target_services",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
         col("severity_level", Src::Direct(E, "severityLevel"), false),
         col("strike_count", Src::Direct(E, "strikeCount"), false),
-        col("strike_expires_at", Src::Direct(E, "strikeExpiresAt"), false),
-        col("policies", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("priority_score", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("reporter_muted", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("execute_at", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("execute_after", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("execute_until", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("email_subject_line", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("email_content", Src::Derived("event_meta", &[(E, "meta")]), false),
-        col("email_is_delivered", Src::Derived("event_meta", &[(E, "meta")]), false),
+        col(
+            "strike_expires_at",
+            Src::Direct(E, "strikeExpiresAt"),
+            false,
+        ),
+        col(
+            "policies",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "priority_score",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "reporter_muted",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "execute_at",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "execute_after",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "execute_until",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "email_subject_line",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "email_content",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
+        col(
+            "email_is_delivered",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
         col("mod_tool_name", Src::Direct(E, "modTool"), false),
         col("mod_tool_batch_id", Src::Direct(E, "modTool"), false),
-        col("subject_message_id", Src::Direct(E, "subjectMessageId"), false),
+        col(
+            "subject_message_id",
+            Src::Direct(E, "subjectMessageId"),
+            false,
+        ),
         col("subject_convo_id", Src::Direct(E, "subjectConvoId"), false),
         col("mod_tool_json", Src::Direct(E, "modTool"), false),
-        col("detail_commitment", Src::Derived("event_meta", &[(E, "meta")]), false),
+        col(
+            "detail_commitment",
+            Src::Derived("event_meta", &[(E, "meta")]),
+            false,
+        ),
     ],
 };
 
@@ -173,7 +270,11 @@ pub struct Mapped {
 ///
 /// `ImportUnknownEventType`, or `ImportSourceInvalid` for a row no Ozone
 /// writer produces.
-pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -> Result<Mapped, Refusal> {
+pub fn map_row(
+    r: &SrcRow<'_>,
+    appview_configured: bool,
+    pds_configured: bool,
+) -> Result<Mapped, Refusal> {
     let id = r.req_int("id", &"?")?;
     let key = format!("moderation_event {id}");
     let sid = id.to_string();
@@ -202,7 +303,12 @@ pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -
     let mut meta = match r.json("meta")? {
         Some(Value::Object(m)) => m,
         None => {
-            items.push(DataItem::transformed(T, &sid, "meta_null", json!({"type": "sql_null"})));
+            items.push(DataItem::transformed(
+                T,
+                &sid,
+                "meta_null",
+                json!({"type": "sql_null"}),
+            ));
             Map::new()
         }
         Some(other) => {
@@ -214,7 +320,12 @@ pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -
                 Value::Array(_) => "array",
                 Value::Object(_) => "object",
             };
-            items.push(DataItem::transformed(T, &sid, "meta_null", json!({"type": kind})));
+            items.push(DataItem::transformed(
+                T,
+                &sid,
+                "meta_null",
+                json!({"type": kind}),
+            ));
             Map::new()
         }
     };
@@ -229,7 +340,12 @@ pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -
             s_of(Some(&v))
         }
         Some(_) => {
-            items.push(DataItem::noted(T, &sid, "report_type_on_non_report", json!({})));
+            items.push(DataItem::noted(
+                T,
+                &sid,
+                "report_type_on_non_report",
+                json!({}),
+            ));
             None
         }
         None => None,
@@ -252,13 +368,21 @@ pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -
         ),
         _ => None,
     };
-    let priority_score = int4(take(&mut meta, "priorityScore").and_then(|v| v.as_i64()), &key)?;
+    let priority_score = int4(
+        take(&mut meta, "priorityScore").and_then(|v| v.as_i64()),
+        &key,
+    )?;
     let mut time_key = |meta: &mut Map<String, Value>, k: &str| {
         let v = s_of(take(meta, k).as_ref());
         match v.as_deref().map(super::super::read::ozone_time) {
             Some(Some(t)) => Some(t),
             Some(None) => {
-                items.push(DataItem::transformed(T, &sid, "time_unparsed", json!({"column": k})));
+                items.push(DataItem::transformed(
+                    T,
+                    &sid,
+                    "time_unparsed",
+                    json!({"column": k}),
+                ));
                 None
             }
             None => None,
@@ -315,7 +439,12 @@ pub fn map_row(r: &SrcRow<'_>, appview_configured: bool, pds_configured: bool) -
         }
     }
     if reversed {
-        items.push(DataItem::transformed(T, &sid, "event_reversed_kept", json!({})));
+        items.push(DataItem::transformed(
+            T,
+            &sid,
+            "event_reversed_kept",
+            json!({}),
+        ));
     }
     // `modTool`: canonical DAG-CBOR, else kept as JSON.
     let (mod_tool, mod_tool_json) = match r.json("modTool")? {

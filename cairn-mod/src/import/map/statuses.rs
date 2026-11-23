@@ -81,7 +81,11 @@ pub const COPY: CopyTable = CopyTable {
         col("review_state", Src::Direct(S_, "reviewState"), true),
         col("comment", Src::Direct(S_, "comment"), false),
         col("mute_until", Src::Direct(S_, "muteUntil"), false),
-        col("mute_reporting_until", Src::Direct(S_, "muteReportingUntil"), false),
+        col(
+            "mute_reporting_until",
+            Src::Direct(S_, "muteReportingUntil"),
+            false,
+        ),
         col("suspend_until", Src::Direct(S_, "suspendUntil"), false),
         col("last_reviewed_by", Src::Direct(S_, "lastReviewedBy"), false),
         col("last_reviewed_at", Src::Direct(S_, "lastReviewedAt"), false),
@@ -92,13 +96,41 @@ pub const COPY: CopyTable = CopyTable {
         col("tags", Src::Direct(S_, "tags"), true),
         col("priority_score", Src::Direct(S_, "priorityScore"), true),
         col("hosting_status", Src::Direct(S_, "hostingStatus"), true),
-        col("hosting_deleted_at", Src::Direct(S_, "hostingDeletedAt"), false),
-        col("hosting_updated_at", Src::Direct(S_, "hostingUpdatedAt"), false),
-        col("hosting_created_at", Src::Direct(S_, "hostingCreatedAt"), false),
-        col("hosting_deactivated_at", Src::Direct(S_, "hostingDeactivatedAt"), false),
-        col("hosting_reactivated_at", Src::Direct(S_, "hostingReactivatedAt"), false),
-        col("age_assurance_state", Src::Direct(S_, "ageAssuranceState"), true),
-        col("age_assurance_updated_by", Src::Direct(S_, "ageAssuranceUpdatedBy"), false),
+        col(
+            "hosting_deleted_at",
+            Src::Direct(S_, "hostingDeletedAt"),
+            false,
+        ),
+        col(
+            "hosting_updated_at",
+            Src::Direct(S_, "hostingUpdatedAt"),
+            false,
+        ),
+        col(
+            "hosting_created_at",
+            Src::Direct(S_, "hostingCreatedAt"),
+            false,
+        ),
+        col(
+            "hosting_deactivated_at",
+            Src::Direct(S_, "hostingDeactivatedAt"),
+            false,
+        ),
+        col(
+            "hosting_reactivated_at",
+            Src::Direct(S_, "hostingReactivatedAt"),
+            false,
+        ),
+        col(
+            "age_assurance_state",
+            Src::Direct(S_, "ageAssuranceState"),
+            true,
+        ),
+        col(
+            "age_assurance_updated_by",
+            Src::Direct(S_, "ageAssuranceUpdatedBy"),
+            false,
+        ),
         col("created_at", Src::Direct(S_, "createdAt"), true),
         col("updated_at", Src::Direct(S_, "updatedAt"), true),
     ],
@@ -201,11 +233,13 @@ impl Walked {
 
     /// Whether its latest takedown has no later reversal.
     pub fn takedown_in_force(&self) -> bool {
-        self.agg.as_ref().is_some_and(|a| match (a.takedown_id, a.reversal_id) {
-            (Some(t), Some(r)) => t > r,
-            (Some(_), None) => true,
-            _ => false,
-        })
+        self.agg
+            .as_ref()
+            .is_some_and(|a| match (a.takedown_id, a.reversal_id) {
+                (Some(t), Some(r)) => t > r,
+                (Some(_), None) => true,
+                _ => false,
+            })
     }
 
     /// The record's URI: its latest takedown's as stored, else built.
@@ -233,7 +267,11 @@ impl Walk {
     /// # Errors
     ///
     /// A declare failed.
-    pub async fn open(ctx: &mut Ctx<'_>, name: &str, cols: &'static [Col]) -> Result<Self, Refusal> {
+    pub async fn open(
+        ctx: &mut Ctx<'_>,
+        name: &str,
+        cols: &'static [Col],
+    ) -> Result<Self, Refusal> {
         let shape = &ctx.shape;
         let order = if shape.has_column(T, "convoId") {
             "ORDER BY t.did COLLATE \"C\", t.\"recordPath\" COLLATE \"C\", t.\"convoId\" COLLATE \"C\""
@@ -260,7 +298,13 @@ impl Walk {
              ORDER BY kd COLLATE \"C\", kp COLLATE \"C\", kc COLLATE \"C\""
         );
         let statuses = Stream::open(ctx.src, &format!("{name}_s"), T, statuses_sql).await?;
-        let aggs = Stream::open(ctx.src, &format!("{name}_a"), "moderation_event", Some(aggs_sql)).await?;
+        let aggs = Stream::open(
+            ctx.src,
+            &format!("{name}_a"),
+            "moderation_event",
+            Some(aggs_sql),
+        )
+        .await?;
         Ok(Self {
             statuses,
             aggs,
@@ -469,7 +513,10 @@ pub async fn actively_taken_down(
     let s = ctx.s;
     Ok(rows
         .into_iter()
-        .filter(|(_, exp)| exp.as_deref().is_none_or(|e| ozone_time(e).is_none_or(|t| t > s)))
+        .filter(|(_, exp)| {
+            exp.as_deref()
+                .is_none_or(|e| ozone_time(e).is_none_or(|t| t > s))
+        })
         .map(|(u, _)| u)
         .collect())
 }
@@ -516,7 +563,13 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refusal> {
         let uris: Vec<String> = batch
             .iter()
             .filter(|(w, _)| w.takendown && !w.is_chat())
-            .map(|(w, _)| if w.is_account() { w.key.0.clone() } else { w.record_uri() })
+            .map(|(w, _)| {
+                if w.is_account() {
+                    w.key.0.clone()
+                } else {
+                    w.record_uri()
+                }
+            })
             .collect();
         let active = actively_taken_down(ctx, &uris).await?;
         let mut copy = Batch::new(COPY.columns.len());
@@ -536,8 +589,13 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refusal> {
                 items.push(DataItem::noted(T, &sid, "status_without_event", json!({})));
             }
             if w.takendown && !w.is_chat() {
-                let empty_convo = w.is_account() && w.takedown.as_ref().is_some_and(Takedown::empty_convo);
-                let subject = if w.is_account() { w.key.0.clone() } else { w.record_uri() };
+                let empty_convo =
+                    w.is_account() && w.takedown.as_ref().is_some_and(Takedown::empty_convo);
+                let subject = if w.is_account() {
+                    w.key.0.clone()
+                } else {
+                    w.record_uri()
+                };
                 if empty_convo {
                     items.push(DataItem::noted(
                         T,
@@ -546,11 +604,21 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refusal> {
                         json!({"event": w.takedown.as_ref().map(|t| t.id)}),
                     ));
                 } else if !active.contains(&subject) {
-                    items.push(DataItem::noted(T, &sid, "takendown_without_label", json!({})));
+                    items.push(DataItem::noted(
+                        T,
+                        &sid,
+                        "takendown_without_label",
+                        json!({}),
+                    ));
                 }
             }
             if w.suspend_until.is_some() && w.takedown.as_ref().is_some_and(|t| t.hours.is_none()) {
-                items.push(DataItem::noted(T, &sid, "suspend_until_without_duration", json!({})));
+                items.push(DataItem::noted(
+                    T,
+                    &sid,
+                    "suspend_until_without_duration",
+                    json!({}),
+                ));
             }
             let mut time = |c: &str, items: &mut Vec<DataItem>| -> Result<Field, Refusal> {
                 Ok(Field::time_opt(opt_time(&r, c, T, &sid, items)?))
@@ -562,7 +630,8 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<(), Refusal> {
                 &mut items,
             );
             let age = bounded(
-                r.text("ageAssuranceState")?.unwrap_or_else(|| "unknown".into()),
+                r.text("ageAssuranceState")?
+                    .unwrap_or_else(|| "unknown".into()),
                 "ageAssuranceState",
                 &sid,
                 &mut items,

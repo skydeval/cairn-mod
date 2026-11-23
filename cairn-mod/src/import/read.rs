@@ -104,10 +104,7 @@ impl<'a> SrcRow<'a> {
         T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
     {
         self.row.try_get::<Option<T>, _>(c).map_err(|e| {
-            Refusal::SourceInvalid(format!(
-                "{}.{c} could not be read: {e}",
-                self.table
-            ))
+            Refusal::SourceInvalid(format!("{}.{c} could not be read: {e}", self.table))
         })
     }
 

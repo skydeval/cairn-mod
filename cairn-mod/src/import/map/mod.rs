@@ -312,10 +312,8 @@ pub fn map_subject(
             s.record_path = path;
             s.uri = Some(u.to_owned());
             if unparsed {
-                s.items.push((
-                    "record_uri_unparsed",
-                    serde_json::json!({"bytes": u.len()}),
-                ));
+                s.items
+                    .push(("record_uri_unparsed", serde_json::json!({"bytes": u.len()})));
             }
             let collection = s.record_path.split('/').next().unwrap_or_default();
             if collection == CHAT_CONVO || collection == CHAT_MESSAGE {
@@ -336,11 +334,14 @@ pub fn map_subject(
                 s.kind = "convo";
                 s.convo_id = convo_id.map(str::to_owned);
                 s.ozone_type = Some(subject_type.to_owned());
-                s.items.push(("message_ref_empty_id", serde_json::json!({})));
+                s.items
+                    .push(("message_ref_empty_id", serde_json::json!({})));
             } else {
                 s.ozone_type = Some(subject_type.to_owned());
-                s.items
-                    .push(("chat_ref_as_account", serde_json::json!({"type": "messageRef"})));
+                s.items.push((
+                    "chat_ref_as_account",
+                    serde_json::json!({"type": "messageRef"}),
+                ));
             }
         }
         "convoRef" => match convo_id {
@@ -350,8 +351,10 @@ pub fn map_subject(
             }
             None => {
                 s.ozone_type = Some(subject_type.to_owned());
-                s.items
-                    .push(("chat_ref_as_account", serde_json::json!({"type": "convoRef"})));
+                s.items.push((
+                    "chat_ref_as_account",
+                    serde_json::json!({"type": "convoRef"}),
+                ));
             }
         },
         _ => {
@@ -403,8 +406,15 @@ mod tests {
 
     #[test]
     fn subjects_map_as_ozone_reads_them() {
-        let s = map_subject("com.atproto.admin.defs#repoRef", "did:plc:a", None, None, None, "e1")
-            .unwrap();
+        let s = map_subject(
+            "com.atproto.admin.defs#repoRef",
+            "did:plc:a",
+            None,
+            None,
+            None,
+            "e1",
+        )
+        .unwrap();
         assert_eq!((s.kind, s.record_path.as_str()), ("account", ""));
         let s = map_subject(
             "com.atproto.repo.strongRef",
@@ -415,7 +425,10 @@ mod tests {
             "e2",
         )
         .unwrap();
-        assert_eq!((s.kind, s.record_path.as_str()), ("record", "app.bsky.feed.post/1"));
+        assert_eq!(
+            (s.kind, s.record_path.as_str()),
+            ("record", "app.bsky.feed.post/1")
+        );
         assert!(s.items.is_empty());
         let s = map_subject(
             "com.atproto.repo.strongRef",
@@ -428,25 +441,73 @@ mod tests {
         .unwrap();
         assert_eq!(s.record_path, "app.bsky.feed.post/");
         assert_eq!(s.items[0].0, "record_uri_unparsed");
-        let s = map_subject("chat.bsky.convo.defs#messageRef", "did:plc:a", None, Some(""), Some("c"), "e4")
-            .unwrap();
+        let s = map_subject(
+            "chat.bsky.convo.defs#messageRef",
+            "did:plc:a",
+            None,
+            Some(""),
+            Some("c"),
+            "e4",
+        )
+        .unwrap();
         assert_eq!((s.kind, s.convo_id.as_deref()), ("convo", Some("c")));
         assert_eq!(s.items[0].0, "message_ref_empty_id");
-        let s = map_subject("chat.bsky.convo.defs#messageRef", "did:plc:a", None, None, Some(""), "e5")
-            .unwrap();
+        let s = map_subject(
+            "chat.bsky.convo.defs#messageRef",
+            "did:plc:a",
+            None,
+            None,
+            Some(""),
+            "e5",
+        )
+        .unwrap();
         assert_eq!(s.kind, "account");
         assert_eq!(s.items[0].0, "chat_ref_as_account");
-        let s = map_subject("chat.bsky.convo.defs#convoRef", "did:plc:a", None, None, Some(""), "e6")
-            .unwrap();
+        let s = map_subject(
+            "chat.bsky.convo.defs#convoRef",
+            "did:plc:a",
+            None,
+            None,
+            Some(""),
+            "e6",
+        )
+        .unwrap();
         assert_eq!((s.kind, s.convo_id.as_deref()), ("convo", Some("")));
-        let s = map_subject("chat.bsky.convo.defs#convoRef", "did:plc:a", None, None, None, "e7")
-            .unwrap();
+        let s = map_subject(
+            "chat.bsky.convo.defs#convoRef",
+            "did:plc:a",
+            None,
+            None,
+            None,
+            "e7",
+        )
+        .unwrap();
         assert_eq!(s.kind, "account");
-        let s = map_subject("chat.bsky.convo.defs#messageRef", "did:example:x", None, Some("m"), None, "e8")
-            .unwrap();
-        assert_eq!((s.kind, s.record_path.as_str()), ("message", "chat.bsky.convo.message/m"));
+        let s = map_subject(
+            "chat.bsky.convo.defs#messageRef",
+            "did:example:x",
+            None,
+            Some("m"),
+            None,
+            "e8",
+        )
+        .unwrap();
+        assert_eq!(
+            (s.kind, s.record_path.as_str()),
+            ("message", "chat.bsky.convo.message/m")
+        );
         assert_eq!(s.items[0].0, "subject_live_unbounded");
-        assert!(map_subject("com.atproto.repo.strongRef", "did:plc:a", None, None, None, "e9").is_err());
+        assert!(
+            map_subject(
+                "com.atproto.repo.strongRef",
+                "did:plc:a",
+                None,
+                None,
+                None,
+                "e9"
+            )
+            .is_err()
+        );
         assert!(map_subject("x#other", "did:plc:a", None, None, None, "e10").is_err());
         let long = format!("did:web:{}", "a".repeat(2050));
         assert!(map_subject("#repoRef", &long, None, None, None, "e11").is_err());

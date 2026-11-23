@@ -49,9 +49,17 @@ const COLS: &[Col] = &[
 pub const SIG_HISTORY_COPY: super::super::nulls::CopyTable = super::super::nulls::CopyTable {
     table: "label_sig_history",
     columns: &[
-        super::super::nulls::col("label_id", super::super::nulls::Src::Direct("label", "id"), true),
+        super::super::nulls::col(
+            "label_id",
+            super::super::nulls::Src::Direct("label", "id"),
+            true,
+        ),
         super::super::nulls::col("key_id", super::super::nulls::Src::Const, true),
-        super::super::nulls::col("sig", super::super::nulls::Src::Direct("label", "sig"), true),
+        super::super::nulls::col(
+            "sig",
+            super::super::nulls::Src::Direct("label", "sig"),
+            true,
+        ),
         super::super::nulls::col("replaced_at", super::super::nulls::Src::Const, true),
     ],
 };
@@ -220,7 +228,12 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                 })?;
                 label.sig = Some(sig);
                 if verify_label(multibase(&current), &label).is_err() {
-                    items.push(DataItem::noted(T, &sid, "label_signature_unverifiable", json!({})));
+                    items.push(DataItem::noted(
+                        T,
+                        &sid,
+                        "label_signature_unverifiable",
+                        json!({}),
+                    ));
                 }
             } else {
                 // Re-signed with the current key; the old signature kept.
@@ -255,7 +268,12 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                                 Field::Bytes(bytes.clone()),
                                 Field::Timestamptz(s),
                             ]);
-                            items.push(DataItem::transformed(T, &sid, "label_resigned_at_import", json!({})));
+                            items.push(DataItem::transformed(
+                                T,
+                                &sid,
+                                "label_resigned_at_import",
+                                json!({}),
+                            ));
                         }
                         None => items.push(DataItem::transformed(
                             T,
@@ -268,7 +286,12 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                         )),
                     }
                 } else {
-                    items.push(DataItem::transformed(T, &sid, "label_signed_at_import", json!({})));
+                    items.push(DataItem::transformed(
+                        T,
+                        &sid,
+                        "label_signed_at_import",
+                        json!({}),
+                    ));
                 }
                 label.sig = Some(
                     sign_label(&ctx.key, &label)
@@ -276,7 +299,12 @@ pub async fn run(ctx: &mut Ctx<'_>, out: &mut Out<'_>) -> Result<Found, Refusal>
                 );
             }
             if uri.contains("/tools.kryphocron.") {
-                items.push(DataItem::noted(T, &sid, "label_on_private_subject", json!({})));
+                items.push(DataItem::noted(
+                    T,
+                    &sid,
+                    "label_on_private_subject",
+                    json!({}),
+                ));
             }
             *found.values.entry(label.val.clone()).or_default() += 1;
             found.service_max = Some(id);

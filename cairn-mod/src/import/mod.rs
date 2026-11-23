@@ -38,6 +38,7 @@ pub mod source;
 pub mod target;
 pub mod version;
 pub mod watch;
+pub mod write;
 
 #[cfg(test)]
 mod tests;

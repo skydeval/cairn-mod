@@ -61,9 +61,7 @@ pub fn not_held(status: u16, body: &[u8]) -> bool {
     let error = v.get("error").and_then(Value::as_str);
     let message = v.get("message").and_then(Value::as_str);
     NOT_HELD_ANSWERS.iter().any(|a| {
-        a.status == status
-            && error == Some(a.error)
-            && a.message.is_none_or(|m| message == Some(m))
+        a.status == status && error == Some(a.error) && a.message.is_none_or(|m| message == Some(m))
     })
 }
 
@@ -78,7 +76,13 @@ fn js_string(v: &Value) -> String {
         // null and undefined as empty.
         Value::Array(items) => items
             .iter()
-            .map(|i| if i.is_null() { String::new() } else { js_string(i) })
+            .map(|i| {
+                if i.is_null() {
+                    String::new()
+                } else {
+                    js_string(i)
+                }
+            })
             .collect::<Vec<_>>()
             .join(","),
         Value::Object(_) => "[object Object]".to_owned(),
@@ -134,9 +138,13 @@ mod tests {
 
     #[test]
     fn allows_kind_reads_the_list_as_ozone_does() {
-        let both = [json!({}), json!({"targetServices": null}),
-            json!({"targetServices": ""}), json!({"targetServices": false}),
-            json!({"targetServices": 0})];
+        let both = [
+            json!({}),
+            json!({"targetServices": null}),
+            json!({"targetServices": ""}),
+            json!({"targetServices": false}),
+            json!({"targetServices": 0}),
+        ];
         for m in &both {
             assert!(allows_kind(m, TargetKind::Pds), "{m}");
             assert!(allows_kind(m, TargetKind::Appview), "{m}");
@@ -149,11 +157,18 @@ mod tests {
         // No trimming or case folding.
         let m = json!({"targetServices": "pds, appview"});
         assert!(allows_kind(&m, TargetKind::Pds) && !allows_kind(&m, TargetKind::Appview));
-        assert!(!allows_kind(&json!({"targetServices": "PDS"}), TargetKind::Pds));
+        assert!(!allows_kind(
+            &json!({"targetServices": "PDS"}),
+            TargetKind::Pds
+        ));
         // Naming neither: label-only.
-        for m in [json!({"targetServices": "x"}), json!({"targetServices": 5}),
-            json!({"targetServices": true}), json!({"targetServices": {}}),
-            json!({"targetServices": []})] {
+        for m in [
+            json!({"targetServices": "x"}),
+            json!({"targetServices": 5}),
+            json!({"targetServices": true}),
+            json!({"targetServices": {}}),
+            json!({"targetServices": []}),
+        ] {
             assert!(!allows_kind(&m, TargetKind::Pds), "{m}");
             assert!(!allows_kind(&m, TargetKind::Appview), "{m}");
         }
@@ -165,8 +180,14 @@ mod tests {
     #[test]
     fn the_not_held_answers_match_the_raw_answer() {
         assert!(not_held(400, br#"{"error":"NotFound"}"#));
-        assert!(not_held(400, br#"{"error":"InvalidRequest","message":"Could not find account"}"#));
-        assert!(!not_held(400, br#"{"error":"InvalidRequest","message":"other"}"#));
+        assert!(not_held(
+            400,
+            br#"{"error":"InvalidRequest","message":"Could not find account"}"#
+        ));
+        assert!(!not_held(
+            400,
+            br#"{"error":"InvalidRequest","message":"other"}"#
+        ));
         assert!(!not_held(400, br#"{"error":"InvalidRequest"}"#));
         assert!(!not_held(404, br#"{"error":"NotFound"}"#));
         assert!(!not_held(400, b"not json"));

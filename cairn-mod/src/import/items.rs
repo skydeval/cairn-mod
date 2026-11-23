@@ -217,7 +217,11 @@ impl Tally {
 /// # Errors
 ///
 /// A database error.
-pub async fn write(conn: &mut PgConnection, run_id: i64, items: &[DataItem]) -> Result<(), sqlx::Error> {
+pub async fn write(
+    conn: &mut PgConnection,
+    run_id: i64,
+    items: &[DataItem],
+) -> Result<(), sqlx::Error> {
     // The plain items in one statement, in order; each held one by itself.
     let mut plain: Vec<&DataItem> = Vec::new();
     for item in items {
@@ -253,7 +257,11 @@ pub async fn write(conn: &mut PgConnection, run_id: i64, items: &[DataItem]) -> 
     flush(conn, run_id, &plain).await
 }
 
-async fn flush(conn: &mut PgConnection, run_id: i64, items: &[&DataItem]) -> Result<(), sqlx::Error> {
+async fn flush(
+    conn: &mut PgConnection,
+    run_id: i64,
+    items: &[&DataItem],
+) -> Result<(), sqlx::Error> {
     if items.is_empty() {
         return Ok(());
     }

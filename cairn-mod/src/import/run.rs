@@ -30,9 +30,12 @@
 //! Every ending before a commit removes the files the run made, by the
 //! identity rule, the watch's abort of the import task included.
 //!
-//! This build has no data transaction: a run ends after the pre-commit
-//! check, removes its files, ends its source transaction, releases the lock
-//! and reports what it read and planned ([`Outcome`]).
+//! With the identity steps' inputs, the import task also makes the
+//! push-row network reads and the **plan pass** before any file, then,
+//! unless this is a dry run, the target's **schema** and the **one data
+//! transaction**, left open across the quiet window and the pre-commit
+//! check and committed after the last poll. A commit whose answer is lost
+//! is settled by the run row; only a committed import keeps its files.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -196,6 +199,8 @@ pub struct Outcome {
     pub plan: Option<Summary>,
     /// What the removal of this run's files left, one line each.
     pub files_left: Vec<String>,
+    /// The committed import, when one was.
+    pub committed: Option<Committed>,
 }
 
 /// What the identity, key and config steps decided, for the report.
@@ -217,6 +222,8 @@ pub struct Summary {
     pub generated: bool,
     /// The items.
     pub items: Vec<super::item::Item>,
+    /// The plan pass's counts.
+    pub planned: Option<super::items::Tally>,
 }
 
 impl Summary {
@@ -230,6 +237,7 @@ impl Summary {
             files: p.files.iter().map(|f| f.path.clone()).collect(),
             generated: p.config_text.is_some(),
             items: p.items.clone(),
+            planned: None,
         }
     }
 }
@@ -675,9 +683,20 @@ async fn import_task(
     // Step 2's network reads and the config step's second part; then
     // step 3, the files, unless this is a dry run.
     let mut summary = None;
+    let mut data: Option<Data> = None;
     if let Some(p) = prepared {
         let plan = setup::complete(p, opts.net.clone(), &version.newest, snapshot_at).await?;
         summary = Some(Summary::of(&plan));
+        // The plan pass, and the network reads it needs, before any file.
+        let prepared_data = plan_steps(&mut snapshot, &catalog, &plan, &opts, snapshot_at).await?;
+        if let Some(s) = &mut summary {
+            s.planned = Some(prepared_data.planned.tally.clone());
+        }
+        data = Some(Data {
+            plan,
+            pre: prepared_data,
+        });
+        let plan = &data.as_ref().expect("just set").plan;
         if !opts.dry_run {
             match plan.write() {
                 Ok(created) => {
@@ -692,6 +711,23 @@ async fn import_task(
                         notes: left,
                     });
                 }
+            }
+        }
+    }
+    // Steps 4 and 5: the schema, then the one data transaction, left open
+    // for the commit after the pre-commit check.
+    let mut open_tx: Option<OpenTx> = None;
+    if let Some(d) = &data
+        && !opts.dry_run
+    {
+        match write_steps(&mut snapshot, &catalog, d, &opts, snapshot_at, &version).await {
+            Ok(t) => open_tx = Some(t),
+            Err(r) => {
+                let left = remove_files(&files_slot);
+                return Err(Failure {
+                    refusal: r,
+                    notes: left,
+                });
             }
         }
     }
@@ -743,11 +779,40 @@ async fn import_task(
         drop(target);
         return Err(Refusal::InstanceLockLost(lost).into());
     }
-    // The commit would go here. This build has no data transaction, so
-    // nothing is committed, and the files made for it are removed as a
-    // failure's are. The check's watermarks are evidence: a failed read
-    // leaves them empty.
-    let files_left = remove_files(&files_slot);
+    // Step 6: the commit, once the poll above passed. With no data
+    // transaction (a dry run, or a run without the identity steps) the
+    // files made for it are removed as a failure's are.
+    let mut committed = None;
+    let files_left = match open_tx {
+        None => remove_files(&files_slot),
+        Some(t) => match commit(t).await {
+            Ok(c) => {
+                // The files are the committed import's: only the marker
+                // goes.
+                let taken = files_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                committed = Some(c);
+                taken.and_then(Created::finish).into_iter().collect()
+            }
+            Err(Uncommitted::Failed(r)) => {
+                let left = remove_files(&files_slot);
+                holder.release().await;
+                return Err(Failure {
+                    refusal: r,
+                    notes: left,
+                });
+            }
+            Err(Uncommitted::Unknown(r)) => {
+                // The marker stays: the next run's first step settles it.
+                holder.release().await;
+                return Err(r.into());
+            }
+        },
+    };
+    // The check's watermarks are evidence: a failed read leaves them
+    // empty.
     let at_check = watermarks(&mut watch_conn.conn, &catalog, watch_conn.server_version)
         .await
         .unwrap_or_default();
@@ -771,5 +836,378 @@ async fn import_task(
         recovered,
         plan: summary,
         files_left,
+        committed,
     })
+}
+
+/// The identity steps' plan, beside the plan pass's result.
+struct Data {
+    plan: setup::Plan,
+    pre: Planned,
+}
+
+/// What the plan pass and the network reads gave.
+struct Planned {
+    planned: super::write::Passed,
+    net: Arc<super::map::outbox::NetAnswers>,
+    older_keys: Vec<String>,
+    defined: Vec<String>,
+    label_seq_last: Option<i64>,
+}
+
+/// The source's signing keys other than the current one (each a
+/// `did:key`), and the source's member DIDs.
+async fn source_keys_and_members(
+    c: &mut PgConnection,
+    catalog: &Catalog,
+    current: &str,
+) -> Result<(Vec<String>, Vec<String>), Refusal> {
+    let keys: Vec<String> = if catalog.shape.has_table("signing_key") {
+        sqlx::query_scalar("SELECT key::text FROM signing_key ORDER BY id")
+            .fetch_all(&mut *c)
+            .await
+            .map_err(|e| Refusal::source_read(&e, "signing_key"))?
+    } else {
+        Vec::new()
+    };
+    let members: Vec<String> = if catalog.shape.has_table("member") {
+        sqlx::query_scalar("SELECT did::text FROM member ORDER BY did")
+            .fetch_all(&mut *c)
+            .await
+            .map_err(|e| Refusal::source_read(&e, "member"))?
+    } else {
+        Vec::new()
+    };
+    Ok((keys.into_iter().filter(|k| k != current).collect(), members))
+}
+
+/// The network clients of the push-row reads, signing as the service
+/// identity with the PDS target's headers.
+fn outbox_net(plan: &setup::Plan, opts: &Options) -> super::map::outbox::Net {
+    let http = crate::clients::http::HttpClient::new();
+    let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+    let signer = crate::auth::outbound::ServiceSigner::new(
+        &plan.service_did,
+        Arc::clone(&plan.key),
+        Arc::clone(&clock),
+    );
+    super::map::outbox::Net {
+        dids: opts.net.as_ref().map_or_else(
+            || crate::clients::did::DidResolver::new(http.clone()),
+            |n| n.dids.clone(),
+        ),
+        pds: crate::clients::pds::PdsClient::new(http, signer, clock, plan.pds_headers.clone()),
+    }
+}
+
+fn ctx_of<'s>(
+    conn: &'s mut PgConnection,
+    catalog: &Catalog,
+    plan: &setup::Plan,
+    snapshot_at: chrono::DateTime<chrono::Utc>,
+    older_keys: &[String],
+    net: Arc<super::map::outbox::NetAnswers>,
+) -> super::map::Ctx<'s> {
+    super::map::Ctx {
+        src: conn,
+        shape: catalog.shape.clone(),
+        s: snapshot_at,
+        service_did: plan.service_did.clone(),
+        key: Arc::clone(&plan.key),
+        older_keys: older_keys.iter().map(|k| (k.clone(), None)).collect(),
+        current_key_id: None,
+        config: Arc::new(plan.config.config.clone()),
+        net,
+    }
+}
+
+/// The twin's source checks, the network reads and the plan pass.
+async fn plan_steps(
+    snapshot: &mut Snapshot,
+    catalog: &Catalog,
+    plan: &setup::Plan,
+    opts: &Options,
+    snapshot_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Planned, Refusal> {
+    let current = plan.key.did_key();
+    let (older_keys, members) = source_keys_and_members(snapshot.conn(), catalog, &current).await?;
+    if let Some(r) = plan.twin_refusal(members.iter().map(String::as_str), &older_keys) {
+        return Err(r);
+    }
+    let label_seq_last = watermarks(snapshot.conn(), catalog, snapshot.server_version())
+        .await?
+        .label_seq
+        .map(|(v, _)| v);
+    let defined: Vec<String> = crate::model::label_values::LabelValues::load(None)
+        .map_err(|e| Refusal::SelfCheck(e.to_string()))?
+        .identifiers()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let net_clients = outbox_net(plan, opts);
+    let mut ctx = ctx_of(
+        snapshot.conn(),
+        catalog,
+        plan,
+        snapshot_at,
+        &older_keys,
+        Arc::default(),
+    );
+    let net = Arc::new(super::map::outbox::NetAnswers::read(&mut ctx, &net_clients).await?);
+    ctx.net = Arc::clone(&net);
+    let planned = super::write::plan(&mut ctx, &plan.team_dids, &defined).await?;
+    Ok(Planned {
+        planned,
+        net,
+        older_keys,
+        defined,
+        label_seq_last,
+    })
+}
+
+/// The data transaction, written and not yet committed.
+struct OpenTx {
+    tx: crate::db::OrderedTx,
+    pool: sqlx::PgPool,
+    url: String,
+    pid: i32,
+    written: super::write::Written,
+}
+
+/// What was committed.
+#[derive(Debug, Clone)]
+pub struct Committed {
+    /// The run row's id.
+    pub run_id: i64,
+    /// The stored report's hash.
+    pub report_sha256: [u8; 32],
+    /// The counts.
+    pub tally: super::items::Tally,
+}
+
+/// The options the run row records: a fixed list of flags, no secret.
+fn options_json(opts: &Options) -> serde_json::Value {
+    let s = opts.setup.as_ref();
+    serde_json::json!({
+        "source_db": super::items::strip_credentials(&opts.source_url),
+        "source_schema": opts.source_schema,
+        "allow_newer": opts.allow_newer,
+        "quiet_window_secs": opts.quiet_window.as_secs(),
+        "owner": opts.owner.as_ref().map(|o| match o { Owner::Did(d) | Owner::Handle(d) => d.clone() }),
+        "prism_did": opts.prism_did.as_ref().map(|d| d.as_str().to_owned()),
+        "config": s.map(|s| s.config.display().to_string()),
+        "config_dir": s.map(|s| s.config_dir.display().to_string()),
+        "key_dir": s.map(|s| s.key_dir.display().to_string()),
+        "public_url": s.and_then(|s| s.public_url.clone()),
+        "private_host": s.and_then(|s| s.private_host.clone()),
+        "pds_url": s.and_then(|s| s.pds_url.as_ref().map(|u| u.as_str().to_owned())),
+        "repo_key": s.and_then(|s| s.repo_key.clone()),
+        "handle": s.and_then(|s| s.handle.clone()),
+    })
+}
+
+/// Step 4, the schema (each its own transaction), then step 5.
+async fn write_steps(
+    snapshot: &mut Snapshot,
+    catalog: &Catalog,
+    d: &Data,
+    opts: &Options,
+    snapshot_at: chrono::DateTime<chrono::Utc>,
+    version: &SourceVersion,
+) -> Result<OpenTx, Refusal> {
+    let t = |e: sqlx::Error| Refusal::target(&e);
+    let schema_pool = crate::db::connect(&opts.target_url).await.map_err(t)?;
+    crate::db::migrate(&schema_pool)
+        .await
+        .map_err(|e| Refusal::TargetDatabase(format!("migrating the target: {e}")))?;
+    crate::db::indexes::build(&schema_pool)
+        .await
+        .map_err(|e| Refusal::TargetDatabase(format!("the target's index step: {e}")))?;
+    crate::db::contract::contract_empty(&schema_pool)
+        .await
+        .map_err(|e| Refusal::TargetDatabase(format!("the target's contract step: {e}")))?;
+    schema_pool.close().await;
+    // One connection, with no statement, idle or transaction timeout.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(crate::db::CONNECT_TIMEOUT)
+        .after_connect(|c, _| {
+            Box::pin(async move {
+                use sqlx::Executor as _;
+                c.execute("SET statement_timeout = 0").await?;
+                c.execute("SET idle_in_transaction_session_timeout = 0")
+                    .await?;
+                let v: i32 =
+                    sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+                        .fetch_one(&mut *c)
+                        .await?;
+                if v >= 170_000 {
+                    c.execute("SET transaction_timeout = 0").await?;
+                }
+                Ok(())
+            })
+        })
+        .connect(&opts.target_url)
+        .await
+        .map_err(t)?;
+    let mut tx = crate::db::OrderedTx::begin(&pool).await.map_err(t)?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(tx.conn())
+        .await
+        .map_err(t)?;
+    tx.lock_chain_tip()
+        .await
+        .map_err(|e| Refusal::SelfCheck(e.to_string()))?;
+    let plan = &d.plan;
+    let reasons = crate::model::reasons::ReasonList::load(None)
+        .map_err(|e| Refusal::SelfCheck(e.to_string()))?;
+    let definitions = crate::model::label_values::LabelValues::load(None)
+        .map_err(|e| Refusal::SelfCheck(e.to_string()))?;
+    let cfg = &plan.config.config;
+    let older = &d.pre.older_keys;
+    let twin_key = plan.twin.signing_key();
+    let sources = crate::model::labeler::import::Sources {
+        public: crate::model::labeler::import::TomlIdentity {
+            did: &plan.service_did,
+            origin: &plan.public_url,
+            pds_url: plan.document.pds_url.as_ref(),
+            repo_key: plan.document.repo_key.as_deref(),
+            key: Some(&plan.key),
+            uuid: None,
+            handle: plan.document.handle.as_deref(),
+            did_document_base: Some(&plan.document.base),
+            older_keys: older,
+        },
+        private: crate::model::labeler::import::TomlIdentity {
+            did: &plan.twin.did,
+            origin: &plan.twin.origin,
+            pds_url: plan.twin.pds_url.as_ref(),
+            repo_key: plan.twin.repo_key.as_deref(),
+            key: Some(twin_key),
+            uuid: None,
+            handle: None,
+            did_document_base: None,
+            older_keys: &[],
+        },
+        definitions: &definitions,
+        definitions_from: "default",
+        reasons: &reasons,
+        reasons_from: "default",
+        publish: crate::model::labeler::import::Publish::FromServiceState,
+    };
+    let _ = cfg;
+    let facts = super::write::RunFacts {
+        source_version: version.newest.clone(),
+        source_schema: opts.source_schema.clone(),
+        snapshot_at,
+        options: options_json(opts),
+        summary: serde_json::json!({
+            "items": plan.items.iter().map(|i| serde_json::json!({"reason": i.reason, "detail": i.detail})).collect::<Vec<_>>(),
+            "network_reads": d.pre.net.reads,
+            "network_millis": u64::try_from(d.pre.net.millis).unwrap_or(u64::MAX),
+            "status_reads_stopped": d.pre.net.stopped.iter().map(|(t, r, n)| serde_json::json!({"target": t, "reason": r, "left": n})).collect::<Vec<_>>(),
+            "undefined_values": d.pre.planned.undefined.iter().map(|(v, n)| serde_json::json!({"value": v, "labels": n})).collect::<Vec<_>>(),
+        }),
+        label_seq_last: d.pre.label_seq_last,
+        owner: plan.owner.did.clone(),
+    };
+    let mut ctx = ctx_of(
+        snapshot.conn(),
+        catalog,
+        plan,
+        snapshot_at,
+        older,
+        Arc::clone(&d.pre.net),
+    );
+    let written = super::write::write(
+        &mut tx,
+        &mut ctx,
+        &facts,
+        &sources,
+        &plan.team_dids,
+        &d.pre.defined,
+        &d.pre.planned,
+    )
+    .await?;
+    Ok(OpenTx {
+        tx,
+        pool,
+        url: opts.target_url.clone(),
+        pid,
+        written,
+    })
+}
+
+/// Why nothing was committed, or whether it was is unknown.
+enum Uncommitted {
+    /// The server refused the commit: nothing is committed.
+    Failed(Refusal),
+    /// The answer was lost and the run row could not be read.
+    Unknown(Refusal),
+}
+
+/// Commit, resolving a lost answer by the run row.
+async fn commit(t: OpenTx) -> Result<Committed, Uncommitted> {
+    let OpenTx {
+        tx,
+        pool,
+        url,
+        pid,
+        written,
+    } = t;
+    let done = Committed {
+        run_id: written.run_id,
+        report_sha256: written.report_sha256,
+        tally: written.passed.tally.clone(),
+    };
+    match tx.commit().await {
+        Ok(()) => {
+            pool.close().await;
+            Ok(done)
+        }
+        Err(sqlx::Error::Database(e)) => Err(Uncommitted::Failed(Refusal::TargetDatabase(
+            format!("the commit was refused: {}", e.message()),
+        ))),
+        Err(e) => {
+            // The outcome is unknown: end the data backend, wait until it
+            // is gone, then read the run row.
+            let unknown = || {
+                Uncommitted::Unknown(Refusal::TargetDatabase(format!(
+                    "the commit's answer was lost ({}) and the import's run row could not be read: whether the import is committed is unknown; the next run's first step settles it",
+                    crate::db::describe_connect_error(&e)
+                )))
+            };
+            let Ok(other) = crate::db::connect(&url).await else {
+                return Err(unknown());
+            };
+            let _ = sqlx::query("SELECT pg_terminate_backend($1, 5000)")
+                .bind(pid)
+                .execute(&other)
+                .await;
+            for _ in 0..100 {
+                let gone: Result<bool, _> = sqlx::query_scalar(
+                    "SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)",
+                )
+                .bind(pid)
+                .fetch_one(&other)
+                .await;
+                if gone.unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let row: Result<Option<Option<Vec<u8>>>, _> =
+                sqlx::query_scalar("SELECT report_sha256 FROM import_run WHERE id = $1")
+                    .bind(done.run_id)
+                    .fetch_optional(&other)
+                    .await;
+            match row {
+                Ok(Some(Some(h))) if h.as_slice() == done.report_sha256 => Ok(done),
+                Ok(_) => Err(Uncommitted::Failed(Refusal::TargetDatabase(
+                    "the commit's answer was lost and nothing was committed".to_owned(),
+                ))),
+                Err(_) => Err(unknown()),
+            }
+        }
+    }
 }
