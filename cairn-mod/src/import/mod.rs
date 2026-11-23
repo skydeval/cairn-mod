@@ -19,6 +19,7 @@
 //!   (the files a run creates, under its marker).
 //! - [`item`]: the report's items.
 
+pub mod columns;
 pub mod env;
 pub mod files;
 pub mod generate;
