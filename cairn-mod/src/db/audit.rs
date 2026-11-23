@@ -926,7 +926,7 @@ pub struct ImportedEvent {
 }
 
 /// The columns of the import's `COPY moderation_event`, in the order
-/// [`imported_event_row`] encodes them.
+/// `imported_event_row` encodes them.
 pub const IMPORTED_EVENT_COLUMNS: &[&str] = &[
     "id",
     "labeler_id",

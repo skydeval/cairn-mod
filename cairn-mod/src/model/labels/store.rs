@@ -1,7 +1,7 @@
 //! The `label` table: emission and negation inside an
 //! event transaction, the active-label predicate, and `queryLabels`.
 //!
-//! **Only here.** Every label row is inserted by [`insert`], which is private
+//! **Only here.** Every label row is inserted by `insert`, which is private
 //! to this module and refuses unless the transaction holds the chain-tip
 //! lock, so label ids become visible in id order (the commit-order
 //! invariant). The entry points are [`emit_for_event`] (an event's labels,
