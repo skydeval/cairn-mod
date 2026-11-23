@@ -706,6 +706,45 @@ impl PdsClient {
         }
     }
 
+    /// `com.atproto.admin.getSubjectStatus` of account `did` at `host`,
+    /// signed for `target_did`, its raw answer kept (status, headers and
+    /// body), so a caller can tell one error message from another.
+    pub async fn subject_status_raw(
+        &self,
+        host: &Url,
+        target_did: &str,
+        did: &str,
+    ) -> Read<Result<Answer, ReadFailure>> {
+        let nsid = "com.atproto.admin.getSubjectStatus";
+        self.read_get(
+            host,
+            nsid,
+            &[("did", did)],
+            self.auth_headers(target_did, nsid),
+            STATUS_LIMITS,
+        )
+        .await
+    }
+
+    /// `com.atproto.repo.getRecord` of `did`'s `collection/rkey` at `host`,
+    /// unauthenticated, its raw answer kept.
+    pub async fn repo_get_record_raw(
+        &self,
+        host: &Url,
+        did: &str,
+        collection: &str,
+        rkey: &str,
+    ) -> Read<Result<Answer, ReadFailure>> {
+        self.read_get(
+            host,
+            "com.atproto.repo.getRecord",
+            &[("repo", did), ("collection", collection), ("rkey", rkey)],
+            HeaderMap::new(),
+            STATUS_LIMITS,
+        )
+        .await
+    }
+
     /// `com.atproto.sync.getRepoStatus` for `did`.
     pub async fn get_repo_status(
         &self,
