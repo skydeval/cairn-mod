@@ -181,6 +181,7 @@ pub const NOT_CARRIED: &[(&str, &str, &str)] = &[
     ("firehose_cursor", "*", "service_state cursors"),
     ("signing_key", "*", "the identity's keys"),
     ("member", "role", "member_role"),
+    ("inbox_notification_preference", "push", "each null category"),
 ];
 
 /// Every `COPY` the import makes.
@@ -188,6 +189,23 @@ pub const COPY_COLUMNS: &[CopyTable] = &[
     super::map::events::COPY,
     super::map::statuses::COPY,
     super::map::outbox::COPY,
+    super::map::reports::QUEUE_COPY,
+    super::map::reports::REPORT_COPY,
+    super::map::reports::ACTIVITY_COPY,
+    super::map::reports::ASSIGNMENT_COPY,
+    super::map::reports::STAT_COPY,
+    super::map::misc::SETTING_COPY,
+    super::map::misc::SET_DETAIL_COPY,
+    super::map::misc::SET_VALUE_COPY,
+    super::map::misc::TEMPLATE_COPY,
+    super::map::misc::SAFELINK_RULE_COPY,
+    super::map::misc::SAFELINK_EVENT_COPY,
+    super::map::misc::SCHEDULED_COPY,
+    super::map::misc::EXPIRING_TAG_COPY,
+    super::map::misc::INBOX_NOTIFICATION_COPY,
+    super::map::misc::INBOX_PREFERENCE_COPY,
+    super::map::misc::INBOX_SEEN_COPY,
+    super::map::misc::VERIFICATION_COPY,
 ];
 
 #[cfg(test)]

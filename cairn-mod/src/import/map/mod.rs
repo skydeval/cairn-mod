@@ -13,9 +13,14 @@
 //! table the transaction has not yet closed.
 
 pub mod events;
+pub mod finish;
 pub mod labels;
+pub mod misc;
 pub mod outbox;
+pub mod reports;
 pub mod statuses;
+pub mod team;
+pub mod util;
 
 use std::sync::Arc;
 
