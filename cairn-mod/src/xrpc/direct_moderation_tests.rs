@@ -861,6 +861,7 @@ async fn each_method_answers_for_the_labeler(pool: PgPool) {
     report.report_type = Some(REASON.to_owned());
     let background = Index::default();
     let opts = crate::intake::emit::EmitOptions {
+        outside: Default::default(),
         hidden_evidence: None,
         labelers: &t.route.emit.app.labelers,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),

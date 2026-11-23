@@ -654,11 +654,11 @@ async fn the_0019_migration_applies_over_earlier_rows(pool: PgPool) {
     assert_eq!((after, line, delivered), (before, None, None));
     // The action CHECK accepts every type cairn writes after the last
     // migration: modEventEmail, and the two scheduling types, which 0018 added and
-    // 0019 re-creates the constraint over. (The types a later migration adds
-    // are not written live, and 0019's CHECK does not take them.)
+    // 0019 re-creates the constraint over. (The types a later migration adds,
+    // the divert's among them, 0030's, are not in 0019's CHECK.)
     for t in crate::model::events::EventType::ALL
         .into_iter()
-        .filter(|t| t.written_live())
+        .filter(|t| t.written_live() && *t != crate::model::events::EventType::Divert)
     {
         sqlx::query("UPDATE moderation_event SET action = $2 WHERE id = $1")
             .bind(id)

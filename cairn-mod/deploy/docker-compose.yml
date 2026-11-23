@@ -26,6 +26,10 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
+    # A stop gives open connections 20 s and the outside calls in flight
+    # (an email's send, a divert's uploads, and their recording) 60 s more
+    # before cairn exits; 90 s leaves room before Docker's SIGKILL.
+    stop_grace_period: 90s
     depends_on:
       postgres:
         condition: service_healthy

@@ -196,6 +196,10 @@ pub struct AppState {
     pub chat_gate: ChatGate,
     /// The chat service client (`[chat]`); `None` without the section.
     pub chat: Option<crate::clients::chat::ChatClient>,
+    /// The stop the outside calls answer to ([`crate::outside::Stop`]).
+    pub stop: crate::outside::Stop,
+    /// The blob divert's outside side, when `[blob_divert]` is set.
+    pub divert: Option<Arc<dyn crate::outside::divert::Diverter>>,
 }
 
 /// A verified caller of one method.

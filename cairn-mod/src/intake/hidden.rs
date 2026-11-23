@@ -88,6 +88,7 @@ where
         ev.report_type = Some(report.reason_type.clone());
         ev.comment = Some(hidden_report_comment(report.reason.as_deref()));
         let opts = EmitOptions {
+            outside: Default::default(),
             hidden_evidence: Some((report.hidden.clone(), report.cid.clone())),
             labelers,
             deadline,

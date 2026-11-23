@@ -79,6 +79,9 @@ pub enum ActionId {
     Takedown,
     /// Reverse the subject's takedown.
     ReverseTakedown,
+    /// Send a record's media to the divert service, then take it down
+    /// (never one press: its form confirms what goes where).
+    Divert,
     /// A note on the report (or a comment on the subject).
     Comment,
     /// Mute the reporter.
@@ -274,6 +277,17 @@ pub const DEFS: &[ActionDef] = &[
         Form::Fields,
         None,
     ),
+    ActionDef {
+        danger: true,
+        ..def(
+            ActionId::Divert,
+            "Divert and take down…",
+            None,
+            Tier::More,
+            Form::Fields,
+            None,
+        )
+    },
     def(
         ActionId::Comment,
         "Comment",
@@ -415,6 +429,7 @@ impl ActionId {
             Self::Escalate => "escalate",
             Self::Takedown => "takedown",
             Self::ReverseTakedown => "reverse-takedown",
+            Self::Divert => "divert",
             Self::Comment => "comment",
             Self::MuteReporter => "mute-reporter",
             Self::Mute => "mute",
@@ -443,6 +458,7 @@ impl ActionId {
             | Self::Escalate
             | Self::Takedown
             | Self::ReverseTakedown
+            | Self::Divert
             | Self::Comment
             | Self::MuteReporter
             | Self::Mute
@@ -491,6 +507,10 @@ pub struct Offer {
     /// The values a [`Form::Fields`] form offers to pick, by field name
     /// (`create`, `outcome`, `policy`, …); empty for the others.
     pub choices: Vec<(&'static str, String)>,
+    /// What a [`Form::Fields`] form says before its submit, and has the
+    /// member confirm (a divert's service, blob count and private-post
+    /// line); empty for the others.
+    pub confirm: Vec<String>,
 }
 
 /// The report a case is anchored on: the one its actions post to.
@@ -619,6 +639,7 @@ impl Build<'_> {
             path,
             fields,
             choices,
+            confirm: Vec::new(),
         });
     }
 
@@ -966,6 +987,37 @@ pub fn offers(
                     None,
                     Vec::new(),
                 );
+            }
+        }
+    }
+    // The divert: a record with blobs, where a divert service is configured
+    // and the member holds `divert` and the takedown's gate (the panel's
+    // `divert_service`), on a labeler that takes things down. It posts to
+    // the subject's action form, whose blobs are the record's covered set,
+    // behind a confirmation naming the service and the blob count.
+    if live
+        && !panel.divert_service.is_empty()
+        && !panel.divert_cids.is_empty()
+        && b.emits(EventType::Divert, subject, &[])
+    {
+        let mut extra: Vec<(String, String)> = b.subject_fields();
+        extra.push(("action".to_owned(), EventType::Divert.action().to_owned()));
+        for cid in &panel.divert_cids {
+            extra.push(("blob".to_owned(), cid.clone()));
+        }
+        let extra = refs(&extra);
+        b.push(
+            ActionId::Divert,
+            ActionId::Divert.def().label.to_owned(),
+            Method::Post,
+            super::actions::ACTION_PATH.to_owned(),
+            &extra,
+            Vec::new(),
+        );
+        if let Some(o) = b.out.last_mut() {
+            o.confirm.push(panel.divert_confirm.clone());
+            if !panel.divert_private.is_empty() {
+                o.confirm.push(panel.divert_private.clone());
             }
         }
     }

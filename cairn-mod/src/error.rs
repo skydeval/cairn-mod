@@ -172,6 +172,27 @@ pub fn retryable_sqlstate(e: &sqlx::Error) -> Option<&'static str> {
     }
 }
 
+/// Whether a database error means the database could not be reached or
+/// served the call (an I/O or TLS failure, a pool timeout or a closed pool,
+/// SQLSTATE class `08`, `57P01`–`57P03`, `57P05`, class `53`), rather than a
+/// refusal of the statement. Returns the reason.
+pub fn unavailable_sqlstate(e: &sqlx::Error) -> Option<&'static str> {
+    match e {
+        sqlx::Error::Io(_) => return Some("i/o error"),
+        sqlx::Error::Tls(_) => return Some("tls error"),
+        sqlx::Error::PoolTimedOut => return Some("pool timed out"),
+        sqlx::Error::PoolClosed => return Some("pool closed"),
+        _ => {}
+    }
+    let code = e.as_database_error().and_then(|d| d.code())?;
+    match code.as_ref() {
+        c if c.starts_with("08") => Some("connection exception (08)"),
+        "57P01" | "57P02" | "57P03" | "57P05" => Some("server shutting down (57P0x)"),
+        c if c.starts_with("53") => Some("insufficient resources (53)"),
+        _ => None,
+    }
+}
+
 impl std::fmt::Display for XrpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.status.as_u16(), self.body.error)

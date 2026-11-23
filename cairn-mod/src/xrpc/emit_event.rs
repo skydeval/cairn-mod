@@ -14,14 +14,15 @@
 //! 3. **the role**: triage+ for report, acknowledge, escalate,
 //!    comment, tag and resolveAppeal; moderator+ for label, takedown,
 //!    reverseTakedown, mute and unmute; admin for a feed generator's
-//!    takedown and reversal, and for a `!` system label on one;
+//!    takedown and reversal, and for a `!` system label on one; `divert`
+//!    and the follow-up takedown's own gate for a divert;
 //!    `age_assurance.override` and `age_assurance.purge` for the
 //!    moderator's age-assurance events and `cases.triage` for the user
 //!    flow's own. The types cairn does not write yet have their gates here
-//!    too: `divert` (and the follow-up takedown's), `credentials.revoke`,
-//!    and `cases.triage` for the hosting events; past the gate they are
-//!    refused `400 UnsupportedEvent` until they are written live. A role
-//!    failure is `401 AuthenticationRequired`, so it runs
+//!    too: `credentials.revoke`, and `cases.triage` for the hosting events;
+//!    past the gate they are refused `400 UnsupportedEvent` until they are
+//!    written live. A role failure is `401 AuthenticationRequired`, so it
+//!    runs
 //!    before the value checks: a triage session's label naming `!takedown`
 //!    is `401`;
 //! 4. the values: a label event naming `!takedown` or `!suspend` is `400
@@ -33,9 +34,11 @@
 //!    well-formed `modTool`; a well-formed `reportAction`
 //!    (ids, types or all; no U+0000 in its note), parsed with
 //!    the body;
-//! 5. [`Intake::emit`]: the label hold, scope, the pre-check, the reads and
-//!    the event transaction. It runs in a task the handler awaits, so a
-//!    client that disconnects does not cut it short.
+//! 5. [`Intake::emit`] (a divert: [`Intake::emit_divert`]): the label hold,
+//!    scope, the pre-check, the reads and the event transaction. It runs in
+//!    a task on the stop's tracker that the handler awaits, so neither a
+//!    client that disconnects nor a server stop cuts it short
+//!    ([`crate::outside`]).
 //!
 //! After a commit whose outbox rows changed, the pusher is kicked. The
 //! answer is the stored event's `modEventView` (`subjectBlobCids` always
@@ -461,6 +464,11 @@ fn check_values(
     if matches!(ev.kind, EventType::MuteReporter | EventType::UnmuteReporter) && !account {
         return Err(invalid("Subject must be a repo when muting reporter"));
     }
+    // A divert sends a record's media: on any other subject it is refused
+    // (Ozone would take the account down under the divert's name).
+    if ev.kind == EventType::Divert && !matches!(ev.subject.kind(), SubjectKind::Record(_)) {
+        return Err(invalid("Invalid subject type"));
+    }
     // A message takes no takedown, reversal or label.
     if matches!(ev.subject.kind(), SubjectKind::Message { .. }) {
         match ev.kind {
@@ -633,8 +641,15 @@ where
     A: AppviewSource + 'static,
     D: AuthorResolver + TargetResolver + 'static,
 {
-    let task = tokio::spawn(async move {
+    // On the stop's tracker: a stop waits for it (an outside call and its
+    // recording), and a client that leaves does not cut it short.
+    let stop = st.app.stop.clone();
+    let task = stop.spawn(async move {
         let opts = EmitOptions {
+            outside: crate::intake::emit::OutsideCalls {
+                stop: st.app.stop.clone(),
+                ..Default::default()
+            },
             hidden_evidence: None,
             labelers: &st.app.labelers,
             deadline,
@@ -646,7 +661,13 @@ where
             mailer: st.mailer.as_deref(),
             audience: audience.as_deref(),
         };
-        let emitted = st.intake.emit(&ev, &opts).await?;
+        let emitted = if ev.kind == EventType::Divert {
+            st.intake
+                .emit_divert(&ev, &opts, st.app.divert.as_deref())
+                .await?
+        } else {
+            st.intake.emit(&ev, &opts).await?
+        };
         if emitted.outbox_changed
             && let Some(p) = &st.pusher
         {

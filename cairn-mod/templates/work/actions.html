@@ -6,7 +6,9 @@
 {% for p in a.picks %}{% if p.many %}<fieldset class="choices"><legend>{{ p.legend }}</legend>{% for (v, l) in p.options %}<label><input type="checkbox" name="{{ p.name }}" value="{{ v }}"> {{ l }}</label> {% endfor %}</fieldset>
 {% else %}<label>{{ p.legend }} <select name="{{ p.name }}"{% if p.required %} required{% endif %}>{% if !p.blank.is_empty() %}<option value="">{{ p.blank }}</option>{% endif %}{% for (v, l) in p.options %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
 {% endif %}{% endfor %}{% for t in a.texts %}<label>{{ t.label }} {% if t.long %}<textarea name="{{ t.name }}"></textarea>{% else %}<input name="{{ t.name }}">{% endif %}</label>
-{% endfor %}<button type="submit"{% if a.danger %} class="danger"{% endif %}>{{ a.submit }}</button></form></details>
+{% endfor %}{% if !a.confirm.is_empty() %}{% for l in a.confirm %}<p class="action-confirm">{{ l }}</p>
+{% endfor %}<label class="action-confirm-check"><input type="checkbox" name="confirmed" required> Send them</label>
+{% endif %}<button type="submit"{% if a.danger %} class="danger"{% endif %}>{{ a.submit }}</button></form></details>
 {% else %}<form class="action-direct" method="post" action="{{ a.path }}" hx-post="{{ a.path }}" hx-disabled-elt="find button">{% for (k, v) in a.fields %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" data-action="{{ a.name }}"{% if !a.key.is_empty() %} data-key="{{ a.key }}"{% endif %} data-form="direct"{% if a.danger %} class="danger"{% endif %}>{{ a.label }}{% if !a.key.is_empty() %} <kbd>{{ a.key }}</kbd>{% endif %}</button></form>
 {% endif %}{% if a.ends %}</div>
 {% endif %}{% endfor %}</div>
